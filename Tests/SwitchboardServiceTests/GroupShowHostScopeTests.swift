@@ -51,7 +51,7 @@ private func withGroups(_ body: (Service) throws -> Void) throws {
   }
 }
 
-private func show(_ service: Service, _ args: [String: JSON], from origin: RequestOrigin = .remote("mini"))
+private func show(_ service: Service, _ args: [String: JSON], from origin: RequestOrigin = .remote(.host("mini")))
   -> Response
 {
   service.handle(Request(op: "group-show", args: .object(args)), origin: origin)

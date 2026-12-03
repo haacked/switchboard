@@ -62,7 +62,7 @@ extension Service {
       try requireSlackPoll()
       try requireProbed(wait, probed)
     }
-    if case .remote(let host) = origin { try requireGitHubWait(wait, on: named, from: host) }
+    if case .remote(let key) = origin { try requireGitHubWait(wait, on: named, from: key) }
     if wait.action != nil { try armAction(&wait, args, origin: origin, caller: caller) }
     if wait.kind == .ci && wait.pr == nil {
       wait.headSha = try? checkedOutBranch(session, at: site(of: named)).tip

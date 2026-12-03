@@ -1,10 +1,10 @@
 import Foundation
 import SwitchboardCore
 
-/// The id, the host, and the time of a hook event that a host's shim made.
+/// The id, the site, and the time of a hook event that a site's shim made.
 struct HostEventStamp {
   var id: HostEventID
-  var host: String
+  var site: SiteKey
   /// The event's time on sbd's clock.
   var t: Int64
 }
@@ -40,13 +40,13 @@ extension Service {
   /// A clock that `sb clock` does not move, in ms. The order window is real time.
   private static func uptimeMs() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
-  /// The session that a request from `host` names. It throws unless sbd holds a session with exactly that
-  /// id and the host on the session's record is `host`. A name, an id prefix, a local session, and a session
-  /// of another host all throw. It runs on the state queue.
-  func hostSession(_ args: JSON, on host: String) throws -> Session {
+  /// The session that a request from site `key` names. It throws unless sbd holds a session with exactly that
+  /// id and the session's site key is `key`. A name, an id prefix, a local session, and a session of another
+  /// site all throw. It runs on the state queue.
+  func hostSession(_ args: JSON, on key: SiteKey) throws -> Session {
     guard let id = args["session"]?.string, let session = entries[id]?.session, session.id == id,
-      let recorded = session.host, recorded == host
-    else { throw APIError("that session is not on \(host)") }
+      session.siteKey == key
+    else { throw APIError("that session is not on \(key.host)") }
     return session
   }
 
@@ -56,29 +56,30 @@ extension Service {
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
   /// and holds its request when it opened a card. Any other hook waits `hostEventWindowMs` for events with
   /// lower ids and is answered at once.
-  func handleHostHook(_ args: JSON, from host: String, hookGone: @escaping @Sendable () -> Bool) throws -> Response {
+  func handleHostHook(_ args: JSON, from key: SiteKey, hookGone: @escaping @Sendable () -> Bool) throws -> Response {
+    let host = key.host
     // The forward is up from the end of setup, before the reconcile has read the spool. A hook that arrives
     // then would be applied ahead of the earlier events that wait in the spool. So the reconcile runs first.
     // When it fails, the hook is refused, and its event stays in the spool for the next reconcile. A reconcile
     // that failed on this connection is not run again for each hook. The tick runs the next one.
     let (waits, failed) = try queue.sync { () -> (Bool, Bool) in
-      _ = try hostSession(args, on: host)
-      let status = remoteSites[host]?.link.status
+      _ = try hostSession(args, on: key)
+      let status = sites.link(key)?.status
       return (
-        status?.state == .connected && reconciledOn[host] != status?.connection,
-        reconcileFailedLately(host, now: nowMs())
+        status?.state == .connected && reconciledOn[key] != status?.connection,
+        reconcileFailedLately(key, now: nowMs())
       )
     }
     if waits {
-      guard !failed, let reconciles = hostQueues[host] else {
+      guard !failed, let reconciles = sites.queue(key) else {
         throw HostUnread(
-          hostName: host, why: remoteSites[host]?.reconcileError ?? "sbd has not read it since it connected")
+          hostName: host, why: sites.site(key)?.reconcileError ?? "sbd has not read it since it connected")
       }
-      try reconciles.sync { try reconcile(host) }
+      try reconciles.sync { try reconcile(key) }
     }
-    let connection = remoteSites[host]?.facts?.epoch
+    let connection = sites.site(key)?.facts?.epoch
     let (answer, opened): (JSON, (card: Int64, request: HeldRequest)?) = try queue.sync {
-      let session = try hostSession(args, on: host)
+      let session = try hostSession(args, on: key)
       guard let payload = args["payload"], payload.object != nil else { throw APIError("a hook needs a payload") }
       guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(host) }
       guard let id = args["id"]?.string.flatMap(HostEventID.init) else {
@@ -111,7 +112,7 @@ extension Service {
       return (asked.answer, hold(asked.event, hookGone: hookGone))
     }
     return .success(
-      awaitAnswer(opened, else: answer) { [self] in hookClosedByClaude(host, since: connection) })
+      awaitAnswer(opened, else: answer) { [self] in hookClosedByClaude(key, since: connection) })
   }
 
   /// Applies the session's waiting events that are due, lowest id first. It runs on the state queue.
@@ -138,21 +139,21 @@ extension Service {
   func applyHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) throws -> (
     event: Event, answer: JSON
   )? {
-    guard let host = entries[session]?.session.host else { return nil }
-    guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(host) }
-    let offset = remoteSites[host]?.clockOffsetMs ?? 0
+    guard let key = entries[session]?.session.siteKey else { return nil }
+    guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(key.host) }
+    let offset = sites.site(key)?.clockOffsetMs ?? 0
     let last = try store.lastEventTime(session: session) ?? 0
     let t = min(max(id.ms &+ offset, last), nowMs())
     return try hook(
-      ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, host: host, t: t))
+      ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: key, t: t))
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only
   /// when the host answers a command on the connection that the request arrived on. A request that closed
   /// because the link dropped gets false: its card stays, and its answer is typed into the pane later. It
   /// runs off the state queue.
-  private func hookClosedByClaude(_ host: String, since connection: Int?) -> Bool {
-    guard let site = remoteSites[host], let connection else { return false }
+  private func hookClosedByClaude(_ key: SiteKey, since connection: Int?) -> Bool {
+    guard let site = sites.site(key), let connection else { return false }
     let answered = try? site.confirmed("the check of a closed hook") { machine in
       let r = try machine.run("/bin/sh", ["-c", "exit 0"], env: nil, input: nil, timeout: RemoteSite.commandSeconds)
       return r.status == 0 && site.facts?.epoch == connection
@@ -170,8 +171,8 @@ extension Service {
     let clock = UInt64(max(0, Date().timeIntervalSince1970) * 1_000_000_000)
     // A recorded id may be forgotten only when a read of the host's spool showed that its line is gone. sbd
     // knows what the spool holds only for a host whose spool a reconcile of this sbd read.
-    for (host, floor) in spoolFloors {
-      logFailure("host \(host)") { try store.pruneHostEvents(host: host, nowNs: clock, keeping: floor) }
+    for (key, floor) in spoolFloors {
+      logFailure("host \(key.folder)") { try store.pruneHostEvents(host: key.host, nowNs: clock, keeping: floor) }
     }
   }
 }

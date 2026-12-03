@@ -141,12 +141,13 @@ enum HostScope {
 
   static func notOnHost(_ host: String) -> APIError { APIError("that session is not on \(host)") }
 
-  /// The request with each session reference replaced by the exact id of a session on `host`, and the `host` of
-  /// `new` and `spawn` set to `host`. It throws for an op that `rules` doesn't name, for arguments that aren't an
-  /// object, for a key outside the op's rule, and for a reference that names no single session on `host`.
-  /// `sessions` is every session that sbd holds. It runs on the state queue.
-  static func authorize(_ request: Request, host: String, sessions: [Session]) throws -> Request {
+  /// The request with each session reference replaced by the exact id of a session at site `key`, and the `host`
+  /// of `new` and `spawn` set to the site's host. It throws for an op that `rules` doesn't name, for arguments
+  /// that aren't an object, for a key outside the op's rule, and for a reference that names no single session at
+  /// `key`. `sessions` is every session that sbd holds. It runs on the state queue.
+  static func authorize(_ request: Request, site key: SiteKey, sessions: [Session]) throws -> Request {
     let op = request.op
+    let host = key.host
     guard let rule = rules[op] else {
       throw APIError("\(op) can't run from \(host)\(refused[op].map { ": \($0)" } ?? "")")
     }
@@ -155,9 +156,9 @@ enum HostScope {
     guard unread.isEmpty else {
       throw APIError("\(op) from \(host) doesn't take \(unread.sorted().joined(separator: ", "))")
     }
-    try mapRefs(&args, rule) { value, key in
-      guard let ref = value.string else { throw APIError("\(key) names a session by its id or name") }
-      return .string(try resolve(ref, host: host, sessions: sessions))
+    try mapRefs(&args, rule) { value, field in
+      guard let ref = value.string else { throw APIError("\(field) names a session by its id or name") }
+      return .string(try resolve(ref, site: key, sessions: sessions))
     }
     if rule.waitTarget, !namesSessionTarget(args), let text = args["target"]?.string,
       Wait.PullRequest(parsing: text)?.repository != nil
@@ -171,19 +172,19 @@ enum HostScope {
         guard let name = value.string else { throw APIError("host is a host name") }
         named = name
       }
-      args["host"] = try SessionHost.choose(named: named, parent: nil, origin: .remote(host)).map(JSON.string)
+      args["host"] = try SessionHost.choose(named: named, parent: nil, origin: .remote(key)).map(JSON.string)
     }
     return Request(op: op, args: .object(args))
   }
 
-  /// The exact id of the session on `host` that `ref` names: its id, a unique prefix of an id, or a unique name,
-  /// among `host`'s sessions only. An exact id of a session elsewhere fails before any name is read.
-  private static func resolve(_ ref: String, host: String, sessions: [Session]) throws -> String {
+  /// The exact id of the session at site `key` that `ref` names: its id, a unique prefix of an id, or a unique
+  /// name, among the site's sessions only. An exact id of a session elsewhere fails before any name is read.
+  private static func resolve(_ ref: String, site key: SiteKey, sessions: [Session]) throws -> String {
     guard !ref.isEmpty else { throw APIError("name a session") }
-    if let exact = sessions.first(where: { $0.id == ref }), exact.host != host { throw notOnHost(host) }
-    let onHost = sessions.filter { $0.host == host }.map { (id: $0.id, name: $0.name) }
-    guard onHost.contains(where: { $0.id.hasPrefix(ref) || $0.name == ref }) else { throw notOnHost(host) }
-    return try resolveRef(ref, "session", onHost)
+    if let exact = sessions.first(where: { $0.id == ref }), exact.siteKey != key { throw notOnHost(key.host) }
+    let atSite = sessions.filter { $0.siteKey == key }.map { (id: $0.id, name: $0.name) }
+    guard atSite.contains(where: { $0.id.hasPrefix(ref) || $0.name == ref }) else { throw notOnHost(key.host) }
+    return try resolveRef(ref, "session", atSite)
   }
 
   /// The ids of the sessions that a request which `authorize` returned names.
@@ -221,11 +222,11 @@ enum HostScope {
 }
 
 extension RequestOrigin {
-  /// Whether a request from this origin may read a session on `host`, nil for this Mac. A request from this Mac
-  /// reads every session, and a request from a host reads only that host's sessions.
-  func reaches(_ host: String?) -> Bool {
+  /// Whether a request from this origin may read a session at `site`, nil for this Mac. A request from this Mac
+  /// reads every session, and a request from a site reads only that site's sessions.
+  func reaches(_ site: SiteKey?) -> Bool {
     guard case .remote(let origin) = self else { return true }
-    return host == origin
+    return site == origin
   }
 }
 
@@ -253,9 +254,9 @@ extension Service {
   /// of it. A request from host h reads it only for a session on h whose repo h may read. The session's repo is
   /// its PR's, else the one that its origin remote names. It runs on the state queue.
   func showsGitHub(_ id: String, to origin: RequestOrigin) -> Bool {
-    guard case .remote(let host) = origin else { return true }
-    guard let e = entries[id], e.session.host == host else { return false }
-    return hostMayRead(e.facts.pr?.repo ?? repository(of: e.session), on: host)
+    guard case .remote(let key) = origin else { return true }
+    guard let e = entries[id], e.session.siteKey == key else { return false }
+    return hostMayRead(e.facts.pr?.repo ?? repository(of: e.session), on: key.host)
   }
 
   /// The facts of session `id` as `origin` may read them: without the GitHub data when `showsGitHub` is false.
@@ -266,23 +267,23 @@ extension Service {
     return showsGitHub(id, to: origin) ? facts : facts.withoutGitHub
   }
 
-  /// The event as host `host` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
+  /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
   /// repo that the host may read. A `wait-resolved` keeps its wait. It runs on the state queue.
-  func event(_ event: Event, shownTo host: String) -> Event {
+  func event(_ event: Event, shownTo key: SiteKey) -> Event {
     let fromGitHub =
       Self.gitHubEventKinds.contains(event.kind)
       || (event.kind == "wait-resolved"
         && event.data["wait"].flatMap { try? JSONCoding.convert($0, to: Wait.self) }
           .map { GitHubPoller.waitKinds.contains($0.kind) } == true)
-    if event.kind == Triage.sessionEvent, !showsGitHub(event.session, to: .remote(host)) {
+    if event.kind == Triage.sessionEvent, !showsGitHub(event.session, to: .remote(key)) {
       var shown = event
       shown.data = .object((event.data.object ?? [:]).filter { $0.key != "seen" })
       return shown
     }
     guard fromGitHub else { return event }
     let named = event.data["pr"]?["repo"]
-    if showsGitHub(event.session, to: .remote(host)), named == nil || hostMayRead(named?.string, on: host) {
+    if showsGitHub(event.session, to: .remote(key)), named == nil || hostMayRead(named?.string, on: key.host) {
       return event
     }
     var shown = event
@@ -290,14 +291,15 @@ extension Service {
     return shown
   }
 
-  /// Throws when host `host` sets a wait that the GitHub poller resolves on session `id`, unless the session is on
-  /// `host` and has a PR in a repo that `host` may read. Before a PR exists, the poller takes the repo from the
+  /// Throws when site `key` sets a wait that the GitHub poller resolves on session `id`, unless the session is at
+  /// `key` and has a PR in a repo that the site's host may read. Before a PR exists, the poller takes the repo from the
   /// branch's tracking remote or the transcript, which the box chooses, so an origin remote alone doesn't count.
   /// A deploy wait that names a service also reads the charts repo, so `host` must list that repo too. It runs on
   /// the state queue.
-  func requireGitHubWait(_ wait: Wait, on id: String, from host: String) throws {
+  func requireGitHubWait(_ wait: Wait, on id: String, from key: SiteKey) throws {
     guard GitHubPoller.waitKinds.contains(wait.kind) else { return }
-    guard let e = entries[id], e.session.host == host, hostMayRead(e.facts.pr?.repo, on: host) else {
+    let host = key.host
+    guard let e = entries[id], e.session.siteKey == key, hostMayRead(e.facts.pr?.repo, on: host) else {
       throw APIError(
         "a \(wait.kind.rawValue) wait from \(host) reads GitHub with this Mac's login, so it needs the session's PR open in a repo that the repos of \(host) in \(home.config) name"
       )

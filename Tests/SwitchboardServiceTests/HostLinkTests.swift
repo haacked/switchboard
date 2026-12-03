@@ -1582,7 +1582,7 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
   ]
   try Data(config.text.utf8).write(to: URL(fileURLWithPath: home.config))
   let service = try Service(home: home, sbPath: "/usr/bin/true")
-  defer { service.hostLinks.values.forEach { $0.disconnect() } }
+  defer { service.sites.all.values.map(\.link).forEach { $0.disconnect() } }
   try body(service, home)
 }
 
@@ -1626,7 +1626,7 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
       #expect(kindOfFile(at: "\(home.path)/ran") == nil)
       #expect(kindOfFile(at: made) == nil)
       #expect(kindOfFile(at: "\(home.path)/ssh-stub") == nil)
-      #expect(service.hostLinks["mini"]?.status.state == .disconnected)
+      #expect(service.sites.link(.host("mini"))?.status.state == .disconnected)
     }
   }
 
@@ -1634,7 +1634,7 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
   func theMachineOfAConnectedHostRunsOnTheHost() throws {
     try withHostService { service, home in
       let machine = try service.machine(onHost: "mini")
-      let link = try #require(service.hostLinks["mini"])
+      let link = try #require(service.sites.link(.host("mini")))
       link.connect()
       try #require(waitUntil(seconds: 15) { link.status.state == .connected }, "the link is \(link.status)")
 

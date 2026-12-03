@@ -28,7 +28,7 @@ extension Service {
 
   /// The child's facts as its parent may read them. A parent on a host reads them as a request from that host.
   private func factsForParent(_ id: String) -> SessionFacts {
-    shownFacts(id, for: RequestOrigin(host: parentOf(entries[id]!.session).flatMap { entries[$0]?.session.host }))
+    shownFacts(id, for: RequestOrigin(site: parentOf(entries[id]!.session).flatMap { entries[$0]?.session.siteKey }))
   }
 
   /// Records that the child's parent hears what the child shows now. It
@@ -110,7 +110,9 @@ extension Service {
   /// conversation and the operator.
   func startDigest(_ id: String, source: String?) -> String? {
     guard let session = entries[id]?.session, session.kind.runsInManagerFolder, source == "startup" else { return nil }
-    let all = summaries(for: RequestOrigin(host: session.host)).filter { $0.id != id && !$0.kind.runsInManagerFolder }
+    let all = summaries(for: RequestOrigin(site: session.siteKey)).filter {
+      $0.id != id && !$0.kind.runsInManagerFolder
+    }
     return ParentDigest.startText(all, inbox: Triage.order(all))
   }
 

@@ -400,8 +400,8 @@ extension Service {
     case .session(let id):
       if entries[id]!.session.pause != nil {
         // The user or the Manager set the pause on this Mac, so a host can't end it.
-        if case .remote(let host) = origin {
-          throw APIError("\(entries[id]!.session.name) is paused, and \(host) can't resume it")
+        if case .remote(let key) = origin {
+          throw APIError("\(entries[id]!.session.name) is paused, and \(key.host) can't resume it")
         }
         try resumeOne(id)
       } else {

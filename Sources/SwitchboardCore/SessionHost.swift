@@ -4,13 +4,13 @@ import Foundation
 public enum RequestOrigin: Equatable, Sendable {
   /// sbd's own socket, `$SB_HOME/sbd.sock`, which only this Mac's user can reach.
   case mac
-  /// The socket of the named remote host, `$SB_HOME/hosts/<host>/sbd.sock`, which any program on that host can
-  /// reach through the forward.
-  case remote(String)
+  /// The socket of the remote site, `$SB_HOME/hosts/<folder>/sbd.sock`, which any program at that site can reach
+  /// through the forward.
+  case remote(SiteKey)
 
-  /// The origin of a request from a session on `host`, nil for this Mac.
-  public init(host: String?) {
-    self = host.map(RequestOrigin.remote) ?? .mac
+  /// The origin of a request from a session at `site`, nil for this Mac.
+  public init(site: SiteKey?) {
+    self = site.map(RequestOrigin.remote) ?? .mac
   }
 }
 
@@ -45,7 +45,8 @@ public enum SessionHost {
       guard let named else { return parent }
       guard !named.isEmpty else { throw APIError("--host needs a host name, or local for this Mac") }
       return named == local ? nil : named
-    case .remote(let host):
+    case .remote(let site):
+      let host = site.host
       guard named == nil || named == host else {
         throw APIError("a session on \(host) can start sessions only on \(host)")
       }

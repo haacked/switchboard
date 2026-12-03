@@ -749,10 +749,10 @@ func withReadyService(
     try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper", config: config) { service, home in
       try FileManager.default.createDirectory(
         atPath: "\(home.path)/ssh-stub/home", withIntermediateDirectories: true)
-      let link = try #require(service.hostLinks["mini"])
+      let link = try #require(service.sites.link(.host("mini")))
       link.connect()
       #expect(waitUntil(seconds: 10) { link.status.state == .connected }, "\(link.status)")
-      let facts = try #require(service.remoteSites["mini"]).prepare()
+      let facts = try #require(service.sites.site(.host("mini"))).prepare()
       try body(b, service, facts)
     }
   }
@@ -775,7 +775,7 @@ func withReadyService(
       var read = Service.Snapshot()
       read.taken = nowMs()
       read.connection = facts.epoch
-      service.install(read, onHost: "mini")
+      service.install(read, onSite: .host("mini"))
     }
     return session
   }
@@ -879,8 +879,8 @@ func withReadyService(
       read.taken = nowMs()
       read.connection = facts.epoch
       // A session on a host reads its snapshot only on a connection whose reconcile finished.
-      service.reconciledOn["mini"] = facts.epoch
-      service.install(read, onHost: "mini")
+      service.reconciledOn[.host("mini")] = facts.epoch
+      service.install(read, onSite: .host("mini"))
       return service.autoContinueBlocker("s1", canContinue(), live: 0, now: nowMs())
     }
   }
@@ -962,7 +962,7 @@ private func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service)
     try b.set("script-hangs", "")
     try b.set("short-timeouts", "")
   case "a dropped link":
-    service.hostLinks["mini"]?.disconnect()
+    service.sites.link(.host("mini"))?.disconnect()
   default:
     try b.set("script-status", String(shape.split(separator: " ")[1]))
   }
@@ -1010,7 +1010,7 @@ private struct CannedMachine: InertMachine {
     arguments: ["one line", "two\nlines\n", "ends in blank lines\n\n\n", "", "\n", "x", "  spaces  \n", "ünï ✓\n"])
   func theScreenIsTheTextThatTheHostsTmuxPrinted(screen: String) throws {
     try withScreenTmux(screen) { _, service, _ in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
 
       #expect(try site.screen("s1-claude") == screen)
       #expect(try site.screen("s1-claude", colors: true) == screen)
@@ -1020,9 +1020,9 @@ private struct CannedMachine: InertMachine {
   @Test(.timeLimit(.minutes(1)), arguments: ["a capture that its timeout ends", "a dropped link"])
   func aScreenReadThatGotNoAnswerThrowsHostUnread(shape: String) throws {
     try withScreenTmux("a screen\n") { b, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       if shape == "a dropped link" {
-        service.hostLinks["mini"]?.disconnect()
+        service.sites.link(.host("mini"))?.disconnect()
       } else {
         try Data().write(to: URL(fileURLWithPath: "\(folder)/hang"))
         try b.set("short-timeouts", "")
@@ -1066,7 +1066,7 @@ private struct CannedMachine: InertMachine {
   @Test(.timeLimit(.minutes(1)))
   func aCaptureThatTmuxRefusesThrowsTmuxsText() throws {
     try withScreenTmux("", refusal: "can't find session: s1-claude") { _, service, _ in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
 
       #expect {
         try site.screen("s1-claude")
@@ -1156,12 +1156,12 @@ private struct CannedMachine: InertMachine {
 
   /// Drops the link, connects it again, and runs setup on the new connection.
   private func reconnect(_ service: Service) throws -> BoxFacts {
-    let link = try #require(service.hostLinks["mini"])
+    let link = try #require(service.sites.link(.host("mini")))
     let before = link.status.connection
     link.disconnect()
     link.connect()
     #expect(waitUntil(seconds: 10) { link.status.state == .connected && link.status.connection > before })
-    return try #require(service.remoteSites["mini"]).prepare()
+    return try #require(service.sites.site(.host("mini"))).prepare()
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -1213,7 +1213,7 @@ private struct CannedMachine: InertMachine {
     ])
   func aForwardOfAPathThatSshWouldMisreadIsRefusedBeforeSshRuns(remote: String, local: String) throws {
     try withReadyService { b, service, _ in
-      let link = try #require(service.hostLinks["mini"])
+      let link = try #require(service.sites.link(.host("mini")))
       let before = b.bench.logText
 
       #expect(throws: (any Error).self) { try link.forward(remote: remote, local: local) }
@@ -1225,7 +1225,7 @@ private struct CannedMachine: InertMachine {
   @Test(.timeLimit(.minutes(1)))
   func aForwardOnALinkThatIsNotConnectedThrows() throws {
     try withHostService { service, _ in
-      let link = try #require(service.hostLinks["mini"])
+      let link = try #require(service.sites.link(.host("mini")))
 
       #expect(throws: (any Error).self) { try link.forward(remote: "/tmp/a.sock", local: "/tmp/b.sock") }
     }
@@ -1257,10 +1257,10 @@ private func withRemovalService(_ body: (SiteBench, Service, BoxFacts) throws ->
     ]
     try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper") { service, home in
       try FileManager.default.createDirectory(atPath: "\(home.path)/ssh-stub/home", withIntermediateDirectories: true)
-      let link = try #require(service.hostLinks["mini"])
+      let link = try #require(service.sites.link(.host("mini")))
       link.connect()
       #expect(waitUntil(seconds: 10) { link.status.state == .connected }, "\(link.status)")
-      let facts = try #require(service.remoteSites["mini"]).prepare()
+      let facts = try #require(service.sites.site(.host("mini"))).prepare()
       #expect(facts.git.hasSuffix("/box-bin/git"), "setup did not find the box's git wrapper: \(facts.git)")
       try body(b, service, facts)
     }
@@ -1276,8 +1276,8 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
     var read = snapshot
     read.taken = nowMs()
     read.connection = facts.epoch
-    service.reconciledOn["mini"] = facts.epoch
-    service.install(read, onHost: "mini")
+    service.reconciledOn[.host("mini")] = facts.epoch
+    service.install(read, onSite: .host("mini"))
   }
 }
 
@@ -1338,7 +1338,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   func aDroppedLinkBlocksTheCleanupWithTheHostsName() throws {
     try withRemovalService { _, service, facts in
       try addSession(service, facts)
-      service.hostLinks["mini"]?.disconnect()
+      service.sites.link(.host("mini"))?.disconnect()
 
       let reason = try #require(blocker(service))
 
@@ -1399,7 +1399,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   func theWaitForTheSessionsProcessesThrowsHostUnreadWhenTheLinkDroppedAndSignalsNothing() throws {
     try withReadyService { b, service, facts in
       let (session, tree) = try addSession(b, service, facts)
-      service.hostLinks["mini"]?.disconnect()
+      service.sites.link(.host("mini"))?.disconnect()
 
       #expect {
         try service.finishPaneStop(
@@ -1532,7 +1532,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
 
   /// Holds s1 with a live shell pane in the host's snapshot.
   private func holdShell(_ service: Service) throws {
-    let facts = try #require(service.remoteSites["mini"]?.facts)
+    let facts = try #require(service.sites.site(.host("mini"))?.facts)
     var read = Service.Snapshot()
     read.panes["s1-shell"] = PaneRow(pid: 42, dead: false, clients: 0)
     hold(try #require(service.queue.sync { service.entries["s1"] }), in: service, facts, snapshot: read)
@@ -1628,7 +1628,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
     try withReadyService { b, service, facts in
       let target = "\(b.home)/elsewhere"
       try replaceWithLink("\(facts.home)/\(linked)", to: target, keeping: "\(b.home)/moved")
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
 
       #expect(throws: (any Error).self) { try service.writeLauncher("exec claude\n", for: "s1", at: site) }
 
@@ -1684,7 +1684,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
         """.utf8
       ).write(to: URL(fileURLWithPath: wc))
       chmod(wc, 0o755)
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       try b.set("slow-answer", "")
       defer { try? FileManager.default.removeItem(atPath: "\(b.home)/slow-answer") }
 
@@ -1704,7 +1704,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   func aRemoteTurnCheckFindsTheClaudeThatOnlyTheInteractiveRcFilePutsOnThePath(rcOutput: String) throws {
     try withReadyService(host: ["shell": "/bin/bash", "claude": "sb-rc-claude"]) { _, service, facts in
       try writeRcFiles(facts.home, rcOutput: rcOutput)
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
 
       let rows = try service.agentRows(at: site, seen: 1, timeout: 15)
 

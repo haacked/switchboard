@@ -400,7 +400,7 @@ final class SiteBench {
     let tmux: [String: JSON] = ["tmux": .string("\(bench.home.path)/fake-tmux")]
     host = try miniHost(tmux.merging(extra) { $1 })
     let sent = sent
-    site = RemoteSite(link: bench.link, config: host, home: bench.home, tap: { sent.wrap($0) })
+    site = RemoteSite(key: .host(host.name), link: bench.link, config: host, home: bench.home, tap: { sent.wrap($0) })
   }
 
   private static func write(_ script: String, to path: String) throws {
@@ -2294,7 +2294,7 @@ func withHostService(
   let config: [String: JSON] = ["ssh": .string(ssh), "hosts": .object(hosts)].merging(extra) { $1 }
   try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
   let service = try Service(home: home, sbPath: sbPath)
-  defer { for link in service.hostLinks.values { link.disconnect() } }
+  defer { for link in service.sites.all.values.map(\.link) { link.disconnect() } }
   try body(service, home)
 }
 
@@ -2325,7 +2325,7 @@ private func session(_ id: String, host: String?) -> Session {
       #expect(site.hostName == "mini")
       #expect(site is RemoteSite)
       #expect(site === again)
-      #expect(site === service.remoteSites["mini"])
+      #expect(site === service.sites.site(.host("mini")))
     }
   }
 
@@ -2405,15 +2405,15 @@ private func session(_ id: String, host: String?) -> Session {
         late.taken = nowMs() + 60_000
 
         service.markStarting("s1-claude")
-        service.install(early, onHost: "mini")
-        let afterEarly = service.remoteSnapshots["mini"]
-        service.install(late, onHost: "mini")
-        let afterLate = service.remoteSnapshots["mini"]
-        service.install(nil, onHost: "mini")
+        service.install(early, onSite: .host("mini"))
+        let afterEarly = service.remoteSnapshots[.host("mini")]
+        service.install(late, onSite: .host("mini"))
+        let afterLate = service.remoteSnapshots[.host("mini")]
+        service.install(nil, onSite: .host("mini"))
 
         #expect(afterEarly == nil)
         #expect(afterLate?.taken == late.taken)
-        #expect(service.remoteSnapshots["mini"] == nil)
+        #expect(service.remoteSnapshots[.host("mini")] == nil)
         #expect(service.mac.snapshot.panes["s1-claude"] == nil)
       }
     }
@@ -2430,17 +2430,17 @@ private func session(_ id: String, host: String?) -> Session {
         var stale = Service.Snapshot()
         stale.taken = 1_000
 
-        service.install(fresh, onHost: "mini")
-        service.install(stale, onHost: "mini")
+        service.install(fresh, onSite: .host("mini"))
+        service.install(stale, onSite: .host("mini"))
 
-        #expect(service.remoteSnapshots["mini"]?.taken == 2_000)
-        #expect(service.remoteSnapshots["mini"]?.claudePids["s1"] == 7)
+        #expect(service.remoteSnapshots[.host("mini")]?.taken == 2_000)
+        #expect(service.remoteSnapshots[.host("mini")]?.claudePids["s1"] == 7)
 
         var newer = Service.Snapshot()
         newer.taken = 3_000
-        service.install(newer, onHost: "mini")
+        service.install(newer, onSite: .host("mini"))
 
-        #expect(service.remoteSnapshots["mini"]?.taken == 3_000)
+        #expect(service.remoteSnapshots[.host("mini")]?.taken == 3_000)
       }
     }
   }

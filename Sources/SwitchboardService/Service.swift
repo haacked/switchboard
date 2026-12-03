@@ -306,33 +306,29 @@ public final class Service {
   /// Runs the gh reads of draft reply targets.
   let ghJobs = jobQueue("sbd.gh", width: 2)
   var mcp: [SharedServer] = []
-  /// The ssh link of each remote host that has one, by host name.
-  let hostLinks: [String: HostLink]
-  /// The site of each remote host that has a link, by host name.
-  let remoteSites: [String: RemoteSite]
-  /// The last answered snapshot of each host. A session reads it only on the connection that answered it.
-  var remoteSnapshots: [String: Snapshot] = [:]
-  /// When sbd last started or killed a pane on each host. An older snapshot can't replace the host's.
-  var remotePaneChanges: [String: Int64] = [:]
-  /// The hosts whose reconcile or snapshot read runs off the state queue.
-  var siteReads: Set<String> = []
-  /// One serial queue per host. A host's reconcile runs on it, so one runs at a time.
-  let hostQueues: [String: DispatchQueue]
-  /// The connection of each host on which a reconcile finished. A session on a host reads `.unknown` on any
+  /// The remote sites: each one's link, site, reconcile queue, and listener, by site key.
+  let sites: SiteRegistry
+  /// The last answered snapshot of each site. A session reads it only on the connection that answered it.
+  var remoteSnapshots: [SiteKey: Snapshot] = [:]
+  /// When sbd last started or killed a pane at each site. An older snapshot can't replace the site's.
+  var remotePaneChanges: [SiteKey: Int64] = [:]
+  /// The sites whose reconcile or snapshot read runs off the state queue.
+  var siteReads: Set<SiteKey> = []
+  /// The connection of each site on which a reconcile finished. A session at a site reads `.unknown` on any
   /// other connection.
-  var reconciledOn: [String: Int] = [:]
-  /// The connection on which each host's last reconcile failed, and when. The tick waits
+  var reconciledOn: [SiteKey: Int] = [:]
+  /// The connection on which each site's last reconcile failed, and when. The tick waits
   /// `reconcileRetryMs` before it tries again on that connection.
-  var reconcileFailures: [String: (connection: Int, at: Int64)] = [:]
-  /// For each host whose spool a reconcile of this sbd read: the lowest recorded id whose line may still be in
+  var reconcileFailures: [SiteKey: (connection: Int, at: Int64)] = [:]
+  /// For each site whose spool a reconcile of this sbd read: the lowest recorded id whose line may still be in
   /// the spool, or nil when no recorded line may be. The shim spools every hook, so each id that sbd records
   /// after the read lowers it.
-  var spoolFloors: [String: HostEventID?] = [:]
-  /// For each host whose spool a reconcile reads now: the lowest id recorded since the read began, or nil when
+  var spoolFloors: [SiteKey: HostEventID?] = [:]
+  /// For each site whose spool a reconcile reads now: the lowest id recorded since the read began, or nil when
   /// sbd recorded none. The read may not hold the lines of these ids.
-  var spoolReadFloors: [String: HostEventID?] = [:]
-  /// When the spool of each reconciled host was last cut, by the reconcile or the tick.
-  var spoolCutAt: [String: Int64] = [:]
+  var spoolReadFloors: [SiteKey: HostEventID?] = [:]
+  /// When the spool of each reconciled site was last cut, by the reconcile or the tick.
+  var spoolCutAt: [SiteKey: Int64] = [:]
   /// The messages of each session on a host whose paste may have reached claude before sbd stopped. The
   /// reconcile settles them from the transcript on the host.
   var unsettled: [String: [String]] = [:]
@@ -439,11 +435,11 @@ public final class Service {
     self.removeDoneAfterDays = config.removeDoneAfterDays
     self.managerModel = config.manager.model
     self.issueSettings = config.issues
-    let links = Service.makeHostLinks(config: config, home: home)
-    self.hostLinks = links
-    self.remoteSites = links.mapValues { RemoteSite(link: $0, config: $0.config, home: home) }
-    self.hostQueues = Dictionary(
-      uniqueKeysWithValues: links.keys.map { ($0, DispatchQueue(label: "sbd.host.\($0)")) })
+    self.sites = SiteRegistry(ssh: findExecutable(config.ssh) ?? config.ssh, home: home)
+    for (name, host) in config.hosts {
+      guard let destination = host.sshDestination else { continue }
+      sites.add(key: .host(name), config: host, destination: destination)
+    }
   }
 
   public var tickSeconds: Double { config.tickSeconds }
@@ -563,8 +559,8 @@ public final class Service {
   ) {
     var replied = false
     do {
-      if case .remote(let host) = origin {
-        return try handleHostRequest(request, host: host, caller: caller, hookGone: hookGone) {
+      if case .remote(let key) = origin {
+        return try handleHostRequest(request, site: key, caller: caller, hookGone: hookGone) {
           replied = true
           reply($0)
         }
@@ -801,7 +797,7 @@ public final class Service {
     return try queue.sync {
       try requireOnHost(request, origin: origin)
       if let fresh { install(fresh) }
-      if let hostRead { install(hostRead.snapshot, onHost: hostRead.host) }
+      if let hostRead { install(hostRead.snapshot, onSite: hostRead.site) }
       if Service.actsOnProcesses.contains(request.op), let id = try? lookup(request.args),
         let refusal = removalRefusal(id)
       {
@@ -815,9 +811,9 @@ public final class Service {
   /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op, so each op
   /// calls this in the state queue block that runs it. It runs on the state queue.
   func requireOnHost(_ request: Request, origin: RequestOrigin) throws {
-    guard case .remote(let host) = origin else { return }
-    for id in HostScope.sessionIds(of: request) where entries[id]?.session.host != host {
-      throw HostScope.notOnHost(host)
+    guard case .remote(let key) = origin else { return }
+    for id in HostScope.sessionIds(of: request) where entries[id]?.session.siteKey != key {
+      throw HostScope.notOnHost(key.host)
     }
   }
 
@@ -836,22 +832,22 @@ public final class Service {
   /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. A `screen` reads no
   /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. It runs off
   /// the state queue.
-  private func readHost(for request: Request) throws -> (host: String, snapshot: Snapshot?)? {
+  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (host: String, site: any SessionSite)? = queue.sync {
-      guard let id = try? lookup(request.args), let session = entries[id]?.session, let host = session.host else {
+    let found: (key: SiteKey, site: any SessionSite)? = queue.sync {
+      guard let id = try? lookup(request.args), let session = entries[id]?.session, let key = session.siteKey else {
         return nil
       }
-      return (host, site(for: session))
+      return (key, site(for: session))
     }
     guard let found else { return nil }
     do {
       try awaitSite(found.site)
       if request.op == "screen" { return nil }
-      return (found.host, try readSnapshot(onHost: found.host))
+      return (found.key, try readSnapshot(onSite: found.key))
     } catch {
       guard request.op == "send" else { throw error }
-      return (found.host, nil)
+      return (found.key, nil)
     }
   }
 
@@ -865,7 +861,9 @@ public final class Service {
       return .object(ping)
     case "ls":
       return try JSON(
-        encoding: summaries(for: origin).filter { $0.state != .notStarted && origin.reaches($0.host) })
+        encoding: summaries(for: origin).filter {
+          $0.state != .notStarted && origin.reaches(entries[$0.id]?.session.siteKey)
+        })
     case "removed-ls":
       return try JSON(encoding: store.removedSessions())
     case "get":
@@ -980,7 +978,7 @@ public final class Service {
       var sessions = try args["sessions"]?.array.map { try $0.map { try lookup(["session": $0]) } }
       // A host that names no session reads the events of its own sessions only.
       if case .remote = origin, session == nil, sessions == nil {
-        sessions = entries.values.filter { origin.reaches($0.session.host) }.map(\.session.id)
+        sessions = entries.values.filter { origin.reaches($0.session.siteKey) }.map(\.session.id)
       }
       let limit = args["all"]?.bool == true ? Int.max : args["limit"]?.int ?? Event.defaultLimit
       let kinds = try args["kinds"].map { value in
@@ -992,7 +990,7 @@ public final class Service {
         try args["since"]?.int.map {
           try store.events(since: Int64($0), session: session, sessions: sessions, kinds: kinds, limit: limit)
         } ?? store.events(session: session, sessions: sessions, kinds: kinds, limit: limit, newest: true)
-      if case .remote(let host) = origin { events = events.map { event($0, shownTo: host) } }
+      if case .remote(let key) = origin { events = events.map { event($0, shownTo: key) } }
       return try JSON(encoding: args["full"]?.bool == true ? events : events.map(\.slimmed))
     case "screen":
       let id = try lookup(args)
@@ -1123,9 +1121,9 @@ public final class Service {
     let event: Event
     if let stamp {
       let stored = try store.append(
-        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.host)
+        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.host)
       guard let stored else { return nil }
-      lowerSpoolFloors(stamp.id, host: stamp.host)
+      lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
     } else {
       event = record(id, kind, payload)
@@ -1504,7 +1502,8 @@ public final class Service {
     throws
     -> SessionSummary
   {
-    let site = try remoteSite(host)
+    let key = SiteKey.host(host)
+    let site = try remoteSite(key)
     if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
     try queue.sync {
       let parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
@@ -1526,9 +1525,9 @@ public final class Service {
       try site.requireReady()
       throw error
     }
-    let read = try readSnapshot(onHost: host)
+    let read = try readSnapshot(onSite: key)
     return try queue.sync {
-      install(read, onHost: host)
+      install(read, onSite: key)
       let summary = try create(args, folder, origin: origin)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       return summary
@@ -1577,8 +1576,8 @@ public final class Service {
       created: nowMs())
     session.repo = folder.repo
     session.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-    if case .remote(let host) = origin, let parent = session.parent, entries[parent]?.session.host != host {
-      throw APIError("the parent \(parent) is not on \(host)")
+    if case .remote(let key) = origin, let parent = session.parent, entries[parent]?.session.siteKey != key {
+      throw APIError("the parent \(parent) is not on \(key.host)")
     }
     session.group = try groupOfNew(args.group, parent: session.parent)
     session.setStartModes(
@@ -2799,7 +2798,7 @@ public final class Service {
   /// Another session that runs in the session's folder at the session's site.
   func sharedSession(_ session: Session) -> String? {
     entries.values.first {
-      $0.session.id != session.id && $0.session.cwd == session.cwd && $0.session.host == session.host
+      $0.session.id != session.id && $0.session.cwd == session.cwd && $0.session.siteKey == session.siteKey
     }?.session.id
   }
 
@@ -3254,10 +3253,10 @@ public final class Service {
     } else if verdict.queuedTurn {
       out.reason = "starting with its queued message"
     }
-    if let host = s.host {
-      out.host = host
-      out.link = hostLinks[host]?.status.state
-      if let error = remoteSites[host]?.setupError { out.reason = error }
+    if let key = s.siteKey {
+      out.host = key.host
+      out.link = sites.link(key)?.status.state
+      if let error = sites.site(key)?.setupError { out.reason = error }
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal

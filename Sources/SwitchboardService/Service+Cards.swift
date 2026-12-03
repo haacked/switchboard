@@ -141,10 +141,10 @@ extension Service {
 
   private func answerGroupMessage(_ card: Card, _ args: JSON, origin: RequestOrigin) throws -> JSON {
     guard let message = card.send else { throw APIError("card \(card.id) has no project message") }
-    if case .remote(let host) = origin,
-      let off = message.targets.first(where: { entries[$0.id]?.session.host != host })
+    if case .remote(let key) = origin,
+      let off = message.targets.first(where: { entries[$0.id]?.session.siteKey != key })
     {
-      throw APIError("card \(card.id) sends to \(off.name), which is not on \(host)")
+      throw APIError("card \(card.id) sends to \(off.name), which is not on \(key.host)")
     }
     switch args["behavior"]?.string {
     case "allow": return try decideGroupMessage(card, message, send: true)

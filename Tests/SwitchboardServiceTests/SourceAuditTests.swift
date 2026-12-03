@@ -79,6 +79,8 @@ enum SourceAudit {
     Rule("snapshot.processes", bare + #"snapshot\.processes\b"#, under: service, allowed: snapshotReaders),
     Rule("machine(for:)", #"(?<![A-Za-z0-9_])machine\(for\b"#, under: service),
     Rule("machine(of:)", #"(?<![A-Za-z0-9_])machine\(of\b"#, under: service),
+    // `RemoteSite.openLink` is the one connect of a link, so a check there covers every connect.
+    Rule("link connect", #"\.connect\(\)"#, under: service, allowed: ["\(service)RemoteSite.swift"]),
     // Swift extensions hold no stored properties, so only `Service.swift` can give `Service` one.
     Rule("Service.host", #"\b(?:let|var)\s+host\s*:\s*TerminalHost\b"#, under: serviceFile),
     Rule("Service.git", #"\b(?:let|var)\s+git\s*:\s*String\b"#, under: serviceFile),
@@ -330,6 +332,15 @@ enum SourceAudit {
     #expect(exists == [SourceAudit.Finding(file: file, line: 1, rule: "Processes.exists(")])
     #expect(read == [SourceAudit.Finding(file: file, line: 1, rule: "ProcessTable.readLocal(")])
     #expect(SourceAudit.rules.filter { $0.allowed.contains(file) }.map(\.name) == ["realPath("])
+  }
+
+  @Test func aLinkConnectOutsideTheSiteFileFails() {
+    let line = "        site.link.connect()"
+    let file = "SwitchboardService/Service+Sites.swift"
+
+    #expect(
+      SourceAudit.scan(file: file, text: line) == [SourceAudit.Finding(file: file, line: 1, rule: "link connect")])
+    #expect(SourceAudit.scan(file: "SwitchboardService/RemoteSite.swift", text: line).isEmpty)
   }
 
   @Test func theProcessAndSnapshotRulesCoverOnlyTheService() {

@@ -234,7 +234,7 @@ private func classify(
   @Test func aRemoteHostsSocketIsRefused() throws {
     try withSessions { service in
       for caller in [Caller.inProcess, me] {
-        let outcome = classify(service, args(), origin: .remote("mini"), caller: caller)
+        let outcome = classify(service, args(), origin: .remote(.host("mini")), caller: caller)
 
         #expect(outcome.refused, "\(caller): \(outcome)")
       }
@@ -602,7 +602,7 @@ extension ScheduleScriptCallerTests {
         let card = openCard(service)
 
         try expectRefused(
-          answer(service, answerArgs(card), origin: .remote("mini"), caller: caller), service, card: card)
+          answer(service, answerArgs(card), origin: .remote(.host("mini")), caller: caller), service, card: card)
       }
     }
 
@@ -832,7 +832,7 @@ extension ScheduleScriptCallerTests {
     @Test(arguments: [Caller.inProcess, .client(pid: Int(getpid()))])
     func aRemoteHostIsRefused(_ caller: Caller) throws {
       try withSessions { service in
-        let outcome = check(service, answerArgs(), origin: .remote("mini"), caller: caller)
+        let outcome = check(service, answerArgs(), origin: .remote(.host("mini")), caller: caller)
 
         #expect(outcome.refused, "\(outcome)")
       }

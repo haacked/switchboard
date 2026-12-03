@@ -29,7 +29,8 @@ private func postedReply() throws -> JSON {
     session.started = true
     #expect(session.kind == .work)
     let data = try postedReply()
-    let stamp = HostEventStamp(id: try #require(HostEventID("00000001700000000000-4242-0001")), host: "mini", t: 2_000)
+    let stamp = HostEventStamp(
+      id: try #require(HostEventID("00000001700000000000-4242-0001")), site: .host("mini"), t: 2_000)
     return try service.queue.sync {
       service.entries["s1"] = Service.Entry(session: session)
       _ = service.record("s1", DraftReplies.postedEvent, data)

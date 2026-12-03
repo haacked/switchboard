@@ -217,7 +217,7 @@ private let sessions = [
 ]
 
 private func authorize(_ op: String, _ args: [String: JSON]) throws -> Request {
-  try HostScope.authorize(Request(op: op, args: .object(args)), host: "mini", sessions: sessions)
+  try HostScope.authorize(Request(op: op, args: .object(args)), site: .host("mini"), sessions: sessions)
 }
 
 /// Whether `body` throws an error whose text holds `text`, or any error when `text` is nil.

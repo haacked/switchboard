@@ -236,14 +236,14 @@ extension Service {
   /// A fresh read of the panes and processes at the session's site, which a removal installs before it stops
   /// anything. On a host, it throws when the read got no answer.
   func freshSnapshot(of session: Session) throws -> Snapshot? {
-    guard let host = session.host else { return buildSnapshot() }
-    return try readSnapshot(onHost: host)
+    guard let key = session.siteKey else { return buildSnapshot() }
+    return try readSnapshot(onSite: key)
   }
 
   /// Installs a snapshot from `freshSnapshot(of:)`. It runs on the state queue.
   func install(_ snapshot: Snapshot?, of session: Session) {
-    guard let host = session.host else { return install(snapshot) }
-    install(snapshot, onHost: host)
+    guard let key = session.siteKey else { return install(snapshot) }
+    install(snapshot, onSite: key)
   }
 
   /// Stops the session's claude before a removal that keeps the worktree. On a host, it refuses while the

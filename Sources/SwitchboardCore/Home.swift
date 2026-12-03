@@ -65,9 +65,9 @@ public struct Home: Sendable {
 
   /// The folder of the sockets that sbd listens on for its remote hosts.
   public var hostsFolder: String { "\(path)/hosts" }
-  /// The socket that sbd listens on for the requests of a remote host. An ssh forward connects the host's
+  /// The socket that sbd listens on for the requests of a remote site. An ssh forward connects the site's
   /// `~/.sb/sbd.sock` to it.
-  public func hostSocket(_ host: String) -> String { "\(hostsFolder)/\(host)/sbd.sock" }
+  public func hostSocket(_ site: SiteKey) -> String { "\(hostsFolder)/\(site.folder)/sbd.sock" }
 
   public func create() throws {
     try FileManager.default.createDirectory(

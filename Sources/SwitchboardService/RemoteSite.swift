@@ -158,6 +158,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   static let killGraceSeconds = 2.0
 
   var hostName: String? { name }
+  let key: SiteKey
   let machine: any Machine
   let link: HostLink
   let config: HostConfig
@@ -183,7 +184,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   private let setup = NSLock()
 
   /// `tap` wraps each machine that the site builds, below the one that supplies timeouts. Tests record through it.
-  init(link: HostLink, config: HostConfig, home: Home, tap: ((any Machine) -> any Machine)? = nil) {
+  init(key: SiteKey, link: HostLink, config: HostConfig, home: Home, tap: ((any Machine) -> any Machine)? = nil) {
+    self.key = key
     self.link = link
     self.config = config
     self.home = home
@@ -285,7 +287,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// `dropGraceSeconds`. A setup that ends because its connection dropped runs again on the next connection,
   /// until the deadline. A setup that `HostLink.disconnect()` ended throws, and the link stays disconnected.
   func awaitReady(seconds: Double) throws {
-    link.connect()
+    openLink(reason: .work)
     let deadline = Date().addingTimeInterval(seconds)
     while true {
       let status = link.status
@@ -300,7 +302,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
           // `disconnect()` also ends setup. The user closed that link, so it stays closed.
           guard waitToLeave(status.connection, until: wait), link.status.state != .disconnected else { throw error }
           // Only the service's tick polls the link, so the next connection starts here.
-          link.connect()
+          openLink(reason: .work)
           continue
         }
       }
@@ -311,6 +313,18 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       }
       Thread.sleep(forTimeInterval: 0.05)
     }
+  }
+
+  /// Why sbd opens a site's link: `user` for `sb host connect`, and `work` for a session or a request that
+  /// needs the site.
+  enum LinkReason {
+    case user
+    case work
+  }
+
+  /// Connects the link. Every connect that sbd makes goes through here.
+  func openLink(reason: LinkReason) {
+    link.connect()
   }
 
   private func hasLeft(_ connection: Int) -> Bool {
@@ -447,7 +461,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       throw unread("setup got no answer: \(error)")
     }
     guard r.status == 0 else { throw APIError("setup on \(name) failed: \(r.problem)") }
-    try link.forward(remote: BoxShim.socketPath(for: facts), local: home.hostSocket(name))
+    try link.forward(remote: BoxShim.socketPath(for: facts), local: home.hostSocket(key))
   }
 
   private func runSetup(epoch: Int) throws -> BoxFacts {

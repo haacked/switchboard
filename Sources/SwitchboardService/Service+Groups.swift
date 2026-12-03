@@ -293,10 +293,10 @@ extension Service {
           ? "\(session) is in no project. Name a project: sb project show <project>"
           : "\(session) is in no project")
     }
-    if case .remote(let host) = origin, let key = args["group"]?.string,
+    if case .remote(let site) = origin, let key = args["group"]?.string,
       (try? resolveRef(key, "project", [(own.id, own.name)])) == nil
     {
-      throw APIError("a request from \(host) reads only the project of the session that it names")
+      throw APIError("a request from \(site.host) reads only the project of the session that it names")
     }
     return groupSummary(own.id)
   }

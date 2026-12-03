@@ -219,7 +219,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     ]
     let config = layout.macConfig.merging(["hostWaitSeconds": 30]) { $1 }
     try withHostService(hosts: hosts, config: config) { service, _ in
-      let link = try #require(service.hostLinks["mini"])
+      let link = try #require(service.sites.link(.host("mini")))
       let before = link.status.state
       let extra: [String: JSON] =
         switch shape {

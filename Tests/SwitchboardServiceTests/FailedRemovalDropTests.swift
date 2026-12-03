@@ -25,7 +25,7 @@ final class FailedRemovalHarness {
   }
 
   deinit {
-    for link in service.hostLinks.values { link.disconnect() }
+    for link in service.sites.all.values.map(\.link) { link.disconnect() }
     try? FileManager.default.removeItem(atPath: home.path)
   }
 
@@ -371,7 +371,7 @@ enum KeptRemoval: String, CaseIterable, Sendable {
       _ = try h.service.store.append(Event(session: sessionId, t: nowMs(), kind: trigger.kind, data: trigger.data))
     }
     let restarted = try Service(home: h.home, sbPath: "/usr/bin/true")
-    defer { for link in restarted.hostLinks.values { link.disconnect() } }
+    defer { for link in restarted.sites.all.values.map(\.link) { link.disconnect() } }
 
     try restarted.load()
 
