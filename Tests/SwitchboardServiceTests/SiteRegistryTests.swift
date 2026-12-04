@@ -75,11 +75,12 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
     }
   }
 
-  /// A removed site's link has no other owner, so an open link would keep its box running.
+  /// A removed site's link has no other owner, so an open link would keep its box running. The site takes mini's
+  /// config, because a hogli site's link connects only while `coder list` shows its box running.
   @Test(.timeLimit(.minutes(1)))
   func removingASiteDisconnectsItsLink() throws {
     try withHostService(hosts: registryHosts) { service, _ in
-      let config = try #require(service.config.hosts["boxes"])
+      let config = try #require(service.config.hosts["mini"])
       let site = service.sites.add(key: boxKey, config: config, destination: LinkBench.destination)
       site.openLink(reason: .work)
       try #require(site.link.status.state != .disconnected)
@@ -87,6 +88,40 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
       service.sites.remove(boxKey)
 
       #expect(site.link.status.state == .disconnected)
+    }
+  }
+
+  /// An ssh connection to a stopped Coder box starts it, so a hogli site's link connects only while a read of
+  /// `coder list` from the last 30 s shows the box running.
+  @Test(.timeLimit(.minutes(1)))
+  func aHogliSiteConnectsOnlyWhileAFreshReadShowsItsBoxRunning() throws {
+    try withHostService(hosts: registryHosts) { service, _ in
+      let site = try #require(service.sites.site(.host("devbox")))
+      func listing(_ status: String) throws -> [CoderWorkspace] {
+        try CoderWorkspace.parse(
+          Data(
+            #"[{"id": "w-1", "name": "devbox-haacked", "owner_name": "haacked", "latest_build": {"build_number": 2, "transition": "start", "status": "\#(status)"}}]"#
+              .utf8))
+      }
+      func opens(_ read: CoderList.Read?) -> Bool {
+        if let read { service.coderList.keep(read) }
+        site.openLink(reason: .user)
+        defer { site.link.disconnect() }
+        return site.link.status.state != .disconnected
+      }
+      let now = nowMs()
+
+      let withoutARead = opens(nil)
+      let stale = opens(CoderList.Read(at: now - CoderList.freshMs, workspaces: try listing("running")))
+      let stopped = opens(CoderList.Read(at: now, workspaces: try listing("stopped")))
+      let failed = opens(CoderList.Read(at: now + 1, error: "coder list failed"))
+      let fresh = opens(CoderList.Read(at: now + 2, workspaces: try listing("running")))
+
+      #expect(!withoutARead)
+      #expect(!stale)
+      #expect(!stopped)
+      #expect(!failed)
+      #expect(fresh)
     }
   }
 

@@ -84,6 +84,16 @@ extension Service {
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) { return try startClaude(id, prompt: prompt, trigger: trigger) }
     _ = try requireStartable(id)
+    queueStart(id, trigger: trigger)
+    if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author) }
+    // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
+    if prompt != nil, author == .you, entries[id]?.session.kind == .operatorChat { entries[id]?.jumpedAt = nowMs() }
+    if entries[id].flatMap(liveStart)?.urgent == true { runQueuedStarts(now: nowMs()) }
+  }
+
+  /// Queues a start of the session's claude behind its site's other starts.
+  private func queueStart(_ id: String, trigger: LaunchTrigger) {
+    let host = entries[id]?.session.host
     if entries[id]?.queuedSince == nil {
       entries[id]?.queuedSince = nowMs()
       entries[id]?.queuedTrigger = trigger
@@ -94,10 +104,6 @@ extension Service {
       // The user now waits on the queued start, so the activity log records the user's trigger.
       entries[id]?.queuedTrigger = trigger
     }
-    if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author) }
-    // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
-    if prompt != nil, author == .you, entries[id]?.session.kind == .operatorChat { entries[id]?.jumpedAt = nowMs() }
-    if entries[id].flatMap(liveStart)?.urgent == true { runQueuedStarts(now: nowMs()) }
   }
 
   /// Runs each site's live plan: it starts the queued starts that have a slot
@@ -208,16 +214,24 @@ extension Service {
   /// it launches, so the session opened before it loses its protection, and
   /// this launch may stop it to make room. It refuses a session that can't
   /// start before it records anything. A paused session only records the view.
+  /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
+  /// runs and the reconcile reads the site.
   func openSession(_ id: String) throws {
     let paused = entries[id].flatMap { Pause.blocker($0.session) } != nil
     let stopped = claudeState(id) == .stopped && !paused
+    let held = claudeState(id) == .unknown && !paused && boxHoldsStart(id)
     if stopped { _ = try requireStartable(id) }
+    if held, let refusal = beingDeletedRefusal(id) { throw refusal }
     let now = nowMs()
     entries[id]?.lastViewed = now
     entries[id]?.lastOpened = now
-    guard stopped else { return }
+    guard stopped || held else { return }
     entries[id]?.jumpedAt = now
-    try launch(id, prompt: nil, trigger: .open)
+    if held {
+      queueStart(id, trigger: .open)
+    } else {
+      try launch(id, prompt: nil, trigger: .open)
+    }
   }
 
   /// Sets the cap when the request names `cap`, removes it when the request says `unlimited`, and returns the

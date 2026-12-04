@@ -266,6 +266,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Set from a `link_down` until the next `link_up`: sbd can't read the session's host, so the events that
   /// would update these facts are not arriving.
   public var unread: UnreadHost?
+  /// What the last `box` event says about the devbox of the session's host, until `link_up` or the next `box`.
+  public var box: Box<BoxFact>?
   /// The artifacts that the session published, in first-publish order.
   public var artifacts: [SessionArtifact] = []
   /// The links of known kinds that sbd found in the session's prompts and sent Slack messages, in first-sighting
@@ -501,6 +503,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "link_up":
       unread = nil
+      box = nil
+    case "box":
+      box = BoxFact(d).map(Box.init)
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
       if let reply = d["lastReply"]?.string, reply != lastReply {
@@ -806,6 +811,9 @@ public enum Attention {
     if session.kind == .operator { return operatorRules(session, facts, now: now) }
     if let verdict = followupVerdict(session) { return verdict }
     if let verdict = docketVerdict(session, facts) { return verdict }
+    if let box = facts.box, let host = session.host {
+      return boxVerdict(session, facts, box.value, host: host, now: now, stateOf: stateOf)
+    }
     if let unread = facts.unread { return unreadVerdict(session, facts, unread, stateOf: stateOf) }
     let ask = askVerdict(facts.operatorItems)
     // An ask outranks a card that doesn't block, which a conversation's Inbox would not show (Decision 55 in the
@@ -876,6 +884,19 @@ public enum Attention {
       return Verdict(state: .working, reason: oneLine("\(tool.summary) (\(minutes(now - tool.since)))"))
     }
     return Verdict(state: .working, reason: "working (\(minutes(now - (facts.turnStarted ?? now))))")
+  }
+
+  /// The verdict while the session's host's devbox keeps it from its host. A box that sbd gave up on is Needs you.
+  /// Otherwise the session keeps the state that the rules give without the box, and the box gives the reason.
+  private static func boxVerdict(
+    _ session: Session, _ facts: SessionFacts, _ box: BoxFact, host: String, now: Int64,
+    stateOf: (String) -> AttentionState?
+  ) -> Verdict {
+    let reason = box.reason(host: host, now: now)
+    if box.state == .failed { return Verdict(state: .needsYou, reason: reason) }
+    var rest = facts
+    rest.box = nil
+    return Verdict(state: rules(session, rest, now: now, stateOf: stateOf).state, reason: reason)
   }
 
   /// The verdict of a session whose host sbd can't read: the state that the session had when the link

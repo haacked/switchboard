@@ -293,7 +293,8 @@ extension Service {
 
   // MARK: link_up
 
-  /// Step 4: reads the panes and processes, then records `link_up` for each session that a `link_down` froze,
+  /// Step 4: reads the panes and processes, then records `link_up` for each session that a `link_down` froze or a
+  /// `box` event holds,
   /// installs the read, and delivers the queued messages of each running claude. It throws, and changes
   /// nothing, unless the link is still on the connection that every step ran on.
   private func finishReconcile(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts) throws {
@@ -309,7 +310,9 @@ extension Service {
       reconcileFailures[key] = nil
       site.noteReconcile(failure: nil, on: facts.epoch)
       let ids = entries.values.filter { $0.session.siteKey == key }.map(\.session.id).sorted()
-      for id in ids where entries[id]?.facts.unread != nil { record(id, "link_up", ["host": .string(host)]) }
+      for id in ids where entries[id]?.facts.unread != nil || entries[id]?.facts.box != nil {
+        record(id, "link_up", ["host": .string(host)])
+      }
       install(read, onSite: key)
       for id in ids {
         if case .running = claudeState(id) { deliverPending(id, after: 0) }

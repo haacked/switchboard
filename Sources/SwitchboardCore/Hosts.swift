@@ -194,7 +194,7 @@ public struct HostConfig: Codable, Equatable, Sendable {
 public enum LinkState: String, Codable, Sendable { case disconnected, connecting, connected, unreachable }
 
 /// One row of `sb host ls`. A host with no link has no `link`, `since`, or `failures`, and only
-/// an invalid host has a `problem`.
+/// an invalid host has a `problem`. Only a shared hogli host has a `box`.
 public struct HostStatus: Codable, Equatable, Sendable {
   public var name: String
   public var kind: String?
@@ -205,10 +205,13 @@ public struct HostStatus: Codable, Equatable, Sendable {
   public var retryAt: Int64?
   public var error: String?
   public var problem: String?
+  /// A shared hogli host's devbox: Coder's `latest_build.status`, `absent` when `coder list` lists no such
+  /// workspace, or `unread` when `coder list` failed, with its error in `error`. It is nil before sbd's first read.
+  public var box: String?
 
   public init(
     name: String, kind: String? = nil, destination: String? = nil, link: LinkState? = nil, since: Int64? = nil,
-    failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil
+    failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil, box: String? = nil
   ) {
     self.name = name
     self.kind = kind
@@ -219,6 +222,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
     self.retryAt = retryAt
     self.error = error
     self.problem = problem
+    self.box = box
   }
 }
 

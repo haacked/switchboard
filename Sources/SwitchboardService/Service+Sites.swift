@@ -164,9 +164,13 @@ extension Service {
 
   /// Connects the session's host, waits up to `Config.hostWaitSeconds` for its site to be ready, and then runs
   /// the reconcile unless it finished on this connection. It throws the reason when the host is still not ready
-  /// or the reconcile did not finish, and does nothing for a session on this Mac. It runs off the state queue.
+  /// or the reconcile did not finish, and does nothing for a session on this Mac. A hogli site whose box is not
+  /// running throws the box's reason at once and does not start the box. It runs off the state queue.
   func awaitSite(_ site: any SessionSite) throws {
     if let remote = site as? RemoteSite {
+      if let hold = try boxHold(remote, starts: false) {
+        throw HostUnread(hostName: remote.config.name, why: hold.refusal(host: remote.config.name, now: nowMs()))
+      }
       try remote.awaitReady(seconds: config.hostWaitSeconds)
       // A site reconciled on this connection skips the site's queue, so a request never waits behind a spool cut.
       if let reconciles = sites.queue(remote.key),

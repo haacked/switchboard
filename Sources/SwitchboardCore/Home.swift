@@ -156,6 +156,11 @@ public struct Config: Codable, Equatable, Sendable {
   public var mcpServers: [String: MCPServer] = [:]
   /// The ssh command for links to remote hosts. A test points it at a stub.
   public var ssh = "ssh"
+  /// The coder command that reads a hogli host's devbox. The default is the binary that hogli keeps, whose version matches
+  /// the Coder server.
+  public var coder = "~/.hogli/bin/coder"
+  /// The hogli command that starts a hogli host's devbox.
+  public var hogli = "hogli"
   /// The valid remote hosts, by name.
   public var hosts: [String: HostConfig] = [:]
   /// The invalid entries of `hosts` in config.json, by name. It is not read from or written to
@@ -232,7 +237,7 @@ public struct Config: Codable, Equatable, Sendable {
       claudeArgs,
       autoMode, openShell, env
     case testClock, machineLog, hostWaitSeconds, pasteSettleSeconds, stopWaitSeconds, reviewTimeoutSeconds, mcpServers,
-      ssh, hosts, repos, repoRoots, branchPrefix, followupsFile,
+      ssh, coder, hogli, hosts, repos, repoRoots, branchPrefix, followupsFile,
       cleanupDeletes, supacode, removalDelaySeconds, removeDoneAfterDays, conversationHintTokens
     case claudeConfigDirs, codexHomes, github, gitlab, depot, argocd, trunk, snapshotEvery, triage, autoContinue, usage,
       docket,
@@ -311,6 +316,8 @@ public struct Config: Codable, Equatable, Sendable {
       }
     }
     ssh = try c.decodeIfPresent(String.self, forKey: .ssh) ?? d.ssh
+    coder = try c.decodeIfPresent(String.self, forKey: .coder) ?? d.coder
+    hogli = try c.decodeIfPresent(String.self, forKey: .hogli) ?? d.hogli
     // An invalid host is left out and listed in `invalidHosts`. Throwing would make sbd ignore
     // all of config.json.
     switch try c.decodeIfPresent(JSON.self, forKey: .hosts) {

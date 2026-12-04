@@ -165,6 +165,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   private var name: String { config.name }
   private let home: Home
   private let tap: ((any Machine) -> any Machine)?
+  /// The read of `coder list` that a hogli site checks before its link connects.
+  private let coderList: CoderList?
 
   private struct Ready {
     var facts: BoxFacts
@@ -184,11 +186,15 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   private let setup = NSLock()
 
   /// `tap` wraps each machine that the site builds, below the one that supplies timeouts. Tests record through it.
-  init(key: SiteKey, link: HostLink, config: HostConfig, home: Home, tap: ((any Machine) -> any Machine)? = nil) {
+  init(
+    key: SiteKey, link: HostLink, config: HostConfig, home: Home, coderList: CoderList? = nil,
+    tap: ((any Machine) -> any Machine)? = nil
+  ) {
     self.key = key
     self.link = link
     self.config = config
     self.home = home
+    self.coderList = coderList
     self.tap = tap
     self.machine = RemoteSite.timed(link, check: nil, tap: tap)
   }
@@ -322,9 +328,25 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     case work
   }
 
-  /// Connects the link. Every connect that sbd makes goes through here.
+  /// Connects the link unless `mayConnect` is false. Every connect that sbd makes goes through here.
   func openLink(reason: LinkReason) {
-    link.connect()
+    if mayConnect { link.connect() }
+  }
+
+  /// Whether the link may start an ssh attempt. An ssh site always may. A hogli site may only while a read of
+  /// `coder list` from the last `CoderList.freshMs` shows its box running, because an ssh connection to a stopped
+  /// box would start it.
+  var mayConnect: Bool {
+    guard config.kind == .hogli else { return true }
+    guard let coderList, let workspace = config.workspace else { return false }
+    return coderList.showsRunning(workspace, now: nowMs())
+  }
+
+  /// Polls the link. An unreachable link starts its next attempt only when `mayConnect` allows it. An attempt in
+  /// progress still times out.
+  func pollLink(now: Int64) {
+    if link.status.state == .unreachable, !mayConnect { return }
+    link.poll(now: now)
   }
 
   private func hasLeft(_ connection: Int) -> Bool {

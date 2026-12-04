@@ -13,12 +13,15 @@ final class SiteRegistry: @unchecked Sendable {
 
   private let ssh: String
   private let home: Home
+  /// The read of `coder list` that each hogli site's link checks before it connects.
+  private let coderList: CoderList
   private let lock = NSLock()
   private var slots: [SiteKey: Slot] = [:]
 
-  init(ssh: String, home: Home) {
+  init(ssh: String, home: Home, coderList: CoderList) {
     self.ssh = ssh
     self.home = home
+    self.coderList = coderList
   }
 
   var keys: [SiteKey] { lock.withLock { Array(slots.keys) } }
@@ -34,13 +37,18 @@ final class SiteRegistry: @unchecked Sendable {
   func queue(_ key: SiteKey) -> DispatchQueue? { lock.withLock { slots[key]?.queue } }
 
   /// Adds a site for `key` whose link reaches `destination` over ssh, and returns it. The link starts
-  /// disconnected, because an open ssh connection wakes a stopped devbox and keeps it running. A key that the
-  /// registry holds keeps its site, and the call returns that site.
+  /// disconnected, because an open ssh connection wakes a stopped devbox and keeps it running. A hogli site's ssh
+  /// runs with CODER_SSH_DISABLE_AUTOSTART=true, so coder ssh never starts its box. A key that the registry holds
+  /// keeps its site, and the call returns that site.
   @discardableResult
   func add(key: SiteKey, config: HostConfig, destination: String) -> RemoteSite {
-    let link = HostLink(config: config, destination: destination, ssh: ssh, home: home, now: { nowMs() })
+    let environment =
+      config.kind == .hogli
+      ? ProcessInfo.processInfo.environment.merging(["CODER_SSH_DISABLE_AUTOSTART": "true"]) { $1 } : nil
+    let link = HostLink(
+      config: config, destination: destination, ssh: ssh, home: home, environment: environment, now: { nowMs() })
     let made = Slot(
-      site: RemoteSite(key: key, link: link, config: config, home: home),
+      site: RemoteSite(key: key, link: link, config: config, home: home, coderList: coderList),
       queue: DispatchQueue(label: "sbd.host.\(key.folder)"), listener: nil)
     return lock.withLock {
       if let held = slots[key] { return held.site }

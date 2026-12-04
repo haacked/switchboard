@@ -155,7 +155,10 @@ final class Instance {
       // The stub draws its prompt box once, right after SessionStart, and never redraws it. So a message that waits
       // for claude's SessionStart does not wait out 1.5 s.
       "pasteSettleSeconds": .number(Instance.pasteSettleSeconds),
+      // No test runs the real coder or hogli. The stubs refuse to run without the folder that this init creates.
+      "coder": .string(Instance.coderStub), "hogli": .string(Instance.hogliStub),
     ]
+    try FileManager.default.createDirectory(atPath: "\(path)/coder-stub", withIntermediateDirectories: true)
     try JSON.object(config.merging(extra) { $1 }).text.write(toFile: home.config, atomically: true, encoding: .utf8)
     FileManager.default.createFile(atPath: home.log, contents: nil)
     client = Client(home: home)
@@ -688,6 +691,132 @@ extension Instance {
     let pid = try #require(try sshStubPid(destination))
     kill(pid, SIGKILL)
     return pid
+  }
+}
+
+/// Hogli hosts, whose box sbd reads with Fixtures/coder-stub and starts with Fixtures/hogli-stub. Both stubs keep
+/// their state in `$SB_HOME/coder-stub/state.json`, and Fixtures/ssh-stub reads it for a `coder.<workspace>`
+/// destination.
+extension Instance {
+  static let coderStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/coder-stub").path
+  static let hogliStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/hogli-stub").path
+
+  /// The Coder user that the stubs answer for when a test sets no other.
+  static let coderUser = "tester"
+
+  /// The host name that `remoteHogli` gives its shared hogli host.
+  static let hogliHostName = "devbox"
+
+  /// Where the stubs keep their state, logs, and fault files.
+  var coderStubFolder: String { "\(home.path)/coder-stub" }
+
+  /// A workspace of the stubs' state. A running workspace has one agent and any other has none, unless `agents`
+  /// says otherwise. The transition is stop for stopped and stopping, delete for deleting and deleted, and start
+  /// otherwise.
+  static func coderWorkspace(
+    _ status: String, build: Int = 1, agents: Int? = nil, transition: String? = nil, id: String? = nil,
+    owner: String? = nil
+  ) -> JSON {
+    let defaultTransition =
+      switch status {
+      case "stopped", "stopping": "stop"
+      case "deleting", "deleted": "delete"
+      default: "start"
+      }
+    var workspace: [String: JSON] = [
+      "id": .string(id ?? UUID().uuidString.lowercased()), "status": .string(status),
+      "transition": .string(transition ?? defaultTransition), "build_number": .number(Double(build)),
+      "agents": .number(Double(agents ?? (status == "running" ? 1 : 0))),
+    ]
+    if let owner { workspace["owner"] = .string(owner) }
+    return .object(workspace)
+  }
+
+  /// The stubs' state with these workspaces, by name.
+  static func coderStateListing(_ workspaces: [String: JSON], user: String = coderUser) -> JSON {
+    ["user": .string(user), "workspaces": .object(workspaces)]
+  }
+
+  func setCoderState(_ state: JSON) throws {
+    try FileManager.default.createDirectory(atPath: coderStubFolder, withIntermediateDirectories: true)
+    try state.text.write(toFile: "\(coderStubFolder)/state.json", atomically: true, encoding: .utf8)
+  }
+
+  /// The stubs' state, or the empty state for the default user before a test or a stub wrote one.
+  func coderState() -> JSON {
+    (try? String(contentsOfFile: "\(coderStubFolder)/state.json", encoding: .utf8)).flatMap(JSON.parse)
+      ?? Instance.coderStateListing([:])
+  }
+
+  /// Sets one workspace of the stubs' state. nil removes it, so `coder list` no longer lists it.
+  func setCoderWorkspace(_ name: String, _ workspace: JSON?) throws {
+    var state = coderState().object ?? [:]
+    var workspaces = state["workspaces"]?.object ?? [:]
+    workspaces[name] = workspace
+    state["workspaces"] = .object(workspaces)
+    try setCoderState(.object(state))
+  }
+
+  /// The status of the workspace in the stubs' state, or nil when the state does not list it.
+  func coderStatus(_ name: String) -> String? { coderState()["workspaces"]?[name]?["status"]?.string }
+
+  /// The arguments of each run of coder-stub, oldest first.
+  func coderLog() -> [[String]] { argvLines("\(coderStubFolder)/log") }
+
+  /// The arguments of each run of hogli-stub, oldest first.
+  func hogliLog() -> [[String]] { argvLines("\(coderStubFolder)/hogli.log") }
+
+  private func argvLines(_ path: String) -> [[String]] {
+    let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    return text.split(separator: "\n").map { JSON.parse(String($0))?.array?.compactMap(\.string) ?? [] }
+  }
+
+  /// Writes a fault file of the stubs, such as `list.error` or `start.error`.
+  func setBoxTool(_ file: String, _ text: String = "") throws {
+    try text.write(toFile: "\(coderStubFolder)/\(file)", atomically: true, encoding: .utf8)
+  }
+
+  func clearBoxTool(_ file: String) throws {
+    try FileManager.default.removeItem(atPath: "\(coderStubFolder)/\(file)")
+  }
+
+  /// Makes each run of the stub command, such as `start` or `list`, wait at a FIFO until `openBoxGate`. hogli-stub
+  /// marks the workspace starting before it waits.
+  func holdBoxTool(_ command: String) throws {
+    guard mkfifo("\(coderStubFolder)/\(command).gate", 0o600) == 0 else {
+      throw TestError(description: "mkfifo failed")
+    }
+  }
+
+  /// Lets one held run go on. Opening the FIFO blocks until a stub opens it, so a test calls this only once the
+  /// stub's log shows the run.
+  func openBoxGate(_ command: String) throws {
+    let writer = try #require(FileHandle(forWritingAtPath: "\(coderStubFolder)/\(command).gate"))
+    writer.write(Data("go\n".utf8))
+    try writer.close()
+  }
+
+  /// A config.json `hosts` entry for a shared hogli host whose claude is the claude stub and whose panes run
+  /// /bin/sh.
+  static func hogliHost(_ workspace: String = "devbox-\(coderUser)", _ extra: [String: JSON] = [:]) -> JSON {
+    let host: [String: JSON] = [
+      "kind": "hogli", "workspace": .string(workspace), "claude": .string(stub), "shell": "/bin/sh",
+    ]
+    return .object(host.merging(extra) { $1 })
+  }
+
+  /// A sbd with the shared hogli host `devbox` on `workspace`, the stubs as its ssh, coder, and hogli, and the
+  /// Mac's machine log on. The stubs' state lists `workspace` as `box`, or leaves it out when `box` is nil.
+  static func remoteHogli(
+    workspace: String = "devbox-\(coderUser)", box: JSON? = coderWorkspace("running"),
+    host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
+    startingSbd: Bool = true
+  ) throws -> Instance {
+    let sbd = try unstartedRemote(config: settings)
+    try sbd.set("hosts", to: .object([hogliHostName: hogliHost(workspace, extra)].merging(more) { $1 }))
+    try sbd.setCoderState(coderStateListing(box.map { [workspace: $0] } ?? [:]))
+    if startingSbd { try sbd.startSbd() }
+    return sbd
   }
 }
 

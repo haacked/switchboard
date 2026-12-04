@@ -48,7 +48,7 @@ signal(SIGPIPE, SIG_IGN)
 let service: Service
 let server: Server
 do {
-  service = try Service(home: home, sbPath: siblingExecutable("sb"))
+  service = try Service(home: home, sbPath: siblingExecutable("sb"), boxTools: BoxTools.real)
   let loadStart = Date()
   try service.load()
   logLine(String(format: "loaded the sessions in %.1f s", Date().timeIntervalSince(loadStart)))

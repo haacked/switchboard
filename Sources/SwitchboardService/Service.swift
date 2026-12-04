@@ -312,6 +312,12 @@ public final class Service {
   var mcp: [SharedServer] = []
   /// The remote sites: each one's link, site, reconcile queue, and listener, by site key.
   let sites: SiteRegistry
+  /// The coder and hogli commands that read and start the hogli hosts' devboxes.
+  let boxTools: BoxTools
+  /// The last read of `coder list`, which every hogli site shares.
+  let coderList = CoderList()
+  /// Each hogli site's starts of its box: hogli in flight, an ask for the link, and the retry schedule.
+  var boxStarts: [SiteKey: BoxStart] = [:]
   /// The last answered snapshot of each site. A session reads it only on the connection that answered it.
   var remoteSnapshots: [SiteKey: Snapshot] = [:]
   /// When sbd last started or killed a pane at each site. An older snapshot can't replace the site's.
@@ -426,9 +432,11 @@ public final class Service {
     case unknown
   }
 
-  public init(home: Home, sbPath: String) throws {
+  /// `boxTools` makes the coder and hogli tools from the config. Only sbd's main passes the real ones.
+  public init(home: Home, sbPath: String, boxTools: (Config) -> BoxTools = { _ in .refusing }) throws {
     self.home = home
     self.config = home.loadConfig()
+    self.boxTools = boxTools(config)
     self.store = try Store(path: home.database)
     self.mac = try MacSite(home: home, config: config)
     self.sbPath = sbPath
@@ -440,7 +448,7 @@ public final class Service {
     self.removeDoneAfterDays = config.removeDoneAfterDays
     self.managerModel = config.manager.model
     self.issueSettings = config.issues
-    self.sites = SiteRegistry(ssh: findExecutable(config.ssh) ?? config.ssh, home: home)
+    self.sites = SiteRegistry(ssh: findExecutable(config.ssh) ?? config.ssh, home: home, coderList: coderList)
     for (name, host) in config.hosts {
       guard let destination = host.sshDestination else { continue }
       sites.add(key: .host(name), config: host, destination: destination)
@@ -612,6 +620,8 @@ public final class Service {
       return .success(try slashCommands(request.args))
     case "rm":
       return .success(try remove(request.args, caller: caller))
+    case "host-connect":
+      return .success(try hostConnect(request.args))
     case "manager-end":
       return .success(try managerEnd(request.args, caller: caller))
     case "cleanup":
@@ -840,16 +850,17 @@ public final class Service {
 
   /// For a request that acts on a session on a host: waits for the host, then reads its panes and processes.
   /// It throws the reason when the host is not ready or the read got no answer. A `send` does not fail then,
-  /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. A `screen` reads no
+  /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. Nor does an `open` on a
+  /// hogli site whose link is not connected, which queues its start until the box runs. A `screen` reads no
   /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. It runs off
   /// the state queue.
   private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (key: SiteKey, site: any SessionSite)? = queue.sync {
+    let found: (id: String, key: SiteKey, site: any SessionSite)? = queue.sync {
       guard let id = try? lookup(request.args), let session = entries[id]?.session, let key = session.siteKey else {
         return nil
       }
-      return (key, site(for: session))
+      return (id, key, site(for: session))
     }
     guard let found else { return nil }
     do {
@@ -857,7 +868,8 @@ public final class Service {
       if request.op == "screen" { return nil }
       return (found.key, try readSnapshot(onSite: found.key))
     } catch {
-      guard request.op == "send" else { throw error }
+      let queues = request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
+      guard queues else { throw error }
       return (found.key, nil)
     }
   }
@@ -1012,7 +1024,7 @@ public final class Service {
       return try accountRequest(op, args)
     case "mcp":
       return try JSON(encoding: mcpStatus())
-    case "hosts", "host-connect", "host-disconnect":
+    case "hosts", "host-disconnect":
       return try hostRequest(op, args)
     case "snapshots":
       return try snapshotRequest(args)
@@ -1552,7 +1564,7 @@ public final class Service {
     let site = try remoteSite(key)
     if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
     try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
-    try awaitSite(site)
+    try awaitSiteToStart(site)
     var args = args
     args.path = try site.expand(args.path)
     guard args.path.hasPrefix("/") else {
@@ -3133,6 +3145,7 @@ public final class Service {
       install(fresh)
       let now = nowMs()
       superviseMCPServers(now: now)
+      superviseBoxes(now: now)
       superviseHosts(now: now)
       superviseSites(now: now)
       closeExitedShells()
@@ -3372,7 +3385,8 @@ public final class Service {
     out.pr?.mergeMethod = facts.mergeMethod
     if verdict.state == .readyToMerge, let since = facts.readyToMergeSince { out.since = since }
     if e.queuedSince != nil {
-      out.reason = queuedReason(id, onHost: e.session.host)
+      // The box's reason says why the start waits, and the place in line does not.
+      if facts.box == nil { out.reason = queuedReason(id, onHost: e.session.host) }
       out.queued = true
     } else if verdict.queuedTurn {
       out.reason = "starting with its queued message"

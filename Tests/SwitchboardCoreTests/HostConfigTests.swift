@@ -419,6 +419,45 @@ private func broken(_ label: String, _ base: [String: JSON], _ changes: [String:
     #expect(c.ssh == "/tmp/ssh-stub")
   }
 
+  @Test func configDefaultsToHoglisCoderAndToHogliOnThePath() throws {
+    let c = try JSONCoding.decode(Config.self, from: "{}")
+
+    #expect(c.coder == "~/.hogli/bin/coder")
+    #expect(c.hogli == "hogli")
+    #expect(Config().coder == "~/.hogli/bin/coder")
+    #expect(Config().hogli == "hogli")
+  }
+
+  @Test func configReadsTheCoderAndHogliCommands() throws {
+    let c = try JSONCoding.decode(
+      Config.self, from: #"{"coder": "/tmp/coder-stub", "hogli": "~/dev/posthog/posthog/bin/hogli"}"#)
+
+    #expect(c.coder == "/tmp/coder-stub")
+    #expect(c.hogli == "~/dev/posthog/posthog/bin/hogli")
+  }
+
+  @Test func configKeepsTheOtherToolWhenOnlyOneIsSet() throws {
+    let coder = try JSONCoding.decode(Config.self, from: #"{"coder": "/tmp/coder-stub"}"#)
+    let hogli = try JSONCoding.decode(Config.self, from: #"{"hogli": "/tmp/hogli-stub"}"#)
+
+    #expect(coder.hogli == "hogli")
+    #expect(hogli.coder == "~/.hogli/bin/coder")
+  }
+
+  @Test func theEncodedConfigHoldsCoderAndHogli() throws {
+    let defaults = try #require(JSON.parse(try JSONCoding.encode(Config()))?.object)
+    let set = try JSONCoding.decode(Config.self, from: #"{"coder": "/tmp/coder-stub", "hogli": "/tmp/hogli-stub"}"#)
+
+    let encoded = try #require(JSON.parse(try JSONCoding.encode(set))?.object)
+    let again = try JSONCoding.decode(Config.self, from: try JSONCoding.encode(set))
+
+    #expect(defaults["coder"] == "~/.hogli/bin/coder")
+    #expect(defaults["hogli"] == "hogli")
+    #expect(encoded["coder"] == "/tmp/coder-stub")
+    #expect(encoded["hogli"] == "/tmp/hogli-stub")
+    #expect(again == set)
+  }
+
   @Test func anInvalidHostLeavesTheOtherHostsAndTheRestOfTheConfig() throws {
     let c = try JSONCoding.decode(
       Config.self,

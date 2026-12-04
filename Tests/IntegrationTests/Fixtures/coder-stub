@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""A stand-in for coder in sbd's tests. It never reaches a Coder server.
+
+Usage:
+  coder-stub list -o json [--search <query>]
+  coder-stub users show me -o json
+  coder-stub whoami
+  coder-stub delete <workspace> --yes
+
+It refuses to run unless SB_HOME is set and holds a coder-stub folder, so a test
+that forgets to isolate its home never reads or writes a real one. It keeps its
+files in $SB_HOME/coder-stub, which it shares with hogli-stub and ssh-stub:
+
+  state.json      {"user": <name>, "workspaces": {<name>: {"id", "status",
+                  "transition", "build_number", "agents", "owner"?}}}. "agents"
+                  is a count or a list of agent objects. "owner" defaults to
+                  "user". A missing file is user "tester" with no workspaces.
+  log             one line per run: a JSON array of the run's arguments
+  <command>.gate  while it is a FIFO, the run reads one line from it before it
+                  answers, so a test can keep the call running
+  list.error      `list` prints its text to stderr and exits 1
+  list.garbage    `list` prints its text in place of JSON and exits 0
+  whoami.error    `whoami` and `users show me` print its text to stderr and exit 1
+  delete.error    `delete` prints its text to stderr and exits 1
+
+`list` prints each workspace of the user in the shape of `coder list -o json`:
+id, name, owner_name, and latest_build with build_number, transition, status,
+job.status, and resources[].agents[]. A workspace with no agent lists no
+resource with agents, as a stopped box does. `delete` removes the workspace.
+"""
+import json
+import os
+import stat
+import sys
+
+home = os.environ.get("SB_HOME", "")
+folder = os.path.join(home, "coder-stub")
+if not home or not os.path.isdir(folder):
+    sys.stderr.write("coder-stub: needs SB_HOME with a coder-stub folder\n")
+    sys.exit(3)
+state_path = os.path.join(folder, "state.json")
+
+
+def append_log(argv):
+    fd = os.open(os.path.join(folder, "log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, (json.dumps(argv) + "\n").encode())
+    finally:
+        os.close(fd)
+
+
+def load():
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        state = {}
+    state.setdefault("user", "tester")
+    state.setdefault("workspaces", {})
+    return state
+
+
+def save(state):
+    with open(state_path + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(state_path + ".tmp", state_path)
+
+
+def fault(name):
+    path = os.path.join(folder, name)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return f.read()
+
+
+def gate(command):
+    path = os.path.join(folder, command + ".gate")
+    try:
+        if stat.S_ISFIFO(os.stat(path).st_mode):
+            with open(path) as f:
+                f.readline()
+    except FileNotFoundError:
+        pass
+
+
+def fail(message, status=1):
+    sys.stderr.write(message if message.endswith("\n") else message + "\n")
+    sys.exit(status)
+
+
+JOB_STATUS = {
+    "running": "succeeded",
+    "stopped": "succeeded",
+    "deleted": "succeeded",
+    "failed": "failed",
+    "canceled": "canceled",
+    "canceling": "canceling",
+    "pending": "pending",
+}
+
+
+def agents_of(workspace):
+    agents = workspace.get("agents", 0)
+    if isinstance(agents, list):
+        return agents
+    return [
+        {"id": f"agent-{i}", "name": "main", "status": "connected", "lifecycle_state": "ready"}
+        for i in range(int(agents))
+    ]
+
+
+def listed(name, workspace, user):
+    status = workspace.get("status", "stopped")
+    agents = agents_of(workspace)
+    resources = [{"name": "volume", "type": "aws_ebs_volume"}]
+    if agents:
+        resources.append({"name": "workspace", "type": "aws_instance", "agents": agents})
+    return {
+        "id": workspace.get("id", ""),
+        "name": name,
+        "owner_name": workspace.get("owner", user),
+        "template_name": "devbox",
+        "latest_build": {
+            "build_number": workspace.get("build_number", 1),
+            "transition": workspace.get("transition", "start"),
+            "status": status,
+            "job": {"status": JOB_STATUS.get(status, "running")},
+            "resources": resources,
+        },
+    }
+
+
+def wants_json(args):
+    for i, arg in enumerate(args):
+        if arg in ("-o", "--output") and i + 1 < len(args) and args[i + 1] == "json":
+            return True
+        if arg == "--output=json":
+            return True
+    return False
+
+
+argv = sys.argv[1:]
+append_log(argv)
+command = argv[0] if argv else ""
+
+if command == "list":
+    gate("list")
+    error = fault("list.error")
+    if error is not None:
+        fail(error)
+    garbage = fault("list.garbage")
+    if garbage is not None:
+        sys.stdout.write(garbage)
+        sys.exit(0)
+    if not wants_json(argv[1:]):
+        fail("coder-stub: list answers only -o json", 2)
+    state = load()
+    user = state["user"]
+    rows = [
+        listed(name, workspace, user)
+        for name, workspace in sorted(state["workspaces"].items())
+        if workspace.get("owner", user) == user
+    ]
+    print(json.dumps(rows))
+    sys.exit(0)
+
+if argv[:3] == ["users", "show", "me"]:
+    gate("me")
+    error = fault("whoami.error")
+    if error is not None:
+        fail(error)
+    if not wants_json(argv[3:]):
+        fail("coder-stub: users show me answers only -o json", 2)
+    user = load()["user"]
+    print(json.dumps({"id": f"user-{user}", "username": user, "email": f"{user}@example.test"}))
+    sys.exit(0)
+
+if command == "whoami":
+    gate("whoami")
+    error = fault("whoami.error")
+    if error is not None:
+        fail(error)
+    print(f"Coder is running at https://coder.example.test/, You're authenticated as {load()['user']} !")
+    sys.exit(0)
+
+if command == "delete":
+    gate("delete")
+    if len(argv) != 3 or "--yes" not in argv[1:]:
+        fail("coder-stub: delete needs <workspace> --yes", 2)
+    name = argv[2] if argv[1] == "--yes" else argv[1]
+    error = fault("delete.error")
+    if error is not None:
+        fail(error)
+    state = load()
+    if name not in state["workspaces"]:
+        fail(f'error: Resource not found or you do not have access to this resource: workspace "{name}"')
+    del state["workspaces"][name]
+    save(state)
+    print(f"The {name} workspace has been deleted")
+    sys.exit(0)
+
+fail(f"coder-stub: unsupported: {' '.join(argv)}", 2)

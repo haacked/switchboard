@@ -671,10 +671,11 @@ let usage = """
     mcp                           list the shared MCP servers that sbd runs
     mcp-server [--project P]      run the MCP server for Claude on stdin and stdout.
                                   --project limits its tools to the project's sessions
-    host [ls]                     list the remote hosts in config.json and each
-                                  host's ssh link
+    host [ls]                     list the remote hosts in config.json, each
+                                  host's ssh link, and a hogli host's devbox
     host connect <host>           open the host's ssh link and keep it open. An
-                                  open link keeps a devbox running
+                                  open link keeps a devbox running. A hogli
+                                  host's stopped devbox starts first
     host disconnect <host>        close the host's ssh link
     repo [ls]                     list the repositories that the New Session
                                   sheet offers, most recently used first

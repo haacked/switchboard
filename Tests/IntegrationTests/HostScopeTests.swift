@@ -212,7 +212,7 @@ private let otherDestination = "haacked@other.local"
     "stopped", "exited", "running", "idle", "job", "pr", "branch", "worktree", "cleanup", "triage", "merge", "docket",
     "dependencies", "created", "imported", "started", "resumed", "followup", "followup-started", "wait", "wait-cleared",
     "note", "done", "undone", "ack", "snooze", "unsnooze", "highlighted", "unhighlighted", "account-moved", "digest",
-    "link_down", "link_up", "link-added", "link-removed", "link-hidden", "link-unhidden",
+    "link_down", "link_up", "box", "link-added", "link-removed", "link-hidden", "link-unhidden",
     "reconciled", "unknown",
   ]
 

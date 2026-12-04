@@ -49,14 +49,17 @@ private func withoutSince(_ value: JSON) -> JSON {
     let sbd = try Instance(config: Instance.hostsConfig(everySortOfHost))
     let started = try sbd.now()
 
-    let rows = try #require(JSON.parse(try sbd.sb("host", "ls", "--json"))?.array)
+    // sbd reads coder list after it starts, so the devbox row gains its box once that read lands.
+    let rows = try sbd.waitFor(
+      "the devbox row's box", fetch: { JSON.parse(try sbd.sb("host", "ls", "--json"))?.array },
+      until: { $0.contains { $0["box"] != nil } })
 
     #expect(
       rows.map(withoutSince) == [
         ["name": "boxes", "kind": "hogli"],
         [
           "name": "devbox", "kind": "hogli", "destination": "coder.devbox-haacked", "link": "disconnected",
-          "failures": 0,
+          "failures": 0, "box": "absent",
         ],
         [
           "name": "mini", "kind": "ssh", "destination": .string(miniDestination), "link": "disconnected", "failures": 0,
@@ -85,6 +88,10 @@ private func withoutSince(_ value: JSON) -> JSON {
 
   @Test func listsTheSameHostsAsText() throws {
     let sbd = try Instance(config: Instance.hostsConfig(everySortOfHost))
+    // sbd reads coder list after it starts, so the devbox row gains its box once that read lands.
+    _ = try sbd.waitFor(
+      "the devbox row's box", fetch: { JSON.parse(try sbd.sb("host", "ls", "--json"))?.array },
+      until: { $0.contains { $0["box"] != nil } })
 
     let bare = try sbd.sb("host")
     let text = try sbd.sb("host", "ls")
@@ -94,7 +101,7 @@ private func withoutSince(_ value: JSON) -> JSON {
     #expect(bare == text)
     #expect(lines.count == 4)
     #expect(rows["boxes"].map(fields) == ["boxes", "hogli", "-", "perSession", "layout"])
-    #expect(rows["devbox"].map(fields) == ["devbox", "hogli", "disconnected", "coder.devbox-haacked"])
+    #expect(rows["devbox"].map(fields) == ["devbox", "hogli", "disconnected", "absent", "coder.devbox-haacked"])
     #expect(rows["mini"].map(fields) == ["mini", "ssh", "disconnected", miniDestination])
     #expect(
       rows["typo"].map(fields) == ["typo", "hogli", "invalid"] + workspaceProblem.split(separator: " ").map(String.init)
@@ -174,7 +181,10 @@ private func withoutSince(_ value: JSON) -> JSON {
   }
 
   @Test func aSharedHogliHostConnectsToItsCoderDestination() throws {
-    let sbd = try Instance(config: Instance.hostsConfig(everySortOfHost))
+    let sbd = try Instance(config: Instance.hostsConfig(everySortOfHost), startingSbd: false)
+    try sbd.setCoderState(
+      Instance.coderStateListing(["devbox-haacked": Instance.coderWorkspace("running")], user: "haacked"))
+    try sbd.startSbd()
 
     try sbd.sb("host", "connect", "devbox")
     let devbox = try sbd.waitForLink("devbox", .connected)

@@ -23,6 +23,18 @@ $SB_HOME/ssh-stub when sbd passes ControlPath=$SB_HOME/ssh/%C:
   <socket name>.forward.pid
                       the pid of the relay that -O forward started last
 
+Each JSON line of the log also holds "ppid", the pid of the process that ran the
+stub, and "CODER_SSH_DISABLE_AUTOSTART": that variable's value in the stub's
+environment, or null when it is unset.
+
+A coder.<workspace> destination whose workspace $SB_HOME/coder-stub/state.json
+lists with a status other than running stands for a Coder box that is not up.
+A master to it with CODER_SSH_DISABLE_AUTOSTART=true prints an error and exits
+255, as coder ssh does. A master without that setting logs the line
+`autostart <workspace>`, marks the workspace running at its next build, and
+connects, as coder ssh starts a stopped box. A workspace that the state does not
+list leaves the stub as it was.
+
 %C in a ControlPath becomes 40 hex characters from a hash of the destination.
 An -o value may stand in double quotes, with \\" and \\\\ for those two characters.
 A value with a space and no quotes is an error, as it is for ssh.
@@ -197,7 +209,16 @@ def append_log(line):
         os.close(fd)
 
 
-append_log(json.dumps({"pid": os.getpid(), "argv": sys.argv[1:]}))
+append_log(
+    json.dumps(
+        {
+            "pid": os.getpid(),
+            "ppid": os.getppid(),
+            "argv": sys.argv[1:],
+            "CODER_SSH_DISABLE_AUTOSTART": os.environ.get("CODER_SSH_DISABLE_AUTOSTART"),
+        }
+    )
+)
 
 if "-G" in flags:
     print(f"hostname {destination}")
@@ -267,6 +288,43 @@ if "-M" not in flags:
     fail("only a master (-M), -G, and -O run in the stub")
 if not command:
     fail("a master needs a command")
+
+
+def wake_coder_box():
+    """Applies the autostart rule above to a master."""
+    if not destination.startswith("coder."):
+        return
+    workspace_name = destination[len("coder."):]
+    state_path = os.path.join(os.path.dirname(folder), "coder-stub", "state.json")
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return
+    workspace = state.get("workspaces", {}).get(workspace_name)
+    if workspace is None or workspace.get("status") == "running":
+        return
+    if os.environ.get("CODER_SSH_DISABLE_AUTOSTART") == "true":
+        sys.stderr.write(
+            f"ssh-stub: workspace {workspace_name} is {workspace.get('status')}, "
+            "and CODER_SSH_DISABLE_AUTOSTART is set\n"
+        )
+        sys.exit(255)
+    append_log(f"autostart {workspace_name}")
+    workspace.update(
+        {
+            "status": "running",
+            "transition": "start",
+            "build_number": workspace.get("build_number", 0) + 1,
+            "agents": 1,
+        }
+    )
+    with open(state_path + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(state_path + ".tmp", state_path)
+
+
+wake_coder_box()
 
 refuse = os.path.join(folder, "refuse")
 if os.path.exists(refuse):

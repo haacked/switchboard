@@ -24,12 +24,14 @@ func host(_ a: Args) {
 
 private func printHosts(_ hosts: [HostStatus]) {
   let width = hosts.map(\.name.count).max() ?? 0
+  let boxes = hosts.contains { $0.box != nil }
   func pad(_ text: String, _ length: Int) -> String { text.padding(toLength: length, withPad: " ", startingAt: 0) }
   for h in hosts {
     let state = h.problem != nil ? "invalid" : h.link?.rawValue ?? "-"
     let detail = h.problem ?? h.destination ?? "perSession layout"
-    // The widths of the longest kind, hogli, and the longest state, disconnected.
-    print("\(pad(h.name, width))  \(pad(h.kind ?? "-", 5))  \(pad(state, 12))  \(detail)")
+    // The widths of the longest kind, hogli, the longest state, disconnected, and the longest box status, canceling.
+    let box = boxes ? "\(pad(h.box ?? "", 9))  " : ""
+    print("\(pad(h.name, width))  \(pad(h.kind ?? "-", 5))  \(pad(state, 12))  \(box)\(detail)")
     for line in h.error?.split(whereSeparator: \.isNewline) ?? [] { print("    \(line)") }
     if let retryAt = h.retryAt { print("    Tries again in \(max(0, retryAt - nowMs()) / 1000) s") }
   }
