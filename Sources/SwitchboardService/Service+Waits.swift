@@ -63,6 +63,10 @@ extension Service {
       try requireProbed(wait, probed)
     }
     if case .remote(let key) = origin { try requireGitHubWait(wait, on: named, from: key) }
+    if wait.kind == .botReview, wait.who == nil, waitsOnMergeRequest(wait, of: named) {
+      throw APIError(
+        "a bot-review wait on a GitLab merge request needs --who, because GitLab doesn't say which reviewers are bots")
+    }
     if wait.action != nil { try armAction(&wait, args, origin: origin, caller: caller) }
     if wait.kind == .ci && wait.pr == nil {
       wait.headSha = try? checkedOutBranch(session, at: site(of: named)).tip
@@ -70,6 +74,7 @@ extension Service {
     var waiter = named
     let op = operatorID()
     let hands = handsOff(wait, namedSession: session, here: args["here"]?.bool == true, operatorID: op)
+    if !hands { try refuseOnOperatorChat(named, Self.operatorChatWaitRefusal) }
     if wait.action?.kind == .merge, !hands, session.kind != .operator {
       throw APIError(
         "then merge goes only on a wait that the operator holds, because only the operator approves the merge. Set it "
@@ -85,6 +90,13 @@ extension Service {
     try update(waiter) { $0.waits = open + [wait] }
     record(waiter, "wait", try waitEventData(wait))
     return waiter
+  }
+
+  /// Whether the wait names a merge request URL, or names no repository while the session's PR is a merge request.
+  private func waitsOnMergeRequest(_ wait: Wait, of session: String) -> Bool {
+    if wait.pr?.host != nil { return true }
+    guard wait.pr?.repository == nil, let pr = entries[session]?.facts.pr else { return false }
+    return GitLab.isMR(pr.id)
   }
 
   /// Refuses an action that the sender may not arm or that its subject can't take, and sets the subject of
@@ -143,8 +155,8 @@ extension Service {
     if let subject, claimed == subject || ancestry.map({ isInside(subject, $0) }) == true {
       throw APIError("a session can't arm \(arms) on itself")
     }
-    let refusal = "only a Manager conversation, the Operator, or you can arm \(arms)"
-    let mayArm = { (id: String) in self.isKind(id, in: [.manager, .operator]) }
+    let refusal = "only \(Manager.actionArmers) can arm \(arms)"
+    let mayArm = { (id: String) in self.entries[id]?.session.kind.mayArmActions == true }
     if let claimed, !mayArm(claimed) {
       throw APIError("\(refusal), and the request comes from \(entries[claimed] == nil ? claimed : mention(claimed))")
     }
@@ -157,11 +169,6 @@ extension Service {
         throw APIError("\(refusal), and `\(command)` runs in sbd's tmux server, where the sessions run")
       }
     }
-  }
-
-  /// Whether sbd has the session and its kind is one of `kinds`. It runs on the state queue.
-  func isKind(_ id: String, in kinds: Set<SessionKind>) -> Bool {
-    entries[id].map { kinds.contains($0.session.kind) } ?? false
   }
 
   /// The data of a `wait` or `wait-resolved` event, with `from` naming the

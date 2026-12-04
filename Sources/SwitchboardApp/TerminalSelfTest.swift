@@ -22,7 +22,7 @@ enum TerminalSelfTest {
   /// SB_TERMINAL_TEST_READY exists (when that is set). The caller creates that file once the pane's
   /// program has seen the terminal's size, which `attached` alone does not show under load. The wait
   /// ends after 180 s and logs "gave up", which `bin/test-gui` treats as a failure.
-  private static func waitForAttach(_ model: BoardModel) async {
+  static func waitForAttach(_ model: BoardModel) async {
     let start = Date()
     let ready = ProcessInfo.processInfo.environment["SB_TERMINAL_TEST_READY"]
     var met = false

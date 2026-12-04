@@ -8,14 +8,14 @@ struct MoveToAccountMenuItems: View {
   let session: SessionSummary
 
   var body: some View {
-    let lock = SessionAccountMenu.groupLock(for: session, groups: model.groups)
+    let lock = SessionAccountMenu.groupLock(for: session, groups: model.groups, accounts: model.accounts)
     if let lock {
       Text(lock.line)
       Divider()
     }
     ForEach(
       SessionAccountMenu.entries(
-        for: session, accounts: model.sessionAccounts, usage: model.usage, groups: model.groups)
+        for: session, accounts: model.accounts, usage: model.usage, groups: model.groups)
     ) { entry in
       Button {
         model.requestAccountMove(session.id, to: entry.folder)
@@ -42,7 +42,7 @@ struct SessionAccountControl: View {
     if let folder = session.account {
       let label = GroupAccountMenu.label(folder, accounts: model.accounts, usage: model.usage)
       Group {
-        if SessionAccountMenu.shows(session, accountCount: model.sessionAccounts.count) {
+        if SessionAccountMenu.shows(session, accounts: model.accounts) {
           Menu {
             MoveToAccountMenuItems(session: session)
           } label: {
@@ -51,13 +51,18 @@ struct SessionAccountControl: View {
           .menuStyle(.borderlessButton)
           .controlSize(.small)
           .fixedSize()
-          .help("The Claude account this session runs under. Pick another to move the session to it.")
+          .help(Self.help(session, moves: true))
         } else {
-          Text(label).foregroundStyle(.secondary).help("The Claude account this session runs under")
+          Text(label).foregroundStyle(.secondary).help(Self.help(session, moves: false))
         }
       }
       .font(.caption)
       .accessibilityIdentifier("session-account-\(session.id)")
     }
+  }
+
+  static func help(_ s: SessionSummary, moves: Bool) -> String {
+    let line = "The \(s.runningAgent.displayName) account this session runs under"
+    return moves ? "\(line). Pick another to move the session to it." : line
   }
 }

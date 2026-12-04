@@ -76,6 +76,7 @@ final class MCPClient {
   convenience init(server: JSON) throws {
     var env = ProcessInfo.processInfo.environment
     env["CLAUDECODE"] = nil
+    env["CODEX_THREAD_ID"] = nil
     env["SB_SESSION_ID"] = nil
     env["SB_HOME"] = nil
     for (key, value) in server["env"]?.object ?? [:] { env[key] = value.string }

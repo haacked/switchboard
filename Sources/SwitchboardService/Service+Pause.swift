@@ -34,6 +34,7 @@ extension Service {
     }
     switch target {
     case .session(let id):
+      try refuseOnOperatorChat(id, Self.operatorChatPauseRefusal)
       try pauseOne(id)
       return try JSON(encoding: summary(id))
     case .group(let group):
@@ -405,7 +406,9 @@ extension Service {
         }
         try resumeOne(id)
       } else {
-        try launch(id, prompt: text, by: MessageAuthor(by), trigger: .resume)
+        // A request that names its sending session in `from` comes from a Claude Code, as `Service.author` reads it.
+        let author = Self.author(args) == .claude ? MessageAuthor.claude : MessageAuthor(by)
+        try launch(id, prompt: text, by: author, trigger: .resume)
       }
       return try JSON(encoding: summary(id, for: origin))
     case .group(let group):

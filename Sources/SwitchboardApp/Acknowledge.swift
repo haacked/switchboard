@@ -25,12 +25,14 @@ struct AcknowledgeButton: View {
   var boxed = false
 
   private var undo: Bool { session.acknowledged == true }
+  private var detail: String { Self.detail(undo: undo, besideAsk: session.triage?.besideAsk == true) }
 
-  /// What the button does. It sits among options that send text, so it says that it sends nothing.
-  static func detail(undo: Bool) -> String {
-    undo
-      ? "Puts the session back in the Inbox."
-      : "Sends nothing. The item leaves the Inbox until its reason changes or a new turn starts."
+  /// What the button does. It sits among options that send text, so it says that it sends nothing. On an item that
+  /// shows a rule beside the session's question, it says that the question leaves with the rule.
+  static func detail(undo: Bool, besideAsk: Bool = false) -> String {
+    if undo { return "Puts the session back in the Inbox." }
+    let what = besideAsk ? "The session's question and the problems beside it leave" : "The item leaves"
+    return "Sends nothing. \(what) the Inbox until something new holds the session or a new turn starts."
   }
 
   var body: some View {
@@ -39,13 +41,13 @@ struct AcknowledgeButton: View {
     } label: {
       if boxed {
         OptionCardLabel(
-          mark: .go, title: session.acknowledgeTitle, description: Self.detail(undo: undo), shortcut: primary)
+          mark: .go, title: session.acknowledgeTitle, description: detail, shortcut: primary)
       } else {
         Text(session.acknowledgeTitle)
       }
     }
     .disabled(model.acknowledging.contains(session.id))
-    .help(undo ? Self.detail(undo: true) : AppShortcut.acknowledge.help(Self.detail(undo: false)))
+    .help(undo ? detail : AppShortcut.acknowledge.help(detail))
     .primaryShortcut(primary)
     if boxed { button.buttonStyle(OptionCardStyle(prominent: primary)) } else { button.buttonStyle(.bordered) }
   }

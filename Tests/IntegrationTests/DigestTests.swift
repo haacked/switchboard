@@ -274,11 +274,11 @@ import Testing
 extension DigestTests {
   enum Holder: CaseIterable { case theOperator, conversation }
 
-  /// The Operator takes its prompts through `sb operator`. A conversation takes them through `sb send`.
+  /// Follow-through takes its prompts through `sb operator background`. A conversation takes them through `sb send`.
   func promptHolder(_ sbd: Instance, _ holder: Holder, _ s: SessionSummary, _ text: String) throws {
     switch holder {
     case .theOperator:
-      try sbd.sb("operator", text)
+      try sbd.sb("operator", "background", text)
       try sbd.waitFor(s.id, "the reply to \(text)", timeout: 30) { $0.lastReply == "Done: \(text)" }
     case .conversation:
       try prompt(sbd, s, text)

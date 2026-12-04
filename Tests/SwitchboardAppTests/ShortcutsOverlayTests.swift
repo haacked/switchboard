@@ -300,10 +300,10 @@ private final class TypingView: NSView, NSTextInputClient {
     var expected: [ShortcutArea] {
       switch self {
       case .inbox: [.navigation, .sessions, .inboxDecisions, .messageField]
-      case .inboxWithTerminal: [.navigation, .sessions, .inboxDecisions, .messageField, .terminal]
+      case .inboxWithTerminal: [.navigation, .sessions, .inboxDecisions, .terminal]
       case .board, .boardWithTerminalFlag, .boardWithMultiSelection: [.navigation, .sessions, .board]
       case .issues, .loops, .selfDriving: [.navigation, .sessions]
-      case .session, .startedFollowup: [.navigation, .sessions, .messageField, .terminal]
+      case .session, .startedFollowup: [.navigation, .sessions, .terminal]
       case .sessionWithMultiSelection, .unstartedFollowup, .docket: [.navigation, .sessions]
       }
     }

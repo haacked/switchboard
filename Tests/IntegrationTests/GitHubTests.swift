@@ -31,11 +31,12 @@ extension Instance {
   /// A git repo on `branch` whose origin is the GitHub repo `repo`, and a
   /// session in it that has answered its first prompt. A `folder` lets two
   /// sessions work in the same GitHub repo. A session with a `parent` takes
-  /// the parent's group, and it is not placed by hand.
-  func session(in repo: String, branch: String, folder: String? = nil, parent: String? = nil, name: String? = nil)
-    throws
-    -> SessionSummary
-  {
+  /// the parent's group, and it is not placed by hand. An `account` names
+  /// the session's account, such as a Codex account.
+  func session(
+    in repo: String, branch: String, folder: String? = nil, parent: String? = nil, name: String? = nil,
+    account: String? = nil
+  ) throws -> SessionSummary {
     let path = "\(home.path)/\(folder ?? repo.replacingOccurrences(of: "/", with: "-"))"
     try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     try git(path, "init", "-q", "-b", "main")
@@ -47,8 +48,9 @@ extension Instance {
     var args: [String: JSON] = ["path": .string(path), "prompt": "hello"]
     if let parent { args["parent"] = .string(parent) }
     if let name { args["name"] = .string(name) }
+    if let account { args["account"] = .string(account) }
     let s = try client.call("new", args, as: SessionSummary.self)
-    return try waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    return try waitFor(s.id, "the first reply", timeout: 30) { $0.lastReply == "Done: hello" }
   }
 
   /// A session in a plain folder, whose transcript links haacked/review-code

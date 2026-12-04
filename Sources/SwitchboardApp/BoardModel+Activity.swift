@@ -191,6 +191,7 @@ extension BoardModel {
       case .manager: return ActivityPlace(kind: "manager", session: id)
       case .chat: return ActivityPlace(kind: "chat", session: id)
       case .operator: return ActivityPlace(kind: "operator", session: id)
+      case .operatorChat: return ActivityPlace(kind: "operator-chat", session: id)
       case .work, nil: return ActivityPlace(kind: "session", session: id)
       }
     }

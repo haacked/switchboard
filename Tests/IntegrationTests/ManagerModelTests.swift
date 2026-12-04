@@ -82,7 +82,7 @@ import Testing
     let sbd = try Instance(config: ["model": "opus", "manager": ["model": "haiku"]])
 
     let m = try liveManager(sbd)
-    let op = try live(sbd, "operator")
+    let op = try live(sbd, "operator", "background")
     let work = try liveWorkSession(sbd)
 
     #expect(try launchModel(sbd, m.id) == "haiku")

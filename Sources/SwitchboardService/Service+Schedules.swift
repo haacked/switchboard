@@ -49,6 +49,7 @@ extension Service {
       id = try ensureOperator()
     }
     try requireInScope(id, args: args)
+    try refuseOnOperatorChat(id, Self.operatorChatScheduleRefusal)
     let session = entries[id]!.session
     try refuseNotStarted(session)
     let open = session.allSchedules
@@ -66,7 +67,7 @@ extension Service {
       runner == .script && !approved ? try scriptAuthority(args, origin: origin, caller: caller) : nil
     if runner == .headless {
       try checkHeadlessCaller(id, args, origin: origin, caller: caller)
-      if request.account == nil, let refusal = codexLaunchRefusal(id) { throw APIError(refusal) }
+      if request.account == nil, let refusal = headlessSessionRefusal(id) { throw APIError(refusal) }
       request.account = try request.account.map(headlessAccountFolder)
     }
     let group = try request.gate.flatMap { try topupGroup($0, args, origin: origin, caller: caller) }
@@ -170,9 +171,9 @@ extension Service {
       throw APIError("\(Self.scriptRefusal), and the request runs inside \(inside), which sbd no longer has")
     }
     if kind == .operator {
-      throw APIError("the Operator can't add a script schedule or change a script's command or timeout")
+      throw APIError("\(Manager.operatorName) can't add a script schedule or change a script's command or timeout")
     }
-    return kind == .manager && args["group"] == nil ? .manager(inside) : .propose(inside)
+    return kind.addsScriptSchedulesDirectly && args["group"] == nil ? .manager(inside) : .propose(inside)
   }
 
   /// Refuses a request that adds a headless schedule to a Manager conversation or the Operator, or changes such a
@@ -180,7 +181,7 @@ extension Service {
   /// gets the coordinator's switchboard MCP server and its permission mode, so it can arm actions unattended. It runs
   /// on the state queue, after `install` of a fresh snapshot.
   private func checkHeadlessCaller(_ id: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws {
-    guard isKind(id, in: [.manager, .operator]) else { return }
+    guard entries[id]?.session.kind.mayArmActions == true else { return }
     try checkActionCaller(
       args, origin: origin, caller: caller, command: "sb schedule", option: "headless",
       arms: "a headless schedule on \(mention(id))", notFrom: nil)

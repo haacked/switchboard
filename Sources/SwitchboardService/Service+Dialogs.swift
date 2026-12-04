@@ -19,7 +19,9 @@ extension Service {
   func closeGoneDialogs() {
     let due: [(id: String, pane: String, site: any SessionSite)] = queue.sync {
       entries.keys.sorted().compactMap { id in
-        guard entries[id]?.facts.cards.contains(where: DialogWatch.watches) == true, case .running = claudeState(id)
+        guard let e = entries[id], e.facts.cards.contains(where: DialogWatch.watches),
+          supports(.dialogTyping, e.session),
+          case .running = claudeState(id)
         else { return nil }
         guard let site = try? site(of: id) else { return nil }
         return (id, paneName(id, .claude), site)
@@ -71,6 +73,9 @@ extension Service {
   /// The card's pane and the lines of its dialog. It throws why when the
   /// screen doesn't show the card's dialog, because keys would answer another.
   private func shownDialog(_ card: Card) throws -> (pane: String, dialog: [String]) {
+    if let session = entries[card.session]?.session, !supports(.dialogTyping, session) {
+      throw APIError("sbd can't type into the dialog of card \(card.id). Answer it in the terminal")
+    }
     let pane = paneName(card.session, .claude)
     guard case .running = claudeState(card.session) else {
       return (pane, try ClaudeScreen.typingDialog(card, screen: nil))

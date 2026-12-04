@@ -27,9 +27,9 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
 
 // MARK: - The read-only rule
 
-/// Risk 1: the header is absent on a request if and only if the operation's tool is exactly a member of WRITE_TOOLS.
+/// The header is absent on a request if and only if the operation's tool is exactly a member of WRITE_TOOLS.
 @Suite struct PostHogMCPReadOnlyTests {
-  @Test func theRunToolIsTheOnlyWrite() {
+  @Test func theRunToolIsAWrite() {
     #expect(!PostHogMCP.readOnly(tool: "inbox-report-actions-run"))
   }
 
@@ -335,5 +335,52 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
 
   @Test func anEmptyKeyChangesNothing() {
     #expect(PostHogMCP.redact("nothing secret here", key: "") == "nothing secret here")
+  }
+}
+
+// MARK: - The claim tool
+
+/// The read-only header is absent only for the run tool and exactly `inbox-reports-claim`.
+@Suite struct PostHogMCPClaimToolTests {
+  @Test func theClaimToolIsInboxReportsClaim() {
+    #expect(PostHogMCP.claimTool == "inbox-reports-claim")
+  }
+
+  @Test func theWriteToolsAreExactlyTheRunAndTheClaimTools() {
+    #expect(PostHogMCP.writeTools == ["inbox-report-actions-run", "inbox-reports-claim"])
+  }
+
+  @Test func theClaimToolIsAWrite() {
+    #expect(!PostHogMCP.readOnly(tool: "inbox-reports-claim"))
+  }
+
+  @Test(arguments: [
+    "inbox-reports-claim ", " inbox-reports-claim", "INBOX-REPORTS-CLAIM", "Inbox-Reports-Claim",
+    "inbox-reports-claim-x",
+    "inbox-reports-clai", "inbox-reports-claim\n", "inbox-report-claim", "inbox-reports-claims",
+    "inbox-reports-release",
+    "inbox-reports-list", "inbox-reports-retrieve", "", "exec",
+  ])
+  func aNameThatIsNotExactlyAWriteToolIsReadOnly(_ tool: String) {
+    #expect(PostHogMCP.readOnly(tool: tool))
+  }
+
+  @Test func theHeadersOfTheClaimToolLeaveOutTheReadOnlyHeader() {
+    for session in [nil, "s1"] as [String?] {
+      let headers = lowercased(
+        PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-reports-claim", session: session))
+
+      #expect(headers["x-posthog-read-only"] == nil, "session \(session ?? "none")")
+    }
+  }
+
+  /// sbd never sends a task id, which PostHog would read as a task's claim.
+  @Test(arguments: ["inbox-reports-claim", "inbox-report-actions-run", "inbox-reports-retrieve"])
+  func noRequestCarriesATaskId(_ tool: String) {
+    for session in [nil, "s1"] as [String?] {
+      let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: tool, session: session))
+
+      #expect(headers["x-posthog-task-id"] == nil, "\(tool), session \(session ?? "none")")
+    }
   }
 }

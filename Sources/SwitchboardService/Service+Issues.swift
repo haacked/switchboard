@@ -177,15 +177,12 @@ extension Service {
   /// the session's issue set to the issue, and the preset's prompt as its first message. An issue that the viewer or a
   /// teammate didn't write starts its session in manual mode.
   private func startIssue(_ args: JSON) throws -> SessionSummary {
-    let (issue, presets, defaultPreset, trusted) = try queue.sync {
+    let (issue, presets, startPreset, trusted) = try queue.sync {
       let issue = try cachedIssue(args["issue"]?.string ?? "")
       let inbox = IssueInbox(viewer: issueCache.viewer, team: issueSettings.team)
-      return (issue, issueSettings.allPresets, issueSettings.defaultPreset, inbox.trusts(issue))
+      return (issue, issueSettings.allPresets, issueSettings.startPreset, inbox.trusts(issue))
     }
-    // `allPresets` falls back to the defaults, so `presets` is never empty.
-    let preset =
-      try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) }
-      ?? IssuePreset.choose(presets, last: nil, default: defaultPreset) ?? presets[0]
+    let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) } ?? startPreset
     return try startIssueSession(
       issue, prompt: preset.prompt(for: issue), group: args["group"]?.string, path: args["path"]?.string,
       manualMode: !trusted)
@@ -196,23 +193,37 @@ extension Service {
   func startIssueSession(
     _ issue: InboxIssue, prompt: String, group: String?, path: String?, manualMode: Bool
   ) throws -> SessionSummary {
-    let repo: String
-    if let path {
-      repo = (path.expandingTilde as NSString).standardizingPath
-      guard hasRemote(repo, for: issue.repo, at: mac) else {
-        throw APIError("\(repo) has no remote on github.com for \(issue.repo)")
-      }
-    } else {
-      repo = try checkout(of: issue.repo, hint: "Clone it or choose its folder")
-    }
     let branch = issue.branch(prefix: config.branchPrefix)
-    guard !branchOrFolderTaken(repo, branch, at: mac) else {
-      throw APIError("branch \(branch) or its worktree exists in \(repo)")
-    }
+    let repo = try worktreeCheckout(of: issue.repo, path: path, branch: branch)
     return try newSession(
       NewSession(
         path: repo, branch: branch, name: issueSessionName(issue),
         worktree: true, prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef))
+  }
+
+  /// The checkout that a new worktree on `branch` starts from: `path` when it has a remote on github.com for
+  /// `repository`, else the repository's checkout. Without a repository, `path` only has to be in a git checkout,
+  /// and a missing `path` fails. It refuses a branch or worktree folder that exists. It runs off the state queue.
+  func worktreeCheckout(of repository: String?, path: String?, branch: String) throws -> String {
+    let repo: String
+    if let path {
+      repo = (path.expandingTilde as NSString).standardizingPath
+      if let repository {
+        guard hasRemote(repo, for: repository, at: mac) else {
+          throw APIError("\(repo) has no remote on github.com for \(repository)")
+        }
+      } else {
+        _ = try mainCheckout(of: repo)
+      }
+    } else if let repository {
+      repo = try checkout(of: repository, hint: "Clone it or choose its folder")
+    } else {
+      throw APIError("no repository names the checkout, so choose its folder")
+    }
+    guard !branchOrFolderTaken(repo, branch, at: mac) else {
+      throw APIError("branch \(branch) or its worktree exists in \(repo)")
+    }
+    return repo
   }
 
   /// A slug of the title, or `issue-<N>` for a title with no ASCII letters or digits.

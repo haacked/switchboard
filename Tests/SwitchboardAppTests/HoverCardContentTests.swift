@@ -1009,3 +1009,66 @@ extension HoverCardContentTests {
     }
   }
 }
+
+extension HoverCardContentTests {
+  /// A Codex session's card names its agent. A Claude session's card stays as it was before Codex sessions.
+  @Suite struct CodexAgent {
+    @Test func aCodexSessionsHoverCardNamesCodex() {
+      var s = bare()
+      s.agent = .codex
+
+      #expect(texts(content(s)).contains { $0.contains("Codex") })
+    }
+
+    /// Account names such as `codex-work` are lowercase, so the agent shows apart from the account.
+    @Test func aCodexSessionOnANamedAccountHoverCardNamesCodex() {
+      var s = everything()
+      s.agent = .codex
+      s.account = "/Users/me/.codex-work"
+
+      #expect(texts(content(s)).contains { $0.contains("Codex") })
+    }
+
+    /// The card marks the line that names the agent, which `bin/test-gui` finds on screen.
+    @Test func aCodexSessionsAgentLineHoldsCodex() throws {
+      for base in [bare(), everything()] {
+        var s = base
+        s.agent = .codex
+        let c = content(s)
+
+        let line = try #require(c.agentLine)
+        #expect(c.details[line].contains("Codex"), "\(base.name)")
+      }
+      #expect(content(bare()).agentLine == nil)
+    }
+
+    @Test func aCodexSessionsHoverCardReadsCodexToVoiceOver() {
+      var s = bare()
+      s.agent = .codex
+
+      #expect(content(s).accessibilityText.contains("Codex"))
+    }
+
+    @Test func aCodexSessionsLinkHoverCardNamesCodex() {
+      var s = everything()
+      s.agent = .codex
+
+      #expect(
+        texts(HoverCardContent.link(s, activeAccount: ClaudeAccount.defaultFolder, now: now)).contains {
+          $0.contains("Codex")
+        })
+    }
+
+    /// An sbd that predates Codex sessions sends no agent for a Claude session.
+    @Test func aClaudeSessionsHoverCardMatchesTheCardOfASessionWithoutAnAgent() {
+      for base in [bare(), everything()] {
+        var claude = base
+        claude.agent = .claude
+        var unnamed = base
+        unnamed.agent = nil
+
+        #expect(content(claude) == content(unnamed), "\(base.name)")
+      }
+    }
+  }
+}

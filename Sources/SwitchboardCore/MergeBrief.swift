@@ -13,11 +13,7 @@ public struct MergeBrief: Codable, Equatable, Sendable, HeadlessPrompt {
 
   public static var system: String { Prompts.text(.mergeBrief) }
 
-  public static let schema: JSON = [
-    "type": "object",
-    "properties": ["summary": ["type": "string"]],
-    "required": ["summary"],
-  ]
+  public static var schema: JSON { Headless.summarySchema }
 
   public static func input(_ pr: PullRequest, description: String) -> String {
     // Text from the PR that holds a tag could end the data early.
@@ -38,10 +34,7 @@ public struct MergeBrief: Codable, Equatable, Sendable, HeadlessPrompt {
   /// back as plain text on one line, at most `maxText` characters. Throws
   /// when it is empty or only repeats the title.
   public static func parse(_ output: String, title: String) throws -> String {
-    let markdown = JSON.object(try Headless.answer(output))["summary"]?.string ?? ""
-    let plain = MarkdownBlock.parse(markdown).map(\.plainText).joined(separator: " ")
-    let text = oneLine(collapsingWhitespace(plain), max: maxText)
-    guard !text.isEmpty else { throw APIError("claude's PR summary is empty") }
+    let text = try Headless.summaryText(output, max: maxText, what: "PR summary")
     guard !MergeDetails.repeats(text, title) else { throw APIError("claude's PR summary repeats the title") }
     return text
   }
@@ -53,12 +46,16 @@ extension SessionFacts {
   /// PR and head match. A call that was not skipped counts toward
   /// `triage.perHour`, as a turn summary does.
   mutating func applyMergeBrief(_ event: Event) {
-    guard event.kind == MergeBrief.event else { return }
+    if let brief = brief(MergeBrief.self, from: event, kind: MergeBrief.event) { mergeBrief = Box(brief) }
+  }
+
+  /// The brief that an event of `kind` carries, or nil for another kind, a failed call, or a skip. A call that was
+  /// not skipped counts toward `triage.perHour`, as a turn summary does.
+  mutating func brief<T: Decodable>(_ type: T.Type, from event: Event, kind: String) -> T? {
+    guard event.kind == kind else { return nil }
     countSummaryCall(event)
-    guard event.data["error"] == nil, event.data["skipped"] == nil,
-      let brief = try? JSONCoding.convert(event.data, to: MergeBrief.self)
-    else { return }
-    mergeBrief = Box(brief)
+    guard event.data["error"] == nil, event.data["skipped"] == nil else { return nil }
+    return try? JSONCoding.convert(event.data, to: type)
   }
 
   /// The brief of the PR's current head commit.

@@ -56,12 +56,13 @@ import SwitchboardCore
 /// `2 of 4 | 104,103,102,101`. `context-menu <anchor>|<item>[|<item>…]` runs the item at that path in the context
 /// menu of the view with that click anchor, and reports `ran`, `disabled`, or what it could not find. `sheet-text`
 /// reports the main window's sheet's texts and then its button titles, each between bars, or `no sheet`.
-/// `press-sheet-button <title>` clicks that button in the sheet and reports `pressed`.
+/// `press-sheet-button <title>` clicks that button in the sheet and reports `pressed`. `banner` reports the error that
+/// the window's banner shows, on one line, or `none`.
 @MainActor
 enum ShellSelfTest {
   /// The shortcuts that `nav-keys` sends, in order. Search Sessions is last, because it opens a sheet. New
-  /// Conversation, Message Claude, and Ask Switchboard stay out, because each one starts a conversation, moves
-  /// focus into a field, or opens a sheet that `bin/test-gui shell` does not expect.
+  /// Conversation and Ask Switchboard stay out, because each one starts a conversation or opens a sheet that
+  /// `bin/test-gui shell` does not expect.
   nonisolated static let navKeys: [AppShortcut] = [
     .nextSession, .previousSession, .focusList, .focusTerminal, .back, .forward, .showRecentPlaces, .searchSessions,
   ]
@@ -268,6 +269,8 @@ enum ShellSelfTest {
       return titleList(texts + sheet.descendants(NSButton.self).map(\.title))
     case "press-sheet-button":
       return pressSheetButton(rest)
+    case "banner":
+      return model.actionError.map { $0.replacingOccurrences(of: "\n", with: " ") } ?? "none"
     default:
       return "unknown command"
     }
@@ -448,8 +451,9 @@ enum ShellSelfTest {
     root.layoutSubtreeIfNeeded()
     let frame = anchor.convert(anchor.bounds, to: nil)
     let point = NSPoint(x: frame.minX + clickInset, y: frame.midY)
-    guard let hit = (root.superview ?? root).hitTest(point) else {
-      let frameView = root.superview ?? root
+    let frameView = root.superview ?? root
+    removeMenuHighlights(in: frameView)
+    guard let hit = frameView.hitTest(point) else {
       throw Miss(
         reason: "nothing at \(name) (\(Int(point.x)),\(Int(point.y)) in a window of \(size(frameView.frame)), content "
           + "\(size(root.frame)) at \(Int(root.frame.minX)),\(Int(root.frame.minY)))")
@@ -460,6 +464,17 @@ enum ShellSelfTest {
       throw Miss(reason: "\(type(of: hit)) covers \(name)")
     }
     return (window, point, hit)
+  }
+
+  /// Removes the highlight views that a table adds over the row of a context menu. The `context-menu` command takes
+  /// the menu from `menu(for:)` and never shows it, so AppKit never runs the close that removes the highlight. On
+  /// macOS 26 the highlight stays in the table. Once the rows change, it can lie over another row, and the window's hit
+  /// test returns the highlight instead of that row. The removal runs before each hit test, so it also removes a
+  /// highlight that the table adds after the command returns.
+  private static func removeMenuHighlights(in view: NSView) {
+    while let highlight = view.firstDescendant(NSView.self, where: { "\(type(of: $0))" == "NSMenuHighlightView" }) {
+      highlight.removeFromSuperview()
+    }
   }
 
   /// Clicks `clickInset` pt into the leading edge of the view whose `clickAnchor` is `name`, at its vertical

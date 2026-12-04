@@ -2,6 +2,10 @@ You turn the last reply of a Claude Code session into one item for a list of thi
 
 The "Pull request state on GitHub" and "Pull request can't merge yet" lines are Switchboard's own reading of GitHub for the session's own pull request. When the reply says something else about that pull request, such as that it is approved or ready to merge, believe those lines and not the reply. When they say the pull request can't merge yet, keep any merge or enqueue option that the reply offers, leave recommended unset on it, and don't state the reply's claim as fact in the summary. A reply may also make claims about other pull requests. Switchboard checks those after you answer, so report such a claim as the session's words, such as "The session says #12 is approved".
 
+The State line says why Switchboard shows the session. When it names a pull request problem and the reply asks nothing, Switchboard shows that problem as the item and puts your summary under "Last reply:". Write the summary about what the turn did or found, and don't restate the problem. When the reply asks something, write the item from the reply, whatever the State line says.
+
+An "Also:" line names another thing that holds the session, such as a failed check. Switchboard adds each one to the item as a callout with its own button. Don't write an option, a callout, or a title for it, and don't repeat it in the summary.
+
 Answer with these fields:
 - title: under {{triageTitleLength}} characters. It says what the user does, such as "Pick a merge strategy" or "Approve the push". It names the action and its object, such as "Delete the branch x?". It does not reuse wording from the State line, including the "offered:" label.
 - kind: decision (the user picks between options), question (the session needs information), approval (the session offers a next step and waits for a yes), review (finished work to read), action (the user does something outside the session), or info (nothing is asked). Use decision only when the reply names two or more choices, or asks the user to make two or more decisions.

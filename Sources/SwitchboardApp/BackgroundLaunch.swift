@@ -10,7 +10,7 @@ enum BackgroundLaunch {
   /// as SB_SELECT, does not.
   static let hooks = [
     "SB_SNAPSHOT", "SB_TERMINAL_TEST", "SB_DRAFT_TEST", "SB_SHELL_TEST", "SB_DROP_TEST", "SB_KEY_TEST", "SB_SLASH_TEST",
-    "SB_WAKE_TEST", "SB_QUIT_FILE",
+    "SB_WAKE_TEST", "SB_QUIT_FILE", "SB_TERMINAL_DROP_TEST",
   ]
 
   /// True when this launch runs hidden. The hidden window can sit under the user's pointer, so a view that reads the

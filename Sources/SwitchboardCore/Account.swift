@@ -12,17 +12,9 @@ public enum Agent: String, Codable, Hashable, Sendable, CaseIterable {
     }
   }
 
-  /// Whether Switchboard runs sessions on the agent's accounts.
-  public var runsSessions: Bool {
-    switch self {
-    case .claude: true
-    case .codex: false
-    }
-  }
-
-  /// Why no session runs on a Codex account.
-  public static let onlyClaudeRunsSessions =
-    "Switchboard runs sessions only on Claude accounts until Codex sessions arrive in a later release"
+  /// Why a request that runs claude, or that chooses the active account, can't use a Codex account.
+  public static let claudeOnlyUses =
+    "the active account, account moves, sbd's own claude calls, and Claude sessions take only Claude accounts"
 }
 
 /// An account that sessions run under. Each case is one agent's config

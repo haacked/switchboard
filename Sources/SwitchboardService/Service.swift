@@ -72,6 +72,8 @@ public final class Service {
     /// When the tick last saw a background job under claude. A job sends no
     /// hooks while it runs, so the idle wait counts from here too.
     var lastJobSeen: Int64 = 0
+    /// What sbd read of a hookless Codex session's rollouts.
+    var codexFollow: CodexFollow?
     /// The branch that sbd shows: the folder's checked-out branch once the poller reads one.
     /// Cleanup and branch deletion read `session.branch` instead.
     var branch: String? { facts.branch ?? session.branch }
@@ -87,11 +89,10 @@ public final class Service {
     /// skipped. A turn gets one attempt per run of sbd, so a restart retries
     /// a summary that failed.
     var summaryAttempt: Int64 = 0
-    /// The PR and head commit whose merge brief this sbd last started or
-    /// skipped, as `#N@sha`. A head gets one call per run of sbd.
-    var mergeBriefAttempt: String?
-    /// Whether the budget skipped the brief of `mergeBriefAttempt`.
-    var mergeBriefSkipped = false
+    /// The PR and head commit whose merge brief this sbd last started or skipped, as `#N@sha`.
+    var mergeBrief = BriefAttempt()
+    /// The card whose plan brief this sbd last started or skipped.
+    var planBrief = BriefAttempt()
     /// When a start of claude queued behind the live cap.
     var queuedSince: Int64?
     /// What caused the queued start. It is set and cleared with `queuedSince`.
@@ -113,8 +114,10 @@ public final class Service {
     var resumeLaunch: LaunchTrigger?
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
-    /// The user's "Run here anyway" for a work skill in a manager-kind session.
+    /// The user's `sb send --run-here` for a work skill in a manager-kind session.
     var skillBypass: SkillBypass?
+    /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
+    var codeModeChecked: Int64?
 
     var dialogs = DialogWatch()
   }
@@ -125,7 +128,7 @@ public final class Service {
     /// The message's `sent` event, or nil for a message that sbd restored
     /// from the log. A paste checks that the log still holds it.
     var sent: Event?
-    /// Whether the user sent it with "Run here anyway". A message that sbd restored from the log reads false.
+    /// Whether the user sent it with `sb send --run-here`. A message that sbd restored from the log reads false.
     var runHere: Bool { sent?.data["runHere"]?.bool == true }
   }
 
@@ -197,9 +200,10 @@ public final class Service {
   /// The schedules whose run in flight sbd cancels. The lock guards it, because each run reads it on
   /// `scheduleRunQueue`.
   let cancelledRuns = OSAllocatedUnfairLock(initialState: Set<String>())
-  /// The operator settings that `operatorSettings` last read, with config.json's modification date at that read.
+  /// config.json as `currentConfig` last decoded it, with its modification date at that read. The config is nil when
+  /// config.json didn't decode.
   /// The lock guards it, because the follow-through and top-up queues read the settings too.
-  let operatorSettingsRead = OSAllocatedUnfairLock<(stamp: Date?, settings: OperatorSettings)?>(initialState: nil)
+  let configRead = OSAllocatedUnfairLock<(stamp: Date?, config: Config?)?>(initialState: nil)
   /// Runs the CI reader, one read at a time, off the state queue. A judge call there never delays a due merge on
   /// `followThroughQueue`.
   let ciReaderQueue = DispatchQueue(label: "sbd.ci-reader")
@@ -337,6 +341,7 @@ public final class Service {
   var github: GitHubPoller?
   var usageReader: UsageReader?
   var selfDriving: SelfDrivingPoller?
+  var selfDrivingClaims: SelfDrivingClaims?
   var argoCD: ArgoCDAuth?
   /// Why the Trunk poller couldn't read trunk, such as a missing login.
   var trunkProblem: String?
@@ -488,6 +493,7 @@ public final class Service {
     // parent again about an ask that it already heard about.
     syncOperatorItems()
     seedParentMarks(now: nowMs())
+    migrateOperatorName()
     migrateReadState()
     try? refreshManagerGuide()
     try? refreshChatGuides()
@@ -497,7 +503,9 @@ public final class Service {
     let reader = UsageReader(service: self, settings: config.usage)
     usageReader = reader
     quota = reader
-    selfDriving = SelfDrivingPoller(settings: config.selfDriving)
+    let poller = SelfDrivingPoller(settings: config.selfDriving)
+    selfDriving = poller
+    selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
     argoCD = ArgoCDAuth(settings: config.argocd)
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
@@ -593,7 +601,9 @@ public final class Service {
     case "manager":
       return managerRequest(request.args)
     case "operator":
-      return operatorRequest(request.args)
+      return keptSessionRequest(request.args, .operator)
+    case "operator-chat":
+      return keptSessionRequest(request.args, .operatorChat)
     case "chat":
       return chatRequest(request.args)
     case "chat-log":
@@ -714,9 +724,10 @@ public final class Service {
       return .success(try JSON(encoding: planFollowup(request.args)))
     case "issues-refresh", "issues-start", "issues-clone":
       return .success(try issueWorkRequest(request.op, request.args))
-    case "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-setup", "selfdriving-key":
+    case "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-setup", "selfdriving-key",
+      "selfdriving-start", "selfdriving-release":
       // They wait on PostHog, so they run off the state queue.
-      return .success(try selfDrivingWorkRequest(request.op, request.args))
+      return .success(try selfDrivingWorkRequest(request.op, request.args, origin: origin, caller: caller))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))
@@ -890,6 +901,7 @@ public final class Service {
     case "done":
       let id = try lookup(args)
       let done = args["done"]?.bool ?? true
+      if done { try refuseOnOperatorChat(id, Self.operatorChatDoneRefusal) }
       // sbd skips a done session's waits, so the operator's waits would stop without a message.
       if done, entries[id]?.session.kind == .operator {
         throw APIError(
@@ -1049,6 +1061,12 @@ public final class Service {
   /// Finds a session by id, by unique id prefix, or by unique name.
   func lookup(_ args: JSON) throws -> String {
     guard let key = args["session"]?.string, !key.isEmpty else { throw APIError("name a session") }
+    // An older sbd let any session take a name that is now reserved. The name finds only the reserved kind's session,
+    // so a retried `sb rm` can't reach the other session.
+    if let kind = Manager.reservedKind(named: key) {
+      guard let id = keptSessionID(kind, quiet: true) else { throw APIError("no session \(key)") }
+      return id
+    }
     return try resolveRef(key, "session", entries.values.map { ($0.session.id, $0.session.name) })
   }
 
@@ -1090,7 +1108,7 @@ public final class Service {
     if let ancestry, let peer = ancestry.all.first?.pid, let conversation = payload["session_id"]?.string,
       conversation != session.claudeSessionId,
       Service.isOtherClaude(
-        peer: peer, in: ancestry, program: claudeProgram(for: session),
+        peer: peer, in: ancestry, program: program(for: session),
         shellPane: livePanePids(id, panes: [.shell]).first)
     {
       if kind == "SessionStart" {
@@ -1099,11 +1117,7 @@ public final class Service {
       }
       return nil
     }
-    // The facts replay from the log, so the event itself names the account whose login may have failed.
-    if kind == "StopFailure", case .object(var fields) = payload {
-      fields["account"] = .string(claudeAccount(of: id).key)
-      payload = .object(fields)
-    }
+    adapter(for: session).prepareHook(kind, &payload, of: id, in: self)
     if let stamp, try store.hasHostEvent(stamp.id) { return nil }
     let before = entries[id]!.facts
     // A job starts inside a turn, and the tick skips a running turn. The count
@@ -1137,7 +1151,10 @@ public final class Service {
       if current == session.claudeSessionId {
         recordResumeReady(id, before, at: event.t)
       } else {
-        try update(id) { $0.claudeSessionId = current }
+        try update(id) {
+          $0.claudeSessionId = current
+          $0.codeMode = nil
+        }
       }
       checkFolderRule(session, payload)
       // claude reads a launch's prompt after SessionStart, and a slow start
@@ -1173,9 +1190,9 @@ public final class Service {
       if !context.isEmpty { answer = ParentDigest.hookOutput(context.joined(separator: "\n\n"), event: kind) }
     case "PreToolUse":
       answer = managerSkillToolGate(id, payload, stamp: stamp) ?? answer
-    case "Stop", "StopFailure":
+    case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
-      if session.kind == .manager { recordContext(id) }
+      if session.kind.tracksContextSize { recordContext(id) }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:
@@ -1228,6 +1245,7 @@ public final class Service {
     recordDoneSince(id, verdict)
     summarizeTurn(id, verdict)
     summarizeMerge(id, verdict)
+    summarizePlan(id, verdict)
     resolveDraftTargets(id, verdict)
     clearHighlightOnDone(id, verdict)
   }
@@ -1256,14 +1274,16 @@ public final class Service {
   /// which this creates unless it exists. An existing one must have the
   /// branch checked out. The repo is the main checkout, or the passed path when that
   /// is the main checkout. It is nil without a branch.
-  /// The folders and the repo are at `site`.
+  /// The folders and the repo are at `site`. `refusal` gets the folder and says why no session may start there. A
+  /// refusal removes the worktree and the branch that this call made.
   func prepareFolder(
-    _ args: NewSession, at site: any SessionSite
+    _ args: NewSession, at site: any SessionSite, refusal: (String) -> String? = { _ in nil }
   ) throws -> (cwd: String, branch: String?, repo: String?) {
     // `standardizingPath` reads this Mac's folders. A path on a host stays as `newSession` resolved it there.
     let path = site.hostName == nil ? (args.path as NSString).standardizingPath : args.path
     guard site.machine.isFolder(path) else { throw APIError("no folder \(path)") }
     guard let branch = args.branch, !branch.isEmpty else {
+      if let reason = refusal(path) { throw APIError(reason) }
       let current = try? gitOutput(path, ["branch", "--show-current"], at: site)
       return (path, current?.isEmpty == false ? current : nil, nil)
     }
@@ -1278,6 +1298,7 @@ public final class Service {
       guard current == branch else {
         throw APIError("\(dir) has \(current.isEmpty ? "no branch" : current) checked out, not \(branch)")
       }
+      if let reason = refusal(dir) { throw APIError(reason) }
       return (dir, branch, repo)
     }
     let exists = branchExists(path, branch, at: site)
@@ -1285,6 +1306,11 @@ public final class Service {
     _ = try gitOutput(
       path, exists ? ["worktree", "add", dir, branch] : ["worktree", "add", "-b", branch, dir, args.base ?? "HEAD"],
       at: site)
+    if let reason = refusal(dir) {
+      _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site)
+      if !exists { _ = try? gitOutput(path, ["branch", "-D", branch], at: site) }
+      throw APIError(reason)
+    }
     return (dir, branch, repo)
   }
 
@@ -1448,7 +1474,10 @@ public final class Service {
 
   /// Starts the session that a `new` request asks for, on the host that `SessionHost.choose` picks. A request
   /// from this Mac with no host and a parent on a host fails, because `sb new` resolved its folder on this Mac.
-  func newSession(_ args: NewSession, origin: RequestOrigin = .mac) throws -> SessionSummary {
+  /// `configure` changes the session before its record is first saved, as `create` says.
+  func newSession(
+    _ args: NewSession, origin: RequestOrigin = .mac, configure: (inout Session) -> Void = { _ in }
+  ) throws -> SessionSummary {
     let parentHost = queue.sync { host(ofParent: args.parent) }
     if origin == .mac, args.host == nil, let parentHost {
       throw APIError(
@@ -1456,38 +1485,55 @@ public final class Service {
     }
     var args = args
     args.host = try SessionHost.choose(named: args.host, parent: parentHost, origin: origin)
-    return try startSession(args, origin: origin)
+    return try startSession(args, origin: origin, configure: configure)
   }
 
   /// Makes the session's folder and worktree off the state queue, then creates the session and launches claude.
   /// `args.host` is a host of config.json, or nil for this Mac. `origin` is the machine that asked, which `create`
   /// checks the parent against.
-  func startSession(_ args: NewSession, origin: RequestOrigin) throws -> SessionSummary {
+  func startSession(
+    _ args: NewSession, origin: RequestOrigin, configure: (inout Session) -> Void = { _ in }
+  ) throws -> SessionSummary {
     // Before either path sets an auto branch, which would read as a branch that the caller chose.
     let namingPrompt =
       args.name == nil && (args.branch ?? "").isEmpty
         && !(args.prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? args.prompt : nil
     if let host = args.host {
-      return try startSession(args, onHost: host, origin: origin, namingPrompt: namingPrompt)
+      return try startSession(args, onHost: host, origin: origin, namingPrompt: namingPrompt, configure: configure)
     }
     var args = args
     args.branch = branch(of: args, repo: (args.path as NSString).standardizingPath, at: mac)
-    // An unknown group, an unknown account, an account that differs from
-    // the group's, or the operator's name fails here, before prepareFolder makes a worktree.
-    try refuseOperatorName(args.name ?? args.branch)
-    try queue.sync {
-      var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
-      probe.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-      probe.group = try groupOfNew(args.group, parent: probe.parent)
-      _ = try accountForNew(named: args.account, parent: probe.parent, for: probe)
+    // An unknown group, an unknown account, an account that differs from the group's, the operator's name, or a
+    // Codex account or a Codex config outside the project that refuses the repo fails here, before prepareFolder makes
+    // a worktree.
+    try refuseReservedName(args.name ?? args.branch)
+    let path = (args.path as NSString).standardizingPath
+    let codexFolder: String? = try queue.sync {
+      var probe = try probeSession(parent: args.parent, group: args.group)
+      guard case .codex(let account) = try accountForNew(named: args.account, parent: probe.parent, for: probe) else {
+        return nil
+      }
+      probe.name = args.name ?? args.branch ?? (path as NSString).lastPathComponent
+      probe.planMode = args.planMode
+      if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
+      return account.folder
     }
-    let folder = try prepareFolder(args, at: mac)
+    let codexProject = codexFolder.map { _ in (try? mainCheckout(of: path)) ?? realFolder(path) }
+    if let codexFolder, let codexProject,
+      let refusal = codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: nil)
+    {
+      throw APIError(refusal)
+    }
+    let folder = try prepareFolder(args, at: mac) { cwd in
+      guard let codexFolder, let codexProject else { return nil }
+      return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
+    }
     let main = try? mainCheckout(of: folder.cwd)
     awaitMCPServers()
     return try queue.sync {
       // The launch reads the cached checkout, so git doesn't run on the state queue.
       if let main { memoryCheckouts[folder.cwd] = main }
-      let summary = try create(args, folder, origin: origin)
+      let summary = try create(args, folder, origin: origin, configure: configure)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       // The session's creation time keeps the repo in its place in the list after the session is removed.
       if let main { try? store.remember(repo: main, used: summary.created ?? nowMs()) }
@@ -1498,17 +1544,14 @@ public final class Service {
   /// Starts a session on a remote host. The folder is absolute or starts with `~`, and the host resolves it.
   /// It waits for the host, makes the folder and worktree there off the state queue, and reads the host's
   /// panes and processes before it creates the session.
-  private func startSession(_ args: NewSession, onHost host: String, origin: RequestOrigin, namingPrompt: String?)
-    throws
-    -> SessionSummary
-  {
+  private func startSession(
+    _ args: NewSession, onHost host: String, origin: RequestOrigin, namingPrompt: String?,
+    configure: (inout Session) -> Void
+  ) throws -> SessionSummary {
     let key = SiteKey.host(host)
     let site = try remoteSite(key)
     if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
-    try queue.sync {
-      let parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-      _ = try groupOfNew(args.group, parent: parent)
-    }
+    try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
     try awaitSite(site)
     var args = args
     args.path = try site.expand(args.path)
@@ -1516,7 +1559,7 @@ public final class Service {
       throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
     }
     args.branch = branch(of: args, repo: args.path, at: site)
-    try refuseOperatorName(args.name ?? args.branch)
+    try refuseReservedName(args.name ?? args.branch)
     let folder: (cwd: String, branch: String?, repo: String?)
     do {
       folder = try prepareFolder(args, at: site)
@@ -1528,14 +1571,32 @@ public final class Service {
     let read = try readSnapshot(onSite: key)
     return try queue.sync {
       install(read, onSite: key)
-      let summary = try create(args, folder, origin: origin)
+      let summary = try create(args, folder, origin: origin, configure: configure)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       return summary
     }
   }
 
+  /// A session with only the parent and the group of a new session, for the checks that run before its folder
+  /// exists. It runs on the state queue.
+  private func probeSession(parent: String?, group: String?) throws -> Session {
+    var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
+    probe.parent = parent.flatMap { try? lookup(["session": .string($0)]) }
+    probe.group = try groupOfNew(group, parent: probe.parent)
+    return probe
+  }
+
   static func noAccount(on host: String) -> APIError {
     APIError("a session on \(host) takes no account: it runs under the Claude login of \(host)")
+  }
+
+  /// Refuses a new session on the host when its group runs its sessions under an account that a session on the host
+  /// can't run under, such as a Codex account. It runs on the state queue.
+  func refuseGroup(of session: Session, onHost host: String) throws {
+    guard let group = session.group.flatMap({ groups[$0] }), joinRefusal(session, group) != nil else { return }
+    throw APIError(
+      "the project \(group.name) runs its sessions under \(Account.name(ofFolder: group.account!)), and a session on \(host) runs under the Claude login of \(host). Name another project"
+    )
   }
 
   /// The host of the session that `parent` names, nil when it runs on this Mac or names no session.
@@ -1588,22 +1649,27 @@ public final class Service {
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
     if session.kind.isConversation { session.shellClosed = true }
     applyOpenShellSetting(to: &session)
-    session.model = SessionModel.stored(kind: session.kind, requested: session.model, workModel: config.model)
-    if session.kind != .operator { try refuseOperatorName(session.name) }
+    session.model = startModel(of: session, requested: session.model)
+    try refuseReservedName(session.name, for: session.kind)
     if let host = session.host {
       guard session.kind == .work else { throw APIError("the Manager and a chat run on this Mac, not on \(host)") }
+      try refuseGroup(of: session, onHost: host)
       // The host's site is ready before the record is saved, so a host that dropped leaves no session behind.
       try site(for: session).requireReady()
     } else {
       // After `configure`, which sets a chat's group. `configure` may also set an account folder that no name resolves.
-      session.claudeConfigDir =
-        try accountForNew(named: args.account, parent: session.parent, for: session) ?? session.claudeConfigDir
-        ?? activeAccount.folder
+      let account = try accountForNew(named: args.account, parent: session.parent, for: session)
+      session.claudeConfigDir = account?.folder ?? session.claudeConfigDir ?? activeAccount.folder
+      if case .codex = account {
+        guard session.kind == .work else { throw APIError("the Manager and a chat run only on Claude accounts") }
+        if let refusal = codexSessionRefusal(session, project: codexProject(session)) { throw APIError(refusal) }
+        try makeCodex(&session, model: args.model)
+      }
     }
     entries[id] = Entry(session: session)
     try store.save(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
-    if let parent = session.parent, entries[parent]?.session.kind == .manager {
+    if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
       record(parent, "child", ["child": .string(id)])
     }
     if session.kind.isConversation { recordRead(id, 0) }
@@ -1652,14 +1718,13 @@ public final class Service {
       return (try? newPaneEnv(id)) ?? ["SB_SESSION_ID": id]
     }
     var env = ["SB_SESSION_ID": id, "SB_HOME": home.path]
-    // CLAUDE_CONFIG_DIR picks the Claude account. A session runs under the
-    // account it recorded. A session without one, stored by an older sbd,
-    // uses sbd's account unless config.env, or the session's saved launch settings, set another.
-    if let dir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] { env["CLAUDE_CONFIG_DIR"] = dir }
-    for (key, value) in (entries[id]?.session.launchSettings).merged(env: config.env) {
+    let session = entries[id]?.session
+    for (key, value) in (session?.launchSettings).merged(env: config.env) {
       env[key] = value.expandingTilde
     }
-    if let account = entries[id]?.session.claudeConfigDir { ClaudeAccount(folder: account).apply(to: &env) }
+    // A session runs under the account it recorded. A session without one, stored by an older sbd, uses the account
+    // that config.env, the session's saved launch settings, or sbd's own environment picks.
+    adapter(of: id).env(&env, account: session?.claudeConfigDir)
     return env
   }
 
@@ -1689,15 +1754,10 @@ public final class Service {
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
-  /// sessions, so a Manager conversation and the operator get their own prompt instead. A work session in a group
-  /// also gets the group's block.
+  /// sessions, so each kind that `Manager.systemPrompt(for:)` names gets its own prompt instead. A work session in a
+  /// group also gets the group's block.
   func appendedSystemPrompt(for session: Session) -> String? {
-    let text =
-      switch session.kind {
-      case .manager: Manager.conversationPrompt
-      case .operator: Manager.operatorPrompt
-      case .work, .chat: config.triage.systemPrompt
-      }
+    let text = Manager.systemPrompt(for: session.kind) ?? config.triage.systemPrompt(for: session.runningAgent)
     let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session)].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
   }
@@ -1712,7 +1772,8 @@ public final class Service {
     // A session on a host runs under the host's Claude login, with the host's hook settings and no shared
     // MCP servers or `claudeArgs` of this Mac. It gets the triage nudge, because claude on the host runs `sb`
     // through the host's wrapper. This Mac's trust file and groups do not apply.
-    let local = try requireStartable(id).host == nil
+    let (started, codexProject) = try requireStartable(id)
+    let local = started.host == nil
     entries[id]?.jumpedAt = nil
     entries[id]?.startedFromQueue = false
     if local {
@@ -1720,43 +1781,38 @@ public final class Service {
       trustOwnFolder(id)
     }
     var session = entries[id]!.session
+    let adapter = self.adapter(for: session)
     let resume = try hasTranscript(session)
     // A resume keeps the saved config, so a key deleted from config.env still reaches the conversation that started
     // with it.
-    if local, !resume || session.launchSettings == nil, session.launchSettings != config.launchSettings {
-      try update(id) { $0.launchSettings = config.launchSettings }
+    let refreshSettings =
+      local && (!resume || session.launchSettings == nil) && session.launchSettings != config.launchSettings
+    let clearCodeMode = !resume && session.codeMode != nil
+    if refreshSettings || clearCodeMode {
+      try update(id) {
+        if refreshSettings { $0.launchSettings = config.launchSettings }
+        if clearCodeMode { $0.codeMode = nil }
+      }
       session = entries[id]!.session
     }
-    let settings: String
-    if local {
-      try writeClaudeSettings(id, session)
-      settings = home.claudeSettings(id)
-    } else {
-      settings = "\(try site(for: session).sbFolder())/claude-settings.json"
-    }
     let mode = PermissionMode.forLaunch(session, resume: resume, lastReported: entries[id]?.facts.permissionMode)
-    let mcpArgs = local ? launchMCPArgs(id, session) : []
     let model = SessionModel.launch(
-      kind: session.kind, stored: session.model, coordinatorModel: managerModel, operatorModel: operatorSettings.model)
-    let appendedPrompt = appendedSystemPrompt(for: session)
+      kind: session.kind, stored: session.model, coordinatorModel: managerModel, operatorModel: operatorSettings.model,
+      operatorChatModel: operatorChatSettings.model)
     let site = self.site(for: session)
     let terminals = try site.terminals()
-    let window =
-      switch session.kind {
-      case .manager: config.manager.autoCompactWindow
-      case .operator: operatorSettings.autoCompactWindow
-      case .work, .chat: 0
-      }
-    let spec = LaunchSpec(
-      resume: resume, conversation: session.claudeSessionId, settings: settings, mcpArgs: mcpArgs,
-      noChrome: local && session.kind == .operator, model: model,
-      claudeArgs: local ? session.launchSettings.args(current: config.claudeArgs) : [],
-      permissionMode: mode, appendedPrompt: appendedPrompt, prompt: prompt, baseEnv: try newPaneEnv(id),
-      autoCompactWindow: window)
+    let spec = try adapter.launch(
+      id, session,
+      AgentLaunch(
+        resume: resume, permissionMode: mode, model: model,
+        appendedPrompt: appendedSystemPrompt(for: session), prompt: prompt, env: try newPaneEnv(id),
+        codexProject: codexProject),
+      in: self)
     try writeLauncher(
       (local ? "" : RemoteSite.launcherPreamble)
         + "# Written by sbd. The Claude pane sources it to start or resume claude.\n"
-        + ([claudeCommand(for: session)] + spec.args).map(shellQuote).joined(separator: " ") + "\n",
+        + (session.codeMode == true ? CodeMode.launcherLine : "")
+        + ([adapter.command(for: session, in: self)] + spec.args).map(shellQuote).joined(separator: " ") + "\n",
       for: id, at: site)
     let command =
       "\(terminals.shell) \(Service.claudeShellFlags.joined(separator: " ")) 'source \"$SB_HOME/sessions/$SB_SESSION_ID/claude.sh\"'"
@@ -1797,49 +1853,62 @@ public final class Service {
   /// account that claude runs under. A shell profile or a wrapper can pick
   /// that account. Before a SessionStart for the conversation, as for an
   /// imported one, this looks in the account that the pane sets. A session
-  /// that sbd never started claude for has none.
+  /// that sbd never started claude for has none. An archive that the agent can resume from, such as a compressed
+  /// Codex rollout, counts.
   /// For a session on a host, it throws `HostUnread` unless the host answered every read of the lookup, so a
   /// lookup that got no answer never starts the conversation again.
   func hasTranscript(_ session: Session) throws -> Bool {
     let named = entries[session.id]?.facts.transcriptPath
     return try site(for: session).confirmed("the transcript lookup of \(session.id)") {
+      // Only Codex archives conversations. Codex runs only on this Mac. A host's account lookup can throw.
       try transcriptFile(session, named: named, on: $0) != nil
+        || (session.started && session.host == nil
+          && adapter(for: session).conversation.hasArchive(
+            session.claudeSessionId, named: named, account: try conversationAccount(of: session), on: $0))
     }
   }
 
   /// The session's transcript file, by the rules of `hasTranscript`. It is nil when the session's host is not
   /// ready, and a read that got no answer reads as a missing file.
-  func transcriptFile(_ session: Session) -> String? {
+  func transcriptFile(_ session: Session) -> (any Conversation)? {
     let named = entries[session.id]?.facts.transcriptPath
     return (try? transcriptFile(session, named: named, on: site(for: session).machine)) ?? nil
   }
 
   /// A session on a host keeps its transcripts under `~/.claude` there. `named` is the transcript that the
   /// session's last SessionStart named. For a session on a host, this reads nothing of the state queue.
-  func transcriptFile(_ session: Session, named: String?, on machine: any Machine) throws -> String? {
+  func transcriptFile(_ session: Session, named: String?, on machine: any Machine) throws -> (any Conversation)? {
     guard session.started else { return nil }
-    if let path = named, Transcript.isFile(path, of: session.claudeSessionId) {
-      return machine.exists(path) ? path : nil
+    let conversation = adapter(for: session).conversation
+    if let path = named, conversation.isFile(path, of: session.claudeSessionId) {
+      let transcript = conversation.init(path: path, machine: machine)
+      return transcript.exists ? transcript : nil
     }
-    return Transcript.find(
-      session.claudeSessionId, account: try claudeFolder(of: session), cwd: session.cwd, on: machine)
+    return conversation.find(
+      session.claudeSessionId, account: try conversationAccount(of: session), cwd: session.cwd, on: machine)
   }
 
-  /// The folder where the session's claude keeps its files: its account's folder on this Mac, or `~/.claude` on
-  /// its host. For a host session it does not read `entries`, so a host's queue may call it. It throws
-  /// `HostUnread` while the host's site is not ready.
-  func claudeFolder(of session: Session) throws -> String {
-    session.host == nil ? claudeAccount(of: session.id).key : try hostClaudeFolder(session)
+  /// The folder of the account that holds the session's conversations. A Codex session's is its CODEX_HOME. A
+  /// Claude session's on this Mac is `claudeAccount(of:)`'s folder, which follows the transcript that
+  /// SessionStart named. On a host it is `~/.claude` there. For a host session it does not read `entries`, so a
+  /// host's queue may call it. It throws `HostUnread` while the host's site is not ready.
+  func conversationAccount(of session: Session) throws -> String {
+    if session.agent == .codex { return session.claudeConfigDir ?? "" }
+    return session.host == nil ? claudeAccount(of: session.id).key : try hostClaudeFolder(session)
   }
 
   /// Whether claude sits at its prompt, ready for a paste: this launch's
   /// claude reported SessionStart at least `pasteSettleSeconds` ago, no turn runs, and no
   /// message is on its way. A claude that shows a dialog at startup, such as
   /// the workspace trust dialog, has not reported SessionStart. A paused session takes no paste.
-  private func readyForPaste(_ id: String, now: Int64) -> Bool {
+  /// A session that `awaitsFirstThread` counts from the launch once the tick marks it running.
+  func readyForPaste(_ id: String, now: Int64) -> Bool {
     guard let e = entries[id], Pause.blocker(e.session) == nil, e.facts.live, !e.facts.turnRunning,
-      let start = e.facts.lastStart
-    else { return false }
+      e.facts.openPermission == nil, e.facts.openQuestion == nil
+    else {
+      return false
+    }
+    guard let start = Self.settleStart(e) else { return false }
     if let launch = e.facts.lastLaunch, start < launch { return false }
     if let sent = e.inFlight?.since, now - sent < Service.inFlightMs { return false }
     return now - start >= pasteSettleMs
@@ -1847,12 +1916,31 @@ public final class Service {
 
   private var pasteSettleMs: Int64 { Int64(config.pasteSettleSeconds * 1000) }
 
+  /// Whether the session is a Codex session with no SessionStart since its launch and no prompt on its way. Codex
+  /// sends SessionStart only at a thread's first prompt, and a codex that runs none of sbd's hooks never sends one.
+  static func awaitsFirstThread(_ e: Entry) -> Bool {
+    e.session.agent == .codex && !e.facts.startedSinceLaunch && e.facts.promptOnItsWaySince == nil
+  }
+
+  /// The time the paste settle wait counts from.
+  static func settleStart(_ e: Entry) -> Int64? {
+    awaitsFirstThread(e) ? e.facts.lastLaunch : e.facts.lastStart
+  }
+
   /// Handles the `send` request with `author` as the writer of the text. `Service.author` derives the author of a
   /// request from its `from` and `insideClaude`. sbd's own callers pass `sbd`, which no request field can set. It runs
   /// on the state queue.
   func sendRequest(_ args: JSON, by author: MessageAuthor) throws -> JSON {
-    let id = try lookup(args)
     guard let text = args["text"]?.string, !text.isEmpty else { throw APIError("send needs text") }
+    // sbd checks `reports` before it finds the target, so a refused send never creates a reserved session.
+    let reports = try args["reports"].map { value -> [JSON] in
+      // A dropped `reports` would make the `sent` event close every open report.
+      guard let list = value.array, list.allSatisfy({ $0.int != nil }) else {
+        throw APIError("send's reports must be an array of integer report ids")
+      }
+      return list
+    }
+    let id = try messageTarget(args, by: author)
     let runHere = args["runHere"]?.bool == true
     if runHere { try refuseRunHere(id, args) }
     // The `sent` event names a session that messages itself as the sender. Its launch trigger stays `send`.
@@ -1866,15 +1954,19 @@ public final class Service {
     let trigger: LaunchTrigger = sender == nil || sender == id ? .send : .session
     // Only the user's message closes the operator's reports, so `reports` from a Claude Code is dropped.
     var extra: [String: JSON] = [:]
-    if let reports = args["reports"] {
-      // A dropped `reports` would make the `sent` event close every open report.
-      guard let list = reports.array, list.allSatisfy({ $0.int != nil }) else {
-        throw APIError("send's reports must be an array of integer report ids")
-      }
-      if author == .you, id == operatorID() { extra["reports"] = .array(list) }
+    if let reports, author == .you, id == operatorID() { extra["reports"] = .array(reports) }
+    // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
+    let jumps = author == .you && entries[id]?.session.kind == .operatorChat && claudeState(id) == .stopped
+    let jumpedAt = entries[id]?.jumpedAt
+    if jumps { entries[id]?.jumpedAt = nowMs() }
+    let delivery: Delivery
+    do {
+      delivery = try deliver(id, text, by: author, trigger: trigger, from: sender, runHere: runHere, extra: extra)
+        .delivery
+    } catch {
+      if jumps { entries[id]?.jumpedAt = jumpedAt }
+      throw error
     }
-    let delivery = try deliver(id, text, by: author, trigger: trigger, from: sender, runHere: runHere, extra: extra)
-      .delivery
     if author == .you { recordSendActivity(id, typed, via: Self.sendVia(args["via"]?.string), delivery) }
     if let request { record(id, InboxRequest.event, try JSON(encoding: request)) }
     var reply: [String: JSON] = ["delivery": .string(delivery.rawValue)]
@@ -1905,6 +1997,7 @@ public final class Service {
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:]
   ) throws -> SentMessage {
     guard let e = entries[id] else { throw APIError("no session \(id)") }
+    if by == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     if let refusal = removalRefusal(id) { throw refusal }
     var extra = extra
     if runHere { extra["runHere"] = true }
@@ -1991,7 +2084,7 @@ public final class Service {
       guard claudeState(id) != .unknown else { return }
       let now = nowMs()
       guard readyForPaste(id, now: now) else {
-        if e.facts.live, !e.facts.turnRunning, let start = e.facts.lastStart, start >= (e.facts.lastLaunch ?? 0) {
+        if e.facts.live, !e.facts.turnRunning, let start = Self.settleStart(e), start >= (e.facts.lastLaunch ?? 0) {
           let startWait = max(0, pasteSettleMs - (now - start))
           let flightWait = e.inFlight.map { max(0, Service.inFlightMs - (now - $0.since)) } ?? 0
           let wait = max(startWait, flightWait)
@@ -2011,7 +2104,7 @@ public final class Service {
     let machine = try site(of: id).machine
     for paste in try uncertainPastes(id, texts) {
       // A paste that found no transcript started before claude wrote any of it.
-      let path = paste.transcript ?? entries[id].flatMap { transcriptFile($0.session) }
+      let path = paste.transcript ?? entries[id].flatMap { transcriptFile($0.session)?.path }
       record(id, paste.landed(in: path, on: machine) ? "delivered" : "delivery_unknown", ["text": .string(paste.text)])
     }
   }
@@ -2026,10 +2119,13 @@ public final class Service {
     /// The transcript and its size when the paste started.
     var transcript: String?
     var offset: UInt64
+    /// The kind of the session agent's conversation file.
+    var conversation: any Conversation.Type
 
     /// Whether the transcript at `path` holds the message in a user message after the paste started.
     func landed(in path: String?, on machine: any Machine) -> Bool {
-      started && path.map { Transcript.hasUserMessage($0, holding: pasted, from: offset, on: machine) } == true
+      guard started, let path else { return false }
+      return conversation.init(path: path, machine: machine).hasUserMessage(holding: pasted, from: offset)
     }
   }
 
@@ -2046,7 +2142,8 @@ public final class Service {
       return UncertainPaste(
         text: text, pasted: pastedText(text, id),
         started: pasting != nil, transcript: pasting?.data["transcript"]?.string,
-        offset: UInt64(pasting?.data["transcript_bytes"]?.int ?? 0))
+        offset: UInt64(pasting?.data["transcript_bytes"]?.int ?? 0),
+        conversation: adapter(of: id).conversation)
     }
   }
 
@@ -2066,9 +2163,11 @@ public final class Service {
     entries[id]?.inFlight = InFlight(pastedAt, startsTurn: !SlashCommand.isBuiltIn(prompt: text))
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
+    let readsPromptBox = adapter(of: id).features.contains(.promptBox)
     pasteQueue.async { [self] in
       waitAtGate("hold-paste")
-      guard let site, let terminals, (try? site.screen(name, colors: true)).map(ClaudeScreen.promptIsEmpty) == true
+      guard let site, let terminals,
+        !readsPromptBox || (try? site.screen(name, colors: true)).map(ClaudeScreen.promptIsEmpty) == true
       else {
         queue.async { [self] in
           if entries[id]?.heldText != text {
@@ -2164,9 +2263,9 @@ public final class Service {
     guard let session = entries[id]?.session else { return nil }
     let named = entries[id]?.facts.transcriptPath
     return try site(for: session).confirmed("the transcript size of \(id)") {
-      guard let path = (try? transcriptFile(session, named: named, on: $0)) ?? nil, let size = $0.size(path)
+      guard let transcript = (try? transcriptFile(session, named: named, on: $0)) ?? nil, let size = transcript.size
       else { return nil }
-      return (path, size)
+      return (transcript.path, size)
     }
   }
 
@@ -2337,6 +2436,8 @@ public final class Service {
     waitAtGate("hold-removal-forget")
     let notice = runner == .job ? released.keptMessage(entry.session.mention, remoteBranch: remoteBranch) : nil
     try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+    // The removal answers after PostHog answers the release of the session's claim.
+    if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
     return released
   }
 
@@ -2908,16 +3009,23 @@ public final class Service {
   /// Reads the panes and the processes. It reads no Service state, so it runs
   /// off the state queue. It returns nil when tmux can't list the panes. An
   /// empty list would make sbd start the panes that it already has.
-  func buildSnapshot() -> Snapshot? { try? mac.readSnapshot(claudeProgram: claudeProgram) }
+  func buildSnapshot() -> Snapshot? {
+    // A Codex session's pane runs codex, which only this Mac runs. A codex can run claude, and a claude can run
+    // codex, so the program nearest the pane is the pane's agent.
+    let codex = (CodexAdapter.command(in: self) as NSString).lastPathComponent
+    return try? mac.readSnapshot(programs: [claudeProgram, codex])
+  }
 
-  /// The process nearest the pane's shell whose command names the claude
-  /// command. A forked child of claude keeps its command line, so the nearest
-  /// one is claude itself.
-  static func findClaude(below pane: Int, program: String, in processes: ProcessTable) -> Int? {
+  /// The process nearest the pane's shell whose command names one of the programs. A forked child of claude keeps
+  /// its command line, so the nearest one is claude itself.
+  static func findClaude(below pane: Int, programs: Set<String>, in processes: ProcessTable) -> Int? {
     var level = [pane]
     while !level.isEmpty {
       let kids = level.flatMap { processes.children(of: $0) }
-      if let match = kids.first(where: { runs(processes.command(of: $0.pid) ?? "", program: program) }) {
+      if let match = kids.first(where: { kid in
+        let command = processes.command(of: kid.pid) ?? ""
+        return programs.contains { runs(command, program: $0) }
+      }) {
         return match.pid
       }
       level = kids.map(\.pid)
@@ -3000,10 +3108,17 @@ public final class Service {
   }
 
   /// The number of background jobs. A job is a child of claude that leads its
-  /// own process group, as a background Bash job does.
+  /// own process group, as a background Bash job does. An agent's own helper is no job.
   func backgroundJobs(_ pid: Int, in processes: ProcessTable) -> Int {
-    processes.children(of: pid).filter { $0.pgid == $0.pid }.count
+    processes.children(of: pid).filter { kid in
+      kid.pgid == kid.pid
+        && !Self.agentHelpers.contains { Self.runs(processes.command(of: kid.pid) ?? "", program: $0) }
+    }.count
   }
+
+  /// The programs that an agent starts in their own process groups for its whole life. Codex runs
+  /// codex-code-mode-host.
+  static let agentHelpers = ["codex-code-mode-host"]
 
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
@@ -3021,6 +3136,7 @@ public final class Service {
       superviseHosts(now: now)
       superviseSites(now: now)
       closeExitedShells()
+      superviseCodexSessions(now: now)
       // Pauses, removals, and conversations' activity change the owners of the operator's items without an event.
       syncOperatorItems()
       for id in entries.keys.sorted() {
@@ -3033,6 +3149,10 @@ public final class Service {
           // is exiting, and stays not live.
           if live || entries[id]?.facts.startedSinceLaunch == true {
             entries[id]?.unreportedSince = nil
+          } else if let e = entries[id], Self.awaitsFirstThread(e) {
+            record(id, "running")
+            entries[id]?.unreportedSince = nil
+            deliverPending(id, after: config.pasteSettleSeconds)
           } else if let since = entries[id]?.unreportedSince {
             if now - since > Service.unreportedMs {
               record(id, "running")
@@ -3111,6 +3231,8 @@ public final class Service {
     endIdleTurns()
     closeGoneDialogs()
     noteTrustDialogs()
+    noteCodeModeRefusals()
+    followCodexRollouts()
   }
 
   var stopPolicy: StopPolicy { StopPolicy(idleStopSeconds: config.idleStopSeconds) }
@@ -3215,8 +3337,10 @@ public final class Service {
     if shown.decisionsSent { out.decisionsSent = true }
     out.decisionsDelivery = facts.decisionsDelivery
     out.followup = s.followup
+    out.selfDrivingReport = s.selfDrivingReport
     out.created = s.created
     out.account = s.claudeConfigDir
+    out.agent = s.runningAgent
     out.cleanup = facts.cleanup
     out.group = s.group
     if let group = s.group.flatMap({ groups[$0] }) {
@@ -3277,7 +3401,7 @@ public final class Service {
         facts: facts, created: s.created, pause: s.pause, pauseDue: verdict.pauseDue)
       if s.runsClaude { out.issues = Issues.shown(set: s.issue, pr: facts.pr, branch: e.branch) }
     }
-    if s.kind.isUserConversation { addConversationFields(to: &out, e, facts) }
+    if s.kind.hasConversationFields { addConversationFields(to: &out, e, facts) }
     return out
   }
 
@@ -3286,12 +3410,13 @@ public final class Service {
   /// Writes the --settings file of a local session's claude. A claude that an
   /// earlier sbd started reads <SB_HOME>/claude-settings.json. sbd leaves that
   /// file in place. Its hooks keep working until that claude's next launch.
-  private func writeClaudeSettings(_ id: String, _ session: Session) throws {
+  func writeClaudeSettings(_ id: String, _ session: Session) throws {
     try FileManager.default.createDirectory(atPath: home.sessionFolder(id), withIntermediateDirectories: true)
-    var settings = Service.hookSettings(command: "\(shellQuote(sbPath)) hook")
+    var settings = Service.hookSettings(command: hookCommand)
     if !memoryPinOff, let base = memoryBase(session) {
       settings["autoMemoryDirectory"] = .string(ClaudeFolder.memoryDirectory(base))
     }
+    if session.codeMode == true { settings["env"] = CodeMode.settingsEnv }
     try JSON.object(settings).text.write(toFile: home.claudeSettings(id), atomically: true, encoding: .utf8)
   }
 
@@ -3311,15 +3436,26 @@ public final class Service {
       memoryCheckouts[s.cwd] = .some(nil)
       return nil
     }
-    return (try? mac.realPath(s.cwd)) ?? s.cwd
+    return realFolder(s.cwd)
   }
+
+  /// The path on this Mac with its links resolved, or the path itself when it can't be resolved.
+  func realFolder(_ path: String) -> String { (try? mac.realPath(path)) ?? path }
+
+  /// The command of every hook of a local session, which runs this build's `sb hook`.
+  var hookCommand: String { "\(shellQuote(sbPath)) hook" }
+
+  /// The folder that Codex keys a local session's project trust by: `memoryBase`, because Codex also names a
+  /// linked worktree by its main checkout, else the folder's real path. It may run git as `memoryBase` does.
+  func codexProject(_ s: Session) -> String { memoryBase(s) ?? realFolder(s.cwd) }
 
   /// Makes later launches leave out `autoMemoryDirectory` when claude started a conversation of a local
   /// session in a folder that `ClaudeFolder.name` doesn't give for its cwd. A resumed conversation keeps the
   /// folder it started in, so only a new one shows how claude names folders. It checks how claude names a
   /// folder, not which folder claude names the memory folder after.
   private func checkFolderRule(_ session: Session, _ payload: JSON) {
-    guard !memoryPinOff, session.host == nil, ["startup", "clear"].contains(payload["source"]?.string),
+    guard !memoryPinOff, session.host == nil, supports(.memoryFolder, session),
+      ["startup", "clear"].contains(payload["source"]?.string),
       let transcript = payload["transcript_path"]?.string
     else { return }
     let cwd = payload["cwd"]?.string ?? session.cwd

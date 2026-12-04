@@ -386,7 +386,7 @@ extension Instance {
       ("manager", try sbd.id(of: try #require(JSON.parse(try sbd.sb("manager", "--json"))))),
       ("conversation", try #require(JSON.parse(try sbd.sb("manager", "new", "--json"))?["id"]?.string)),
       ("group chat", try sbd.chatOf("Flags")),
-      ("operator", try sbd.id(of: try #require(JSON.parse(try sbd.sb("operator", "--json"))))),
+      ("operator", try sbd.id(of: try #require(JSON.parse(try sbd.sb("operator", "background", "--json"))))),
     ]
 
     for (kind, id) in refused {

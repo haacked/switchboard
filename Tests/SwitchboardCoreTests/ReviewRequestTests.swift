@@ -79,7 +79,8 @@ extension ReviewRequestTests {
       let item = try #require(Triage.item(f, verdict(f), kind: .work))
 
       #expect(item.title == "#42 is ready for review")
-      #expect(item.summary == "#42 Fix\nChecks success. Nobody has reviewed it, and GitHub asks nobody to.")
+      #expect(item.summary.hasPrefix("#42 Fix\nChecks success. Nobody has reviewed it, and GitHub asks nobody to."))
+      #expect(item.summary.contains("Last reply:"), "\(item.summary)")
       #expect(item.source == .rule)
     }
 

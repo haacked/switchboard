@@ -1,9 +1,7 @@
 import Foundation
 import SwitchboardCore
 
-/// Claude Code sets CLAUDECODE=1 for the commands it runs. sbd starts the
-/// panes without it, so a command typed in a session's shell counts as yours.
-let author = ProcessInfo.processInfo.environment["CLAUDECODE"] == "1" ? Author.claude : Author.you
+let author = insideAgent() ? Author.claude : Author.you
 
 /// The flags of a typed wait and the request field that each one sets.
 let waitFlags = [

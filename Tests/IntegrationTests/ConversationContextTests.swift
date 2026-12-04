@@ -99,7 +99,7 @@ import Testing
       case .operator:
         let op = try OperatorTests().openOperator(sbd)
         try sbd.waitFor(op.id, "the operator's claude") { $0.live }
-        try sbd.sb("operator", prompt)
+        try sbd.sb("operator", "background", prompt)
         id = op.id
       }
       return try sbd.waitFor(id, "the reply to \(prompt)", timeout: 30) { $0.lastReply == "Context: 250000" }

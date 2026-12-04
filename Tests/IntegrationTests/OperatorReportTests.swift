@@ -127,7 +127,7 @@ import Testing
     let op = try idleOperator(sbd)
     let kid = try sbd.new(name: "kid")
     try reported(sbd, op, about: "kid")
-    try sbd.sb("wait", "Operator", "--kind", "date", "--until", "1h", "--then", "resume")
+    try sbd.sb("wait", Manager.operatorName, "--kind", "date", "--until", "1h", "--then", "resume")
     let mark = try sbd.lastEventId(op.id)
 
     try sbd.advanceClock(2 * WaitTests.hourMs)
@@ -145,7 +145,7 @@ import Testing
     try reported(sbd, op)
     let mark = try sbd.lastEventId(op.id)
 
-    try sbd.sb("send", "Operator", "yes")
+    try sbd.sb("send", Manager.operatorName, "yes")
 
     #expect(try sentEvent(sbd, op, "yes", after: mark).data["by"]?.string == "you")
     #expect(try inboxItem(sbd, op) == nil)
@@ -162,7 +162,7 @@ import Testing
     try #require(try inboxItem(sbd, c)?.source == .report)
     let mark = try sbd.lastEventId(op.id)
 
-    try sbd.sb(["operator", "yes"], env: ["SB_SESSION_ID": c.id])
+    try sbd.sb(["operator", "background", "yes"], env: ["SB_SESSION_ID": c.id])
 
     #expect(try sentEvent(sbd, op, "yes", after: mark).data["by"]?.string == "you")
     #expect(try inboxItem(sbd, c) == nil)
@@ -186,12 +186,13 @@ import Testing
 
     switch route {
     case .mcpSend:
-      let result = try MCPClient(sbd, env: inside(c.id)).call("send", ["session": "Operator", "text": .string(text)])
+      let result = try MCPClient(sbd, env: inside(c.id)).call(
+        "send", ["session": .string(Manager.operatorName), "text": .string(text)])
       try #require(!result.isError, "\(result.text)")
     case .sbSendInsideClaude:
-      try sbd.sb(["send", "Operator", text], env: inside(c.id))
+      try sbd.sb(["send", Manager.operatorName, text], env: inside(c.id))
     case .sbOperatorInsideClaude:
-      try sbd.sb(["operator", text], env: inside(c.id))
+      try sbd.sb(["operator", "background", text], env: inside(c.id))
     }
 
     let sent = try sentEvent(sbd, op, text, after: mark)
@@ -209,7 +210,7 @@ import Testing
     let text = "Check the queue again."
     let mark = try sbd.lastEventId(op.id)
 
-    try sbd.sb(["send", "Operator", text], env: inside(op.id))
+    try sbd.sb(["send", Manager.operatorName, text], env: inside(op.id))
 
     let sent = try sentEvent(sbd, op, text, after: mark)
     #expect(sent.data["from"]?.string == op.id, "\(sent.data.text)")
@@ -235,11 +236,12 @@ import Testing
 
     switch route {
     case .sbSend:
-      try sbd.sb(["send", "Operator", text], env: outside)
+      try sbd.sb(["send", Manager.operatorName, text], env: outside)
     case .sbOperator:
-      try sbd.sb(["operator", text], env: outside)
+      try sbd.sb(["operator", "background", text], env: outside)
     case .mcpSend:
-      let result = try MCPClient(sbd, env: outside).call("send", ["session": "Operator", "text": .string(text)])
+      let result = try MCPClient(sbd, env: outside).call(
+        "send", ["session": .string(Manager.operatorName), "text": .string(text)])
       try #require(!result.isError, "\(result.text)")
     }
 
@@ -263,7 +265,7 @@ import Testing
     let text = "Check the queue again."
     let mark = try sbd.lastEventId(op.id)
 
-    try sbd.sb(["send", "Operator", text], env: inside(gone.id))
+    try sbd.sb(["send", Manager.operatorName, text], env: inside(gone.id))
 
     let sent = try sentEvent(sbd, op, text, after: mark)
     try #require(sent.data["from"] == nil, "\(sent.data.text)")
@@ -443,7 +445,7 @@ import Testing
     let sbd = try Instance()
     let op = try idleOperator(sbd)
     let kid = try sbd.new(name: "kid")
-    try sbd.sb("wait", "Operator", "--kind", "session", "--target", kid.id, "--state", "done")
+    try sbd.sb("wait", Manager.operatorName, "--kind", "session", "--target", kid.id, "--state", "done")
     let wait = try #require(try sbd.get(op.id).waits.last)
 
     try sbd.advanceClock(25 * WaitTests.hourMs)
@@ -669,7 +671,7 @@ import Testing
     try reported(sbd, op)
     try #require(try sbd.get(op.id).waits.isEmpty)
 
-    let refused = try sbd.run(["rm", "Operator"])
+    let refused = try sbd.run(["rm", Manager.operatorName])
 
     #expect(refused.status != 0)
     #expect(refused.stderr.lowercased().contains("acknowledge"), "\(refused.stderr)")
@@ -694,7 +696,7 @@ import Testing
     try reported(sbd, op, about: "kid")
     try sbd.sb("ack", "kid")
 
-    try sbd.sb("rm", "Operator")
+    try sbd.sb("rm", Manager.operatorName)
 
     #expect(try operators(sbd).isEmpty)
   }
@@ -718,11 +720,11 @@ import Testing
     let sbd = try Instance()
     let c = try idleConversation(sbd, name: "Queue work", "hello")
     let op = try idleOperator(sbd)
-    try sbd.sb("operator", "perm touch x")
+    try sbd.sb("operator", "background", "perm touch x")
     try sbd.waitFor(op.id, "the permission card") { !$0.cards.isEmpty }
     try reported(sbd, op)
 
-    let r = try sbd.run(["ack", "Operator"], env: inside(c.id))
+    let r = try sbd.run(["ack", Manager.operatorName], env: inside(c.id))
 
     #expect(r.status == 0, Comment(rawValue: r.stderr))
     #expect(try reports(sbd).map { $0["open"]?.bool } == [true])
@@ -732,10 +734,10 @@ import Testing
     let sbd = try Instance()
     let op = try idleOperator(sbd)
     try reported(sbd, op)
-    try sbd.sb("send", "Operator", "yes")
+    try sbd.sb("send", Manager.operatorName, "yes")
     try sbd.waitFor(op.id, "the reply to yes", timeout: 30) { $0.lastReply == "Done: yes" }
 
-    try sbd.sb("rm", "Operator")
+    try sbd.sb("rm", Manager.operatorName)
 
     #expect(try operators(sbd).isEmpty)
   }
@@ -745,7 +747,7 @@ import Testing
     let op = try idleOperator(sbd)
     try reported(sbd, op, "Removed the kid's worktree.", needsYou: false)
 
-    try sbd.sb("rm", "Operator")
+    try sbd.sb("rm", Manager.operatorName)
 
     #expect(try operators(sbd).isEmpty)
   }

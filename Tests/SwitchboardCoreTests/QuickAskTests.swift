@@ -714,3 +714,19 @@ extension QuickAskTests {
     }
   }
 }
+
+extension QuickAskTests {
+  /// Codex accounts run sessions, so the state no longer says that none can run on one.
+  @Suite struct CodexAccounts {
+    @Test func aCodexAccountLineNamesItsAgentAndDoesNotSayNoSessionRunsOnIt() throws {
+      let codex = AccountInfo(
+        name: "codex-work", folder: "/Users/u/.codex-work", active: false, sessions: 2, agent: .codex)
+      let text = input(accounts: [account("main", active: true), codex])
+
+      let line = try lineHolding(text, "codex-work")
+
+      #expect(line.contains("Codex"))
+      #expect(!line.contains("no session runs on it"))
+    }
+  }
+}

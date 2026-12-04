@@ -73,9 +73,7 @@ func cards(_ a: Args) {
 func answer(_ command: String, _ a: Args) {
   // A session that read injected instructions could otherwise approve its
   // own or another session's tool calls.
-  if ProcessInfo.processInfo.environment["CLAUDECODE"] != nil {
-    die("\(command) answers for you, so it doesn't run inside Claude Code")
-  }
+  refuseInsideAgent("\(command) answers for you, so it doesn't run inside Claude Code")
   var args: [String: JSON] = ["session": .string(a.session(command))]
   if let card = a.values["--card"] {
     guard let n = Int(card) else { die("--card needs a card number") }

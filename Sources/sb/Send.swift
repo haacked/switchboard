@@ -22,7 +22,7 @@ func sendCommand(_ a: Args) {
   var args: [String: JSON] = ["session": .string(a.session("send")), "text": .string(text)]
   args.merge(fromArg) { $1 }
   if runHere {
-    refuseInsideClaudeCode(
+    refuseInsideAgent(
       "sb send --run-here runs a work skill in a Manager conversation for you, so it doesn't run inside Claude Code. Ask the user to run it in their own terminal."
     )
     args["runHere"] = true

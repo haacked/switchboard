@@ -136,7 +136,7 @@ private let spentReading =
   @Test func slashCommandsOfTheOperatorCarryTheWorkLabel() throws {
     let sbd = try instance()
     try writeSkill(sbd.account("A"), "go")
-    let op = try decode(SessionSummary.self, sbd.sb("operator", "--json"))
+    let op = try decode(SessionSummary.self, sbd.sb("operator", "background", "--json"))
     try sbd.waitFor(op.id, "the operator's claude") { $0.live }
     try waitForLabel(sbd, "go", "work")
 
@@ -293,7 +293,7 @@ private let spentReading =
     let sbd = try instance()
     try writeSkill(sbd.account("A"), "go")
 
-    let op = try decode(SessionSummary.self, sbd.sb("operator", "--json"))
+    let op = try decode(SessionSummary.self, sbd.sb("operator", "background", "--json"))
     try sbd.waitFor(op.id, "the operator's claude") { $0.live }
 
     try waitForLabel(sbd, "go", "work")

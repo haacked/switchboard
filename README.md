@@ -34,11 +34,15 @@ See [Projects](docs/projects.md) and [The Manager](docs/manager.md).
 
 ### Usage across Claude accounts
 
-The toolbar's gauge button names the active account and its 5-hour and weekly usage in its tooltip, and opens the account menu. The menu lists every signed-in account with its sessions and limits, and a click makes it the account for new sessions. A session keeps its account until you move it. Codex accounts (`~/.codex` and `~/.codex-*`) are listed too, with the limits from their newest Codex session. `sb account add <name> --agent codex` makes one and prints the command that signs it in. Sessions run only on Claude accounts for now.
+The toolbar's gauge button names the active account and its 5-hour and weekly usage in its tooltip, and opens the account menu. The menu lists every signed-in account with its sessions and limits, and a click makes it the account for new sessions. A session keeps its account until you move it. Codex accounts (`~/.codex` and `~/.codex-*`) are listed too, with the limits from their newest Codex session. A Codex account can't become the account for new sessions, so pick it with `sb new --account` or the New Session sheet. `sb account add <name> --agent codex` makes one and prints the command that signs it in.
 
 ![The account menu, listing three Claude accounts with their session counts and their 5-hour and weekly usage](docs/images/accounts.png)
 
 See [Accounts](docs/accounts.md).
+
+### Codex sessions
+
+`sb new --account <codex account>` starts a session that runs OpenAI's `codex` CLI on this Mac instead of claude. It shows in `sb ls` like any session, holds a card for each permission request unless auto mode hands the request to Codex's own reviewer, and resumes its thread on its next launch. A Codex session doesn't have plan mode, images, hosts, account moves, the allow extras (`sb allow --auto` and `sb allow --always`), question cards, a resume after a failed login, tool-failure status, slash commands, PR links from its transcript, recognition of claude's own notifications in its prompts, or the empty prompt box check. `sb spawn`, follow-ups, projects, and the app's New Session sheet take Codex accounts too, and the app names a Codex session's agent in its header and hover card. Headless scheduled runs (`sb schedule --headless`), the Manager, and chats run only on Claude accounts. See [Codex sessions](docs/accounts.md#codex-sessions).
 
 ### Waits and notes
 
@@ -82,6 +86,8 @@ See [Live cap and auto-continue](docs/live-cap.md).
 ```
 
 Once the feature is on, the toolbar's Self-driving view (⌘5) lists the reports, highest priority first. Its flags button keeps only the reports with one of the configured tags. Select a report to read its summary, and Run in PostHog starts PostHog's cloud agent on a report that no one has claimed. Each Run makes a new cloud task, so the button turns into Open Run once the task exists. `sb self-driving` lists the reports, `sb self-driving show <id>` prints one, and `sb self-driving refresh` reads the list again. For another PostHog region, set `url` (the MCP endpoint) and `appURL` in the section. `appURL` is the app that links open and the REST API that setup sends the key to, so it must be a PostHog host you trust.
+
+Start Session, beside Run in PostHog, starts a local session on a report that no one has claimed, in the project that its picker names. A report that names no repository offers Start Session in… instead, which asks for the folder. When someone else holds the report, the pane names them and since when, and Take Over… asks before it takes the claim, because PostHog notifies the person who held it. `sb self-driving start <id> [--path <folder>] [--project <project>]` does the same from a terminal, except that it never takes a report over: when someone else holds the report, it prints who and fails. `sbd` claims the report in PostHog for you, so teammates see it held by "<your first name>'s Switchboard", and starts the session on a worktree of the report's repository. It finds the checkout in `repos`, else under `repoRoots`. `--path` picks the folder instead, and it is required when the report names no repository. `sbd` refuses a folder whose remotes don't include the report's repository on github.com. The session starts in manual mode, because PostHog writes reports from collected signals. `sbd` attaches the session's GitHub PR to the claim and releases the claim when you remove the session. `sb self-driving release <session>` releases the claim and keeps the session. A release that fails is retried, waiting up to 30 minutes between tries, until PostHog releases the claim or says that it is no longer active, and `sb self-driving` says how many claims wait to be released.
 
 ## Quick start
 

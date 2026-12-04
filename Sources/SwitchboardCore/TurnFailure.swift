@@ -50,7 +50,7 @@ extension SessionFacts {
         TurnFailure(
           error: d["error"]?.string ?? "unknown", message: d["last_assistant_message"]?.string,
           account: d["account"]?.string, at: event.t))
-    case "UserPromptSubmit" where !event.fromSubagent, "Stop" where !event.fromSubagent, OperatorReset.event:
+    case "UserPromptSubmit" where !event.fromSubagent, "Stop" where !event.fromSubagent, ConversationReset.event:
       turnFailure = nil
     case LoginResume.eventKind:
       loginResumes = loginResumes.filter { event.t - $0 < AutoContinue.hourMs } + [event.t]

@@ -16,14 +16,24 @@ struct AccountRow: Identifiable, Equatable {
   var signedOut: Bool { usage?.signedOut == true }
   /// The account's name in a menu that moves sessions to it, which names a signed-out account as such.
   var choiceTitle: String { signedOut ? "\(account.name) (not signed in)" : account.name }
-  /// A click on the row makes the account the one for new sessions. Only an account whose agent runs sessions
-  /// can become that account.
-  var canChoose: Bool { account.agent.runsSessions && !account.active && !signedOut }
+  /// A click on the row makes the account the one for new sessions. Only a Claude account can become that account,
+  /// because sbd's own claude calls run under it.
+  var canChoose: Bool { account.agent == .claude && !account.active && !signedOut }
   var disabledReason: String? {
-    guard account.agent.runsSessions else {
-      return "A \(account.agent.displayName) account. \(Agent.onlyClaudeRunsSessions)."
+    guard account.agent == .claude else {
+      return "A \(account.agent.displayName) account: \(Agent.claudeOnlyUses)."
     }
     return signedOut ? "New sessions can't use it until it signs in." : nil
+  }
+}
+
+extension AccountInfo {
+  /// The agent of the account in `folder`: the listed account's, else the one that the folder's name gives, as
+  /// `Account.name(ofFolder:)` reads it. A `codexHomes` entry with any name is listed while its folder exists.
+  static func agent(ofFolder folder: String, in accounts: [AccountInfo]) -> Agent {
+    let normalized = ClaudeAccount.normalize(folder)
+    return accounts.first { ClaudeAccount.normalize($0.folder) == normalized }?.agent
+      ?? (CodexAccount.isNamedLikeCodex(folder) ? .codex : .claude)
   }
 }
 

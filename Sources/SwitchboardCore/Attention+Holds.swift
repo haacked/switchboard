@@ -3,7 +3,7 @@ import Foundation
 /// Something that keeps a session whose turn has ended from moving on, with what the Inbox and the Board each show
 /// for it.
 public struct Hold: Sendable {
-  public enum Kind: String, Sendable {
+  public enum Kind: String, Codable, Sendable {
     case wait
     case firstPrompt
     /// A work session that finished without a PR.
@@ -20,12 +20,24 @@ public struct Hold: Sendable {
   }
 
   public var kind: Kind
-  /// The verdict that the Inbox gives for the hold, or nil when the Inbox does not show it.
+  /// The verdict that the Inbox gives for the hold, or nil when the Inbox does not show it. Its `holdKinds` names the
+  /// hold's kind unless the verdict sets its own kinds.
   public var verdict: Verdict?
   /// The line of a Waiting card on the Board, or nil when the Board does not show the hold.
   public var line: String?
   /// Who holds a card that shows `line`. nil for a person, such as a reviewer.
   public var holder: BoardHolder?
+
+  init(kind: Kind, verdict: Verdict? = nil, line: String? = nil, holder: BoardHolder? = nil) {
+    self.kind = kind
+    self.verdict = verdict
+    self.line = line
+    self.holder = holder
+    if var v = verdict, v.holdKinds == nil {
+      v.holdKinds = [kind]
+      self.verdict = v
+    }
+  }
 }
 
 extension Attention {
@@ -56,7 +68,13 @@ extension Attention {
     }
     if let v = finishedWithoutPR(kind: kind, facts, now: now) { out.append(Hold(kind: .finished, verdict: v)) }
     if let v = blockedPR(facts, stateOf: stateOf) { out.append(Hold(kind: .dependency, verdict: v)) }
-    if let v = openPR(facts) { out.append(Hold(kind: .pr, verdict: v)) }
+    var replyLeads = false
+    if let v = openPR(facts) {
+      let pr = Hold(kind: .pr, verdict: v)
+      replyLeads = onlySends(v) && reply != .other && !facts.promptSinceReply
+      if replyLeads { out.append(replyHold(reply, beside: pr)) }
+      out.append(pr)
+    }
     if let v = awaitingReview(facts) { out.append(Hold(kind: .review, verdict: v)) }
     if let d = facts.dependencies.first(where: \.holds) {
       let line = d.waitLine(from: facts.pr?.repo ?? d.repo)
@@ -81,10 +99,23 @@ extension Attention {
       }
     }
     if let v = unreviewedPR(facts) { out.append(Hold(kind: .review, verdict: v)) }
-    if reply != .other {
-      out.append(Hold(kind: reply.isQuestion ? .question : .offer, verdict: replyVerdict(facts.lastReply ?? "")))
-    }
+    if reply != .other, !replyLeads { out.append(Hold(kind: reply.holdKind, verdict: replyVerdict(reply))) }
     return out
+  }
+
+  /// Whether the rule's only buttons send the session a message, so the session's own ask comes first.
+  static func onlySends(_ verdict: Verdict) -> Bool {
+    !verdict.options.isEmpty && verdict.options.allSatisfy { $0.action == .send }
+  }
+
+  /// The reply's hold when it leads `rule`. Its state is the more urgent of the two, so an offer beside a failed run
+  /// stays in Needs you and auto-continue doesn't answer it.
+  private static func replyHold(_ reply: ReplyKind, beside rule: Hold) -> Hold {
+    var v = replyVerdict(reply)
+    if rule.verdict?.state == .needsYou { v.state = .needsYou }
+    v.also = rule.verdict.map { [$0] } ?? []
+    v.holdKinds = [reply.holdKind, rule.kind]
+    return Hold(kind: reply.holdKind, verdict: v)
   }
 
   /// The background job hold. The Inbox shows it while a job runs or claude may still report one, unless the reply

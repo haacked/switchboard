@@ -70,7 +70,9 @@ extension Service {
   private func dueTurnChecks(now: Int64) -> [TurnChecks] {
     var due: [TurnChecks] = []
     for id in entries.keys.sorted() {
-      guard let e = entries[id], e.facts.live, e.facts.turnRunning, case .running = claudeState(id) else { continue }
+      guard let e = entries[id], e.facts.live, e.facts.turnRunning, supports(.idleProbe, e.session),
+        case .running = claudeState(id)
+      else { continue }
       let activity = e.facts.lastActivity
       guard entries[id]?.turnProbe.check(activity: activity, now: now) == true else { continue }
       let site = self.site(for: e.session)
@@ -92,17 +94,20 @@ extension Service {
   /// account that claude uses, which a shell profile or a wrapper can pick.
   /// Before a SessionStart, the account is the one that the pane sets.
   /// A session on a host runs under that host's login, which is no account of this Mac. Its answer names the
-  /// host and is no folder. A folder that `codexName` names is `.codex`.
+  /// host and is no folder. A folder that `codexName` names is `.codex`, and so is the account of a Codex session,
+  /// whose stored account is its CODEX_HOME.
   func claudeAccount(of id: String) -> SessionAccount {
     if let host = entries[id]?.session.host { return .host(host) }
-    let folder = localAccountFolder(of: id)
-    return claudeAccount(folder: folder).map(SessionAccount.local) ?? .codex(CodexAccount(folder: folder))
+    if let session = entries[id]?.session, session.agent == .codex {
+      return .codex(CodexAccount(folder: session.claudeConfigDir ?? ""))
+    }
+    return SessionAccount(account(folder: localAccountFolder(of: id)))
   }
 
   /// The folder of the session's transcript account, else the one that its pane sets.
   private func localAccountFolder(of id: String) -> String {
     if let e = entries[id], let path = e.facts.transcriptPath,
-      Transcript.isFile(path, of: e.session.claudeSessionId)
+      ClaudeTranscript.isFile(path, of: e.session.claudeSessionId)
     {
       let projects = ((path as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent as NSString
       if projects.lastPathComponent == "projects" { return projects.deletingLastPathComponent }
@@ -129,7 +134,7 @@ extension Service {
 /// under that host's login, which is no account of this Mac.
 enum SessionAccount: Hashable {
   case local(ClaudeAccount)
-  /// A folder that became a Codex account, which no Claude-only consumer may use.
+  /// A Codex session's account, or a folder that became a Codex account. No Claude-only consumer may use it.
   case codex(CodexAccount)
   case host(String)
 
@@ -141,6 +146,22 @@ enum SessionAccount: Hashable {
     case .local(let account): account.folder
     case .codex(let account): account.folder
     case .host(let host): Account.key(ofHost: host)
+    }
+  }
+
+  /// The account of a session on this Mac, or nil for a host.
+  var account: Account? {
+    switch self {
+    case .local(let account): .claude(account)
+    case .codex(let account): .codex(account)
+    case .host: nil
+    }
+  }
+
+  init(_ account: Account) {
+    switch account {
+    case .claude(let account): self = .local(account)
+    case .codex(let account): self = .codex(account)
     }
   }
 }

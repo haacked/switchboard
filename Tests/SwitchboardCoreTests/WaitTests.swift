@@ -387,6 +387,11 @@ func request(_ kind: Wait.Kind, adding field: WaitField) -> WaitRequest {
     #expect(throws: APIError.self) { try buildWait(WaitRequest(kind: kind)) }
   }
 
+  @Test(arguments: ["review", "bot-review", "approval"], ["", "  "])
+  func aBlankReviewerIsRefused(_ kind: String, _ who: String) {
+    #expect(throws: APIError.self) { try buildWait(WaitRequest(kind: kind, who: who)) }
+  }
+
   @Test(arguments: Wait.Kind.allCases)
   func minimalRequestBuildsItsKind(_ kind: Wait.Kind) throws {
     #expect(try buildWait(minimalRequest(kind)).kind == kind)
@@ -1167,11 +1172,25 @@ private func withId(_ wait: Wait, _ id: String) -> Wait {
   }
 
   @Test func theRuleItemCarriesTheOverdueWaits() throws {
+    let pushed = facts([
+      event("UserPromptSubmit", 0, ["prompt": "go"]), event("Stop", 1, ["last_assistant_message": "Pushed."]),
+    ])
+    let v = Attention.evaluate(withWaits([ci, merge]), pushed, now: Attention.dayMs)
+
+    let item = try #require(Triage.item(pushed, v, kind: .work))
+
+    #expect(item.source == .rule)
+    #expect(item.details.overdueWaits == ["a", "b"])
+  }
+
+  /// The reply's offer leads the item, and the wait's callout keeps the overdue waits.
+  @Test func theReplysItemCarriesTheOverdueWaitsBesideItsAsk() throws {
     let v = Attention.evaluate(withWaits([ci, merge]), idle, now: Attention.dayMs)
 
     let item = try #require(Triage.item(idle, v, kind: .work))
 
-    #expect(item.source == .rule)
+    #expect(item.source == .fallback)
+    #expect(item.besideAsk)
     #expect(item.details.overdueWaits == ["a", "b"])
   }
 
@@ -1218,9 +1237,12 @@ private func withId(_ wait: Wait, _ id: String) -> Wait {
   @Test func aTeamReviewWaitsTitleIsWhole() throws {
     let team = stamped(
       waitOn(.review, pr: Wait.PullRequest(number: 135173), who: "PostHog/clickhouse"), after: Attention.dayMs)
-    let v = Attention.evaluate(withWaits([team]), idle, now: Attention.dayMs)
+    let pushed = facts([
+      event("UserPromptSubmit", 0, ["prompt": "go"]), event("Stop", 1, ["last_assistant_message": "Pushed."]),
+    ])
+    let v = Attention.evaluate(withWaits([team]), pushed, now: Attention.dayMs)
 
-    let item = try #require(Triage.item(idle, v, kind: .work))
+    let item = try #require(Triage.item(pushed, v, kind: .work))
 
     #expect(item.title == "A review from PostHog/clickhouse on #135173: still open after 1d")
     #expect(item.ref.hasPrefix("rule:A review from PostHog/clickhouse on #135173: still open after 1d"))

@@ -92,7 +92,7 @@ import Testing
     let sent = await firstRequest { $0.choose("a", ref: "summary:1", option: 2, action: .reply, text: "Use SQLite.") }
 
     #expect(sent.op == "choose")
-    #expect(sent.args == ["session": "a", "option": "2", "ref": "summary:1", "text": "Use SQLite."])
+    #expect(sent.args == ["session": "a", "option": "2", "ref": "summary:1", "action": "reply", "text": "Use SQLite."])
   }
 
   @Test func chooseSendsTheTickedOptionsAsAList() async {

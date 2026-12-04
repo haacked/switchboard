@@ -522,7 +522,7 @@ private let multiLineReply = "Done.\n\nShip it?"
   }
 
   /// The decision never reads whether the "Read full reply" disclosure is open.
-  @Test(arguments: [ReplyPresentation.collapsed, .expanded, .replacesSummary])
+  @Test(arguments: [ReplyPresentation.collapsed, .replacesSummary])
   func aReplyOnTheCardIsShown(_ presentation: ReplyPresentation) {
     #expect(DecisionCard.shownReply(summary(presentation)) == replyText)
   }
@@ -540,7 +540,7 @@ private let multiLineReply = "Done.\n\nShip it?"
 
     let summaryShowsAll: Bool =
       switch reply.presentation {
-      case .expanded, .collapsed: true
+      case .collapsed: true
       case .replacesSummary:
         DecisionCard.summaryLayout(
           summary: DecisionCard.summaryText(item(source), reply: reply), callouts: [], listOpen: listOpen) != .firstLine
@@ -550,7 +550,7 @@ private let multiLineReply = "Done.\n\nShip it?"
   }
 
   /// The hook's reply carries whitespace around the transcript's text. The step still goes.
-  @Test(arguments: [ReplyPresentation.expanded, .collapsed])
+  @Test(arguments: [ReplyPresentation.collapsed, .replacesSummary])
   func aSummaryReplyReadFromTheHookDropsTheTranscriptsEqualStep(_ presentation: ReplyPresentation) {
     let kept = CardDetails.shownSteps(
       [toolStep, replyStep],

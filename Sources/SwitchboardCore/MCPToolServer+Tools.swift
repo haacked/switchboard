@@ -97,12 +97,15 @@ extension MCPToolServer {
         "base": string("The commit that the branch starts from, such as origin/main. A follow-up takes none."),
         "name": string("The session's name."),
         "model": string(
-          "The model to run, such as opus. Leave it out unless the user asked for a model: the session then runs config.json's `model`, opus by default."
+          "The model to run, such as opus. Leave it out unless the user asked for a model: the session then runs config.json's `model`, opus by default. A Codex account ignores config.json's `model` and takes a codex model name. Without one, codex runs its own default model."
         ),
-        "account": string("The Claude account, by name or folder."),
+        "account": string(
+          "The Claude or Codex account, by name or folder. A Codex account runs the session in codex instead of claude. Default: your project's account, else your own."
+        ),
         "followup": boolean("Adds a follow-up instead of starting the session."),
         "planMode": boolean(
-          "Starts claude in plan mode, so it writes a plan and waits for approval before it edits a file."),
+          "Starts the session in plan mode, so it writes a plan and waits for approval before it edits a file. Codex has no plan mode, so Switchboard refuses it for a Codex account."
+        ),
         "after": string("For a follow-up, a PR such as pr:123 whose merge moves it to Needs you."),
         "wait": string(
           "A state such as done. Sets a session wait on the new session in the same call, and you resume when it reaches that state. In a Manager conversation, the operator resumes instead of you. To be resumed yourself, omit `wait` and call `set_wait` with `here: true`."
@@ -112,7 +115,7 @@ extension MCPToolServer {
       ], required: ["repository", "branch", "prompt"]),
     Tool(
       "set_wait",
-      "Sets a wait on a session, by default the calling session. In a Manager conversation, a wait that resumes goes to the operator, and the operator gets the message instead of you. A PR wait stays on the conversation when it has no `target`, which means the session's own PR, or a PR given without its repository. A wait that notifies also stays, and a manual wait notifies by default. Pass `here` to keep any other wait on the conversation. The kinds ci, review, bot-review, approval, queue, merge, and deploy wait on a PR. Pass it as `target`, or leave `target` out to use the session's own PR. review needs `who`. deploy needs `environment`. session waits on another session, given as `target`, until it reaches `state` (default done). date waits until `until`. reply waits on a Slack thread until someone other than the user replies in it after the wait is set. A message from a bot id, one that starts with B, doesn't resolve it. Pass a Slack message link as `target`, or leave `target` out when the session has exactly one Slack thread among its links (the call fails when it has none or several). It resolves only while sbd's Slack poll is on (`slack.pollSeconds` above 0), and its default `then` is resume. manual, the default, waits on something outside Switchboard, which `note` describes.",
+      "Sets a wait on a session, by default the calling session. In a Manager conversation, a wait that resumes goes to the operator, and the operator gets the message instead of you. A PR wait stays on the conversation when it has no `target`, which means the session's own PR, or a PR given without its repository. A wait that notifies also stays, and a manual wait notifies by default. Pass `here` to keep any other wait on the conversation. The kinds ci, review, bot-review, approval, queue, merge, and deploy wait on a PR. Pass it as `target`, or leave `target` out to use the session's own PR. review needs `who`, and so does bot-review on a GitLab merge request. deploy needs `environment`. session waits on another session, given as `target`, until it reaches `state` (default done). date waits until `until`. reply waits on a Slack thread until someone other than the user replies in it after the wait is set. A message from a bot id, one that starts with B, doesn't resolve it. Pass a Slack message link as `target`, or leave `target` out when the session has exactly one Slack thread among its links (the call fails when it has none or several). It resolves only while sbd's Slack poll is on (`slack.pollSeconds` above 0), and its default `then` is resume. manual, the default, waits on something outside Switchboard, which `note` describes.",
       [
         "session": session,
         "kind": string(
@@ -120,7 +123,9 @@ extension MCPToolServer {
         "target": string(
           "A PR (owner/name#N or a URL), for kind session another session, or for kind reply a Slack message link (optional when the session has exactly one Slack thread)."
         ),
-        "who": string("The reviewer, for kind review."),
+        "who": string(
+          "The reviewer, for kind review, or the bot, for kind bot-review. A bot-review wait on a GitLab merge request needs it."
+        ),
         "environment": string("dev, prod-us, prod-eu, or prod, for kind deploy."),
         "service": string("The service, for kind deploy."),
         "state": string("The state to wait for, for kind session. Default done."),
@@ -226,7 +231,7 @@ extension MCPToolServer {
         "topup": [
           "type": "object",
           "description": .string(
-            "Makes the schedule a work queue top-up. On each run Switchboard counts the active work sessions of the project in the repository. A session needs attention when it is Ready to merge and no wait will merge it, when it is Done or merged and no wait will remove it, or when Switchboard can't read its repository or host. When the project has its target and no session needs attention, Switchboard records the check and sends nothing. When the project is short and no session needs attention, a one-shot judge picks the most important open issues and follow-ups by the rubric, and Switchboard starts each issue with the template as its prompt and each follow-up with its own prompt, arms the removal of its worktree once it is done, and records one report. Otherwise, or when the top-up fails, it sends the prompt with the queue status, the rubric, and the template to the session. Only a Manager conversation, the Operator, or the user can add one, and a project chat can't."
+            "Makes the schedule a work queue top-up. On each run Switchboard counts the active work sessions of the project in the repository. A session needs attention when it is Ready to merge and no wait will merge it, when it is Done or merged and no wait will remove it, or when Switchboard can't read its repository or host. When the project has its target and no session needs attention, Switchboard records the check and sends nothing. When the project is short and no session needs attention, a one-shot judge picks the most important open issues and follow-ups by the rubric, and Switchboard starts each issue with the template as its prompt and each follow-up with its own prompt, arms the removal of its worktree once it is done, and records one report. Otherwise, or when the top-up fails, it sends the prompt with the queue status, the rubric, and the template to the session. Only a Manager conversation, \(Manager.operatorName), the Operator chat, or the user can add one, and a project chat can't."
           ),
           "properties": [
             "project": project,
@@ -249,7 +254,7 @@ extension MCPToolServer {
           "How long a headless or script run may take, one number and one unit, such as 5m: 10s to 2h, and no longer than the interval. The default is 30m for a headless run and 10m for a script, or the interval when that is shorter."
         ),
         "headless": boolean(
-          "Runs the prompt as its own claude -p turn in the session's folder instead of sending it. Each run starts with empty context, and its reply goes to the run's log and never reaches the conversation, so write a prompt that acts on what it finds. The run has the session's permission mode and MCP servers. A headless schedule on a Manager conversation or the Operator must come from a Manager conversation or the Operator."
+          "Runs the prompt as its own claude -p turn in the session's folder instead of sending it. Each run starts with empty context, and its reply goes to the run's log and never reaches the conversation, so write a prompt that acts on what it finds. The run has the session's permission mode and MCP servers. A headless schedule on a Manager conversation or \(Manager.operatorName) must come from a Manager conversation, \(Manager.operatorName), or the Operator chat."
         ),
         "account": string(
           "The Claude account of a headless run, by name. The default is the account of the session. It needs headless."

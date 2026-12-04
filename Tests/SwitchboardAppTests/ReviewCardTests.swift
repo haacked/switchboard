@@ -11,7 +11,8 @@ import Testing
     }
 
     #expect(sent.op == "choose")
-    #expect(sent.args == ["session": "s1", "option": "1", "ref": "rule:x", "text": "ann,@copilot"])
+    #expect(
+      sent.args == ["session": "s1", "option": "1", "ref": "rule:x", "action": "requestReview", "text": "ann,@copilot"])
   }
 
   @Test func reviewSuggestionsAsksSbdAndReadsTheSuggestions() async throws {

@@ -16,8 +16,8 @@ struct GroupAccountMenu: View {
   }
 
   var body: some View {
-    if model.sessionAccounts.count > 1 || group.account != nil {
-      let rows = AccountMenu.rows(accounts: model.sessionAccounts, usage: model.usage)
+    if model.accounts.count > 1 || group.account != nil {
+      let rows = AccountMenu.rows(accounts: model.accounts, usage: model.usage)
       Menu {
         ForEach(rows) { row in
           Button {
@@ -41,7 +41,7 @@ struct GroupAccountMenu: View {
       .menuStyle(.borderlessButton)
       .controlSize(.small)
       .fixedSize(horizontal: false, vertical: true)
-      .help("The Claude account that this project's sessions run under")
+      .help("The account that this project's sessions run under")
       .accessibilityIdentifier("group-account-\(group.id)")
       .confirmationDialog(
         confirming.map { "Run \(group.name)'s sessions under \(Account.name(ofFolder: $0.folder))?" } ?? "",
@@ -57,12 +57,8 @@ struct GroupAccountMenu: View {
   }
 
   private func choose(_ folder: String) {
-    let moves = model.groupAccountMoves(group: group.id, folder: folder)
-    if moves.isEmpty {
-      model.setGroupAccount(group.id, folder)
-    } else {
-      confirming = AccountChoice(folder: folder, moves: moves)
-    }
+    let moves = model.requestGroupAccount(group.id, folder)
+    if !moves.isEmpty { confirming = AccountChoice(folder: folder, moves: moves) }
   }
 
   /// Such as `Account: personal`, or `Account: for new sessions` when the

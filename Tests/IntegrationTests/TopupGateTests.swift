@@ -339,7 +339,7 @@ import Testing
     let op = try operatorHelpers.idleOperator(sbd)
     let made = try addTopup(sbd, op.id, repo: Self.charts, target: 1)
     let mark = try sbd.lastEventId(op.id)
-    try sbd.sb("operator", "slow held")
+    try sbd.sb("operator", "background", "slow held")
     try fire.waitForPrompt(sbd, op.id, "slow held")
 
     try sbd.advanceClock(ScheduleFireTests.pastDue)
@@ -373,7 +373,7 @@ import Testing
     try sbd.advanceClock(1000)
     let made = try addTopup(sbd, op.id, repo: Self.charts, target: 1)
     try #require(plain.schedule.next < made.next, "the plain schedule must sort first: \(plain.schedule) \(made)")
-    try sbd.sb("operator", "slow held")
+    try sbd.sb("operator", "background", "slow held")
     try fire.waitForPrompt(sbd, op.id, "slow held")
 
     try sbd.advanceClock(ScheduleFireTests.pastDue)

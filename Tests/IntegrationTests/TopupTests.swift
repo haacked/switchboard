@@ -746,7 +746,7 @@ final class TopupBench {
     try bench.learnViewer()
     try bench.ghFails(Self.issueListKey, with: "gh: Bad Gateway (HTTP 502)")
     let armed = try arm(bench, target: 1)
-    try sbd.sb("operator", "slow held")
+    try sbd.sb("operator", "background", "slow held")
     try fire.waitForPrompt(sbd, armed.op.id, "slow held")
     let mark = try sbd.lastEventId(armed.op.id)
 

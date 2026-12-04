@@ -58,7 +58,7 @@ func decide(_ a: Args) {
 /// and prints it. `--no-wait` prints the ask's id instead. A question to a session is the user's to ask, so it
 /// refuses inside Claude Code.
 private func askAboutDecision(_ a: Args, _ id: String) {
-  refuseInsideClaudeCode("a question to a session is the user's to ask, so sb decide --ask refuses inside Claude Code")
+  refuseInsideAgent("a question to a session is the user's to ask, so sb decide --ask refuses inside Claude Code")
   let words = Array(a.positional.dropFirst())
   guard let first = words.first, let number = Int(first) else {
     die("decide --ask takes a decision's number, then the question")

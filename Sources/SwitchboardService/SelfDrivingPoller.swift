@@ -15,8 +15,8 @@ final class SelfDrivingPoller: @unchecked Sendable {
   /// Counts the settings changes that change which reports the list holds. A read that started under an earlier
   /// count drops its result.
   private var generation = 0
-  /// The lowercased ids of the reports whose run is in flight.
-  private var runs: Set<String> = []
+  /// The lowercased ids of the reports that an action is in flight on. A report takes one action at a time.
+  private var actionSlots: Set<String> = []
   private var timer: DispatchSourceTimer?
 
   init(settings: SelfDrivingSettings) {
@@ -85,13 +85,10 @@ final class SelfDrivingPoller: @unchecked Sendable {
   /// Starts PostHog's cloud agent on the report. It refuses a second run of the report while one is in flight, and
   /// a report that a fresh read-only retrieve doesn't show as `unclaimed`. A failed run is never retried.
   func run(id: String) throws -> SelfDrivingRun {
-    try Self.requireReportId(id)
-    let s = try shownSettings()
-    let slot = id.lowercased()
-    guard lock.withLock({ runs.insert(slot).inserted }) else {
-      throw APIError("a run of this report is already starting")
-    }
-    defer { lock.withLock { _ = runs.remove(slot) } }
+    try withActionSlot(id) { s in try run(id: id, s) }
+  }
+
+  private func run(id: String, _ s: SelfDrivingSettings) throws -> SelfDrivingRun {
     let client = try Self.client(s)
     let state = try Self.detail(client, id: id, s).workState
     guard state == "unclaimed" else {
@@ -109,6 +106,23 @@ final class SelfDrivingPoller: @unchecked Sendable {
     refreshLater()
     return run
   }
+
+  /// Runs `body` with the settings while the report holds its action slot. It refuses an id that isn't a report id,
+  /// settings that hide the view, and a report that another action holds, so a run and a start of one report never
+  /// overlap.
+  func withActionSlot<T>(_ id: String, _ body: (SelfDrivingSettings) throws -> T) throws -> T {
+    try Self.requireReportId(id)
+    let s = try shownSettings()
+    let slot = id.lowercased()
+    guard lock.withLock({ actionSlots.insert(slot).inserted }) else {
+      throw APIError("a run or a start of this report is already in flight")
+    }
+    defer { lock.withLock { _ = actionSlots.remove(slot) } }
+    return try body(s)
+  }
+
+  /// Whether a run or a start of the report is in flight.
+  func holdsActionSlot(_ id: String) -> Bool { lock.withLock { actionSlots.contains(id.lowercased()) } }
 
   private func shownSettings() throws -> SelfDrivingSettings {
     let s = currentSettings
@@ -145,8 +159,7 @@ final class SelfDrivingPoller: @unchecked Sendable {
     }
   }
 
-  private static func detail(_ client: PostHogClient, id: String, _ s: SelfDrivingSettings) throws -> InboxReportDetail
-  {
+  static func detail(_ client: PostHogClient, id: String, _ s: SelfDrivingSettings) throws -> InboxReportDetail {
     try InboxReportDetail.parse(try client.report(id: id), appURL: s.appURL, projectId: s.projectId)
   }
 
@@ -155,9 +168,18 @@ final class SelfDrivingPoller: @unchecked Sendable {
   }
 
   /// A client for the settings' endpoint, with the key that it reads from the login Keychain now.
-  private static func client(_ s: SelfDrivingSettings) throws -> PostHogClient {
-    let key = try PostHogKey.read(security: s.security)
-    return PostHogClient(url: try httpURL(s.url, setting: "url"), projectId: s.projectId, key: key)
+  static func client(_ s: SelfDrivingSettings) throws -> PostHogClient {
+    try client(url: s.url, projectId: s.projectId, key: PostHogKey.read(security: s.security))
+  }
+
+  /// A client for the endpoint and project with the key.
+  static func client(url: String, projectId: Int, key: String) throws -> PostHogClient {
+    PostHogClient(url: try httpURL(url, setting: "url"), projectId: projectId, key: key)
+  }
+
+  /// A REST client for the PostHog app at `appURL` with the key.
+  static func restClient(appURL: String, key: String) throws -> PostHogRESTClient {
+    PostHogRESTClient(appURL: try httpURL(appURL, setting: "appURL"), key: key)
   }
 
   /// The setting's URL, which must be http or https with a host, because sbd sends the key there.

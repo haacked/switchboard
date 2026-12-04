@@ -56,6 +56,21 @@ private func ruleItem(summary: String = "Fix Depot CI on #42: tests.", callouts:
 private func checks(_ s: SessionSummary) -> [InboxAudit.Check] { InboxAudit.check(s).map(\.check) }
 
 @Suite struct InboxAuditTests {
+  /// A prompt answered the reply, so the rule's item leaves the reply out on purpose.
+  @Test func aRuleItemWhoseReplyAPromptAnsweredIsNoRepeatedTitleFinding() {
+    let item = ruleItem(summary: "Fix Depot CI on #42: tests.")
+    let s = summary(state: .needsYou, reply: "Done.", item: item) { $0.replyAnswered = true }
+
+    #expect(!checks(s).contains(.summaryRepeatsTitle))
+  }
+
+  /// An Operator's reply gets no item of its own, so its rule item leads by design.
+  @Test func anOperatorsRuleItemWhileItsReplyAsksIsNoFinding() {
+    let s = summary(state: .needsYou, reply: question, item: ruleItem()) { $0.kind = .operator }
+
+    #expect(!checks(s).contains(.mixedButtons))
+  }
+
   @Test func aQuestionWithoutAnItemIsAFindingUnlessTheUserSetItAside() {
     #expect(checks(summary(state: .waiting, reply: question)) == [.unansweredQuestion])
     #expect(checks(summary(state: .readyForReview, reply: question)) == [.unansweredQuestion])
@@ -89,13 +104,26 @@ private func checks(_ s: SessionSummary) -> [InboxAudit.Check] { InboxAudit.chec
     #expect(checks(summary(state: .needsYou, reply: "Pushed.", item: told)).isEmpty)
   }
 
-  @Test func aRuleItemWithTheSessionsAskAndItsOwnButtonIsAFinding() {
-    let ask = Callout(kind: .decision, title: Triage.replyAskPrefix + "Want me to start?")
-    let item = ruleItem(summary: "The review is done.", callouts: [ask])
-    #expect(checks(summary(state: .needsYou, reply: "Done.\n\nWant me to start?", item: item)) == [.mixedButtons])
-    var answersOnly = item
-    answersOnly.options = [TriageOption(label: "Yes", action: .send, message: "Yes")]
-    #expect(checks(summary(state: .needsYou, reply: "Done.\n\nWant me to start?", item: answersOnly)).isEmpty)
+  /// The reply asks, so its item should come from the turn. A rule item leads in its place.
+  @Test func aRuleItemWhileTheReplyAsksIsAFinding() {
+    let item = ruleItem(summary: "Last reply: The review is done.")
+    let asks = "Done.\n\nWant me to start?"
+    #expect(checks(summary(state: .needsYou, reply: asks, item: item)) == [.mixedButtons])
+    #expect(checks(summary(state: .needsYou, reply: asks, item: item) { $0.replyAnswered = true }).isEmpty)
+    #expect(checks(summary(state: .needsYou, reply: "The review is done.", item: item)).isEmpty)
+  }
+
+  /// The item from the turn carries the rule's button under the rule's one callout.
+  @Test func aTurnItemWithARulesCalloutAndButtonIsNotAFinding() {
+    let item = TriageItem(
+      title: "Start on the fixes?", kind: .approval, summary: "The review is done.",
+      options: [
+        TriageOption(label: "Yes", action: .send, message: "Yes"),
+        TriageOption(label: "No", action: .send, message: "No"),
+        fixChecks,
+      ],
+      callouts: [Callout(kind: .warning, title: "Fix Depot CI on #42: tests", body: "tests")], source: .fallback)
+    #expect(checks(summary(state: .needsYou, reply: "Done.\n\nWant me to start?", item: item)).isEmpty)
   }
 
   @Test func aRuleButtonWhileBackgroundWorkRunsIsAFinding() {

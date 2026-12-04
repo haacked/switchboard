@@ -50,7 +50,6 @@ extension BoardModel {
     UserDefaults.standard.set(BoardLanes.group.rawValue, forKey: BoardLanes.storageKey)
     show(.board)
     guard session.kind == .work else { return }
-    boardFocus = session.id
-    boardJumps += 1
+    jumpToBoardCard(session.id)
   }
 }

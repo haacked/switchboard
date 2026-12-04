@@ -40,7 +40,7 @@ private func isDestructive(_ a: SessionMenuAction) -> Bool {
   switch a {
   case .cleanUp, .delete, .deleteSelection: true
   case .highlight, .snooze, .copyLink, .notes, .rename, .pause, .resume, .startNow, .stop, .moveToAccount,
-    .unlinkParent, .divider:
+    .unlinkParent, .releaseReport, .divider:
     false
   }
 }
@@ -704,5 +704,20 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     #expect(sent.op == "rm-queue")
     #expect(sent.args["scope"] == "done")
+  }
+}
+
+/// A session that `selfdriving-start` started offers to release its report's claim, and it keeps the session, so the
+/// item comes before the divider.
+@Suite struct SessionMenuReleaseReport {
+  @Test func offersReleaseOnlyForASessionOnAReport() throws {
+    var s = liveWork()
+    #expect(!SessionMenu.actions(for: s, selectionCount: nil).contains(.releaseReport))
+
+    s.selfDrivingReport = SelfDrivingReportRef(reportId: "0f1e2d3c", url: "https://us.posthog.com/project/2/inbox/r")
+    let actions = SessionMenu.actions(for: s, selectionCount: nil)
+
+    let release = try #require(actions.firstIndex(of: .releaseReport))
+    #expect(release < (actions.firstIndex(of: .divider) ?? actions.endIndex))
   }
 }

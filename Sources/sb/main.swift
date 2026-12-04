@@ -121,15 +121,20 @@ let usage = """
                                   snapshot of its state. The answer comes from
                                   claude with no tools, so it changes nothing.
                                   Ctrl-C ends it
-    operator [<text>]             open the operator, the one background Manager
-                                  session that follows through on the waits that
+    operator [<text>]             open the Operator chat, which starts and
+                                  manages sessions for you, creating it the first
+                                  time. With text, send it a message. Only you
+                                  write to it: a session's message is refused
+    operator --log                the last messages of the Operator chat
+    operator background [<text>]  open Follow-through, the background session
+                                  that follows through on the waits that
                                   conversations hand it, creating it the first
                                   time. With text, send it a message. The app
                                   doesn't show a sidebar row for it. Its work
                                   shows in the Loops tab's Background Activity
                                   list, whose Transcript button opens its
                                   transcript
-    operator --log                the last messages of the operator's current
+    operator background --log     the last messages of Follow-through's current
                                   conversation. sbd starts a fresh one after
                                   operator.maxTurns turns (20) or
                                   operator.resetEverySeconds (1 day)
@@ -276,7 +281,8 @@ let usage = """
                                   it sends the prompt with the status, the
                                   rubric, and the template. Without a prompt
                                   sbd writes one. Only a Manager conversation,
-                                  the Operator, or you can add or edit one
+                                  Follow-through, the Operator chat, or you
+                                  can add or edit one
     schedule <session> --every <interval> [--timeout <duration>] --script
       <command>                   run the shell command in the session's
                                   folder on the interval, with your login
@@ -285,10 +291,10 @@ let usage = """
                                   and no longer than the interval (default 10m
                                   or the interval). Only a Manager conversation
                                   or you can add one or change its command or
-                                  timeout. In another session, but not the
-                                  Operator, it opens a card that waits for you
-                                  to allow or deny it, with --reason R as why.
-                                  A command that runs a file in the worktree
+                                  timeout. In another session, but not
+                                  Follow-through, it opens a card that waits
+                                  for you to allow or deny it, with --reason R
+                                  as why. A command that runs a file in the worktree
                                   runs code that the session's Claude can edit
     schedule --pending <card> [--timeout S]
                                   wait up to S seconds (default 60) for the
@@ -305,8 +311,9 @@ let usage = """
                                   The reply goes to the run's log, not to the
                                   session. Each run ends after the timeout
                                   (default 30m or the interval). Only a Manager
-                                  conversation, the Operator, or you can add
-                                  one to a Manager conversation or the Operator
+                                  conversation, Follow-through, the Operator
+                                  chat, or you can add one to a Manager
+                                  conversation or Follow-through
     schedule ls [<session>]       list the schedules, the next due first
     schedule rm <id>              remove a schedule
     schedule pause|resume <id>    pause a schedule, or resume it one interval
@@ -718,26 +725,27 @@ let usage = """
   that act on this Mac or with its GitHub login. Its output arrives when the
   command ends, which is at most 600 s.
 
-  Wait kinds: ci, review (needs --who), bot-review, approval, queue, merge, and
-  deploy (--env dev, prod-us, prod-eu, or prod) take a PR as --target, or wait
-  on the session's own PR. session takes another session as --target and a
-  --state (default done). date needs --until (2h, 2026-10-26, or
-  2026-10-26T09:00). manual takes an optional --until that returns it to Needs
-  you, a day later without one. reply takes a Slack message link as --target.
-  Leave --target out only when the session has exactly one Slack thread among
-  its links, because sb wait fails when it has none or several. It resolves when
-  someone other than you replies in the thread after the wait was set. A message
-  from a bot id, one that starts with B, doesn't resolve it. It needs
-  slack.pollSeconds above 0 in config.json. --then notify moves the session to
-  Needs you instead of resuming it. --then merge (a session wait for
-  ready_to_merge), rm-worktree (a session wait for done, or a merge wait on
-  owner/name#N), rm (a session wait for done), and report (any kind but manual,
-  with --note, and --needs-you for an Inbox item) arm an action that sbd runs
-  when the wait is met. Only a Manager conversation, the Operator, or you in a
-  terminal can arm one, and merge needs the PR's repository in
-  operator.mergeRepos in config.json. review, bot-review, and queue take --since
-  WHEN, a past time after which a review or a change in Trunk's queue counts,
-  instead of the time the wait was set. A wait still open past its recheck time
+  Wait kinds: ci, review (needs --who), bot-review (needs --who on a GitLab
+  merge request), approval, queue, merge, and deploy (--env dev, prod-us,
+  prod-eu, or prod) take a PR as --target, or wait on the session's own PR.
+  session takes another session as --target and a --state (default done). date
+  needs --until (2h, 2026-10-26, or 2026-10-26T09:00). manual takes an
+  optional --until that returns it to Needs you, a day later without one.
+  reply takes a Slack message link as --target. Leave --target out only when
+  the session has exactly one Slack thread among its links, because sb wait
+  fails when it has none or several. It resolves when someone other than you
+  replies in the thread after the wait was set. A message from a bot id, one
+  that starts with B, doesn't resolve it. It needs slack.pollSeconds above 0
+  in config.json. --then notify moves the session to Needs you instead of
+  resuming it. --then merge (a session wait for ready_to_merge), rm-worktree
+  (a session wait for done, or a merge wait on owner/name#N), rm (a session
+  wait for done), and report (any kind but manual, with --note, and
+  --needs-you for an Inbox item) arm an action that sbd runs when the wait is
+  met. Only a Manager conversation, Follow-through, the Operator chat, or you in
+  a terminal can arm one, and merge needs the PR's repository in operator.mergeRepos in
+  config.json. review, bot-review, and queue take --since WHEN, a past time
+  after which a review or a change in Trunk's queue counts, instead of the
+  time the wait was set. A wait still open past its recheck time
   (recheckSeconds in config.json) moves the session to Needs you.
   """
 
@@ -807,8 +815,8 @@ func warn(_ message: String) {
   FileHandle.standardError.write(Data("sb: \(controlsEscaped(message))\n".utf8))
 }
 
-func refuseInsideClaudeCode(_ message: String) {
-  if ProcessInfo.processInfo.environment["CLAUDECODE"] != nil { die(message) }
+func refuseInsideAgent(_ message: String) {
+  if insideAgent() { die(message) }
 }
 
 func die(_ message: String) -> Never {
@@ -921,6 +929,7 @@ func printSession(_ s: SessionSummary) {
   }
   print("  folder:  \(s.cwd)")
   if let account = s.account { print("  account: \(Account.name(ofFolder: account))") }
+  if let agent = s.agent { print("  agent: \(agent.rawValue)") }
   if let mode = s.permissionMode { print("  mode:    \(PermissionMode.title(mode))".printable) }
   if let b = s.branch { print("  branch:  \(b)") }
   if let note = s.branchSwitchNote { print("  warning: \(note)".printable) }
@@ -953,7 +962,11 @@ func printSession(_ s: SessionSummary) {
   for p in s.plans ?? [] { printPlan(p, indent: "  ") }
   for a in (s.artifacts ?? []).newestFirst { print("  artifact: \(a.title)  \(a.url)  (\(a.caption()))".printable) }
   for l in (s.links ?? []).reversed() { print(linkLine(l)) }
-  print("  claude session: \(s.claudeSessionId)")
+  if s.agent == .codex {
+    print("  codex thread: \(s.claudeSessionId.isEmpty ? "none until the first prompt" : s.claudeSessionId)".printable)
+  } else {
+    print("  claude session: \(s.claudeSessionId)".printable)
+  }
   if let r = s.lastReply { print("  last reply: \(oneLine(r, max: 200))".printable) }
   printPause(s)
   printQueue(s)
@@ -1248,8 +1261,7 @@ case "ls", "list":
       let list = JSON.array((result.array ?? []).filter { $0["id"]?.string.map(ids.contains) ?? false })
       printJSON(brief ? briefJSON(list) : list)
     } else {
-      // The operator has no row in the app, so the text lists leave it out. The JSON keeps it for scripts.
-      let listed = shown.filter { $0.kind != .operator }
+      let listed = shown.filter(\.kind.listedBySbLs)
       if brief {
         if listed.isEmpty { print(noSessions) }
         for s in listed { print(s.briefLine) }
@@ -1358,7 +1370,8 @@ case "rm":
     "remote_branch": .bool(a.switches.contains("--delete-remote-branch")),
   ]
   addResolveFlags(a, to: &args)
-  let result = call("rm", args)
+  // sbd answers the removal of a self-driving session after PostHog answers its attach and release, each up to 30 s.
+  let result = call("rm", args, timeout: 180)
   if a.json { printJSON(result) } else { print("removed \(result["removed"]?.string ?? "")") }
 case "merge":
   merge(a)

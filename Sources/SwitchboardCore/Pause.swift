@@ -18,6 +18,28 @@ public struct Pause: Codable, Equatable, Sendable {
       self.kind = kind
       self.conversation = conversation
     }
+
+    enum CodingKeys: String, CodingKey { case id, name, kind, conversation, operatorChat }
+
+    public init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      id = try c.decode(String.self, forKey: .id)
+      name = try c.decode(String.self, forKey: .name)
+      kind = try c.decode(SessionKind.self, forKey: .kind)
+      conversation = try c.decodeIfPresent(String.self, forKey: .conversation)
+      if try c.decodeIfPresent(Bool.self, forKey: .operatorChat) == true { kind = .operatorChat }
+    }
+
+    /// An sbd from before the Operator chat can't decode the chat's kind and would fail to load every session. So the
+    /// chat is stored as a Manager conversation with `operatorChat` set, which that sbd reads as a Manager pause.
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(id, forKey: .id)
+      try c.encode(name, forKey: .name)
+      try c.encode(kind == .operatorChat ? .manager : kind, forKey: .kind)
+      try c.encodeIfPresent(conversation, forKey: .conversation)
+      if kind == .operatorChat { try c.encode(true, forKey: .operatorChat) }
+    }
   }
 
   public var by: Author
@@ -84,14 +106,15 @@ public struct Pause: Codable, Equatable, Sendable {
     self.remindAfter = remindAfter
   }
 
-  /// "you", "Manager", "Operator", "the <group> chat" with the chat's own name after it, a work session's name, or
-  /// "Claude" when no session is known.
+  /// "you", "Manager", "Follow-through", "Operator", "the <group> chat" with the chat's own name after it, a work
+  /// session's name, or "Claude" when no session is known.
   public var byText: String {
     guard by == .claude else { return "you" }
     guard let from else { return "Claude" }
     switch from.kind {
     case .manager: return "Manager"
     case .operator: return Manager.operatorName
+    case .operatorChat: return Manager.operatorChatName
     case .chat: return "the \(Chat.title(group: from.name, name: from.conversation))"
     case .work: return from.name
     }

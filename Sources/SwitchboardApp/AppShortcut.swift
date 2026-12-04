@@ -52,7 +52,7 @@ enum AppShortcut: CaseIterable, Identifiable {
   // Board
   case newGroup, boardMove, boardOpen, boardExtend, boardToggle, boardClear
   // Message field
-  case messageClaude, sendMessage, messageNewline, slashMove, slashAccept, messageEscape, pasteImage
+  case sendMessage, messageNewline, slashMove, slashAccept, messageEscape, pasteImage
   // Terminal
   case focusTerminal, sidebarToTerminal, terminalNewline
 
@@ -86,7 +86,7 @@ enum AppShortcut: CaseIterable, Identifiable {
       .decisionAsk, .decisionPick:
       .inboxDecisions
     case .newGroup, .boardMove, .boardOpen, .boardExtend, .boardToggle, .boardClear: .board
-    case .messageClaude, .sendMessage, .messageNewline, .slashMove, .slashAccept, .messageEscape, .pasteImage:
+    case .sendMessage, .messageNewline, .slashMove, .slashAccept, .messageEscape, .pasteImage:
       .messageField
     case .focusTerminal, .sidebarToTerminal, .terminalNewline: .terminal
     }
@@ -145,12 +145,11 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .boardExtend: "Extend the selection"
     case .boardToggle: "Select or deselect the card"
     case .boardClear: "Clear the selection"
-    case .messageClaude: "Message Claude"
     case .sendMessage: "Send the message"
     case .messageNewline: "Insert a new line"
     case .slashMove: "Move through slash commands"
     case .slashAccept: "Accept the slash command"
-    case .messageEscape: "Close completions, hide an empty field, or clear it (twice)"
+    case .messageEscape: "Close completions, or clear the field (twice)"
     case .pasteImage: "Paste an image"
     case .focusTerminal: "Move focus to the terminal"
     case .sidebarToTerminal: "Move focus from the sidebar to the terminal"
@@ -189,7 +188,6 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .markDone: ["Mark Done", "Mark Not Done"]
     case .acknowledge: ["Acknowledge", "Undo Acknowledge"]
     case .newGroup: ["New Project"]
-    case .messageClaude: ["Message Claude"]
     case .focusTerminal: ["Move Focus to Terminal"]
     default: []
     }
@@ -253,8 +251,6 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .boardMove: [.upArrow, .downArrow, .leftArrow, .rightArrow].map { KeyboardShortcut($0, modifiers: []) }
     case .boardExtend: [.upArrow, .downArrow, .leftArrow, .rightArrow].map { KeyboardShortcut($0, modifiers: .shift) }
     case .boardToggle: [KeyboardShortcut(.space, modifiers: [])]
-    // A focused terminal passes only ⌘ keys to the menu bar, and ⌘E is the system's Use Selection for Find.
-    case .messageClaude: [Self.command("e", .shift)]
     case .messageNewline: [KeyboardShortcut(.return, modifiers: .shift), KeyboardShortcut(.return, modifiers: .option)]
     case .slashAccept: [KeyboardShortcut(.tab, modifiers: [])]
     case .pasteImage: [Self.command("v")]

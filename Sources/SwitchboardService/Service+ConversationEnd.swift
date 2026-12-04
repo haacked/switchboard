@@ -14,11 +14,10 @@ extension Service {
   func recordContext(_ id: String) {
     guard let e = entries[id] else { return }
     let findTranscript = transcriptFinder(id)
-    let machine = site(for: e.session).machine
     let claudeSessionId = e.session.claudeSessionId
     let lastStart = e.facts.lastStart
     Self.contextReads.async { [self] in
-      let tokens = findTranscript().flatMap { Transcript.contextTokens($0, on: machine) }
+      let tokens = findTranscript()?.contextTokens()
       queue.async { [self] in
         guard let now = entries[id], now.session.claudeSessionId == claudeSessionId,
           now.facts.lastStart == lastStart, now.facts.contextTokens != tokens
@@ -154,7 +153,13 @@ extension Service {
               + "Only the user ends a conversation. Run it from a terminal outside the sessions.")
         }
       }
-      let id = try args["group"] == nil ? userConversation(ref) : groupChat(ref, of: lookupGroup(args))
+      let id =
+        try args["group"] == nil
+        ? resolveSession(ref, noun: "Manager conversation") { $0.kind.isUserConversation || $0.kind == .operatorChat }
+        : groupChat(ref, of: lookupGroup(args))
+      try refuseOnOperatorChat(id, Self.operatorChatRemovalRefusal)
+      // sbd checks the replacement's name before the removal, so a refused name never ends the conversation.
+      if args["new"]?.bool == true { try refuseReservedName(args["name"]?.string) }
       let e = entries[id]!
       if e.facts.inTurnOrJob {
         throw APIError(
@@ -170,7 +175,7 @@ extension Service {
     }
     let session = ending.session
     defer { queue.sync { endingDrops[session.id] = nil } }
-    let transcript = ending.findTranscript()
+    let transcript = ending.findTranscript()?.path
     var removal: [String: JSON] = ["session": .string(session.id)]
     for key in ["resolve", "by"] { removal[key] = args[key] }
     _ = try remove(.object(removal), caller: caller)
@@ -195,7 +200,7 @@ extension Service {
   /// What `managerEnd` reads on the state queue before the removal.
   struct Ending {
     var session: Session
-    var findTranscript: () -> String?
+    var findTranscript: () -> (any Conversation)?
     /// The ids of the conversation's own waits, pause condition, and schedules that `drop` names.
     var dropped: [String]
   }

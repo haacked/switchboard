@@ -14,6 +14,7 @@ enum SessionMenuAction: Hashable {
   case stop
   case moveToAccount
   case unlinkParent(String)
+  case releaseReport
   case divider
   case cleanUp
   case delete(String)
@@ -29,7 +30,8 @@ enum SessionMenu {
   /// conversation and a group chat's conversation offer Rename, and Delete through `manager-end`. The Operator
   /// offers neither.
   /// `movesAccount` is true when the session can move to another account. `parentName` names the parent that the
-  /// session can be unlinked from, and is nil when it has none.
+  /// session can be unlinked from, and is nil when it has none. A session that `selfdriving-start` started offers to
+  /// release its report's PostHog claim.
   static func actions(
     for s: SessionSummary, selectionCount: Int?, movesAccount: Bool = false, parentName: String? = nil
   ) -> [SessionMenuAction] {
@@ -48,6 +50,7 @@ enum SessionMenu {
     if s.live && s.pause == nil { safe.append(.stop) }
     if movesAccount { safe.append(.moveToAccount) }
     if let parentName { safe.append(.unlinkParent("Unlink from \(parentName)")) }
+    if s.selfDrivingReport != nil { safe.append(.releaseReport) }
     var destructive: [SessionMenuAction] = []
     if CleanupOffer.canCleanUp(s) { destructive.append(.cleanUp) }
     if let selectionCount {
@@ -85,7 +88,7 @@ struct SessionMenuItems<Extra: View>: View {
       multiSelection: model.multiSelection)
     let actions = SessionMenu.actions(
       for: session, selectionCount: selectionCount,
-      movesAccount: SessionAccountMenu.shows(session, accountCount: model.sessionAccounts.count),
+      movesAccount: SessionAccountMenu.shows(session, accounts: model.accounts),
       parentName: model.linkedParentName(of: session))
     let split = actions.firstIndex(of: .divider) ?? actions.endIndex
     ForEach(actions[..<split], id: \.self, content: item)
@@ -115,11 +118,14 @@ struct SessionMenuItems<Extra: View>: View {
         .disabled(model.startingNow.contains(id))
         .help(BoardModel.startNowHelp)
     case .stop:
-      Button("Stop Claude") { model.stop(id) }.help(BoardModel.stopHelp)
+      Button(session.stopTitle) { model.stop(id) }.help(BoardModel.stopHelp)
     case .moveToAccount:
       Menu("Move to Account") { MoveToAccountMenuItems(session: session) }
     case .unlinkParent(let title):
       Button(title) { model.unlinkParent(id) }.help(BoardModel.unlinkHelp)
+    case .releaseReport:
+      Button("Release the PostHog Claim") { model.releaseReport(session: id) }
+        .help("Release the report's claim in PostHog and keep the session")
     case .divider:
       Divider()
     case .cleanUp:

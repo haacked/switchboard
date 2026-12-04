@@ -6,9 +6,22 @@ public enum PostHogMCP {
   public static let listTool = "inbox-reports-list"
   public static let retrieveTool = "inbox-reports-retrieve"
   public static let runTool = "inbox-report-actions-run"
+  /// Claims, takes over, attaches PRs to, and releases a report's claim.
+  public static let claimTool = "inbox-reports-claim"
 
   /// The tools that change PostHog data. An operation of any other tool sends `x-posthog-read-only: true`.
-  public static let writeTools: Set<String> = [runTool]
+  public static let writeTools: Set<String> = [runTool, claimTool]
+
+  /// The MCP client name of every operation. PostHog shows an agent claim as "<first name>'s <client name>" and
+  /// matches a claim's owner by the name, so it never changes.
+  public static let clientName = "Switchboard"
+
+  /// `MCPClient.initializeParams` with `clientName`. The other MCP clients keep their own name.
+  public static let initializeParams: JSON = {
+    var params = MCPClient.initializeParams.object ?? [:]
+    params["clientInfo"] = ["name": .string(clientName), "version": "1"]
+    return .object(params)
+  }()
 
   /// Whether an operation of the tool sends the read-only header. Only an exact member of `writeTools` doesn't.
   public static func readOnly(tool: String) -> Bool { !writeTools.contains(tool) }
@@ -61,16 +74,27 @@ public enum PostHogMCP {
   }
 
   /// The error for an answer with this HTTP status and text. Text that names a missing scope is a `scope` error at
-  /// any status.
+  /// any status. Outside 401 and 403, PostHog's claim texts are `claimConflict` and `claimGone` errors.
   public static func classify(status: Int, text: String) -> SelfDrivingError {
     let excerpt = oneLine(text, max: 300)
     if text.contains("missing the required scope") { return .missingScopes(scopes(in: text)) }
     switch status {
     case 401, 403:
       return SelfDrivingError(code: .refused, message: "PostHog refused the key (HTTP \(status)): \(excerpt)")
-    case 200..<300: return SelfDrivingError(code: .other, message: "PostHog: \(excerpt)")
-    default: return SelfDrivingError(code: .other, message: "PostHog answered HTTP \(status): \(excerpt)")
+    case 200..<300: return SelfDrivingError(code: claimCode(text), message: "PostHog: \(excerpt)")
+    default: return SelfDrivingError(code: claimCode(text), message: "PostHog answered HTTP \(status): \(excerpt)")
     }
+  }
+
+  /// The code of PostHog's text about a claim, or `other`.
+  private static func claimCode(_ text: String) -> SelfDrivingError.Code {
+    if text.contains("already has an active claim") || text.contains("is working on this report")
+      || text.contains("The report's claim changed")
+    {
+      return .claimConflict
+    }
+    if text.contains("This claim is no longer active") { return .claimGone }
+    return .other
   }
 
   /// The scope names in PostHog's text: the comma-separated list after "scope(s): " up to the next period.

@@ -47,7 +47,7 @@ extension Service {
           event("pr", 3, ["pr": try JSON(encoding: readyToMergePR()), "comments": []]),
         ], to: "s1")
       let shown = try service.shownItem("s1")
-      try #require(shown.source == .rule)
+      try #require(shown.source == .fallback, "\(shown.source)")
       try #require(
         shown.options.map(\.label) == ["Yes", "No", "Merge #42", "Acknowledge"], "\(shown.options.map(\.label))")
 
@@ -98,6 +98,45 @@ extension Service {
       let second = try service.shownItem("s1")
 
       #expect(first.ref == second.ref)
+    }
+  }
+}
+
+extension StaleReplyAskChoiceTests {
+  /// The ref names the Stop, so a poll that resolves the conflict beside the question keeps it. The conflict's
+  /// Merge main was option 1, and the poll puts Merge #42 there.
+  @Test func aChoiceOfARuleBesideTheAskIsRefusedOnceAnotherRuleTakesItsPlace() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      var conflicting = readyToMergePR()
+      conflicting.mergeable = .conflicting
+      service.apply(
+        [
+          event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, "I compared both.\n\nWhich database should I use?"),
+          event("pr", 3, ["pr": try JSON(encoding: conflicting), "comments": []]),
+        ], to: "s1")
+      let shown = try service.shownItem("s1")
+      try #require(shown.options.first?.action == .send, "\(shown.options.map(\.label))")
+
+      service.apply([event("pr", 4, ["pr": try JSON(encoding: readyToMergePR()), "comments": []])], to: "s1")
+      let now = try service.shownItem("s1")
+      try #require(now.ref == shown.ref)
+      try #require(now.options.first?.action == .merge, "\(now.options.map(\.label))")
+
+      let response = service.handle(
+        Request(op: "choose", args: ["session": "s1", "ref": .string(shown.ref), "option": "1", "action": "send"]))
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("new item since you looked") == true, "\(response.error ?? "answered")")
+      // Two options can share an action, so the label names the one that the user clicked.
+      let label = try #require(shown.options.first?.label)
+      let sameAction = service.handle(
+        Request(
+          op: "choose",
+          args: ["session": "s1", "ref": .string(shown.ref), "option": "1", "action": "merge", "label": .string(label)])
+      )
+      #expect(!sameAction.ok)
+      #expect(sameAction.error?.contains("new item since you looked") == true, "\(sameAction.error ?? "answered")")
     }
   }
 }

@@ -37,20 +37,14 @@ private func summaryText(_ item: TriageItem) -> String {
     let f = try reviewDoneOnAFailedStackedPR()
     let built = try #require(item(f, now: 10))
     #expect(summaryText(built).contains("Want me to start on the fixes?"))
-    withKnownIssue("D1, D4: Stage 2 builds the item from the reply") {
-      #expect(built.source != .rule)
-      #expect(built.kind == .approval)
-    }
-    withKnownIssue("D3: Stage 2 gives the item one set of buttons") {
-      #expect(!auditChecks(f).contains(.mixedButtons))
-    }
+    #expect(built.source != .rule)
+    #expect(built.kind == .approval)
+    #expect(!auditChecks(f).contains(.mixedButtons))
   }
 
   @Test func aRuleItemSaysWhatTheLastTurnFound() throws {
     let f = try prFacts(depotPR(), reply: "Review is done. It found 1 blocking issue and 2 nits.")
-    withKnownIssue("D2: Stage 2 summarizes the turn on a rule item") {
-      #expect(!auditChecks(f).contains(.summaryRepeatsTitle))
-    }
+    #expect(!auditChecks(f).contains(.summaryRepeatsTitle))
   }
 
   @Test func theBoardLineNamesTheHoldThatTheInboxNames() throws {
@@ -139,9 +133,7 @@ private func summaryText(_ item: TriageItem) -> String {
       try prEvent(101, depotPR()),
     ])
     let built = try #require(item(f, now: 200))
-    withKnownIssue("D12: Stage 2 keeps the summary under a rule") {
-      #expect(built.summary == "It asks which one.")
-    }
+    #expect(built.summary == "It asks which one.")
   }
 
   @Test func anAcknowledgmentOutlastsAChangedCountInTheSameHold() throws {
@@ -151,9 +143,7 @@ private func summaryText(_ item: TriageItem) -> String {
     f.apply(event("ack", 11, try JSON(encoding: Acknowledgment(seen, f)).object ?? [:]))
     #expect(auditSummary(f, now: 12).acknowledged == true)
     f.apply(try prEvent(13, depotPR(["tests", "lint"])))
-    withKnownIssue("D15: Stage 2 matches an acknowledgment by the kinds of its holds") {
-      #expect(auditSummary(f, now: 14).acknowledged == true)
-    }
+    #expect(auditSummary(f, now: 14).acknowledged == true)
   }
 
   @Test func aPausedSessionShowsItsPauseOnTheBoard() throws {
@@ -182,5 +172,9 @@ private func summaryText(_ item: TriageItem) -> String {
     let inReview = samplePR(
       reviewDecision: .reviewRequired, checks: "SUCCESS", reviewRequests: ["alice"], reviewDecisionRead: true)
     #expect(auditChecks(try prFacts(inReview)).isEmpty)
+    #expect(auditChecks(try prFacts(depotPR(), reply: reviewReply)).isEmpty)
+    #expect(auditChecks(try prFacts(depotPR(), reply: "Review is done. It found 1 blocking issue.")).isEmpty)
+    #expect(auditChecks(try prFacts(samplePR(mergeable: .conflicting), reply: proseQuestion)).isEmpty)
+    #expect(auditChecks(try prFacts(changesRequestedPR(), reply: reviewReply)).isEmpty)
   }
 }

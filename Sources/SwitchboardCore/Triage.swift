@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public enum TriageKind: String, Codable, Sendable {
@@ -256,8 +255,11 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// ended. `choose` refuses a ref that is no longer the session's, so a
   /// click never lands on an item the user did not see.
   public var ref: String
-  /// What the writer of a `session` or `summary` item saw. Other items have none.
+  /// What the writer of a `session` or `summary` item saw, or of the turn's summary under a rule item's
+  /// `lastReplyLabel`. Other items have none.
   public var seen: TriageSeen?
+  /// Whether the item shows rules beside the reply's ask. Acknowledging the item hides them with the ask.
+  public var besideAsk = false
 
   public init(
     title: String, kind: TriageKind, summary: String, options: [TriageOption] = [], callouts: [Callout] = [],
@@ -287,7 +289,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, message
+    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, besideAsk, message
   }
 
   private struct Sections: Decodable {
@@ -318,6 +320,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     source = try c.decode(TriageSource.self, forKey: .source)
     ref = try c.decode(String.self, forKey: .ref)
     seen = try c.decodeIfPresent(TriageSeen.self, forKey: .seen)
+    besideAsk = try c.decodeIfPresent(Bool.self, forKey: .besideAsk) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -332,6 +335,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     try c.encode(source, forKey: .source)
     try c.encode(ref, forKey: .ref)
     try c.encodeIfPresent(seen, forKey: .seen)
+    if besideAsk { try c.encode(besideAsk, forKey: .besideAsk) }
     try c.encode(message, forKey: .message)
   }
 
@@ -359,12 +363,18 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// The option that the card's main button runs: the recommended one, or
   /// the only one. An option with a caution is never the main one.
   public var primary: TriageOption? {
-    let main = options.first(where: \.recommended) ?? (options.count == 1 ? options.first : nil)
+    // A lone option of a rule beside the reply's ask is not the main option, because the ask leads.
+    let main = options.first(where: \.recommended) ?? (options.count == 1 && !besideAsk ? options.first : nil)
     return main?.caution == nil ? main : nil
   }
 
   /// The index of the main option. An option written twice is one main option.
   public var primaryIndex: Int? { primary.flatMap { options.firstIndex(of: $0) } }
+
+  /// Whether the item already offers the option's action. Two send options differ by their message.
+  func offers(_ option: TriageOption) -> Bool {
+    options.contains { $0.action == option.action && ($0.action != .send || $0.message == option.message) }
+  }
 
   /// Whether the user ticks some of the options and submits them together.
   public var hasTickable: Bool { options.contains(where: isTickable) }
@@ -379,8 +389,10 @@ public struct TriageItem: Codable, Equatable, Sendable {
 extension Attention {
   /// The verdict for a turn that ended with no card, rule, or wait to decide
   /// the session's state.
-  public static func replyVerdict(_ reply: String) -> Verdict {
-    switch classify(reply) {
+  public static func replyVerdict(_ reply: String) -> Verdict { replyVerdict(classify(reply)) }
+
+  static func replyVerdict(_ kind: ReplyKind) -> Verdict {
+    switch kind {
     case .question(let q): return Verdict(state: .needsYou, reason: oneLine("answer: \(q)"), source: .reply)
     case .offer(let o): return Verdict(state: .canContinue, reason: oneLine("offered: \(o)"), source: .reply)
     case .other: return Verdict(state: .needsYou, reason: "read its last reply and decide what's next", source: .reply)
@@ -446,8 +458,6 @@ extension SessionFacts {
 public enum ReplyPresentation: Equatable, Sendable {
   /// The short reply shows as the Summary's text, in place of the model's or the fallback's summary.
   case replacesSummary
-  /// The short reply shows under the rule's summary, because it asks something.
-  case expanded
   /// A "Read full reply" button shows the reply in place.
   case collapsed
   /// The Summary shows no reply. Details still does.
@@ -511,7 +521,7 @@ public enum Triage {
   static func promptItem(_ facts: SessionFacts, _ verdict: Verdict) -> TriageItem? {
     guard AttentionState.inbox.contains(verdict.state) else { return nil }
     if let card = facts.cards.first(where: { blocks($0.kind) }) {
-      return cardItem(card)
+      return cardItem(card, brief: facts.planBrief(for: card))
     }
     guard let open = Attention.openPromptVerdict(facts) else { return nil }
     return ruleItem(open)
@@ -537,8 +547,6 @@ public enum Triage {
   private static func item(_ facts: SessionFacts, _ verdict: Verdict, live: TriageItem?) -> TriageItem? {
     guard var item = live else { return nil }
     if let list = facts.decisionList, item.source != .card { item.decisions = list.decisions }
-    // The last reply of a held item comes from the clarifying turn, which the hold hides.
-    if !verdict.removalFailed, !verdict.savedAtAsk { addReplyAsk(facts, to: &item) }
     for i in item.drafts.indices {
       // Only the session's own card names a target. The model's summary reads text that can quote PR comments.
       if item.source == .session {
@@ -570,8 +578,7 @@ public enum Triage {
   /// The ref of the item that the session's own summary gives, or nil when a
   /// card, an open permission, or an open question gives the item instead.
   static func sessionSummaryRef(_ facts: SessionFacts) -> String? {
-    guard facts.cards.isEmpty, facts.sessionSummary != nil, facts.openPermission == nil, facts.openQuestion == nil
-    else { return nil }
+    guard facts.sessionSummary != nil, !facts.promptOpen else { return nil }
     return "summary:\(facts.sessionSummaryId)"
   }
 
@@ -588,19 +595,90 @@ public enum Triage {
         item.callouts.insert(callout, at: at ?? 0)
       }
     } else if let card = facts.cards.first {
-      item = cardItem(card)
+      item = cardItem(card, brief: facts.planBrief(for: card))
     } else if let own = facts.sessionSummary?.value, let ref = sessionSummaryRef(facts) {
       item = TriageItem(own, source: .session, ref: ref)
       addPRChange(to: &item, pr: facts.pr)
       if verdict.source != .reply { addRule(verdict, to: &item) }
-    } else if !fromReply(facts, verdict) {
-      item = ruleItem(verdict)
+      for rule in verdict.also { addRule(rule, to: &item) }
+    } else if fromReply(facts, verdict) || replyAsks(facts, verdict) {
+      item = turnItem(facts, verdict.source == .reply ? verdict : Attention.replyVerdict(facts.lastReply ?? ""))
+      addHolds(rulesBesideAsk(facts, verdict), to: &item)
     } else {
-      item = facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict)
-      item.ref = "stop:\(facts.lastStop)"
-      addPRChange(to: &item, pr: facts.pr)
+      item = ruleItem(verdict)
+      addLastReply(facts, verdict, to: &item)
     }
     return item
+  }
+
+  /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply.
+  private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
+    var item =
+      facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
+    item.ref = "stop:\(facts.lastStop)"
+    addPRChange(to: &item, pr: facts.pr)
+    return item
+  }
+
+  /// Whether the last reply asks something that no prompt answered, while a rule decides the verdict. The reply's
+  /// item then leads, and the rule adds a callout. A failed removal's item offers Retry and Keep, so it leads.
+  static func replyAsks(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    !verdict.removalFailed && !verdict.savedAtAsk && !facts.turnRunning && !facts.promptSinceReply
+      && !facts.promptOpen && facts.sessionSummary == nil && replyAsk(facts.lastReply ?? "") != nil
+  }
+
+  /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
+  public static func rulesBesideAsk(_ facts: SessionFacts, _ verdict: Verdict) -> [Verdict] {
+    if fromReply(facts, verdict) { return verdict.also }
+    return replyAsks(facts, verdict) ? [verdict] + verdict.also : []
+  }
+
+  /// Adds each rule that holds the session beside the reply's ask. Each rule gives one callout, ahead of the item's
+  /// own, and its options after the item's. None of the rule's options is the main option, because the ask leads.
+  /// A rule's review panel and overdue waits become the item's.
+  static func addHolds(_ rules: [Verdict], to item: inout TriageItem) {
+    guard !rules.isEmpty else { return }
+    item.callouts.insert(contentsOf: rules.map(holdCallout), at: 0)
+    item.besideAsk = true
+    for rule in rules {
+      if let review = rule.review { item.review = review }
+      if !rule.overdueWaits.isEmpty { item.details.overdueWaits = rule.overdueWaits }
+      // A multi-select item ticks every send option, so a rule's message would join the answers to the ask.
+      for var option in rule.options where !item.offers(option) && !item.isTickable(option) {
+        option.recommended = false
+        item.options.append(option)
+      }
+    }
+  }
+
+  /// The one callout of a rule beside the reply's ask. The rule's own callouts become its body.
+  static func holdCallout(_ rule: Verdict) -> Callout {
+    let lines = rule.callouts.map { $0.body.isEmpty ? $0.title : "\($0.title): \($0.body)" }
+    // The title cuts a long reason short, and the reason can end with why a request's hold ended.
+    let reason = rule.reason.count > ruleTitleLength ? [capitalized(rule.reason)] : []
+    return ruleCallout(rule, body: (reason + lines).joined(separator: "\n"))
+  }
+
+  /// The callout that gives a rule's reason. It is a warning when the rule needs the user.
+  private static func ruleCallout(_ rule: Verdict, body: String = "") -> Callout {
+    Callout(kind: rule.state == .needsYou ? .warning : .info, title: ruleTitle(rule.reason), body: body)
+  }
+
+  /// The line that comes before the turn's summary on a rule item.
+  public static let lastReplyLabel = "Last reply:"
+
+  /// Puts the turn's summary under `lastReplyLabel`, after the rule's own summary when it has one, so the item says
+  /// what the turn found and doesn't repeat its title. A running turn's reply belongs to an earlier turn.
+  private static func addLastReply(_ facts: SessionFacts, _ verdict: Verdict, to item: inout TriageItem) {
+    let reply = facts.lastReply ?? ""
+    guard !facts.turnRunning, !facts.promptSinceReply else { return }
+    let turn = facts.triage?.value.summary ?? closingSection(reply)
+    guard !turn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    item.summary = (verdict.summary.map { $0 + "\n" } ?? "") + lastReplyLabel + "\n" + turn
+    guard let summary = facts.triage?.value else { return }
+    // A held ask recomputes the callout from `seen`.
+    item.seen = summary.seen
+    if let pr = facts.pr, let callout = prChangedCallout(item, pr: PRSummary(pr)) { item.callouts.append(callout) }
   }
 
   /// Puts the callout that says that the PR changed ahead of the item's own callouts. A rule's callouts go ahead of it.
@@ -627,13 +705,10 @@ public enum Triage {
   /// becomes the item's.
   static func addRule(_ verdict: Verdict, to item: inout TriageItem) {
     if let review = verdict.review { item.review = review }
-    let kind: Callout.Kind = verdict.state == .needsYou ? .warning : .info
-    item.callouts.insert(contentsOf: [Callout(kind: kind, title: ruleTitle(verdict.reason))] + verdict.callouts, at: 0)
+    item.callouts.insert(contentsOf: [ruleCallout(verdict)] + verdict.callouts, at: 0)
     item.details.overdueWaits = verdict.overdueWaits
     let lead = item.primary
-    let added = verdict.options.filter { rule in
-      !item.options.contains { $0.action == rule.action && ($0.action != .send || $0.message == rule.message) }
-    }
+    let added = verdict.options.filter { !item.offers($0) }
     item.options += added.map { option in
       var option = option
       if lead != nil { option.recommended = false }
@@ -649,15 +724,7 @@ public enum Triage {
   /// Whether the verdict is the one that the session's last reply gives, and
   /// no card, prompt, or rule decided it.
   static func fromReply(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    facts.cards.isEmpty && facts.openPermission == nil && facts.openQuestion == nil && verdict.source == .reply
-  }
-
-  /// The start of the callout title that `addReplyAsk` puts on a rule item.
-  static let replyAskPrefix = "The session asked: "
-
-  /// The callout that `addReplyAsk` put on `item`, or nil.
-  static func replyAskCallout(_ item: TriageItem) -> Callout? {
-    item.callouts.first { $0.kind == .decision && $0.title.hasPrefix(replyAskPrefix) }
+    !facts.promptOpen && verdict.source == .reply
   }
 
   /// A reply of at most this many characters, after trimming, shows whole. A Details pane at 1024 pt shows about
@@ -667,20 +734,15 @@ public enum Triage {
   public static let wholeReplyLines = 20
 
   /// How an item's Summary shows the session's last reply. `reply` is the
-  /// hook's `session.lastReply`. A rule item shows the reply only when it
-  /// carries the question callout that `addReplyAsk` adds, so the app and
-  /// sbd agree. A rule item built while a turn runs has no such callout,
-  /// because its reply belongs to an earlier turn. `listOpen` is true while
-  /// the item's decision list is open.
+  /// hook's `session.lastReply`. A rule item shows no reply, because its
+  /// summary already gives the turn's summary. `listOpen` is true while the
+  /// item's decision list is open.
   public static func replyPresentation(item: TriageItem, reply: String, listOpen: Bool) -> ReplyPresentation {
     let whole: ReplyPresentation
     switch item.source {
-    case .card, .report: return .none
+    case .card, .report, .rule: return .none
     case .session: whole = .collapsed
     case .summary, .fallback: whole = .replacesSummary
-    case .rule:
-      guard replyAskCallout(item) != nil else { return .none }
-      whole = .expanded
     }
     guard let first = reply.firstIndex(where: { !$0.isWhitespace }),
       let last = reply.lastIndex(where: { !$0.isWhitespace })
@@ -695,20 +757,23 @@ public enum Triage {
   /// The question or the offer that the reply ends with, as `Attention.classify` finds it, or nil.
   public static func replyAsk(_ reply: String) -> String? { Attention.classify(reply).ask }
 
-  /// Whether the turn that just ended needs a summary: the reply decides the
-  /// session's state, and no summary exists yet.
+  /// Whether the turn that just ended needs a summary: the session is in the Inbox, no prompt answered the reply,
+  /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
+  /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty
-      && AttentionState.inbox.contains(verdict.state) && fromReply(facts, verdict)
+    facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
+      && AttentionState.inbox.contains(verdict.state) && !facts.promptOpen && !verdict.savedAtAsk
+      && !verdict.fromOperator && verdict.pauseDue == nil
   }
 
-  static func cardItem(_ card: Card) -> TriageItem {
+  /// `brief` is the model's TL;DR of the card's plan, from `SessionFacts.planBrief(for:)`.
+  static func cardItem(_ card: Card, brief: PlanBrief? = nil) -> TriageItem {
     func approval(
-      _ summary: String, allow: String = "Allow", deny: String = "Deny", recommended: Bool,
-      extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
+      _ summary: String, title itemTitle: String? = nil, allow: String = "Allow", deny: String = "Deny",
+      recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
     ) -> TriageItem {
       TriageItem(
-        title: title(card.reason), kind: .approval, summary: summary,
+        title: itemTitle ?? title(card.reason), kind: .approval, summary: summary,
         options: [
           TriageOption(label: allow, action: .allow, recommended: recommended),
           TriageOption(label: deny, action: .deny),
@@ -740,13 +805,16 @@ public enum Triage {
           openByDefault: true, toolInput: .init(tool: card.tool, text: proposal?.command ?? ""),
           notes: proposal.map(scriptNotes) ?? []))
     case .permission:
+      let plan = card.markdown
       return approval(
-        permissionSummary(card), recommended: true,
+        plan.map { planSummary(card, plan: $0, brief: brief) } ?? permissionSummary(card),
+        title: plan.map { _ in planTitle(card) }, recommended: true,
         extra: card.offeredExtras.compactMap { extra in
           extra.triageAction.map { TriageOption(label: extra.label, action: $0) }
         },
         details: TriageDetails(
-          openByDefault: !summaryShowsCall(card), toolInput: .init(tool: card.tool, text: card.details)))
+          openByDefault: !summaryShowsCall(card),
+          toolInput: .init(tool: card.tool, text: card.details, planMode: card.planMode)))
     case .question:
       // Several questions take more than a click or a set of ticks.
       let only = card.questions.count == 1 ? card.questions.first : nil
@@ -758,6 +826,29 @@ public enum Triage {
         summary: card.questions.map(\.question).joined(separator: " "), options: options,
         multiSelect: only?.multiSelect ?? false, source: .card, ref: card.ref)
     }
+  }
+
+  /// The title of a plan's approval, which names the plan's file when the call writes one.
+  static func planTitle(_ card: Card) -> String {
+    title(planFile(card).map { "approve the plan in \($0)" } ?? "approve the plan")
+  }
+
+  /// The Summary of a plan's approval: the model's TL;DR of the plan, else the plan's first heading or line.
+  /// The plan is the session's text and the Summary is drawn as Markdown, so both are escaped.
+  static func planSummary(_ card: Card, plan: String, brief: PlanBrief?) -> String {
+    if let brief {
+      let cut = PlanBrief.isCut(plan) ? " \(PlanBrief.cutSummary)" : ""
+      return MarkdownText.escaped(brief.text) + cut
+    }
+    let file = planFile(card).map { " in \(codeSpan($0))" } ?? ""
+    let first = PlanBrief.firstLine(plan).map { ": \(MarkdownText.escaped($0))" } ?? ""
+    return "Claude asks you to approve its plan\(file)\(first)"
+  }
+
+  /// The name of the file that a plan's call writes, or nil when the call writes none.
+  private static func planFile(_ card: Card) -> String? {
+    guard card.tool == "Write", let path = card.input["file_path"]?.string else { return nil }
+    return (path as NSString).lastPathComponent
   }
 
   /// What a script proposal's item says it does: where and how often the command runs.
@@ -783,37 +874,6 @@ public enum Triage {
       summary: verdict.summary ?? (text.hasSuffix(".") ? text : text + "."),
       options: verdict.options, callouts: verdict.callouts, review: verdict.review, source: .rule,
       ref: ruleRef(title), details: TriageDetails(overdueWaits: verdict.overdueWaits))
-  }
-
-  /// A rule item whose session's last reply asks something leads with the
-  /// question. The rule's options lose `recommended`. A lone rule option
-  /// stays the main option through `primary`. A yes/no offer puts Yes and No first,
-  /// and Yes is the main option. A question gets no buttons, even one that
-  /// reads as yes or no. A `send` option that already sends Yes or No
-  /// stands in for that button. The question is open only while no prompt
-  /// has arrived since the Stop that wrote the reply. A turn that ends
-  /// without a Stop keeps the answered reply. The item's ref gains a
-  /// fingerprint of the ask, so a choice that the user made against the item
-  /// with the ask is stale once the ask goes, and its option numbers no longer
-  /// point at the same options.
-  static func addReplyAsk(_ facts: SessionFacts, to item: inout TriageItem) {
-    guard item.source == .rule, !facts.turnRunning, !facts.promptSinceReply else { return }
-    let kind = Attention.classify(facts.lastReply ?? "")
-    guard let ask = kind.ask else { return }
-    let answers = kind.isQuestion ? [] : yesNo(ask)
-    item.callouts.insert(Callout(kind: .decision, title: oneLine(replyAskPrefix + ask, max: 120)), at: 0)
-    for i in item.options.indices { item.options[i].recommended = false }
-    var added: [TriageOption] = []
-    for var answer in answers {
-      answer.recommended = answer.message == "Yes"
-      if let i = item.options.firstIndex(where: { $0.action == .send && $0.message == answer.message }) {
-        item.options[i].recommended = answer.recommended
-      } else {
-        added.append(answer)
-      }
-    }
-    item.options.insert(contentsOf: added, at: 0)
-    item.ref += "#ask:" + SHA256.hash(data: Data(ask.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
   }
 
   /// Yes and No `send` options for an offer that a yes or no answers, or none.
@@ -1017,6 +1077,7 @@ public enum Triage {
     case .chat: groupName.map { Chat.title(group: $0, name: s.name) } ?? s.name
     case .manager: s.name == Manager.name ? s.name : "Manager: \(s.name)"
     case .operator: "Background follow-through"
+    case .operatorChat: s.name
     }
   }
 
@@ -1080,11 +1141,33 @@ public struct TriageSettings: Codable, Equatable, Sendable {
   /// Goes to every work session and group chat as `--append-system-prompt`. A Manager conversation and the
   /// operator get their own prompt instead. Empty turns it off.
   public var systemPrompt =
-    "\(TriageSettings.choiceGuidance) The exception is a turn that ends with three or more separate decisions of your own for the user: list them in your reply, then write them with `sb summary set` and its decisions field, and don't call AskUserQuestion. Don't write decisions for a list of work you finished. `sb summary help` shows the format. When you write a reply to a comment or review on your GitHub PR for the user to post, put it in `sb summary set` as a draft with `replyTo` set to the comment's `html_url` from `gh api`, copied as is. Leave `replyTo` out if you don't have that URL. Don't post the reply yourself, because the user's Post button in the Inbox is the approval. \(ChildQuestions.guidance) \(ChildChanges.guidance) \(SessionLink.guidance) \(BranchSwitch.guidance) \(EventSubscriptions.guidance)"
+    "\(TriageSettings.claudeDecisions) Don't write decisions for a list of work you finished. `sb summary help` shows the format. When you write a reply to a comment or review on your GitHub PR for the user to post, put it in `sb summary set` as a draft with `replyTo` set to the comment's `html_url` from `gh api`, copied as is. Leave `replyTo` out if you don't have that URL. Don't post the reply yourself, because the user's Post button in the Inbox is the approval. \(ChildQuestions.guidance) \(ChildChanges.guidance) \(SessionLink.guidance) \(BranchSwitch.guidance) \(EventSubscriptions.guidance)"
 
   /// The rule that the default `systemPrompt` starts with. A Manager conversation gets it alone.
   public static let choiceGuidance =
     "When you need the user to choose between options, ask with the AskUserQuestion tool instead of asking in prose. Put the option you recommend first."
+
+  /// The start of the default `systemPrompt`: `choiceGuidance` and the decisions rule that makes an exception to it.
+  static let claudeDecisions =
+    "\(choiceGuidance) The exception is a turn that ends with three or more separate decisions of your own for the user: list them in your reply, then write them with `sb summary set` and its decisions field, and don't call AskUserQuestion."
+
+  /// `choiceGuidance` for an agent without AskUserQuestion.
+  static let codexChoice =
+    "When you need the user to choose between options, ask in your reply and put the option you recommend first."
+
+  /// `claudeDecisions` for an agent without AskUserQuestion.
+  static let codexDecisions =
+    "\(codexChoice) When a turn ends with three or more separate decisions of your own for the user, list them in your reply, then write them with `sb summary set` and its decisions field."
+
+  /// The text that a launch of the agent gets. Codex has no AskUserQuestion tool, so its text has `codexDecisions`
+  /// in place of `claudeDecisions` and `codexChoice` in place of `choiceGuidance`. A custom `systemPrompt` that
+  /// holds neither text goes to Codex unchanged.
+  public func systemPrompt(for agent: Agent) -> String {
+    guard agent == .codex else { return systemPrompt }
+    // `claudeDecisions` starts with `choiceGuidance`, so it is replaced first.
+    return systemPrompt.replacingOccurrences(of: Self.claudeDecisions, with: Self.codexDecisions)
+      .replacingOccurrences(of: Self.choiceGuidance, with: Self.codexChoice)
+  }
 
   public init() {}
 

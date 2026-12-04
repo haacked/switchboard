@@ -35,6 +35,34 @@ public struct ManagerSettings: Codable, Equatable, Sendable {
   public static let allServers = "all"
 }
 
+/// config.json's `operatorChat` section, for the Operator chat. A field with a bad value keeps its default, so a typo
+/// never makes sbd ignore all of config.json.
+public struct OperatorChatSettings: Codable, Equatable, Sendable {
+  /// The model of the Operator chat's claude.
+  public var model = "sonnet"
+  /// The chat's auto-compact window, as `ManagerSettings.autoCompactWindow` describes it. The default is the smallest
+  /// window that Claude Code honors, because the chat's tasks are short.
+  public var autoCompactWindow = 100_000
+
+  enum CodingKeys: String, CodingKey { case model, autoCompactWindow }
+
+  public init() {}
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let d = OperatorChatSettings()
+    model =
+      SessionModel.configModel(try? c.decodeIfPresent(JSON.self, forKey: .model), key: "operatorChat.model") ?? d.model
+    if let value = try? c.decodeIfPresent(JSON.self, forKey: .autoCompactWindow), value != .null {
+      if let window = value.int {
+        autoCompactWindow = window
+      } else {
+        logLine("skipping operatorChat.autoCompactWindow: its value must be a whole number")
+      }
+    }
+  }
+}
+
 /// Claude Code's auto-compact window, which sbd sets for the kinds of session that config.json gives a window.
 public enum AutoCompact {
   /// The window that Manager conversations and the operator get unless config.json sets one.

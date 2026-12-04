@@ -31,18 +31,25 @@ private let allKinds: [SessionKind] = [.work] + coordinators
   @Test(arguments: [SessionKind.work, .manager, .chat])
   func aStoredModelWinsForEveryKindButTheOperator(_ kind: SessionKind) {
     #expect(
-      SessionModel.launch(kind: kind, stored: "opus", coordinatorModel: "haiku", operatorModel: "sonnet") == "opus")
+      SessionModel.launch(
+        kind: kind, stored: "opus", coordinatorModel: "haiku", operatorModel: "sonnet", operatorChatModel: "sonnet")
+        == "opus")
   }
 
   @Test(arguments: [nil, "opus"])
   func theOperatorRunsTheOperatorModelWhateverItStores(_ stored: String?) {
     #expect(
-      SessionModel.launch(kind: .operator, stored: stored, coordinatorModel: "opus", operatorModel: "haiku") == "haiku")
+      SessionModel.launch(
+        kind: .operator, stored: stored, coordinatorModel: "opus", operatorModel: "haiku", operatorChatModel: "haiku")
+        == "haiku")
   }
 
   @Test(arguments: [SessionKind.manager, .chat])
   func aConversationWithoutAStoredModelRunsTheCoordinatorModel(_ kind: SessionKind) {
-    #expect(SessionModel.launch(kind: kind, stored: nil, coordinatorModel: "haiku", operatorModel: "sonnet") == "haiku")
+    #expect(
+      SessionModel.launch(
+        kind: kind, stored: nil, coordinatorModel: "haiku", operatorModel: "sonnet", operatorChatModel: "sonnet")
+        == "haiku")
   }
 
   /// A work session created before work sessions stored their model, or an imported one, resumes on the model its
@@ -50,7 +57,9 @@ private let allKinds: [SessionKind] = [.work] + coordinators
   @Test(arguments: ["haiku", "sonnet", "opus"])
   func aWorkSessionWithoutAStoredModelRunsNoModel(_ coordinatorModel: String) {
     #expect(
-      SessionModel.launch(kind: .work, stored: nil, coordinatorModel: coordinatorModel, operatorModel: coordinatorModel)
+      SessionModel.launch(
+        kind: .work, stored: nil, coordinatorModel: coordinatorModel, operatorModel: coordinatorModel,
+        operatorChatModel: coordinatorModel)
         == nil)
   }
 }

@@ -66,23 +66,30 @@ extension Service {
   }
 
   /// The request that a message sent with `ref` makes, or nil when `ref`
-  /// doesn't name the session's current item, that item doesn't come from a
-  /// rule, or the rule offers no send option. It records the verdict without
-  /// the current request's hold, so a second click on an item whose hold
-  /// ended matches the rule again.
+  /// doesn't name the session's current item or the message answers no rule
+  /// that offers a send option. On a rule's item any message answers the
+  /// rule. On the item of a reply that asks something, only the message of a
+  /// send option of a rule beside the ask does. It records the rule's verdict
+  /// without the current request's hold, so a second click on an item whose
+  /// hold ended matches the rule again.
   func inboxRequest(_ id: String, ref: String, message: String) -> InboxRequest? {
     let e = entries[id]!
     let now = nowMs()
     let shownVerdict = shown(id, Attention.evaluate(e.session, e.facts, now: now, stateOf: lastState), now: now)
-    guard let item = Triage.item(e.facts, shownVerdict, kind: e.session.kind), item.ref == ref, item.source == .rule
-    else { return nil }
+    guard let item = Triage.item(e.facts, shownVerdict, kind: e.session.kind), item.ref == ref else { return nil }
     let verdict = Attention.unheld(e.session, e.facts, now: now, stateOf: lastState)
+    guard AttentionState.inbox.contains(verdict.state) else { return nil }
+    let rules = (verdict.source == .rule ? [verdict] : []) + verdict.also
     // Only a rule that asks the session to do something holds. A permission or question prompt and Ready to merge
     // offer no send option.
-    guard AttentionState.inbox.contains(verdict.state), verdict.options.contains(where: { $0.action == .send })
+    let anyMessage = item.source == .rule
+    guard
+      let rule = rules.first(where: {
+        $0.options.contains { $0.action == .send && (anyMessage || $0.message == message) }
+      })
     else { return nil }
     return InboxRequest(
-      verdict, e.facts, message: message, until: now + config.recheck.requestedMs,
+      rule, e.facts, message: message, until: now + config.recheck.requestedMs,
       readMs: Int64(config.github.pollSeconds * 2000))
   }
 

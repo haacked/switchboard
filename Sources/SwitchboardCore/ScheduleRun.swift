@@ -22,12 +22,7 @@ public enum ScheduleRun {
     claude: String, kind: SessionKind, model: String?, permissionMode: String?, mcpArgs: [String],
     claudeArgs: [String], prompt: String
   ) -> [String] {
-    let system: String? =
-      switch kind {
-      case .manager: Manager.conversationPrompt
-      case .operator: Manager.operatorPrompt
-      case .work, .chat: nil
-      }
+    let system = Manager.systemPrompt(for: kind)
     let options = ClaudeLaunch.options(
       mcpArgs: mcpArgs, noChrome: kind == .operator, model: model, claudeArgs: claudeArgs,
       permissionMode: permissionMode, appendedPrompt: system)

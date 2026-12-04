@@ -787,8 +787,8 @@ extension WaitActionTests {
       #expect(text.contains("Keep the wait"), Comment(rawValue: text))
     }
 
-    /// A conversation that holds the wait can't run `sb operator report`, and `sb wait Operator` would name another
-    /// session.
+    /// A conversation that holds the wait can't run `sb operator report`, and `sb wait Follow-through` would name
+    /// another session.
     @Test func aHolderThatIsNotTheOperatorIsNamedInTheClearCommand() {
       var wait = WaitActionTests.actionWait(.session, .rm, state: .done)
       wait.handedFrom = nil

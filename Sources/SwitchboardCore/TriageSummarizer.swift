@@ -83,11 +83,13 @@ public enum TriageSummarizer: HeadlessPrompt {
   /// done.
   public static let actions: [TriageAction] = [.send, .reply]
 
-  public static func input(session: SessionSummary, reply: String) -> String {
+  /// `also` holds the reasons of the rules that the item shows beside the reply's ask, each with its own button.
+  public static func input(session: SessionSummary, reply: String, also: [String] = []) -> String {
     var lines = ["Session: \(session.name)"]
     if let repo = session.repoFolder { lines.append("Repo: \(repo)") }
     if let branch = session.branch { lines.append("Branch: \(branch)") }
     lines.append("State: \(session.state.title), because \(session.reason)")
+    lines += also.map { "Also: \($0)" }
     if let pr = session.pr {
       let head = pr.otherBranch(than: session.branch).map { ", head branch \($0)" } ?? ""
       lines.append("Pull request: \(pr.repo)#\(pr.number) \(pr.title) (\(pr.state.rawValue)\(head))")

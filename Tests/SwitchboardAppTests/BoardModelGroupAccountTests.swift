@@ -151,3 +151,93 @@ import Testing
         "2 sessions move to it at the next launch: a, b."))
   }
 }
+
+/// Codex accounts in the group account menu. sbd's `group-account` and `group-move` refuse a group whose
+/// sessions run another agent than its account (H12), and the app shows their refusal.
+extension BoardModelGroupAccount {
+  nonisolated static let codexWork = "/Users/me/.codex-work"
+  nonisolated static let codexHome = "/Users/me/.codex"
+  nonisolated static let accounts = [
+    AccountInfo(name: "work", folder: work, active: true, sessions: 1),
+    AccountInfo(name: "personal", folder: personal, active: false, sessions: 1),
+    AccountInfo(name: "codex-work", folder: codexWork, active: false, sessions: 1, agent: .codex),
+    AccountInfo(name: "codex", folder: codexHome, active: false, sessions: 0, agent: .codex),
+  ]
+  nonisolated static let mismatch = "a runs Claude, and codex-work is a Codex account"
+
+  /// A Codex work session on `account` in `group`.
+  func codexSession(_ id: String, group: String? = "g1", account: String = BoardModelGroupAccount.codexWork)
+    -> SessionSummary
+  {
+    var s = session(id, group: group, account: account)
+    s.agent = .codex
+    return s
+  }
+
+  @Test func theGroupAccountMenuOffersCodexAccounts() {
+    let model = model()
+    model.accounts = Self.accounts
+
+    let rows = AccountMenu.rows(accounts: model.accounts, usage: model.usage)
+
+    #expect(rows.map(\.account.folder).contains(Self.codexWork))
+  }
+
+  /// No session moves between agents, so a change to the other agent's account asks no move confirmation. sbd
+  /// answers the request, and a refusal names the sessions.
+  @Test func noClaudeMemberMovesToACodexAccount() {
+    let model = model(sessions: [session("a", account: Self.personal), session("b", account: Self.work)])
+    model.accounts = Self.accounts
+
+    #expect(model.groupAccountMoves(group: "g1", folder: Self.codexWork).isEmpty)
+  }
+
+  /// sbd never moves a Codex thread to another account, Claude or Codex.
+  @Test(arguments: [work, codexHome])
+  func aCodexMemberIsNeverListedAsAnAccountMove(_ target: String) {
+    let model = model(sessions: [codexSession("x"), session("a", account: Self.personal)])
+    model.accounts = Self.accounts
+
+    #expect(!model.groupAccountMoves(group: "g1", folder: target).map(\.id).contains("x"))
+  }
+
+  /// The lane menu and SB_GROUP_ACCOUNT ask first when Claude sessions would move, and send the change otherwise.
+  @Test func requestGroupAccountSendsOnlyWhenNoSessionMoves() async {
+    let (model, sent) = recordingModel([session("a", account: Self.personal)])
+    model.accounts = Self.accounts
+
+    #expect(model.requestGroupAccount("g1", Self.work).map(\.id) == ["a"])
+    #expect(model.requestGroupAccount("g1", Self.codexWork).isEmpty)
+
+    await settle { !sent.ops.isEmpty }
+    #expect(sent.ops == ["group-account"])
+  }
+
+  @Test func aRefusedGroupAccountShowsSbdsRefusal() async {
+    let (model, sent) = recordingModel([session("a")]) { op, _ in op == "group-account" ? Self.mismatch : nil }
+    model.accounts = Self.accounts
+
+    model.setGroupAccount("g1", Self.codexWork)
+
+    await settle { model.actionError != nil }
+    #expect(sent.ops == ["group-account"])
+    #expect(model.actionError?.contains(Self.mismatch) == true)
+  }
+
+  @Test func aRefusedGroupMoveOfACodexSessionShowsSbdsRefusal() async {
+    let refusal = "x runs Codex, and work is a Claude account"
+    let (model, sent) = recordingModel([codexSession("x", group: "g2")]) { op, _ in
+      op == "group-move" ? refusal : nil
+    }
+    model.groups = [
+      GroupSummary(SessionGroup(id: "g1", name: "Flags", created: 0, account: Self.work), sessions: []),
+      GroupSummary(SessionGroup(id: "g2", name: "Docs", created: 0), sessions: ["x"]),
+    ]
+
+    #expect(model.moveToGroup(["x"], "g1"))
+
+    await settle { model.actionError != nil }
+    #expect(sent.ops == ["group-move"])
+    #expect(model.actionError?.contains(refusal) == true)
+  }
+}

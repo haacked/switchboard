@@ -20,6 +20,9 @@ public struct MCPToolServer: Sendable {
   /// The tools that only a Manager conversation's server lists.
   static let managerOnly: Set<String> = ["request_mcp_server"]
 
+  /// The tools that only the operator runs, which the Operator chat's server leaves out.
+  static let operatorOnly: Set<String> = ["report", "approve"]
+
   static let byClaude = JSON.string(Author.claude.rawValue)
 
   /// The longest that `send_to_project` with `pending` waits, in seconds. An MCP
@@ -112,8 +115,10 @@ public struct MCPToolServer: Sendable {
   /// The tools that the server lists. sbd refuses a manager-only tool from any other session, so the list
   /// only keeps it out of sight.
   var tools: [Tool] {
-    let hidden = scope == nil ? [] : MCPToolServer.unscopedOnly
-    let manager = scope == nil && callerKind == .manager
+    let kind = callerKind
+    var hidden = scope == nil ? [] : MCPToolServer.unscopedOnly
+    if kind == .operatorChat { hidden.formUnion(MCPToolServer.operatorOnly) }
+    let manager = scope == nil && kind?.mayRequestMCPServers == true
     return MCPToolServer.allTools.filter {
       !hidden.contains($0.name) && (manager || !MCPToolServer.managerOnly.contains($0.name))
     }

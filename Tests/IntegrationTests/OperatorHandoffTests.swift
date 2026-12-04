@@ -312,7 +312,7 @@ import Testing
     let op = try operatorHelpers.openOperator(sbd)
     try #require(try sbd.get(op.id).state != .done)
 
-    let answer = try waitInside(sbd, c, ["--kind", "session", "--target", "Operator", "--state", "done"])
+    let answer = try waitInside(sbd, c, ["--kind", "session", "--target", Manager.operatorName, "--state", "done"])
 
     #expect(answer.id == c.id)
     let waits = try sbd.get(c.id).waits
@@ -556,12 +556,12 @@ import Testing
     #expect(op.cwd == sbd.home.managerFolder)
   }
 
-  /// Risk 4: a handoff and `sb operator` at once make one operator, and the wait is on it.
+  /// Risk 4: a handoff and `sb operator background` at once make one operator, and the wait is on it.
   @Test func aHandoffAndSbOperatorAtOnceMakeOneOperator() throws {
     let sbd = try Instance()
     let c = try conversation(sbd)
 
-    let opening = try BackgroundSb(sbd, ["operator", "--json"])
+    let opening = try BackgroundSb(sbd, ["operator", "background", "--json"])
     let handing = try BackgroundSb(sbd, ["wait", "--json", "--kind", "date", "--until", "1h"], env: inside(c.id))
     let opened = try opening.finish(within: 60)
     let handed = try handing.finish(within: 60)
@@ -593,7 +593,7 @@ import Testing
     _ = try waitInside(sbd, a, ["--kind", "date", "--until", "1h", "--note", "first"])
     _ = try waitInside(sbd, a, ["--kind", "date", "--until", "2h", "--note", "second"])
     _ = try waitInside(sbd, b, ["--kind", "date", "--until", "1h", "--note", "from b"])
-    _ = try sbd.sb("wait", "Operator", "--kind", "date", "--until", "3h", "--note", "own")
+    _ = try sbd.sb("wait", Manager.operatorName, "--kind", "date", "--until", "3h", "--note", "own")
     let op = try theOperator(sbd)
     let fromA = op.waits.filter { $0.handedFrom?.id == a.id }.map(\.id)
     let fromB = try #require(op.waits.first { $0.handedFrom?.id == b.id }?.id)
@@ -716,6 +716,7 @@ import Testing
   @Test func theGuideNamesHereAndTheOperator() {
     #expect(Manager.guide.contains("--here"), "\(Manager.guide)")
     #expect(Manager.guide.contains("`here`"), "\(Manager.guide)")
-    #expect(Manager.guide.contains("sb operator"), "\(Manager.guide)")
+    #expect(Manager.guide.contains("session `\(Manager.operatorName)`"), "\(Manager.guide)")
+    #expect(!Manager.guide.contains("sb operator"), "\(Manager.guide)")
   }
 }

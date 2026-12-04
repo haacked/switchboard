@@ -86,7 +86,6 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     Literal("Ask Switchboard…", "k", [.command, .shift]),
     Literal("Move Focus to List", "l"),
     Literal("Move Focus to Terminal", "t"),
-    Literal("Message Claude", "e", [.command, .shift]),
     Literal("Stop Claude", "."),
     Literal("Resume Claude", "r", [.command, .shift]),
     Literal("Mark Done", "d", [.command, .shift]),
@@ -190,7 +189,7 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     ],
     .board: [.newGroup, .boardMove, .boardOpen, .boardExtend, .boardToggle, .boardClear],
     .messageField: [
-      .messageClaude, .sendMessage, .messageNewline, .slashMove, .slashAccept, .messageEscape, .pasteImage,
+      .sendMessage, .messageNewline, .slashMove, .slashAccept, .messageEscape, .pasteImage,
     ],
     .terminal: [.focusTerminal, .sidebarToTerminal, .terminalNewline],
   ]
@@ -401,7 +400,13 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(
       AppShortcut.Press(AppShortcut.newConversation.keys[0]) != AppShortcut.Press(AppShortcut.focusTerminal.keys[0]))
     #expect(AppShortcut.Press(AppShortcut.quickAsk.keys[0]) != AppShortcut.Press(AppShortcut.searchSessions.keys[0]))
-    #expect(AppShortcut.Press(AppShortcut.messageClaude.keys[0]) != AppShortcut.Press(KeyboardShortcut("e")))
+  }
+
+  /// The session view has no message field to show, so no entry takes ⇧⌘E.
+  @Test func noEntryTakesShiftCommandE() {
+    let press = AppShortcut.Press(KeyboardShortcut("e", modifiers: [.command, .shift]))
+
+    #expect(!AppShortcut.allCases.contains { $0.keys.contains { AppShortcut.Press($0) == press } })
   }
 }
 

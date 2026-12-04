@@ -4,11 +4,10 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// ⇧⌘E reveals the Message Claude field under the terminal view that shows now. The menu item is enabled only
-/// while `messageFieldTarget` names a session whose `SessionView` shows, so it never reveals a field that no view
-/// draws, and it never navigates.
+/// `terminalViewTarget` names the session whose `SessionView` shows now with its Claude terminal. The shortcuts
+/// overlay lists the Terminal area only while it names one.
 @MainActor
-@Suite struct BoardModelMessageField {
+@Suite struct BoardModelTerminalViewTarget {
   /// Where the window shows the session.
   enum Place: CaseIterable {
     case selection, inboxSummary, inboxTerminal, board, issues, loops
@@ -66,11 +65,6 @@ import Testing
     }
   }
 
-  /// Every kind and place where no `SessionView` shows.
-  nonisolated static let untargeted: [(Kind, Place)] = Kind.allCases.flatMap { kind in
-    Place.allCases.filter { !showsTerminalView(kind, at: $0) }.map { (kind, $0) }
-  }
-
   /// A model whose current target at `place` is `target`. The session is in the Inbox list.
   static func model(_ target: SessionSummary, at place: Place, toggle: Bool? = nil) throws -> BoardModel {
     var target = target
@@ -103,50 +97,25 @@ import Testing
     try model(kind.session("a"), at: place, toggle: place == .selection ? kind.toggle : nil)
   }
 
-  /// Everything a reveal must leave alone, and the two ids it sets.
-  struct Snapshot: Equatable {
-    var selection: String?
-    var mainView: MainView
-    var showingTerminal: Bool
-    var inboxFocus: String?
-    var boardFocus: String?
-    var terminalFocus: String?
-    var revealedMessageField: String?
-    var messageFieldFocus: String?
-
-    @MainActor init(_ model: BoardModel) {
-      selection = model.selection
-      mainView = model.mainView
-      showingTerminal = model.showingTerminal
-      inboxFocus = model.inboxFocus
-      boardFocus = model.boardFocus
-      terminalFocus = model.terminalFocus
-      revealedMessageField = model.revealedMessageField
-      messageFieldFocus = model.messageFieldFocus
-    }
-  }
-
-  // MARK: messageFieldTarget
-
   @Test(arguments: [false, true])
   func aSelectedWorkSessionIsTheTarget(_ toggle: Bool) throws {
     let model = try Self.model(needsItem("a"), at: .selection, toggle: toggle)
 
-    #expect(model.messageFieldTarget?.id == "a")
+    #expect(model.terminalViewTarget?.id == "a")
   }
 
-  /// The Terminal toggle belongs to the Inbox, so ⇧⌘E reaches a selected conversation with the toggle off or on.
+  /// The Terminal toggle belongs to the Inbox, so a selected conversation is the target with the toggle off or on.
   @Test(arguments: [Kind.chatToggleOff, .chatToggleOn, .managerToggleOff, .managerToggleOn])
   func aSelectedChatOrManagerIsTheTarget(_ kind: Kind) throws {
-    #expect(try Self.model(kind, at: .selection).messageFieldTarget?.id == "a")
+    #expect(try Self.model(kind, at: .selection).terminalViewTarget?.id == "a")
   }
 
   @Test func theInboxInSummaryModeHasNoTarget() throws {
-    #expect(try Self.model(needsItem("a"), at: .inboxSummary).messageFieldTarget == nil)
+    #expect(try Self.model(needsItem("a"), at: .inboxSummary).terminalViewTarget == nil)
   }
 
   @Test func theInboxInTerminalModeTargetsTheCurrentItem() throws {
-    #expect(try Self.model(needsItem("a"), at: .inboxTerminal).messageFieldTarget?.id == "a")
+    #expect(try Self.model(needsItem("a"), at: .inboxTerminal).terminalViewTarget?.id == "a")
   }
 
   /// `terminalTarget` names the focused card, but the Board draws no `SessionView`.
@@ -154,11 +123,11 @@ import Testing
     let model = try Self.model(needsItem("a"), at: .board)
     try #require(model.terminalTarget?.id == "a")
 
-    #expect(model.messageFieldTarget == nil)
+    #expect(model.terminalViewTarget == nil)
   }
 
   @Test func theIssuesViewHasNoTarget() throws {
-    #expect(try Self.model(needsItem("a"), at: .issues).messageFieldTarget == nil)
+    #expect(try Self.model(needsItem("a"), at: .issues).terminalViewTarget == nil)
   }
 
   /// The Loops view's current row names a session, but the view draws no `SessionView`.
@@ -166,19 +135,19 @@ import Testing
     let model = try Self.model(needsItem("a"), at: .loops)
     try #require(model.currentLoop?.session.id == "a")
 
-    #expect(model.messageFieldTarget == nil)
+    #expect(model.terminalViewTarget == nil)
   }
 
   @Test(arguments: [Kind.docketRow, .followupNotStarted, .unstartedFollowupWithFolder, .cleanedUp])
   func aSessionWithNoClaudeTerminalHasNoTarget(_ kind: Kind) throws {
-    #expect(try Self.model(kind, at: .selection).messageFieldTarget == nil)
+    #expect(try Self.model(kind, at: .selection).terminalViewTarget == nil)
   }
 
   @Test func anUnlistedSelectionHasNoTarget() {
     let model = appliedModel([needsItem("a")])
     model.selectUnlisted("new")
 
-    #expect(model.messageFieldTarget == nil)
+    #expect(model.terminalViewTarget == nil)
   }
 
   @Test func anEmptyInboxHasNoTarget() {
@@ -186,127 +155,15 @@ import Testing
     model.show(.inbox)
     model.showingTerminal = true
 
-    #expect(model.messageFieldTarget == nil)
+    #expect(model.terminalViewTarget == nil)
   }
 
-  /// The menu item is enabled exactly where a `SessionView` with a Claude terminal shows.
+  /// The target is the session exactly where a `SessionView` with a Claude terminal shows.
   @Test(arguments: Kind.allCases, Place.allCases)
   func theTargetIsTheSessionExactlyWhereItsTerminalViewShows(_ kind: Kind, _ place: Place) throws {
     let model = try Self.model(kind, at: place)
 
-    #expect(model.messageFieldTarget?.id == (Self.showsTerminalView(kind, at: place) ? "a" : nil))
-  }
-
-  // MARK: revealMessageField
-
-  @Test func revealSetsTheRevealToTheTarget() throws {
-    let model = try Self.model(needsItem("a"), at: .selection)
-
-    model.revealMessageField()
-
-    #expect(model.revealedMessageField == "a")
-  }
-
-  @Test func revealAsksTheTargetsFieldToTakeFocus() throws {
-    let model = try Self.model(needsItem("a"), at: .selection)
-
-    model.revealMessageField()
-
-    #expect(model.messageFieldFocus == "a")
-  }
-
-  /// A draft already shows the field. The menu item still focuses it.
-  @Test func revealWithADraftThatAlreadyShowsTheFieldStillFocusesIt() throws {
-    let session = needsItem("a")
-    let model = try Self.model(session, at: .selection)
-    model.messageDraft(for: session).text = "Rebase onto main"
-
-    model.revealMessageField()
-
-    #expect(model.messageFieldFocus == "a")
-  }
-
-  /// The reveal shows the field in place. It changes nothing but the two ids.
-  @Test(arguments: [Place.selection, .inboxTerminal])
-  func revealNeverNavigates(_ place: Place) throws {
-    let model = try Self.model(needsItem("a"), at: place)
-    var expected = Snapshot(model)
-    expected.revealedMessageField = "a"
-    expected.messageFieldFocus = "a"
-
-    model.revealMessageField()
-
-    #expect(Snapshot(model) == expected)
-  }
-
-  @Test(arguments: untargeted)
-  func revealWithoutATargetChangesNothing(_ kind: Kind, _ place: Place) throws {
-    let model = try Self.model(kind, at: place)
-    let before = Snapshot(model)
-
-    model.revealMessageField()
-
-    #expect(Snapshot(model) == before)
-  }
-
-  // MARK: hideMessageField
-
-  @Test func hideClearsTheReveal() throws {
-    let model = try Self.model(needsItem("a"), at: .selection)
-    model.revealMessageField()
-
-    model.hideMessageField("a")
-
-    #expect(model.revealedMessageField == nil)
-  }
-
-  /// An error alone keeps the field showing, so the field could not hide without this.
-  @Test func hideClearsTheDraftsError() throws {
-    let session = needsItem("a")
-    let model = try Self.model(session, at: .selection)
-    model.revealMessageField()
-    model.messageDraft(for: session).error = "notes.txt isn't an image"
-
-    model.hideMessageField("a")
-
-    #expect(model.messageDraft(for: session).error == nil)
-  }
-
-  @Test func hideKeepsTheDraftsText() throws {
-    let session = needsItem("a")
-    let model = try Self.model(session, at: .selection)
-    model.messageDraft(for: session).text = "Rebase onto main"
-
-    model.hideMessageField("a")
-
-    #expect(model.messageDraft(for: session).text == "Rebase onto main")
-  }
-
-  // MARK: hideMessageFieldIfEmpty
-
-  /// The draft is empty once sbd accepted the send and nobody typed more. `isEmpty` trims, so whitespace counts
-  /// as empty. Text or an image the user added while the send was on its way keeps the field.
-  @Test(arguments: [("", false, true), ("  \n", false, true), ("And rebase", false, false), ("", true, false)])
-  func hideIfEmptyHidesOnlyAnEmptyDraft(_ text: String, _ image: Bool, _ hides: Bool) throws {
-    let session = needsItem("a")
-    let model = try Self.model(session, at: .selection)
-    model.revealMessageField()
-    let draft = model.messageDraft(for: session)
-    draft.text = text
-    if image { draft.images = [MessageField.Draft.Image(name: "shot.png", data: Data([0x89]), thumbnail: nil)] }
-
-    model.hideMessageFieldIfEmpty("a", draft: draft)
-
-    #expect(model.revealedMessageField == (hides ? nil : "a"))
-  }
-
-  @Test func hideReturnsKeyboardFocusToTheClaudeTerminal() throws {
-    let model = try Self.model(needsItem("a"), at: .selection)
-    model.revealMessageField()
-
-    model.hideMessageField("a")
-
-    #expect(model.terminalFocus == "a")
+    #expect(model.terminalViewTarget?.id == (Self.showsTerminalView(kind, at: place) ? "a" : nil))
   }
 }
 
@@ -346,7 +203,7 @@ import Testing
     return (model, sent, draft)
   }
 
-  /// The session view and the chat pane show the owner's own draft, so an answer typed on the ask must not be in it.
+  /// An answer typed on the ask must not be in the owner's own draft.
   @Test func anAnswerOnAnAskLeavesTheOwnersOwnDraftEmpty() {
     let (model, _) = recordingModel()
     let owner = Self.askOwner()
@@ -412,8 +269,8 @@ import Testing
     #expect(draft.text.isEmpty)
   }
 
-  /// Only an ask's ref routes to the Operator. The session view's field passes no ref, and a held wait has no Reply,
-  /// so both still message the session's claude.
+  /// Only an ask's ref routes to the Operator. A field with no ref, and a held wait, which has no Reply, still
+  /// message the session's claude.
   @Test(arguments: [nil, "held:w1", "summary:3", "card:1"] as [String?])
   func theFieldOnAnyOtherRefSendsToTheSession(_ ref: String?) async throws {
     let (_, sent, _) = await Self.submit(ref: ref)

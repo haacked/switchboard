@@ -14,10 +14,10 @@ public enum Manager {
     (a.lastActivity, a.created ?? 0) > (b.lastActivity, b.created ?? 0)
   }
 
-  /// The first non-empty line of the prompt, cut to 40 characters. A line that is the operator's
-  /// name gives `untitled`, because the operator's name belongs to the operator alone.
+  /// The first non-empty line of the prompt, cut to 40 characters. A line that is one of `reservedNames` gives
+  /// `untitled`, because each of those names belongs to one session alone.
   public static func name(fromPrompt prompt: String) -> String {
-    guard let line = firstLine(prompt).map({ String($0.prefix(maxNameLength)) }), line != operatorName else {
+    guard let line = firstLine(prompt).map({ String($0.prefix(maxNameLength)) }), !reservedNames.contains(line) else {
       return untitled
     }
     return line
@@ -47,12 +47,52 @@ public enum Manager {
     return serverList(names)
   }
 
-  /// The fixed name of the operator, which no prompt renames.
-  public static let operatorName = "Operator"
+  /// The fixed name of the operator, the background session that follows through on waits, which no prompt renames.
+  public static let operatorName = "Follow-through"
+
+  /// The fixed name of the Operator chat. The operator had this name before the chat existed.
+  public static let operatorChatName = "Operator"
+
+  /// The names that only the operator and the Operator chat may have. Their prompts and the user's commands find them
+  /// by name, so a second session with one breaks `sb get`.
+  public static let reservedNames = Set(SessionKind.allCases.compactMap(reservedName(of:)))
+
+  /// The sessions that may arm a wait's action, as the refusals name them.
+  public static var actionArmers: String { "a Manager conversation, \(operatorName), the Operator chat, or you" }
+
+  /// The kind whose sessions keep `name`, or nil when `name` is not reserved.
+  public static func reservedKind(named name: String) -> SessionKind? {
+    SessionKind.allCases.first { reservedName(of: $0) == name }
+  }
+
+  /// The reserved name that a session of `kind` keeps, or nil for a kind that has none.
+  public static func reservedName(of kind: SessionKind) -> String? {
+    switch kind {
+    case .operator: operatorName
+    case .operatorChat: operatorChatName
+    case .work, .manager, .chat: nil
+    }
+  }
+
+  /// The text that sbd appends to the system prompt of a session of `kind`, or nil for a kind whose prompt comes from
+  /// elsewhere.
+  public static func systemPrompt(for kind: SessionKind) -> String? {
+    switch kind {
+    case .manager: conversationPrompt
+    case .operator: operatorPrompt
+    case .operatorChat: operatorChatPrompt
+    case .work, .chat: nil
+    }
+  }
 
   /// The operator's role. sbd appends it to the system prompt at every launch, so it survives a resume and a
   /// compaction. The operator also reads the conversations' CLAUDE.md, because it shares their folder.
   public static var operatorPrompt: String { Prompts.text(.operatorRole) }
+
+  /// The Operator chat's role, followed by the conversation prompt that a Manager conversation gets. sbd appends it
+  /// to the system prompt at every launch. The chat also reads the conversations' CLAUDE.md, because it shares their
+  /// folder.
+  public static var operatorChatPrompt: String { Prompts.text(.operatorChat) + "\n\n" + conversationPrompt }
 
   /// What sbd appends to a Manager conversation's system prompt in place of `triage.systemPrompt`. The session view
   /// shows an AskUserQuestion call as a card. The rest of the triage prompt is about Inbox cards, which a

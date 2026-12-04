@@ -55,8 +55,8 @@ public struct SessionReplay: Codable, Equatable, Sendable {
       } else if !pending.contains(text) {
         pending.append(text)
       }
-    case "trust_closed":
-      // claude exited at the trust dialog before it read the launch's prompt.
+    case "trust_closed", "code_mode_refused":
+      // claude exited at the trust dialog, or refused the resume, before it read the launch's prompt.
       requeueLaunchPrompt(of: event)
     default:
       break

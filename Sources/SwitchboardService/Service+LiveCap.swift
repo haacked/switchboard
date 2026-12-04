@@ -58,7 +58,8 @@ extension Service {
   /// The session, when its folder exists, its claude is stopped, it isn't paused, no `rm` is removing it,
   /// the removal job doesn't hold it, and the account that its pane would set is no Codex folder. Every start
   /// of claude calls it, so a start that misses the pause check of its own still refuses.
-  func requireStartable(_ id: String) throws -> Session {
+  /// It also returns the `codexProject` of a local Codex session.
+  func requireStartable(_ id: String) throws -> (session: Session, codexProject: String?) {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     if let refusal = beingDeletedRefusal(id) { throw refusal }
     if let blocker = Pause.blocker(session) {
@@ -67,8 +68,9 @@ extension Service {
     try requireRead(id)
     try requireFolder(session)
     guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
-    if let refusal = codexLaunchRefusal(id) { throw APIError("\(mention(id)) can't start: \(refusal)") }
-    return session
+    let check = launchCheck(id)
+    if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
+    return (session, check.codexProject)
   }
 
   /// Starts claude when the live cap of the session's site has room.
@@ -78,6 +80,7 @@ extension Service {
   /// session and starts now. Other starts wait for the tick to find a free slot.
   /// `author` is who wrote the prompt, which the queued message's `sent` event records.
   func launch(_ id: String, prompt: String?, by author: MessageAuthor = .you, trigger: LaunchTrigger) throws {
+    if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) { return try startClaude(id, prompt: prompt, trigger: trigger) }
     _ = try requireStartable(id)
@@ -92,6 +95,8 @@ extension Service {
       entries[id]?.queuedTrigger = trigger
     }
     if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author) }
+    // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
+    if prompt != nil, author == .you, entries[id]?.session.kind == .operatorChat { entries[id]?.jumpedAt = nowMs() }
     if entries[id].flatMap(liveStart)?.urgent == true { runQueuedStarts(now: nowMs()) }
   }
 

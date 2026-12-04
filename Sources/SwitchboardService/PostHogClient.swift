@@ -44,6 +44,32 @@ struct PostHogClient {
     try SelfDrivingRun.parse(try operation(tool: PostHogMCP.runTool, args: ["id": .string(id), "action": "implement"]))
   }
 
+  /// Claims the report for the key's owner under the client name `PostHogMCP.clientName`, and returns the report.
+  /// PostHog refuses a report that another person holds.
+  func claim(id: String) throws -> JSON {
+    try operation(tool: PostHogMCP.claimTool, args: ["id": .string(id)])
+  }
+
+  /// Takes the report over from the claim `claimId`, and returns the report. PostHog refuses when the report's
+  /// active claim is another one, and tells the claim's holder.
+  func takeOver(id: String, claimId: String) throws -> JSON {
+    try operation(
+      tool: PostHogMCP.claimTool, args: ["id": .string(id), "takeover": true, "takeover_claim_id": .string(claimId)])
+  }
+
+  /// Links the PRs to the report under the claim, and returns the report.
+  func attach(id: String, claimId: String, prs: [String]) throws -> JSON {
+    try operation(
+      tool: PostHogMCP.claimTool,
+      args: ["id": .string(id), "claim_id": .string(claimId), "pull_requests": .array(prs.map(JSON.string))])
+  }
+
+  /// Releases the claim and keeps the report's PR links, and returns the report.
+  func release(id: String, claimId: String) throws -> JSON {
+    try operation(
+      tool: PostHogMCP.claimTool, args: ["id": .string(id), "claim_id": .string(claimId), "release": true])
+  }
+
   /// Calls `tool` through `exec` in a session of its own and returns the tool's output as JSON. Every error it throws
   /// is a `SelfDrivingError` whose message holds no copy of the key.
   func operation(tool: String, args: JSON) throws -> JSON {
@@ -74,7 +100,7 @@ private struct MCPOperation {
 
   mutating func call(_ args: JSON) throws -> JSON {
     let (_, headers) = try send(
-      MCPClient.request(id: 1, method: "initialize", params: MCPClient.initializeParams), id: 1)
+      MCPClient.request(id: 1, method: "initialize", params: PostHogMCP.initializeParams), id: 1)
     session = headers["mcp-session-id"]
     _ = try send(MCPClient.initialized, id: nil)
     let command = PostHogMCP.execCommand(tool: tool, args: args)

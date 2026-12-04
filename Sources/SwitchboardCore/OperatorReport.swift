@@ -121,11 +121,12 @@ extension Attention {
 
 extension Triage {
   /// The operator's item: a blocking prompt's, then that of an ask or an overdue wait that sbd left on it, then a
-  /// rule item for an exit at the trust dialog or a `notify` outcome (Decision 43 in the notes repo's
-  /// `plans/410-invisible-operator.md`).
+  /// rule item for an exit at the trust dialog, a resume that claude refused for Code Mode, or a `notify` outcome
+  /// (Decision 43 in the notes repo's `plans/410-invisible-operator.md`).
   static func operatorItem(_ facts: SessionFacts, _ verdict: Verdict) -> TriageItem? {
     if let item = promptItem(facts, verdict) ?? operatorSourcedItem(facts, verdict) { return item }
-    guard verdict.state == .needsYou, verdict.byWaitRule || facts.exitedAtTrust else { return nil }
+    guard verdict.state == .needsYou, verdict.byWaitRule || facts.exitedAtTrust || facts.codeModeRefusal != nil
+    else { return nil }
     return ruleItem(verdict)
   }
 

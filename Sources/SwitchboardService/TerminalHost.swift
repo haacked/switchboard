@@ -10,6 +10,8 @@ struct PaneRow {
   var clients: Int
   /// The pid of the tmux server, which is the parent of every pane's process.
   var server: Int = 0
+  /// The title that the pane's program set.
+  var title = ""
 
   /// Reads the output of `list-panes -F` with `TerminalHost.paneFormat`. A
   /// field may be empty: tmux 3.8 prints no pid for a pane whose program
@@ -22,7 +24,8 @@ struct PaneRow {
       guard let name = f.first, !name.isEmpty else { continue }
       func field(_ i: Int) -> Substring { i < f.count ? f[i] : "" }
       rows[String(name)] = PaneRow(
-        pid: Int(field(1)) ?? 0, dead: field(2) == "1", clients: Int(field(3)) ?? 0, server: Int(field(4)) ?? 0)
+        pid: Int(field(1)) ?? 0, dead: field(2) == "1", clients: Int(field(3)) ?? 0, server: Int(field(4)) ?? 0,
+        title: f.count > 5 ? f[5...].joined(separator: "\t") : "")
     }
     return rows
   }
@@ -142,7 +145,7 @@ final class TerminalHost {
   }
 
   /// The format that `checkedPanes()` asks `list-panes` for, and `PaneRow.parse` reads.
-  static let paneFormat = "#{session_name}\t#{pane_pid}\t#{pane_dead}\t#{session_attached}\t#{pid}"
+  static let paneFormat = "#{session_name}\t#{pane_pid}\t#{pane_dead}\t#{session_attached}\t#{pid}\t#{pane_title}"
 
   /// Every pane on the server, keyed by its tmux session name. A missing
   /// server has no panes. It throws when tmux fails for any other reason,

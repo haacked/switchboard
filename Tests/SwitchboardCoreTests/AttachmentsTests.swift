@@ -379,6 +379,14 @@ func scratchFolder() throws -> String {
         == "look\n/Users/me/My\\ Home/sessions/s1/attachments/1-a.png")
   }
 
+  @Test func escapedPathPutsABackslashBeforeEachSpace() {
+    #expect(Attachments.escapedPath("/a b/c.png") == "/a\\ b/c.png")
+  }
+
+  @Test func escapedPathLeavesAPathWithoutSpaces() {
+    #expect(Attachments.escapedPath("/tmp/sbt.abc/1-a.png") == "/tmp/sbt.abc/1-a.png")
+  }
+
   @Test func trimsTheText() {
     #expect(Attachments.message(text: "  look \n\n", paths: ["/f/1-a.png"]) == "look\n/f/1-a.png")
   }
@@ -461,5 +469,229 @@ func scratchFolder() throws -> String {
     #expect(parts.text == (trimmed.isEmpty ? "" : trimmed + "\n"))
     #expect(parts.paths == paths.map { $0.replacingOccurrences(of: " ", with: "\\ ") }.joined(separator: " "))
     #expect(parts.text + parts.paths == message)
+  }
+}
+
+// MARK: - escapedPath
+
+/// The ASCII characters that `escapedPath` puts a backslash before, besides the space.
+let shellSpecials: [Character] = Array(##"!"#$&'()*;<>?[\]^`{|}~"##)
+
+@Suite struct AttachmentsEscapedPathTests {
+  @Test(arguments: [" "] + shellSpecials)
+  func putsABackslashBeforeEachShellSpecialCharacter(_ c: Character) {
+    #expect(Attachments.escapedPath("/f/a\(c)b.png") == "/f/a\\\(c)b.png")
+  }
+
+  @Test func escapesEveryShellSpecialCharacterInOnePath() {
+    #expect(
+      Attachments.escapedPath(##"/f/x !"#$&'()*;<>?[\]^`{|}~.png"##)
+        == ##"/f/x\ \!\"\#\$\&\'\(\)\*\;\<\>\?\[\\\]\^\`\{\|\}\~.png"##)
+  }
+
+  /// macOS puts U+202F before AM or PM in a screenshot's name.
+  @Test(arguments: ["\u{00A0}", "\u{202F}", "\u{2009}", "\u{3000}"])
+  func putsABackslashBeforeUnicodeWhitespace(_ space: String) {
+    #expect(Attachments.escapedPath("/f/9.41.00\(space)PM.png") == "/f/9.41.00\\\(space)PM.png")
+  }
+
+  @Test(arguments: ["é", "😀", "-", ".", "_", ",", ":", "@", "%", "+", "=", "¡", "ü", "日本"])
+  func leavesOtherCharactersAsTheyAre(_ text: String) {
+    #expect(Attachments.escapedPath("/f/a\(text)b.png") == "/f/a\(text)b.png")
+  }
+
+  @Test func leavesAPlainPathAsItIs() {
+    #expect(Attachments.escapedPath("/Users/me/Desktop/shot-1_final.png") == "/Users/me/Desktop/shot-1_final.png")
+  }
+
+  @Test func escapesALeadingTilde() {
+    #expect(Attachments.escapedPath("~/shot.png") == "\\~/shot.png")
+  }
+
+  /// Swift reads a parenthesis and the combining mark after it as one Character. The parenthesis still needs its
+  /// backslash, because a shell reads bytes.
+  @Test func escapesASpecialCharacterThatAMarkCombinesWith() {
+    #expect(Attachments.escapedPath("/f/a(\u{0301}b.png") == "/f/a\\(\u{0301}b.png")
+  }
+
+  /// A keycap emoji starts with an ASCII # or *.
+  @Test(arguments: ["#\u{FE0F}\u{20E3}", "*\u{FE0F}\u{20E3}"])
+  func escapesTheASCIICharacterThatStartsAKeycap(_ keycap: String) {
+    #expect(Attachments.escapedPath("/f/a\(keycap)b.png") == "/f/a\\\(keycap)b.png")
+  }
+
+  @Test func messageEscapesTheParenthesesInAPath() {
+    #expect(Attachments.message(text: "look", paths: ["/f/c(1).png"]) == "look\n/f/c\\(1\\).png")
+  }
+
+  @Test func splitTakesApartAMessageWhoseFolderNeedsEscapes() throws {
+    let folder = "/Users/me/Shots (old) & new/s1"
+    let path = "\(folder)/Screenshot 2026-12-02 at 9.41.00\u{202F}PM.png"
+    let message = Attachments.message(text: "look", paths: [path])
+
+    let parts = try #require(Attachments.split(message, folder: folder))
+
+    #expect(parts.text == "look\n")
+    #expect(
+      parts.paths == "/Users/me/Shots\\ \\(old\\)\\ \\&\\ new/s1/Screenshot\\ 2026-12-02\\ at\\ 9.41.00\\\u{202F}PM.png"
+    )
+  }
+}
+
+// MARK: - Round trip through the three readers
+
+/// Reads escaped paths back the way each reader of a pasted or sent path does. Every reader must give back the
+/// original paths.
+enum PathReaders {
+  /// Claude Code 2.1.334 strips one pair of matching outer quotes from a pasted path, then runs
+  /// `replace(/\\(.)/g, "$1")`. JavaScript's `.` matches one UTF-16 code unit other than LF, CR, U+2028,
+  /// and U+2029, so a backslash before one of those stays.
+  static func claudeCode(_ text: String) -> String {
+    var units = Array(text.utf16)
+    if units.count >= 2, let first = units.first, first == units.last, first == 0x22 || first == 0x27 {
+      units = Array(units.dropFirst().dropLast())
+    }
+    let lineTerminators: Set<UInt16> = [0x0A, 0x0D, 0x2028, 0x2029]
+    var out: [UInt16] = []
+    var i = 0
+    while i < units.count {
+      if units[i] == 0x5C, i + 1 < units.count, !lineTerminators.contains(units[i + 1]) {
+        out.append(units[i + 1])
+        i += 2
+      } else {
+        out.append(units[i])
+        i += 1
+      }
+    }
+    return String(decoding: out, as: UTF16.self)
+  }
+
+  /// The words that /bin/sh makes of the text, one per printed line. PATH names an empty folder and the shell
+  /// runs in a new empty folder, so text that the escaping leaves live runs no command and writes no file outside
+  /// that folder.
+  static func shell(_ text: String) throws -> [String] {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "printf '%s\\n' \(text)"]
+    process.environment = ["LC_ALL": "en_US.UTF-8", "PATH": "/var/empty"]
+    process.currentDirectoryURL = URL(fileURLWithPath: folder)
+    let out = Pipe()
+    process.standardOutput = out
+    process.standardError = FileHandle.nullDevice
+    process.standardInput = FileHandle.nullDevice
+    try process.run()
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    var lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+    if lines.last == "" { lines.removeLast() }
+    return lines
+  }
+}
+
+@Suite struct AttachmentsRoundTripTests {
+  /// A base folder that does not exist, so a glob that the escaping leaves live matches nothing.
+  static let base = "/nonexistent-sb-round-trip"
+
+  /// Each escaped character, a backslash, a leading ~ and -, non-ASCII letters, Unicode whitespace, a file name of
+  /// only spaces, a mark that combines with an escaped character, and text that a shell would run.
+  static let edges: [String] =
+    ([" "] + shellSpecials).map { "\(base)/a\($0)b.png" } + [
+      "\(base)/a\\b.png",
+      "~/shot.png",
+      "-shot.png",
+      "\(base)/-n.png",
+      "\(base)/café.png",
+      "\(base)/😀 face.png",
+      "\(base)/Screenshot 2026-12-02 at 9.41.00\u{202F}PM.png",
+      "\(base)/no\u{00A0}break.png",
+      "\(base)/   ",
+      "\(base)/a(\u{0301}b.png",
+      "\(base)/#\u{FE0F}\u{20E3}.png",
+      "\(base)/*\u{FE0F}\u{20E3}.png",
+      "\(base)/$(touch pwned).png",
+      "\(base)/`id`.png",
+      "\(base)/'quoted'.png",
+      "\(base)/\"double\".png",
+      "\(base)/ends with backslash\\",
+      "\(base)/a\\ b.png",
+      "\(base)/a\u{2028}b.png",
+      "\(base)/a\u{2029}b.png",
+      "\(base)/\u{0600} a.png",
+    ]
+
+  @Test(arguments: edges)
+  func claudeCodeReadsBackTheEscapedPath(_ path: String) {
+    #expect(PathReaders.claudeCode(Attachments.escapedPath(path)) == path)
+  }
+
+  @Test(arguments: edges)
+  func theShellReadsBackTheEscapedPath(_ path: String) throws {
+    #expect(try PathReaders.shell(Attachments.escapedPath(path)) == [path])
+  }
+
+  /// `split` accepts the line only when every path that its reader takes from the line starts with the folder.
+  /// With the edge input as the folder, a backslash that the reader keeps, or a path that it cuts in two, leaves a
+  /// path outside the folder.
+  @Test(arguments: edges)
+  func sbdsSplitReadsBackTheEscapedPath(_ folder: String) throws {
+    let message = Attachments.message(text: "look", paths: ["\(folder)/1-a.png"])
+
+    let parts = try #require(Attachments.split(message, folder: folder))
+
+    #expect(parts.text == "look\n")
+  }
+
+  static let pairs: [(String, String)] = [
+    ("a b.png", "c(1).png"),
+    ("x y/1.png", "x y/2.png"),
+    ("a\\ b.png", "c\\.png"),
+    ("   ", " "),
+  ]
+
+  @Test(arguments: pairs)
+  func theShellReadsBackTwoEscapedPaths(_ a: String, _ b: String) throws {
+    let paths = ["\(Self.base)/\(a)", "\(Self.base)/\(b)"]
+
+    #expect(try PathReaders.shell(paths.map(Attachments.escapedPath).joined(separator: " ")) == paths)
+  }
+
+  @Test(arguments: pairs)
+  func sbdsSplitReadsBackTwoEscapedPaths(_ a: String, _ b: String) throws {
+    let folder = "\(Self.base)/x (y) & z"
+    let paths = ["\(folder)/\(a)", "\(folder)/\(b)"]
+
+    let parts = try #require(Attachments.split(Attachments.message(text: "", paths: paths), folder: folder))
+
+    #expect(parts.text == "")
+    #expect(Attachments.unescapedPaths(parts.paths) == paths)
+  }
+
+  /// Swift counts U+2028 and U+2029 as whitespace. JavaScript's `.` does not match them, so Claude Code keeps
+  /// a backslash before either one.
+  @Test(arguments: ["\u{2028}", "\u{2029}"])
+  func claudeCodeReadsBackAPathWithALineOrParagraphSeparator(_ separator: String) {
+    let path = "\(Self.base)/a\(separator)b.png"
+
+    #expect(PathReaders.claudeCode(Attachments.escapedPath(path)) == path)
+  }
+
+  // These tests check the readers themselves, so a reader that returns its input unchanged can't pass the round trips.
+
+  @Test func claudeCodeReaderDropsEachBackslashAndKeepsWhatFollows() {
+    #expect(PathReaders.claudeCode(##"/a\ b\(1\)\\c"##) == ##"/a b(1)\c"##)
+  }
+
+  @Test func claudeCodeReaderStripsMatchingOuterQuotes() {
+    #expect(PathReaders.claudeCode("'/a b.png'") == "/a b.png")
+  }
+
+  @Test func shellReaderSplitsAtUnescapedSpaces() throws {
+    #expect(try PathReaders.shell(##"/a\ b /c"##) == ["/a b", "/c"])
+  }
+
+  @Test func shellReaderRunsNoCommandSubstitution() throws {
+    #expect(try PathReaders.shell(##"\$\(echo\ hi\)"##) == ["$(echo hi)"])
   }
 }

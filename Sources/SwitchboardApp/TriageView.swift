@@ -99,11 +99,8 @@ struct TriageDetail: View {
           // A follow-up has no claude to message yet.
           StartButton(session: session).padding(8)
         } else if session.runsClaude {
-          MessageField(
-            session: session.id, draft: model.inboxDraft(for: session),
-            shortcut: .sendMessage, ref: session.triage?.ref
-          )
-          .padding(8)
+          MessageField(session: session.id, draft: model.inboxDraft(for: session), ref: session.triage?.ref)
+            .padding(8)
         }
       }
     }

@@ -140,8 +140,8 @@ public enum TriageCard {
   /// need not name the action. `choose` sets the wait from inside sbd, so sbd can't check who arms it.
   public static func armsAction(_ action: WaitAction.Kind) -> APIError {
     APIError(
-      "a card's wait option can't take then \(action.rawValue), because only a Manager conversation, the Operator, "
-        + "or you can arm an action, with `sb wait`")
+      "a card's wait option can't take then \(action.rawValue), because only \(Manager.actionArmers) can arm an "
+        + "action, with `sb wait`")
   }
 
   /// A decision keeps the reply's number, so `sb decide` names it as the

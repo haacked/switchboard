@@ -1,18 +1,16 @@
 import AppKit
 
-/// A scripted check of the slash command list in the message field of the session that SB_SELECT selects, run by
+/// A scripted check of the slash command list in the Inbox message field of the session that SB_INBOX focuses, run by
 /// `bin/test-gui` with SB_SLASH_TEST=1. The session's folder holds `probe-repo`'s commands and skills. The check
 /// types into the field and posts each key to the app's event queue, so SwiftUI's key handlers see it as they see
 /// a typed key. Each step logs the field's text and the panel's rows to standard error, and the app quits at the end.
-/// A session's view hides the field after each send and after an Esc in the empty field, so the check shows the
-/// field again and types into the new one.
 @MainActor
 enum SlashSelfTest {
   static let probeRows = ["probe-cmd-plain", "probe-cmd-user-only", "probe-default", "probe-user-only"]
 
   static func start(_ model: BoardModel) {
     let env = ProcessInfo.processInfo.environment
-    guard env["SB_SLASH_TEST"] != nil, let session = env["SB_SELECT"] else { return }
+    guard env["SB_SLASH_TEST"] != nil, let session = env["SB_INBOX"] else { return }
     Task { @MainActor in
       await run(model, session: session)
       log("done")
@@ -21,16 +19,11 @@ enum SlashSelfTest {
   }
 
   private static func run(_ model: BoardModel, session: String) async {
-    // `reveal` sets both before any step reads them.
+    // `focus` sets both before any step reads them.
     var field: NSTextField!
     var editor: NSTextView!
-    func reveal() async -> Bool {
-      // After a send or an Esc hides the field, the terminal takes focus first. SwiftUI removes the old field from
-      // the window a moment later. Until then, `waitForField` returns it. A field that leaves the window loses focus.
-      if let old = field, model.revealedMessageField != session {
-        for _ in 0..<120 where old.window != nil { await pause() }
-      }
-      guard let shown = await DraftSelfTest.waitForField(model, session, reveal: true) else { return false }
+    func focus() async -> Bool {
+      guard let shown = await DraftSelfTest.waitForField(model, session) else { return false }
       let window = shown.window
       window?.makeFirstResponder(shown)
       await pause()
@@ -46,10 +39,10 @@ enum SlashSelfTest {
     let text = { (DraftSelfTest.draft(model, session)?.text ?? "").debugDescription }
     func sent() async -> Bool {
       for _ in 0..<120 where DraftSelfTest.draft(model, session)?.isEmpty == false { await pause() }
-      log("hidden after send: \(model.revealedMessageField != session)")
-      return await reveal()
+      log("item after send: \(model.currentInboxItem == session) field in window \(field.window != nil)")
+      return await focus()
     }
-    guard await reveal() else { return }
+    guard await focus() else { return }
     func type(_ text: String) async {
       editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
       await pause()
@@ -114,7 +107,7 @@ enum SlashSelfTest {
     press(field, .escape)
     await pause()
     log("two more escs: \(text())")
-    guard await reveal() else { return }
+    guard await focus() else { return }
 
     // A held key accepts on its down press. Its repeats neither send nor move focus. Tab goes last, because a Tab
     // that moves focus would break the steps after it.

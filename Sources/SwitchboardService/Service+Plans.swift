@@ -154,7 +154,8 @@ extension Service {
 
   /// Moves each session whose PR a group's plan links into that group. A
   /// session that the user placed by hand stays, and so does one whose PR
-  /// the plans of more than one group link.
+  /// the plans of more than one group link, or one that can't run under the
+  /// group's account.
   func joinPlanGroups() {
     var linkedBy: [PlanLink: Set<String>] = [:]
     for plan in plans.values {
@@ -164,7 +165,8 @@ extension Service {
     guard !linkedBy.isEmpty else { return }
     for (id, e) in entries where groupable(e.session) && e.session.placedByHand != true {
       guard let pr = e.facts.pr, let linking = linkedBy[PlanLink(repo: pr.repo, number: pr.number).key],
-        linking.count == 1, let group = linking.first, e.session.group != group
+        linking.count == 1, let group = linking.first, e.session.group != group,
+        joinRefusal(e.session, groups[group]!) == nil
       else { continue }
       logFailure("plans: can't move \(id) into \(group)") { try update(id) { $0.group = group } }
     }

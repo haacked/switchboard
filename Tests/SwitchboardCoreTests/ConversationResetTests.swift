@@ -3,9 +3,9 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// When sbd starts a fresh Operator conversation: `OperatorReset.due` and `OperatorReset.blocker`, the facts that
+/// When sbd starts a fresh Operator conversation: `ConversationReset.due` and `ConversationReset.blocker`, the facts that
 /// count the conversation's turns and its start, and the `operator` settings that set the limits.
-@Suite struct OperatorResetTests {
+@Suite struct ConversationResetTests {
   static let created: Int64 = 1_700_000_000_000
   static let dayMs: Int64 = 86_400_000
 
@@ -17,19 +17,12 @@ import Testing
     return f
   }
 
-  static func settings(maxTurns: Int = 20, resetEverySeconds: Int = 86400) -> OperatorSettings {
-    var s = OperatorSettings()
-    s.maxTurns = maxTurns
-    s.resetEverySeconds = resetEverySeconds
-    return s
-  }
-
   static func due(
     turns: Int, started: Int64? = nil, now: Int64, maxTurns: Int = 20, resetEverySeconds: Int = 86400
   ) -> Bool {
-    OperatorReset.due(
-      facts(turns: turns, started: started), created: created, now: now,
-      settings: settings(maxTurns: maxTurns, resetEverySeconds: resetEverySeconds))
+    ConversationReset.due(
+      facts(turns: turns, started: started), created: created, now: now, maxTurns: maxTurns,
+      resetEverySeconds: resetEverySeconds)
   }
 
   static func event(_ kind: String, t: Int64 = created, id: Int64 = 0, _ data: JSON = [:]) -> Event {
@@ -58,9 +51,9 @@ import Testing
 
 // MARK: Due
 
-extension OperatorResetTests {
+extension ConversationResetTests {
   @Suite struct Due {
-    typealias T = OperatorResetTests
+    typealias T = ConversationResetTests
 
     @Test(arguments: [20, 21, 500])
     func turnsAtOrPastMaxTurnsAreDue(_ turns: Int) {
@@ -143,12 +136,12 @@ extension OperatorResetTests {
 
 // MARK: Blocker
 
-extension OperatorResetTests {
+extension ConversationResetTests {
   /// The reset blockers that the Operator's waits and facts show. A turn, a queued message, a pause, a claude that is
   /// not quiet, an MCP or resume launch, and a host are service state, which Tests/IntegrationTests/
   /// OperatorResetTests.swift covers.
   @Suite struct Blocker {
-    typealias T = OperatorResetTests
+    typealias T = ConversationResetTests
 
     static func wait(_ status: ActionStatus.Kind?) -> Wait {
       WaitActionTests.storedWait(
@@ -161,17 +154,17 @@ extension OperatorResetTests {
     }
 
     @Test func noWaitAndNoReportBlocksNothing() {
-      #expect(OperatorReset.blocker(waits: [], facts: SessionFacts()) == nil)
+      #expect(ConversationReset.blocker(waits: [], facts: SessionFacts()) == nil)
     }
 
     @Test func aWaitAwaitingJudgmentBlocks() {
-      #expect(OperatorReset.blocker(waits: [Self.wait(.awaitingJudgment)], facts: SessionFacts()) != nil)
+      #expect(ConversationReset.blocker(waits: [Self.wait(.awaitingJudgment)], facts: SessionFacts()) != nil)
     }
 
     /// A held or running action, or a wait whose condition has not been met, needs nothing from the conversation.
     @Test(arguments: [ActionStatus.Kind.held, .running, nil])
     func aWaitThatDoesNotAwaitJudgmentDoesNotBlock(_ status: ActionStatus.Kind?) {
-      #expect(OperatorReset.blocker(waits: [Self.wait(status)], facts: SessionFacts()) == nil)
+      #expect(ConversationReset.blocker(waits: [Self.wait(status)], facts: SessionFacts()) == nil)
     }
 
     /// The judge's `ask` parks the action without a question in this conversation, so the park needs nothing from it.
@@ -180,7 +173,7 @@ extension OperatorResetTests {
         action: WaitAction(kind: .merge),
         status: OperatorJudgeTests.Status.awaiting(subjectSince: 7))
 
-      #expect(OperatorReset.blocker(waits: [parked], facts: SessionFacts()) == nil)
+      #expect(ConversationReset.blocker(waits: [parked], facts: SessionFacts()) == nil)
     }
 
     /// A question to the holder stores no `subjectSince`, and one from before the judge has no `judged`.
@@ -190,25 +183,25 @@ extension OperatorResetTests {
         action: WaitAction(kind: .merge),
         status: OperatorJudgeTests.Status.awaiting(subjectSince: subjectSince, judged: judged))
 
-      #expect(OperatorReset.blocker(waits: [asked], facts: SessionFacts()) != nil)
+      #expect(ConversationReset.blocker(waits: [asked], facts: SessionFacts()) != nil)
     }
 
     @Test func oneWaitAwaitingJudgmentAmongOthersBlocks() {
       let waits = [Self.wait(nil), Self.wait(.held), Self.wait(.awaitingJudgment), Self.wait(.running)]
 
-      #expect(OperatorReset.blocker(waits: waits, facts: SessionFacts()) != nil)
+      #expect(ConversationReset.blocker(waits: waits, facts: SessionFacts()) != nil)
     }
 
     @Test func anOpenNeedsYouReportBlocks() {
       let facts = T.folded([Self.report(id: 1, needsYou: true)])
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) != nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) != nil)
     }
 
     @Test func aReportWithoutNeedsYouDoesNotBlock() {
       let facts = T.folded([Self.report(id: 1, needsYou: false)])
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) == nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) == nil)
     }
 
     @Test func aReportThatTheUserAnsweredDoesNotBlock() {
@@ -216,19 +209,19 @@ extension OperatorResetTests {
         Self.report(id: 1, needsYou: true), T.event("sent", id: 2, ["text": "merge it", "by": "you"]),
       ])
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) == nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) == nil)
     }
 
     @Test func aReportThatTheUserAcknowledgedDoesNotBlock() {
       let facts = T.folded([Self.report(id: 1, needsYou: true), T.event("ack", id: 2)])
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) == nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) == nil)
     }
 
     @Test func aReportThatAnUndoReopenedBlocks() {
       let facts = T.folded([Self.report(id: 1, needsYou: true), T.event("ack", id: 2), T.event("unack", id: 3)])
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) != nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) != nil)
     }
 
     /// An open card, such as a question that sbd deferred after its turn ended, waits for an answer that only this
@@ -237,7 +230,7 @@ extension OperatorResetTests {
       var facts = SessionFacts()
       facts.cards = [try suggestionCard(nil)]
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) != nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) != nil)
     }
 
     /// The new conversation never saw the reports that an ack closed before the reset, so an undo reopens none.
@@ -249,7 +242,7 @@ extension OperatorResetTests {
 
       #expect(acked.acknowledgedReports.isEmpty)
       #expect(undone.openReports.isEmpty)
-      #expect(OperatorReset.blocker(waits: [], facts: undone) == nil)
+      #expect(ConversationReset.blocker(waits: [], facts: undone) == nil)
     }
 
     /// sbd's own message does not answer the report, so the question still sits in the old conversation.
@@ -258,16 +251,16 @@ extension OperatorResetTests {
         Self.report(id: 1, needsYou: true), T.event("sent", id: 2, ["text": "wait w1 resolved", "by": "sbd"]),
       ])
 
-      #expect(OperatorReset.blocker(waits: [], facts: facts) != nil)
+      #expect(ConversationReset.blocker(waits: [], facts: facts) != nil)
     }
   }
 }
 
 // MARK: The facts that count the conversation
 
-extension OperatorResetTests {
+extension ConversationResetTests {
   @Suite struct Facts {
-    typealias T = OperatorResetTests
+    typealias T = ConversationResetTests
 
     @Test func aNewSessionHasNoTurnsAndNoConversationStart() {
       let facts = SessionFacts()
@@ -376,7 +369,7 @@ extension OperatorResetTests {
 
 // MARK: Settings
 
-extension OperatorResetTests {
+extension ConversationResetTests {
   @Suite struct Settings {
     @Test(arguments: ["{}", #"{"operator": {}}"#, #"{"operator": {"mergeRepos": ["haacked/switchboard"]}}"#])
     func withoutTheKeysTheOperatorResetsAfter20TurnsOrADay(_ configJSON: String) throws {

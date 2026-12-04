@@ -40,7 +40,7 @@ extension Service {
     let name = args["name"]?.string
     let stopRefs = args["stop"]?.array?.compactMap(\.string).filter { !$0.isEmpty } ?? []
     if name != nil && refs.count > 1 { throw APIError("a name fits only one imported session") }
-    try refuseOperatorName(name)
+    try refuseReservedName(name)
     let candidates = try importCandidates()
     func named(_ refs: [String]) -> Set<String> {
       Set(
@@ -56,10 +56,10 @@ extension Service {
     queue.sync {
       for ref in refs {
         switch resolve(ref, in: candidates, stopped: stopped) {
-        case .success(let c) where name == nil && c.title == Manager.operatorName:
+        case .success(let c) where name == nil && Manager.reservedNames.contains(c.title):
           // This check runs before exitClaudes, so the claude of a refused session keeps running.
           refused.append(
-            Refusal(ref: ref, reason: "its name \(c.title) belongs to the background operator. Import it with --name"))
+            Refusal(ref: ref, reason: "its name \(c.title) belongs to a session that sbd keeps. Import it with --name"))
         case .success(let c):
           if !chosen.contains(where: { $0.session.id == c.id }) { chosen.append((ref, c)) }
         case .failure(let error):
@@ -74,10 +74,7 @@ extension Service {
     chosen.removeAll { stuck[$0.session.id] != nil }
     let sessions = withGitFacts(chosen.map(\.session))
     let tails = concurrentMap(sessions) { s in
-      Transcript.find(s.id, account: s.account, cwd: s.cwd, on: mac.machine).map {
-        Transcript.tail($0, on: mac.machine)
-      }
-        ?? TranscriptTail()
+      ClaudeTranscript.find(s.id, account: s.account, cwd: s.cwd, on: mac.machine)?.tail() ?? TranscriptTail()
     }
     var imported: [SessionSummary] = []
     try queue.sync {
@@ -231,7 +228,7 @@ extension Service {
     guard !running.isEmpty else { return [:] }
     let snapshot: Snapshot
     do {
-      snapshot = try mac.readSnapshot(claudeProgram: claudeProgram)
+      snapshot = try mac.readSnapshot(programs: [claudeProgram])
     } catch {
       return Dictionary(
         uniqueKeysWithValues: running.map {

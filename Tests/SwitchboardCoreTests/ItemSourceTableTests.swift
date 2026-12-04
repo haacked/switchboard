@@ -50,13 +50,21 @@ let itemSourceTable: [SourceRow] = [
   SourceRow(kind: .operator, source: .summary, unblocked: false, blocked: false),
   SourceRow(kind: .operator, source: .fallback, unblocked: false, blocked: false),
   SourceRow(kind: .operator, source: .report, unblocked: true, blocked: true),
+
+  SourceRow(kind: .operatorChat, source: nil, unblocked: false, blocked: false),
+  SourceRow(kind: .operatorChat, source: .card, unblocked: false, blocked: true),
+  SourceRow(kind: .operatorChat, source: .session, unblocked: false, blocked: true),
+  SourceRow(kind: .operatorChat, source: .rule, unblocked: false, blocked: true),
+  SourceRow(kind: .operatorChat, source: .summary, unblocked: false, blocked: true),
+  SourceRow(kind: .operatorChat, source: .fallback, unblocked: false, blocked: true),
+  SourceRow(kind: .operatorChat, source: .report, unblocked: true, blocked: true),
 ]
 
 /// Every session kind. The switch has no default, so a new kind stops this file from compiling until it is listed.
-let everyKind: [SessionKind] = [SessionKind.work, .manager, .chat, .operator].map {
+let everyKind: [SessionKind] = [SessionKind.work, .manager, .chat, .operator, .operatorChat].map {
   (kind: SessionKind) -> SessionKind in
   switch kind {
-  case .work, .manager, .chat, .operator: kind
+  case .work, .manager, .chat, .operator, .operatorChat: kind
   }
 }
 
@@ -101,7 +109,7 @@ let blockingShapes: [BlockingShape] = [
       cards: shape.cards.map(TriageConversations.card), openPrompt: shape.openPrompt)
     s.triage = source.map { TriageItem(title: "t", kind: .question, summary: "", source: $0) }
     s.kind = kind
-    s.manager = kind == .manager || kind == .operator ? true : nil
+    s.manager = kind == .manager || kind == .operator || kind == .operatorChat ? true : nil
     s.chat = kind == .chat ? "g1" : nil
     return s
   }

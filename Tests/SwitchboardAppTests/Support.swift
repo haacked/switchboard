@@ -428,11 +428,11 @@ let flagsTag = "flags-x"
 /// A report with the hex id `id`, which `SelfDriving.isReportId` accepts.
 func reportFixture(
   _ id: String, priority: String? = "P2", tags: [String] = [flagsTag], createdAt: String? = "2026-11-20T10:00:00Z",
-  title: String? = nil
+  title: String? = nil, repoSlug: String? = "PostHog/posthog"
 ) -> InboxReport {
   InboxReport(
     id: id, title: title ?? "Report \(id)", summaryLead: "Lead \(id)", priority: priority, tags: tags,
-    repoSlug: "PostHog/posthog", isSuggestedReviewer: true, createdAt: createdAt,
+    repoSlug: repoSlug, isSuggestedReviewer: true, createdAt: createdAt,
     posthogURL: SelfDriving.reportURL(appURL: "https://us.posthog.com", projectId: 2, id: id))
 }
 
@@ -483,17 +483,29 @@ func selfDrivingModel(
   return model
 }
 
+/// A work session that `selfdriving-start` started on `report`. `reportId` replaces the report's id in the session's
+/// report link.
+func reportSessionFixture(_ id: String, on report: InboxReport, reportId: String? = nil) -> SessionSummary {
+  var s = needsItem(id)
+  s.name = "report-\(report.id.prefix(8))"
+  s.selfDrivingReport = SelfDrivingReportRef(reportId: reportId ?? report.id, url: report.posthogURL)
+  return s
+}
+
 /// sbd as the Self-driving view sees it. It records every request, answers an op with the reply set for it or with
 /// null, and refuses an op with the message set for it. With `holdsRun`, a `selfdriving-run` waits until the test
-/// signals `runGate`, and no other op waits.
+/// signals `runGate`. With `holdsStart`, a `selfdriving-start` waits until the test signals `startGate`. No other
+/// op waits.
 final class FakeSelfDrivingSbd: Sendable {
   let sent = SentRequests()
   let runGate: DispatchSemaphore?
+  let startGate: DispatchSemaphore?
   private let answers = OSAllocatedUnfairLock<(replies: [String: JSON], refusals: [String: String])>(
     initialState: ([:], [:]))
 
-  init(holdsRun: Bool = false) {
+  init(holdsRun: Bool = false, holdsStart: Bool = false) {
     runGate = holdsRun ? DispatchSemaphore(value: 0) : nil
+    startGate = holdsStart ? DispatchSemaphore(value: 0) : nil
   }
 
   func reply(_ op: String, _ value: JSON) {
@@ -514,6 +526,7 @@ final class FakeSelfDrivingSbd: Sendable {
     { [self] op, args in
       sent.append(op, args)
       if op == "selfdriving-run" { runGate?.wait() }
+      if op == "selfdriving-start" { startGate?.wait() }
       let (reply, refusal) = answers.withLock { ($0.replies[op], $0.refusals[op]) }
       if let refusal { throw APIError(refusal) }
       return reply ?? .null

@@ -132,6 +132,8 @@ final class Instance {
       "worktreeRoot": .string("\(home.path)/worktrees"), "testClock": .bool(testClock), "shell": .string(shell),
       "claudeConfigDirs": .array(folders.map(JSON.string)), "github": ["pollSeconds": 0],
       "codexHomes": .array(codexFolders.map(JSON.string)), "codex": .string(Instance.codexStub),
+      // No test reads the real /etc/codex. CodexRepoTrustTests write configs here.
+      "codexSystemFolder": .string("\(path)/etc-codex"),
       // No test reaches the real Depot API. DepotTests point sbd at a FakeDepot.
       "depot": ["enabled": false],
       // No test polls Slack threads by accident. SlackThreadPollTests turn the poll on.
@@ -282,12 +284,13 @@ final class Instance {
   }
 
   /// The environment of an sb command with this instance's SB_HOME.
-  /// CLAUDECODE and SB_SESSION_ID mark a command that Claude runs in a
+  /// CLAUDECODE, CODEX_THREAD_ID, and SB_SESSION_ID mark a command that an agent runs in a
   /// session, so they come only from `extra`.
   func environment(_ extra: [String: String] = [:]) -> [String: String] {
     var env = ProcessInfo.processInfo.environment
     env["SB_HOME"] = home.path
     env["CLAUDECODE"] = nil
+    env["CODEX_THREAD_ID"] = nil
     env["SB_SESSION_ID"] = nil
     env["CODEX_HOME"] = nil
     env.merge(extra) { $1 }
@@ -323,6 +326,9 @@ final class Instance {
 
   /// The full path of an account that `init` created.
   func account(_ name: String) -> String { "\(home.path)/\(name)" }
+
+  /// The folder that sbd reads as Codex's system config folder, which no test makes unless it writes a config there.
+  var codexSystemFolder: String { "\(home.path)/etc-codex" }
 
   /// The rows that the stub prints for `claude agents --json` in the account.
   func writeAgents(_ account: String, _ rows: [JSON]) throws {

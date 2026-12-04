@@ -200,7 +200,7 @@ import Testing
     let sbd = try Instance()
     let c = try conversation(sbd)
     _ = try operatorHelpers.openOperator(sbd)
-    let wait = try stayingWait(sbd, c, ["--kind", "session", "--target", "Operator", "--state", "done"])
+    let wait = try stayingWait(sbd, c, ["--kind", "session", "--target", Manager.operatorName, "--state", "done"])
     let before = try sbd.get(c.id)
 
     let refused = try refusedEnd(sbd, c)
@@ -934,6 +934,19 @@ import Testing
     let fresh = try started(try end(sbd, c, ["--new", "--name", "Next steps"]))
 
     #expect(try sbd.get(fresh).name == "Next steps")
+  }
+
+  /// sbd checks the new conversation's name before it removes the old one. A refused name ends nothing.
+  @Test(arguments: [Manager.operatorName, Manager.operatorChatName])
+  func newWithAReservedNameIsRefusedAndKeepsTheConversation(_ name: String) throws {
+    let sbd = try Instance()
+    let c = try conversation(sbd)
+    let before = try sbd.get(c.id)
+
+    let refused = try refusedEnd(sbd, c, ["--new", "--name", name])
+
+    #expect(refused.stderr.contains("belongs to"), "\(refused.stderr)")
+    try expectUnchanged(sbd, before)
   }
 
   @Test func theTextAnswerOfNewNamesTheNewConversation() throws {

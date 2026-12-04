@@ -12,15 +12,19 @@ public struct SessionRemoval: Equatable, Sendable {
   public var host: String?
   /// The group to save in the same transaction, with the session's artifacts added to its kept rows.
   public var group: SessionGroup?
+  /// The record of the session's PostHog claim to save in the same transaction, marked for release.
+  public var claim: SelfDrivingClaim?
 
   public init(
-    id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil
+    id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil,
+    claim: SelfDrivingClaim? = nil
   ) {
     self.id = id
     self.name = name
     self.todos = todos
     self.host = host
     self.group = group
+    self.claim = claim
   }
 }
 
@@ -65,6 +69,7 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS removed_host_sessions (id TEXT NOT NULL, host TEXT NOT NULL, PRIMARY KEY (id, host))",
     "CREATE TABLE IF NOT EXISTS removal_notices (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS removed_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, removed INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS selfdriving_claims (report TEXT PRIMARY KEY, json TEXT NOT NULL)",
   ]
 
   deinit { sqlite3_close(db) }
@@ -134,6 +139,7 @@ public final class Store {
   private func deleteRows(_ removal: SessionRemoval) throws {
     try refuseUnresolvedTodos(removal)
     if let group = removal.group { try save(group: group) }
+    if let claim = removal.claim { try save(claim: claim) }
     for todo in removal.todos { try insert(todo) }
     try run("DELETE FROM sessions WHERE id = ?", [removal.id])
     try run("DELETE FROM events WHERE session = ?", [removal.id])
@@ -210,6 +216,33 @@ public final class Store {
 
   public func deleteRemovalNotice(id: Int64) throws {
     try run("DELETE FROM removal_notices WHERE id = ?", [id])
+  }
+
+  /// Saves the record under its report id. The record replaces the report's earlier record.
+  public func save(claim: SelfDrivingClaim) throws {
+    try run(
+      "INSERT OR REPLACE INTO selfdriving_claims (report, json) VALUES (?, ?)",
+      [claim.reportId, try JSONCoding.encode(claim)])
+  }
+
+  /// The records of the claims that sbd made, by report id.
+  public func selfDrivingClaims() throws -> [SelfDrivingClaim] {
+    try jsonRows("SELECT json FROM selfdriving_claims ORDER BY report")
+  }
+
+  /// The record of the claim of the report, by its lowercased id.
+  public func selfDrivingClaim(report: String) throws -> SelfDrivingClaim? {
+    try jsonRows("SELECT json FROM selfdriving_claims WHERE report = ?", [report]).first
+  }
+
+  /// The record of the claim that the session works under.
+  public func selfDrivingClaim(session: String) throws -> SelfDrivingClaim? {
+    try jsonRows("SELECT json FROM selfdriving_claims WHERE json_extract(json, '$.session') = ? LIMIT 1", [session])
+      .first
+  }
+
+  public func deleteClaim(report: String) throws {
+    try run("DELETE FROM selfdriving_claims WHERE report = ?", [report])
   }
 
   /// The snapshot that `Snapshots` saved for the session, as JSON text.

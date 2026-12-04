@@ -168,7 +168,21 @@ import os
     let row = AccountMenu.rows(accounts: accounts + [codex], usage: [])[3]
 
     #expect(!row.canChoose)
-    #expect(row.disabledReason?.contains(Agent.onlyClaudeRunsSessions) == true)
+    #expect(row.disabledReason?.contains(Agent.claudeOnlyUses) == true)
+  }
+
+  /// A Codex account runs sessions, but only a Claude account can be the one for new sessions (H6 a). A reading,
+  /// sessions, and a login don't change that.
+  @Test func aSignedInCodexAccountWithSessionsCannotBeChosenAsTheActiveAccount() {
+    let folder = "/Users/me/.codex-work"
+    let codex = AccountInfo(name: "codex-work", folder: folder, active: false, sessions: 3, agent: .codex)
+    let usage = [AccountUsage(name: "codex-work", folder: folder, limits: limits)]
+
+    let row = AccountMenu.rows(accounts: accounts + [codex], usage: usage)[3]
+
+    #expect(!row.signedOut)
+    #expect(!row.canChoose)
+    #expect(row.disabledReason != nil)
   }
 
   @Test func aSignedOutActiveAccountStaysCheckedAndSaysWhy() {
@@ -360,15 +374,28 @@ final class OpLog: Sendable {
     #expect(model.moveTarget == nil)
   }
 
+  nonisolated static let codexFolder = "/Users/me/.codex-work"
+
+  /// Two Claude accounts, the first active, and a Codex account with two sessions.
+  nonisolated static let withCodex = [
+    AccountInfo(name: "a", folder: "/a", active: true, sessions: 0),
+    AccountInfo(name: "b", folder: "/b", active: false, sessions: 0),
+    AccountInfo(name: "codex-work", folder: codexFolder, active: false, sessions: 2, agent: .codex),
+  ]
+
   /// Sessions on a Codex account never move to a Claude account, so they offer no move.
   @Test func sessionsOnACodexAccountOfferNoMove() {
     let model = offlineModel()
-    model.accounts = [
-      AccountInfo(name: "a", folder: "/a", active: true, sessions: 0),
-      AccountInfo(name: "codex", folder: "/c", active: false, sessions: 2, agent: .codex),
-    ]
+    model.accounts = Self.withCodex
 
-    #expect(model.sessionAccounts.map(\.folder) == ["/a"])
     #expect(model.moveTarget == nil)
+  }
+
+  /// Settings' "Account for new sessions" picker offers only the accounts that sbd's `account-use` takes (H6 a).
+  @Test func theActiveAccountChoicesLeaveOutCodexAccounts() {
+    let model = offlineModel()
+    model.accounts = Self.withCodex
+
+    #expect(model.activeAccountChoices.map(\.folder) == ["/a", "/b"])
   }
 }

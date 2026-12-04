@@ -136,7 +136,7 @@ private func texts(_ error: Error) -> [String] {
 
 // MARK: - The read-only header
 
-/// Risk 1: the header is absent on every request of an operation if and only if the operation's tool is exactly the
+/// The header is absent on every request of an operation if and only if the operation's tool is exactly a
 /// write tool. Each operation sends initialize, the notification, and one call.
 @Suite struct PostHogClientReadOnlyGuardTests {
   @Test func aListSaysReadOnlyOnAllThreeRequests() throws {
@@ -322,7 +322,7 @@ private func texts(_ error: Error) -> [String] {
 
 // MARK: - No retry
 
-/// Risk 2: one run sends at most one tools/call of the run tool, whatever happens to it.
+/// One run sends at most one tools/call of the run tool, whatever happens to it.
 @Suite struct PostHogClientNoRetryTests {
   enum CallFailure: String, CaseIterable, Sendable {
     case connectionLost, timedOut, serverError, sessionExpired, badGateway, notJSON, emptyBody
@@ -370,7 +370,7 @@ private func texts(_ error: Error) -> [String] {
 
 // MARK: - Deadline
 
-/// Risk 5: one deadline covers initialize, the notification, and the call. The fake transport honors each request's
+/// One deadline covers initialize, the notification, and the call. The fake transport honors each request's
 /// timeout as URLSession does, so the client can end on time only by giving each request the time that is left.
 @Suite(.timeLimit(.minutes(1))) struct PostHogClientDeadlineTests {
   static let deadline: TimeInterval = 0.5
@@ -512,7 +512,7 @@ private func texts(_ error: Error) -> [String] {
 
 // MARK: - Key hygiene
 
-/// Risk 4: no byte sequence equal to the key leaves the client except in the Authorization header.
+/// No byte sequence equal to the key leaves the client except in the Authorization header.
 @Suite struct PostHogClientRedactionTests {
   enum Echo: String, CaseIterable, Sendable {
     case httpBody, unauthorized, transportError, rpcError, toolError, afterInitialize
@@ -660,5 +660,161 @@ private func texts(_ error: Error) -> [String] {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-\(UUID().uuidString)").path
 
     #expect(throws: (any Error).self) { _ = try PostHogKey.read(security: path) }
+  }
+}
+
+// MARK: - Claims
+
+private let claimId = "9f000000-0000-4000-8000-0000000000c1"
+private let otherClaimId = "9f000000-0000-4000-8000-0000000000c2"
+private let prURL = "https://github.com/PostHog/posthog/pull/130001"
+
+/// The four operations of `inbox-reports-claim` that sbd sends.
+enum ClaimOp: String, CaseIterable, Sendable {
+  case claim, takeover, attach, release
+
+  func perform(_ c: PostHogClient) throws {
+    switch self {
+    case .claim: _ = try c.claim(id: reportId)
+    case .takeover: _ = try c.takeOver(id: reportId, claimId: otherClaimId)
+    case .attach: _ = try c.attach(id: reportId, claimId: claimId, prs: [prURL])
+    case .release: _ = try c.release(id: reportId, claimId: claimId)
+    }
+  }
+
+  /// The whole arguments of the call. A bare claim sends no claim id and no takeover, and a release sends no PRs and
+  /// no takeover, which PostHog's serializer refuses.
+  var args: JSON {
+    switch self {
+    case .claim: ["id": .string(reportId)]
+    case .takeover: ["id": .string(reportId), "takeover": true, "takeover_claim_id": .string(otherClaimId)]
+    case .attach: ["id": .string(reportId), "claim_id": .string(claimId), "pull_requests": [.string(prURL)]]
+    case .release: ["id": .string(reportId), "claim_id": .string(claimId), "release": true]
+    }
+  }
+}
+
+/// A transport whose claim answers with the report, claimed by sbd's agent, as PostHog answers every claim
+/// operation.
+private func claimTransport() throws -> RecordingTransport {
+  let t = try RecordingTransport()
+  var report = try #require(JSON.parse(try fixture("report-unclaimed.json"))?.object)
+  report["work_state"] = "working"
+  report["assignee"] = [
+    "claim_id": .string(claimId), "kind": "agent", "user": .null, "task_id": .null, "agent": "Switchboard",
+    "claimed_at": "2026-12-03T10:00:00Z",
+    "responsible_user": ["uuid": "0193aaaa-0000-7000-8000-000000000001", "first_name": "Ada", "last_name": "Lovelace"],
+  ]
+  t.outputs["inbox-reports-claim"] = JSON.object(report).text
+  return t
+}
+
+/// Each claim operation leaves out the read-only header on initialize, the notification, and the call.
+@Suite struct PostHogClientClaimTests {
+  @Test(arguments: ClaimOp.allCases)
+  func aClaimOperationLeavesOutTheReadOnlyHeaderOnAllThreeRequests(_ op: ClaimOp) throws {
+    let t = try claimTransport()
+
+    try op.perform(client(t))
+
+    #expect(t.sent.map(\.method) == ["initialize", "notifications/initialized", "tools/call"])
+    #expect(t.sent.allSatisfy { $0.header("x-posthog-read-only") == nil })
+  }
+
+  @Test(arguments: ClaimOp.allCases)
+  func aClaimOperationCallsTheClaimTool(_ op: ClaimOp) throws {
+    let t = try claimTransport()
+
+    try op.perform(client(t))
+
+    #expect(t.calls.map { $0.call?.tool } == ["inbox-reports-claim"])
+  }
+
+  @Test(arguments: ClaimOp.allCases)
+  func aClaimOperationSendsExactlyItsArguments(_ op: ClaimOp) throws {
+    let t = try claimTransport()
+
+    try op.perform(client(t))
+
+    #expect(t.calls.first?.call?.args == op.args)
+  }
+
+  @Test(arguments: ClaimOp.allCases)
+  func aClaimOperationSendsNoTaskId(_ op: ClaimOp) throws {
+    let t = try claimTransport()
+
+    try op.perform(client(t))
+
+    #expect(t.sent.allSatisfy { $0.header("X-PostHog-Task-Id") == nil })
+  }
+
+  @Test(arguments: ClaimOp.allCases)
+  func aClaimOperationCarriesTheKeyOnlyInTheAuthorizationHeader(_ op: ClaimOp) throws {
+    let t = try claimTransport()
+
+    try op.perform(client(t))
+
+    #expect(t.sent.allSatisfy { $0.header("Authorization") == "Bearer \(fakeKey)" })
+    #expect(t.sent.allSatisfy { !($0.body?.text ?? "").contains(fakeKey) })
+  }
+
+  /// A claim that fails is never sent again, because a second claim or release could act on a claim that changed.
+  @Test(arguments: ClaimOp.allCases, PostHogClientNoRetryTests.CallFailure.allCases)
+  func aFailedClaimCallIsSentOnce(_ op: ClaimOp, _ failure: PostHogClientNoRetryTests.CallFailure) throws {
+    let t = try claimTransport()
+    t.override = { s in s.method == "tools/call" ? try PostHogClientNoRetryTests.answer(failure) : nil }
+
+    #expect(throws: (any Error).self) { try op.perform(client(t)) }
+
+    #expect(t.calls.count == 1)
+    #expect(t.sent.filter { $0.method == "initialize" }.count == 1)
+  }
+
+  /// PostHog answers a claim on a report that another person holds with a 409 tool error.
+  @Test func aClaimThatPostHogRefusesIsAnErrorWithPostHogsText() throws {
+    let t = try claimTransport()
+    let text =
+      "409 Grace Hopper is working on this report. Check with your user before you take it over, then send takeover=true with takeover_claim_id=\(otherClaimId)."
+    t.override = { s in
+      guard s.method == "tools/call" else { return nil }
+      let result: JSON = ["isError": true, "content": [["type": "text", "text": .string(text)]]]
+      return t.answer(["jsonrpc": "2.0", "id": s.body?["id"] ?? .null, "result": result])
+    }
+
+    let error = try #require(thrown { _ = try client(t).claim(id: reportId) } as? SelfDrivingError)
+
+    #expect(error.message.contains("is working on this report"))
+    #expect(t.calls.count == 1)
+  }
+}
+
+// MARK: - The client's name
+
+/// PostHog shows an agent claim as "<first name>'s <client name>" and matches the claim's owner by that name, so it
+/// never changes.
+@Suite struct PostHogClientNameTests {
+  @Test(arguments: ClaimOp.allCases)
+  func aClaimOperationNamesTheClientSwitchboard(_ op: ClaimOp) throws {
+    let t = try claimTransport()
+
+    try op.perform(client(t))
+
+    let initialize = try #require(t.sent.first { $0.method == "initialize" })
+    #expect(initialize.body?["params"]?["clientInfo"]?["name"] == "Switchboard")
+  }
+
+  @Test func aReadNamesTheClientSwitchboard() throws {
+    let t = try RecordingTransport()
+
+    _ = try client(t).list(reviewers: reviewers)
+    _ = try client(t).report(id: reportId)
+
+    let names = t.sent.filter { $0.method == "initialize" }.map { $0.body?["params"]?["clientInfo"]?["name"] }
+    #expect(names == ["Switchboard", "Switchboard"])
+  }
+
+  /// The other MCP clients share `MCPClient.initializeParams`, which keeps its name.
+  @Test func theSharedInitializeParamsStillNameSbd() {
+    #expect(MCPClient.initializeParams["clientInfo"]?["name"] == "sbd")
   }
 }

@@ -303,12 +303,9 @@ struct IssueStart: View {
         .help(
           "Start a session on the issue with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
         )
-        Picker(
-          "Project", selection: Binding(get: { model.issueGroup(row) }, set: { model.issueGroupPicks[row.id] = $0 })
-        ) {
-          Text(BoardRows.ungroupedTitle).tag(String?.none)
-          ForEach(model.groups) { Text($0.name).tag(Optional($0.id)) }
-        }
+        ProjectPicker(
+          selection: Binding(get: { model.issueGroup(row) }, set: { model.issueGroupPicks[row.id] = $0 })
+        )
         .fixedSize()
         if starting { ProgressView().controlSize(.small) }
       }
@@ -322,19 +319,46 @@ struct IssueStart: View {
         VStack(alignment: .leading, spacing: 4) {
           Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
           if error.contains(Followup.missingCheckout) {
-            HStack {
-              Button("Clone \(row.issue.repo)") { model.cloneAndStart(row) }
-              Button("Choose Folder…") {
-                if let path = chooseFolder(message: "Choose the checkout of \(row.issue.repo)") {
-                  model.startIssue(row, path: path)
-                }
-              }
+            MissingCheckoutActions(repo: row.issue.repo) {
+              model.cloneAndStart(row)
+            } start: {
+              model.startIssue(row, path: $0)
             }
           }
         }
       }
     }
     .announcesRefusal(model.issueErrors[row.id])
+  }
+}
+
+/// The popup that picks a new session's project, with no project first.
+struct ProjectPicker: View {
+  @EnvironmentObject var model: BoardModel
+  let selection: Binding<String?>
+
+  var body: some View {
+    Picker("Project", selection: selection) {
+      Text(BoardRows.ungroupedTitle).tag(String?.none)
+      ForEach(model.groups) { Text($0.name).tag(Optional($0.id)) }
+    }
+  }
+}
+
+/// The buttons after a Start that found no checkout of `repo`: clone it, or choose its folder and start there.
+struct MissingCheckoutActions: View {
+  let repo: String
+  let clone: () -> Void
+  /// Starts in the chosen folder.
+  let start: (String) -> Void
+
+  var body: some View {
+    HStack(spacing: Spacing.small) {
+      Button("Clone \(repo)", action: clone)
+      Button("Choose Folder…") {
+        if let path = chooseFolder(message: "Choose the checkout of \(repo)") { start(path) }
+      }
+    }
   }
 }
 

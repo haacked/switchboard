@@ -1,10 +1,12 @@
 import Foundation
 import SwitchboardCore
 
-/// `sb operator [<text>] [--log]`. It opens the operator, and creates it when none exists. `report`,
-/// `reports`, `approve`, `model`, and `judge` are reserved first words.
+/// `sb operator [<text>] [--log]`. It opens the Operator chat, and creates it when none exists.
+/// `sb operator background [<text>] [--log]` does the same for the background session, Follow-through. `background`,
+/// `report`, `reports`, `approve`, `model`, and `judge` are reserved first words.
 func operatorCommand(_ a: Args) {
   switch a.positional.first {
+  case "background": return openOrSend(a, Array(a.positional.dropFirst()), op: "operator", log: ["operator": true])
   case "report": return operatorReport(a)
   case "reports": return operatorReports(a)
   case "approve": return operatorApprove(a)
@@ -15,11 +17,16 @@ func operatorCommand(_ a: Args) {
   case "judge": return operatorJudge(a)
   default: break
   }
-  if a.switches.contains("--log") { return printChatLog(a, ["operator": true]) }
+  openOrSend(a, a.positional, op: "operator-chat", log: ["operatorChat": true])
+}
+
+/// Sends the words to the session that `op` names, or opens it without words. `--log` prints its messages instead.
+private func openOrSend(_ a: Args, _ words: [String], op: String, log: [String: JSON]) {
+  if a.switches.contains("--log") { return printChatLog(a, log) }
   var args = fromArg
-  let text = a.positional.joined(separator: " ")
+  let text = words.joined(separator: " ")
   if !text.isEmpty { args["text"] = .string(text) }
-  printOpenOrSend(a, call("operator", args, timeout: 300))
+  printOpenOrSend(a, call(op, args, timeout: 300))
 }
 
 /// `sb operator report [--needs-you] [--session S] <text>`, which only the operator runs.

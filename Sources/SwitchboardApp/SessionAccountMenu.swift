@@ -28,24 +28,38 @@ struct GroupLock: Equatable {
 /// of sbd's `account-move`, which still decides each move.
 enum SessionAccountMenu {
   /// A host session runs under the host's Claude login, and a session that
-  /// has not started has no conversation to move.
-  static func shows(_ s: SessionSummary, accountCount: Int) -> Bool {
-    accountCount > 1 && s.host == nil && !s.cwd.isEmpty
+  /// has not started has no conversation to move. The menu shows only when the
+  /// session could move to another account: a Codex session moves nowhere,
+  /// and a Claude session moves only to another Claude account.
+  static func shows(_ s: SessionSummary, accounts: [AccountInfo]) -> Bool {
+    s.runningAgent == .claude && accounts.count(where: { $0.agent == .claude }) > 1 && s.host == nil
+      && !s.cwd.isEmpty
   }
 
   /// The group's account, by sbd's rule: a group chat follows the group it
-  /// belongs to, and a work session follows its own group.
-  static func groupLock(for s: SessionSummary, groups: [GroupSummary]) -> GroupLock? {
+  /// belongs to, and a work session follows its own group. A chat runs claude,
+  /// so a group's Codex account doesn't apply to it.
+  static func groupLock(for s: SessionSummary, groups: [GroupSummary], accounts: [AccountInfo]) -> GroupLock? {
     guard let id = s.chat ?? s.group, let group = groups.first(where: { $0.id == id }), let folder = group.account
     else { return nil }
+    if s.chat != nil, AccountInfo.agent(ofFolder: folder, in: accounts) == .codex { return nil }
     return GroupLock(groupID: id, groupName: group.name, folder: folder)
+  }
+
+  /// Why the session can't move to an account of `agent`, or nil when it can.
+  private static func agentRefusal(_ s: SessionSummary, to agent: Agent) -> String? {
+    if s.runningAgent == .codex { return "A Codex thread can't move to another account." }
+    if agent != s.runningAgent {
+      return "A \(s.runningAgent.displayName) session can't move to a \(agent.displayName) account."
+    }
+    return nil
   }
 
   static func entries(
     for s: SessionSummary, accounts: [AccountInfo], usage: [AccountUsage], groups: [GroupSummary]
   ) -> [SessionAccountEntry] {
     let current = s.account.map(ClaudeAccount.init(folder:))
-    let lock = groupLock(for: s, groups: groups)
+    let lock = groupLock(for: s, groups: groups, accounts: accounts)
     return AccountMenu.rows(accounts: accounts, usage: usage).map { row in
       let folder = row.account.folder
       let checked = current == ClaudeAccount(folder: folder)
@@ -56,6 +70,10 @@ enum SessionAccountMenu {
       if !checked, let lock, lock.folder != folder {
         entry.disabled = true
         entry.help = lock.line
+      }
+      if !checked, let refusal = agentRefusal(s, to: row.account.agent) {
+        entry.disabled = true
+        entry.help = refusal
       }
       return entry
     }

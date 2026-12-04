@@ -434,7 +434,9 @@ public struct Wait: Codable, Equatable, Sendable {
   ///   failed jobs. A failure from cancelled runs alone says so.
   /// - `review` and `bot-review`: a review that was submitted after
   ///   `countsAfter`, by `who`, or by any app when a `bot-review` wait has no
-  ///   `who`. The outcome names the newest one.
+  ///   `who`. The outcome names the newest one. A `bot-review` wait with no
+  ///   `who` on a GitLab merge request ends unmet, because GitLab doesn't mark
+  ///   a bot's notes.
   /// - `approval`: `who`'s last verdict is an approval, or the PR is approved
   ///   when there is no `who`. It holds at any time, since an approval is a
   ///   state.
@@ -473,6 +475,11 @@ public struct Wait: Codable, Equatable, Sendable {
       if pr.checksCancelled { return Settlement("the checks were cancelled", met: false) }
       return pr.checksFailed ? Settlement("the checks failed", met: false) : ended
     case .review, .botReview:
+      if kind == .botReview, who == nil, GitLab.isMR(pr.id) {
+        return ended
+          ?? Settlement(
+            "GitLab doesn't say which reviewers are bots, so this wait needs who, the bot to wait for", met: false)
+      }
       let verbs = ["APPROVED": "approved", "CHANGES_REQUESTED": "requested changes", "COMMENTED": "reviewed"]
       let newest = pr.reviews.last { r in
         guard verbs[r.state] != nil, let at = r.submittedAt.flatMap(Transcript.milliseconds), at > countsAfter
@@ -694,6 +701,8 @@ extension SessionFacts {
       else { return }
       waitOutcome = wait.outcomeLine(event.data["outcome"]?.string ?? "")
       waitOutcomeKind = wait.kind
+      // The outcome can have the hold kind that the user acknowledged, so it ends the acknowledgment.
+      acknowledgment = nil
     default:
       break
     }

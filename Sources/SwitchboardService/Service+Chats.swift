@@ -79,7 +79,7 @@ extension Service {
   /// Claude's messages, which the session's terminal already shows, so it
   /// serves any session. It reads the transcript off the state queue.
   /// With `sent`, the id of a `sent` event of the session, the answer marks that message's prompt and reaches
-  /// back to it, as `Transcript.messages` with a mark does. An id that names no `sent` event of the session marks
+  /// back to it, as `Conversation.messages` with a mark does. An id that names no `sent` event of the session marks
   /// nothing. `role: assistant` leaves the prompts out, so it ignores `sent`.
   func chatLog(_ args: JSON) throws -> JSON {
     let assistantOnly = args["role"]?.string == ChatMessage.Role.assistant.rawValue
@@ -91,16 +91,16 @@ extension Service {
     } else {
       throw APIError("sent is the id of a sent event")
     }
-    let (findTranscript, machine, mark) = try queue.sync { () -> (() -> String?, any Machine, SentMark?) in
+    let (findTranscript, mark) = try queue.sync { () -> (() -> (any Conversation)?, SentMark?) in
       let id = try chatTarget(args, op: "chat-log", anyKind: assistantOnly)
-      return (transcriptFinder(id), try site(of: id).machine, try sent.flatMap { try sentMark($0, of: id) })
+      return (transcriptFinder(id), try sent.flatMap { try sentMark($0, of: id) })
     }
     let limit = args["limit"]?.int ?? 50
     var messages: [ChatMessage] = []
-    if let path = findTranscript() {
+    if let transcript = findTranscript() {
       // A `/clear` or a reset starts another conversation, so a mark from an earlier one names another file.
-      let usable = mark.flatMap { Transcript.isFile(path, of: $0.conversation) ? $0 : nil }
-      messages = Transcript.messages(path, limit: limit, mark: usable, on: machine)
+      let usable = mark.flatMap { transcript.isFile(of: $0.conversation) ? $0 : nil }
+      messages = transcript.messages(limit: limit, mark: usable)
     }
     return try JSON(encoding: assistantOnly ? messages.filter { $0.role == .assistant } : messages)
   }
@@ -122,7 +122,14 @@ extension Service {
   func chatTarget(_ args: JSON, op: String, anyKind: Bool = false) throws -> String {
     let id: String
     if args["operator"]?.bool == true {
-      guard let found = operatorID() else { throw APIError("there is no operator. Start it with: sb operator") }
+      guard let found = operatorID() else {
+        throw APIError("there is no \(Manager.operatorName) session. Start it with: sb operator background")
+      }
+      id = found
+    } else if args["operatorChat"]?.bool == true {
+      guard let found = operatorChatID() else {
+        throw APIError("there is no Operator chat. Start it with: sb operator")
+      }
       id = found
     } else if args["manager"]?.bool == true {
       id = try managerConversation(args["session"]?.string)

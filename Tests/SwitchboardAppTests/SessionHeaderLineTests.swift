@@ -73,6 +73,48 @@ private func item(_ kind: SessionHeaderLine.Item.Kind, of s: SessionSummary) -> 
   }
 }
 
+/// A Codex session's caption names codex where a Claude session's names claude. A Claude session's caption stays as
+/// it was before Codex sessions.
+@Suite struct SessionHeaderLineCodexCaption {
+  func codex(live: Bool) -> SessionSummary {
+    var s = bareSession()
+    s.agent = .codex
+    s.live = live
+    return s
+  }
+
+  @Test(arguments: [true, false])
+  func aCodexSessionsCaptionNamesCodexAndNotClaude(live: Bool) {
+    let caption = SessionHeaderLine.caption(for: codex(live: live))
+
+    #expect(caption.localizedCaseInsensitiveContains("codex"))
+    #expect(!caption.localizedCaseInsensitiveContains("claude"))
+  }
+
+  @Test func aCodexSessionsCaptionSaysWhetherCodexRuns() {
+    #expect(SessionHeaderLine.caption(for: codex(live: true)) != SessionHeaderLine.caption(for: codex(live: false)))
+  }
+
+  @Test func aCodexSessionsCaptionKeepsThePermissionMode() {
+    var s = codex(live: true)
+    s.permissionMode = "auto"
+
+    #expect(SessionHeaderLine.caption(for: s).hasSuffix(" · \(PermissionMode.title("auto")) mode"))
+  }
+
+  @Test(arguments: [true, false], [nil, "auto", PermissionMode.manual] as [String?])
+  func aClaudeSessionsCaptionMatchesTheCaptionWithoutAnAgent(live: Bool, mode: String?) {
+    var claude = bareSession()
+    claude.live = live
+    claude.permissionMode = mode
+    var unnamed = claude
+    claude.agent = .claude
+    unnamed.agent = nil
+
+    #expect(SessionHeaderLine.caption(for: claude) == SessionHeaderLine.caption(for: unnamed))
+  }
+}
+
 /// The link line under the reason: the repo, the PR, the issue, and then the branch, or the folder when the session
 /// has no branch.
 @Suite struct SessionHeaderLineLinks {

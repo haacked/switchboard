@@ -1,22 +1,50 @@
 import AppKit
 import SwitchboardCore
 
-/// A report's Run in PostHog as the detail pane's footer shows it.
-enum ReportRunState: Equatable {
-  /// The run is on its way to PostHog. Run ignores clicks until sbd answers.
-  case starting
-  /// PostHog made the task. A set `runError` means its run did not start.
-  case started(SelfDrivingRun)
-  /// sbd or PostHog refused the run, with the reason. The run may still have made a task, so the app never sends it
-  /// again on its own. Run shows again only after a fresh read of the report says that no one has claimed it.
-  case failed(String)
+/// The action on a report, Run in PostHog or Start Session, as the detail pane's footer shows it.
+enum ReportAction: Equatable {
+  enum Kind: Equatable {
+    case run
+    case start
+    /// A start that takes over the claim with this id.
+    case takeover(String)
+  }
 
-  /// What the footer says under the button, or nil for a run that is on its way or started cleanly.
+  /// The run or the start is on its way to sbd. Both buttons ignore clicks until sbd answers.
+  case starting(Kind)
+  /// PostHog made the task. A set `runError` means its run did not start.
+  case ran(SelfDrivingRun)
+  /// sbd claimed the report and started the session.
+  case sessionStarted(id: String, name: String)
+  /// sbd claimed nothing, because someone holds the report.
+  case held(ReportHolder)
+  /// sbd or PostHog refused the action, with the reason. A failed run may still have made a task, so the app never
+  /// sends it again on its own. Run shows again only after a fresh read of the report says that no one has claimed it.
+  case failed(Kind, String)
+
+  /// What the footer says under the buttons in red, or nil for an action that is on its way or went through.
   var message: String? {
     switch self {
-    case .starting: nil
-    case .started(let run): run.runError.map { "The task exists but its run did not start: \($0)" }
-    case .failed(let reason): reason
+    case .starting, .sessionStarted, .held: nil
+    case .ran(let run): run.runError.map { "The task exists but its run did not start: \($0)" }
+    case .failed(_, let reason): reason
+    }
+  }
+
+  /// What VoiceOver announces when the action changes: the refusal, the started session, or the holder.
+  func announcement(now: Int64) -> String? {
+    switch self {
+    case .sessionStarted(_, let name): "Started \(name)"
+    case .held(let holder): SelfDrivingView.holderLine(holder, now: now)
+    case .starting, .ran, .failed: message
+    }
+  }
+
+  /// Whether the report has no action on its way or done, so Run and Start may send.
+  var allowsAction: Bool {
+    switch self {
+    case .starting, .ran, .sessionStarted: false
+    case .held, .failed: true
     }
   }
 }
@@ -25,12 +53,12 @@ extension BoardModel {
   /// The shown P0 and P1 reports, which the list header counts in red.
   var urgentReportCount: Int { shownReports.filter { $0.priority == "P0" || $0.priority == "P1" }.count }
 
-  /// The focused report while the list shows it, else the first row. A report whose Run started or failed stays
+  /// The focused report while the list shows it, else the first row. A report whose action started or failed stays
   /// current while it keeps the focus, even after a list refresh drops it.
   var currentReport: InboxReport? {
     if let id = reportFocus {
       if let report = shownReports.first(where: { $0.id == id }) { return report }
-      if let kept = startedReports[id] { return kept }
+      if let kept = keptReports[id] { return kept }
     }
     return shownReports.first
   }
@@ -46,7 +74,10 @@ extension BoardModel {
   /// Publishes sbd's answer when it differs from the one shown. An answer that hides the main view moves it to the
   /// Inbox, and a selected session stays selected.
   func apply(selfDrivingList list: SelfDrivingList) {
-    if selfDrivingList != list { selfDrivingList = list }
+    if selfDrivingList != list {
+      selfDrivingList = list
+      rereadClaimedDetails(of: list.reports)
+    }
     guard !shownMainViews.contains(mainView) else { return }
     withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
   }
@@ -70,11 +101,23 @@ extension BoardModel {
   }
 
   /// Reads the report's detail again, even when it has loaded or a read of it is on its way. `reportWork` is serial,
-  /// so this read's answer lands after any earlier read's. A refusal replaces the earlier detail, so Run hides when
-  /// the read fails.
+  /// so this read's answer lands after any earlier read's. Run hides until the read lands. A refusal replaces the
+  /// earlier detail, so Run stays hidden when the read fails.
   func reloadReport(_ id: String) {
     loadingReports.insert(id)
     readReport(id)
+  }
+
+  /// Reads again each listed report whose loaded detail says that someone holds it, or whose last read failed. The
+  /// list holds only the reports that PostHog says no one holds, so such a detail is older than the list.
+  private func rereadClaimedDetails(of reports: [InboxReport]) {
+    for report in reports where !loadingReports.contains(report.id) {
+      switch reportDetails[report.id] {
+      case .success(let detail) where detail.workState == "unclaimed": continue
+      case nil: continue
+      default: reloadReport(report.id)
+      }
+    }
   }
 
   private func readReport(_ id: String) {
@@ -90,14 +133,27 @@ extension BoardModel {
       Task { @MainActor in
         self.loadingReports.remove(id)
         self.reportDetails[id] = result
+        if case .success(let detail) = result, detail.workState == "unclaimed" { self.forgetHolder(of: id) }
       }
     }
   }
 
-  /// Whether the detail pane offers Run for the report: only when its detail has loaded and PostHog says that no one
-  /// has claimed it. A missing or unknown `work_state` hides Run.
+  /// A read that says no one holds the report ends sbd's `heldBy` answer and a takeover's refusal, so the footer
+  /// names no former holder. A takeover refused for a missing checkout becomes a refused start, so Clone and Choose
+  /// Folder start the report without a takeover.
+  private func forgetHolder(of id: String) {
+    switch reportActions[id] {
+    case .held: reportActions[id] = nil
+    case .failed(.takeover, let reason): reportActions[id] = .failed(.start, reason)
+    default: break
+    }
+  }
+
+  /// Whether the report's detail has loaded, no read of it is on its way, and PostHog says that no one has claimed it.
+  /// It answers false when `work_state` is missing or unknown. `showsStart` adds the action checks and decides
+  /// whether the footer offers Start and Run.
   func showsRun(for id: String) -> Bool {
-    guard case .success(let detail) = reportDetails[id] else { return false }
+    guard !loadingReports.contains(id), case .success(let detail) = reportDetails[id] else { return false }
     return detail.workState == "unclaimed"
   }
 
@@ -106,14 +162,8 @@ extension BoardModel {
   /// task.
   func runReport(_ report: InboxReport) {
     let id = report.id
-    guard showsRun(for: id) else { return }
-    switch reportRuns[id] {
-    case .starting, .started: return
-    case .failed, nil: break
-    }
-    reportFocus = id
-    startedReports[id] = report
-    reportRuns[id] = .starting
+    guard showsStart(for: id) else { return }
+    begin(.run, on: report)
     perform(
       "selfdriving-run", ["id": .string(id)], on: selfDrivingWork,
       then: { reply in
@@ -122,18 +172,223 @@ extension BoardModel {
             id, "sbd's answer to the run isn't a run, so the run may have started. Check the report in PostHog")
           return
         }
-        self.reportRuns[id] = .started(run)
+        self.reportActions[id] = .ran(run)
         self.refreshSelfDriving(olderThan: 0)
       },
       failed: { self.failRun(id, "\($0)") })
   }
 
-  /// The report of a failed run stays in `startedReports`, so the detail pane shows the failure until the user focuses
+  /// Whether the footer offers Start and Run: the detail says unclaimed, no action is on its way or done, and no
+  /// session works on the report.
+  func showsStart(for id: String) -> Bool { showsRun(for: id) && mayAct(on: id) }
+
+  /// Whether neither Run nor Start of the report is on its way or done, and no session works on it.
+  private func mayAct(on id: String) -> Bool {
+    reportSession(for: id) == nil && (reportActions[id]?.allowsAction ?? true)
+  }
+
+  /// Keeps the report in the pane and marks its action as on its way.
+  private func begin(_ kind: ReportAction.Kind, on report: InboxReport) {
+    reportFocus = report.id
+    keptReports[report.id] = report
+    reportActions[report.id] = .starting(kind)
+  }
+
+  /// The session that Open Session selects: one that the app lists, else the one that this app's start made.
+  func openSession(for id: String) -> String? {
+    if let listed = reportSession(for: id) { return listed.id }
+    if case .sessionStarted(let session, _) = reportActions[id] { return session }
+    return nil
+  }
+
+  /// The sessions that this app's starts made, which the next `ls` must list unless sbd removed them.
+  var startedReportSessions: Set<String> {
+    Set(
+      reportActions.values.compactMap { action -> String? in
+        guard case .sessionStarted(let session, _) = action else { return nil }
+        return session
+      })
+  }
+
+  /// Drops the action of each report whose started session sbd removed, and reads the report again, so Start shows
+  /// only once a fresh read says that no one holds the report. A session is removed when the app listed it and
+  /// `list` no longer holds it, or when `removed`, the answer of `removed-ls`, names it. A started session that
+  /// neither says is gone keeps its action, because the app can't tell it from one that sbd has not listed yet.
+  func forgetStartsOfRemovedSessions(keeping list: [SessionSummary], removed: [RemovedSession]?) {
+    let gone = Set(allSessions.map(\.id)).subtracting(list.map(\.id)).union((removed ?? []).map(\.id))
+    for (id, action) in reportActions {
+      guard case .sessionStarted(let session, _) = action, gone.contains(session) else { continue }
+      reportActions[id] = nil
+      reloadReport(id)
+    }
+  }
+
+  /// The session that works on the report, live or stopped, by the report's id in any case, as sbd's
+  /// `sessionWorking(onReport:)` finds it.
+  func reportSession(for id: String) -> SessionSummary? {
+    allSessions.first { $0.selfDrivingReport?.matches(id) == true }
+  }
+
+  /// Whether Start needs a folder from the user: the report has no `validRepoSlug`, as sbd reads it.
+  func reportNeedsFolder(_ report: InboxReport) -> Bool { report.validRepoSlug == nil }
+
+  /// The project that Start uses for the report: the user's pick, else the group that holds the most sessions in the
+  /// report's repository. A report without a usable slug has no default.
+  func reportGroup(_ report: InboxReport) -> String? {
+    reportGroupPicks[report.id]
+      ?? report.validRepoSlug.flatMap { KnownRepos.preferredGroup(repository: $0, sessions: allSessions) }
+  }
+
+  /// The holder line under the footer's buttons: sbd's `heldBy` answer, else the person whose claim the loaded detail
+  /// names when the detail says that someone works on the report.
+  func reportHolderLine(for id: String, now: Int64) -> String? {
+    if case .held(let holder) = reportActions[id] { return SelfDrivingView.holderLine(holder, now: now) }
+    guard case .success(let detail) = reportDetails[id], detail.workState != "unclaimed",
+      let claim = detail.holder, let name = claim.person
+    else { return nil }
+    return SelfDrivingView.holderLine(name: name, sinceMs: claim.claimedAtMs, now: now)
+  }
+
+  /// The confirmation's Take Over button: takes the report over from the holder that the pane shows. A report that
+  /// names no repository asks `chooseFolder` for the folder when no earlier start of it sent one, because sbd needs
+  /// it for every start.
+  func confirmTakeover(of report: InboxReport, chooseFolder: () -> String?) {
+    confirmingTakeover = nil
+    guard let claim = offeredTakeover(for: report.id) else { return }
+    var path: String?
+    if reportNeedsFolder(report), reportPaths[report.id] == nil {
+      guard let chosen = chooseFolder() else { return }
+      path = chosen
+    }
+    startReportSession(report, path: path, takeoverClaimId: claim)
+  }
+
+  /// The confirmation's Cancel button, which sends nothing.
+  func cancelTakeover() { confirmingTakeover = nil }
+
+  /// Whether the pane offers Take Over: sbd answered that another person holds the report, and PostHog named the
+  /// claim, which a takeover must send.
+  func showsTakeOver(for id: String) -> Bool { offeredTakeover(for: id) != nil }
+
+  /// The claim id that Take Over sends, or nil when the pane doesn't offer it.
+  private func offeredTakeover(for id: String) -> String? {
+    guard case .held(let holder) = reportActions[id], !holder.isYou, let claim = holder.claimId, !claim.isEmpty
+    else { return nil }
+    return claim
+  }
+
+  /// The claim id of a takeover that sbd refused for a missing checkout, which Clone and Choose Folder send again
+  /// with the folder. A read that says no one holds the report turns the refusal into a refused start.
+  func failedTakeover(of id: String) -> String? {
+    guard reportSession(for: id) == nil, case .failed(.takeover(let claim), let reason) = reportActions[id],
+      reason.contains(Followup.missingCheckout)
+    else { return nil }
+    return claim
+  }
+
+  /// Whether the footer offers Clone and Choose Folder: sbd refused a start that the pane still offers, or a
+  /// takeover, because the repository's checkout is missing.
+  func offersCheckout(for id: String) -> Bool {
+    if failedTakeover(of: id) != nil { return true }
+    guard case .failed(.start, let reason) = reportActions[id] else { return false }
+    return reason.contains(Followup.missingCheckout) && showsStart(for: id)
+  }
+
+  /// Starts a local session on the report through sbd, which claims the report in PostHog first. The app sends only
+  /// the id, `path`, the project (`group`, else `reportGroup`), and `takeoverClaimId`, because sbd builds the
+  /// prompt from its own read. Without `takeoverClaimId`, it sends only when the pane offers Start. With it, it sends
+  /// only when the pane shows another person's claim with that id, or when sbd refused the takeover of that claim
+  /// for a missing checkout. A takeover without `path` sends the folder that the report's last start sent, because
+  /// sbd resolves the checkout again. A report that needs a folder sends nothing without a path.
+  func startReportSession(
+    _ report: InboxReport, path: String? = nil, group: String? = nil, takeoverClaimId: String? = nil
+  ) {
+    let id = report.id
+    let path = path ?? (takeoverClaimId == nil ? nil : reportPaths[id])
+    guard reportSession(for: id) == nil, path?.isEmpty == false || !reportNeedsFolder(report) else { return }
+    if let takeoverClaimId {
+      guard [offeredTakeover(for: id), failedTakeover(of: id)].contains(takeoverClaimId) else { return }
+    } else {
+      guard showsStart(for: id) else { return }
+    }
+    begin(Self.startKind(takeoverClaimId), on: report)
+    sendStart(report, path: path, group: group, takeoverClaimId: takeoverClaimId)
+  }
+
+  /// Clones the report's repository with `issues-clone` into the first repo root, then starts the report there in
+  /// `reportGroup`. With `takeoverClaimId`, it sends only when sbd refused the takeover of that claim for a missing
+  /// checkout, and the start takes that claim over.
+  func cloneAndStartReport(_ report: InboxReport, takeoverClaimId: String? = nil) {
+    let id = report.id
+    guard let slug = report.validRepoSlug else { return }
+    if let takeoverClaimId {
+      guard failedTakeover(of: id) == takeoverClaimId else { return }
+    } else {
+      guard showsStart(for: id) else { return }
+    }
+    let kind = Self.startKind(takeoverClaimId)
+    begin(kind, on: report)
+    perform(
+      "issues-clone", ["repo": .string(slug)], on: selfDrivingWork,
+      then: { result in
+        guard let path = result["path"]?.string else {
+          self.reportActions[id] = .failed(kind, "sbd's answer to the clone names no folder")
+          return
+        }
+        self.sendStart(report, path: path, group: nil, takeoverClaimId: takeoverClaimId)
+      },
+      failed: { self.reportActions[id] = .failed(kind, "\($0)") })
+  }
+
+  private static func startKind(_ takeoverClaimId: String?) -> ReportAction.Kind {
+    takeoverClaimId.map(ReportAction.Kind.takeover) ?? .start
+  }
+
+  private func sendStart(_ report: InboxReport, path: String?, group: String?, takeoverClaimId: String?) {
+    let id = report.id
+    let kind = Self.startKind(takeoverClaimId)
+    var args: [String: JSON] = ["id": .string(id)]
+    if let path {
+      args["path"] = .string(path)
+      reportPaths[id] = path
+    }
+    if let group = group ?? reportGroup(report) { args["group"] = .string(group) }
+    if let takeoverClaimId { args["takeoverClaimId"] = .string(takeoverClaimId) }
+    perform(
+      "selfdriving-start", args, on: selfDrivingWork,
+      then: { reply in
+        let answer = try? JSONCoding.convert(reply, to: SelfDrivingStart.self)
+        if let session = answer?.started {
+          self.reportActions[id] = .sessionStarted(id: session.id, name: session.name)
+          self.refreshSelfDriving(olderThan: 0)
+        } else if let holder = answer?.heldBy {
+          self.reportActions[id] = .held(holder)
+          self.reloadReport(id)
+        } else {
+          self.failStart(
+            id, kind, "sbd's answer to the start names no session and no holder. Check the report in PostHog")
+        }
+      },
+      failed: { self.failStart(id, kind, "\($0)") })
+  }
+
+  /// A refused start reads the report again, because a takeover that sbd refused can leave the report unclaimed or
+  /// held by someone new. The shown detail stays until the new read lands.
+  private func failStart(_ id: String, _ kind: ReportAction.Kind, _ reason: String) {
+    reportActions[id] = .failed(kind, reason)
+    reloadReport(id)
+  }
+
+  /// Releases the PostHog claim of the session's report and keeps the session. sbd's refusal shows in the banner.
+  func releaseReport(session: String) {
+    perform("selfdriving-release", ["session": .string(session)], on: selfDrivingWork)
+  }
+
+  /// The report of a failed run stays in `keptReports`, so the detail pane shows the failure until the user focuses
   /// another report. A run that timed out may have made a task, so the report's detail is read again, and Run stays hidden
   /// until that read says unclaimed.
   private func failRun(_ id: String, _ reason: String) {
-    reportRuns[id] = .failed(reason)
-    reportDetails[id] = nil
+    reportActions[id] = .failed(.run, reason)
     reloadReport(id)
   }
 

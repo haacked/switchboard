@@ -9,6 +9,12 @@ private func operatorNamed(_ id: String, _ name: String = Manager.operatorName) 
   return s
 }
 
+private func operatorChat(_ id: String) -> SessionSummary {
+  var s = named(needsItem(id, manager: true, state: .working), Manager.operatorChatName)
+  s.kind = .operatorChat
+  return s
+}
+
 private func conversation(_ id: String, _ name: String) -> SessionSummary {
   named(needsItem(id, manager: true, state: .working), name)
 }
@@ -35,7 +41,7 @@ private let loop = scheduleFixture("r1")
   @Test func choicesListTheOperatorThenConversationsThenGroupChatsThenWorkSessionsEachByName() {
     let list = [
       work("w1", "zeta"), groupChat("c1", "Yankee"), conversation("m1", "Xray"), operatorNamed("op"),
-      work("w2", "alpha"), conversation("m2", "Bravo"), groupChat("c2", "Charlie"),
+      work("w2", "alpha"), conversation("m2", "Bravo"), groupChat("c2", "Charlie"), operatorChat("oc"),
     ]
 
     let choices = LoopEditor.sessionChoices(list, operatorID: "op")

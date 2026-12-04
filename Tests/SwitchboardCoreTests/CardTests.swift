@@ -52,7 +52,7 @@ func editTurn() -> [Event] {
 let turnEnds = [
   event("Stop", 4, ["last_assistant_message": "ok"]), event("StopFailure", 4), event("SessionEnd", 4),
   event("stopped", 4), event("exited", 4), event("Notification", 4, ["notification_type": "idle_prompt"]),
-  event("UserPromptSubmit", 4, ["prompt": "do this instead"]),
+  event("UserPromptSubmit", 4, ["prompt": "do this instead"]), event("Interrupt", 4),
 ]
 
 @Suite struct CardTracking {
@@ -134,6 +134,17 @@ let turnEnds = [
     let f = facts(permissionTurn() + [event("answered", 4, ["card": 3, "behavior": "deny"])])
     #expect(!f.turnRunning)
     #expect(f.openPermission == nil)
+  }
+
+  /// Codex takes a deny as the tool's result and goes on until Stop.
+  @Test func aDenyThatContinuesLeavesTheTurnRunningUntilStop() {
+    let denied = permissionTurn() + [event("answered", 4, ["card": 3, "behavior": "deny", "continues": true])]
+
+    let f = facts(denied)
+
+    #expect(f.turnRunning)
+    #expect(f.openPermission == nil)
+    #expect(!facts(denied + [event("Stop", 5, ["last_assistant_message": "ok"])]).turnRunning)
   }
 
   @Test func answeringAQuestionClearsIt() {

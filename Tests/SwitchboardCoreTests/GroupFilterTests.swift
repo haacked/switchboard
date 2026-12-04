@@ -12,7 +12,7 @@ private func session(
   s.group = group
   s.kind = kind
   switch kind {
-  case .manager, .operator: s.manager = true
+  case .manager, .operator, .operatorChat: s.manager = true
   case .chat: s.chat = chat
   case .work: break
   }

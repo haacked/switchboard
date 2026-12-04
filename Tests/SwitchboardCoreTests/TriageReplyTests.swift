@@ -21,13 +21,24 @@ private func depotVerdict(_ f: SessionFacts, session s: Session = session()) thr
   return v
 }
 
-/// The Depot CI rule item that sbd builds for a work session whose last reply is `reply`.
+/// The Depot CI rule's verdict for a session whose reply asks nothing.
+private func depotRule() throws -> Verdict {
+  try depotVerdict(try depotFacts(asksNothing))
+}
+
+/// The item that sbd builds for a work session whose last reply is `reply` beside the failed Depot run, with the
+/// session's verdict.
 private func depotItem(_ reply: String) throws -> (item: TriageItem, verdict: Verdict) {
   let f = try depotFacts(reply)
-  let v = try depotVerdict(f)
-  let built = try #require(Triage.item(f, v, kind: .work))
-  try #require(built.source == .rule)
-  return (built, v)
+  let v = Attention.evaluate(session(), f, now: 10)
+  return (try #require(Triage.item(f, v, kind: .work)), v)
+}
+
+/// The item that the turn gives for `reply` beside the failed Depot run.
+private func depotTurnItem(_ reply: String) throws -> TriageItem {
+  let (built, _) = try depotItem(reply)
+  try #require(fromTurn(built), "the item came from \(built.source)")
+  return built
 }
 
 /// The question or offer that `Attention.classify` finds in the reply.
@@ -39,13 +50,16 @@ private func classified(_ reply: String) -> String? {
   }
 }
 
-private let askPrefix = "The session asked: "
+/// Whether the item comes from the turn: the model's summary of it, or the fallback.
+private func fromTurn(_ item: TriageItem) -> Bool { item.source == .summary || item.source == .fallback }
 
-private func isAsk(_ callout: Callout) -> Bool { callout.title.hasPrefix(askPrefix) }
+/// Whether the item offers the Yes or No that answers an offer.
+private func hasAnswers(_ item: TriageItem) -> Bool {
+  item.options.contains { $0.action == .send && Triage.offerAnswers.contains($0.message ?? "") }
+}
 
-private func hasAsk(_ item: TriageItem) -> Bool { item.callouts.contains(where: isAsk) }
-
-private let yes = TriageOption(label: "Yes", action: .send, message: "Yes", recommended: true)
+/// The fallback's Yes and No. Neither is the main option, because the offer can be a delete.
+private let yes = TriageOption(label: "Yes", action: .send, message: "Yes")
 private let no = TriageOption(label: "No", action: .send, message: "No")
 
 private func demoted(_ options: [TriageOption]) -> [TriageOption] {
@@ -75,13 +89,6 @@ private func sizedReply(lines count: Int, ending last: String) -> String {
 
 private func sourced(_ source: TriageSource, decisions: [PendingDecision] = []) -> TriageItem {
   TriageItem(title: "Pick a database", kind: .info, summary: "It did the work.", decisions: decisions, source: source)
-}
-
-/// A rule item that carries the question callout that `addReplyAsk` adds for `reply`.
-private func ruleAsking(_ reply: String) -> TriageItem {
-  var item = sourced(.rule)
-  item.callouts = [Callout(kind: .decision, title: askPrefix + (classified(reply) ?? ""))]
-  return item
 }
 
 private let decision = PendingDecision(
@@ -204,53 +211,24 @@ private let decision = PendingDecision(
     #expect(p == .collapsed)
   }
 
-  @Test(arguments: [yesNoOffer, proseQuestion, choiceOffer])
-  func aRuleItemWhoseShortReplyAsksIsExpanded(_ text: String) {
-    let p = Triage.replyPresentation(item: ruleAsking(text), reply: text, listOpen: false)
-
-    #expect(p == .expanded)
-  }
-
-  @Test func aRuleItemWhoseAskingReplyIsExactlyTheCharacterLimitIsExpanded() throws {
-    let text = sizedReply(characters: Triage.wholeReplyCharacters, ending: "Want me to push?")
-    try #require(text.count == 1_200)
-
-    let p = Triage.replyPresentation(item: ruleAsking(text), reply: text, listOpen: false)
-
-    #expect(p == .expanded)
-  }
-
-  @Test func aRuleItemWhoseAskingReplyIsOneCharacterOverTheLimitIsCollapsed() throws {
-    let text = sizedReply(characters: Triage.wholeReplyCharacters + 1, ending: "Want me to push?")
-    try #require(text.count == 1_201)
-
-    let p = Triage.replyPresentation(item: ruleAsking(text), reply: text, listOpen: false)
-
-    #expect(p == .collapsed)
-  }
-
-  @Test func aRuleItemWhoseAskingReplyIsExactlyTheLineLimitIsExpanded() {
-    let text = sizedReply(lines: Triage.wholeReplyLines, ending: "Want me to push?")
-
-    let p = Triage.replyPresentation(item: ruleAsking(text), reply: text, listOpen: false)
-
-    #expect(p == .expanded)
-  }
-
-  @Test func aRuleItemWhoseAskingReplyIsOneLineOverTheLimitIsCollapsed() {
-    let text = sizedReply(lines: Triage.wholeReplyLines + 1, ending: "Want me to push?")
-
-    let p = Triage.replyPresentation(item: ruleAsking(text), reply: text, listOpen: false)
-
-    #expect(p == .collapsed)
-  }
-
-  /// A rule item whose reply asks nothing leaves the reply in Details, however long it is.
+  /// A rule item's reply asks nothing, or an earlier turn wrote it, so the reply stays in Details.
   @Test(arguments: [
-    asksNothing, sizedReply(characters: 1_201, ending: "Done."), sizedReply(lines: 21, ending: "Done."),
+    asksNothing, yesNoOffer, proseQuestion, choiceOffer, sizedReply(characters: 1_201, ending: "Want me to push?"),
+    sizedReply(lines: 21, ending: "Done."),
   ])
-  func aRuleItemWhoseReplyAsksNothingShowsNothing(_ text: String) {
+  func aRuleItemShowsNoReply(_ text: String) {
     let p = Triage.replyPresentation(item: sourced(.rule), reply: text, listOpen: false)
+
+    #expect(p == .none)
+  }
+
+  /// A rule item with a warning callout from another rule still shows no reply.
+  @Test(arguments: [yesNoOffer, proseQuestion])
+  func aRuleItemWithCalloutsShowsNoReply(_ text: String) {
+    var item = sourced(.rule)
+    item.callouts = [Callout(kind: .warning, title: "Depot CI failed on #42", body: "Lint")]
+
+    let p = Triage.replyPresentation(item: item, reply: text, listOpen: false)
 
     #expect(p == .none)
   }
@@ -264,14 +242,16 @@ private let decision = PendingDecision(
     #expect(p == .none)
   }
 
-  /// The issue comment's case: the Depot CI item shows the reply that asks to queue the PR.
-  @Test func theDepotItemWithTheFixtureReplyIsExpanded() throws {
+  /// The issue comment's case: the item beside the Depot run comes from the turn, so the short reply that asks to
+  /// queue the PR replaces its summary.
+  @Test func theItemBesideTheDepotRunWithTheFixtureReplyShowsTheReply() throws {
     let text = try replyFixture("rule-hides-question")
-    let (built, _) = try depotItem(text)
+    try #require(text.trimmingCharacters(in: .whitespacesAndNewlines).count <= Triage.wholeReplyCharacters)
+    let built = try depotTurnItem(text)
 
     let p = Triage.replyPresentation(item: built, reply: text, listOpen: false)
 
-    #expect(p == .expanded)
+    #expect(p == .replacesSummary)
   }
 }
 
@@ -304,143 +284,138 @@ private let decision = PendingDecision(
   }
 }
 
-// MARK: The question on a rule item
+// MARK: The item comes from the turn when the reply asks
 
-@Suite struct TriageReplyRuleQuestion {
-  @Test func theDepotItemLeadsWithTheFixturesQuestion() throws {
-    let text = try replyFixture("rule-hides-question")
-    let ask = try #require(classified(text))
+@Suite struct TriageReplyLeads {
+  static let asks = [yesNoOffer, proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion]
 
-    let (built, _) = try depotItem(text)
-
-    #expect(built.callouts.first == Callout(kind: .decision, title: askPrefix + ask))
+  /// The item that the same reply gives without a PR.
+  func replyOnly(_ text: String) throws -> TriageItem {
+    try #require(item(facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, text)])))
   }
 
-  @Test func theQuestionCalloutNamesTheTrunkQueue() throws {
-    let (built, _) = try depotItem(try replyFixture("rule-hides-question"))
-
-    let first = try #require(built.callouts.first)
-    #expect(first.title.hasPrefix("The session asked: Do you want me to watch CI and queue it with"))
-    #expect(first.title.hasSuffix("once it's green?"))
-  }
-
-  @Test func theRulesOwnCalloutsFollowTheQuestion() throws {
-    let (built, v) = try depotItem(try replyFixture("rule-hides-question"))
-
-    #expect(Array(built.callouts.dropFirst()) == v.callouts)
-  }
-
-  @Test func theItemKeepsTheRulesTitleAndKind() throws {
-    let (built, v) = try depotItem(try replyFixture("rule-hides-question"))
-
-    #expect(built.title == Triage.ruleTitle(v.reason))
-    #expect(built.kind == v.kind)
-  }
-
-  @Test func aYesNoOfferPutsYesAndNoBeforeTheRulesDemotedOptions() throws {
-    let (built, v) = try depotItem(try replyFixture("rule-hides-question"))
-
-    #expect(built.options == [yes, no] + demoted(v.options))
-  }
-
-  @Test func aYesNoOfferMakesYesTheMainOption() throws {
-    let (built, _) = try depotItem(try replyFixture("rule-hides-question"))
-
-    #expect(built.primary == yes)
-    #expect(built.primaryIndex == 0)
-  }
-
-  @Test func aYesNoOfferLeavesTheRulesOptionSecondToYesAndNo() throws {
-    let (built, v) = try depotItem(yesNoOffer)
-    let rule = try #require(v.options.first)
-    try #require(rule.recommended, "the Depot rule's option is recommended before the ask")
-
-    #expect(built.options.map(\.label) == ["Yes", "No", rule.label])
-    #expect(built.options.filter(\.recommended).map(\.label) == ["Yes"])
-  }
-
-  @Test(arguments: [proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion])
-  func aNonYesNoAskAddsTheCalloutFirst(_ text: String) throws {
-    let ask = try #require(classified(text))
-
-    let (built, _) = try depotItem(text)
-
-    #expect(built.callouts.first == Callout(kind: .decision, title: askPrefix + ask))
-  }
-
-  /// Only an offer that a yes or no answers gets buttons. A question, even one that reads as yes or no, gets none.
-  @Test(arguments: [proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion])
-  func aNonYesNoAskAddsNoButtons(_ text: String) throws {
-    let (built, v) = try depotItem(text)
-
-    #expect(built.options.map(\.label) == v.options.map(\.label))
-  }
-
-  @Test(arguments: [proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion])
-  func aNonYesNoAskDemotesEveryRuleOption(_ text: String) throws {
-    let (built, v) = try depotItem(text)
-
-    #expect(built.options == demoted(v.options))
-  }
-
-  /// Decision 20: rule options lose `recommended`, so a rule with several options has no main button.
-  @Test(arguments: [proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion])
-  func aNonYesNoAskLeavesNoMainButton(_ text: String) throws {
+  @Test(arguments: asks)
+  func theItemBesideTheDepotRunComesFromTheTurn(_ text: String) throws {
     let f = try depotFacts(text)
-    let options = [
-      TriageOption(
-        label: "Fix the checks", action: .send, message: "Fix the failing Depot CI on #42.", recommended: true),
-      TriageOption(label: "Done", action: .done),
-    ]
-    let v = Verdict(state: .needsYou, reason: "fix Depot CI on #42: tests", options: options)
 
-    let built = try #require(Triage.item(f, v, kind: .work))
+    let built = try #require(Triage.item(f, Attention.evaluate(session(), f, now: 10), kind: .work))
 
-    try #require(built.source == .rule)
-    #expect(built.options == demoted(options))
+    #expect(fromTurn(built))
+    #expect(built.ref == "stop:\(f.lastStop)")
+  }
+
+  @Test(arguments: asks)
+  func theTitleAndKindAreTheTurns(_ text: String) throws {
+    let built = try depotTurnItem(text)
+    let alone = try replyOnly(text)
+
+    #expect(built.title == alone.title)
+    #expect(built.kind == alone.kind)
+  }
+
+  @Test func theFixtureOfferIsAnApproval() throws {
+    #expect(try depotTurnItem(try replyFixture("rule-hides-question")).kind == .approval)
+  }
+
+  @Test func aQuestionIsAQuestion() throws {
+    #expect(try depotTurnItem(proseQuestion).kind == .question)
+  }
+
+  @Test(arguments: asks)
+  func oneWarningCalloutCarriesTheRun(_ text: String) throws {
+    let rule = try depotRule()
+
+    let built = try depotTurnItem(text)
+
+    #expect(built.callouts.count == 1)
+    let callout = try #require(built.callouts.first)
+    #expect(callout.kind == .warning)
+    #expect(callout.title == Triage.ruleTitle(rule.reason))
+  }
+
+  /// The rule's own callout, which names the failed jobs, becomes the body of its one callout.
+  @Test(arguments: asks)
+  func theRunsCalloutCarriesTheRulesOwnCallouts(_ text: String) throws {
+    let rule = try depotRule()
+    try #require(!rule.callouts.isEmpty)
+
+    let body = try #require(try depotTurnItem(text).callouts.first).body
+
+    for own in rule.callouts { #expect(body.contains(own.body), "\(body)") }
+  }
+
+  @Test func aYesNoOfferGivesYesAndNoThenTheRulesButton() throws {
+    let rule = try depotRule()
+
+    let built = try depotTurnItem(try replyFixture("rule-hides-question"))
+
+    #expect(built.options == [yes, no] + demoted(rule.options))
+  }
+
+  /// Decision 5 of the Stage 2 plan: Yes and No stay unrecommended, and the rule's button is never the main one.
+  @Test func noButtonIsTheMainOneBesideAYesNoOffer() throws {
+    let built = try depotTurnItem(yesNoOffer)
+
+    #expect(built.options.filter(\.recommended).isEmpty)
     #expect(built.primary == nil)
   }
 
-  /// Decision 20: a lone rule option stays the main button through `TriageItem.primary`'s only-option rule.
+  /// Only an offer that a yes or no answers gets Yes and No. A question, even one that reads as yes or no, gets none.
   @Test(arguments: [proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion])
-  func aNonYesNoAskKeepsALoneRuleOptionAsTheMainButton(_ text: String) throws {
-    let (built, v) = try depotItem(text)
-    try #require(v.options.count == 1)
+  func aNonYesNoAskGivesOnlyTheRulesButtonUnrecommended(_ text: String) throws {
+    let rule = try depotRule()
 
-    #expect(built.primary == demoted(v.options).first)
+    let built = try depotTurnItem(text)
+
+    #expect(built.options == demoted(rule.options))
   }
 
-  @Test func aLongQuestionCutsTheCalloutTitleAtAHundredAndTwentyCharacters() throws {
-    let offer = "Do you want me to " + String(repeating: "update the flag cache ", count: 8) + "now?"
-    let (built, _) = try depotItem("Done.\n\n" + offer)
+  /// The plan's goal: a rule beside the reply adds its button, never the main one, even when it is the only button.
+  @Test(arguments: [proseQuestion, choiceOffer, nextStep, yesNoLikeQuestion])
+  func aLoneRuleButtonBesideAnAskIsNotTheMainOption(_ text: String) throws {
+    try #require(try depotRule().options.count == 1)
 
-    let first = try #require(built.callouts.first)
-    #expect(first.kind == .decision)
-    #expect(first.title.count == 120)
-    #expect(first.title.hasPrefix("The session asked: Do you want me to update"))
-    #expect(first.title.hasSuffix("…"))
+    #expect(try depotTurnItem(text).primary == nil)
   }
 
-  /// A wait's `notify` outcome is a rule item too, and its reply's question leads.
-  @Test func aWaitOutcomeItemLeadsWithTheQuestion() throws {
+  @Test func theModelsSummaryGivesTheItemBesideTheRun() throws {
+    let f = facts([
+      event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, proseQuestion), triageEvent(1, options: [postgres]),
+      try prEvent(2, depotPR()),
+    ])
+    let rule = try depotRule()
+
+    let built = try #require(item(f, now: 10))
+
+    #expect(built.source == .summary)
+    #expect(built.title == "Pick a database")
+    #expect(built.options.map(\.label) == ["Postgres"] + rule.options.map(\.label))
+    #expect(built.options.last?.recommended == false)
+  }
+
+  /// A wait's outcome is a rule that leads the state, and the turn still gives the item.
+  @Test func aWaitOutcomeBesideAQuestionGivesTheTurnsItem() throws {
     let text = try replyFixture("rule-hides-question")
     var f = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(2, 1, text)])
     f.waitOutcome = "CI passed on #4"
+    let v = Attention.evaluate(session(), f, now: 1000)
+    try #require(v.source == .rule, "\(v.state): \(v.reason)")
 
-    let built = try #require(item(f))
+    let built = try #require(Triage.item(f, v, kind: .work))
 
-    try #require(built.source == .rule)
-    #expect(built.callouts.first == Callout(kind: .decision, title: askPrefix + (classified(text) ?? "")))
+    #expect(fromTurn(built))
+    #expect(built.callouts.map(\.title) == [Triage.ruleTitle(v.reason)])
   }
 }
 
-// MARK: Where the question is not added
+// MARK: Where the rule's item stays
 
 @Suite struct TriageReplyRuleGuards {
   @Test(arguments: [asksNothing, "Pushed."])
-  func aReplyThatAsksNothingLeavesTheRuleItemAsItIs(_ text: String) throws {
+  func aReplyThatAsksNothingLeavesTheRuleItemsCalloutsAndOptions(_ text: String) throws {
     let (built, v) = try depotItem(text)
 
+    try #require(built.source == .rule)
     #expect(built.callouts == v.callouts)
     #expect(built.options == v.options)
   }
@@ -449,23 +424,25 @@ private let decision = PendingDecision(
   func anEmptyReplyLeavesTheRuleItemAsItIs(_ text: String) throws {
     let (built, v) = try depotItem(text)
 
+    try #require(built.source == .rule)
     #expect(built.callouts == v.callouts)
     #expect(built.options == v.options)
+    #expect(built.summary == Triage.ruleItem(v).summary)
   }
 
-  /// A prompt starts a turn, so the reply's question is no longer open.
-  @Test func whileATurnRunsTheRuleItemGetsNoQuestion() throws {
+  /// A prompt starts a turn, so the reply's ask is no longer open.
+  @Test func whileATurnRunsTheItemStaysTheRules() throws {
     let text = try replyFixture("rule-hides-question")
     var f = try depotFacts(text)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "watch CI"]))
     try #require(f.turnRunning)
     try #require(f.lastReply == text, "the prompt kept the reply that asks")
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    try #require(built.source == .rule)
-    #expect(!hasAsk(built))
+    #expect(built.source == .rule)
+    #expect(!hasAnswers(built))
     #expect(built.options == v.options)
   }
 
@@ -473,10 +450,10 @@ private let decision = PendingDecision(
   @Test(arguments: [
     event("StopFailure", 4, ["error": "rate_limit"]), event("idle", 4), event("exited", 4), event("stopped", 4),
   ])
-  func aTurnThatEndsWithoutAStopLeavesTheAnsweredQuestionOff(_ end: Event) throws {
+  func aTurnThatEndsWithoutAStopLeavesTheAnsweredAskOff(_ end: Event) throws {
     let text = try replyFixture("rule-hides-question")
     var f = try depotFacts(text)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "Yes"]))
     f.apply(end)
     try #require(!f.turnRunning)
@@ -484,25 +461,25 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    try #require(built.source == .rule)
-    #expect(!hasAsk(built))
+    #expect(built.source == .rule)
+    #expect(!hasAnswers(built))
     #expect(built.options == v.options)
   }
 
-  @Test func aStopAfterThePromptOpensTheNewReplysQuestion() throws {
+  @Test func aStopAfterThePromptGivesTheNewReplysItem() throws {
     var f = try depotFacts(asksNothing)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "go on"]))
     f.apply(event("Stop", 4, ["last_assistant_message": .string(yesNoOffer)]))
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    #expect(hasAsk(built))
+    #expect(fromTurn(built))
   }
 
-  @Test func anImportedReplysQuestionIsOpen() throws {
+  @Test func anImportedReplysAskGivesTheTurnsItem() throws {
     var f = try depotFacts(asksNothing)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "go on"]))
     f.apply(event("idle", 4))
     f.apply(event("imported", 5, ["lastReply": .string(yesNoOffer), "hasReplies": .bool(true)]))
@@ -510,13 +487,13 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    #expect(hasAsk(built))
+    #expect(fromTurn(built))
   }
 
   /// A Stop that sbd never saw leaves the transcript's reply for `reconciled` to recover.
-  @Test func aReconciledReplysQuestionIsOpen() throws {
+  @Test func aReconciledReplysAskGivesTheTurnsItem() throws {
     var f = try depotFacts(asksNothing)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "go on"]))
     f.apply(event("idle", 4))
     f.apply(event("reconciled", 5, ["lastReply": .string(yesNoOffer)]))
@@ -524,12 +501,12 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    #expect(hasAsk(built))
+    #expect(fromTurn(built))
   }
 
   @Test func aReconciledCopyOfTheAnsweredReplyKeepsItAnswered() throws {
     var f = try depotFacts(yesNoOffer)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "Yes"]))
     f.apply(event("reconciled", 4, ["lastReply": .string(yesNoOffer)]))
     f.apply(event("idle", 5))
@@ -537,38 +514,36 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    #expect(!hasAsk(built))
+    #expect(built.source == .rule)
+    #expect(!hasAnswers(built))
   }
 
-  @Test func aCardItemGetsNoQuestion() throws {
+  @Test func aCardKeepsItsItem() throws {
     var f = try depotFacts(try replyFixture("rule-hides-question"))
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.cards = facts(permissionTurn()).cards
     try #require(!f.cards.isEmpty)
     try #require(!f.turnRunning)
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    try #require(built.source == .card)
-    #expect(!hasAsk(built))
+    #expect(built.source == .card)
     #expect(built.options.map(\.label) == ["Allow", "Deny"])
   }
 
-  @Test func aSessionCardGetsNoQuestion() throws {
+  @Test func aSessionCardKeepsItsItem() throws {
     let f = facts([
       event("UserPromptSubmit", 0, ["prompt": "go"]), try summaryEvent(2, 1, sessionCard),
       stop(3, 2, try replyFixture("rule-hides-question")), try prEvent(4, depotPR()),
     ])
-    let v = try depotVerdict(f)
 
-    let built = try #require(Triage.item(f, v, kind: .work))
+    let built = try #require(Triage.item(f, Attention.evaluate(session(), f, now: 10), kind: .work))
 
-    try #require(built.source == .session)
-    #expect(!hasAsk(built))
-    #expect(!built.options.contains { $0.action == .send && ($0.message == "Yes" || $0.message == "No") })
+    #expect(built.source == .session)
+    #expect(!hasAnswers(built))
   }
 
-  @Test func theOperatorsReportItemGetsNoQuestion() throws {
+  @Test func theOperatorsReportItemKeepsItsItem() throws {
     let f = opRouted(
       operatorSession(),
       facts([
@@ -579,13 +554,12 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .operator))
 
-    try #require(built.source == .report)
-    #expect(!hasAsk(built))
+    #expect(built.source == .report)
     #expect(built.options.map(\.action) == [.reply])
   }
 
-  /// An overdue wait that sbd could not route gives the operator a held item, which takes no reply question.
-  @Test func theOperatorsHeldWaitItemGetsNoQuestion() throws {
+  /// An overdue wait that sbd could not route gives the operator a held item, which the reply's ask does not replace.
+  @Test func theOperatorsHeldWaitItemKeepsItsItem() throws {
     let s = operatorSession(waits: [overdueWait])
     let f = opRouted(s, facts([opPrompt(1, "hello"), stop(2, 2, try replyFixture("rule-hides-question"))]))
     let v = opVerdict(s, f)
@@ -593,12 +567,12 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .operator))
 
-    try #require(built.source == .report)
-    #expect(!hasAsk(built))
+    #expect(built.source == .report)
     #expect(built.options.isEmpty)
   }
 
-  @Test func aFailedRemovalGetsNoQuestion() throws {
+  /// A failed removal's item offers Retry and Keep, so the reply's ask does not replace it.
+  @Test func aFailedRemovalKeepsTheRuleItem() throws {
     var s = session()
     var removal = Removal(requested: 0, notBefore: 0, worktree: true, branch: true, remoteBranch: false, resolve: [])
     removal.state = .failed
@@ -610,13 +584,13 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    try #require(built.source == .rule)
-    #expect(!hasAsk(built))
+    #expect(built.source == .rule)
+    #expect(!hasAnswers(built))
     #expect(built.options == v.options)
   }
 
-  /// A due pause's item is about the pause, so claude's last reply before the pause adds no question to it.
-  @Test func aDuePauseGetsNoQuestion() throws {
+  /// A due pause's item is about the pause, so claude's last reply before the pause does not replace it.
+  @Test func aDuePauseKeepsItsItem() throws {
     let s = pausedSession(pauseOf(reason: "waiting on the deploy", remindAt: 5, remindAfter: 5 * Attention.dayMs))
     let f = try depotFacts(try replyFixture("rule-hides-question"))
     let v = Attention.evaluate(s, f, now: 10)
@@ -624,7 +598,8 @@ private let decision = PendingDecision(
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
-    #expect(!hasAsk(built))
+    #expect(!fromTurn(built))
+    #expect(!hasAnswers(built))
   }
 
   /// Risk 4 of the plan: a due pause must not start a triage summary, which would call a model.
@@ -638,57 +613,7 @@ private let decision = PendingDecision(
   }
 }
 
-// MARK: Options that the rule already has
-
-@Suite struct TriageReplyExistingOptions {
-  static let fix = TriageOption(
-    label: "Fix the checks", action: .send, message: "Fix the failing Depot CI on #42.", recommended: true)
-
-  func built(_ options: [TriageOption]) throws -> TriageItem {
-    let f = try depotFacts(try replyFixture("rule-hides-question"))
-    let v = Verdict(state: .needsYou, reason: "fix Depot CI on #42: tests", options: options)
-    let built = try #require(Triage.item(f, v, kind: .work))
-    try #require(built.source == .rule)
-    return built
-  }
-
-  /// The guard matches the action and the message, not the label.
-  @Test func aRuleSendOptionWithYesAsItsMessageGetsNoSecondYes() throws {
-    let item = try built([Self.fix, TriageOption(label: "Go ahead", action: .send, message: "Yes")])
-
-    #expect(item.options.filter { $0.action == .send && $0.message == "Yes" }.count == 1)
-  }
-
-  @Test func aRuleSendOptionWithYesAsItsMessageBecomesTheMainOption() throws {
-    let item = try built([Self.fix, TriageOption(label: "Go ahead", action: .send, message: "Yes")])
-
-    #expect(item.primary?.label == "Go ahead")
-    #expect(item.options.filter(\.recommended).map(\.label) == ["Go ahead"])
-  }
-
-  @Test func aRuleSendOptionWithYesAsItsMessageStillGetsNo() throws {
-    let item = try built([Self.fix, TriageOption(label: "Go ahead", action: .send, message: "Yes")])
-
-    #expect(item.options.filter { $0.action == .send && $0.message == "No" }.count == 1)
-  }
-
-  @Test func aRuleSendOptionWithNoAsItsMessageGetsNoSecondNo() throws {
-    let item = try built([Self.fix, TriageOption(label: "Not now", action: .send, message: "No")])
-
-    #expect(item.options.filter { $0.action == .send && $0.message == "No" }.count == 1)
-    #expect(item.primary == yes)
-  }
-
-  /// An option labeled Yes that doesn't send "Yes" is another option, so the reply's Yes still joins.
-  @Test func aYesLabelOnAnotherActionStillGetsTheRepliesYes() throws {
-    let item = try built([Self.fix, TriageOption(label: "Yes", action: .done)])
-
-    #expect(item.options.contains(yes))
-    #expect(item.primary == yes)
-  }
-}
-
-// MARK: sbd's callout and the app's reply display agree
+// MARK: The item's source and the app's reply display agree
 
 @Suite struct TriageReplyParity {
   static let replies = [
@@ -702,33 +627,29 @@ private let decision = PendingDecision(
     sizedReply(characters: 1_201, ending: "Done."), sizedReply(lines: 21, ending: "Done."),
   ]
 
-  @Test(arguments: replies)
-  func theCalloutAppearsExactlyWhenTheShortReplyIsExpanded(_ text: String) throws {
-    let f = try depotFacts(text)
-    let built = try #require(Triage.item(f, try depotVerdict(f), kind: .work))
-    try #require(built.source == .rule)
+  @Test(arguments: replies + longReplies)
+  func theItemComesFromTheTurnExactlyWhenReplyAskFindsAnAsk(_ text: String) throws {
+    let (built, _) = try depotItem(text)
 
-    let p = Triage.replyPresentation(item: built, reply: f.lastReply ?? "", listOpen: false)
-
-    #expect(hasAsk(built) == (p == .expanded), "\(p)")
+    #expect(fromTurn(built) == (Triage.replyAsk(text) != nil), "\(built.source)")
   }
 
-  @Test(arguments: longReplies)
-  func theCalloutAppearsExactlyWhenALongReplyShowsAtAll(_ text: String) throws {
+  @Test(arguments: replies + longReplies)
+  func theRulesItemShowsNoReply(_ text: String) throws {
     let f = try depotFacts(text)
-    let built = try #require(Triage.item(f, try depotVerdict(f), kind: .work))
-    try #require(built.source == .rule)
+    let built = try #require(Triage.item(f, try depotRule(), kind: .work))
+    try #require(built.source == .rule || fromTurn(built))
 
     let p = Triage.replyPresentation(item: built, reply: f.lastReply ?? "", listOpen: false)
 
-    #expect(hasAsk(built) == (p == .collapsed), "\(p)")
+    if built.source == .rule { #expect(p == .none, "\(p)") }
   }
 
   /// A rule item built while a turn runs, such as an open prompt's, keeps the earlier turn's reply in `lastReply`.
   @Test func aRuleItemBuiltWhileATurnRunsShowsNoEarlierQuestion() throws {
     let text = try replyFixture("rule-hides-question")
     var f = try depotFacts(text)
-    let v = try depotVerdict(f)
+    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "watch CI"]))
     try #require(f.turnRunning)
     try #require(Triage.replyAsk(f.lastReply ?? "") != nil, "the earlier reply still asks")
@@ -736,16 +657,8 @@ private let decision = PendingDecision(
     let built = try #require(Triage.item(f, v, kind: .work))
     let p = Triage.replyPresentation(item: built, reply: f.lastReply ?? "", listOpen: false)
 
-    try #require(built.source == .rule)
-    #expect(!hasAsk(built))
+    #expect(built.source == .rule)
     #expect(p == .none)
-  }
-
-  @Test(arguments: replies + longReplies)
-  func theCalloutAppearsExactlyWhenReplyAskFindsAnAsk(_ text: String) throws {
-    let (built, _) = try depotItem(text)
-
-    #expect(hasAsk(built) == (Triage.replyAsk(text) != nil))
   }
 
   @Test(arguments: replies + longReplies)

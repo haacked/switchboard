@@ -14,6 +14,9 @@ private func session(branch: String? = start, kind: SessionKind = .work) -> Sess
   case .operator:
     s.isOperator = true
     s.manager = true
+  case .operatorChat:
+    s.operatorChat = true
+    s.manager = true
   }
   return s
 }

@@ -40,7 +40,6 @@ struct DecisionCard: View {
           if !item.callouts.isEmpty { callouts }
         }
         switch reply.presentation {
-        case .expanded: LastReplySection(text: reply.text, caption: "Latest reply")
         case .collapsed: ReplyDisclosure(text: reply.text).id(item.ref)
         case .none, .replacesSummary: EmptyView()
         }
@@ -84,8 +83,8 @@ struct DecisionCard: View {
     return BoardModel.operatorSession(in: sessions)
   }
 
-  /// What the Summary shows of the session's last reply. `presentation` reads the hook's `lastReply`, as sbd's
-  /// `addReplyAsk` does, and `text` is the transcript's text when it was read.
+  /// What the Summary shows of the session's last reply. `presentation` reads the hook's `lastReply`, and `text` is
+  /// the transcript's text when it was read.
   struct SummaryReply: Equatable {
     var presentation: ReplyPresentation
     var text: String
@@ -642,10 +641,9 @@ struct CaptionedSection<Content: View>: View {
 /// The session's last reply as Markdown, under a caption.
 struct LastReplySection: View {
   let text: String
-  var caption = "Last reply"
 
   var body: some View {
-    CaptionedSection(caption: caption) { MarkdownView(text: text) }
+    CaptionedSection(caption: "Last reply") { MarkdownView(text: text) }
   }
 }
 

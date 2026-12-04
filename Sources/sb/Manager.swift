@@ -41,7 +41,7 @@ func manager(_ a: Args) {
     if let name = a.values["--name"] { args["name"] = .string(name) }
     if let servers = a.values["--mcp"] {
       // A conversation that read injected instructions could otherwise start one with wider servers.
-      refuseInsideClaudeCode(
+      refuseInsideAgent(
         "manager new --mcp needs the user, so it doesn't run inside Claude Code. Call the request_mcp_server tool instead"
       )
       args["mcp"] =
@@ -80,7 +80,7 @@ func printConversations(_ result: JSON) {
 /// `sb manager end <conv> [--drop <id>]… [--new [--name N]]`, or `sb chat <project> --end <conv> …` with `group` in
 /// `scope`. Only the user ends a conversation, so it refuses inside Claude Code, and sbd refuses a session caller.
 func endConversation(_ a: Args, _ ref: String, scope: [String: JSON] = [:], command: String) {
-  refuseInsideClaudeCode(
+  refuseInsideAgent(
     "only the user ends a conversation, so \(command) doesn't run inside Claude Code. Run it from a terminal")
   var args = callerArg.merging(scope) { $1 }
   args["session"] = .string(ref)
@@ -128,7 +128,7 @@ func modelCommand(_ a: Args, _ words: [String], _ who: String, runs: String, swi
   if let model = words.first {
     guard words.count == 1 else { die("\(who) model takes one model name") }
     // A conversation that read injected instructions could otherwise move sessions to a pricier model.
-    refuseInsideClaudeCode("\(who) model <name> needs the user, so it doesn't run inside Claude Code")
+    refuseInsideAgent("\(who) model <name> needs the user, so it doesn't run inside Claude Code")
     args["model"] = .string(model)
   }
   guard let result = resultUnlessJSON(a, "\(who)-model", args) else { return }
@@ -169,7 +169,7 @@ private func managerMCP(_ a: Args, _ words: [String]) {
   if a.switches.contains("--none") { args["none"] = true }
   // A conversation that read injected instructions could otherwise widen its own servers.
   if args["add"] != nil || args["all"] != nil {
-    refuseInsideClaudeCode(
+    refuseInsideAgent(
       "manager mcp add and --all need the user's approval, so they don't run inside Claude Code. Call the request_mcp_server tool instead"
     )
   }

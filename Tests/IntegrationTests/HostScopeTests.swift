@@ -382,7 +382,7 @@ private let otherDestination = "haacked@other.local"
     "manager-ls", "manager-mcp",
     "manager-model", "manager-skills", "chat",
     "chat-log", "chat-ls", "slash-commands", "removed-ls", "manager-pin", "manager-end", "manager-hint", "item-context",
-    "manager-mcp-request", "operator",
+    "manager-mcp-request", "operator", "operator-chat",
     "operator-report", "operator-reports", "quick-ask", "ref-details", "pause", "snooze", "unsnooze", "highlight",
     "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",

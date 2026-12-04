@@ -21,6 +21,8 @@ struct HoverCardContent: Equatable {
   var state: AttentionState?
   /// Set only for a session link's card.
   var id: String?
+  /// The index in `details` of the line that names a Codex session's agent. A Claude session's card names no agent.
+  var agentLine: Int?
 
   /// The account appears only when the session records an account other than
   /// `activeAccount`. A session without a recorded account runs under sbd's
@@ -32,19 +34,20 @@ struct HoverCardContent: Equatable {
     let issues = s.issues ?? []
     let meta = [
       s.groupName,
+      s.runningAgent == .claude ? nil : s.runningAgent.displayName,
       s.account.flatMap {
         ClaudeAccount.normalize($0) == ClaudeAccount.normalize(activeAccount)
           ? nil : "\(Account.name(ofFolder: $0)) account"
       },
       s.waitsToStart || s.lastActivity <= 0 ? nil : "active \(ago(s.lastActivity, now: now)) ago",
     ]
-    details = [
+    let head = [
       Self.joined([repo, branch]),
       issues.count > 1 ? "Issues " + issues.map { $0.label(from: s.pr?.repo) }.joined(separator: ", ") : nil,
-      Self.joined(meta),
-      Self.artifacts(s.artifacts ?? []),
-      Self.links(s.links ?? []),
     ].compactMap { $0 }
+    details =
+      head + [Self.joined(meta), Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])].compactMap { $0 }
+    agentLine = s.runningAgent == .claude ? nil : head.count
     pr = s.pr.map { PRChip(text: $0.line, status: $0.status) }
     summary = Self.summary(s, names: names)
   }

@@ -72,13 +72,25 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
+  /// The last launch whose claude refused to resume for Code Mode. sbd reads a launch's refusal once.
+  public var codeModeRefusedLaunch: Int64?
+  /// Where claude found Code Mode off when it refused a resume that already had Code Mode on, since the last launch.
+  public var codeModeRefusal: CodeModeRefusal?
+  /// Whether the last launch's agent took a prompt and reported no SessionStart, so it runs none of sbd's hooks, as
+  /// `hooks-missing` records. The next launch and the next SessionStart clear it.
+  public var hooksMissing = false
+  /// Whether more than one Codex thread could be the session's, so sbd adopted none, as `thread-ambiguous`
+  /// records. The next launch, the next SessionStart, and `thread-adopted` clear it.
+  public var threadAmbiguous = false
   /// Whether the main session sent any hook since the last launch. Claude
   /// sends none while the trust dialog shows.
   public var hookSinceLaunch = false
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
-  /// `requeued` clears it, and so does `trust_closed`, because both move the message to the queue.
+  /// `requeued` clears it, and so does `trust_closed`, because both move the message to the queue. For a Codex
+  /// session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the prompt's turn
+  /// ended.
   public var promptOnItsWaySince: Int64?
 
   /// How long a prompt that sbd passed at launch counts as pending when claude takes none. Past it, the session
@@ -178,6 +190,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The model's summary of the PR for the merge card, from the last
   /// `mergeBrief` event that has one. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var mergeBrief: Box<MergeBrief>?
+  /// The model's TL;DR of a card's plan, from the last `planBrief` event that has one. The box keeps
+  /// `SessionFacts` small enough for the server threads' stacks.
+  public var planBrief: Box<PlanBrief>?
   /// When sbd called the model for a summary, within the last hour.
   public var summaryCalls: [Int64] = []
   /// When the user last sent the session a prompt or answered its card, or 0.
@@ -302,6 +317,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// claude did not send. A refusal in the pane sends no hook, so
   /// `dialog_closed` and `card_closed` can be the only record of the answer.
   static let activityKinds = Set(hookKinds).union([
+    "Interrupt",
     "created", "imported", "followup", "started", "resumed", "followup-started", "sent", "answered",
     "dialog_closed", "card_closed", "wait", "wait-cleared", "note", "note-removed", "note-resolved", "done", "undone",
     "account-moved", "account-move-skipped", "idle", "ack", "unack",
@@ -336,13 +352,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "SessionStart":
       live = true
       lastStart = event.t
+      hooksMissing = false
+      threadAmbiguous = false
       if promptOnItsWaySince != nil { promptOnItsWaySince = event.t }
       transcriptPath = d["transcript_path"]?.string
     case "running":
       live = true
     case "account-moved":
       transcriptPath = nil
-    case OperatorReset.event:
+    case ConversationReset.event:
       transcriptPath = nil
       turnsSinceReset = 0
       conversationStarted = event.t
@@ -352,9 +370,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       docket.apply(d)
     case "started", "resumed":
       lastLaunch = event.t
+      hooksMissing = false
+      threadAmbiguous = false
       lastLaunchPrompt = d["prompt"]?.string
       lastResumeTrigger = event.kind == "resumed" ? d["trigger"]?.string.flatMap(LaunchTrigger.init) : nil
       exitedAtTrust = false
+      codeModeRefusal = nil
       hookSinceLaunch = false
       promptOnItsWaySince =
         lastLaunchPrompt.map { !$0.isEmpty && !SlashCommand.isBuiltIn(prompt: $0) } == true ? event.t : nil
@@ -367,6 +388,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       userPromptSinceReply = nil
       // A reply means that the user sent a prompt before it.
       if d["hasReplies"]?.bool == true { prompts = max(prompts, 1) }
+    case "code_mode_refused":
+      codeModeRefusedLaunch = d["launch"]?.int.map(Int64.init)
+      if d["retry"]?.bool == false { codeModeRefusal = d["cause"]?.string.flatMap { CodeModeRefusal(rawValue: $0) } }
     case "job":
       let count = d["count"]?.int ?? 0
       if count == 0, jobs > 0 { jobsEndedAt = event.t }
@@ -379,7 +403,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       subagents = []
     case "pasting":
       if !SlashCommand.isBuiltIn(prompt: d["text"]?.string ?? "") { promptOnItsWaySince = event.t }
-    case "requeued":
+    case "requeued", "rollout-turn-ended":
       promptOnItsWaySince = nil
     case "UserPromptSubmit":
       promptOnItsWaySince = nil
@@ -400,7 +424,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if d["tool_input"]?["run_in_background"]?.bool != true {
         runningTool = call
       }
-    case "PermissionRequest" where !fromSubagent:
+    case "PermissionRequest" where !fromSubagent && d[Card.releasedKey] == nil:
       let call = Attention.call(tool, d, event.t)
       if tool == "AskUserQuestion" {
         if openQuestion == nil { openQuestion = call }
@@ -441,10 +465,26 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastReply = d["last_assistant_message"]?.string
       promptSinceReply = false
       userPromptSinceReply = nil
-    case "StopFailure", "idle":
+    case "hooks-missing":
+      hooksMissing = true
+    case "thread-ambiguous":
+      threadAmbiguous = true
+    case "thread-adopted":
+      threadAmbiguous = false
+      transcriptPath = d["transcript_path"]?.string
+    case "action-required":
+      // Codex's pane title shows its own approval dialog, which sends no hook.
+      if d["shown"]?.bool == true {
+        if openPermission == nil && openQuestion == nil {
+          openPermission = ToolCall(tool: Attention.notificationPromptTool, summary: "a prompt", since: event.t)
+        }
+      } else if openPermission?.tool == Attention.notificationPromptTool {
+        openPermission = nil
+      }
+    case "StopFailure", "idle", "Interrupt":
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
-      // idle. `applyTurnFailure` keeps the error.
+      // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
       endTurn()
     case "skill_blocked":
       // Claude Code sends no Stop after it blocks a prompt. A subagent's blocked call leaves the main call running.
@@ -520,6 +560,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     applyCards(event, userPrompt: userPrompt)
     applyTriage(event)
     applyMergeBrief(event)
+    applyPlanBrief(event)
     let turnEnded = turnWasRunning && !turnRunning
     applyDecisions(event, turnEnded: turnEnded)
     applyDraftReplies(event)
@@ -654,6 +695,12 @@ public struct Verdict: Equatable, Sendable {
   public var fromOperator = false
   /// True for the Needs you of a turn that a failed login stopped. An acknowledgment does not move it to Waiting.
   public var loginFailed = false
+  /// The verdicts of the rules that a reply which asks something leads, in the order of `Attention.holds`. Each adds
+  /// a callout and its button to the reply's item.
+  public var also: [Verdict] = []
+  /// The kinds of the holds that the item shows: the lead's, then those in `also`. nil for a verdict that no hold
+  /// gave. An acknowledgment matches them in place of the reason.
+  public var holdKinds: [Hold.Kind]?
 
   public static func == (a: Verdict, b: Verdict) -> Bool { a.state == b.state && a.reason == b.reason }
 }
@@ -670,6 +717,8 @@ public enum ReplyKind: Equatable, Sendable {
     return false
   }
 
+  var holdKind: Hold.Kind { isQuestion ? .question : .offer }
+
   /// The question or the offer, or nil for `other`.
   var ask: String? {
     switch self {
@@ -684,7 +733,7 @@ public enum ReplyKind: Equatable, Sendable {
 /// and the GitHub poller provide. Their only CI rule is a failed Depot job, and
 /// they have no rule for a PR that Trunk's queue holds.
 public enum Attention {
-  static let notificationPromptTool = "prompt"
+  public static let notificationPromptTool = "prompt"
   public static let dayMs: Int64 = 24 * 3600 * 1000
   public static let staleAfterMs: Int64 = 2 * dayMs
   /// A subagent with no event for this long is taken to have lost its
@@ -765,7 +814,12 @@ public enum Attention {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
     if facts.exitedAtTrust { return trustExitVerdict }
+    if let v = codeModeRefusalVerdict(session, facts) { return v }
     if let v = openPromptVerdict(facts) { return v }
+    if facts.threadAmbiguous {
+      return Verdict(state: .needsYou, reason: "can't tell which Codex thread is this session's")
+    }
+    if facts.hooksMissing { return Verdict(state: .needsYou, reason: "codex runs none of Switchboard's hooks") }
     if let held = facts.heldAsk {
       // A clarifying turn would read Working and then take its reply's state, which would drop the Inbox item,
       // fire a banner, and notify the parent.
@@ -801,6 +855,16 @@ public enum Attention {
   ) -> Verdict {
     holds(session, facts, now: now, stateOf: stateOf).lazy.compactMap(\.verdict).first
       ?? replyVerdict(facts.lastReply ?? "")
+  }
+
+  /// Needs you with the reason when claude refused a resume that already had Code Mode on. A host session's claude
+  /// uses `~/.claude` there.
+  static func codeModeRefusalVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
+    guard let refusal = facts.codeModeRefusal else { return nil }
+    let folder = (session.host == nil ? session.claudeConfigDir : nil) ?? ClaudeAccount.defaultFolder
+    let reason = refusal.reason(account: ClaudeAccount(folder: folder))
+    // The Inbox item shows only a short title of the reason above the last reply, so the summary carries all of it.
+    return Verdict(state: .needsYou, reason: reason, summary: reason + ".")
   }
 
   static let trustExitVerdict = Verdict(

@@ -40,6 +40,9 @@ func session(_ id: String, _ kind: SessionKind) -> Session {
   case .operator:
     s.manager = true
     s.isOperator = true
+  case .operatorChat:
+    s.manager = true
+    s.operatorChat = true
   case .chat: s.chat = "Flags"
   case .work: break
   }

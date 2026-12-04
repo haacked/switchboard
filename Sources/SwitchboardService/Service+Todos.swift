@@ -82,8 +82,10 @@ extension Service {
   /// What deleting the session writes. Both `forgetSession` and the `rm`
   /// path's `checkDeletable` get it here, so the check runs the statements
   /// that the delete runs. A session with artifacts whose artifact group
-  /// exists adds them to that group's kept rows. It throws as `checkTodos`
-  /// does. It runs on the state queue.
+  /// exists adds them to that group's kept rows. A session with a PostHog
+  /// claim marks the claim's record for release with the session's PR, so a
+  /// store that can't save the record refuses the delete. It throws as
+  /// `checkTodos` does. It runs on the state queue.
   func removal(_ id: String, resolving: Set<String>) throws -> SessionRemoval {
     let todos = try checkTodos(id, resolving: resolving)
     guard let entry = entries[id] else { throw APIError("no session \(id)") }
@@ -91,7 +93,8 @@ extension Service {
     let group =
       entry.facts.artifacts.isEmpty
       ? nil : artifactGroup(of: session).flatMap { groups[$0] }.map { keepingArtifacts(of: [entry], in: $0) }
-    return SessionRemoval(id: id, name: session.name, todos: todos, host: session.host, group: group)
+    let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
+    return SessionRemoval(id: id, name: session.name, todos: todos, host: session.host, group: group, claim: claim)
   }
 
   /// Deletes a session record. It refuses unless `resolving` names exactly
@@ -117,9 +120,11 @@ extension Service {
     let removed = entries[id]?.facts.pr?.state == .merged ? summary(id) : nil
     let record = try removal(id, resolving: resolving)
     try store.delete(session: record)
+    waitAtGate("hold-selfdriving-removed")
     if let group = record.group { groups[group.id] = group }
     removedNames[id] = session.name
     if let removed { markAddressedIssues(removed) }
+    if let claim = record.claim { selfDrivingClaims?.releaseRemoved(claim) }
     entries[id] = nil
     forgetChild(id)
     slashListings[id] = nil

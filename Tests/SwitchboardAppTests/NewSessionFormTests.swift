@@ -221,109 +221,99 @@ import Testing
     #expect(request.parent == nil)
   }
 
-  // MARK: The repository that a spawned prompt names
+  // MARK: Plan mode on a Codex account
 
-  static let switchboard = KnownRepo(path: "/Users/me/dev/switchboard", name: "haacked/switchboard", used: 10)
+  static let claudeWork = "/Users/me/.claude-work"
+  static let codexWork = "/Users/me/.codex-work"
+  /// The active Claude account and a Codex account.
+  static let accounts = [
+    AccountInfo(name: "work", folder: claudeWork, active: true, sessions: 1),
+    AccountInfo(name: "codex-work", folder: codexWork, active: false, sessions: 1, agent: .codex),
+  ]
 
-  /// The request of "Spawn a session with this" for the prompt, from conversation `m`.
-  static func spawn(_ prompt: String, group: String? = nil) -> NewSessionView.Form {
-    NewSessionView.Form(
-      request: NewSessionRequest(group: group, prompt: prompt, parent: "m", fromOffer: true))
+  /// One way that the sheet's choices decide the account that the session runs on. sbd takes the group's account
+  /// first, then the chosen one, then the parent's, then the active one, which is always a Claude account.
+  struct AccountShape: Sendable, CustomTestStringConvertible {
+    var label: String
+    /// The Account picker's folder, or empty for the default.
+    var picked: String = ""
+    /// The group's account when the sheet has a group. A group with nil runs on no account of its own.
+    var group: String?? = .none
+    /// The account and agent of the session that starts this one.
+    var parent: Agent?
+    var refused: Bool
+    var testDescription: String { label }
   }
 
-  @Test func aSpawnedPromptThatNamesNoRepoSelectsNone() {
-    let repos = [Self.alpha, Self.beta]
-    #expect(KnownRepos.preferred(repos, group: nil, sessions: []) == Self.alpha)
-    let form = Self.spawn("/go Fix the cache bug.")
+  static let accountShapes: [AccountShape] = [
+    AccountShape(label: "Codex picked", picked: codexWork, refused: true),
+    AccountShape(label: "Codex picked in a group with no account", picked: codexWork, group: .some(nil), refused: true),
+    AccountShape(label: "a group on Codex with no pick", group: codexWork, refused: true),
+    AccountShape(
+      label: "a group on Codex with a stale Claude pick", picked: claudeWork, group: codexWork, refused: true),
+    AccountShape(
+      label: "a stale Codex pick in a group on Claude", picked: codexWork, group: claudeWork, refused: false),
+    AccountShape(label: "a group on Codex with a Claude parent", group: codexWork, parent: .claude, refused: true),
+    AccountShape(label: "a Codex parent with no pick", parent: .codex, refused: true),
+    AccountShape(label: "a Codex parent with Claude picked", picked: claudeWork, parent: .codex, refused: false),
+    AccountShape(label: "a Claude parent with Codex picked", picked: codexWork, parent: .claude, refused: true),
+    AccountShape(label: "a Codex parent in a group on Claude", group: claudeWork, parent: .codex, refused: false),
+    AccountShape(label: "the active account", refused: false),
+    AccountShape(label: "Claude picked", picked: claudeWork, refused: false),
+  ]
 
-    form.offer(repos)
-
-    #expect(form.repo == nil)
+  /// A session on the account of `agent` that starts the new session.
+  static func parent(_ agent: Agent) -> SessionSummary {
+    var s = needsItem("p")
+    s.account = agent == .codex ? codexWork : claudeWork
+    s.agent = agent
+    return s
   }
 
-  @Test func aSpawnedPromptThatNamesNoRepoSelectsNoneForAGroup() {
-    let sessions = [Self.member(Self.beta.path), Self.member(Self.beta.path)]
-    #expect(KnownRepos.preferred([Self.alpha, Self.beta], group: "g1", sessions: sessions) == Self.beta)
-    let form = Self.spawn("/go Fix the cache bug.", group: "g1")
-
-    form.offer([Self.alpha, Self.beta], sessions: sessions)
-
-    #expect(form.repo == nil)
+  /// A form with a repository, plan mode on, and the shape's choices, with the groups and the parent it needs.
+  static func planModeForm(_ shape: AccountShape) -> (NewSessionView.Form, [GroupSummary], SessionSummary?) {
+    let form = NewSessionView.Form(group: shape.group == nil ? nil : "g1", parent: shape.parent == nil ? nil : "p")
+    form.pick(alpha)
+    form.account = shape.picked
+    form.planMode = true
+    let groups = shape.group.map { [group("g1", account: $0)] } ?? []
+    return (form, groups, shape.parent.map(parent))
   }
 
-  @Test func aSpawnedPromptThatNamesNoRepoSelectsNoneAfterAGroupChange() {
-    let form = Self.spawn("/go Fix the cache bug.")
-    form.offer([Self.alpha, Self.beta], sessions: [Self.member(Self.beta.path)])
+  /// No flag starts Codex in plan mode, so sbd refuses it (H11), and the sheet turns Start off first.
+  @Test(arguments: accountShapes)
+  func newSessionPlanModeStartsOnlyOnAClaudeAccount(_ shape: AccountShape) {
+    let (form, groups, parent) = Self.planModeForm(shape)
 
-    form.choose(group: "g1")
+    let refusal = form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent)
 
-    #expect(form.repo == nil)
+    #expect((refusal != nil) == shape.refused)
   }
 
-  @Test func aSpawnedPromptThatNamesAKnownRepoSelectsIt() {
-    let form = Self.spawn("/go In haacked/switchboard, fix the cache bug.")
+  @Test func newSessionPlanModeRefusalSaysCodexHasNoPlanMode() throws {
+    let (form, groups, parent) = Self.planModeForm(
+      AccountShape(label: "Codex picked", picked: Self.codexWork, refused: true))
 
-    form.offer([Self.alpha, Self.switchboard])
+    let refusal = try #require(form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent))
 
-    #expect(form.repo == Self.switchboard)
+    #expect(refusal.contains("Codex"))
+    #expect(refusal.localizedCaseInsensitiveContains("plan mode"))
   }
 
-  @Test func aSpawnedPromptThatNamesAPathInsideAKnownRepoSelectsIt() {
-    let form = Self.spawn("/go Fix the bug that /Users/me/dev/switchboard/docs/bug.md describes.")
+  @Test(arguments: accountShapes)
+  func newSessionWithoutPlanModeStartsOnEveryAccount(_ shape: AccountShape) {
+    let (form, groups, parent) = Self.planModeForm(shape)
+    form.planMode = false
 
-    form.offer([Self.alpha, Self.switchboard])
-
-    #expect(form.repo == Self.switchboard)
+    #expect(form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
   }
 
-  @Test func aSpawnedPromptThatNamesAnUnknownRepoSelectsNone() {
-    let form = Self.spawn("/go In acme/widgets, fix the cache bug.")
-
-    form.offer([Self.alpha, Self.switchboard])
-
-    #expect(form.repo == nil)
-  }
-
-  /// The sheet first offers the list kept from its last opening, which may not hold the named repository yet.
-  @Test func sbdsListSelectsTheNamedRepoThatTheKeptListLacked() {
-    let form = Self.spawn("/go In haacked/switchboard, fix the cache bug.")
-
-    form.offer([Self.alpha])
-    #expect(form.repo == nil)
-    form.offer([Self.alpha, Self.switchboard])
-
-    #expect(form.repo == Self.switchboard)
-  }
-
-  @Test func aSpawnedPromptKeepsTheRepoThatTheUserPicked() {
-    let form = Self.spawn("/go In haacked/switchboard, fix the cache bug.")
-    form.offer([Self.alpha, Self.switchboard])
-
+  /// A Codex account is a choice like any other, so Start sends it.
+  @Test func newSessionRequestSendsAPickedCodexAccount() throws {
+    let form = NewSessionView.Form()
     form.pick(Self.alpha)
-    form.offer([Self.switchboard, Self.alpha])
+    form.account = Self.codexWork
 
-    #expect(form.repo == Self.alpha)
-  }
-
-  @Test func aSpawnedFormClearsTheConversationsDraftOfThePrompt() throws {
-    let clears = try #require(Self.spawn("/go Fix the cache bug.").clearsDraft)
-
-    #expect(clears.session == "m")
-    #expect(clears.text == "/go Fix the cache bug.")
-  }
-
-  @Test func aPlainFormClearsNoDraft() {
-    #expect(NewSessionView.Form(parent: "m").clearsDraft == nil)
-  }
-
-  @Test func theSpawnedRequestCarriesThePromptAndTheConversation() throws {
-    let form = Self.spawn("/go Fix the cache bug.")
-    form.offer([Self.alpha])
-    form.pick(Self.alpha)
-
-    let request = try #require(form.request(worktree: false, groups: []))
-
-    #expect(request.prompt == "/go Fix the cache bug.")
-    #expect(request.parent == "m")
+    #expect(try #require(form.request(worktree: false, groups: [])).account == Self.codexWork)
   }
 }

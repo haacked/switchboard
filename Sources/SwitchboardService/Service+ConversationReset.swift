@@ -2,25 +2,39 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
-  /// Starts a fresh operator conversation when `OperatorReset.due` says so and nothing in flight needs the current
-  /// one. A running claude must be quiet, and sbd stops it. Once claude has exited, sbd gives the operator a new
-  /// Claude session id and launches nothing. The next message then starts claude with `--session-id` on the new id.
-  /// A message that arrives first keeps the old conversation until the next quiet tick. It runs on the state queue.
+  /// Starts a fresh operator conversation when `ConversationReset.due` says so for the `operator` settings. It runs
+  /// on the state queue.
   func rotateOperatorIfDue(now: Int64) {
-    guard let id = operatorID(quiet: true), let e = entries[id], e.session.host == nil, e.facts.turnsSinceReset > 0,
-      OperatorReset.blocker(waits: e.session.waits ?? [], facts: e.facts) == nil,
+    guard let id = operatorID(quiet: true) else { return }
+    resetConversation(id, now: now, viewBlocks: true) { e in
+      let settings = tickOperatorSettings()
+      return ConversationReset.due(
+        e.facts, created: e.session.created, now: now, maxTurns: settings.maxTurns,
+        resetEverySeconds: settings.resetEverySeconds)
+    }
+  }
+
+  /// Starts a fresh conversation for the session `id` when `due` says so and nothing in flight needs the current
+  /// one. A running claude must be quiet, and sbd stops it. When `viewBlocks` is true, a terminal that shows the
+  /// session keeps claude running. Once claude has exited, sbd gives the session a new Claude session id and launches
+  /// nothing. The next message then starts claude with `--session-id` on the new id. A message that arrives first
+  /// keeps the old conversation until the next quiet tick. It runs on the state queue.
+  func resetConversation(_ id: String, now: Int64, viewBlocks: Bool, due: (Entry) -> Bool) {
+    guard let e = entries[id], e.session.host == nil, e.facts.turnsSinceReset > 0,
+      ConversationReset.blocker(waits: e.session.waits ?? [], facts: e.facts) == nil,
       canTakeNotice(e, now: now), e.pending.isEmpty, e.mcpRelaunch == nil, e.resumeLaunch == nil
     else { return }
-    guard OperatorReset.due(e.facts, created: e.session.created, now: now, settings: tickOperatorSettings())
-    else { return }
+    guard due(e) else { return }
     switch claudeState(id) {
     case .running(let pid):
       let jobs = backgroundJobs(pid, in: processes(of: id))
+      var input = stopInput(e, jobs: jobs, now: now)
+      if !viewBlocks { input.attached = false }
       // A job's process exits shortly before claude starts the turn that reports it.
-      guard stopPolicy.isQuiet(stopInput(e, jobs: jobs, now: now)), e.facts.subagents.isEmpty, !e.facts.exiting,
+      guard stopPolicy.isQuiet(input), e.facts.subagents.isEmpty, !e.facts.exiting,
         now - e.lastJobSeen >= StopPolicy.capJobGraceMs
       else { return }
-      logFailure("can't stop the operator \(id) for a fresh conversation") {
+      logFailure("can't stop \(id) for a fresh conversation") {
         try stop(id, reason: "its conversation restarts")
       }
     case .stopped:
@@ -31,7 +45,7 @@ extension Service {
         try store.save(session)
         do {
           try recordStored(
-            id, OperatorReset.event,
+            id, ConversationReset.event,
             [
               "from": .string(e.session.claudeSessionId), "to": .string(session.claudeSessionId),
               "turns": .number(Double(e.facts.turnsSinceReset)),
@@ -41,7 +55,7 @@ extension Service {
           throw error
         }
       } catch {
-        logLine("can't start a fresh conversation for the operator \(id): \(error)")
+        logLine("can't start a fresh conversation for \(id): \(error)")
         return
       }
       entries[id]?.session = session

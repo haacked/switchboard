@@ -471,4 +471,37 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: sbd.home.attachmentsFolder(s.id)))
     #expect(try Data(contentsOf: URL(fileURLWithPath: original)) == Self.png)
   }
+
+  // MARK: Reserved names
+
+  private func operators(_ sbd: Instance) throws -> [SessionSummary] {
+    try sbd.client.call("ls", as: [SessionSummary].self).filter { $0.kind == .operator }
+  }
+
+  /// A reserved name means its kind's session. A send with images creates Follow-through as a text send does.
+  @Test func anImageSentToFollowThroughByNameCreatesIt() throws {
+    let sbd = try Instance()
+    let original = try picture(sbd, "shot.png")
+
+    let r = try sbd.run(["send", Manager.operatorName, "--image", original, "watch"])
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    let op = try #require(try operators(sbd).first)
+    #expect(op.name == Manager.operatorName)
+    #expect(copies(sbd, op.id).count == 1)
+  }
+
+  /// Only the user writes to the Operator chat. sbd refuses a Claude's images to it before it creates the chat.
+  @Test func aConversationsImageToTheOperatorChatIsRefusedAndCreatesNoChat() throws {
+    let sbd = try Instance()
+    let c = try idleConversation(sbd)
+    let original = try picture(sbd, "shot.png")
+
+    let r = try sbd.run(["send", Manager.operatorChatName, "--image", original, "look"], env: inside(c.id))
+
+    #expect(r.status != 0, Comment(rawValue: r.stdout))
+    #expect(r.stderr.contains("sb send \(Manager.operatorName)"), Comment(rawValue: r.stderr))
+    let chats = try sbd.client.call("ls", as: [SessionSummary].self).filter { $0.kind == .operatorChat }
+    #expect(chats.isEmpty)
+  }
 }

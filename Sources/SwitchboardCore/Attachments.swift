@@ -111,10 +111,30 @@ public enum Attachments {
     return out as Data
   }
 
-  /// The text, then a line of the paths. A space in a path is escaped, as a
-  /// terminal escapes a dropped file's path.
+  /// The path with a backslash before each shell special ASCII character and each whitespace character, as a
+  /// terminal escapes a dropped file's path. Claude Code, a shell, and `split` all read it back as the path when the
+  /// path holds no control character. sbd names its copies without them. A terminal drop refuses them.
+  public static func escapedPath(_ path: String) -> String {
+    var out = String.UnicodeScalarView()
+    for scalar in path.unicodeScalars {
+      if escapes(scalar) { out.append("\\") }
+      out.append(scalar)
+    }
+    return String(out)
+  }
+
+  private static let shellSpecials = Set(##" !"#$&'()*;<>?[\]^`{|}~"##.unicodeScalars)
+  /// Claude Code keeps a backslash before a character that JavaScript's `.` does not match. A shell drops a
+  /// backslash and a new line together.
+  private static let lineTerminators: Set<Unicode.Scalar> = ["\n", "\r", "\u{2028}", "\u{2029}"]
+
+  private static func escapes(_ scalar: Unicode.Scalar) -> Bool {
+    shellSpecials.contains(scalar) || (scalar.properties.isWhitespace && !lineTerminators.contains(scalar))
+  }
+
+  /// The text, then a line of the paths, each escaped by `escapedPath` and separated by a space.
   public static func message(text: String, paths: [String]) -> String {
-    let line = paths.map { $0.replacingOccurrences(of: " ", with: "\\ ") }.joined(separator: " ")
+    let line = paths.map(escapedPath).joined(separator: " ")
     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if line.isEmpty { return text }
     return text.isEmpty ? line : "\(text)\n\(line)"
@@ -133,24 +153,24 @@ public enum Attachments {
   }
 
   /// Splits the line at each space that no backslash escapes.
-  private static func unescapedPaths(_ line: String) -> [String] {
+  static func unescapedPaths(_ line: String) -> [String] {
     var paths: [String] = []
-    var current = ""
+    var current = String.UnicodeScalarView()
     var escaped = false
-    for c in line {
+    for c in line.unicodeScalars {
       if escaped {
         current.append(c)
         escaped = false
       } else if c == "\\" {
         escaped = true
       } else if c == " " {
-        if !current.isEmpty { paths.append(current) }
-        current = ""
+        if !current.isEmpty { paths.append(String(current)) }
+        current.removeAll()
       } else {
         current.append(c)
       }
     }
-    if !current.isEmpty { paths.append(current) }
+    if !current.isEmpty { paths.append(String(current)) }
     return paths
   }
 }

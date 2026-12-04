@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Takes files dropped anywhere on the message field. AppKit gives a drag to the frontmost view that registered
 /// one of its types. SwiftUI does not keep this view's AppKit host in front of the text field's host. A text
@@ -10,8 +9,9 @@ import UniformTypeIdentifiers
 /// on each edit, so the view removes them again after each SwiftUI update. Clicks pass through this view.
 struct FileDropTarget: NSViewRepresentable {
   @Binding var isTargeted: Bool
-  /// Attaches the files and returns the ones it left out.
-  let drop: ([URL]) -> [URL]
+  /// Attaches the files and returns the ones it left out. It also gets an entry for each promised image that didn't
+  /// arrive: the image's name, or nil when its name is unknown.
+  let drop: (_ files: [URL], _ missing: [String?]) -> [URL]
 
   func makeNSView(context: Context) -> DropView { DropView() }
 
@@ -24,15 +24,9 @@ struct FileDropTarget: NSViewRepresentable {
   static func dismantleNSView(_ view: DropView, coordinator: ()) { view.releaseFieldEditor() }
 
   final class DropView: NSView {
-    var drop: ([URL]) -> [URL] = { _ in [] }
+    var drop: (_ files: [URL], _ missing: [String?]) -> [URL] = { _, _ in [] }
     var targeted: (Bool) -> Void = { _ in }
-    /// AppKit's call that writes a promise's files into the folder and runs the reader once for each file, on the
-    /// queue. AppKit allows it only during `performDragOperation` and the calls around it.
-    var receiveFiles:
-      (NSFilePromiseReceiver, URL, OperationQueue, @escaping @Sendable (URL, (any Error)?) -> Void) -> Void = {
-        promise, folder, queue, reader in
-        promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: queue, reader: reader)
-      }
+    var receiveFiles: FilePromises.ReceiveFiles = FilePromises.receivePromisedFiles
     /// Keeps a promised file that the draft left out. A promise can move its file, as the screenshot thumbnail
     /// does when it is dropped, so deleting it would lose the only copy.
     var keep: (URL) -> Void = { try? FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
@@ -46,8 +40,7 @@ struct FileDropTarget: NSViewRepresentable {
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      registerForDraggedTypes(
-        [.fileURL, .string] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+      registerForDraggedTypes(FilePromises.draggedTypes)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -90,7 +83,7 @@ struct FileDropTarget: NSViewRepresentable {
     /// would insert it.
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
       let pasteboard = sender.draggingPasteboard
-      let files = !pasteboard.fileURLs.isEmpty || !Self.imagePromises(pasteboard).isEmpty
+      let files = !pasteboard.fileURLs.isEmpty || !FilePromises.imagePromises(pasteboard).isEmpty
       operation = files || (fieldEditor != nil && pasteboard.string(forType: .string) != nil) ? .copy : []
       targeted(files)
       return operation
@@ -107,19 +100,17 @@ struct FileDropTarget: NSViewRepresentable {
       let pasteboard = sender.draggingPasteboard
       let urls = pasteboard.fileURLs
       if !urls.isEmpty {
-        _ = drop(urls)
+        _ = drop(urls, [])
         return true
       }
-      let promises = Self.imagePromises(pasteboard)
+      let promises = FilePromises.imagePromises(pasteboard)
       if !promises.isEmpty {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("switchboard-drop-\(UUID())")
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil
-        else { return false }
-        receive(promises, into: folder) { [drop, keep] urls in
-          for url in drop(urls) where FileManager.default.fileExists(atPath: url.path) { keep(url) }
+        return FilePromises.receive(
+          promises, intoNewFolderIn: FileManager.default.temporaryDirectory, receiveFiles: receiveFiles
+        ) { [drop, keep] folder, urls, missing in
+          for url in drop(urls, missing) where FileManager.default.fileExists(atPath: url.path) { keep(url) }
           try? FileManager.default.removeItem(at: folder)
         }
-        return true
       }
       guard let editor = fieldEditor, let text = pasteboard.string(forType: .string) else { return false }
       let index = editor.characterIndexForInsertion(at: editor.convert(sender.draggingLocation, from: nil))
@@ -139,64 +130,14 @@ struct FileDropTarget: NSViewRepresentable {
       editor.insertText(text, replacementRange: at)
       return true
     }
-
-    /// The drag's promises, when every file that they promise is an image. A drag that also promises another kind
-    /// of file, such as a screen recording, is left to the text path or refused.
-    static func imagePromises(_ pasteboard: NSPasteboard) -> [NSFilePromiseReceiver] {
-      let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? []
-      let images = promises.allSatisfy { promise in
-        !promise.fileTypes.isEmpty && promise.fileTypes.allSatisfy { UTType($0)?.conforms(to: .image) == true }
-      }
-      return images ? promises : []
-    }
-
-    /// Receives the promised files into the folder and calls `done` on the main queue with their URLs, in the order
-    /// of the promises. Each promise writes one file per promised type. The reader of a failed promise deletes any
-    /// part of the file that it wrote, so `drop` reports the file as missing.
-    private func receive(
-      _ promises: [NSFilePromiseReceiver], into folder: URL, then done: @escaping @MainActor ([URL]) -> Void
-    ) {
-      let received = Received(expected: promises.map(\.fileTypes.count))
-      let group = DispatchGroup()
-      let queue = OperationQueue()
-      for (index, promise) in promises.enumerated() {
-        for _ in promise.fileTypes { group.enter() }
-        receiveFiles(promise, folder, queue) { url, error in
-          if error != nil { try? FileManager.default.removeItem(at: url) }
-          if received.add(url, at: index) { group.leave() }
-        }
-      }
-      group.notify(queue: .main) { MainActor.assumeIsolated { done(received.urls) } }
-    }
-
-    /// The files that each promise wrote, which the readers add from the operation queue's threads.
-    private final class Received: @unchecked Sendable {
-      private let lock = NSLock()
-      private let expected: [Int]
-      private var files: [[URL]]
-
-      init(expected: [Int]) {
-        self.expected = expected
-        files = Array(repeating: [], count: expected.count)
-      }
-
-      /// Adds the file and returns true, or returns false for a file beyond the count that the promise named.
-      func add(_ url: URL, at index: Int) -> Bool {
-        lock.withLock {
-          guard files[index].count < expected[index] else { return false }
-          files[index].append(url)
-          return true
-        }
-      }
-
-      var urls: [URL] { lock.withLock { files.flatMap { $0 } } }
-    }
   }
 }
 
 extension NSPasteboard {
+  /// The file and web URLs on the pasteboard, in the order of its items. An app can publish a file URL only as a
+  /// URL. A read for file URLs alone misses that URL.
+  var urls: [URL] { readObjects(forClasses: [NSURL.self]) as? [URL] ?? [] }
+
   /// The file URLs on the pasteboard, in the order of its items.
-  var fileURLs: [URL] {
-    readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-  }
+  var fileURLs: [URL] { urls.filter(\.isFileURL) }
 }

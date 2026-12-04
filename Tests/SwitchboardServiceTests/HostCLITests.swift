@@ -144,6 +144,13 @@ private let takenShapes = [
     #expect(request.stdin == stdin)
   }
 
+  /// A box's shim forwards a set `CLAUDECODE` even when it is empty, and an empty one stays set.
+  @Test func anEmptyClaudecodeParsesAsSetAndEmpty() throws {
+    let request = try HostCLIRequest.parse(cliArgs(["claudecode": ""]))
+
+    #expect(request.claudecode == "")
+  }
+
   @Test func aRequestWithOnlyArgvAndCwdHasNoSessionNoClaudecodeAndNoStdin() throws {
     let request = try HostCLIRequest.parse(cliArgs())
 
@@ -203,6 +210,15 @@ private let takenShapes = [
         "SB_HOME": "/Users/u/.sb/hosts/mini", "HOME": "/Users/u/.sb/hosts/mini", "SB_CLI_HOST": "mini",
         "SB_CLI_CWD": "/home/u/worktrees/x", "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8",
       ])
+  }
+
+  /// `sb`'s refusals check only that `CLAUDECODE` is set, so an empty one from the box reaches `sb` set and empty.
+  @Test func anEmptyClaudecodeReachesTheEnvironmentSetAndEmpty() {
+    let env = HostCLI.environment(
+      hostHome: "/Users/u/.sb/hosts/mini", host: "mini", cwd: "/home/u/worktrees/x", session: "s1a2b3",
+      claudecode: "")
+
+    #expect(env["CLAUDECODE"] == "")
   }
 }
 

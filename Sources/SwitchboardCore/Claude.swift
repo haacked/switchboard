@@ -32,6 +32,8 @@ public struct ClaudeAccount: Hashable, Sendable {
     isDefault ? "~/.claude.json".expandingTilde : "\(folder)/.claude.json"
   }
 
+  public var settingsFile: String { "\(folder)/settings.json" }
+
   /// Sets CLAUDE_CONFIG_DIR to the folder, or removes it for the default account.
   public func apply(to env: inout [String: String]) {
     env["CLAUDE_CONFIG_DIR"] = isDefault ? nil : folder
@@ -315,7 +317,8 @@ public enum Transcript {
   /// When the walk passes `markSearchBytes` before it reaches the mark's start, nothing is marked. The answer is
   /// the newest `limit` messages, or more when the marked message is older, back to and including it.
   public static func messages(
-    _ path: String, limit: Int, mark: SentMark? = nil, on machine: any Machine
+    _ path: String, limit: Int, mark: SentMark? = nil, on machine: any Machine,
+    parse: (Data) -> ChatMessage? = Transcript.message
   ) -> [ChatMessage] {
     // `prefix` traps on a negative length, and a client can send any limit.
     let limit = max(1, limit)
@@ -325,7 +328,7 @@ public enum Transcript {
     var gaveUp = false
     var stopped = false
     let complete = eachLineFromEnd(path, before: end, on: machine) { line, offset in
-      if let message = message(line) { found.append((message, offset)) }
+      if let message = parse(line) { found.append((message, offset)) }
       if let mark, !reached {
         if offset < mark.from {
           reached = true
@@ -352,16 +355,18 @@ public enum Transcript {
   }
 
   /// Whether a user message of the main conversation that holds `text` starts
-  /// at byte `offset` or later. It is false when the file is shorter than
-  /// `offset`, because then it is not the file that `offset` measured.
+  /// at byte `offset` or later. With `whole`, the message must equal `text` after both lose their surrounding
+  /// whitespace. It is false when the file is shorter than `offset`, because then it is not the file that `offset`
+  /// measured.
   public static func hasUserMessage(
-    _ path: String, holding text: String, from offset: UInt64, on machine: any Machine
+    _ path: String, holding text: String, from offset: UInt64, on machine: any Machine, whole: Bool = false,
+    parse: (Data) -> ChatMessage? = Transcript.message
   ) -> Bool {
     guard let data = machine.read(path, from: offset, count: nil) else { return false }
     let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return data.split(separator: UInt8(ascii: "\n")).contains {
-      guard let m = message(Data($0)), m.role == .user else { return false }
-      return m.text.contains(wanted)
+      guard let m = parse(Data($0)), m.role == .user else { return false }
+      return whole ? m.text.trimmingCharacters(in: .whitespacesAndNewlines) == wanted : m.text.contains(wanted)
     }
   }
 
@@ -429,7 +434,7 @@ public enum Transcript {
 
   /// A user or assistant line of the main conversation that has text. A
   /// user line that holds only tool results has none.
-  static func message(_ line: Data) -> ChatMessage? {
+  @usableFromInline static func message(_ line: Data) -> ChatMessage? {
     guard let line = TranscriptLine(line), line.isMainConversation,
       let role = line.type.flatMap(ChatMessage.Role.init(rawValue:))
     else { return nil }
@@ -450,6 +455,54 @@ public enum Transcript {
     (fractional.date(from: timestamp) ?? whole.date(from: timestamp)).map {
       Int64(($0.timeIntervalSince1970 * 1000).rounded())
     }
+  }
+}
+
+/// A Claude Code transcript, read by `Transcript`.
+public struct ClaudeTranscript: Conversation {
+  public let path: String
+  public let machine: any Machine
+
+  public init(path: String, machine: any Machine) {
+    self.path = path
+    self.machine = machine
+  }
+
+  public static func find(
+    _ id: String, account: String, cwd: String, on machine: any Machine, folders: (String) -> [String]
+  ) -> ClaudeTranscript? {
+    Transcript.find(id, account: account, cwd: cwd, on: machine, folders: folders).map {
+      ClaudeTranscript(path: $0, machine: machine)
+    }
+  }
+
+  public static func isFile(_ path: String, of id: String) -> Bool { Transcript.isFile(path, of: id) }
+
+  public func tail() -> TranscriptTail { Transcript.tail(path, on: machine) }
+
+  public func messages(limit: Int, mark: SentMark?) -> [ChatMessage] {
+    Transcript.messages(path, limit: limit, mark: mark, on: machine)
+  }
+
+  public func hasUserMessage(holding text: String, from offset: UInt64) -> Bool {
+    Transcript.hasUserMessage(path, holding: text, from: offset, on: machine)
+  }
+
+  public func context(anchor: TranscriptAnchor, steps: Int) -> (steps: [TranscriptStep], anchored: Bool, more: Bool) {
+    Transcript.context(path, anchor: anchor, steps: steps, on: machine)
+  }
+
+  public func contextTokens() -> Int? { Transcript.contextTokens(path, on: machine) }
+
+  public func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool {
+    SkillListing.read(path, from: offset, into: &state, on: machine)
+  }
+
+  /// The PR of the last PR link in the bytes from `offset` on, and the number of bytes up to the end of the last
+  /// complete line. It is nil when the read failed or found no bytes.
+  public func lastPRLink(from offset: UInt64) -> (key: PRKey?, consumed: Int)? {
+    guard let data = machine.read(path, from: offset, count: nil), !data.isEmpty else { return nil }
+    return GitHub.lastPRLink(in: data)
   }
 }
 

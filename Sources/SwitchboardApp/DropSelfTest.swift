@@ -1,21 +1,23 @@
 import AppKit
 import SwitchboardCore
-import UniformTypeIdentifiers
 
 /// A scripted check of drops and pastes on the message field, run by `bin/test-gui`. SB_DROP_TEST=<folder>
-/// writes image files, a text file, and a folder there. It then drops sets of them on the message field of
-/// the session that SB_SELECT selected (or SB_INBOX focused), first without focus and then with it. A script
-/// cannot move the mouse without the Accessibility permission. So each drop calls the drag-destination
-/// methods of the view that AppKit's own drag hit test picks under the field's center, with a pasteboard of
-/// its own. Each step logs the draft's chips, error, and text to standard error. The last step clicks Send,
-/// and the app quits at the end.
+/// writes image files, a text file, and a folder there. It then drops sets of them on the Inbox message field of
+/// the session that SB_INBOX focused, first without focus and then with it. Each drop
+/// goes through `DragSimulator` at the field's center. Each step logs the draft's chips, error, and text to
+/// standard error. The last step clicks Send, and the app quits at the end.
+///
+/// SB_TERMINAL_DROP_TEST=<folder> writes `a b.png` and `c(1).png` there and waits for the terminals of the session
+/// that SB_SELECT selected. It logs the view that AppKit's drag hit test picks in the Claude pane's left margin, over
+/// its copy button when one shows, and at the shell pane's center. It then drops both files at the Claude pane's
+/// center, logs the view that took the drop, and quits.
 @MainActor
 enum DropSelfTest {
   static func start(_ model: BoardModel) {
     let env = ProcessInfo.processInfo.environment
-    guard let folder = env["SB_DROP_TEST"], let session = env["SB_SELECT"] ?? env["SB_INBOX"] else { return }
+    guard let folder = env["SB_DROP_TEST"], let session = env["SB_INBOX"] else { return }
     Task { @MainActor in
-      if let field = await DraftSelfTest.waitForField(model, session, select: env["SB_INBOX"] == nil, reveal: true),
+      if let field = await DraftSelfTest.waitForField(model, session),
         let draft = DraftSelfTest.draft(model, session)
       {
         do {
@@ -27,6 +29,47 @@ enum DropSelfTest {
       log("done")
       NSApp.terminate(nil)
     }
+  }
+
+  static func startTerminalDrop(_ model: BoardModel) {
+    guard let folder = ProcessInfo.processInfo.environment["SB_TERMINAL_DROP_TEST"] else { return }
+    Task { @MainActor in
+      do {
+        try await dropOnTerminal(model, folder: folder)
+      } catch {
+        log("error: \(error)")
+      }
+      log("done")
+      NSApp.terminate(nil)
+    }
+  }
+
+  private static func dropOnTerminal(_ model: BoardModel, folder: String) async throws {
+    let names = ["a b.png", "c(1).png"]
+    for name in names { try png.write(to: URL(fileURLWithPath: "\(folder)/\(name)")) }
+    let files = pasteboard(names.map { URL(fileURLWithPath: "\(folder)/\($0)") as NSURL })
+    log("folder \(files.fileURLs.first?.deletingLastPathComponent().path ?? "<none>")")
+    await TerminalSelfTest.waitForAttach(model)
+    let panes = TerminalSelfTest.panes().compactMap(PaddedTerminalView.containing)
+    guard let claude = panes.first, let window = claude.window else { return log("no terminal pane") }
+    // A paste before tmux passes on the stand-in's bracketed paste mode would arrive without its brackets.
+    for _ in 0..<100 where !claude.terminal.terminalStateSnapshot().bracketedPasteMode { await pause() }
+    log("bracketed paste: \(claude.terminal.terminalStateSnapshot().bracketedPasteMode)")
+    func target(_ name: String, at point: NSPoint) {
+      let view = DragSimulator.destination(in: window, at: point, for: files)
+      log("\(name): \(view.map { "\(type(of: $0))" } ?? "<none>")")
+    }
+    let frame = claude.convert(claude.bounds, to: nil)
+    target("left margin", at: NSPoint(x: frame.minX + 4, y: frame.midY))
+    if let button = claude.copyOverlay?.button, button.window != nil, !button.isHidden {
+      target("copy button", at: center(of: button))
+    } else {
+      log("copy button: none")
+    }
+    if panes.count > 1 { target("shell pane", at: center(of: panes[1])) } else { log("shell pane: none") }
+    log("claude pane: \(DragSimulator.drop(files, at: center(of: claude), in: window))")
+    log("first responder is the terminal: \(window.firstResponder === claude.terminal)")
+    try? await Task.sleep(for: .seconds(1))
   }
 
   private static func run(_ field: NSTextField, _ draft: MessageField.Draft, folder: String) async throws {
@@ -137,7 +180,7 @@ enum DropSelfTest {
   /// Sends a left click at the view's center through its window, as a click of the mouse arrives.
   private static func click(at view: NSView) {
     guard let window = view.window else { return }
-    TerminalSelfTest.click(at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), in: window)
+    TerminalSelfTest.click(at: center(of: view), in: window)
   }
 
   private static func chips(_ draft: MessageField.Draft) -> String { draft.images.map(\.name).joined(separator: " ") }
@@ -175,12 +218,8 @@ enum DropSelfTest {
 
   /// The class of the view that AppKit picks under the field's center, and what that view would do with the drag.
   private static func route(_ board: NSPasteboard, on field: NSTextField) -> String {
-    guard let window = field.window, let frame = window.contentView?.superview else { return "<no window>" }
-    let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
-    guard let target = appKitDestination(in: frame, at: point, for: board) else { return "<none>" }
-    let operation = target.draggingEntered(DraggingInfo(window: window, location: point, pasteboard: board))
-    target.draggingExited(nil)
-    return "targets \(type(of: target)) \(operation == .copy ? "copy" : "\(operation.rawValue)")"
+    guard let window = field.window else { return "<no window>" }
+    return DragSimulator.route(board, at: center(of: field), in: window)
   }
 
   /// A link dragged from a browser: its URL, and its text.
@@ -194,34 +233,12 @@ enum DropSelfTest {
   /// Drops the pasteboard on the view that AppKit picks under the field's center, and returns that view's
   /// class, with "-refused" when the view refused the drop.
   private static func drop(_ board: NSPasteboard, on field: NSTextField) -> String {
-    guard let window = field.window, let frame = window.contentView?.superview else { return "<no window>" }
-    let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
-    guard let target = appKitDestination(in: frame, at: point, for: board) else { return "<none>" }
-    let info = DraggingInfo(window: window, location: point, pasteboard: board)
-    let name = "\(type(of: target))"
-    guard !target.draggingEntered(info).isEmpty, !target.draggingUpdated(info).isEmpty,
-      target.prepareForDragOperation(info), target.performDragOperation(info)
-    else { return "\(name)-refused" }
-    target.concludeDragOperation(info)
-    target.draggingEnded(info)
-    return name
+    guard let window = field.window else { return "<no window>" }
+    return DragSimulator.drop(board, at: center(of: field), in: window)
   }
 
-  /// The view that AppKit's drag hit test picks: NSView's private `_hitTest:dragTypes:`, which takes a
-  /// pointer to the point in window coordinates. A real drag also offers the types that the pasteboard's
-  /// types conform to, so a view that registers public.item, as SwiftUI's onDrop does, matches a file.
-  private static func appKitDestination(in frame: NSView, at point: NSPoint, for board: NSPasteboard) -> NSView? {
-    let selector = NSSelectorFromString("_hitTest:dragTypes:")
-    guard frame.responds(to: selector) else {
-      log("error: AppKit has no _hitTest:dragTypes:")
-      return nil
-    }
-    typealias HitTest = @convention(c) (NSView, Selector, UnsafeMutablePointer<NSPoint>, NSSet) -> NSView?
-    let hitTest = unsafeBitCast(frame.method(for: selector), to: HitTest.self)
-    var point = point
-    let types = (board.types ?? []).map(\.rawValue)
-    let supertypes = types.compactMap { UTType($0) }.flatMap { $0.supertypes.map(\.identifier) }
-    return hitTest(frame, selector, &point, NSSet(array: types + supertypes))
+  private static func center(of view: NSView) -> NSPoint {
+    view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
   }
 
   private static func pause() async { try? await Task.sleep(for: .seconds(0.3)) }
@@ -235,47 +252,4 @@ enum DropSelfTest {
     0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00,
     0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
   ])
-
-  /// A drag from another app when `source` is nil.
-  final class DraggingInfo: NSObject, NSDraggingInfo {
-    let window: NSWindow?
-    let location: NSPoint
-    let pasteboard: NSPasteboard
-    let source: Any?
-
-    init(window: NSWindow?, location: NSPoint, pasteboard: NSPasteboard, source: Any? = nil) {
-      self.source = source
-      self.window = window
-      self.location = location
-      self.pasteboard = pasteboard
-    }
-
-    var draggingDestinationWindow: NSWindow? { window }
-    var draggingSourceOperationMask: NSDragOperation { .copy }
-    var draggingLocation: NSPoint { location }
-    var draggedImageLocation: NSPoint { location }
-    var draggedImage: NSImage? { nil }
-    var draggingPasteboard: NSPasteboard { pasteboard }
-    var draggingSource: Any? { source }
-    var draggingSequenceNumber: Int { 1 }
-    func slideDraggedImage(to screenPoint: NSPoint) {}
-    var draggingFormation: NSDraggingFormation = .default
-    var animatesToDestination = false
-    var numberOfValidItemsForDrop = 0
-    func enumerateDraggingItems(
-      options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
-      searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
-      using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-    ) {
-      let objects = pasteboard.readObjects(forClasses: classArray, options: searchOptions) ?? []
-      var stop: ObjCBool = false
-      for (index, object) in objects.enumerated() {
-        guard let writer = object as? NSPasteboardWriting else { continue }
-        block(NSDraggingItem(pasteboardWriter: writer), index, &stop)
-        if stop.boolValue { break }
-      }
-    }
-    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
-    func resetSpringLoading() {}
-  }
 }

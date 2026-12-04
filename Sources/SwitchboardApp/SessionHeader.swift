@@ -23,6 +23,7 @@ struct SessionHeader: View {
           .secondaryCaption()
           .fixedSize()
           .textSelection(.enabled)
+          .clickAnchor("session-agent")
         Spacer(minLength: 8)
         // The toolbar has no room for Notes at 1024 pt.
         NotesButton(session: session, always: true).fixedSize()
@@ -93,9 +94,9 @@ enum SessionHeaderLine {
     var url: URL?
   }
 
-  /// Whether claude runs, and the permission mode when sbd knows it.
+  /// Whether the session's agent runs, and the permission mode when sbd knows it.
   static func caption(for s: SessionSummary) -> String {
-    let run = s.live ? "claude running" : "claude stopped"
+    let run = "\(s.runningAgent.rawValue) \(s.live ? "running" : "stopped")"
     return s.permissionMode.map { "\(run) · \(PermissionMode.title($0)) mode" } ?? run
   }
 

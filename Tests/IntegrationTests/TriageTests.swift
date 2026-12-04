@@ -347,9 +347,10 @@ let offerDeleteBranchReply = Instance.root.appendingPathComponent(
   }
 
   /// A draft PR that conflicts with its base puts the session in Needs you
-  /// by a rule. Once the conflict is gone, the reply decides the state, which
-  /// stays Needs you.
-  @Test func summarizesATurnOnceARuleNoLongerDecidesItsState() throws {
+  /// by a rule. The turn still gets its summary, which the rule's item shows
+  /// under "Last reply:". Once the conflict is gone, the reply decides the
+  /// state, which stays Needs you.
+  @Test func summarizesATurnWhoseStateARuleDecides() throws {
     let github = try FakeGitHub()
     github.change(MergeTests.number) {
       $0["isDraft"] = true
@@ -361,16 +362,22 @@ let offerDeleteBranchReply = Instance.root.appendingPathComponent(
     try sbd.sb("send", s.id, "again")
     try sbd.waitFor(s.id, "the second reply") { $0.lastReply == "Done: again" }
     let stop = try #require(try sbd.lastStop(s.id))
-    #expect(try sbd.get(s.id).reason == "merge main in; #18303 conflicts with main")
-    #expect(try sbd.events(s.id).allSatisfy { $0.kind != "triage" || $0.id < stop })
-
-    github.change(MergeTests.number) { $0["mergeable"] = "MERGEABLE" }
-    try sbd.poll(all: true)
 
     try sbd.waitFor("the second turn's summary") {
       try sbd.events(s.id).contains { $0.kind == "triage" && $0.data["stop"]?.int.map(Int64.init) == stop }
     }
-    #expect(try sbd.get(s.id).state == .needsYou)
+    let conflict = "merge main in; #18303 conflicts with main"
+    #expect(try sbd.get(s.id).reason == conflict)
+    let text = try #require(try sbd.mergeSummary(s.id)["text"]?.string)
+    #expect(MergeSummaryTests().plain(text).contains("Last reply:\nIt finished."), "\(text)")
+
+    github.change(MergeTests.number) { $0["mergeable"] = "MERGEABLE" }
+    try sbd.poll(all: true)
+
+    let after = try sbd.waitFor(s.id, "the reply to decide the state") {
+      $0.reason == "read its last reply and decide what's next"
+    }
+    #expect(after.state == .needsYou)
   }
 
   @Test func aStateChangeWhileTheSummaryRunsStartsNoSecondCall() throws {

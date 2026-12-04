@@ -98,9 +98,9 @@ import Testing
   }
 
   @Test func eachKindEncodesAsItsName() throws {
-    let encoded = try JSON(encoding: [SessionKind.work, .manager, .chat, .operator])
+    let encoded = try JSON(encoding: [SessionKind.work, .manager, .chat, .operator, .operatorChat])
 
-    #expect(encoded == ["work", "manager", "chat", "operator"])
+    #expect(encoded == ["work", "manager", "chat", "operator", "operator-chat"])
   }
 
   @Test func theOperatorKindDecodesFromItsName() throws {
@@ -108,14 +108,15 @@ import Testing
   }
 
   @Test(
-    arguments: [(SessionKind.work, false), (.manager, true), (.chat, true), (.operator, true)] as [(SessionKind, Bool)])
+    arguments: [(SessionKind.work, false), (.manager, true), (.chat, true), (.operator, true), (.operatorChat, true)]
+      as [(SessionKind, Bool)])
   func onlyAWorkSessionIsNotAConversation(_ kind: SessionKind, _ isConversation: Bool) {
     #expect(kind.isConversation == isConversation)
   }
 
   @Test(
-    arguments: [(SessionKind.work, false), (.manager, true), (.chat, true), (.operator, false)] as [(SessionKind, Bool)]
-  )
+    arguments: [(SessionKind.work, false), (.manager, true), (.chat, true), (.operator, false), (.operatorChat, false)]
+      as [(SessionKind, Bool)])
   func onlyAManagerConversationOrAGroupChatIsAUserConversation(_ kind: SessionKind, _ isUserConversation: Bool) {
     #expect(kind.isUserConversation == isUserConversation)
   }

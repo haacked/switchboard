@@ -9,14 +9,15 @@ struct ShortcutsOverlayRequest: Equatable {
 
 extension BoardModel {
   /// The areas whose shortcuts work in what the window shows now, in `ShortcutArea` order.
-  /// `messageFieldTarget` names the session whose Claude terminal shows now, so it decides the Terminal area.
+  /// `terminalViewTarget` names the session whose Claude terminal shows now, so it decides the Terminal area. A
+  /// terminal view has no message field. The Inbox shows its field only in place of the terminal.
   var shortcutAreas: [ShortcutArea] {
     let always: [ShortcutArea] = [.navigation, .sessions]
-    let terminal: [ShortcutArea] = messageFieldTarget == nil ? [] : [.terminal]
+    let terminal: [ShortcutArea] = terminalViewTarget == nil ? [] : [.terminal]
     if showsMultiSelectionPane { return always }
-    if selected != nil { return terminal.isEmpty ? always : always + [.messageField] + terminal }
+    if selected != nil { return always + terminal }
     switch mainView {
-    case .inbox: return always + [.inboxDecisions, .messageField] + terminal
+    case .inbox: return always + [.inboxDecisions] + (terminal.isEmpty ? [.messageField] : terminal)
     case .board: return always + [.board]
     case .issues, .loops, .selfDriving: return always
     }

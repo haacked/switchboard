@@ -19,6 +19,7 @@ private func session(_ kind: SessionKind, _ mode: StartMode) -> Session {
   case .manager: s.manager = true
   case .chat: s.chat = "c1"
   case .operator: s.isOperator = true
+  case .operatorChat: s.operatorChat = true
   }
   switch mode {
   case .none: break

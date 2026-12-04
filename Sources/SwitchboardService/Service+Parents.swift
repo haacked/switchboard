@@ -89,7 +89,7 @@ extension Service {
   /// operator gets none, because its turns come from schedules and waits that
   /// carry their own status.
   func digest(_ parent: String, now: Int64) -> String? {
-    guard entries[parent]?.session.kind != .operator else { return nil }
+    guard entries[parent]?.session.kind.getsChildDigest == true else { return nil }
     var lines: [String] = []
     for id in entries.keys.sorted() {
       guard let e = entries[id], parentOf(e.session) == parent else { continue }

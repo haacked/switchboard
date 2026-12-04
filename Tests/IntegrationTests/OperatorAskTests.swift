@@ -125,7 +125,7 @@ import Testing
     let op = try idleOperator(sbd)
     defer { FileManager.default.createFile(atPath: "\(sbd.home.path)/report", contents: nil) }
 
-    try sbd.sb("operator", "slow held")
+    try sbd.sb("operator", "background", "slow held")
 
     let busy = try sbd.waitFor(op.id, "the operator's turn") { $0.state == .working }
     #expect(busy.state == .working)
@@ -135,7 +135,7 @@ import Testing
     let sbd = try Instance()
     let op = try idleOperator(sbd)
 
-    try sbd.sb("operator", "perm touch x")
+    try sbd.sb("operator", "background", "perm touch x")
 
     let asked = try sbd.waitFor(op.id, "the permission card") { !$0.cards.isEmpty }
     #expect(asked.state == .needsYou, "\(asked.state): \(asked.reason)")
@@ -615,7 +615,7 @@ import Testing
     try ask(sbd, op, "PR alpha is green. Merge it?", about: alpha.id)
     try ask(sbd, op, "PR bravo is green. Merge it?", about: bravo.id)
 
-    try sbd.sb("operator", "Merge both.")
+    try sbd.sb("operator", "background", "Merge both.")
 
     #expect(try reports(sbd).map { $0["open"]?.bool } == [false, false])
     #expect(try askItem(sbd, alpha.id) == nil)
@@ -635,7 +635,7 @@ import Testing
     switch path {
     case .reply: try reply(sbd, kid.id, "Yes.")
     case .ack: try sbd.sb("ack", kid.id)
-    case .sbOperator: try sbd.sb("operator", "Yes.")
+    case .sbOperator: try sbd.sb("operator", "background", "Yes.")
     }
 
     #expect(try reports(sbd).map { $0["open"]?.bool } == [false])
@@ -683,7 +683,7 @@ import Testing
     let op = try handoff.theOperator(sbd)
     try sbd.advanceClock(2 * WaitTests.hourMs)
     try sbd.waitFor(op.id, "the operator's turn", timeout: 30) { $0.lastReply?.hasPrefix("Done: Switchboard:") == true }
-    try sbd.sb("schedule", "Operator", "--every", "1m", "check the queue")
+    try sbd.sb("schedule", Manager.operatorName, "--every", "1m", "check the queue")
     try sbd.advanceClock(ScheduleFireTests.pastDue)
     try sbd.waitFor(op.id, "the scheduled turn", timeout: 30) { $0.lastReply == "Done: check the queue" }
     try touch(sbd, newer)
@@ -956,8 +956,8 @@ import Testing
     #expect(try sbd.get(kid.id).reason == Self.askReason)
   }
 
-  /// Decision 51: the old report shows on its session and leaves the Operator out of the Inbox, but `sb ack Operator`
-  /// still closes it.
+  /// Decision 51: the old report shows on its session and leaves Follow-through out of the Inbox, but
+  /// `sb ack Follow-through` still closes it.
   @Test func sbAckOperatorClosesAnOpenReportWithNoRouting() throws {
     let sbd = try Instance()
     let op = try idleOperator(sbd)
@@ -972,12 +972,12 @@ import Testing
     let report = try #require(try sbd.events(op.id, kind: "report").last)
     try #require(try holders(sbd, report) == [kid.id])
 
-    try sbd.sb("ack", "Operator")
+    try sbd.sb("ack", Manager.operatorName)
 
     #expect(try isOpen(sbd, report) == false)
     #expect(try holders(sbd, report).isEmpty)
 
-    try sbd.sb("ack", "--undo", "Operator")
+    try sbd.sb("ack", "--undo", Manager.operatorName)
 
     #expect(try isOpen(sbd, report) == true)
     #expect(try holders(sbd, report) == [kid.id])

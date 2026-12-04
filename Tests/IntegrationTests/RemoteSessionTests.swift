@@ -324,7 +324,7 @@ private struct Lifecycle {
     let refused = try sbd.run(["new", "~/sb-box-repo", "--host", "mini", "--branch", Manager.operatorName])
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("belongs to the background operator"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("\(Manager.operatorName) belongs to"), "\(refused.stderr)")
     let onBox = (try? FileManager.default.contentsOfDirectory(atPath: "\(sbd.boxHome)/worktrees")) ?? []
     #expect(onBox.isEmpty, "the box's worktree root holds \(onBox)")
   }

@@ -4,15 +4,15 @@ import Testing
 
 /// Risk 1: no path that runs claude or reads Claude files under an account
 /// gets a Codex account. Each test passes a Codex account through one input
-/// shape that resolves an account. A shape that starts or moves a session
-/// refuses it. Headless and triage fall back to a Claude account. Every test also checks
-/// the property itself: claude never ran with CLAUDE_CONFIG_DIR set to a
-/// Codex folder, and no Codex folder gained Claude files.
+/// shape that resolves an account. A shape that starts a session starts a
+/// Codex session there, and a shape that moves a session refuses it. Headless
+/// and triage fall back to a Claude account. Every test also checks the
+/// property itself: claude never ran with CLAUDE_CONFIG_DIR set to a Codex
+/// folder, and no Codex folder gained Claude files.
 ///
-/// sbd runs no session on a Codex account. A stored session, follow-up, or
-/// group therefore gets a Codex account through `makeCodex`, which turns
-/// Claude account B into a Codex account, as a renamed or reconfigured
-/// folder would.
+/// A stored Claude session, follow-up, or group gets a Codex account through
+/// `makeCodex`, which turns Claude account B into a Codex account, as a
+/// renamed or reconfigured folder would.
 @Suite(.blocking(timeLimit: .seconds(120))) struct CodexAccountGuardTests {
   /// A sbd with the Claude accounts A and B, A active, and the Codex account `.codex-work`.
   func instance(_ extra: [String: JSON] = [:]) throws -> Instance {
@@ -56,46 +56,60 @@ import Testing
 
   // MARK: Named accounts
 
-  @Test func newRefusesACodexAccountByNameOrFolder() throws {
+  /// Stage 6: each way to name the Codex account starts a Codex session there, and claude never runs in its folder.
+  @Test func newStartsACodexSessionOnACodexAccountByNameOrFolder() throws {
     let sbd = try instance()
     let folder = codexFolder(sbd)
     let before = [folder: sbd.tree(folder)]
 
-    for ref in refs(sbd) {
-      let r = try sbd.run(["new", "--json", "--account", ref, "--prompt", "hello", sbd.work])
-      #expect(r.status != 0, "sb new --account \(ref) succeeded: \(r.stdout)")
-      #expect(r.stderr.contains("Codex"), "\(ref): \(r.stderr)")
-      #expect(failure(sbd, "new", ["path": .string(sbd.work), "account": .string(ref)]) != "no error", "\(ref)")
+    for (i, ref) in refs(sbd).enumerated() {
+      let r = try sbd.run(["new", "--json", "--name", "cx\(i)", "--account", ref, "--prompt", "hello", sbd.work])
+      #expect(r.status == 0, "sb new --account \(ref) failed: \(r.stderr)")
+      let s = JSON.parse(r.stdout)
+      #expect(s?["agent"]?.string == "codex", "\(ref): \(r.stdout)")
+      #expect(s?["account"]?.string.map(real) == real(folder), "\(ref): \(r.stdout)")
+      let api = try? sbd.client.call(
+        "new", ["path": .string(sbd.work), "account": .string(ref), "name": .string("api\(i)")])
+      #expect(api?["agent"]?.string == "codex", "\(ref): \(api?.text ?? "the new request failed")")
     }
 
-    #expect(try sbd.client.sessions().isEmpty)
+    _ = try sbd.waitFor("each Codex session's reply", timeout: 60, fetch: { try sbd.client.sessions() }) { sessions in
+      let prompted = sessions.filter { $0.name.hasPrefix("cx") }
+      return prompted.count == refs(sbd).count && prompted.allSatisfy { $0.lastReply == "Done: hello" }
+    }
     sbd.expectClaudeNeverRan(in: [folder], before: before)
   }
 
-  @Test func spawnRefusesACodexAccount() throws {
+  /// Stage 7: each way to name the Codex account, through sb and through the request, spawns a Codex session there.
+  @Test func spawnStartsACodexSessionOnACodexAccountByNameOrFolder() throws {
     let repos = try Repos()
     let checkout = try repos.make("acme/widgets")
     let sbd = try instance(["repoRoots": [.string(repos.root)]])
     let folder = codexFolder(sbd)
 
-    for ref in refs(sbd) {
+    for (i, ref) in refs(sbd).enumerated() {
       let r = try sbd.run([
-        "spawn", "--json", "--repo", "acme/widgets", "--branch", "kid", "--prompt", "Go.", "--account", ref,
+        "spawn", "--json", "--repo", "acme/widgets", "--branch", "kid\(i)", "--prompt", "Go.", "--account", ref,
       ])
-      #expect(r.status != 0, "sb spawn --account \(ref) succeeded: \(r.stdout)")
-      #expect(r.stderr.contains("Codex"), "\(ref): \(r.stderr)")
+      try #require(r.status == 0, "sb spawn --account \(ref) failed: \(r.stderr)")
+      let s = JSON.parse(r.stdout)
+      #expect(s?["agent"]?.string == "codex", "\(ref): \(r.stdout)")
+      #expect(s?["account"]?.string.map(real) == real(folder), "\(ref): \(r.stdout)")
       let request: [String: JSON] = [
-        "repository": "acme/widgets", "branch": "kid", "prompt": "Go.", "account": .string(ref),
+        "repository": "acme/widgets", "branch": .string("api\(i)"), "prompt": "Go.", "account": .string(ref),
       ]
-      #expect(failure(sbd, "spawn", request) != "no error", "\(ref)")
+      let api = try? sbd.client.call("spawn", request)
+      #expect(api?["agent"]?.string == "codex", "\(ref): \(api?.text ?? "the spawn request failed")")
     }
 
-    #expect(try sbd.client.sessions().isEmpty)
-    #expect(try !SpawnTests().branchExists(checkout, "kid"))
+    #expect(try SpawnTests().branchExists(checkout, "kid0"))
+    _ = try sbd.waitFor("each Codex session's reply", timeout: 60, fetch: { try sbd.client.sessions() }) { sessions in
+      sessions.count == 2 * refs(sbd).count && sessions.allSatisfy { $0.lastReply == "Done: Go." }
+    }
     sbd.expectClaudeNeverRan(in: [folder])
   }
 
-  @Test func followupSpawnRefusesACodexAccount() throws {
+  @Test func followupSpawnAddsACodexFollowup() throws {
     let repos = try Repos()
     try repos.make("acme/widgets")
     let sbd = try instance(["repoRoots": [.string(repos.root)]])
@@ -105,39 +119,47 @@ import Testing
       "codex-work",
     ])
 
-    #expect(r.status != 0, "sb spawn --followup --account codex-work succeeded: \(r.stdout)")
-    #expect(try sbd.client.call("followup-ls", as: [SessionSummary].self).isEmpty)
+    #expect(r.status == 0, "sb spawn --followup --account codex-work failed: \(r.stderr)")
+    let listed = try sbd.client.call("followup-ls", as: [SessionSummary].self)
+    #expect(listed.map(\.agent) == [.codex])
+    #expect(listed.map { $0.account.map(real) } == [real(codexFolder(sbd))])
+    sbd.expectClaudeNeverRan(in: [codexFolder(sbd)])
   }
 
-  @Test func theMCPSpawnToolRefusesACodexAccount() throws {
+  @Test func theMCPSpawnToolStartsACodexSessionOnACodexAccount() throws {
     let sbd = try instance()
     let repo = try sbd.makeRepo("widgets")
     let mcp = try MCPClient(sbd)
 
-    for ref in refs(sbd) {
+    for (i, ref) in refs(sbd).enumerated() {
       let result = try mcp.call(
         "spawn",
-        ["repository": .string(repo), "branch": "kid", "name": "kid", "prompt": "hello", "account": .string(ref)])
-      #expect(result.isError, "\(ref): \(result.text)")
-      #expect(result.text.contains("Codex"), "\(ref): \(result.text)")
+        [
+          "repository": .string(repo), "branch": .string("kid\(i)"), "name": .string("kid\(i)"), "prompt": "hello",
+          "account": .string(ref),
+        ])
+      #expect(!result.isError, "\(ref): \(result.text)")
     }
 
-    #expect(try sbd.client.sessions().isEmpty)
+    let sessions = try sbd.client.sessions()
+    #expect(sessions.count == refs(sbd).count)
+    #expect(sessions.allSatisfy { $0.agent == .codex && $0.account.map(real) == real(codexFolder(sbd)) })
     sbd.expectClaudeNeverRan(in: [codexFolder(sbd)])
   }
 
-  @Test func followupAddRefusesACodexAccount() throws {
+  @Test func followupAddStoresACodexAccountByNameOrFolder() throws {
     let sbd = try instance()
 
     for ref in refs(sbd) {
       let r = try sbd.run(["followup", "add", "--json", "--repo", "acme/widgets", "--account", ref, "Fix it."])
-      #expect(r.status != 0, "sb followup add --account \(ref) succeeded: \(r.stdout)")
-      #expect(r.stderr.contains("Codex"), "\(ref): \(r.stderr)")
+      #expect(r.status == 0, "sb followup add --account \(ref) failed: \(r.stderr)")
       let request: [String: JSON] = ["prompt": "Fix it.", "repository": "acme/widgets", "account": .string(ref)]
-      #expect(failure(sbd, "followup-add", request) != "no error", "\(ref)")
+      #expect(failure(sbd, "followup-add", request) == "no error", "\(ref)")
     }
 
-    #expect(try sbd.client.call("followup-ls", as: [SessionSummary].self).isEmpty)
+    let listed = try sbd.client.call("followup-ls", as: [SessionSummary].self)
+    #expect(listed.count == 2 * refs(sbd).count)
+    #expect(listed.allSatisfy { $0.agent == .codex && $0.account.map(real) == real(codexFolder(sbd)) })
   }
 
   /// `sb account use` writes ~/.sb/account, which only a Claude account may hold.
@@ -159,7 +181,8 @@ import Testing
 
   // MARK: Stored accounts
 
-  /// A follow-up added on B stores B. Once B is a Codex account, the start refuses.
+  /// A follow-up added on B stores B and the Claude agent. Once B is a Codex account, the start refuses, because
+  /// the stored agent wins over the folder's kind (Risk 3).
   @Test func aFollowupWhoseStoredAccountBecameCodexDoesNotStart() throws {
     let repos = try Repos()
     try repos.make("acme/widgets")
@@ -174,6 +197,28 @@ import Testing
 
     #expect(refusal.contains("Codex"), "\(refusal)")
     #expect(try sbd.get(f.id).state == .notStarted)
+    try expectNoLaunch(sbd, under: sbd.account("B"), since: since, headlessSince: headlessSince)
+  }
+
+  /// A Claude follow-up in a group on B stores no account of its own. Once B is a Codex account, the follow-up keeps
+  /// its Claude agent, so the group's account doesn't apply to it and it starts claude under the active account A.
+  @Test func aClaudeFollowupInAGroupWhoseAccountBecameCodexStartsOnTheActiveAccount() throws {
+    let repos = try Repos()
+    try repos.make("acme/widgets")
+    let sbd = try instance(["repoRoots": [.string(repos.root)]])
+    try sbd.sb("group", "add", "--json", "Flags")
+    let f = try add(sbd, ["prompt": "Fix it.", "repository": "acme/widgets", "group": "Flags"])
+    try sbd.sb("group", "account", "--json", "Flags", "B")
+    let since = sbd.stubCalls().count
+    let headlessSince = sbd.headlessAccounts().count
+    try sbd.makeCodex("B")
+
+    let s = try decode(sbd.sb("followup", "start", "--json", f.id))
+
+    #expect(s.agent == .claude)
+    #expect(s.account == sbd.account("A"))
+    try sbd.waitFor(f.id, "the follow-up's reply", timeout: 30) { $0.lastReply == "Done: Fix it." }
+    #expect(sbd.codexLaunch(of: f.id) == nil)
     try expectNoLaunch(sbd, under: sbd.account("B"), since: since, headlessSince: headlessSince)
   }
 
@@ -195,8 +240,9 @@ import Testing
   }
 
   /// A parent on B. Once B is a Codex account, a session started inside the
-  /// parent does not inherit it.
-  @Test func aChildOfAParentWhoseAccountBecameCodexDoesNotRunOnIt() throws {
+  /// parent takes the parent's account, which now starts a Codex session,
+  /// and claude never runs there.
+  @Test func aChildOfAParentWhoseAccountBecameCodexRunsCodexOnIt() throws {
     let sbd = try instance()
     let parent = try stoppedSession(sbd, on: "B", name: "parent")
     let since = sbd.stubCalls().count
@@ -205,13 +251,15 @@ import Testing
 
     let r = try sbd.run(["new", "--json", "--prompt", "hello", sbd.work], env: inside(parent.id))
 
-    #expect(r.status != 0, "\(r.stdout)")
-    #expect(r.stderr.contains("Codex"), "\(r.stderr)")
+    #expect(r.status == 0, "\(r.stderr)")
+    let s = JSON.parse(r.stdout)
+    #expect(s?["agent"]?.string == "codex", "\(r.stdout)")
+    #expect(s?["account"]?.string.map(real) == real(sbd.account("B")), "\(r.stdout)")
     try expectNoLaunch(sbd, under: sbd.account("B"), since: since, headlessSince: headlessSince)
   }
 
-  /// A group on B. Once B is a Codex account, a new session in the group runs on the active account A.
-  @Test func aNewSessionInAGroupWhoseAccountBecameCodexDoesNotRunOnIt() throws {
+  /// A group on B with no sessions. Once B is a Codex account, a new session in the group runs Codex on B.
+  @Test func aNewSessionInAGroupWhoseAccountBecameCodexRunsCodexOnIt() throws {
     let sbd = try instance()
     try sbd.sb("group", "add", "--json", "Flags")
     try sbd.sb("group", "account", "--json", "Flags", "B")
@@ -221,7 +269,12 @@ import Testing
 
     let r = try sbd.client.call("new", ["path": .string(sbd.work), "group": "Flags", "prompt": "hello"])
 
-    #expect(r["account"]?.string == sbd.account("A"))
+    #expect(r["agent"]?.string == "codex", "\(r.text)")
+    #expect(r["account"]?.string.map(real) == real(sbd.account("B")), "\(r.text)")
+    let id = try #require(r["id"]?.string)
+    try sbd.waitFor(id, "the Codex reply", timeout: 30) { $0.lastReply == "Done: hello" }
+    let launched = sbd.codexEnvironments().last { $0["SB_SESSION_ID"] == id }
+    #expect(launched?["CODEX_HOME"].map(real) == real(sbd.account("B")))
     try expectNoLaunch(sbd, under: sbd.account("B"), since: since, headlessSince: headlessSince)
   }
 
@@ -389,8 +442,9 @@ import Testing
     #expect(sbd.tree(folder).isEmpty)
   }
 
-  /// `group-account` sets the account that a member moves to at its next launch.
-  @Test func groupAccountRefusesACodexAccount() throws {
+  /// `group-account` sets the account that a member moves to at its next launch. H12: a group with a Claude
+  /// session refuses a Codex account, and the refusal names the session.
+  @Test func groupAccountRefusesACodexAccountWhileTheGroupHasAClaudeSession() throws {
     let sbd = try guards.instance()
     let member = try guards.stoppedSession(sbd, on: "A")
     try sbd.sb("group", "add", "--json", "Flags", member.id)
@@ -399,7 +453,9 @@ import Testing
     for ref in guards.refs(sbd) {
       let r = try sbd.run(["group", "account", "--json", "Flags", ref])
       #expect(r.status != 0, "sb group account Flags \(ref) succeeded: \(r.stdout)")
-      #expect(failure(sbd, "group-account", ["group": "Flags", "account": .string(ref)]) != "no error", "\(ref)")
+      #expect(r.stderr.contains(member.id) || r.stderr.contains(member.name), "\(ref): \(r.stderr)")
+      let request = failure(sbd, "group-account", ["group": "Flags", "account": .string(ref)])
+      #expect(request.contains(member.id) || request.contains(member.name), "\(ref): \(request)")
     }
     try sbd.sb("group", "account", "--json", "Flags", "B")
     #expect(failure(sbd, "group-account", ["group": "Flags", "account": "codex-work"]) != "no error")

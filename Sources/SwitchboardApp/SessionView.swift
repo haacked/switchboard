@@ -16,17 +16,14 @@ final class SessionViewState: ObservableObject {
 }
 
 /// One session of any kind: its state and actions, and the Claude terminal and the shell side by side. The user
-/// types to Claude in its terminal. The field that sends Claude a message, with images, shows only on request or
-/// while it holds a draft. A Manager conversation, a group chat, and the operator also show their conversation
-/// controls and strips.
+/// types to Claude in its terminal. A file dropped on either terminal pastes its path there. A Manager
+/// conversation, a group chat, and the operator also show their conversation controls and strips.
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
   @AppStorage("sessionSidePanel") private var showsSidePanel = true
-  /// True while a file drag is over the Claude terminal.
-  @State private var dropTargeted = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -77,8 +74,6 @@ struct SessionView: View {
       // A GeometryReader accepts any width. Without this, the layout above gives the terminals less than
       // their minimum widths, and the shell pane is laid out past the trailing edge.
       .frame(minWidth: SessionView.terminalsMinWidth(session))
-      WorkSkillOfferBar(session: session)
-      SessionMessageField(session: session.id, draft: model.messageDraft(for: session))
     }
     // Every view that observes the model draws again on each assignment, even of the same value.
     .onChange(of: session.id, initial: true) {
@@ -88,7 +83,6 @@ struct SessionView: View {
     // A request that no view took would otherwise take focus the next time this session shows.
     .onDisappear { [model, ui, id = session.id] in
       model.releaseTerminalFocus(id)
-      model.forgetMessageField(id)
       model.endTerminalWait(id)
       // The next view of this session can appear before this one goes, so only the view that set it clears it.
       if model.shownSessionOwner == ObjectIdentifier(ui) {
@@ -120,25 +114,20 @@ struct SessionView: View {
     } else if let terminals = connection.terminals {
       HSplitView {
         VStack(spacing: 0) {
-          paneLabel("Claude") {
+          paneLabel(session.runningAgent.displayName) {
             if session.shellClosed == true {
               Button("Open Shell") { model.setShellOpen(session.id, true) }
-                .help("Start a shell in the session's folder beside the Claude terminal")
+                .help("Start a shell in the session's folder beside the \(session.runningAgent.displayName) terminal")
             }
-            // Open Shell comes first, so it keeps the place that `ShellSelfTest.labelPoint` clicks.
-            Button("Message") { model.revealMessageField(session.id) }
-              .help(
-                AppShortcut.messageClaude.help(
-                  "Show a field that sends Claude a message, with images dropped on it or pasted into it")
-              )
           }
           TerminalPane(
             command: terminals.attachCommand(.claude), takesFocus: model.terminalFocus == session.id,
             onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
             loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
-            wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil
+            wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
+            // tmux discards input to the pane while claude does not run.
+            acceptsDrops: session.live
           )
-          .overlay { imageDrop }
         }
         .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)
         if session.shellClosed != true {
@@ -166,28 +155,6 @@ struct SessionView: View {
     } else {
       ProgressView("Opening terminals…").frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-  }
-
-  /// SwiftTerm takes no drops, so a file dropped on the Claude terminal attaches to the draft and shows the field.
-  private var imageDrop: some View {
-    FileDropTarget(isTargeted: $dropTargeted) { [model, session] urls in
-      let draft = model.messageDraft(for: session)
-      let shown = SessionView.showsMessageField(revealed: model.revealedMessageField == session.id, draft: draft)
-      model.revealMessageField(session.id, focus: false)
-      let left = draft.add(dropped: urls)
-      // A field that appears with an error already set never sees the error change, so it would not announce it.
-      if !shown, let error = draft.error { AccessibilityNotification.Announcement(error).post() }
-      return left
-    }
-    .overlay {
-      if dropTargeted { Rectangle().stroke(Color.accentColor, lineWidth: 2).allowsHitTesting(false) }
-    }
-  }
-
-  /// Whether the terminal view shows the Message Claude field. A draft with anything to send or an error always
-  /// shows, so text typed in the Inbox summary, or kept across a relaunch, is never hidden.
-  static func showsMessageField(revealed: Bool, draft: MessageField.Draft) -> Bool {
-    revealed || !draft.isEmpty || draft.error != nil
   }
 
   nonisolated static let claudeMinWidth: CGFloat = 320
@@ -301,32 +268,5 @@ struct SessionView: View {
     .padding(.horizontal, SessionView.labelPadding)
     .padding(.vertical, 3)
     .background(.bar)
-  }
-}
-
-/// The Message Claude field under a session's terminals. It observes the draft, so typing into a hidden draft
-/// elsewhere shows it here. A Manager conversation's or the operator's field checks a draft for a work skill
-/// before it sends it.
-private struct SessionMessageField: View {
-  @EnvironmentObject var model: BoardModel
-  let session: String
-  @ObservedObject var draft: MessageField.Draft
-
-  var body: some View {
-    if SessionView.showsMessageField(revealed: model.revealedMessageField == session, draft: draft) {
-      Divider()
-      MessageField(
-        session: session, draft: draft, shortcut: .sendMessage,
-        takesFocus: model.messageFieldFocus == session,
-        onFocus: { [model, session] in model.releaseMessageFieldFocus(session) },
-        onEmptyEscape: { [model, session] in model.hideMessageField(session) },
-        onSent: { [model, session, draft] in model.hideMessageFieldIfEmpty(session, draft: draft) },
-        intercept: { [model, session] in model.submitChecked(session: session, draft: $0, then: $1) }
-      )
-      .padding(8)
-      // A field that shows only for its draft would vanish under the cursor when the user empties the draft. A
-      // field that shows counts as revealed, so only Esc on an empty field, a send, or leaving the view hides it.
-      .onChange(of: session, initial: true) { [model] in model.revealMessageField(session, focus: false) }
-    }
   }
 }

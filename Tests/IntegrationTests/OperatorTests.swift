@@ -12,16 +12,16 @@ import Testing
 
   static let triagePrompt = "Ask with AskUserQuestion."
 
-  /// Runs `sb operator --json`, which opens the operator and creates it when none exists.
+  /// Runs `sb operator background --json`, which opens the operator and creates it when none exists.
   func openOperator(_ sbd: Instance) throws -> SessionSummary {
-    try decode(SessionSummary.self, sbd.sb("operator", "--json"))
+    try decode(SessionSummary.self, sbd.sb("operator", "background", "--json"))
   }
 
   /// An operator whose turn for `text` has ended.
   func idleOperator(_ sbd: Instance, _ text: String = "hello") throws -> SessionSummary {
     let op = try openOperator(sbd)
     try sbd.waitFor(op.id, "the operator's claude") { $0.live }
-    try sbd.sb("operator", text)
+    try sbd.sb("operator", "background", text)
     return try sbd.waitFor(op.id, "the operator's reply to \(text)", timeout: 30) { $0.lastReply == "Done: \(text)" }
   }
 
@@ -45,7 +45,7 @@ import Testing
     #expect(op.kind == .operator)
     #expect(op.manager == true)
     #expect(op.name == Manager.operatorName)
-    #expect(op.name == "Operator")
+    #expect(op.name == "Follow-through")
     #expect(op.cwd == sbd.home.managerFolder)
     #expect(op.mcp == [])
   }
@@ -278,7 +278,7 @@ import Testing
 
   // MARK: Send and log
 
-  /// Whether the operator exists before `sb operator <text>` runs.
+  /// Whether the operator exists before `sb operator background <text>` runs.
   enum Before: CaseIterable { case exists, missing }
 
   @Test(arguments: Before.allCases) func operatorWithTextDeliversItToTheOperator(_ before: Before) throws {
@@ -288,7 +288,7 @@ import Testing
       try sbd.waitFor(op.id, "the operator's claude") { $0.live }
     }
 
-    let reply = try decode(JSON.self, sbd.sb("operator", "hello", "--json"))
+    let reply = try decode(JSON.self, sbd.sb("operator", "background", "hello", "--json"))
 
     let id = try #require(reply["id"]?.string, "\(reply.text)")
     #expect(try operators(sbd).map(\.id) == [id])
@@ -300,7 +300,7 @@ import Testing
     _ = try idleConversation(sbd, name: "Cache work", "other")
     let op = try idleOperator(sbd, "hello")
 
-    let log = try decode([ChatMessage].self, sbd.sb("operator", "--log", "--json"))
+    let log = try decode([ChatMessage].self, sbd.sb("operator", "background", "--log", "--json"))
 
     #expect(log.map { "\($0.role): \($0.text)" } == ["user: hello", "assistant: Done: hello"])
     #expect(try sbd.get(op.id).name == Manager.operatorName)
@@ -375,10 +375,10 @@ import Testing
     let op = try idleOperator(sbd)
     try setWait(sbd, on: op, shape)
 
-    let refused = try sbd.run(["rm", "Operator"])
+    let refused = try sbd.run(["rm", Manager.operatorName])
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("sb wait Operator --clear"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("sb wait \(Manager.operatorName) --clear"), "\(refused.stderr)")
     #expect(try sbd.get(op.id).waits.count == 1)
   }
 
@@ -389,7 +389,7 @@ import Testing
 
     let error = failure(sbd, "rm", ["session": .string(op.id)])
 
-    #expect(error.contains("sb wait Operator --clear"), Comment(rawValue: error))
+    #expect(error.contains("sb wait \(Manager.operatorName) --clear"), Comment(rawValue: error))
     #expect(try operators(sbd).map(\.id) == [op.id])
   }
 
@@ -397,9 +397,9 @@ import Testing
     let sbd = try Instance()
     let op = try idleOperator(sbd)
     try sbd.sb("wait", op.id, "--kind", "date", "--until", "1h")
-    try sbd.sb("wait", "Operator", "--clear")
+    try sbd.sb("wait", Manager.operatorName, "--clear")
 
-    try sbd.sb("rm", "Operator")
+    try sbd.sb("rm", Manager.operatorName)
 
     #expect(try operators(sbd).isEmpty)
     let next = try openOperator(sbd)
@@ -444,7 +444,7 @@ import Testing
     try conversationHelpers.requireSwitchboardOnly(sbd, op.id)
     let before = conversationHelpers.launches(sbd, op).count
 
-    try sbd.sb("manager", "mcp", "Operator", "add", "grafana")
+    try sbd.sb("manager", "mcp", Manager.operatorName, "add", "grafana")
 
     let launched = try conversationHelpers.launch(sbd, op, after: before)
     #expect(launched.hasPrefix("--resume \(op.claudeSessionId) "), "\(launched)")
@@ -458,7 +458,7 @@ import Testing
     let sbd = try Instance(config: ManagerConversationsTests.sharedServers)
     _ = try openOperator(sbd)
 
-    let shown = try decode(JSON.self, sbd.sb("manager", "mcp", "Operator", "--json"))
+    let shown = try decode(JSON.self, sbd.sb("manager", "mcp", Manager.operatorName, "--json"))
 
     #expect(shown[ManagerConversationsTests.serversKey] == [], "\(shown.text)")
   }
@@ -468,7 +468,7 @@ import Testing
   @Test func operatorRunFourTimesAtOnceCreatesOneOperator() throws {
     let sbd = try Instance()
 
-    let runs = try (0..<4).map { _ in try BackgroundSb(sbd, ["operator", "--json"]) }
+    let runs = try (0..<4).map { _ in try BackgroundSb(sbd, ["operator", "background", "--json"]) }
     let results = try runs.map { try $0.finish(within: 60) }
 
     for r in results { try #require(r.status == 0, "\(r.stderr)") }
@@ -529,7 +529,7 @@ import Testing
 
   // MARK: The operator's name belongs to the operator alone (#334)
 
-  /// Checks that `sb get Operator` finds the operator. The lookup reads every session, follow-ups that haven't
+  /// Checks that `sb get Follow-through` finds the operator. The lookup reads every session, follow-ups that haven't
   /// started included. `ls` leaves those out, so it can't check this.
   func expectOperatorNameFinds(
     _ sbd: Instance, _ op: SessionSummary, sourceLocation: SourceLocation = #_sourceLocation
@@ -575,7 +575,7 @@ import Testing
     let refused = try sbd.run(["rename", op.name, "Ops"])
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("keeps the name \(Manager.operatorName)"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("\(Manager.operatorName) keeps its name"), "\(refused.stderr)")
     #expect(try sbd.get(op.id).name == Manager.operatorName)
     try expectOperatorNameFinds(sbd, op)
   }
@@ -588,7 +588,7 @@ import Testing
     let refused = try sbd.run(["rename", work.id, Manager.operatorName])
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("belongs to the background operator"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("\(Manager.operatorName) belongs to"), "\(refused.stderr)")
     #expect(try sbd.get(work.id).name == "work")
     try expectOperatorNameFinds(sbd, op)
   }
@@ -644,7 +644,7 @@ import Testing
     let refused = try sbd.run(["new", path] + shape.flags)
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("belongs to the background operator"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("\(Manager.operatorName) belongs to"), "\(refused.stderr)")
     try expectOnlyTheOperator(sbd, op)
     try expectNoWorktree(sbd, of: repo)
   }
@@ -664,7 +664,7 @@ import Testing
         "name": .string(Manager.operatorName),
       ])
 
-    #expect(error.contains("belongs to the background operator"), Comment(rawValue: error))
+    #expect(error.contains("\(Manager.operatorName) belongs to"), Comment(rawValue: error))
     try expectOnlyTheOperator(sbd, op)
   }
 
@@ -679,7 +679,7 @@ import Testing
 
     let error = failure(sbd, "followup-import", ["file": .string(file)])
 
-    #expect(error.contains("belongs to the background operator"), Comment(rawValue: error))
+    #expect(error.contains("\(Manager.operatorName) belongs to"), Comment(rawValue: error))
     try expectOnlyTheOperator(sbd, op)
   }
 
@@ -709,13 +709,13 @@ import Testing
         let result = try sbd.client.importSessions([id], name: Manager.operatorName)
         Issue.record("the import was not refused: \(result.imported.map(\.name))")
       } catch {
-        #expect("\(error)".contains("belongs to the background operator"), "\(error)")
+        #expect("\(error)".contains("\(Manager.operatorName) belongs to"), "\(error)")
       }
     case .claudesName:
       let result = try sbd.client.importSessions([id], name: nil)
       #expect(result.imported.isEmpty, "\(result.imported.map(\.name))")
       #expect(result.refused.map(\.ref) == [id])
-      #expect(result.refused.allSatisfy { $0.reason.contains("belongs to the background operator") })
+      #expect(result.refused.allSatisfy { $0.reason.contains("\(Manager.operatorName) belongs to") })
     }
     try expectOnlyTheOperator(sbd, op)
   }
@@ -729,7 +729,7 @@ import Testing
     let refused = try sbd.run(["manager", "new", "--name", Manager.operatorName])
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("belongs to the background operator"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("\(Manager.operatorName) belongs to"), "\(refused.stderr)")
     try expectOnlyTheOperator(sbd, op)
   }
 

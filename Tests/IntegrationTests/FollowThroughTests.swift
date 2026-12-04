@@ -1030,7 +1030,7 @@ extension FollowThroughTests {
     try sbd.writeScript(
       "approve-held", "CLAUDECODE=1 \(shellQuote("\(Instance.bin)/sb")) operator approve \(shellQuote(wait))")
     try sbd.advanceClock(1)
-    try sbd.sb("operator", "run approve-held")
+    try sbd.sb("operator", "background", "run approve-held")
     try sbd.waitFor("gh to start the merge", timeout: 30) { sbd.ghMerges().count == 1 }
     #expect(try operatorsWait(sbd, wait) != nil, "the wait stays while its action runs")
 

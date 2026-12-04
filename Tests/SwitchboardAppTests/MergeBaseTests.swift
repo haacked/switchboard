@@ -45,3 +45,30 @@ private func conflicted(_ state: PRState = .open, session: AttentionState = .nee
     #expect(s.mergeBase == nil)
   }
 }
+
+@Suite struct MergeBaseButtonMessageTests {
+  /// The item's own message asks the session to pull first, and sbd matches the button's message to the conflict's rule.
+  @Test func theButtonSendsTheItemsMessageWhenTheItemOffersTheMerge() {
+    let behind = Attention.mergeBaseMessage(
+      base: "main", remote: BranchDivergence(base: "origin/feature", ahead: 0, behind: 1))
+    let item = TriageItem(
+      title: "Which database should I use?", kind: .question, summary: "",
+      options: [TriageOption(label: "Merge main", action: .send, message: behind)], source: .fallback)
+
+    #expect(MergeBaseButton.message(item, base: "main") == behind)
+  }
+
+  /// A turn's own option can share the rule's label and ask for less, so the button sends the rule's message.
+  @Test func theButtonSkipsATurnsOptionWithTheSameLabel() {
+    let turns = TriageOption(label: "Merge main", action: .send, message: "Merge main locally and don't push.")
+    let rules = TriageOption(label: "Merge main", action: .send, message: Attention.mergeBaseMessage(base: "main"))
+    let item = TriageItem(
+      title: "Which database should I use?", kind: .question, summary: "", options: [turns, rules], source: .fallback)
+
+    #expect(MergeBaseButton.message(item, base: "main") == Attention.mergeBaseMessage(base: "main"))
+  }
+
+  @Test func theButtonSendsThePlainMessageWithoutTheItemsMerge() {
+    #expect(MergeBaseButton.message(nil, base: "main") == Attention.mergeBaseMessage(base: "main"))
+  }
+}

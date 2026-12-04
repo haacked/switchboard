@@ -26,23 +26,19 @@ extension MessageField {
     var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// Sends the trimmed text and the images, and empties the field once sbd accepts them, unless the user
-    /// changed it meanwhile. `then` runs after that. On an Operator question's ref, it answers through the item's
-    /// Reply, so sbd sends the text to the Operator and not to the session's claude (Decision 49 in the notes repo's
+    /// changed it meanwhile. On an Operator question's ref, it answers through the item's Reply, so sbd sends the text
+    /// to the Operator and not to the session's claude (Decision 49 in the notes repo's
     /// `plans/410-invisible-operator.md`).
-    @MainActor func submit(
-      _ session: String, ref: String? = nil, to model: BoardModel, runHere: Bool = false, then: (() -> Void)? = nil
-    ) {
+    @MainActor func submit(_ session: String, ref: String? = nil, to model: BoardModel) {
       guard !isEmpty else { return }
       if let ref, Self.answersOperator(ref: ref) {
-        answerOperator(session, ref: ref, to: model, then: then)
+        answerOperator(session, ref: ref, to: model)
         return
       }
       let sent = trimmed
       let ids = images.map(\.id)
-      model.send(session, sent, images: images.map { ($0.name, $0.data) }, ref: ref, runHere: runHere) {
-        [weak self] in
+      model.send(session, sent, images: images.map { ($0.name, $0.data) }, ref: ref) { [weak self] in
         self?.clear(ifStill: sent, images: ids)
-        then?()
       }
     }
 
@@ -51,9 +47,7 @@ extension MessageField {
 
     /// Sends the text as the Reply of the session's item with `ref`. It never falls back to a message to the
     /// session, so it sends nothing when the item has no Reply or the draft holds images.
-    @MainActor private func answerOperator(
-      _ session: String, ref: String, to model: BoardModel, then: (() -> Void)?
-    ) {
+    @MainActor private func answerOperator(_ session: String, ref: String, to model: BoardModel) {
       guard images.isEmpty else {
         error = "An answer to background follow-through can't carry images."
         return
@@ -66,7 +60,6 @@ extension MessageField {
       let sent = trimmed
       model.choose(session, ref: ref, option: index + 1, action: .reply, text: sent) { [weak self] in
         self?.clear(ifStill: sent)
-        then?()
       }
     }
 
@@ -77,8 +70,15 @@ extension MessageField {
       error = nil
     }
 
-    /// Adds dropped files as `add(paths:)` does, and returns the ones it left out.
-    func add(dropped urls: [URL]) -> [URL] { add(paths: urls.map(\.path)).map { URL(fileURLWithPath: $0) } }
+    /// Adds dropped files as `add(paths:)` does, and returns the ones it left out. `missing` holds an entry for each
+    /// promised image that didn't arrive: its name, or nil when its name is unknown. `error` then names each of them
+    /// after the errors of the files.
+    func add(dropped urls: [URL], missing: [String?] = []) -> [URL] {
+      let leftOut = add(paths: urls.map(\.path)).map { URL(fileURLWithPath: $0) }
+      let notArrived = missing.map { "can't read \($0 ?? "an image"): it didn't arrive." }
+      if !notArrived.isEmpty { error = ([error].compactMap { $0 } + notArrived).joined(separator: " ") }
+      return leftOut
+    }
 
     /// Adds each image file in order, and sets `error` for each file that is not one.
     /// Returns the paths it left out.

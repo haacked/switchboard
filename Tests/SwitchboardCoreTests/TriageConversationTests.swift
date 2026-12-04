@@ -17,6 +17,9 @@ import Testing
     case .operator:
       s.manager = true
       s.isOperator = true
+    case .operatorChat:
+      s.manager = true
+      s.operatorChat = true
     case .chat: s.chat = "g1"
     }
     return s

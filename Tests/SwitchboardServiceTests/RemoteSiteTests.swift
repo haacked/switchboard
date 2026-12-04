@@ -198,7 +198,7 @@ private func miniHost(_ extra: [String: JSON] = [:]) throws -> HostConfig {
 
   private func parse(_ answer: Data) throws -> Service.Snapshot {
     var read = try RemoteSite.parseBatchedRead(answer)
-    read.findClaudes(program: "claude")
+    read.findClaudes(programs: ["claude"])
     return read
   }
 
@@ -1836,7 +1836,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let shell = try b.tree()
       try b.setPanes([("s1-claude", claude.pane, false), ("s1-shell", shell.pane, false)])
 
-      let s = try b.site.readSnapshot(claudeProgram: "sleep")
+      let s = try b.site.readSnapshot(programs: ["sleep"])
 
       #expect(s.panes.keys.sorted() == ["s1-claude", "s1-shell"])
       #expect(s.panes["s1-claude"]?.pid == claude.pane)
@@ -1853,7 +1853,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let claude = try b.tree()
       try b.setPanes([("s1-claude", claude.pane, true)])
 
-      let s = try b.site.readSnapshot(claudeProgram: "sleep")
+      let s = try b.site.readSnapshot(programs: ["sleep"])
 
       #expect(s.panes["s1-claude"]?.dead == true)
       #expect(s.claudePids.isEmpty)
@@ -1866,7 +1866,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       try b.ready()
       try b.set("panes-error", "no server running on \(b.boxHome)/.sb/tmux.sock\n")
 
-      let s = try b.site.readSnapshot(claudeProgram: "sleep")
+      let s = try b.site.readSnapshot(programs: ["sleep"])
 
       #expect(s.panes.isEmpty)
       #expect(!s.processes.all.isEmpty)
@@ -1879,7 +1879,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       try b.ready()
       try b.set("panes-error", "error connecting to \(b.boxHome)/.sb/tmux.sock (Permission denied)\n")
 
-      #expect(throws: (any Error).self) { try b.site.readSnapshot(claudeProgram: "sleep") }
+      #expect(throws: (any Error).self) { try b.site.readSnapshot(programs: ["sleep"]) }
     }
   }
 
@@ -1890,7 +1890,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       try b.setPanes([])
       try Data("#!/bin/sh\nexit 1\n".utf8).write(to: URL(fileURLWithPath: "\(b.home)/box-bin/ps"))
 
-      #expect(throws: (any Error).self) { try b.site.readSnapshot(claudeProgram: "sleep") }
+      #expect(throws: (any Error).self) { try b.site.readSnapshot(programs: ["sleep"]) }
     }
   }
 
@@ -1901,7 +1901,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       try b.setPanes([])
       let before = b.sent.runs.count
 
-      _ = try b.site.readSnapshot(claudeProgram: "sleep")
+      _ = try b.site.readSnapshot(programs: ["sleep"])
 
       let runs = Array(b.sent.runs.dropFirst(before))
       #expect(runs.count == 1)
@@ -1912,12 +1912,12 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
   @Test(.timeLimit(.minutes(1)))
   func readSnapshotThrowsOnALinkThatIsDown() throws {
     try withSite { b in
-      #expect { try b.site.readSnapshot(claudeProgram: "sleep") } throws: { isUnread($0) }
+      #expect { try b.site.readSnapshot(programs: ["sleep"]) } throws: { isUnread($0) }
       try b.ready()
       b.bench.drop(try #require(b.bench.masters().last))
       try b.bench.waitFor(.unreachable)
 
-      #expect { try b.site.readSnapshot(claudeProgram: "sleep") } throws: { isUnread($0) }
+      #expect { try b.site.readSnapshot(programs: ["sleep"]) } throws: { isUnread($0) }
     }
   }
 
@@ -1930,7 +1930,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let master = try #require(b.bench.masters().last)
       try b.set("after-read", "kill -KILL \(master.pid)\nsleep 1\n")
 
-      #expect { try b.site.readSnapshot(claudeProgram: "sleep") } throws: { isUnread($0) }
+      #expect { try b.site.readSnapshot(programs: ["sleep"]) } throws: { isUnread($0) }
     }
   }
 }
@@ -2213,7 +2213,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       try terminals.create("s1-shell", cwd: folder, env: ["SB_SESSION_ID": "s1"], command: nil)
       try terminals.create("s1-claude", cwd: folder, env: ["SB_SESSION_ID": "s1"], command: "sleep 60")
       _ = terminals.isDead("s1-claude")
-      _ = try b.site.readSnapshot(claudeProgram: "sleep")
+      _ = try b.site.readSnapshot(programs: ["sleep"])
       // A stop.
       try b.site.stopClaude(claude.child, below: claude.pane, program: "sleep")
       // A resume: the transcript lookup and the pane again.
@@ -2346,7 +2346,7 @@ private func session(_ id: String, host: String?) -> Session {
       #expect(throws: HostUnread.self) { try site.worktreeRoot() }
       #expect(throws: HostUnread.self) { try site.sessionFolder("s1") }
       #expect(throws: HostUnread.self) { try site.confirmed("a read") { $0.exists(home.path) } }
-      #expect(throws: HostUnread.self) { try site.readSnapshot(claudeProgram: "claude") }
+      #expect(throws: HostUnread.self) { try site.readSnapshot(programs: ["claude"]) }
       #expect(throws: HostUnread.self) { try site.alive([Int(getpid())]) }
       #expect(throws: HostUnread.self) { try site.folderUsers(home.path) }
       #expect(throws: HostUnread.self) { try site.samePath(home.path, home.path) }

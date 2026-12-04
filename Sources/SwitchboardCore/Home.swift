@@ -27,6 +27,9 @@ public struct Home: Sendable {
   public var audit: String { "\(path)/audit" }
   /// Where the app saves the message fields' unsent text and images.
   public var drafts: String { "\(path)/drafts" }
+  /// Where a terminal receives the files that a drag promises, one folder per drop. Nothing deletes them, because a
+  /// promise can move its file there, as the screenshot thumbnail does.
+  public var drops: String { "\(path)/drops" }
   /// Holds `on` while `sb autocontinue on` is in force.
   public var autoContinue: String { "\(path)/auto-continue" }
   /// sbd's cache of open issues from the configured sources.
@@ -96,6 +99,9 @@ public struct Config: Codable, Equatable, Sendable {
   public var claude: String = "claude"
   /// The codex command, which sbd runs for `codex login status`. A test points it at a stub.
   public var codex: String = "codex"
+  /// The folder of Codex's system config, which holds `config.toml` and `managed_config.toml`. A test points it at
+  /// a folder of its own.
+  public var codexSystemFolder: String = "/etc/codex"
   /// How long a session sits idle after its turn ends before sbd stops claude.
   public var idleStopSeconds: Int = 900
   /// The most claude processes that may run at once, or nil for no limit. Further starts queue. A missing key means
@@ -210,6 +216,8 @@ public struct Config: Codable, Equatable, Sendable {
   public var managerSkills = ManagerSkillSettings()
   public var sessionNames = SessionNameSettings()
   public var manager = ManagerSettings()
+  /// The Operator chat's model and auto-compact window.
+  public var operatorChat = OperatorChatSettings()
   public var recheck = RecheckSettings()
   /// Where the Issues view reads issues from, the team, and the Start presets.
   public var issues = IssueSettings()
@@ -219,7 +227,8 @@ public struct Config: Codable, Equatable, Sendable {
   public init() {}
 
   enum CodingKeys: String, CodingKey {
-    case claude, codex, idleStopSeconds, liveCap, livePriority, tickSeconds, model, worktreeRoot, tmux, shell,
+    case claude, codex, codexSystemFolder, idleStopSeconds, liveCap, livePriority, tickSeconds, model, worktreeRoot,
+      tmux, shell,
       claudeArgs,
       autoMode, openShell, env
     case testClock, machineLog, hostWaitSeconds, pasteSettleSeconds, stopWaitSeconds, reviewTimeoutSeconds, mcpServers,
@@ -229,7 +238,7 @@ public struct Config: Codable, Equatable, Sendable {
       docket,
       slack, planUpdates,
       quickAsk, managerSkills, sessionNames
-    case manager
+    case manager, operatorChat
     case issues, `operator`, selfDriving
     case recheck = "recheckSeconds"
     case testTrashOtherVolume
@@ -270,6 +279,7 @@ public struct Config: Codable, Equatable, Sendable {
     let d = Config()
     claude = try c.decodeIfPresent(String.self, forKey: .claude) ?? d.claude
     codex = try c.decodeIfPresent(String.self, forKey: .codex) ?? d.codex
+    codexSystemFolder = try c.decodeIfPresent(String.self, forKey: .codexSystemFolder) ?? d.codexSystemFolder
     idleStopSeconds = try c.decodeIfPresent(Int.self, forKey: .idleStopSeconds) ?? d.idleStopSeconds
     tickSeconds = try c.decodeIfPresent(Double.self, forKey: .tickSeconds) ?? d.tickSeconds
     liveCap = try c.contains(.liveCap) ? c.decodeIfPresent(Int.self, forKey: .liveCap) : d.liveCap
@@ -349,6 +359,11 @@ public struct Config: Codable, Equatable, Sendable {
     managerSkills = try c.decodeIfPresent(ManagerSkillSettings.self, forKey: .managerSkills) ?? d.managerSkills
     sessionNames = try c.decodeIfPresent(SessionNameSettings.self, forKey: .sessionNames) ?? d.sessionNames
     manager = try c.decodeIfPresent(ManagerSettings.self, forKey: .manager) ?? d.manager
+    do {
+      operatorChat = try c.decodeIfPresent(OperatorChatSettings.self, forKey: .operatorChat) ?? d.operatorChat
+    } catch {
+      logLine("skipping operatorChat: \(error)")
+    }
     recheck = try c.decodeIfPresent(RecheckSettings.self, forKey: .recheck) ?? d.recheck
     `operator` = try c.decodeIfPresent(OperatorSettings.self, forKey: .operator) ?? d.operator
     // sbd logs a bad `issues` section and keeps the defaults. Throwing would make sbd ignore all of config.json.

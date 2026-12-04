@@ -9,6 +9,12 @@ public struct LaunchSpec: Equatable, Sendable {
   /// The pane's whole environment: `baseEnv` with the auto-compact window.
   public let env: [String: String]
 
+  /// A launch whose words the agent's adapter built, with the pane's whole environment.
+  public init(args: [String], env: [String: String]) {
+    self.args = args
+    self.env = env
+  }
+
   /// `resume` passes `--resume`, and otherwise `--session-id`. An empty prompt passes none. A window of 0 or less
   /// leaves `baseEnv`'s window as it is.
   public init(

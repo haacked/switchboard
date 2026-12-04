@@ -92,6 +92,13 @@ extension Service {
     } else {
       guard let key = args["option"]?.string else { throw APIError("name an option, by number or label") }
       option = try item.option(key)
+      // A poll can change the rules beside a reply's ask without a new ref, which moves the options under a number.
+      if let action = args["action"]?.string, action != option.action.rawValue {
+        throw APIError("\(name) has a new item since you looked. Look again")
+      }
+      if let label = args["label"]?.string, label != option.label {
+        throw APIError("\(name) has a new item since you looked. Look again")
+      }
     }
     // Claude Code may not approve its own prompt, act on its own PR, or answer the operator's report for the user.
     if item.source == .card || item.source == .report || option.action.needsClick {
@@ -173,14 +180,14 @@ extension Service {
   /// The session's last assistant reply from its transcript, which is read
   /// off the state queue, else the one its Stop hook reported.
   private func reply(_ request: Request, origin: RequestOrigin) throws -> JSON {
-    let (id, findTranscript, machine, hooked, turnRunning) = try queue.sync {
-      () -> (String, () -> String?, any Machine, String?, Bool) in
+    let (id, findTranscript, hooked, turnRunning) = try queue.sync {
+      () -> (String, () -> (any Conversation)?, String?, Bool) in
       try requireOnHost(request, origin: origin)
       let id = try lookup(request.args)
       let facts = entries[id]!.facts
-      return (id, transcriptFinder(id), try site(of: id).machine, facts.lastReply, facts.turnRunning)
+      return (id, transcriptFinder(id), facts.lastReply, facts.turnRunning)
     }
-    let text = findTranscript().flatMap { Transcript.tail($0, on: machine).lastReply }
+    let text = findTranscript()?.tail().lastReply
     guard let reply = text ?? hooked else { throw APIError("\(id) has no reply yet") }
     return [
       "session": .string(id), "reply": .string(reply), "source": .string(text == nil ? "hook" : "transcript"),
@@ -194,16 +201,16 @@ extension Service {
   /// assistant-only read, it returns only Claude's steps, so it serves any
   /// session. It reads the transcript off the state queue.
   private func itemContext(_ args: JSON) throws -> JSON {
-    let (id, ref, anchor, findTranscript, machine) = try queue.sync {
-      () -> (String, String?, TranscriptAnchor, () -> String?, any Machine) in
+    let (id, ref, anchor, findTranscript) = try queue.sync {
+      () -> (String, String?, TranscriptAnchor, () -> (any Conversation)?) in
       let id = try lookup(args)
       let item = summary(id).triage
       let facts = entries[id]!.facts
       let anchor = TranscriptAnchor.of(item: item, facts: facts)
-      return (id, item?.ref, anchor, transcriptFinder(id), try site(of: id).machine)
+      return (id, item?.ref, anchor, transcriptFinder(id))
     }
     let steps = min(max(args["steps"]?.int ?? ItemContext.defaultSteps, 1), ItemContext.maxSteps)
-    let read = findTranscript().map { Transcript.context($0, anchor: anchor, steps: steps, on: machine) }
+    let read = findTranscript()?.context(anchor: anchor, steps: steps)
     return try JSON(
       encoding: ItemContext(
         session: id, ref: ref, anchor: anchor.kind, anchored: read?.anchored ?? false, more: read?.more ?? false,
@@ -212,16 +219,18 @@ extension Service {
 
   /// Runs on the state queue. It returns a function that finds the session's
   /// transcript, so that the file checks and the folder search run off the queue.
-  func transcriptFinder(_ id: String) -> () -> String? {
+  func transcriptFinder(_ id: String) -> () -> (any Conversation)? {
     let e = entries[id]!
     let session = e.session
-    let account = session.host == nil ? paneAccountFolder(id) : transcriptAccount(session)
-    let known = e.facts.transcriptPath
+    // A host whose site is not ready has no known folder, so the finder searches nothing.
+    let account = try? conversationAccount(of: session)
     let machine = site(for: session).machine
+    let conversation = adapter(for: session).conversation
+    let known = e.facts.transcriptPath.map { conversation.init(path: $0, machine: machine) }
     return {
-      if let known, machine.exists(known) { return known }
-      return session.started
-        ? Transcript.find(session.claudeSessionId, account: account, cwd: session.cwd, on: machine) : nil
+      if let known, known.exists { return known }
+      guard session.started, let account else { return nil }
+      return conversation.find(session.claudeSessionId, account: account, cwd: session.cwd, on: machine)
     }
   }
 
@@ -278,9 +287,8 @@ extension Service {
     config.triage.account.flatMap { claudeAccount(folder: $0) }
   }
 
-  /// Starts the summary of the turn that just ended, when `verdict`, the
-  /// session's current verdict, comes from the last reply and no card or
-  /// rule decides it. The result is a `triage` event keyed by the Stop event.
+  /// Starts the summary of the turn that just ended, when `Triage.needsSummary` says that its item shows one. The
+  /// result is a `triage` event keyed by the Stop event.
   /// sbd calls it after each event and tick, and once at startup. A turn gets
   /// one attempt per run of sbd.
   func summarizeTurn(_ id: String, _ verdict: Verdict) {
@@ -299,6 +307,7 @@ extension Service {
     let reply = e.facts.lastReply ?? ""
     let state = verdict.state
     guard Triage.summarizes(e.session.kind) else { return }
+    let also = Triage.rulesBesideAsk(e.facts, verdict).map(\.reason)
     // `fold` calls this deep inside whatever recorded the event, such as a poll that the poller's timer runs on the
     // `sbd.github` queue, whose GCD thread has a 512 KB stack. `summary` and the evaluation under it take about
     // 190 KB of stack in a debug build. The block below runs them later on a state-queue thread, whose stack holds
@@ -309,7 +318,7 @@ extension Service {
       var session = summary(id)
       // The summary describes the turn for when the item shows, so the model reads sbd's state, not a snooze's Waiting.
       session.state = state
-      let input = TriageSummarizer.input(session: session, reply: reply)
+      let input = TriageSummarizer.input(session: session, reply: reply, also: also)
       let seen = TriageSeen(pr: session.pr?.line, state: state)
       let env = headlessEnv(session: id, account: triage.account)
       triageJobs.addOperation { [self] in
@@ -333,38 +342,79 @@ extension Service {
     guard config.triage.enabled, verdict.summarizesPR, let e = entries[id], e.facts.sessionSummary == nil,
       let pr = e.facts.pr, let details = pr.mergeDetails, e.facts.currentMergeBrief == nil
     else { return }
-    let attempt = "#\(pr.number)@\(pr.headSha)"
-    guard e.mergeBriefAttempt != attempt || e.mergeBriefSkipped else { return }
+    let key: [String: JSON] = ["pr": .number(Double(pr.number)), "head": .string(pr.headSha)]
+    guard
+      let triage = claimBrief(
+        id, \.mergeBrief, attempt: "#\(pr.number)@\(pr.headSha)", event: MergeBrief.event, key: key)
+    else { return }
+    let title = pr.title
+    runBrief(
+      id, .mergeBrief, event: MergeBrief.event, key: key, input: MergeBrief.input(pr, description: details.description),
+      arguments: MergeBrief.arguments(model: config.triage.model), account: triage.account,
+      what: "#\(pr.number) of \(id)"
+    ) { try MergeBrief.parse($0, title: title) }
+  }
+
+  /// Starts the model's TL;DR of the plan that the session's first plan card asks the user to approve, when the
+  /// session is in the Inbox and no brief exists for that card. The result is a `planBrief` event keyed by the
+  /// card's id. The model reads only the plan. A card whose call the budget skipped gets its call on the first tick
+  /// after the budget returns.
+  func summarizePlan(_ id: String, _ verdict: Verdict) {
+    guard config.triage.enabled, !loading, AttentionState.inbox.contains(verdict.state), let e = entries[id],
+      let card = e.facts.cards.first(where: { $0.markdown != nil }), let plan = card.markdown, card.id != 0,
+      e.facts.planBrief(for: card) == nil
+    else { return }
+    let key: [String: JSON] = ["card": .number(Double(card.id))]
+    guard let triage = claimBrief(id, \.planBrief, attempt: String(card.id), event: PlanBrief.event, key: key)
+    else { return }
+    runBrief(
+      id, .planBrief, event: PlanBrief.event, key: key, input: PlanBrief.input(plan),
+      arguments: PlanBrief.arguments(model: config.triage.model), account: triage.account,
+      what: "the plan of \(id)", parse: PlanBrief.parse)
+  }
+
+  /// Returns the account for a brief's call when `attempt` has not had its call in this run of sbd. When the budget
+  /// skips the call, it records one `event` with `key`'s fields and a `skipped` reason, and returns nil until the
+  /// budget returns.
+  private func claimBrief(
+    _ id: String, _ field: WritableKeyPath<Entry, BriefAttempt>, attempt: String, event: String, key: [String: JSON]
+  ) -> (key: String, account: ClaudeAccount?)? {
+    guard let e = entries[id] else { return nil }
+    let last = e[keyPath: field]
+    guard last.key != attempt || last.skipped else { return nil }
     let triage = triageAccount(for: id)
     let skip = budgetSkip(e.facts, account: triage.key)
-    // A head records one skip, and then waits for the budget.
-    if e.mergeBriefAttempt == attempt, skip != nil { return }
-    // A skip records an event, which calls this again.
-    entries[id]?.mergeBriefAttempt = attempt
-    entries[id]?.mergeBriefSkipped = skip != nil
-    let key: [String: JSON] = ["pr": .number(Double(pr.number)), "head": .string(pr.headSha)]
+    if last.key == attempt, skip != nil { return nil }
+    // A skip records an event, which calls the brief's summarize function again.
+    entries[id]?[keyPath: field] = BriefAttempt(key: attempt, skipped: skip != nil)
     if let skip {
-      record(id, MergeBrief.event, .object(key.merging(["skipped": .string(skip)]) { $1 }))
-      return
+      record(id, event, .object(key.merging(["skipped": .string(skip)]) { $1 }))
+      return nil
     }
-    let input = MergeBrief.input(pr, description: details.description)
-    let env = headlessEnv(session: id, account: triage.account)
-    let (number, title) = (pr.number, pr.title)
+    return triage
+  }
+
+  /// Runs a brief's model call on `triageJobs` and records its text or its error as an `event` with `key`'s fields.
+  /// `what` names the brief in sbd's log.
+  private func runBrief(
+    _ id: String, _ kind: HeadlessKind, event: String, key: [String: JSON], input: String, arguments: [String],
+    account: ClaudeAccount?, what: String, parse: @escaping (String) throws -> String
+  ) {
+    let env = headlessEnv(session: id, account: account)
     triageJobs.addOperation { [self] in
       let call = headlessCall(
-        .mergeBrief, session: id, arguments: MergeBrief.arguments(model: config.triage.model), input: input, env: env,
-        folder: home.path, timeout: config.triage.timeoutSeconds
-      ) { try MergeBrief.parse($0, title: title) }
+        kind, session: id, arguments: arguments, input: input, env: env, folder: home.path,
+        timeout: config.triage.timeoutSeconds, parse: parse)
       queue.async {
         guard self.entries[id] != nil else { return }
         var data = key.merging(call.reply?.eventFields ?? [:]) { $1 }
         switch call.result {
         case .success(let text): data["text"] = .string(text)
         case .failure(let error):
-          logLine("can't summarize #\(number) of \(id): \(error)")
+          logLine("can't summarize \(what): \(error)")
           data["error"] = .string("\(error)")
         }
-        self.record(id, MergeBrief.event, .object(data))
+        self.record(id, event, .object(data))
       }
     }
   }
@@ -398,4 +448,11 @@ extension Service {
     data.merge(call.reply?.eventFields ?? [:]) { $1 }
     record(id, "triage", .object(data))
   }
+}
+
+/// The brief whose call this sbd last started or skipped. A key gets one call per run of sbd. A key whose call the
+/// budget skipped gets its call once the budget returns.
+struct BriefAttempt {
+  var key: String?
+  var skipped = false
 }

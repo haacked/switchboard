@@ -564,7 +564,8 @@ let sessionCard = TriageSummary(
     #expect((lead.title + " " + lead.body).contains("conflicts"))
   }
 
-  @Test func aRuleWinsOverTheModelsSummary() throws {
+  /// The question leads, and the conflict's button follows the model's options.
+  @Test func theModelsSummaryLeadsARuleBesideTheQuestion() throws {
     var f = facts([
       event("UserPromptSubmit", 0, ["prompt": "go"]), stop(2, 1, proseQuestion), triageEvent(2, options: [postgres]),
     ])
@@ -572,8 +573,8 @@ let sessionCard = TriageSummary(
 
     let item = try #require(itemOf(f))
 
-    #expect(item.source == .rule)
-    #expect(item.options.map(\.label) == ["Merge main"])
+    #expect(item.source == .summary)
+    #expect(item.options.map(\.label) == ["Postgres", "Merge main"])
   }
 
   @Test func theModelsSummaryWinsOverTheFallback() {

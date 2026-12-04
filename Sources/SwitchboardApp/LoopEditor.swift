@@ -181,7 +181,7 @@ struct LoopEditor: View {
       ?? Choice(session: Manager.operatorName, name: Manager.operatorName)
     func rank(_ kind: SessionKind) -> Int {
       switch kind {
-      case .operator: 0
+      case .operator, .operatorChat: 0
       case .manager: 1
       case .chat: 2
       case .work: 3
@@ -189,7 +189,7 @@ struct LoopEditor: View {
     }
     let rest =
       sessions
-      .filter { !$0.cwd.isEmpty && $0.id != first.session && $0.kind != .operator }
+      .filter { !$0.cwd.isEmpty && $0.id != first.session && Manager.reservedName(of: $0.kind) == nil }
       .sorted { a, b in
         rank(a.kind) != rank(b.kind) ? rank(a.kind) < rank(b.kind) : BoardModel.byName(a, b)
       }

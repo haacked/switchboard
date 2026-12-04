@@ -67,16 +67,19 @@ import Testing
     #expect(Chat.guide.contains("run_schedule"))
   }
 
-  @Test func theOperatorIsNamedOperator() {
-    #expect(Manager.operatorName == "Operator")
+  @Test func theBackgroundSessionIsNamedFollowThroughAndTheChatOperator() {
+    #expect(Manager.operatorName == "Follow-through")
+    #expect(Manager.operatorChatName == "Operator")
   }
 
-  @Test(arguments: ["Operator", "Operator\nCheck the loops", "\n  Operator  \n"])
-  func aPromptWhoseFirstLineIsTheOperatorsNameNamesNoConversation(_ prompt: String) {
+  @Test(arguments: [
+    "Operator", "Operator\nCheck the loops", "\n  Operator  \n", "Follow-through", "Follow-through\nCheck the loops",
+  ])
+  func aPromptWhoseFirstLineIsAReservedNameNamesNoConversation(_ prompt: String) {
     #expect(Manager.name(fromPrompt: prompt) == Manager.untitled)
   }
 
-  @Test(arguments: ["Operator check", "operator", "Ask the Operator"])
+  @Test(arguments: ["Operator check", "operator", "Ask the Operator", "follow-through"])
   func aPromptThatOnlyMentionsTheOperatorStillNamesTheConversation(_ prompt: String) {
     #expect(Manager.name(fromPrompt: prompt) != Manager.untitled)
   }

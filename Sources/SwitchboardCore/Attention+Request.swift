@@ -95,13 +95,30 @@ extension Attention {
   /// When the hold ends, the rule's reason says why. Unlike an
   /// acknowledgment, the hold is part of `evaluate`, so parent notices and
   /// every other rule of sbd's see Waiting while it lasts.
+  ///
+  /// A request can also cover a rule beside the reply's ask, in `also`. It holds the session the same way. When the
+  /// hold ends, the reply keeps the lead, and that rule's reason says why.
   static func requested(_ verdict: Verdict, _ facts: SessionFacts, now: Int64) -> Verdict {
-    guard verdict.source == .rule, let request = facts.request, request.covers(verdict, facts) else { return verdict }
+    guard let request = facts.request else { return verdict }
+    if verdict.source == .rule, request.covers(verdict, facts) { return requested(verdict, request, facts, now: now) }
+    guard let i = verdict.also.firstIndex(where: { request.covers($0, facts) }) else { return verdict }
+    let rule = requested(verdict.also[i], request, facts, now: now)
+    // A held rule's Waiting verdict replaces the whole verdict. A released rule goes back beside the reply's ask.
+    guard !rule.requested else { return rule }
+    var out = verdict
+    out.also[i] = rule
+    return out
+  }
+
+  /// The hold of `request` on `rule`: a Waiting verdict while the hold lasts, or else the rule with the reason that
+  /// ended the hold.
+  private static func requested(_ rule: Verdict, _ request: InboxRequest, _ facts: SessionFacts, now: Int64) -> Verdict
+  {
     let asked = "you asked at \(Wait.formatTime(request.at ?? now))"
     func line(_ text: String) -> String { oneLine(text, max: 200) }
     func released(_ why: String) -> Verdict {
-      var out = verdict
-      out.reason = line("\(verdict.reason) (\(asked); \(why))")
+      var out = rule
+      out.reason = line("\(rule.reason) (\(asked); \(why))")
       return out
     }
     func work() -> String {
@@ -124,6 +141,6 @@ extension Attention {
     // The time limit comes last, so a reason that a stall or a question released stays the same at `until` and an
     // acknowledgment of it still matches.
     if now >= request.until { return released("time to recheck") }
-    return Verdict(state: .waiting, reason: line("\(asked): \(verdict.reason); \(work())"), requested: true)
+    return Verdict(state: .waiting, reason: line("\(asked): \(rule.reason); \(work())"), requested: true)
   }
 }

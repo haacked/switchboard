@@ -615,7 +615,7 @@ extension SessionNameApplyTests {
       }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [SessionKind.manager, .chat, .operator])
+    @Test(.timeLimit(.minutes(1)), arguments: [SessionKind.manager, .chat, .operator, .operatorChat])
     func aSessionThatIsNotWorkQueuesNoCall(_ kind: SessionKind) throws {
       try withNamingService { service in
         try service.addLive("s1", name: fallback)
@@ -624,6 +624,7 @@ extension SessionNameApplyTests {
           case .manager: service.entries["s1"]?.session.manager = true
           case .chat: service.entries["s1"]?.session.chat = "g1"
           case .operator: service.entries["s1"]?.session.isOperator = true
+          case .operatorChat: service.entries["s1"]?.session.operatorChat = true
           case .work: break
           }
         }

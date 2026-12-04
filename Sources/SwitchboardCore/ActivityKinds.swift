@@ -22,7 +22,7 @@ public enum ActivityField: Sendable {
 /// or error messages.
 public enum ActivityKinds {
   public static let places: Set<String> = [
-    "session", "manager", "chat", "operator", "inbox", "board", "issues", "loops", "self-driving",
+    "session", "manager", "chat", "operator", "operator-chat", "inbox", "board", "issues", "loops", "self-driving",
   ]
   /// How the user reached a place. `list` is a sidebar, Inbox, or Board selection by mouse or arrow key.
   /// `launch` is a launch hook such as SB_SELECT. `auto` is a place that the app showed on its own, as when the
@@ -85,7 +85,7 @@ public enum ActivityCommand: String, CaseIterable, Sendable {
   case showInbox, showBoard, showIssues, showLoops, showSelfDriving, filterSessions
   case back, forward, recentPlaces, nextNeedingYou, nextSession, previousSession, openManager, searchSessions,
     askSwitchboard, focusList, focusTerminal
-  case messageClaude, stop, resume, toggleShell, toggleDone, acknowledge
+  case stop, resume, toggleShell, toggleDone, acknowledge
 
   /// How a navigation that the command starts is named. A command that doesn't navigate never reads it.
   public var navVia: String {

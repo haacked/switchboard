@@ -10,8 +10,8 @@ private let decision = PendingDecision(
   number: 1, header: "Name", question: "Hub or Switchboard?",
   options: [PendingDecision.Option(label: "Hub"), PendingDecision.Option(label: "Switchboard", recommended: true)])
 
-/// The callout that sbd's `addReplyAsk` puts first on a rule item whose reply asks something.
-private let askCallout = Callout(kind: .decision, title: Triage.replyAskPrefix + "Do you want me to rerun CI?")
+/// A rule's callout, as sbd puts it on an item beside the session's ask.
+private let ruleCallout = Callout(kind: .warning, title: "Fix Depot CI on #136843", body: "Lint")
 
 private func item(
   _ source: TriageSource, summary: String = "What the model said", callouts: [Callout] = [],
@@ -49,10 +49,11 @@ private func summaryReply(
     #expect(summaryReply(item(source), lastReply: shortReply) == shown(.replacesSummary, shortReply))
   }
 
-  @Test func aShortReplyThatARuleItemAsksAboutShowsUnderTheRulesSummary() {
-    let rule = item(.rule, callouts: [askCallout])
+  /// A rule item's reply asks nothing, or an earlier turn wrote it, so the reply stays in Details.
+  @Test func aRuleItemShowsNoReplyEvenWhenTheReplyAsks() {
+    let rule = item(.rule, callouts: [ruleCallout])
 
-    #expect(summaryReply(rule, lastReply: shortReply) == shown(.expanded, shortReply))
+    #expect(summaryReply(rule, lastReply: shortReply).presentation == .none)
   }
 
   @Test(arguments: [TriageSource.summary, .fallback])
@@ -60,10 +61,17 @@ private func summaryReply(
     #expect(summaryReply(item(source), lastReply: longReply) == shown(.collapsed, longReply))
   }
 
-  @Test func aLongReplyThatARuleItemAsksAboutShowsBehindAButton() {
-    let rule = item(.rule, callouts: [askCallout])
+  @Test func aRuleItemShowsNoLongReply() {
+    let rule = item(.rule, callouts: [ruleCallout])
 
-    #expect(summaryReply(rule, lastReply: longReply) == shown(.collapsed, longReply))
+    #expect(summaryReply(rule, lastReply: longReply).presentation == .none)
+  }
+
+  /// The item beside a rule comes from the turn, so a short reply that asks replaces its summary.
+  @Test func aShortReplyReplacesTheSummaryOfATurnItemWithARulesCallout() {
+    let turn = item(.fallback, callouts: [ruleCallout])
+
+    #expect(summaryReply(turn, lastReply: shortReply) == shown(.replacesSummary, shortReply))
   }
 
   /// The session wrote its card on purpose, so a short reply never replaces it.
@@ -169,7 +177,7 @@ private func summaryReply(
     #expect(DecisionCard.summaryText(item(.summary), reply: shown(.replacesSummary, shortReply)) == shortReply)
   }
 
-  @Test(arguments: [ReplyPresentation.none, .expanded, .collapsed])
+  @Test(arguments: [ReplyPresentation.none, .collapsed])
   func anyOtherReplyLeavesTheItemsSummary(_ presentation: ReplyPresentation) {
     #expect(DecisionCard.summaryText(item(.summary), reply: shown(presentation, shortReply)) == "What the model said")
   }
@@ -185,7 +193,7 @@ private func summaryReply(
     #expect(!DecisionCard.showsMissingSummary(empty, reply: .replacesSummary))
   }
 
-  @Test(arguments: [ReplyPresentation.none, .expanded, .collapsed])
+  @Test(arguments: [ReplyPresentation.none, .collapsed])
   func aReplyThatDoesNotReplaceTheSummaryKeepsTheLine(_ reply: ReplyPresentation) {
     #expect(DecisionCard.showsMissingSummary(empty, reply: reply))
   }

@@ -468,7 +468,8 @@ struct SessionRow: View {
         .help(
           session.waitsToStart
             ? "not started"
-            : !session.runsClaude ? "docket review" : session.live ? "claude is running" : "claude is stopped")
+            : !session.runsClaude
+              ? "docket review" : "\(session.runningAgent.rawValue) is \(session.live ? "running" : "stopped")")
       VStack(alignment: .leading, spacing: 2) {
         HStack {
           Text(session.name).fontWeight(.medium).lineLimit(1)
@@ -761,7 +762,20 @@ struct BoardView: View {
           // ⇧⌘G shows the Board with the new group's name field, which closes when it loses focus while empty.
           .onAppear { if !model.namingGroup { focused = true } }
           .onChange(of: model.boardJumps, initial: true) {
-            if let id = model.boardFocus { proxy.scrollTo(id, reduceMotion: reduceMotion) }
+            guard let id = model.boardFocus else { return }
+            // The lazy stack builds only the lanes near the visible area. A scroll finds no card in a lane that the
+            // stack has not built. A lane whose header has no frame is not built. A card's own frame does not show
+            // this, because a card keeps its frame when the lane kind changes. The first scroll puts the top of the
+            // card's lane in the middle of the Board. At the top, the pinned header would hide the lane's account
+            // menu. The second scroll waits a turn of the run loop. SwiftUI builds the lane before that turn.
+            guard let lane = layout.lanes.first(where: { $0.cells.joined().contains { $0.id == id } }),
+              boardGeometry.laneHeaders[lane.id] == nil
+            else {
+              proxy.scrollTo(id, reduceMotion: reduceMotion)
+              return
+            }
+            proxy.scrollTo(lane.id, anchor: .leading)
+            DispatchQueue.main.async { proxy.scrollTo(id, reduceMotion: reduceMotion) }
           }
         }
       }

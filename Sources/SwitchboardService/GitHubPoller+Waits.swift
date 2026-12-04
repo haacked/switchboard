@@ -75,6 +75,10 @@ extension GitHubPoller {
   struct Waited {
     var created: [String: Int64] = [:]
     var needs: [String: ChangeSignals] = [:]
+    /// For each PR that an open `review` or `bot-review` wait is about, the earliest time after which one of
+    /// those waits counts a review. A merge request among them reads its notes back to that time, because the
+    /// notes give the reviews' times.
+    var reviewed: [String: Int64] = [:]
 
     /// What the PR's open waits need, and what Trunk's queue needs when `queued` holds the PR.
     func needs(of id: String, queued: Set<String>) -> ChangeSignals {
@@ -88,6 +92,9 @@ extension GitHubPoller {
       guard let id = prId(of: wait, session: session) else { continue }
       waited.created[id] = max(waited.created[id] ?? 0, wait.created)
       waited.needs[id, default: []].formUnion(wait.needs(for: prs[id]?.pr))
+      if wait.kind == .review || wait.kind == .botReview {
+        waited.reviewed[id] = min(waited.reviewed[id] ?? .max, wait.countsAfter)
+      }
     }
     return waited
   }
@@ -112,6 +119,7 @@ extension GitHubPoller {
     queuedWaits = queuedWaits.filter { id in interest.waits.contains { $0.wait.id == id } }
     let settled = interest.waits.compactMap { session, wait -> Settled? in
       guard let id = prId(of: wait, session: session), let read = prs[id], read.polled >= wait.created,
+        !((wait.kind == .review || wait.kind == .botReview) && gitlabNotesUnread.contains(id)),
         case let comments = keptComments(read.comments), let pr = shown(id, last: nil),
         let settlement =
           (wait.kind == .deploy

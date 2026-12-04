@@ -105,7 +105,7 @@ import Testing
       let prompt = shape == .chatWithPrompt ? ["--send", "hello"] : []
       s = try decode(SessionSummary.self, sbd.sb(["chat", group.id, "--json"] + prompt))
     case .theOperator:
-      s = try decode(SessionSummary.self, sbd.sb("operator", "--json"))
+      s = try decode(SessionSummary.self, sbd.sb("operator", "background", "--json"))
     }
     #expect(s.kind == shape.kind)
     return s

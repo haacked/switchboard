@@ -56,6 +56,9 @@ enum SourceAudit {
     "sb/Drafts.swift", "sb/SelfDriving.swift",
   ]
 
+  /// The one file of `sb` that reads the variables that mark a command that an agent runs.
+  static let insideAgentFile = "sb/InsideAgent.swift"
+
   static let app = "SwitchboardApp/"
   /// The one file of the app that parses Markdown.
   static let markdownReaders: Set<String> = ["\(app)MarkdownView.swift"]
@@ -88,6 +91,7 @@ enum SourceAudit {
       "stdin read in sb",
       #"FileHandle\.standardInput|(?<![A-Za-z0-9_])readLine\(|readDataToEndOfFile\(|(?<![A-Za-z0-9_])read\((?:STDIN_FILENO|0)\b"#,
       under: "sb/", allowed: sbStdinReaders),
+    Rule("agent variable in sb", #""(?:CLAUDECODE|CODEX_THREAD_ID)""#, under: "sb/", allowed: [insideAgentFile]),
     Rule("Markdown renderer", #"AttributedString\(markdown|cmark_|import Markdown\b|MarkdownUI"#, under: app),
     Rule("MarkdownBlock.parse in the app", #"MarkdownBlock\.parse\("#, under: app, allowed: markdownReaders),
     // `Text` reads Markdown in a `LocalizedStringKey`. `InlineText` builds one only from segments that it styled.
@@ -364,6 +368,26 @@ enum SourceAudit {
     let rules = SourceAudit.scan(file: "SwitchboardService/Service.swift", text: line).map(\.rule)
 
     #expect(rules == ["= LocalMachine()", "LocalMachine()", "Processes.using("])
+  }
+
+  // MARK: Agent variables in sb
+
+  /// A read outside `insideAgent()` could miss one agent's variable, and then that agent's requests would pass as
+  /// the user's.
+  @Test(arguments: [
+    #"  if ProcessInfo.processInfo.environment["CLAUDECODE"] != nil { die(message) }"#,
+    #"  let thread = env["CODEX_THREAD_ID"]"#,
+  ])
+  func anAgentVariableReadInAnSbFileOutsideInsideAgentFails(line: String) {
+    let rules = SourceAudit.scan(file: "sb/Cards.swift", text: line).map(\.rule)
+
+    #expect(rules.contains("agent variable in sb"), "\(line)")
+  }
+
+  @Test func anAgentVariableReadInTheInsideAgentFilePasses() {
+    let line = #"  return env["CLAUDECODE"] != nil || env["CODEX_THREAD_ID"]?.isEmpty == false"#
+
+    #expect(SourceAudit.scan(file: SourceAudit.insideAgentFile, text: line).isEmpty)
   }
 
   // MARK: stdin in sb

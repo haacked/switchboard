@@ -55,14 +55,16 @@ extension Service {
       id: newSessionID(), name: title ?? Followup.title(followup.prompt), cwd: "",
       branch: branch.flatMap { $0.isEmpty ? nil : $0 }, claudeSessionId: UUID().uuidString.lowercased(),
       model: model, created: nowMs())
-    try refuseOperatorName(session.name)
+    try refuseReservedName(session.name)
     session.parent = parent
     session.group = try groupOfNew(group, parent: parent)
     // Without a group account, a named account, or a parent, the follow-up
     // takes the active account when it starts.
-    session.claudeConfigDir = try accountForNew(named: account, parent: parent, for: session)
+    let account = try accountForNew(named: account, parent: parent, for: session)
+    session.claudeConfigDir = account?.folder
     session.followup = followup
     session.setStartModes(auto: autoMode, plan: planMode, manual: manualMode, defaultAuto: defaultAutoMode)
+    if case .codex = account { try makeCodex(&session, model: model) }
     try save(session)
     return summary(session.id)
   }
@@ -121,7 +123,12 @@ extension Service {
       let s = entries[id]!.session
       guard s.waitsToStart else { throw APIError("\(mention(id)) isn't a follow-up that waits to start") }
       let account = followupAccount(s)
-      if let name = codexName(account) { throw APIError(Self.codexRefusal(name)) }
+      // The agent that the follow-up stored wins over the kind of its account folder now.
+      if s.agent == .codex {
+        if let refusal = codexAccountRefusal(s, folder: account) { throw APIError(refusal) }
+      } else if let name = codexName(account) {
+        throw APIError(Self.codexRefusal(name))
+      }
       guard starting.insert(id).inserted else { throw APIError("\(mention(id)) is starting") }
       return (s, account)
     }
@@ -134,6 +141,10 @@ extension Service {
     let repo =
       try args["path"]?.string.map { ($0.expandingTilde as NSString).standardizingPath }
       ?? checkout(of: session.followup?.repository)
+    let codexProject = session.agent == .codex ? (try? mainCheckout(of: repo)) ?? realFolder(repo) : nil
+    if let codexProject, let refusal = codexConfigRefusal(folder: account, project: codexProject, cwd: nil) {
+      throw APIError(refusal)
+    }
     let named = [args["branch"]?.string, session.branch].compactMap { $0 }.first { !$0.isEmpty }
     let branch = named ?? config.branchPrefix + Followup.slug(session.name)
     if named == nil {
@@ -144,7 +155,9 @@ extension Service {
         throw APIError("branch \(branch) exists in \(repo). Pass --branch to use it or to name another")
       }
     }
-    let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac)
+    let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac) {
+      cwd in codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }
+    }
     rememberRepo(folder.cwd, used: nowMs())
     awaitMCPServers()
     return try queue.sync {
@@ -152,7 +165,7 @@ extension Service {
         s.cwd = folder.cwd
         s.branch = folder.branch
         s.repo = folder.repo
-        s.model = SessionModel.stored(kind: s.kind, requested: s.model, workModel: config.model)
+        s.model = startModel(of: s, requested: s.model)
         s.claudeConfigDir = account
         s.done = false
         s.followup?.started = nowMs()
@@ -278,7 +291,7 @@ extension Service {
       var seen = try store.importedLines()
       let new = items.filter { item, _, _ in seen.insert(item.key).inserted }
       // sbd checks every line before it saves any, so a refused import saves nothing.
-      for (_, title, _) in new { try refuseOperatorName(title) }
+      for (_, title, _) in new { try refuseReservedName(title) }
       var imported: [SessionSummary] = []
       for (item, title, followup) in new {
         var session = Session(

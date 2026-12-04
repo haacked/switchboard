@@ -59,7 +59,8 @@ import Testing
       defer { t.shell.close() }
       let started = Date()
       let r = try t.run(["/bin/sleep", "30"], timeout: 10, deadline: 30)
-      #expect(r.status == 143)
+      // Without `sleep`, SIGKILL follows SIGTERM with no grace. Either signal can end the program.
+      #expect([137, 143].contains(r.status), "\(r.status)")
       #expect(Date().timeIntervalSince(started) < 8)
     }
   }

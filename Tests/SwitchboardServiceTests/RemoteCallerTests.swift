@@ -53,7 +53,8 @@ private func watched(
   _ id: String, cwd: String, at site: any SessionSite, configDir: String, facts: SessionFacts = SessionFacts()
 ) -> GitHubPoller.Watched {
   GitHubPoller.Watched(
-    id: id, cwd: cwd, claudeSessionId: "u-\(id)", configDir: configDir, site: site, branch: nil, kind: .work,
+    id: id, cwd: cwd, claudeSessionId: "u-\(id)", agent: .claude, configDir: configDir, site: site, branch: nil,
+    kind: .work,
     facts: facts)
 }
 
@@ -797,7 +798,7 @@ func withReadyService(
 
       let find = service.queue.sync { service.transcriptFinder("s1") }
 
-      #expect(find() == "\(facts.home)/.claude/projects/elsewhere/u-s1.jsonl")
+      #expect(find()?.path == "\(facts.home)/.claude/projects/elsewhere/u-s1.jsonl")
     }
   }
 

@@ -31,15 +31,17 @@ struct SessionToolbarItems: ToolbarContent {
       Button("Resume", systemImage: "play.circle") { model.resume(session.id) }
         .help(PauseBanner.resumeHelp)
     case .run(.stop):
-      Button("Stop Claude", systemImage: "stop.circle") { model.stop(session.id) }
+      Button(session.stopTitle, systemImage: "stop.circle") { model.stop(session.id) }
         .help(help(.stopClaude, BoardModel.stopHelp))
     case .run(.startNow):
       Button("Start Now", systemImage: "play.circle") { model.startNow(session.id) }
         .disabled(model.startingNow.contains(session.id))
         .help(BoardModel.startNowHelp)
     case .run(.restart):
-      Button("Resume Claude", systemImage: "arrow.clockwise.circle") { model.resume(session.id) }
-        .help(help(.resumeClaude, "Restart claude in this session. It continues the conversation."))
+      Button(session.resumeTitle, systemImage: "arrow.clockwise.circle") { model.resume(session.id) }
+        .help(
+          help(
+            .resumeClaude, "Restart \(session.runningAgent.rawValue) in this session. It continues the conversation."))
     case .pause:
       PauseMenuItems(id: session.id, systemImage: "pause.circle")
         .help("Stop claude until you resume it, or until a time you pick.")
@@ -72,6 +74,13 @@ struct SessionToolbarItems: ToolbarContent {
         .help("Remove the session. Asks you to confirm first.")
     }
   }
+}
+
+extension SessionSummary {
+  /// The toolbar's and the context menu's titles name the session's agent. The menu bar's Session menu keeps
+  /// "Stop Claude" and "Resume Claude", because `AppShortcut` names its items by their titles.
+  var stopTitle: String { "Stop \(runningAgent.displayName)" }
+  var resumeTitle: String { "Resume \(runningAgent.displayName)" }
 }
 
 extension SessionAction {

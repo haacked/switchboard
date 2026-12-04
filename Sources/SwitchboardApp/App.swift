@@ -111,10 +111,6 @@ struct SwitchboardApp: App {
       }
       CommandMenu("Session") {
         let acknowledgeTarget = model.acknowledgeTarget
-        Button("Message Claude") { model.track(.messageClaude) { model.revealMessageField() } }
-          .shortcut(.messageClaude)
-          .disabled(model.presentingSheet || model.messageFieldTarget == nil)
-        Divider()
         // The items act on `selection`, which the detail pane does not show during a multi-selection.
         Group {
           Button("Stop Claude") { model.track(.stop) { _ = model.selection.map(model.stop) } }

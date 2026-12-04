@@ -112,7 +112,7 @@ private func before(_ s: LaunchShape) -> (args: [String], env: [String: String])
     switch s.kind {
     case .manager: p.managerWindow
     case .operator: p.operatorWindow
-    case .work, .chat: 0
+    case .work, .chat, .operatorChat: 0
     }
   // AutoCompact.apply at ee3a19dd.
   if window > 0 { env[windowKey] = String(window) }
@@ -126,7 +126,7 @@ private func spec(_ s: LaunchShape) -> LaunchSpec {
     switch s.kind {
     case .manager: p.managerWindow
     case .operator: p.operatorWindow
-    case .work, .chat: 0
+    case .work, .chat, .operatorChat: 0
     }
   return launchSpec(
     resume: s.resume, settings: s.local ? localSettings : hostSettings, mcpArgs: s.local ? p.mcpArgs : [],

@@ -16,13 +16,13 @@ import Testing
   func relaunch(_ sbd: Instance, _ op: SessionSummary) throws {
     try sbd.sb("stop", op.id)
     try sbd.waitFor(op.id, "the stop") { !$0.live }
-    try sbd.sb("operator", "--json")
+    try sbd.sb("operator", "background", "--json")
     try sbd.waitFor(op.id, "the resume") { $0.live }
   }
 
   @Test func aSetChangesTheOperatorsNextLaunchOnly() throws {
     let sbd = try Instance(config: ["model": "opus", "manager": ["model": "opus"]])
-    let op = try models.live(sbd, "operator")
+    let op = try models.live(sbd, "operator", "background")
     let work = try models.liveWorkSession(sbd)
     #expect(try models.launchModel(sbd, op.id) == OperatorSettings.defaultModel)
     #expect(try shown(sbd, env: ["CLAUDECODE": "1"]) == ["model": .string(OperatorSettings.defaultModel)])
@@ -119,7 +119,7 @@ import Testing
     #expect(sbd.judgeInput().contains("Nothing is left for you."))
     #expect(try sbd.sb("operator", "reports", "--all").isEmpty)
     // The call takes the active account, so it neither creates nor launches an operator.
-    #expect(try sbd.run("get", "Operator").status != 0)
+    #expect(try sbd.run("get", Manager.operatorName).status != 0)
   }
 
   @Test func aCIFailureJudgmentAnswersTheCause() throws {

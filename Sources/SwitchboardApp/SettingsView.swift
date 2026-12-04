@@ -103,7 +103,7 @@ struct GeneralSettings: View {
         }
       }
       Section {
-        let rows = AccountMenu.rows(accounts: model.sessionAccounts, usage: model.usage)
+        let rows = AccountMenu.rows(accounts: model.activeAccountChoices, usage: model.usage)
         if rows.isEmpty {
           LabeledContent("Account for new sessions") { Text("Not listed yet").foregroundStyle(.secondary) }
         } else {

@@ -111,9 +111,11 @@ extension Service {
       guard args["answers"] == nil, args["behavior"]?.string == "allow" else {
         throw APIError("card \(card.id): \(extra.argument) goes only with a behavior of allow")
       }
-      if let refusal = card.refusal(extra, sessionName: entries[card.session]?.session.name) {
-        throw refused(refusal, extra)
+      let session = entries[card.session]?.session
+      if let session, !supports(extra.feature, session) {
+        throw refused(agentRefusal(session, "which has no \(extra.withoutPhrase)"), extra)
       }
+      if let refusal = card.refusal(extra, sessionName: session?.name) { throw refused(refusal, extra) }
     }
     switch card.kind {
     case .send: return try answerGroupMessage(card, args, origin: origin)
@@ -208,7 +210,10 @@ extension Service {
     // The hook's thread notices a closed request only every 0.25 s, so this
     // checks again first.
     if let request = held[card.id], !request.hookGone() {
-      request.resolve(reply.decision.hookOutput)
+      if case .deny(message: nil) = reply.decision, !adapter(of: id).features.contains(.denyInterrupts) {
+        data["continues"] = true
+      }
+      request.resolve(hookOutput(reply.decision, for: id))
       if extra == .autoMode { try update(id) { $0.autoMode = true } }
       return answered("hook")
     }
@@ -235,6 +240,11 @@ extension Service {
       }
       return result
     }
+  }
+
+  /// What the session's held PermissionRequest hook prints for the decision, in its agent's form.
+  private func hookOutput(_ decision: Decision, for id: String) -> JSON {
+    adapter(of: id).hookOutput(decision)
   }
 
   private func refused(_ reason: String, _ extra: AllowExtra) -> APIError {
@@ -273,7 +283,7 @@ extension Service {
   /// Denies the question's held request with a message that tells Claude to
   /// end its turn. The card stays, and its answer resumes the session.
   private func deferQuestion(_ card: Card, _ request: HeldRequest) {
-    request.resolve(Decision.deny(message: Card.deferMessage).hookOutput)
+    request.resolve(hookOutput(.deny(message: Card.deferMessage), for: card.session))
     record(card.session, "deferred", ["card": .number(Double(card.id))])
   }
 }

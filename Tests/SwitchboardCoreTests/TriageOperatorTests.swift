@@ -87,6 +87,9 @@ func kindSession(_ kind: SessionKind, waits: [Wait] = [], done: Bool = false) ->
   case .operator:
     s.manager = true
     s.isOperator = true
+  case .operatorChat:
+    s.manager = true
+    s.operatorChat = true
   }
   s.done = done
   if !waits.isEmpty { s.waits = waits }

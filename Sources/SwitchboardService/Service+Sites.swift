@@ -56,23 +56,9 @@ extension Service {
   /// The host's `claude` key, or `claude`.
   func claudeCommand(onHost host: String) -> String { config.hosts[host]?.claude ?? "claude" }
 
-  /// The last word of the claude command at the session's site.
-  func claudeProgram(for session: Session) -> String {
-    (claudeCommand(for: session) as NSString).lastPathComponent
-  }
-
   /// The last word of the host's claude command.
   private func claudeProgram(onHost host: String) -> String {
     (claudeCommand(onHost: host) as NSString).lastPathComponent
-  }
-
-  /// The folder that holds the session's transcripts: its Claude account's folder on this Mac, or `~/.claude`
-  /// on its host, which stays unexpanded while the host's site is not ready.
-  func transcriptAccount(_ session: Session) -> String {
-    guard session.host != nil else {
-      return (paneEnv(session.id)["CLAUDE_CONFIG_DIR"] ?? "~/.claude").expandingTilde
-    }
-    return (try? hostClaudeFolder(session)) ?? "~/.claude"
   }
 
   /// `~/.claude` on the session's host, with `~` resolved there. It throws `HostUnread` while the host's site is
@@ -112,7 +98,7 @@ extension Service {
   func stopClaude(_ id: String, _ pid: Int) throws {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try site(for: session).stopClaude(
-      pid, below: paneRow(id, .claude)?.pid ?? 0, program: claudeProgram(for: session))
+      pid, below: paneRow(id, .claude)?.pid ?? 0, program: program(for: session))
   }
 
   /// The site key of the session that owns the pane, or nil for a pane on this Mac.
@@ -200,7 +186,7 @@ extension Service {
 
   /// A fresh snapshot of the site, read off the state queue.
   func readSnapshot(onSite key: SiteKey) throws -> Snapshot {
-    try remoteSite(key).readSnapshot(claudeProgram: claudeProgram(onHost: key.host))
+    try remoteSite(key).readSnapshot(programs: [claudeProgram(onHost: key.host)])
   }
 
   /// Whether the session may have a running claude on record: claude reported a SessionStart with no end after

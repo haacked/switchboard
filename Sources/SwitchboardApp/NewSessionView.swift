@@ -18,10 +18,6 @@ struct NewSessionRequest: Identifiable {
   var manualMode = false
   /// The id of the Manager conversation that starts the new session, from its pane's New Task button.
   var parent: String?
-  /// The request comes from a work-skill offer in `parent`'s pane. The sheet selects the repository that `prompt`
-  /// names, or none, in place of the group's preferred one. Start empties `parent`'s draft unless the user changed
-  /// it from `prompt`.
-  var fromOffer = false
 }
 
 /// The new session sheet: a repository, a branch for a new worktree, and an optional first prompt.
@@ -45,10 +41,6 @@ struct NewSessionView: View {
     let manualMode: Bool
     /// The id of the conversation that starts the session, or nil for none.
     let parent: String?
-    /// The request's prompt, when the sheet selects the repository that it names.
-    private let repoPrompt: String?
-    /// The conversation whose draft Start empties, and the text that the draft held.
-    let clearsDraft: (session: String, text: String)?
     /// The last offer, which a group change selects from again.
     private var offered: (repos: [KnownRepo]?, sessions: [SessionSummary]) = (nil, [])
 
@@ -63,10 +55,7 @@ struct NewSessionView: View {
       issue = request.issue
       manualMode = request.manualMode
       branch = request.branch ?? ""
-      let requested = request.prompt ?? ""
-      prompt = requested
-      repoPrompt = request.fromOffer ? requested : nil
-      clearsDraft = request.fromOffer ? request.parent.map { ($0, requested) } : nil
+      prompt = request.prompt ?? ""
     }
 
     func pick(_ repo: KnownRepo?) {
@@ -74,18 +63,15 @@ struct NewSessionView: View {
       picked = true
     }
 
-    /// Selects the repository that the request names, or the one that the request's prompt names when
-    /// `fromOffer` is set, or else the one that `KnownRepos.preferred` names for the group, until the user
-    /// picks one. A named repository with no known checkout, or a prompt that names none, selects none, so Start
-    /// waits for the user's pick. The sheet first offers the list that the app kept from its last opening, then the
+    /// Selects the repository that the request names, or else the one that `KnownRepos.preferred` names for the
+    /// group, until the user picks one. A named repository with no known checkout selects none, so Start waits for
+    /// the user's pick. The sheet first offers the list that the app kept from its last opening, then the
     /// list that sbd answers.
     func offer(_ repos: [KnownRepo]?, sessions: [SessionSummary] = []) {
       offered = (repos, sessions)
       guard !picked else { return }
       if let repoName {
         repo = repos?.first { Dependencies.sameRepo($0.name, repoName) }
-      } else if let repoPrompt {
-        repo = repos.flatMap { PromptRepo.named(in: repoPrompt, repos: $0) }
       } else {
         repo = repos.flatMap { KnownRepos.preferred($0, group: group, sessions: sessions) }
       }
@@ -99,6 +85,17 @@ struct NewSessionView: View {
     /// The account folder of the chosen group, or nil when it names none.
     func groupAccount(_ groups: [GroupSummary]) -> String? {
       groups.first { $0.id == group }?.account
+    }
+
+    /// Why Start can't send plan mode, or nil when it can. sbd runs the session under the group's account, else
+    /// the chosen one, else the parent's, else the active one, which is a Claude account. No flag starts Codex in
+    /// plan mode, so sbd refuses plan mode on a Codex account.
+    func planModeRefusal(accounts: [AccountInfo], groups: [GroupSummary], parent: SessionSummary?) -> String? {
+      let chosen = account.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard planMode, let folder = groupAccount(groups) ?? (chosen.isEmpty ? nil : chosen) ?? parent?.account,
+        AccountInfo.agent(ofFolder: folder, in: accounts) == .codex
+      else { return nil }
+      return "Codex has no plan mode, so a session on \(Account.name(ofFolder: folder)) can't start in it."
     }
 
     /// What Start sends, or nil before a repository is chosen. The branch goes only with a worktree. A group
@@ -132,6 +129,7 @@ struct NewSessionView: View {
 
   var body: some View {
     let parentSession = form.parent.flatMap(model.summary)
+    let planModeRefusal = form.planModeRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
     VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text("New Session").font(.title2.bold())
@@ -164,14 +162,18 @@ struct NewSessionView: View {
         if let account = form.groupAccount(model.groups) {
           Text(GroupAccountMenu.label(account, accounts: model.accounts, usage: model.usage))
             .help("This project runs its sessions under this account")
-        } else if model.sessionAccounts.count > 1 {
+        } else if model.accounts.count > 1 {
           Picker("Account", selection: $form.account) {
             Text(Self.defaultAccountLabel(parent: parentSession, active: model.activeAccount)).tag("")
-            ForEach(model.sessionAccounts) { Text($0.name).tag($0.folder) }
+            ForEach(model.accounts) { Text($0.name).tag($0.folder) }
           }
         }
         Toggle("Start in plan mode", isOn: $form.planMode)
           .help("Claude writes a plan and waits for your approval before it edits a file")
+          .clickAnchor("new-session-plan-mode")
+        if let planModeRefusal {
+          Text(planModeRefusal).secondaryCaption()
+        }
         if form.manualMode {
           Text("Starts in manual mode, because someone outside your team wrote the issue.")
             .secondaryCaption()
@@ -190,12 +192,13 @@ struct NewSessionView: View {
           .keyboardShortcut(.cancelAction)
         Button("Start") {
           if let session = form.request(worktree: worktree, groups: model.groups) {
-            model.create(session, clearingDraft: form.clearsDraft)
+            model.create(session)
           }
           dismiss()
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(form.repo == nil)
+        .disabled(form.repo == nil || planModeRefusal != nil)
+        .clickAnchor("new-session-start")
       }
     }
     .padding(20)

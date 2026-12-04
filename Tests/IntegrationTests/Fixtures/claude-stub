@@ -51,13 +51,16 @@
 #   edit <file> <old> <new>
 #                    asks permission to replace <old> with <new> in <file>
 #                    with the Edit tool, and replaces it after an allow
+#   write <file> <name>
+#                    asks permission to write $SB_HOME/<name>.md to <file>
+#                    with the Write tool, and writes it after an allow
 #   fetch <url>      asks permission to fetch <url> with the WebFetch tool.
 #                    Its dialog offers only Yes and No
 #   pick             asks two questions with AskUserQuestion, the second
 #                    one multi-select
 #   pick colors      asks only the multi-select question
 #   pick fruit       asks only the single-choice question
-#   For perm, edit, fetch, and pick, the PermissionRequest hook runs while a stand-in for
+#   For perm, edit, write, fetch, and pick, the PermissionRequest hook runs while a stand-in for
 #   Claude Code's dialog shows on the terminal and reads keys: Enter on the
 #   first item or y allows, and Escape, Enter on No, or esc refuses and kills
 #   the hook, as Claude Code closes the request. timeout kills the hook and
@@ -67,7 +70,7 @@
 #   auto mode", as Claude Code 2.1.318 does. Picking it, or a hook's allow
 #   with a setMode, switches the mode. Each payload carries the mode, from
 #   --permission-mode or `default`.
-#   perm, edit, fetch, and pick build their tool payloads by hand. The stub does not play
+#   perm, edit, write, fetch, and pick build their tool payloads by hand. The stub does not play
 #   permission.jsonl or question.jsonl yet.
 #   mcp <name>       fetches that server's URL from the --mcp-config file and
 #                    replies "MCP <name>: <answer>"
@@ -111,6 +114,12 @@
 # structured output in the same envelope, or {"rows":[]} when the file is
 # missing. It appends the arguments to $SB_HOME/plan-calls.log and not to
 # summary-calls.log, and keeps the last prompt in $SB_HOME/plan-input.txt.
+# A `claude -p` prompt that holds a line that is only <plan> is the plan
+# brief call. It prints $SB_HOME/plan-brief-answer.json, a fixture that the
+# test writes, or {"summary":"It plans the change."} when the file is
+# missing, in the same envelope. It appends the arguments to
+# $SB_HOME/plan-brief-calls.log and not to summary-calls.log, and keeps the
+# last prompt in $SB_HOME/plan-brief-input.txt.
 # A `claude -p` prompt that holds <pr-body> is the merge brief call. It
 # prints $SB_HOME/pr-brief-answer.json, a fixture that the test writes, or
 # {"summary":"It changes the code."} when the file is missing, in the same
@@ -217,10 +226,16 @@
 # does. Without CLAUDE_CONFIG_DIR, claude would use the user's ~/.claude, so
 # the stub uses $SB_HOME/claude instead.
 # When $SB_HOME/resume-needs-env holds a variable's name, --resume of a
-# conversation whose transcript exists fails unless that variable is 1, as
-# claude 2.1.334 fails to resume a session that started in Code Mode once
-# CLAUDE_CODE_EXPERIMENTAL_CODE_MODE is off. It then runs no hooks, prints
-# the three lines that claude prints with the variable's name and the
+# conversation whose transcript exists fails unless Code Mode is on, as
+# claude 2.1.335 fails to resume a session that started in Code Mode once
+# CLAUDE_CODE_EXPERIMENTAL_CODE_MODE is off. It checks the places in the order
+# that claude checks them. The variable at 0 in the environment fails with
+# claude's shell wording. Otherwise the variable at 0 in the env of the
+# --settings file, of $CLAUDE_CONFIG_DIR/settings.json, or of
+# $CLAUDE_CONFIG_DIR/.claude.json fails with claude's settings wording.
+# Otherwise the resume fails with the "which is off" wording unless the
+# environment or the --settings file sets the variable to 1. A failure runs no
+# hooks, prints what claude prints with the variable's name and the
 # conversation's id, and exits 1.
 # While $SB_HOME/hold-start exists, it waits before SessionStart, as a claude
 # that starts slowly does. SIGTERM then ends it with no hook.
@@ -543,6 +558,13 @@ if [ "${1-}" = -p ]; then
     envelope "$out"
     exit 0
   fi
+  if [[ $input == *$'\n<plan>\n'* ]]; then
+    printf '%s\0' "${args[*]}" >>"$SB_HOME/plan-brief-calls.log"
+    printf '%s' "$input" >"$SB_HOME/plan-brief-input.txt"
+    out=$(cat "$SB_HOME/plan-brief-answer.json" 2>/dev/null) || out='{"summary":"It plans the change."}'
+    envelope "$out"
+    exit 0
+  fi
   if [[ $input == *"<pr-body>"* ]]; then
     printf '%s\0' "${args[*]}" >>"$SB_HOME/pr-brief-calls.log"
     printf '%s' "$input" >"$SB_HOME/pr-brief-input.txt"
@@ -762,6 +784,13 @@ dialog() {
     head=(" Edit file" " $shown" "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌" " 1 -$(jq -r .tool_input.old_string <<<"$1")"
       " 1 +$(jq -r .tool_input.new_string <<<"$1")" "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌" " Do you want to make this edit to ${file##*/}?")
     items=("1. Yes" "2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)" "3. No")
+  elif [ "$tool" = Write ]; then
+    local file shown
+    file=$(jq -r .tool_input.file_path <<<"$1")
+    shown=${file#"$PWD/"}
+    echo "⏺ Write($shown)" >&2
+    head=(" Create file" " $shown" "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌" " Do you want to create ${file##*/}?")
+    items=("1. Yes" "2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)" "3. No")
   elif [ "$tool" = WebFetch ]; then
     local url
     url=$(jq -r .tool_input.url <<<"$1")
@@ -980,6 +1009,12 @@ answered() {
     text=${text/"$old"/$new}
     printf '%s\n' "$text" >"$file"
     echo "Edited $file"
+  elif [ "$tool" = Write ]; then
+    local file
+    file=$(jq -r .file_path <<<"$input")
+    mkdir -p "$(dirname "$file")"
+    jq -j .content <<<"$input" >"$file"
+    echo "Wrote $file"
   elif [ "$tool" = WebFetch ]; then
     echo "Fetched $(jq -r .url <<<"$input")"
   else
@@ -1278,6 +1313,13 @@ turn() {
       '{file_path: $f, old_string: $o, new_string: $n}')"
     return
     ;;
+  write\ *)
+    local args
+    read -r -a args <<<"${p#write }"
+    asks "$p" Write "$(jq -nc --arg f "$(absolute "${args[0]}")" --rawfile c "$SB_HOME/${args[1]}.md" \
+      '{file_path: $f, content: $c}')"
+    return
+    ;;
   fetch\ *)
     asks "$p" WebFetch "$(jq -nc --arg u "${p#fetch }" '{url: $u, prompt: "Summarize the page"}')"
     return
@@ -1324,13 +1366,27 @@ case $source:$found in
 startup:yes) echo "Error: Session ID $session is already in use." && exit 1 ;;
 resume:no) echo "No conversation found with session ID: $session" && exit 1 ;;
 esac
+# env_value <file> <name>: the value that the env of the JSON file gives the variable, or nothing.
+env_value() { [ -f "$1" ] && jq -r --arg k "$2" '.env[$k] // empty' "$1" 2>/dev/null; }
 if [ "$source" = resume ] && [ -f "$SB_HOME/resume-needs-env" ]; then
   read -r needed <"$SB_HOME/resume-needs-env"
-  if [[ $needed =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ "${!needed-}" != 1 ]; then
-    echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed."
-    echo "To resume it, run:"
-    echo "  $needed=1 claude --resume $session"
-    exit 1
+  if [[ $needed =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    flag_value=$(env_value "$settings" "$needed")
+    if [ "${!needed-}" = 0 ]; then
+      echo "This session was started in Code Mode (experimental), but $needed in your shell turns Code Mode off, so it can't be resumed."
+      echo "To resume it, run:"
+      echo "  $needed=1 claude --resume $session"
+      exit 1
+    elif [ "$flag_value" = 0 ] || [ "$(env_value "$config_dir/settings.json" "$needed")" = 0 ] ||
+      [ "$(env_value "$config_dir/.claude.json" "$needed")" = 0 ]; then
+      echo "This session was started in Code Mode (experimental), which $needed in your settings turns off, so it can't be resumed. To resume it, remove that value (from ~/.claude/settings.json, ~/.claude.json or the file given to --settings) and set the variable to 1 in your shell or in ~/.claude/settings.json."
+      exit 1
+    elif [ "${!needed-}" != 1 ] && [ "$flag_value" != 1 ]; then
+      echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed."
+      echo "To resume it, run:"
+      echo "  $needed=1 claude --resume $session"
+      exit 1
+    fi
   fi
 fi
 # Before the trap, so that SIGTERM at the dialog ends the stub with no hook,

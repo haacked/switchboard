@@ -2,17 +2,50 @@ import AppKit
 import SwiftUI
 import SwitchboardCore
 
-/// PostHog's self-driving inbox reports for the configured teams, with the current report's summary and Run on the
-/// right.
+/// PostHog's self-driving inbox reports for the configured teams, with the current report's summary and its actions
+/// on the right.
 struct SelfDrivingView: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
     VStack(spacing: 0) {
-      if let list = model.selfDrivingList { SelfDrivingBanner(list: list) }
+      if let list = model.selfDrivingList {
+        SelfDrivingBanner(list: list)
+        if let line = Self.claimsToReleaseLine(list.claimsToRelease) {
+          Label(line, systemImage: "exclamationmark.triangle")
+            .secondaryCaption()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Design.listInset)
+            .padding(.vertical, Spacing.xSmall)
+            .help("sbd tries the release again until PostHog accepts it")
+          Divider()
+        }
+      }
       content
     }
     .onAppear { model.refreshSelfDriving(olderThan: 60) }
+  }
+
+  /// The line above the list for the claims that sbd still has to release, or nil when none waits. It shows in every
+  /// state of the view, because a refused key is one reason that a release waits.
+  static func claimsToReleaseLine(_ count: Int?) -> String? {
+    guard let count, count > 0 else { return nil }
+    return count == 1 ? "1 claim waits to be released" : "\(count) claims wait to be released"
+  }
+
+  /// Who holds a report that Start did not claim. The line says how long they have held it when PostHog sent the time.
+  static func holderLine(_ holder: ReportHolder, now: Int64) -> String {
+    holderLine(name: holder.name, sinceMs: holder.sinceMs, now: now)
+  }
+
+  static func holderLine(name: String, sinceMs: Int64?, now: Int64) -> String {
+    guard let sinceMs else { return "\(name) holds this report" }
+    return "\(name) has worked on this report since \(ago(sinceMs, now: now)) ago"
+  }
+
+  /// The Take Over confirmation's text: the holder, the time, and PostHog's notice to the holder.
+  static func takeOverQuestion(_ holder: ReportHolder, now: Int64) -> String {
+    "\(holderLine(holder, now: now)). PostHog notifies \(holder.name) when you take it over."
   }
 
   @ViewBuilder private var content: some View {
@@ -187,7 +220,7 @@ private struct PriorityBadge: View {
   }
 }
 
-/// The current report: its header, its summary as Markdown, who claimed it, and the footer with Run.
+/// The current report: its header, its summary as Markdown, who claimed it, and the footer with its actions.
 private struct ReportDetail: View {
   @EnvironmentObject var model: BoardModel
   let report: InboxReport
@@ -253,46 +286,127 @@ private struct ReportDetail: View {
   }
 }
 
-/// Open in PostHog, and Run in PostHog with its state: Starting…, Open run once the task exists, or sbd's refusal.
+/// Open in PostHog, then the report's actions: Start Session with its project and Run in PostHog, their progress,
+/// Open Session or Open Run once one went through, the holder with Take Over… when someone holds the report, and sbd's
+/// refusal with Clone and Choose Folder for a missing checkout.
 private struct ReportFooter: View {
   @EnvironmentObject var model: BoardModel
   let report: InboxReport
 
   var body: some View {
-    let run = model.reportRuns[report.id]
-    VStack(alignment: .trailing, spacing: 6) {
-      HStack(spacing: Spacing.small) {
-        if let url = URL(string: report.posthogURL) {
-          Button("Open in PostHog") { NSWorkspace.shared.open(url) }
+    let action = model.reportActions[report.id]
+    let showsStart = model.showsStart(for: report.id)
+    let session = model.openSession(for: report.id)
+    VStack(alignment: .leading, spacing: 6) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: Spacing.small) {
+          openInPostHog
+          Spacer(minLength: Spacing.small)
+          actions(action, session: session, showsStart: showsStart)
         }
-        Spacer()
-        switch run {
-        case .started(let started):
-          if let url = URL(string: started.taskURL) {
-            Button("Open Run") { NSWorkspace.shared.open(url) }
-              .buttonStyle(.borderedProminent)
-              .help("Open the cloud task that the run started")
+        VStack(alignment: .trailing, spacing: 6) {
+          HStack {
+            openInPostHog
+            Spacer(minLength: 0)
           }
-        case .starting:
-          ProgressView().controlSize(.small)
-          Button("Starting…") {}.disabled(true)
-        case .failed, nil:
-          if model.showsRun(for: report.id) {
-            Button("Run in PostHog") { model.runReport(report) }
-              .buttonStyle(.borderedProminent)
-              .help("Start PostHog's cloud agent on the report. Each run makes a new cloud task")
+          HStack(spacing: Spacing.small) { actions(action, session: session, showsStart: showsStart) }
+        }
+      }
+      if showsStart {
+        Text("Starts in manual mode, because PostHog wrote this report from collected signals.").secondaryCaption()
+      }
+      if let line = model.reportHolderLine(for: report.id, now: nowMs()) {
+        HStack(spacing: Spacing.small) {
+          Text(line).font(.caption).textSelection(.enabled)
+          if model.showsTakeOver(for: report.id), case .held(let holder) = action {
+            Button("Take Over…") { model.confirmingTakeover = report }
+              .help("Ask before taking the report over. PostHog notifies \(holder.name)")
           }
         }
       }
-      if let message = run?.message {
+      if let message = action?.message {
         Text(message)
           .font(.caption)
           .foregroundStyle(.red)
           .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
+        if model.offersCheckout(for: report.id), let slug = report.repoSlug {
+          let takeover = model.failedTakeover(of: report.id)
+          MissingCheckoutActions(repo: slug) {
+            model.cloneAndStartReport(report, takeoverClaimId: takeover)
+          } start: {
+            model.startReportSession(report, path: $0, takeoverClaimId: takeover)
+          }
+        }
       }
     }
-    .announcesRefusal(run?.message)
+    // The holder line names the time since the claim, so the announcement follows the action and not the text.
+    .onChange(of: action) {
+      if let text = action?.announcement(now: nowMs()) { AccessibilityNotification.Announcement(text).post() }
+    }
+    .confirmationDialog(
+      "Take over this report?",
+      isPresented: Binding(
+        get: { model.confirmingTakeover?.id == report.id }, set: { if !$0 { model.confirmingTakeover = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("Take Over") {
+        model.confirmTakeover(of: report) { chooseFolder(message: "Choose the folder to start the session in") }
+      }
+      Button("Cancel", role: .cancel) { model.cancelTakeover() }
+    } message: {
+      if case .held(let holder) = action { Text(SelfDrivingView.takeOverQuestion(holder, now: nowMs())) }
+    }
+  }
+
+  @ViewBuilder private var openInPostHog: some View {
+    if let url = URL(string: report.posthogURL) {
+      Button("Open in PostHog") { NSWorkspace.shared.open(url) }
+    }
+  }
+
+  @ViewBuilder private func actions(_ action: ReportAction?, session: String?, showsStart: Bool) -> some View {
+    if let session {
+      Button("Open Session") { model.selection = session }
+        .buttonStyle(.borderedProminent)
+        .help("Show the session that works on the report")
+    } else {
+      switch action {
+      case .ran(let started):
+        if let url = URL(string: started.taskURL) {
+          Button("Open Run") { NSWorkspace.shared.open(url) }
+            .buttonStyle(.borderedProminent)
+            .help("Open the cloud task that the run started")
+        }
+      case .starting:
+        ProgressView().controlSize(.small)
+        Button("Starting…") {}.disabled(true)
+      case .sessionStarted, .held, .failed, nil:
+        if showsStart {
+          ProjectPicker(
+            selection: Binding(get: { model.reportGroup(report) }, set: { model.reportGroupPicks[report.id] = $0 })
+          )
+          .labelsHidden()
+          .frame(maxWidth: 160)
+          .help("The project of the new session")
+          if model.reportNeedsFolder(report) {
+            Button("Start Session in…") { startInChosenFolder("Choose the folder to start the session in") }
+              .buttonStyle(.borderedProminent)
+              .help("The report names no repository. Choose the checkout to work in")
+          } else {
+            Button("Start Session") { model.startReportSession(report) }
+              .buttonStyle(.borderedProminent)
+              .help("Claim the report in PostHog and start a session on it in a new worktree")
+          }
+          Button("Run in PostHog") { model.runReport(report) }
+            .help("Start PostHog's cloud agent on the report. Each run makes a new cloud task")
+        }
+      }
+    }
+  }
+
+  private func startInChosenFolder(_ message: String) {
+    if let path = chooseFolder(message: message) { model.startReportSession(report, path: path) }
   }
 }
 
@@ -350,7 +464,7 @@ struct SelfDrivingKeySetup: View {
     case .noKey: return "The login Keychain has no PostHog key."
     case .refused: return "PostHog refused the key."
     case .scope: return "The PostHog key is missing a scope."
-    case .other: return "The last read of PostHog failed."
+    case .other, .claimConflict, .claimGone: return "The last read of PostHog failed."
     case nil: return list.polledAt == nil ? "sbd hasn't read PostHog yet." : "The key works."
     }
   }

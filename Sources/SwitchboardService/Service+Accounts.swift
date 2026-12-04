@@ -3,8 +3,8 @@ import SwitchboardCore
 
 /// Which account each session runs under. A session records its
 /// account when sbd creates or imports it, and keeps it, because the
-/// conversation's transcript lives in the account's folder. Sessions run
-/// only on Claude accounts. sbd lists Codex accounts and reads their usage.
+/// conversation's transcript lives in the account's folder. A new session, spawn, or follow-up on a Codex account
+/// runs codex. The active account, account moves, and sbd's own claude calls take only Claude accounts.
 extension Service {
   /// The account that a new session without a parent uses: the one that
   /// `sb account use` chose, else CLAUDE_CONFIG_DIR from config.env or from
@@ -55,27 +55,165 @@ extension Service {
   }
 
   /// The Claude account in `folder`, or nil when `codexName` claims the folder.
-  func claudeAccount(folder: String) -> ClaudeAccount? {
-    codexName(folder) == nil ? ClaudeAccount(folder: folder) : nil
-  }
+  func claudeAccount(folder: String) -> ClaudeAccount? { account(folder: folder).claude }
 
   /// Why a session can't start, or a request can't use, the Codex account `name`.
   static func codexRefusal(_ name: String) -> String {
-    "\(name) is a Codex account, and \(Agent.onlyClaudeRunsSessions)"
+    "\(name) is a Codex account, and \(Agent.claudeOnlyUses)"
   }
 
-  /// Why claude can't launch for the local session `id`: the account that its pane would set is a Codex folder.
-  /// The stored account, config.env, or sbd's own CLAUDE_CONFIG_DIR may name a folder that became one. A pane
-  /// without CLAUDE_CONFIG_DIR runs claude under the default account.
-  func codexLaunchRefusal(_ id: String) -> String? {
-    guard entries[id]?.session.host == nil, let name = codexName(paneAccountFolder(id)) else { return nil }
-    return Self.codexRefusal(name)
+  /// Why the agent can't launch for the local session `id`. For a Claude session, the account that its pane would
+  /// set is a Codex folder. The stored account, config.env, or sbd's own CLAUDE_CONFIG_DIR may name a folder that
+  /// became one. A pane without CLAUDE_CONFIG_DIR runs claude under the default account. For a Codex session,
+  /// `codexSessionRefusal` decides.
+  func codexLaunchRefusal(_ id: String) -> String? { launchCheck(id).refusal }
+
+  /// Why a headless run that names no account can't run for `id`. A Codex session's own account is a Codex account.
+  /// A headless run starts claude.
+  func headlessSessionRefusal(_ id: String) -> String? {
+    guard entries[id]?.session.runningAgent == .codex else { return codexLaunchRefusal(id) }
+    return "\(mention(id)) runs Codex, and a headless run starts claude. Pass --account with a Claude account"
+  }
+
+  /// `codexLaunchRefusal`, and for a local Codex session the `codexProject` that the check read, so a launch reads
+  /// it once.
+  func launchCheck(_ id: String) -> (refusal: String?, codexProject: String?) {
+    guard let session = entries[id]?.session, session.host == nil else { return (nil, nil) }
+    guard session.agent == .codex else { return (codexName(paneAccountFolder(id)).map(Self.codexRefusal), nil) }
+    let project = codexProject(session)
+    return (codexSessionRefusal(session, project: project), project)
+  }
+
+  /// Why codex can't launch for the local Codex session whose `codexProject` is `project`: `codexAccountRefusal` or
+  /// `codexConfigRefusal`.
+  func codexSessionRefusal(_ session: Session, project: String) -> String? {
+    let folder = session.claudeConfigDir ?? ""
+    return codexAccountRefusal(session, folder: folder)
+      ?? codexConfigRefusal(folder: folder, project: project, cwd: session.cwd)
+  }
+
+  /// Why codex can't launch in `project` at `cwd` under the Codex account in `folder`, because the launch's `-c`
+  /// settings would override a config that Codex loads. Codex merges the system config, the account's config.toml,
+  /// the system's managed config, and the project configs that it loads because the launch trusts the project. A
+  /// config other than a project config marks the project untrusted. Or a config defines the `sb` permission profile,
+  /// which Codex would merge into the launch's own. Or the managed config, which wins over the launch's `-c` settings,
+  /// sets a key that chooses the model shell's sandbox. sbd refuses a config that it can't read. A nil `cwd` checks
+  /// no project config. It reads no session state, so any queue may call it.
+  func codexConfigRefusal(folder: String, project: String, cwd: String?) -> String? {
+    let system = config.codexSystemFolder
+    var markers: [String]?
+    let managed = "\(system)/managed_config.toml"
+    for path in ["\(system)/config.toml", "\(folder)/config.toml", managed] {
+      let reading: CodexConfig.Reading?
+      switch Self.readCodexConfig(path) {
+      case .failure(let refusal): return refusal.reason
+      case .success(let read): reading = read
+      }
+      guard let reading else { continue }
+      if reading.untrustedProjects.contains(where: { $0 == project || realFolder($0) == project }) {
+        return "\(path) marks \(project) untrusted, and sbd won't trust it for Codex. Trust it in Codex first"
+      }
+      if path == managed,
+        let key = Self.codexSandboxKeys.first(where: { key in reading.keyPaths.contains { $0.starts(with: key) } })
+      {
+        return
+          "\(path) sets \(key.joined(separator: ".")), which Codex applies over the launch's settings that limit the model's shell to sbd's socket"
+      }
+      markers = reading.projectRootMarkers ?? markers
+    }
+    guard let cwd else { return nil }
+    for path in Self.codexProjectConfigs(cwd, markers: markers ?? [".git"]) {
+      if case .failure(let refusal) = Self.readCodexConfig(path) { return refusal.reason }
+    }
+    return nil
+  }
+
+  /// The keys that choose the sandbox of the model's shell.
+  static let codexSandboxKeys: [[String]] = [
+    ["default_permissions"], ["permissions"], ["features", "network_proxy"], ["sandbox_mode"],
+    ["sandbox_workspace_write"], ["profile"], ["profiles"],
+  ]
+
+  struct CodexConfigRefusal: Error { var reason: String }
+
+  /// The Codex config at `path`, or nil when it doesn't exist. It fails for a config that sbd can't read and for one
+  /// that defines the `sb` permission profile.
+  static func readCodexConfig(_ path: String) -> Result<CodexConfig.Reading?, CodexConfigRefusal> {
+    guard FileManager.default.fileExists(atPath: path) else { return .success(nil) }
+    let unchecked = "so it can't check the trust and permission settings that the Codex launch overrides"
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+      return .failure(CodexConfigRefusal(reason: "sbd can't read \(path), \(unchecked)"))
+    }
+    let reading: CodexConfig.Reading
+    do { reading = try CodexConfig.read(text) } catch {
+      return .failure(CodexConfigRefusal(reason: "sbd \(error) of \(path), \(unchecked)"))
+    }
+    guard !reading.definesProfile else {
+      return .failure(
+        CodexConfigRefusal(
+          reason:
+            "\(path) defines permissions.sb, which Codex would merge into the profile that limits the model's shell to sbd's socket. Rename that profile first"
+        ))
+    }
+    return .success(reading)
+  }
+
+  /// The project configs that Codex loads for a trusted project at `cwd`: `.codex/config.toml` in each folder from
+  /// the project's root down to `cwd`. The root is the nearest folder at or above `cwd` that holds one of
+  /// `markers`, or `cwd` when none does. A `.git` folder counts only with a `HEAD` in it, as in Codex.
+  static func codexProjectConfigs(_ cwd: String, markers: [String]) -> [String] {
+    let start = (cwd as NSString).standardizingPath
+    var folders: [String] = []
+    var folder = start
+    while !markers.isEmpty, !folder.isEmpty {
+      folders.append(folder)
+      if markers.contains(where: { isProjectRootMarker("\(folder)/\($0)", git: $0 == ".git") }) {
+        return folders.reversed().map { "\($0)/.codex/config.toml" }
+      }
+      guard folder != "/" else { break }
+      folder = (folder as NSString).deletingLastPathComponent
+    }
+    return ["\(start)/.codex/config.toml"]
+  }
+
+  private static func isProjectRootMarker(_ path: String, git: Bool) -> Bool {
+    var isFolder: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) else { return false }
+    return !git || !isFolder.boolValue || FileManager.default.fileExists(atPath: "\(path)/HEAD")
+  }
+
+  /// Why codex can't start for the Codex session under the account in `folder` before the session has a folder. The
+  /// account folder no longer counts as a Codex account, or it also holds a Claude login or a Claude name, so neither
+  /// agent may run on its thread. Or the session asks for plan mode, which no Codex flag starts.
+  func codexAccountRefusal(_ session: Session, folder: String) -> String? {
+    let neither = "sbd runs neither Codex nor Claude on \(session.name)'s Codex thread"
+    guard codexName(folder) != nil else { return "\(folder) no longer counts as a Codex account, so \(neither)" }
+    if let clash = CodexAccount(folder: folder).clash { return "\(clash). \(neither)" }
+    return session.planMode == true ? Self.codexPlanModeRefusal : nil
   }
 
   /// The folder of the Claude account that the session's pane sets. A pane without CLAUDE_CONFIG_DIR runs claude
   /// under the default account.
   func paneAccountFolder(_ id: String) -> String {
     paneEnv(id)["CLAUDE_CONFIG_DIR"] ?? ClaudeAccount.defaultFolder
+  }
+
+  static let codexPlanModeRefusal = "Codex has no plan mode, so a Codex session can't start in plan mode"
+
+  /// Makes a new session a Codex session. Codex names its thread at the first prompt, and SessionStart or the thread
+  /// scan records it. It throws for plan mode, which no Codex flag starts.
+  func makeCodex(_ session: inout Session, model: String?) throws {
+    if session.planMode == true { throw APIError(Self.codexPlanModeRefusal) }
+    session.agent = .codex
+    session.claudeSessionId = ""
+    session.model = startModel(of: session, requested: model)
+  }
+
+  /// The model that a session stores when it starts. A Claude model would make codex fail, so a Codex session keeps
+  /// only a model that the caller named.
+  func startModel(of session: Session, requested: String?) -> String? {
+    session.agent == .codex
+      ? requested : SessionModel.stored(kind: session.kind, requested: requested, workModel: config.model)
   }
 
   /// Why a conversation can't move to or from the Codex account `name`.
@@ -88,46 +226,79 @@ extension Service {
   /// them applies. A parent on a host has the host's account, which no session
   /// on this Mac can use. It refuses a named
   /// account that differs from the group's, because the session's next launch
-  /// would move it to the group's account. It refuses a Codex account, named or the parent's.
-  func accountForNew(named ref: String?, parent: String?, for session: Session) throws -> String? {
-    let named = try ref.flatMap { $0.isEmpty ? nil : try resolveClaudeAccount($0).folder }
+  /// would move it to the group's account. It refuses a Codex account for a session in a group whose Claude
+  /// account folder lost its login, because the group still names that Claude account.
+  func accountForNew(named ref: String?, parent: String?, for session: Session) throws -> Account? {
+    let account = try ref.flatMap { $0.isEmpty ? nil : try resolveAccount($0) }
     if let group = accountGroupForNew(session), let bound = group.account {
-      if let named, named != bound {
+      if let named = account?.folder, named != bound {
         throw APIError(
           "the project \(group.name) runs its sessions under the account \(Account.name(ofFolder: bound)). Leave out the account, or pick another project"
         )
       }
-      return bound
+      return self.account(folder: bound)
     }
-    if let named { return named }
-    guard let parent, entries[parent] != nil else { return nil }
-    switch claudeAccount(of: parent) {
-    case .local(let account): return account.folder
-    case .codex(let account):
+    let chosen =
+      account
+      ?? parent.flatMap { entries[$0] != nil ? claudeAccount(of: $0).account : nil }
+    if case .codex(let codex) = chosen, let group = accountGroup(of: session), let bound = group.account {
       throw APIError(
-        "the parent \(mention(parent)) runs under \(Self.codexRefusal(account.name)). Name a Claude account")
-    case .host: return nil
+        "the project \(group.name) runs its sessions under the Claude account \(Account.name(ofFolder: bound)), so a session on the Codex account \(codex.name) can't join it"
+      )
     }
+    return chosen
   }
 
-  /// The session's account group, while the group's folder still holds a
-  /// Claude account. A new session in a group whose account folder went away,
-  /// or became a Codex account, uses the account it would use without the group.
+  /// The account in `folder`: a Codex account when `codexName` claims the folder, else a Claude account.
+  func account(folder: String) -> Account {
+    codexName(folder) == nil ? .claude(ClaudeAccount(folder: folder)) : .codex(CodexAccount(folder: folder))
+  }
+
+  /// The session's account group, while the group's folder counts as a Codex account or still holds a Claude
+  /// account. A new session in a group whose Claude account folder lost its login uses the account it would use
+  /// without the group.
   func accountGroupForNew(_ session: Session) -> SessionGroup? {
     accountGroup(of: session).flatMap {
-      claudeAccount(folder: $0.account!)?.holdsAccount == true ? $0 : nil
+      switch account(folder: $0.account!) {
+      case .codex: $0
+      case .claude(let account): account.holdsAccount ? $0 : nil
+      }
     }
   }
 
-  /// The account that a follow-up starts under: its group's, else the one it stores, else the active account.
+  /// The account that a follow-up starts under: its group's, else the one it stores, else the active account. A
+  /// follow-up keeps the agent that it stored when it was added, so a group account of the other agent doesn't apply.
   func followupAccount(_ session: Session) -> String {
-    accountGroupForNew(session)?.account ?? session.claudeConfigDir ?? activeAccount.folder
+    let group = accountGroupForNew(session)?.account.flatMap {
+      account(folder: $0).agent == session.runningAgent ? $0 : nil
+    }
+    return group ?? session.claudeConfigDir ?? activeAccount.folder
   }
 
   /// The group whose account the session runs under, or nil when that group
-  /// names no account. A chat's group is the one it manages.
+  /// names no account. A chat's group is the one it manages. A chat runs claude, so a group's Codex account doesn't
+  /// apply to it.
   func accountGroup(of session: Session) -> SessionGroup? {
-    (session.chat ?? session.group).flatMap { groups[$0] }.flatMap { $0.account == nil ? nil : $0 }
+    guard let group = (session.chat ?? session.group).flatMap({ groups[$0] }), let folder = group.account else {
+      return nil
+    }
+    return session.chat != nil && codexName(folder) != nil ? nil : group
+  }
+
+  /// Why the session can't run under the group account `target`: it runs the other agent, or it is a Codex session
+  /// on another Codex account, because a Codex thread can't move between accounts. A docket review row runs no agent in
+  /// sbd, so it suits any account.
+  func groupAccountMismatch(_ session: Session, _ target: Account) -> String? {
+    guard session.docket == nil else { return nil }
+    let agent = session.runningAgent
+    if agent != target.agent {
+      return "\(session.mention) runs \(agent.displayName), and \(target.name) is a \(target.agent.displayName) account"
+    }
+    if agent == .codex, let own = session.claudeConfigDir, own != target.folder {
+      return
+        "\(session.mention) runs Codex under \(Account.name(ofFolder: own)), and a Codex thread can't move to \(target.name)"
+    }
+    return nil
   }
 
   /// The accounts that `sb account` lists: `accounts`, with the active account inserted first when `accounts`
@@ -351,7 +522,7 @@ extension Service {
       if e.hasMessageOnItsWay { return "a message is on its way to it" }
     default: return "its claude is running. Stop it first"
     }
-    if let source = transcriptFile(e.session) {
+    if let source = transcriptFile(e.session)?.path {
       let dest = transcriptDestination(source, id: e.session.claudeSessionId, to: target)
       if let conflict = transcriptConflict(source, dest) { return conflict }
     }
@@ -385,7 +556,7 @@ extension Service {
     case .host(let host): throw APIError("it runs under the Claude login of \(host)")
     }
     if let name = codexName(target.folder) { throw APIError(Self.codexMoveRefusal(name)) }
-    if let source = transcriptFile(session) {
+    if let source = transcriptFile(session)?.path {
       try copyConversation(source, id: session.claudeSessionId, from: from, to: target)
     }
     try update(id) { $0.claudeConfigDir = target.folder }

@@ -31,7 +31,7 @@ private func withOperator(named operatorName: String, _ body: (Service) throws -
     }
   }
 
-  /// An older sbd also let another session take the name, and a second session with it breaks `sb get Operator`.
+  /// An older sbd also let another session take the name, and a second session with it breaks `sb get Follow-through`.
   @Test(.timeLimit(.minutes(1)))
   func aRenamedOperatorCannotTakeItsNameBackWhileAnotherSessionHoldsIt() throws {
     try withOperator(named: "Ops") { service in

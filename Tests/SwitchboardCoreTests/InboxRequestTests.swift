@@ -432,6 +432,7 @@ extension InboxRequestTests {
       #expect(!v.requested)
     }
 
+    /// The question leads the conflict, which carries the note.
     @Test func questionInTheLastReplyEndsTheHold() throws {
       let events =
         try before(running: 1) + [requestEvent()]
@@ -439,7 +440,8 @@ extension InboxRequestTests {
 
       let v = evaluate(events, at: requestStop + 1)
 
-      #expect(v == Verdict(state: .needsYou, reason: ended(askedAQuestion)))
+      #expect(v == Verdict(state: .needsYou, reason: "answer: Which branch should I merge in, main or release?"))
+      #expect(v.also.map(\.reason) == [ended(askedAQuestion)])
       #expect(!v.requested)
     }
 
@@ -624,6 +626,99 @@ extension InboxRequestTests {
 
       #expect(evaluate(events, at: requestStop + 5_000 - 1).state == .waiting)
       #expect(evaluate(events, at: requestStop + 5_000) == Verdict(state: .needsYou, reason: ended(stalled)))
+    }
+  }
+}
+
+/// The click on the button of a rule that the reply's ask leads, as the turn's item shows it.
+extension InboxRequestTests {
+  @Suite struct BesideTheReply {
+    static let offer = "Pushed.\n\nWant me to push the tag too?"
+    static let question = "Which branch should I merge in, main or release?"
+
+    /// A session whose turn ended at t=1 with an offer, and whose PR the poller read at t=2 with a conflict.
+    static func offered(running: Int = 0) throws -> [Event] {
+      var events = [
+        event("UserPromptSubmit", 0, ["prompt": "go"]),
+        event("Stop", 1, ["last_assistant_message": .string(offer)]),
+        try prEvent(2, conflictingPR),
+      ]
+      if running > 0 { events.append(jobs(running, at: 3)) }
+      return events
+    }
+
+    @Test func theOfferLeadsAndTheConflictIsBesideIt() throws {
+      let v = evaluate(try Self.offered(), at: requestAt)
+
+      #expect(v.source == .reply)
+      #expect(v.also.map(\.reason) == [conflictReason])
+    }
+
+    @Test func heldBeforeTheRequestsFirstTurnStarts() throws {
+      let events = try Self.offered() + [requestEvent()]
+
+      let v = evaluate(events, at: requestAt + 1)
+
+      #expect(v == Verdict(state: .waiting, reason: held("waiting for it to start")))
+      #expect(v.requested)
+    }
+
+    @Test func heldAfterTheNextTurnWhileItsJobRuns() throws {
+      let events = try Self.offered(running: 1) + [requestEvent()] + requestTurn(reply: Self.offer)
+
+      let v = evaluate(events, at: requestStop + readMs + 60_000)
+
+      #expect(v == Verdict(state: .waiting, reason: held("1 background job running")))
+      #expect(v.requested)
+    }
+
+    @Test func heldAfterTheNextTurnWhoseReplyAsksNothing() throws {
+      let events = try Self.offered(running: 1) + [requestEvent()] + requestTurn()
+
+      let v = evaluate(events, at: requestStop + readMs + 60_000)
+
+      #expect(v == Verdict(state: .waiting, reason: held("1 background job running")))
+      #expect(v.requested)
+    }
+
+    @Test func aQuestionEndsTheHoldAndLeads() throws {
+      let events = try Self.offered(running: 1) + [requestEvent()] + requestTurn(reply: Self.question)
+
+      let v = evaluate(events, at: requestStop + 1)
+
+      #expect(v == Verdict(state: .needsYou, reason: "answer: \(Self.question)"))
+      #expect(v.source == .reply)
+      #expect(!v.requested)
+    }
+
+    @Test func theEndedHoldsNoteGoesOnTheRuleBesideTheQuestion() throws {
+      let events = try Self.offered(running: 1) + [requestEvent()] + requestTurn(reply: Self.question)
+
+      let v = evaluate(events, at: requestStop + 1)
+
+      #expect(v.also.map(\.reason) == [ended(askedAQuestion)])
+    }
+
+    @Test func aStallEndsTheHoldAndTheOfferLeads() throws {
+      let events = try Self.offered() + [requestEvent()] + requestTurn(reply: Self.offer)
+
+      let v = evaluate(events, at: requestStop + readMs)
+
+      #expect(v.source == .reply)
+      #expect(v.state == .needsYou)
+      #expect(v.also.map(\.reason) == [ended(stalled)])
+      #expect(!v.requested)
+    }
+
+    @Test func aRequestThatCoversNoRuleBesideTheReplyDoesNotHold() throws {
+      let events =
+        try Self.offered(running: 1) + [requestEvent(reason: "some other reason")] + requestTurn(reply: Self.offer)
+
+      let v = evaluate(events, at: requestStop + readMs + 60_000)
+
+      #expect(v.source == .reply)
+      #expect(v.also.map(\.reason) == [conflictReason])
+      #expect(!v.requested)
     }
   }
 }

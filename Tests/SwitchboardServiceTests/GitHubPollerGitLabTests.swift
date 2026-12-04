@@ -368,7 +368,8 @@ import os
       facts.pr = pr
       facts.dependencies = edges
       return GitHubPoller.Watched(
-        id: id, cwd: h.home.path, claudeSessionId: "u-\(id)", configDir: "", site: site, branch: nil, kind: .work,
+        id: id, cwd: h.home.path, claudeSessionId: "u-\(id)", agent: .claude, configDir: "", site: site, branch: nil,
+        kind: .work,
         facts: facts)
     }
     let owned = [("base", gitLabBase), ("gh", github)].map { (id: $0.0, pr: $0.1) }
@@ -546,7 +547,8 @@ import os
     var facts = SessionFacts()
     facts.pr = github
     let watch = GitHubPoller.Watched(
-      id: "gh", cwd: h.home.path, claudeSessionId: "u-gh", configDir: "", site: site, branch: nil, kind: .work,
+      id: "gh", cwd: h.home.path, claudeSessionId: "u-gh", agent: .claude, configDir: "", site: site, branch: nil,
+      kind: .work,
       facts: facts)
 
     let edges = h.poller.dependencies(
@@ -669,7 +671,8 @@ import os
     try gitRepo(dir, origin: "https://git.example.com/acme/widgets.git")
     let site = h.service.site(for: session("s", cwd: dir))
     let watch = GitHubPoller.Watched(
-      id: "s", cwd: dir, claudeSessionId: "u-s", configDir: "", site: site, branch: "feature", kind: .work,
+      id: "s", cwd: dir, claudeSessionId: "u-s", agent: .claude, configDir: "", site: site, branch: "feature",
+      kind: .work,
       facts: SessionFacts())
     var shared = GitHubPoller.Shared()
 
@@ -691,7 +694,8 @@ import os
       var facts = SessionFacts()
       facts.pr = pr
       let watch = GitHubPoller.Watched(
-        id: id, cwd: h.home.path, claudeSessionId: "u-\(id)", configDir: "", site: site, branch: nil, kind: .work,
+        id: id, cwd: h.home.path, claudeSessionId: "u-\(id)", agent: .claude, configDir: "", site: site, branch: nil,
+        kind: .work,
         facts: facts)
       var shared = GitHubPoller.Shared()
       return h.poller.queue.sync {
@@ -855,7 +859,8 @@ import os
     var facts = SessionFacts()
     facts.pr = stacked
     let watch = GitHubPoller.Watched(
-      id: "stacked", cwd: h.home.path, claudeSessionId: "u-stacked", configDir: "", site: site, branch: nil,
+      id: "stacked", cwd: h.home.path, claudeSessionId: "u-stacked", agent: .claude, configDir: "", site: site,
+      branch: nil,
       kind: .work, facts: facts)
 
     let edges = h.poller.dependencies(
@@ -888,6 +893,435 @@ import os
     let proven = try h.service.provenPR(pr, of: s, in: dir, at: NamedGitSite())
 
     #expect(proven == nil)
+  }
+
+  @Test func aMergeRequestWithoutAReviewWaitReadsNoNotes() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      seen.record(url.path(percentEncoded: true))
+      return try gitlabReply(url)
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [:])
+
+    #expect(h.poller.prs[page]?.pr.number == 4)
+    #expect(!seen.queries.contains { $0.hasSuffix("/notes") }, "\(seen.queries)")
+    #expect(h.poller.prs[page]?.pr.reviews.isEmpty == true)
+  }
+
+  @Test func aMergeRequestWithAReviewWaitReadsItsNewestNotes() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      seen.record("\(url.path(percentEncoded: true))?\(url.query ?? "")")
+      return try gitlabReply(url)
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: 0])
+
+    let notes = seen.queries.filter { $0.contains("/merge_requests/4/notes?") }
+    #expect(notes.count == 1, "\(seen.queries)")
+    let query = notes.first ?? ""
+    #expect(query.contains("sort=desc"), "\(query)")
+    #expect(query.contains("order_by=created_at"), "\(query)")
+    #expect(query.contains("per_page=100"), "\(query)")
+  }
+
+  @Test func theStoredMergeRequestCarriesTheReviewsFromItsNotes() throws {
+    let h = try signedIn()
+    h.poller.gitlabClient.transport = { req in try gitlabReply(try #require(req.url)) }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: 0])
+
+    #expect(
+      h.poller.prs[page]?.pr.reviews == [
+        Review(author: "bo", state: "COMMENTED", submittedAt: "2026-01-01T00:00:01.000Z"),
+        Review(author: "ada", state: "APPROVED", submittedAt: "2026-01-01T00:00:02.000Z"),
+      ])
+  }
+
+  @Test func onlyTheMergeRequestThatAReviewWaitTargetsReadsItsNotes() throws {
+    let h = try signedIn()
+    let other = "https://gitlab.com/acme/widgets/-/merge_requests/5"
+    let seen = OSAllocatorPagesProbe()
+    h.poller.gitlabClient.transport = { req in
+      let path = try #require(req.url).path(percentEncoded: true)
+      seen.record(path)
+      if path.hasSuffix("/notes") { return (200, [:], Data("[]".utf8)) }
+      if path.hasSuffix("/approvals") {
+        return (200, [:], Data(#"{"approvals_required":0,"approved":true}"#.utf8))
+      }
+      if path.hasSuffix("/projects/acme%2Fwidgets") {
+        return (200, [:], Data(#"{"id":7,"default_branch":"main"}"#.utf8))
+      }
+      let iid = path.hasSuffix("/merge_requests/5") ? 5 : 4
+      return (200, [:], Data(#"{"iid":\#(iid),"state":"opened","sha":"abc"}"#.utf8))
+    }
+
+    _ = h.poller.readGitLab([page, other], now: 1, reviewed: [other: 0])
+
+    let notes = seen.queries.filter { $0.hasSuffix("/notes") }
+    #expect(notes.count == 1, "\(seen.queries)")
+    #expect(notes.allSatisfy { $0.hasSuffix("/merge_requests/5/notes") }, "\(notes)")
+  }
+
+  /// A merged read without its notes would settle a review wait as "the PR merged first" while the reviewer's
+  /// approval sits in the notes that failed to load. The merge itself still reaches the stored read.
+  @Test(arguments: [500, 403, 404])
+  func aFailedNotesReadStoresTheMergeRequestAndMarksItsNotesUnread(_ status: Int) throws {
+    let h = try signedIn()
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      if url.path(percentEncoded: true).hasSuffix("/notes") { return (status, [:], Data(#"{"message":"no"}"#.utf8)) }
+      return try gitlabReply(url)
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: 0])
+
+    #expect(h.poller.prs[page]?.pr.number == 4)
+    #expect(h.poller.gitlabNotesUnread == [page])
+  }
+
+  @Test func notesThatAreNotAListAreUnreadAndLogOnce() throws {
+    let h = try signedIn()
+    let lines = OSAllocatedUnfairLock(initialState: [String]())
+    h.poller.gitlabClient.log = { line in lines.withLock { $0.append(line) } }
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      if url.path(percentEncoded: true).hasSuffix("/notes") { return (200, [:], Data(#"{"message":"odd"}"#.utf8)) }
+      return try gitlabReply(url)
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: 0])
+    _ = h.poller.readGitLab([page], now: 2, reviewed: [page: 0])
+
+    #expect(h.poller.gitlabNotesUnread == [page])
+    #expect(lines.withLock { $0 }.count == 1, "\(lines.withLock { $0 })")
+  }
+
+  @Test func aReadWithoutTheNotesNeededLeavesNoNotesUnread() throws {
+    let h = try signedIn()
+    h.poller.gitlabNotesUnread = [page]
+    h.poller.gitlabClient.transport = { req in try gitlabReply(try #require(req.url)) }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [:])
+
+    #expect(h.poller.gitlabNotesUnread.isEmpty)
+  }
+
+  @Test func aReviewWaitDoesNotResolveFromAMergeWhoseNotesAreUnread() throws {
+    let h = try signedIn()
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      let path = url.path(percentEncoded: true)
+      if path.hasSuffix("/notes") { return (500, [:], Data()) }
+      if path.hasSuffix("/merge_requests/4") {
+        return (
+          200, [:],
+          Data(
+            #"{"iid":4,"state":"merged","source_branch":"feature","target_branch":"main","sha":"abc","merged_at":"2026-01-01T00:00:05Z"}"#
+              .utf8)
+        )
+      }
+      return try gitlabReply(url)
+    }
+    let wait = Wait(
+      id: "w", kind: .review, pr: Wait.PullRequest(repository: "acme/widgets", number: 4, host: "gitlab.com"),
+      who: "ada", created: 1, then: .notify)
+    h.service.queue.sync {
+      var s = session("s", cwd: h.home.path)
+      s.waits = [wait]
+      h.service.entries["s"] = Service.Entry(session: s)
+    }
+
+    let result = h.poller.poll(all: true)
+
+    #expect(h.poller.prs[page]?.pr.state == .merged)
+    #expect(result["resolved"]?.int == 0, "\(result)")
+  }
+
+  /// A `--since` wait can count a review older than the newest page of notes.
+  @Test func theNotesReadPagesBackToTheEarliestTimeAWaitCounts() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    let since = Transcript.milliseconds("2026-01-01T09:00:00Z")!
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      let path = url.path(percentEncoded: true)
+      guard path.hasSuffix("/notes") else { return try gitlabReply(url) }
+      seen.record(url.query ?? "")
+      let page = (url.query ?? "").contains("page=2") ? 2 : 1
+      if page == 1 {
+        let chatter = (0..<100).map { i in
+          #"{"id":\#(1000 - i),"body":"hi","system":false,"author":{"username":"bo"},"created_at":"2026-01-01T11:00:00Z"}"#
+        }
+        return (200, [:], Data("[\(chatter.joined(separator: ","))]".utf8))
+      }
+      let approval =
+        #"{"id":5,"body":"approved this merge request","system":true,"author":{"username":"ada"},"created_at":"2026-01-01T09:05:00Z"}"#
+      return (200, [:], Data("[\(approval)]".utf8))
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: since])
+
+    #expect(seen.queries.count == 2, "\(seen.queries)")
+    #expect(h.poller.prs[page]?.pr.reviews.map(\.author) == ["ada"])
+  }
+
+  @Test func theNotesReadStopsAtAPageThatReachesTheWaitsTime() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    let since = Transcript.milliseconds("2026-01-01T12:00:00Z")!
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      guard url.path(percentEncoded: true).hasSuffix("/notes") else { return try gitlabReply(url) }
+      seen.record(url.query ?? "")
+      let chatter = (0..<100).map { i in
+        #"{"id":\#(1000 - i),"body":"hi","system":false,"author":{"username":"bo"},"created_at":"2026-01-01T11:00:00Z"}"#
+      }
+      return (200, [:], Data("[\(chatter.joined(separator: ","))]".utf8))
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: since])
+
+    #expect(seen.queries.count == 1, "\(seen.queries)")
+  }
+
+  @Test func notesThatGoBackFurtherThanThePageCapAreUnread() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    let since = Transcript.milliseconds("2026-01-01T09:00:00Z")!
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      guard url.path(percentEncoded: true).hasSuffix("/notes") else { return try gitlabReply(url) }
+      seen.record(url.query ?? "")
+      let chatter = (0..<100).map { _ in
+        #"{"body":"hi","system":false,"author":{"username":"bo"},"created_at":"2026-01-01T11:00:00Z"}"#
+      }
+      return (200, [:], Data("[\(chatter.joined(separator: ","))]".utf8))
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: since])
+
+    #expect(seen.queries.count == GitHubPoller.gitlabBranchPages, "\(seen.queries)")
+    #expect(h.poller.gitlabNotesUnread == [page])
+  }
+
+  @Test func anUndatedNoteDoesNotEndTheNotesRead() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    let since = Transcript.milliseconds("2026-01-01T09:00:00Z")!
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      guard url.path(percentEncoded: true).hasSuffix("/notes") else { return try gitlabReply(url) }
+      seen.record(url.query ?? "")
+      if (url.query ?? "").contains("page=2") {
+        let approval =
+          #"{"body":"approved this merge request","system":true,"author":{"username":"ada"},"created_at":"2026-01-01T09:05:00Z"}"#
+        return (200, [:], Data("[\(approval)]".utf8))
+      }
+      let chatter = (0..<99).map { _ in
+        #"{"body":"hi","system":false,"author":{"username":"bo"},"created_at":"2026-01-01T11:00:00Z"}"#
+      }
+      let undated = #"{"body":"hi","system":false,"author":{"username":"bo"},"created_at":null}"#
+      return (200, [:], Data("[\((chatter + [undated]).joined(separator: ","))]".utf8))
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: since])
+
+    #expect(seen.queries.count == 2, "\(seen.queries)")
+    #expect(h.poller.prs[page]?.pr.reviews.map(\.author) == ["ada"])
+  }
+
+  @Test func aFailedNotesReadLogsOnceUntilANotesReadSucceeds() throws {
+    let h = try signedIn()
+    let lines = OSAllocatedUnfairLock(initialState: [String]())
+    let notesFail = OSAllocatedUnfairLock(initialState: true)
+    h.poller.gitlabClient.log = { line in lines.withLock { $0.append(line) } }
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      if url.path(percentEncoded: true).hasSuffix("/notes"), notesFail.withLock({ $0 }) { return (500, [:], Data()) }
+      return try gitlabReply(url)
+    }
+
+    _ = h.poller.readGitLab([page], now: 1, reviewed: [page: 0])
+    _ = h.poller.readGitLab([page], now: 2, reviewed: [page: 0])
+    #expect(lines.withLock { $0 }.count == 1, "\(lines.withLock { $0 })")
+    notesFail.withLock { $0 = false }
+    _ = h.poller.readGitLab([page], now: 3, reviewed: [page: 0])
+    #expect(h.poller.prs[page]?.pr.reviews.isEmpty == false)
+    notesFail.withLock { $0 = true }
+    _ = h.poller.readGitLab([page], now: 4, reviewed: [page: 0])
+
+    #expect(lines.withLock { $0 }.count == 2, "\(lines.withLock { $0 })")
+    #expect(h.poller.gitlabNotesUnread == [page])
+  }
+
+  @Test(arguments: [
+    (Wait.Kind.review, "ada" as String?, true), (.botReview, "project_7_bot_3f2a9c", true), (.botReview, nil, true),
+    (.ci, nil, false), (.approval, nil, false), (.approval, "ada", false), (.merge, nil, false), (.queue, nil, false),
+  ])
+  func onlyAReviewWaitOnAMergeRequestMarksItReviewed(_ kind: Wait.Kind, _ who: String?, _ reviewed: Bool) throws {
+    let h = try signedIn()
+    let key = PRKey.gitlabNumber(host: "gitlab.com", project: "acme/widgets", number: 4)
+    h.poller.queue.sync { h.poller.targets[key] = GitHubPoller.Target(prId: page, lookedUp: 1) }
+    h.service.queue.sync {
+      var s = session("s", cwd: h.home.path)
+      s.waits = [
+        Wait(
+          id: "w", kind: kind, pr: Wait.PullRequest(repository: "acme/widgets", number: 4, host: "gitlab.com"),
+          who: who, created: 1)
+      ]
+      h.service.entries["s"] = Service.Entry(session: s)
+    }
+
+    let waited = h.poller.queue.sync { h.poller.waitedOn(h.poller.interests()) }
+
+    #expect((waited.reviewed[page] != nil) == reviewed)
+  }
+
+  @Test func aReviewWaitOnTheSessionsOwnMergeRequestMarksItReviewed() throws {
+    let h = try signedIn()
+    h.poller.queue.sync {
+      var tracked = GitHubPoller.Tracked(transcript: .init(claudeSessionId: "u-s"))
+      tracked.transcript.prId = page
+      h.poller.tracked["s"] = tracked
+    }
+    h.service.queue.sync {
+      var s = session("s", cwd: h.home.path)
+      s.waits = [Wait(id: "w", kind: .review, who: "ada", created: 1)]
+      h.service.entries["s"] = Service.Entry(session: s)
+    }
+
+    let waited = h.poller.queue.sync { h.poller.waitedOn(h.poller.interests()) }
+
+    #expect(waited.reviewed.keys.sorted() == [page])
+  }
+
+  /// One poll looks up the merge request that the wait names, reads its notes, and stores reviews that settle the
+  /// wait.
+  @Test func aPollWithAReviewWaitOnAMergeRequestStoresReviewsThatSettleIt() throws {
+    let h = try signedIn()
+    let seen = OSAllocatorPagesProbe()
+    h.poller.gitlabClient.transport = { req in
+      let url = try #require(req.url)
+      seen.record(url.path(percentEncoded: true))
+      return try gitlabReply(url)
+    }
+    let wait = Wait(
+      id: "w", kind: .review, pr: Wait.PullRequest(repository: "acme/widgets", number: 4, host: "gitlab.com"),
+      who: "ada", created: 1, then: .notify)
+    h.service.queue.sync {
+      var s = session("s", cwd: h.home.path)
+      s.waits = [wait]
+      h.service.entries["s"] = Service.Entry(session: s)
+    }
+
+    let result = h.poller.poll(all: true)
+
+    #expect(seen.queries.contains { $0.hasSuffix("/merge_requests/4/notes") }, "\(seen.queries)")
+    let pr = try #require(h.poller.prs[page]?.pr)
+    #expect(wait.settlement(of: pr)?.outcome == "ada approved")
+    #expect(result["resolved"]?.int == 1, "\(result)")
+  }
+
+  @Test(arguments: [
+    "https://gitlab.com/acme/widgets/-/merge_requests/4",
+    "pr:https://gitlab.com/acme/widgets/-/merge_requests/4",
+    "https://gitlab.com/acme/widgets/-/merge_requests/4/diffs",
+    "https://GitLab.com/acme/widgets/-/merge_requests/4",
+    "https://gitlab.example.com:8443/acme/team/widgets/-/merge_requests/4",
+  ])
+  func aBotReviewWaitWithoutWhoOnAMergeRequestURLIsRefused(_ target: String) throws {
+    let h = try signedIn()
+    h.service.queue.sync { h.service.entries["s"] = Service.Entry(session: session("s", cwd: h.home.path)) }
+
+    let text = refusal {
+      try h.service.queue.sync {
+        _ = try h.service.waitRequest(
+          "wait", ["session": "s", "kind": "bot-review", "target": .string(target), "by": "you"], caller: .inProcess)
+      }
+    }
+
+    #expect(text.contains("--who"), "\(text)")
+    #expect(storedWaits(h, "s").isEmpty, "\(storedWaits(h, "s"))")
+  }
+
+  /// A wait without a target, or with a bare number, means the session's own merge request.
+  @Test(arguments: [nil, "#4", "4"] as [String?])
+  func aBotReviewWaitWithoutWhoOnTheSessionsOwnMergeRequestIsRefused(_ target: String?) throws {
+    let h = try signedIn()
+    ownPR(h, openPR(number: 4, head: "feature", base: "main", gitlab: true))
+    var args: [String: JSON] = ["session": "s", "kind": "bot-review", "by": "you"]
+    if let target { args["target"] = .string(target) }
+
+    let text = refusal {
+      try h.service.queue.sync { _ = try h.service.waitRequest("wait", .object(args), caller: .inProcess) }
+    }
+
+    #expect(text.contains("--who"), "\(text)")
+    #expect(storedWaits(h, "s").isEmpty, "\(storedWaits(h, "s"))")
+  }
+
+  @Test func aBotReviewWaitThatNamesTheBotOnAMergeRequestIsSet() throws {
+    let h = try signedIn()
+    ownPR(h, openPR(number: 4, head: "feature", base: "main", gitlab: true))
+
+    try h.service.queue.sync {
+      _ = try h.service.waitRequest(
+        "wait",
+        ["session": "s", "kind": "bot-review", "who": "project_7_bot_3f2a9c", "target": .string(page), "by": "you"],
+        caller: .inProcess)
+    }
+
+    #expect(storedWaits(h, "s").map(\.kind) == [.botReview])
+  }
+
+  @Test func aReviewWaitOnAMergeRequestIsSet() throws {
+    let h = try signedIn()
+    ownPR(h, openPR(number: 4, head: "feature", base: "main", gitlab: true))
+
+    try h.service.queue.sync {
+      _ = try h.service.waitRequest(
+        "wait", ["session": "s", "kind": "review", "who": "ada", "by": "you"], caller: .inProcess)
+    }
+
+    #expect(storedWaits(h, "s").map(\.kind) == [.review])
+  }
+
+  /// The refusal covers merge requests only. A GitHub review carries the bot flag that this wait reads.
+  @Test(arguments: [nil, "https://github.com/acme/widgets/pull/7", "acme/widgets#7"] as [String?])
+  func aBotReviewWaitWithoutWhoOnAGitHubPullRequestIsSet(_ target: String?) throws {
+    let h = try signedIn()
+    ownPR(h, openPR(number: 7, head: "feature", base: "main", gitlab: false))
+    var args: [String: JSON] = ["session": "s", "kind": "bot-review", "by": "you"]
+    if let target { args["target"] = .string(target) }
+
+    try h.service.queue.sync { _ = try h.service.waitRequest("wait", .object(args), caller: .inProcess) }
+
+    #expect(storedWaits(h, "s").map(\.kind) == [.botReview])
+  }
+
+  /// Gives the session "s" `pr` as its own PR, both in its facts and as the poller's tracked PR.
+  private func ownPR(_ h: PollerHarness, _ pr: PullRequest) {
+    h.poller.store(pr, comments: [], polled: 1)
+    h.poller.queue.sync {
+      var tracked = GitHubPoller.Tracked(transcript: .init(claudeSessionId: "u-s"))
+      tracked.transcript.prId = pr.id
+      h.poller.tracked["s"] = tracked
+    }
+    h.service.queue.sync {
+      var entry = Service.Entry(session: session("s", cwd: h.home.path))
+      entry.facts.pr = pr
+      h.service.entries["s"] = entry
+    }
+  }
+
+  private func storedWaits(_ h: PollerHarness, _ id: String) -> [Wait] {
+    h.service.queue.sync { h.service.entries[id]?.session.waits ?? [] }
   }
 
   private func signedIn() throws -> PollerHarness {
@@ -1003,6 +1437,25 @@ private func gitRepo(_ path: String, origin: String) throws {
   if p.terminationStatus != 0 { throw APIError("git init failed in \(path)") }
 }
 
+/// The notes of merge request 4, newest first as the poller asks for them: a comment on the conversation, an
+/// approval, and an inline comment on the diff.
+private let gitlabNotes = """
+  [{"body":"Thanks!","system":false,"type":null,"author":{"username":"ada"},"created_at":"2026-01-01T00:00:03.000Z"},\
+  {"body":"approved this merge request","system":true,"type":null,"author":{"username":"ada"},\
+  "created_at":"2026-01-01T00:00:02.000Z"},\
+  {"body":"nit","system":false,"type":"DiffNote","author":{"username":"bo"},"created_at":"2026-01-01T00:00:01.000Z"}]
+  """
+
+/// The text of the error that the body throws, or "no error".
+private func refusal(_ body: () throws -> Void) -> String {
+  do {
+    try body()
+    return "no error"
+  } catch {
+    return "\(error)"
+  }
+}
+
 private func gitlabReply(_ url: URL) throws -> (Int, [String: String], Data) {
   let path = url.path(percentEncoded: true)
   guard path.contains("acme%2Fwidgets") else { return (500, [:], Data()) }
@@ -1021,6 +1474,7 @@ private func gitlabReply(_ url: URL) throws -> (Int, [String: String], Data) {
     return (200, [:], Data(#"{"approvals_required":0,"approved":true}"#.utf8))
   }
   if path.hasSuffix("/merge_requests/4") { return (200, [:], Data(ours.utf8)) }
+  if path.hasSuffix("/merge_requests/4/notes") { return (200, [:], Data(gitlabNotes.utf8)) }
   if path.hasSuffix("/merge_requests") { return (200, [:], Data("[\(fork),\(ours)]".utf8)) }
   if path.hasSuffix("/projects/acme%2Fwidgets") {
     return (200, [:], Data(#"{"id":7,"default_branch":"main"}"#.utf8))
@@ -1043,7 +1497,7 @@ private final class NamedGitSite: SessionSite {
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T {
     try body(SiteScope(site: self, require: {}))
   }
-  func readSnapshot(claudeProgram: String) throws -> Service.Snapshot { throw APIError("unused") }
+  func readSnapshot(programs: Set<String>) throws -> Service.Snapshot { throw APIError("unused") }
   func processes() throws -> ProcessTable { throw APIError("unused") }
   func alive(_ pids: Set<Int>) throws -> Set<Int> { throw APIError("unused") }
   func folderUsers(_ folder: String) throws -> [FolderUser] { throw APIError("unused") }

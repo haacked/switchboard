@@ -8,13 +8,22 @@ public struct TriageDetails: Codable, Equatable, Sendable {
   public struct ToolInput: Codable, Equatable, Sendable {
     public var tool: String
     public var text: String
+    /// True when the session was in plan mode when it asked, and nil otherwise, so the JSON has the key only then.
+    public var planMode: Bool?
 
-    /// The part of the call that the app draws as Markdown, from `text`. It is
-    /// computed, so the JSON that `sb` and the Manager read stays the same.
-    /// Only a tool with a Markdown field parses `text`, which can be a large file's contents.
+    public init(tool: String, text: String, planMode: Bool = false) {
+      self.tool = tool
+      self.text = text
+      self.planMode = planMode ? true : nil
+    }
+
+    /// The plan that the app draws as Markdown, from `text`. It is computed, so the JSON that `sb` and the
+    /// Manager read doesn't repeat the plan. Only a call that can hold a plan parses `text`, which can be a large
+    /// file's contents.
     public var markdown: String? {
-      guard Card.markdownField(tool) != nil else { return nil }
-      return JSON.parse(text).flatMap { Card.markdown(tool: tool, input: $0) }
+      let planMode = planMode == true
+      guard Card.markdownField(tool, planMode: planMode) != nil else { return nil }
+      return JSON.parse(text).flatMap { Card.markdown(tool: tool, input: $0, planMode: planMode) }
     }
   }
 

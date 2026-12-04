@@ -36,12 +36,13 @@ let proseQuestion = "I compared both.\n\nWhich database should I use, Postgres o
     #expect(Triage.item(f, action, kind: .work)?.kind == .action)
   }
 
+  /// The reply's question leads both items. Only the rule's carries the rule beside the question.
   @Test func aRuleVerdictWithTheReplyTextIsNotTheReply() {
     var f = facts([event("UserPromptSubmit", 0, ["prompt": "go"])])
     f.apply(stop(1, 5, proseQuestion))
     let rule = Verdict(state: .needsYou, reason: Attention.replyVerdict(proseQuestion).reason)
-    #expect(Triage.item(f, rule, kind: .work)?.source == .rule)
-    #expect(Triage.item(f, Attention.replyVerdict(proseQuestion), kind: .work)?.source == .fallback)
+    #expect(Triage.item(f, rule, kind: .work)?.besideAsk == true)
+    #expect(Triage.item(f, Attention.replyVerdict(proseQuestion), kind: .work)?.besideAsk == false)
   }
 
   @Test func aPermissionCardGivesAllowAndDeny() {
@@ -88,7 +89,8 @@ let proseQuestion = "I compared both.\n\nWhich database should I use, Postgres o
     #expect(item?.source == .rule)
     #expect(item?.kind == .action)
     #expect(item?.title == "Merge main in: #1204 conflicts with main")
-    #expect(item?.summary == "Merge main in; #1204 conflicts with main.")
+    #expect(item?.summary.hasPrefix("Last reply:") == true, "\(item?.summary ?? "")")
+    #expect(item?.summary.contains("Pushed.") == true, "\(item?.summary ?? "")")
     #expect(item?.options.map(\.label) == ["Merge main"])
   }
 
@@ -207,7 +209,7 @@ let proseQuestion = "I compared both.\n\nWhich database should I use, Postgres o
     #expect(item(f)?.kind == .approval)
   }
 
-  @Test func onlyAReplyThatDecidesTheStateNeedsASummary() {
+  @Test func aTurnInTheInboxNeedsASummaryWhateverDecidesItsState() {
     let ended = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(2, 1, proseQuestion)])
     let verdict = Attention.evaluate(session(), ended, now: 5)
     #expect(Triage.needsSummary(ended, verdict))
@@ -217,7 +219,7 @@ let proseQuestion = "I compared both.\n\nWhich database should I use, Postgres o
     var ruled = ended
     ruled.pr = PullRequest(id: "PR_1", number: 1, url: "https://github.com/a/b/pull/1", repo: "a/b", title: "T")
     ruled.pr?.mergeable = .conflicting
-    #expect(!Triage.needsSummary(ruled, Attention.evaluate(session(), ruled, now: 5)))
+    #expect(Triage.needsSummary(ruled, Attention.evaluate(session(), ruled, now: 5)))
     var carded = ended
     carded.apply(Event(id: 9, session: "s1", t: 5, kind: "PermissionRequest", data: .object(touch)))
     #expect(!Triage.needsSummary(carded, Attention.evaluate(session(), carded, now: 6)))
@@ -1070,5 +1072,365 @@ private let longOverdueWait = Wait(
 
   @Test func decisionLinesStillComeOnePerDecision() {
     #expect(Self.summaryRule.contains("one line per decision"))
+  }
+}
+
+// MARK: Stage 2: the reply leads when it asks
+
+private let offerReply = "Review is done. It found 1 blocking issue and 2 nits.\n\nWant me to start on the fixes?"
+private let foundReply = "Review is done. It found 1 blocking issue and 2 nits."
+
+private func failedDepotPR() -> PullRequest {
+  withDepot(samplePR(checks: "PENDING"), sampleDepot(["Django Tests Pass on Depot"]))
+}
+
+/// A PR #42 that alice approved and that every Ready to merge condition passes.
+private func mergeablePR() -> PullRequest {
+  readyPR(reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)])
+}
+
+/// The facts of a session whose turn ended at Stop 1 with `reply`, then got its PR. `then` follows the PR.
+private func turnFacts(_ pr: PullRequest?, reply: String, then: [Event] = []) throws -> SessionFacts {
+  facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, reply), try prEvent(2, pr)] + then)
+}
+
+/// The verdict of `pr`'s rule for a session whose reply asks nothing.
+private func ruleOf(_ pr: PullRequest) throws -> Verdict {
+  let v = Attention.evaluate(session(), try turnFacts(pr, reply: "Pushed."), now: 10)
+  try #require(v.source == .rule, "\(v.state): \(v.reason)")
+  return v
+}
+
+/// The item for a session whose reply asks the same with no PR.
+private func replyOnlyItem(_ reply: String) throws -> TriageItem {
+  try #require(item(facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, reply)]), now: 10))
+}
+
+@Suite struct TriageReplyBesideARule {
+  @Test func anOfferBesideAFailedDepotRunIsAnApprovalFromTheReply() throws {
+    let built = try #require(item(try turnFacts(failedDepotPR(), reply: offerReply), now: 10))
+
+    #expect(built.source == .fallback)
+    #expect(built.kind == .approval)
+    #expect(built.ref == "stop:1")
+  }
+
+  @Test func anOfferBesideAFailedDepotRunOffersYesNoAndFixTheChecksWithNoneRecommended() throws {
+    let built = try #require(item(try turnFacts(failedDepotPR(), reply: offerReply), now: 10))
+
+    #expect(built.options.map(\.label) == ["Yes", "No", "Fix the checks"])
+    #expect(built.options.filter(\.recommended).isEmpty)
+  }
+
+  @Test func anOfferBesideAFailedDepotRunCarriesOneWarningCalloutForTheRun() throws {
+    let rule = try ruleOf(failedDepotPR())
+
+    let built = try #require(item(try turnFacts(failedDepotPR(), reply: offerReply), now: 10))
+
+    #expect(built.callouts.map(\.kind) == [.warning])
+    #expect(built.callouts.first?.title == Triage.ruleTitle(rule.reason))
+    #expect(built.callouts.first?.body.contains("Django Tests Pass on Depot") == true)
+  }
+
+  @Test func aQuestionBesideAConflictIsAQuestionFromTheReply() throws {
+    let built = try #require(item(try turnFacts(samplePR(mergeable: .conflicting), reply: proseQuestion), now: 10))
+
+    #expect(built.source == .fallback)
+    #expect(built.kind == .question)
+    #expect(built.title == (try replyOnlyItem(proseQuestion)).title)
+  }
+
+  @Test func aQuestionBesideAConflictCarriesOneWarningCalloutAndTheRulesButton() throws {
+    let pr = samplePR(mergeable: .conflicting)
+    let rule = try ruleOf(pr)
+
+    let built = try #require(item(try turnFacts(pr, reply: proseQuestion), now: 10))
+
+    #expect(built.callouts.map(\.kind) == [.warning])
+    #expect(built.callouts.first?.title == Triage.ruleTitle(rule.reason))
+    #expect(built.callouts.first?.body.contains("GitHub can't merge it until the conflicts are resolved.") == true)
+    #expect(built.options.map(\.label) == ["Merge main"])
+    #expect(built.options.filter(\.recommended).isEmpty)
+  }
+
+  @Test func readyToMergeBesideAnOfferKeepsItsState() throws {
+    let f = try turnFacts(mergeablePR(), reply: offerReply)
+
+    #expect(Attention.evaluate(session(), f, now: 10).state == .readyToMerge)
+  }
+
+  @Test func readyToMergeBesideAnOfferTakesTheTitleFromTheTurn() throws {
+    let built = try #require(item(try turnFacts(mergeablePR(), reply: offerReply), now: 10))
+
+    #expect(built.source == .fallback)
+    #expect(built.title == (try replyOnlyItem(offerReply)).title)
+  }
+
+  @Test func readyToMergeBesideAnOfferKeepsItsReviewPanel() throws {
+    let f = try turnFacts(mergeablePR(), reply: offerReply)
+    let v = Attention.evaluate(session(), f, now: 10)
+    let review = try #require(v.review)
+
+    let built = try #require(Triage.item(f, v, kind: .work))
+
+    #expect(built.review == review)
+  }
+
+  /// Ready to merge needs no answer from the session, so its callout is info and its merge button is not the main one.
+  @Test func readyToMergeBesideAnOfferAddsAnInfoCalloutAndItsMergeButton() throws {
+    let rule = try ruleOf(mergeablePR())
+
+    let built = try #require(item(try turnFacts(mergeablePR(), reply: offerReply), now: 10))
+
+    #expect(built.callouts.map(\.kind) == [.info])
+    #expect(built.callouts.first?.title == Triage.ruleTitle(rule.reason))
+    let merge = try #require(built.options.first { $0.action == .merge })
+    #expect(!merge.recommended)
+    #expect(built.primary?.action != .merge)
+  }
+
+  /// The wait rule still leads its overdue wait, and the item from the turn keeps the wait's ids.
+  @Test func anOverdueWaitBesideAQuestionCarriesItsWaits() throws {
+    var s = session()
+    s.waits = [Wait(id: "w1", kind: .manual, note: "ask Alex", created: 0, recheck: 5)]
+    let f = try turnFacts(nil, reply: proseQuestion)
+    let v = Attention.evaluate(s, f, now: 10)
+    try #require(v.overdueWaits == ["w1"], "\(v.state): \(v.reason)")
+
+    let built = try #require(Triage.item(f, v, kind: .work))
+
+    #expect(built.source == .fallback)
+    #expect(built.details.overdueWaits == ["w1"])
+  }
+}
+
+@Suite struct TriageRuleLastReply {
+  @Test func aRuleThatLeadsAReplyThatAsksNothingSaysWhatTheTurnFound() throws {
+    let built = try #require(item(try turnFacts(failedDepotPR(), reply: foundReply), now: 10))
+
+    try #require(built.source == .rule)
+    #expect(built.summary.hasPrefix("Last reply:"), "\(built.summary)")
+    #expect(built.summary.contains("It found 1 blocking issue and 2 nits."), "\(built.summary)")
+  }
+
+  @Test func theModelsSummaryOfTheTurnFollowsLastReply() throws {
+    let f = try turnFacts(failedDepotPR(), reply: foundReply, then: [triageEvent(1)])
+    try #require(f.triage != nil)
+
+    let built = try #require(item(f, now: 10))
+
+    try #require(built.source == .rule)
+    #expect(built.summary.contains("Last reply:"), "\(built.summary)")
+    #expect(built.summary.contains("It asks which one."), "\(built.summary)")
+  }
+
+  @Test func theRulesOwnSummaryComesBeforeTheLastReply() throws {
+    let f = try turnFacts(mergeablePR(), reply: "Done. CI is green.")
+    let v = Attention.evaluate(session(), f, now: 10)
+    let own = try #require(v.summary)
+
+    let built = try #require(Triage.item(f, v, kind: .work))
+
+    try #require(built.source == .rule)
+    #expect(built.summary.hasPrefix(own), "\(built.summary)")
+    #expect(built.summary.contains("Last reply:"), "\(built.summary)")
+    #expect(built.summary.contains("Done. CI is green."), "\(built.summary)")
+  }
+
+  /// A turn can end without a Stop, as when the user presses Escape. Its prompt answered the reply that the facts keep.
+  @Test func aPromptAfterTheReplyKeepsTheRulesSummary() throws {
+    var f = try turnFacts(failedDepotPR(), reply: foundReply)
+    f.promptSinceReply = true
+    f.turnRunning = false
+
+    let built = try #require(item(f, now: 10))
+
+    try #require(built.source == .rule)
+    #expect(!built.summary.contains("Last reply:"), "\(built.summary)")
+  }
+
+  /// The model wrote the turn's summary while the PR read differently, so the item says that the PR changed.
+  @Test func aSummaryOfAnOlderPRGetsThePRChangedCallout() throws {
+    let seen = TriageSeen(pr: "#42 every check passed", state: .needsYou)
+    let f = try turnFacts(failedDepotPR(), reply: foundReply, then: [triageEvent(1, seen: seen)])
+
+    let built = try #require(item(f, now: 10))
+
+    try #require(built.source == .rule)
+    #expect(built.summary.contains("It asks which one."), "\(built.summary)")
+    #expect(built.callouts.contains { $0.title.hasPrefix(Triage.prChangedPrefix) }, "\(built.callouts)")
+    // A held ask recomputes the callout from what the summary's writer saw.
+    #expect(built.seen == seen)
+  }
+
+  @Test func anEmptyReplyKeepsTheRulesSummary() throws {
+    let f = try turnFacts(failedDepotPR(), reply: "")
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    let built = try #require(Triage.item(f, v, kind: .work))
+
+    #expect(built.summary == Triage.ruleItem(v).summary)
+  }
+
+  @Test func aRunningTurnKeepsTheRulesSummary() throws {
+    var f = try turnFacts(failedDepotPR(), reply: foundReply)
+    let v = Attention.evaluate(session(), f, now: 10)
+    f.apply(event("UserPromptSubmit", 3, ["prompt": "fix it"]))
+    try #require(f.turnRunning)
+
+    let built = try #require(Triage.item(f, v, kind: .work))
+
+    #expect(built.summary == Triage.ruleItem(v).summary)
+  }
+}
+
+@Suite struct TriageNeedsSummaryBesideARule {
+  @Test func aTurnThatARuleDecidesNeedsASummary() throws {
+    let f = try turnFacts(failedDepotPR(), reply: foundReply)
+    let v = Attention.evaluate(session(), f, now: 10)
+    try #require(v.source == .rule)
+
+    #expect(Triage.needsSummary(f, v))
+  }
+
+  @Test func aTurnWhoseAskLeadsARuleNeedsASummary() throws {
+    let f = try turnFacts(failedDepotPR(), reply: offerReply)
+
+    #expect(Triage.needsSummary(f, Attention.evaluate(session(), f, now: 10)))
+  }
+
+  @Test func readyToMergeNeedsASummaryOfTheTurn() throws {
+    let f = try turnFacts(mergeablePR(), reply: foundReply)
+    let v = Attention.evaluate(session(), f, now: 10)
+    try #require(v.state == .readyToMerge)
+
+    #expect(Triage.needsSummary(f, v))
+  }
+
+  @Test func aSummarizedTurnNeedsNoSummary() throws {
+    let f = try turnFacts(failedDepotPR(), reply: foundReply, then: [triageEvent(1)])
+
+    #expect(!Triage.needsSummary(f, Attention.evaluate(session(), f, now: 10)))
+  }
+
+  @Test func anEmptyReplyNeedsNoSummary() throws {
+    let f = try turnFacts(failedDepotPR(), reply: "")
+
+    #expect(!Triage.needsSummary(f, Attention.evaluate(session(), f, now: 10)))
+  }
+
+  @Test func aReplyThatAPromptAnsweredNeedsNoSummary() throws {
+    let f = try turnFacts(
+      failedDepotPR(), reply: offerReply,
+      then: [event("UserPromptSubmit", 3, ["prompt": "Yes"]), event("idle", 4)])
+    let v = Attention.evaluate(session(), f, now: 10)
+    try #require(AttentionState.inbox.contains(v.state), "\(v.state): \(v.reason)")
+
+    #expect(!Triage.needsSummary(f, v))
+  }
+
+  @Test func aRuleOutsideTheInboxNeedsNoSummary() throws {
+    let f = try turnFacts(samplePR(checks: "PENDING"), reply: foundReply, then: [event("job", 3, ["count": 1])])
+    let v = Attention.evaluate(session(), f, now: 10)
+    try #require(!AttentionState.inbox.contains(v.state), "\(v.state): \(v.reason)")
+
+    #expect(!Triage.needsSummary(f, v))
+  }
+}
+
+@Suite struct TriageSummarizerAlso {
+  static func summary() -> SessionSummary {
+    SessionSummary(
+      id: "s1", name: "review-code", cwd: "/", repo: "posthog", branch: "b", claudeSessionId: "u", state: .needsYou,
+      reason: "offered: Want me to start on the fixes?", since: 0, lastActivity: 0, live: true, claudePid: nil,
+      attached: false, lastReply: nil, waits: [], notes: [])
+  }
+
+  @Test func theInputGivesEachOtherHoldAsAnAlsoLine() {
+    let input = TriageSummarizer.input(
+      session: Self.summary(), reply: "Done.",
+      also: ["fix Depot CI on #42: tests", "merge main in; #42 conflicts with main"])
+
+    let lines = input.components(separatedBy: "\n")
+
+    #expect(lines.contains("Also: fix Depot CI on #42: tests"))
+    #expect(lines.contains("Also: merge main in; #42 conflicts with main"))
+  }
+
+  /// The `also` lines are context that sbd wrote, so they stay outside the reply's data.
+  @Test func theAlsoLinesComeBeforeTheReply() throws {
+    let input = TriageSummarizer.input(session: Self.summary(), reply: "Done.", also: ["fix Depot CI on #42: tests"])
+
+    let also = try #require(input.range(of: "Also: fix Depot CI on #42: tests"))
+    let reply = try #require(input.range(of: "<reply>"))
+    #expect(also.lowerBound < reply.lowerBound)
+  }
+
+  @Test func theInputWithoutOtherHoldsHasNoAlsoLine() {
+    let input = TriageSummarizer.input(session: Self.summary(), reply: "Done.")
+
+    #expect(!input.components(separatedBy: "\n").contains { $0.hasPrefix("Also:") })
+  }
+
+  @Test func thePromptSaysThatAlsoLinesGiveNoOptionAndNoTitle() {
+    #expect(TriageSummarizer.system.contains("Don't write an option, a callout, or a title for it"))
+  }
+}
+
+@Suite struct TriageAddHolds {
+  static let usePostgres = TriageOption(label: "Use Postgres", action: .send, message: "Use Postgres.")
+  static let useSQLite = TriageOption(label: "Use SQLite", action: .send, message: "Use SQLite.")
+
+  static func question(_ options: [TriageOption], multiSelect: Bool = false) -> TriageItem {
+    TriageItem(
+      title: "Which database should I use?", kind: .question, summary: "", options: options, multiSelect: multiSelect,
+      source: .summary)
+  }
+
+  static var conflict: Verdict {
+    var v = Verdict(state: .needsYou, reason: "merge main in; #42 conflicts with main")
+    v.options = [TriageOption(label: "Merge main", action: .send, message: "Merge main in.", recommended: true)]
+    return v
+  }
+
+  /// The turn's option keeps its own `recommended`, which `sb triage` shows.
+  @Test func theRulesButtonFollowsTheTurnsOptionAndNeitherIsRecommended() {
+    var item = Self.question([Self.usePostgres])
+
+    Triage.addHolds([Self.conflict], to: &item)
+
+    #expect(item.options.map(\.label) == ["Use Postgres", "Merge main"])
+    #expect(!item.options.contains { $0.recommended })
+  }
+
+  /// A multi-select item ticks every send option, so the rule's message would go out with the answers.
+  @Test func aMultiSelectItemGetsTheRulesCalloutWithoutItsSendButton() {
+    var item = Self.question([Self.usePostgres, Self.useSQLite], multiSelect: true)
+
+    Triage.addHolds([Self.conflict], to: &item)
+
+    #expect(item.options.map(\.label) == ["Use Postgres", "Use SQLite"])
+    #expect(item.callouts.map(\.title) == ["Merge main in: #42 conflicts with main"])
+  }
+
+  /// The title cuts a long reason short, so the callout's body gives the whole reason.
+  @Test func aLongReasonGoesWholeIntoTheCalloutsBody() throws {
+    var rule = Self.conflict
+    rule.reason += " (you asked at 2026-12-02 18:19; " + String(repeating: "x", count: 80) + "; it asked a question)"
+    var item = Self.question([])
+
+    Triage.addHolds([rule], to: &item)
+
+    let callout = try #require(item.callouts.first)
+    #expect(callout.body.hasPrefix(Triage.capitalized(rule.reason)), "\(callout.body)")
+    #expect(callout.body.contains("it asked a question"))
+  }
+
+  @Test func aShortReasonStaysOutOfTheCalloutsBody() throws {
+    var item = Self.question([])
+
+    Triage.addHolds([Self.conflict], to: &item)
+
+    #expect(try #require(item.callouts.first).body == "")
   }
 }

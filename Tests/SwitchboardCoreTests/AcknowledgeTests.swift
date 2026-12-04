@@ -100,6 +100,16 @@ extension AcknowledgeTests {
       #expect(f.acknowledgment == nil)
     }
 
+    /// A notify outcome can repeat the hold kind that the user acknowledged, so its `wait-resolved` ends the
+    /// acknowledgment.
+    @Test(arguments: [(Wait.Then.notify, true), (.resume, false), (.caller, false)])
+    func aResolvedWaitClearsTheAcknowledgmentOnlyWhenItNotifies(_ then: Wait.Then, clears: Bool) throws {
+      let wait = waitOn(.ci, pr: Wait.PullRequest(number: 42), then: then)
+      let f = facts(turn("Done.") + [try ackEvent(2, .needsYou, readTheReply), try resolved(wait, "CI passed", 3)])
+
+      #expect((f.acknowledgment == nil) == clears)
+    }
+
     @Test func userPromptSubmitClearsTheAcknowledgment() throws {
       let f = facts(
         turn("Done.") + [try ackEvent(2, .needsYou, readTheReply), event("UserPromptSubmit", 3, ["prompt": "more"])])
@@ -923,6 +933,200 @@ extension AcknowledgeTests {
 
       #expect(decoded.lastAcknowledged == 5)
       #expect(decoded == f)
+    }
+  }
+}
+
+// MARK: The kinds of the holds that the user saw
+
+/// A PR #42 whose Depot run failed these jobs on `headSha`.
+private func depotPR(_ jobs: [String], headSha: String = samplePRHead) -> PullRequest {
+  withDepot(samplePR(headSha: headSha, checks: "PENDING"), sampleDepot(jobs, headSha: headSha))
+}
+
+/// A PR #42 on whose head these reviewers requested changes.
+private func changesRequestedPR(by reviewers: [String]) -> PullRequest {
+  samplePR(verdicts: reviewers.map { sampleVerdict($0, "CHANGES_REQUESTED", on: samplePRHead) })
+}
+
+/// The `ack` event that `sb ack` records for the verdict that the session has at `t`.
+private func ackOfShown(_ f: SessionFacts, at t: Int64) throws -> Event {
+  let seen = Attention.evaluate(session(), f, now: t)
+  return event("ack", t, try JSON(encoding: Acknowledgment(seen, f)).object ?? [:])
+}
+
+extension AcknowledgeTests {
+  @Suite struct HoldKinds {
+    @Test func theAcknowledgmentRecordsTheVerdictsHoldKinds() throws {
+      let f = try prFacts(depotPR(["tests"]), reply: "Done.\n\nWant me to start on the fixes?")
+      let v = Attention.evaluate(session(), f, now: now)
+      try #require(v.holdKinds == [.offer, .pr])
+
+      #expect(Acknowledgment(v, f).kinds == [.offer, .pr])
+    }
+
+    @Test func aVerdictWithoutKindsGivesAnAcknowledgmentWithoutKinds() throws {
+      let f = facts(turn("Done."))
+      let v = Attention.evaluate(session(), f, now: now)
+      try #require(v.holdKinds == nil)
+
+      #expect(Acknowledgment(v, f).kinds == nil)
+    }
+
+    @Test func kindsEncodeAsTheirNames() throws {
+      let f = try prFacts(depotPR(["tests"]), reply: "Done.\n\nWant me to start on the fixes?")
+
+      let json = try JSON(encoding: Acknowledgment(Attention.evaluate(session(), f, now: now), f))
+
+      #expect(json["kinds"]?.array?.map(\.string) == ["offer", "pr"])
+    }
+
+    @Test func ackEventWithLiteralKindsSetsTheKinds() {
+      let f = facts(
+        turn("Done.") + [
+          event("ack", 2, ["state": "needs_you", "reason": .string(readTheReply), "head": "abc", "kinds": ["pr"]])
+        ])
+
+      #expect(f.acknowledgment?.kinds == [.pr])
+    }
+
+    @Test func ackEventWithoutKindsHasNoKinds() {
+      let f = facts(turn("Done.") + [event("ack", 2, ["state": "needs_you", "reason": .string(readTheReply)])])
+
+      #expect(f.acknowledgment != nil)
+      #expect(f.acknowledgment?.kinds == nil)
+    }
+
+    @Test func anAcknowledgmentWithKindsRoundTripsThroughJSON() throws {
+      let f = try prFacts(depotPR(["tests"]), reply: "Done.\n\nWant me to start on the fixes?")
+      let ack = Acknowledgment(Attention.evaluate(session(), f, now: now), f)
+
+      #expect(try JSONCoding.convert(JSON(encoding: ack), to: Acknowledgment.self) == ack)
+    }
+
+    /// D15: the reason names one more failed job, and the hold is still the failed run.
+    @Test func aChangedCountInTheSameHoldStaysAcknowledged() throws {
+      var f = try prFacts(depotPR(["tests"]))
+      f.apply(try ackOfShown(f, at: 3))
+      f.apply(try prEvent(4, depotPR(["tests", "lint"])))
+      try #require(Attention.evaluate(session(), f, now: now).reason != f.acknowledgment?.reason)
+
+      #expect(verdict(f).acknowledged)
+      #expect(verdict(f).state == .waiting)
+    }
+
+    @Test func aChangedNameInTheSameHoldStaysAcknowledged() throws {
+      var f = try prFacts(changesRequestedPR(by: ["alice"]))
+      f.apply(try ackOfShown(f, at: 3))
+      f.apply(try prEvent(4, changesRequestedPR(by: ["alice", "bob"])))
+      try #require(Attention.evaluate(session(), f, now: now).reason != f.acknowledgment?.reason)
+
+      #expect(verdict(f).acknowledged)
+    }
+
+    /// Decision 6 of the Stage 2 plan: the kinds are `Hold.Kind`, so another PR problem at the same head is the
+    /// same kind.
+    @Test func anotherPRProblemAtTheSameHeadStaysAcknowledged() throws {
+      var f = try prFacts(depotPR(["tests"]))
+      f.apply(try ackOfShown(f, at: 3))
+      f.apply(try prEvent(4, samplePR(mergeable: .conflicting)))
+      try #require(Attention.evaluate(session(), f, now: now).reason.hasPrefix("merge main in"))
+
+      #expect(verdict(f).acknowledged)
+    }
+
+    /// D14: the user acknowledged the question. A failed run at the same head adds a PR hold beside it, and the
+    /// reason stays the question's.
+    @Test func aHoldOfANewKindReturnsTheItem() throws {
+      var f = try prFacts(samplePR(checks: "PENDING"), reply: proseQuestion)
+      let before = Attention.evaluate(session(), f, now: now)
+      try #require(before.holdKinds == [.question])
+      f.apply(try ackOfShown(f, at: 3))
+      try #require(verdict(f).acknowledged)
+      f.apply(try prEvent(4, depotPR(["tests"])))
+      let after = Attention.evaluate(session(), f, now: now)
+      try #require(after == before, "the reason and the state stay the question's")
+      try #require(after.holdKinds == [.question, .pr])
+
+      #expect(!verdict(f).acknowledged)
+      #expect(verdict(f).state == .needsYou)
+    }
+
+    @Test func aNewHeadReturnsTheItemWithTheSameKinds() throws {
+      var f = try prFacts(depotPR(["tests"]))
+      f.apply(try ackOfShown(f, at: 3))
+      f.apply(try prEvent(4, depotPR(["tests"], headSha: "head2")))
+
+      #expect(!verdict(f).acknowledged)
+    }
+
+    @Test func anAcknowledgmentWithoutKindsMatchesByReason() throws {
+      var f = try prFacts(depotPR(["tests"]))
+      let reason = Attention.evaluate(session(), f, now: now).reason
+      f.apply(try ackEvent(3, .needsYou, reason, head: samplePRHead))
+      try #require(f.acknowledgment?.kinds == nil)
+      try #require(verdict(f).acknowledged)
+
+      f.apply(try prEvent(4, depotPR(["tests", "lint"])))
+
+      #expect(!verdict(f).acknowledged)
+    }
+
+    @Test func aVerdictWithoutKindsMatchesByReason() {
+      func acked(_ reason: String) -> SessionFacts {
+        facts(
+          turn("Done.") + [
+            event("ack", 2, ["state": "needs_you", "reason": .string(reason), "kinds": ["question"]])
+          ])
+      }
+
+      #expect(verdict(acked(readTheReply)).acknowledged)
+      #expect(!verdict(acked("answer: Which database?")).acknowledged)
+    }
+  }
+}
+
+extension AcknowledgeTests {
+  @Suite struct AcknowledgmentOfARuleBesideTheAsk {
+    /// The item of a reply that asks shows the ask beside the rule that decides the state, so the user saw both.
+    @Test func itRecordsTheAsksKind() throws {
+      let f = facts(turn("I compared both.\n\nWhich database should I use?") + [try prEvent(2, mergeablePR())])
+      let v = Attention.evaluate(session(), f, now: now)
+      try #require(v.source == .rule, "\(v.state): \(v.reason)")
+      try #require(Triage.item(f, v, kind: .work)?.besideAsk == true)
+
+      let kinds = try #require(Acknowledgment(v, f).kinds)
+
+      #expect(kinds.contains(.question), "\(kinds)")
+      #expect(kinds.count == 2, "\(kinds)")
+    }
+
+    /// A reconciled transcript can give the reply a question at the same head without a new Stop.
+    @Test func aQuestionThatTheUserDidNotSeeEndsTheAcknowledgment() throws {
+      let done = facts(turn("Done.") + [try prEvent(2, mergeablePR())])
+      let before = Attention.evaluate(session(), done, now: now)
+      try #require(before.source == .rule, "\(before.state): \(before.reason)")
+      let ack = Acknowledgment(before, done)
+      let asked = facts(turn("I compared both.\n\nWhich database should I use?") + [try prEvent(2, mergeablePR())])
+      let after = Attention.evaluate(session(), asked, now: now)
+      try #require(after.state == before.state && after.reason == before.reason)
+
+      #expect(!ack.covers(after, asked))
+    }
+
+    /// The session's own card leads its item, so the user never saw the reply's question.
+    @Test func itLeavesOutTheAskWhenTheSessionsCardLeads() throws {
+      let f = facts(
+        [
+          event("UserPromptSubmit", 0, ["prompt": "go"]), try summaryEvent(5, 1, sessionCard),
+          event("Stop", 2, ["last_assistant_message": "I compared both.\n\nWhich database should I use?"]),
+          try prEvent(3, mergeablePR()),
+        ])
+      try #require(f.sessionSummary != nil)
+      let v = Attention.evaluate(session(), f, now: now)
+      try #require(v.source == .rule, "\(v.state): \(v.reason)")
+
+      #expect(Acknowledgment(v, f).kinds?.contains(.question) == false)
     }
   }
 }

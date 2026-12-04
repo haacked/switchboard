@@ -619,9 +619,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     return read
   }
 
-  func readSnapshot(claudeProgram: String) throws -> Service.Snapshot {
+  func readSnapshot(programs: Set<String>) throws -> Service.Snapshot {
     var read = try confirmed("the pane and process read") { try batchedRead($0) }
-    read.findClaudes(program: claudeProgram)
+    read.findClaudes(programs: programs)
     return read
   }
 
@@ -643,7 +643,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
     try confirmed("the stop of claude") { machine in
       var read = try batchedRead(machine)
-      read.findClaudes(program: program)
+      read.findClaudes(programs: [program])
       let changed = APIError("the claude process changed, so nothing was signalled")
       let row = read.panes.first { $0.key.hasSuffix("-claude") && !$0.value.dead && $0.value.pid == pane }
       guard let session = row.map({ String($0.key.dropLast("-claude".count)) }), read.claudePids[session] == pid,

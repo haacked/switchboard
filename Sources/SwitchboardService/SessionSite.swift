@@ -71,7 +71,7 @@ protocol SessionSite: AnyObject {
   /// and the call throws then too. On this Mac, the scope's site is the site and `require` does nothing.
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T
   /// The panes and the processes, from one read. It throws when tmux can't list the panes.
-  func readSnapshot(claudeProgram: String) throws -> Service.Snapshot
+  func readSnapshot(programs: Set<String>) throws -> Service.Snapshot
   /// The processes at the site, from a new read.
   func processes() throws -> ProcessTable
   /// The pids that still run.
@@ -161,14 +161,14 @@ final class MacSite: SessionSite {
     try body(SiteScope(site: self, require: {}))
   }
 
-  func readSnapshot(claudeProgram: String) throws -> Service.Snapshot {
+  func readSnapshot(programs: Set<String>) throws -> Service.Snapshot {
     var s = Service.Snapshot()
     // A snapshot is as old as its first read. `install` uses this to drop
     // one that began before a launch.
     s.taken = nowMs()
     s.panes = try tmuxServer.checkedPanes()
     s.processes = processes()
-    s.findClaudes(program: claudeProgram)
+    s.findClaudes(programs: programs)
     return s
   }
 
@@ -222,10 +222,11 @@ final class MacSite: SessionSite {
 }
 
 extension Service.Snapshot {
-  /// Sets the claude of each session whose Claude pane is alive, from the panes and the processes.
-  mutating func findClaudes(program: String) {
+  /// Sets the agent of each session whose Claude pane is alive: the process nearest the pane that runs one of the
+  /// programs.
+  mutating func findClaudes(programs: Set<String>) {
     for (name, pane) in panes where name.hasSuffix("-claude") && !pane.dead {
-      if let pid = Service.findClaude(below: pane.pid, program: program, in: processes) {
+      if let pid = Service.findClaude(below: pane.pid, programs: programs, in: processes) {
         claudePids[String(name.dropLast("-claude".count))] = pid
       }
     }
@@ -273,7 +274,7 @@ final class UnlistedSite: SessionSite {
   func git() throws -> String { throw failure }
   func worktreeRoot() throws -> String { throw failure }
   func confirmed<T>(_ what: String, _ body: (any Machine) throws -> T) throws -> T { throw failure }
-  func readSnapshot(claudeProgram: String) throws -> Service.Snapshot { throw failure }
+  func readSnapshot(programs: Set<String>) throws -> Service.Snapshot { throw failure }
   func processes() throws -> ProcessTable { throw failure }
   func alive(_ pids: Set<Int>) throws -> Set<Int> { throw failure }
   func folderUsers(_ folder: String) throws -> [FolderUser] { throw failure }
@@ -302,8 +303,8 @@ final class CheckedSite: SessionSite {
   func worktreeRoot() throws -> String { try base.worktreeRoot() }
   func confirmed<T>(_ what: String, _ body: (any Machine) throws -> T) throws -> T { try base.confirmed(what, body) }
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T { try base.scoped(what, body) }
-  func readSnapshot(claudeProgram: String) throws -> Service.Snapshot {
-    try base.readSnapshot(claudeProgram: claudeProgram)
+  func readSnapshot(programs: Set<String>) throws -> Service.Snapshot {
+    try base.readSnapshot(programs: programs)
   }
   func processes() throws -> ProcessTable { try base.processes() }
   func alive(_ pids: Set<Int>) throws -> Set<Int> { try base.alive(pids) }

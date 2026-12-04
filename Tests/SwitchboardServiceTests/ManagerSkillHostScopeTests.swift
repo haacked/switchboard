@@ -4,7 +4,7 @@ import Testing
 @testable import SwitchboardCore
 @testable import SwitchboardService
 
-/// A host can't send `runHere`, so only a terminal or the app on this Mac can let a work skill run in a Manager
+/// A host can't send `runHere`, so only a client on this Mac can let a work skill run in a Manager
 /// conversation. The rule for `send` already leaves the key out, and this pins that.
 @Suite struct ManagerSkillHostScopeTests {
   private static let sessions: [Session] = {

@@ -57,6 +57,12 @@ extension BoardModel {
   /// its first item.
   var currentBoardCard: String? { boardFocus.flatMap { boardGrid.contains($0) ? $0 : nil } ?? boardGrid.first }
 
+  /// Focuses the Board card `id` and scrolls the Board to it.
+  func jumpToBoardCard(_ id: String) {
+    boardFocus = id
+    boardJumps += 1
+  }
+
   func moveBoardFocus(_ direction: BoardDirection) {
     boardFocus = boardGrid.move(from: currentBoardCard, direction) ?? boardFocus
     boardJumps += 1
@@ -72,8 +78,7 @@ extension BoardModel {
       moveInbox(by: step)
     case .board:
       if let next = ListStep.step(boardGrid.readingOrder, from: currentBoardCard, by: step, wrap: true) {
-        boardFocus = next
-        boardJumps += 1
+        jumpToBoardCard(next)
       }
     case .issues:
       moveIssue(by: step)
@@ -136,47 +141,14 @@ extension BoardModel {
     if terminalFocus == id { terminalFocus = nil }
   }
 
-  /// The session whose terminal view shows now, where ⇧⌘E reveals the Message Claude field. The Board and an
-  /// Inbox summary have no terminal view.
-  var messageFieldTarget: SessionSummary? {
+  /// The session whose terminal view shows now. The Board and an Inbox summary have no terminal view.
+  var terminalViewTarget: SessionSummary? {
     guard let target = terminalTarget, target.docket == nil, showsClaudeTerminal(target) else { return nil }
     switch visibleView {
     case nil: return target
     case .inbox: return inboxShowsTerminal(target) ? target : nil
     case .board, .issues, .loops, .selfDriving: return nil
     }
-  }
-
-  /// Shows the Message Claude field under the terminal of `id`, or of `messageFieldTarget`. With `focus`, it also
-  /// puts keyboard focus in the field.
-  func revealMessageField(_ id: String? = nil, focus: Bool = true) {
-    guard let id = id ?? messageFieldTarget?.id else { return }
-    revealedMessageField = id
-    if focus { messageFieldFocus = id }
-  }
-
-  /// Hides the session's Message Claude field and returns keyboard focus to its Claude terminal.
-  func hideMessageField(_ id: String) {
-    forgetMessageField(id)
-    // An error alone keeps the field showing.
-    if let session = summary(id) { messageDraft(for: session).error = nil }
-    terminalFocus = id
-  }
-
-  /// Hides the field after a send, unless the user typed more while the send was on its way.
-  func hideMessageFieldIfEmpty(_ id: String, draft: MessageField.Draft) {
-    if draft.isEmpty { hideMessageField(id) }
-  }
-
-  /// Clears the reveal and the focus request of the session's Message Claude field while they still name `id`.
-  func forgetMessageField(_ id: String) {
-    if revealedMessageField == id { revealedMessageField = nil }
-    releaseMessageFieldFocus(id)
-  }
-
-  /// Clears the field focus request while it still names `id`.
-  func releaseMessageFieldFocus(_ id: String) {
-    if messageFieldFocus == id { messageFieldFocus = nil }
   }
 
   private func showsClaudeTerminal(_ session: SessionSummary) -> Bool {

@@ -91,11 +91,13 @@ extension Service {
         command: schedule.prompt, shell: env["SHELL"], fallback: config.shell ?? TerminalHost.loginShell())
       return (shell, env)
     }
+    // A Codex session's model is a Codex model, which claude can't run.
     let model =
       schedule.model
-      ?? SessionModel.launch(
-        kind: session.kind, stored: session.model, coordinatorModel: managerModel,
-        operatorModel: operatorSettings.model)
+      ?? (session.runningAgent == .claude
+        ? SessionModel.launch(
+          kind: session.kind, stored: session.model, coordinatorModel: managerModel,
+          operatorModel: operatorSettings.model, operatorChatModel: operatorChatSettings.model) : nil)
     let argv = ScheduleRun.headlessArguments(
       claude: claude, kind: session.kind, model: model,
       permissionMode: PermissionMode.forLaunch(session, resume: false, lastReported: nil),
@@ -109,7 +111,7 @@ extension Service {
   private func headlessClaude(_ id: String, _ session: Session, _ schedule: Schedule) throws -> String {
     if let folder = schedule.account {
       if let name = codexName(folder) { throw APIError(Self.codexRefusal(name)) }
-    } else if let refusal = codexLaunchRefusal(id) {
+    } else if let refusal = headlessSessionRefusal(id) {
       throw APIError(refusal)
     }
     let folder = schedule.account ?? paneAccountFolder(id)

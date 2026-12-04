@@ -77,7 +77,7 @@ extension Instance {
     let text = plain(try #require(summary["text"]?.string))
 
     #expect(detailsReads(github) == 1)
-    #expect(text == "\(Self.gist)\n4 files, +315 -208. Approved by stamphog. Checks passed.")
+    #expect(text == "\(Self.gist)\n4 files, +315 -208. Approved by stamphog. Checks passed.\nLast reply:\nDone: hello")
     #expect(!text.contains("is ready to merge"))
     #expect(summary["callouts"] == [])
     let review = try #require(try sbd.getJSON(s.id)["triage"]?["message"]?["review"])
@@ -246,7 +246,9 @@ extension Instance {
     try sbd.restart(setting: "triage", to: ["systemPrompt": "", "enabled": false])
     let s = try MergeTests().readySession(sbd)
 
-    #expect(plain(try sbd.mergeSummary(s.id)["text"]?.string ?? "") == "Approved by stamphog. Checks passed.")
+    #expect(
+      plain(try sbd.mergeSummary(s.id)["text"]?.string ?? "")
+        == "Approved by stamphog. Checks passed.\nLast reply:\nDone: hello")
     #expect(try sbd.poll()["mergeDetailsError"]?.string?.isEmpty == false)
 
     github.recover(MergeTests.number, in: .mergeDetails)

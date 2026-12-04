@@ -83,14 +83,11 @@ private let codeMode = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
     try sbd.restart(setting: "env", to: .object(env.mapValues(JSON.string)))
   }
 
-  /// Makes the stub fail each `--resume` whose environment lacks the variable set to 1, as claude fails to resume a
-  /// session that started in Code Mode once Code Mode is off.
+  /// Makes the stub refuse each `--resume` that claude 2.1.335 refuses for Code Mode, checking the places that claude
+  /// checks: its environment and the settings files.
   func failResumesWithout(_ sbd: Instance, _ name: String) throws {
     try "\(name)\n".write(toFile: "\(sbd.home.path)/resume-needs-env", atomically: true, encoding: .utf8)
   }
-
-  /// The last line of the stub's Code Mode failure, which holds the conversation's id.
-  func codeModeLine(_ s: SessionSummary) -> String { "\(codeMode)=1 claude --resume \(s.claudeSessionId)" }
 
   // MARK: The snapshot
 
@@ -384,22 +381,163 @@ private let codeMode = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
     #expect(try sbd.events(s.id, after: mark).contains { $0.kind == "SessionStart" })
   }
 
-  /// The control for the test above: the stub's Code Mode failure, as the probe in the plan saw it. A resume without
-  /// the variable fires no hook and leaves the error on the pane.
-  @Test func theStubFailsTheResumeOfASessionWithoutTheVariable() throws {
+  // MARK: A resume that claude refuses for Code Mode
+
+  /// The resumes of the conversation that the stub ran, oldest first.
+  func resumes(_ sbd: Instance, _ s: SessionSummary) -> [String] {
+    sbd.stubArgs().filter { $0.hasPrefix("--resume \(s.claudeSessionId) ") }
+  }
+
+  /// The prompts that claude read in the session after the event `mark`.
+  func prompts(_ sbd: Instance, _ id: String, after mark: Int64) throws -> [String] {
+    try sbd.events(id, after: mark).filter { $0.kind == "UserPromptSubmit" }.compactMap { $0.data["prompt"]?.string }
+  }
+
+  /// The `code_mode_refused` events of the session after the event `mark`.
+  func refusals(_ sbd: Instance, _ id: String, after mark: Int64) throws -> [Event] {
+    try sbd.events(id, after: mark).filter { $0.kind == "code_mode_refused" }
+  }
+
+  /// The folder that the stub reads as the session's account: its CLAUDE_CONFIG_DIR, or `claude` in the home. The
+  /// test writes into the folder, so it refuses a folder outside the instance's home, such as a real account that a
+  /// login profile picks.
+  func accountFolder(_ sbd: Instance, _ s: SessionSummary) throws -> String {
+    let call = try #require(sbd.stubCalls().last { $0.args.contains(s.claudeSessionId) })
+    let folder = call.account.isEmpty ? "\(sbd.home.path)/claude" : call.account
+    func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+    try #require(
+      resolved(folder).hasPrefix("\(resolved(sbd.home.path))/"),
+      "the stub's account \(folder) is outside the test's home")
+    return folder
+  }
+
+  /// The reported case's first half: claude refuses the resume, so sbd resumes again with Code Mode on. The message
+  /// that the refused launch carried arrives once.
+  @Test func aResumeThatClaudeRefusesForCodeModeResumesWithCodeModeOn() throws {
     let (sbd, s) = try stoppedSession(env: [:])
     try failResumesWithout(sbd, codeMode)
     let mark = try sbd.lastEventId(s.id)
 
     try sbd.sb("send", s.id, "again")
 
-    try sbd.waitFor("the Code Mode error on the pane", timeout: 20) {
-      try sbd.screen(s.id).contains(codeModeLine(s))
+    try sbd.waitFor(s.id, "the resumed reply", timeout: 30) { $0.lastReply == "Done: again" }
+    #expect(resumes(sbd, s).count == 2, "\(sbd.stubArgs())")
+    let refused = try refusals(sbd, s.id, after: mark)
+    #expect(refused.map { $0.data["cause"]?.string } == ["off"], "\(refused)")
+    #expect(refused.map { $0.data["retry"]?.bool } == [true], "\(refused)")
+    #expect(try prompts(sbd, s.id, after: mark) == ["again"])
+  }
+
+  /// The retry's claude gets the variable at 1, and sbd's `--settings` file sets it to 1 too, so neither the pane's
+  /// environment nor the settings file that sbd passes turns Code Mode off.
+  @Test func theRetryTurnsCodeModeOnInClaudesEnvironmentAndInSbdsSettings() throws {
+    let (sbd, s) = try stoppedSession(env: [:])
+    try failResumesWithout(sbd, codeMode)
+
+    #expect(try resumedEnv(sbd, s.id)[codeMode] == "1")
+    let settings = try String(contentsOfFile: "\(sbd.home.path)/sessions/\(s.id)/claude-settings.json", encoding: .utf8)
+    #expect(JSON.parse(settings)?["env"]?[codeMode]?.string == "1", "\(settings)")
+  }
+
+  /// config.env's 0 reaches the pane, which turns Code Mode off in claude's environment. The retry's 1 wins over it.
+  @Test func aRetryResumesAConversationThatConfigEnvTurnsOff() throws {
+    let (sbd, s) = try stoppedSession(env: [codeMode: "1"])
+    try failResumesWithout(sbd, codeMode)
+    try restart(sbd, env: [codeMode: "0"])
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("send", s.id, "again")
+
+    try sbd.waitFor(s.id, "the resumed reply", timeout: 30) { $0.lastReply == "Done: again" }
+    #expect(try refusals(sbd, s.id, after: mark).map { $0.data["cause"]?.string } == ["shell"])
+  }
+
+  /// sbd keeps Code Mode on for the conversation, so a later resume doesn't fail first, also after sbd restarts.
+  @Test func aLaterResumeStartsWithCodeModeOn() throws {
+    let (sbd, s) = try stoppedSession(env: [:])
+    try failResumesWithout(sbd, codeMode)
+    try sbd.sb("send", s.id, "again")
+    try sbd.waitFor(s.id, "the resumed reply", timeout: 30) { $0.lastReply == "Done: again" }
+    try sbd.stop(s.id)
+    sbd.stopSbd()
+    try sbd.startSbd()
+    let before = resumes(sbd, s).count
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("send", s.id, "once more")
+
+    try sbd.waitFor(s.id, "the next reply", timeout: 30) { $0.lastReply == "Done: once more" }
+    #expect(resumes(sbd, s).count == before + 1, "\(sbd.stubArgs())")
+    #expect(try refusals(sbd, s.id, after: mark).isEmpty)
+    #expect(try prompts(sbd, s.id, after: mark) == ["once more"])
+  }
+
+  /// A new conversation didn't start in Code Mode, so its launches leave Code Mode as config.env has it.
+  @Test func aNewConversationClearsCodeMode() throws {
+    let (sbd, s) = try stoppedSession(env: [:])
+    try failResumesWithout(sbd, codeMode)
+    try sbd.sb("send", s.id, "again")
+    try sbd.waitFor(s.id, "the resumed reply", timeout: 30) { $0.lastReply == "Done: again" }
+    try sbd.stop(s.id)
+    let transcript = try #require(Transcript.find(s.claudeSessionId, account: sbd.inheritedAccount!, cwd: s.cwd))
+    try FileManager.default.removeItem(atPath: transcript)
+
+    #expect(try resumedEnv(sbd, s.id)[codeMode] == nil)
+    let launch = try #require(sbd.stubArgs().last { $0.contains(s.claudeSessionId) })
+    #expect(launch.hasPrefix("--session-id \(s.claudeSessionId) "), "\(launch)")
+    let folder = "\(sbd.home.path)/sessions/\(s.id)"
+    let launcher = try String(contentsOfFile: "\(folder)/claude.sh", encoding: .utf8)
+    #expect(!launcher.contains(codeMode), "\(launcher)")
+    let settings = try String(contentsOfFile: "\(folder)/claude-settings.json", encoding: .utf8)
+    #expect(JSON.parse(settings)?["env"] == nil, "\(settings)")
+    let r = try sbd.sqlite(
+      "SELECT coalesce(json_extract(json, '$.codeMode'), 'none') FROM sessions WHERE id = '\(s.id)'")
+    #expect(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "none", "\(r.stdout)")
+  }
+
+  /// `/clear` in the pane starts another conversation, which didn't start in Code Mode, so its resumes leave Code Mode
+  /// as config.env has it.
+  @Test func aConversationThatThePaneSwitchesToClearsCodeMode() throws {
+    let (sbd, s) = try stoppedSession(env: [:])
+    try failResumesWithout(sbd, codeMode)
+    try sbd.sb("send", s.id, "again")
+    try sbd.waitFor(s.id, "the resumed reply", timeout: 30) { $0.lastReply == "Done: again" }
+    let query = "SELECT coalesce(json_extract(json, '$.codeMode'), 'none') FROM sessions WHERE id = '\(s.id)'"
+    try #require(try sbd.sqlite(query).stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "1")
+    let next = UUID().uuidString.lowercased()
+
+    try sbd.sb("send", s.id, "clear \(next)")
+
+    try sbd.waitFor(s.id, "the new conversation") { $0.claudeSessionId == next }
+    let r = try sbd.sqlite(query)
+    #expect(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "none", "\(r.stdout)")
+  }
+
+  /// The account's settings.json turns Code Mode off, which no environment or `--settings` file of sbd overrides. sbd
+  /// retries once, then the session is Needs you with the reason, and the message waits in the queue. Once the user
+  /// removes the value, the next message delivers both.
+  @Test func aRefusalThatTheRetryCantFixIsNeedsYouAndKeepsTheMessage() throws {
+    let (sbd, s) = try stoppedSession(env: [:])
+    try failResumesWithout(sbd, codeMode)
+    let userSettings = "\(try accountFolder(sbd, s))/settings.json"
+    try #"{"env":{"\#(codeMode)":"0"}}"#.write(toFile: userSettings, atomically: true, encoding: .utf8)
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("send", s.id, "again")
+
+    try sbd.waitFor(s.id, "the refusal's reason", timeout: 30) {
+      $0.state == .needsYou && $0.reason.contains("settings.json")
     }
-    let kinds = try sbd.events(s.id, after: mark).map(\.kind)
-    #expect(!kinds.contains("SessionStart"), "\(kinds)")
-    #expect(!kinds.contains("SessionEnd"), "\(kinds)")
-    let launch = sbd.stubArgs().last { $0.contains(s.claudeSessionId) }
-    #expect(launch?.hasPrefix("--resume \(s.claudeSessionId) ") == true, "\(sbd.stubArgs())")
+    let item = try #require(try sbd.get(s.id).triage)
+    #expect(item.summary.contains(codeMode), "\(item)")
+    #expect(resumes(sbd, s).count == 2, "\(sbd.stubArgs())")
+    #expect(try refusals(sbd, s.id, after: mark).map { $0.data["retry"]?.bool } == [true, false])
+    #expect(!(try sbd.events(s.id, after: mark).contains { $0.kind == "SessionStart" }))
+
+    try FileManager.default.removeItem(atPath: userSettings)
+    try sbd.sb("send", s.id, "next")
+
+    try sbd.waitFor(s.id, "the reply to the second message", timeout: 30) { $0.lastReply == "Done: next" }
+    #expect(try prompts(sbd, s.id, after: mark) == ["again", "next"])
   }
 }

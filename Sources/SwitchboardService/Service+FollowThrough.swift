@@ -20,23 +20,29 @@ extension Service {
     case judgment(question: String, approval: MergeGuard.Approval? = nil, reply: String? = nil)
   }
 
-  /// config.json's `operator` settings. sbd reads them again when config.json's modification date changes, so an
-  /// edit takes effect without a restart. A config.json that doesn't decode allows no merges and keeps the hold
-  /// timing that sbd started with.
-  var operatorSettings: OperatorSettings {
+  /// config.json as sbd read it last. sbd reads it again when its modification date changes, so an edit takes effect
+  /// without a restart. It is nil when config.json doesn't decode, and sbd logs that once for each change.
+  var currentConfig: Config? {
     let stamp = try? FileManager.default.attributesOfItem(atPath: home.config)[.modificationDate] as? Date
-    if let read = operatorSettingsRead.withLock({ $0 }), read.stamp == stamp { return read.settings }
-    let settings: OperatorSettings
+    if let read = configRead.withLock({ $0 }), read.stamp == stamp { return read.config }
+    let fresh: Config?
     do {
-      settings = try home.readConfig().operator
+      fresh = try home.readConfig()
     } catch {
-      logLine("ignoring \(home.config) for operator settings: \(error)")
-      var fallback = config.operator
-      fallback.mergeRepos = []
-      settings = fallback
+      logLine("ignoring \(home.config) for the operator's and the Operator chat's settings: \(error)")
+      fresh = nil
     }
-    operatorSettingsRead.withLock { $0 = (stamp, settings) }
-    return settings
+    configRead.withLock { $0 = (stamp, fresh) }
+    return fresh
+  }
+
+  /// config.json's `operator` settings, as `currentConfig` reads them. A config.json that doesn't decode allows no
+  /// merges and keeps the hold timing that sbd started with.
+  var operatorSettings: OperatorSettings {
+    if let current = currentConfig { return current.operator }
+    var fallback = config.operator
+    fallback.mergeRepos = []
+    return fallback
   }
 
   /// Marks the action running, stores it, and runs it on `followThroughQueue`.

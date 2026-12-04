@@ -7,10 +7,10 @@
 # It then quits the app, and separately kills it, and starts it again each
 # time. It checks through sb and tmux that the session and both its panes are
 # the same processes with the same screens.
-# Next it shows a session's hidden message field and types into it through the app's
-# DraftSelfTest, selects another session, whose field stays hidden, and comes back,
-# presses Esc, quits, and checks that the draft shows the field after a relaunch,
-# that two Escs clear it, and that a third hides the field.
+# Next it types into a session's Inbox message field through the app's DraftSelfTest,
+# focuses another Inbox item, whose field is empty, and comes back, presses Esc,
+# quits, and checks that the field shows the draft after a relaunch and that two
+# Escs clear it.
 # Then it checks that a new Manager conversation and a new chat start with no shell, opens
 # each with Open Shell, and closes the shell pane of the Manager, a work session, an Inbox
 # item, and a chat through the app's ShellSelfTest: the pane's close button, `exit`, Ctrl-D,
@@ -19,21 +19,20 @@
 # attaches to a shell that `sb shell --open` starts right after `exit`, and that the
 # Claude terminal keeps its tmux client and claude its process throughout.
 # It reads the titles in the View, Go, and Session menus and checks which menu holds each
-# view and navigation item.
+# view and navigation item, and that the Session menu holds Stop Claude and no Message Claude.
 # It also presses mouse buttons 4 and 5 and checks that they go back and forward
 # between two selected sessions, and that the activity log records them.
-# Last it drops sets of files on the message field of a session, the Inbox, and
-# a project chat through the app's DropSelfTest, and checks the chips, the
-# errors, and the images that sbd received from the field's send.
+# Last it drops sets of files on the Inbox message field through the app's
+# DropSelfTest, and checks the chips, the errors, and the images that sbd
+# received from the field's send.
 # The keys check types into every field whose text goes to Claude through the
-# app's KeySelfTest: the message field of a session, the Inbox, a project chat,
-# and the Manager, a reply option, a decision's own answer, a permission
-# card's message, a question card's answer, and the new-session prompt. In each
-# it checks that Return sees an input method's marked text, then presses
-# Shift+Return and Return, and checks that Claude got one message with the new
-# line in it.
-# The slash check types `/` into a project chat's message field through the app's
-# SlashSelfTest, and checks sbd's rows for a session and the chat. Each session's folder holds the commands and
+# app's KeySelfTest: the Inbox message field, a reply option, a decision's own
+# answer, a permission card's message, a question card's answer, and the
+# new-session prompt. In each it checks that Return sees an input method's
+# marked text, then presses Shift+Return and Return, and checks that Claude got
+# one message with the new line in it.
+# The slash check types `/` into a session's Inbox message field through the app's
+# SlashSelfTest, and checks sbd's rows for the session and a project chat. Each session's folder holds the commands and
 # skills of Tests/SwitchboardCoreTests/Fixtures/SkillListing/probe-repo, and its
 # account folder is empty, so the rows are sbd's folder scan plus the built-ins.
 # It checks the rows, Down, Tab, Return, keypad Enter, Esc, held Tab, Return, and
@@ -89,6 +88,13 @@
 # in a window 1024 pt wide. Through the app's ShellSelfTest commands it checks that the header shows the chip inside it
 # and stays at most 80 pt tall, that the chip reads 2 of 4, that its popover lists the four rows with a session button
 # only on the other session's row, and that the button selects that session.
+# The codex check restarts sbd with a Claude account and a Codex account that runs Tests/IntegrationTests/Fixtures/codex-stub,
+# and starts a Codex session with the header check's long name in a group on the Codex account. In a window 1024 pt wide,
+# through the app's ShellSelfTest commands, it checks that the session header shows the agent inside it and stays at most
+# 80 pt tall, and that the Board's hover card shows the agent. It opens the New Session sheet for the Codex group, turns on
+# plan mode, and checks that Start leaves the sheet open and starts no session, and that Start with plan mode off starts a
+# Codex session. Last it sets a group with a Claude session to the Codex account, the way the group's account menu does,
+# and checks that the app shows sbd's refusal. It then puts the old config.json back and restarts sbd.
 # The accountmove check restarts sbd with two accounts, alpha and beta, that hold a login, so it runs last. It makes
 # alpha the account for new sessions and starts three work sessions and a Manager conversation on it. Through the app's
 # ShellSelfTest commands it runs Move to Account > beta from the context menu of one stopped work session's sidebar row
@@ -96,12 +102,12 @@
 # same item on the Manager conversation's row, checks that the app asks first, presses the confirmation's button, and
 # checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect,
-# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
+# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder
 # in /tmp when it exits, whether or not the checks passed. It keeps the app's
 # log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
 # failure it also keeps sbd's log in .build/gui-test/sbd.log.
-# Each launch sets SB_TERMINAL_TEST, SB_QUIT_FILE, SB_DRAFT_TEST, SB_SHELL_TEST,
+# Each launch sets SB_TERMINAL_TEST, SB_TERMINAL_DROP_TEST, SB_QUIT_FILE, SB_DRAFT_TEST, SB_SHELL_TEST,
 # SB_DROP_TEST, SB_KEY_TEST, SB_SLASH_TEST, or SB_WAKE_TEST, so the app runs hidden and never takes focus. SB_TEST_VISIBLE=1
 # shows the app as a normal launch does.
 set -euo pipefail
@@ -111,9 +117,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | codex | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -257,7 +263,7 @@ fail() {
   echo "--- sbd log" >&2
   tail -n 20 "$home/sbd.log" >&2 || true
   local log
-  for log in "$home/shots/$check/app.log" "$home/shots/$check/session.log" "$home/shots/$check/inbox.log" "$home/shots/$check/chat.log"; do
+  for log in "$home/shots/$check/app.log" "$home/shots/$check/drop.log" "$home/shots/$check/session.log" "$home/shots/$check/inbox.log" "$home/shots/$check/chat.log"; do
     [ -f "$log" ] || continue
     echo "--- ${log##*/}" >&2
     tail -n 20 "$log" >&2 || true
@@ -361,6 +367,47 @@ check_terminal() {
   for png in pane-start pane-resized pane-end pane-padded; do
     [ -s "$shots/$png.png" ] || fail "missing $png.png"
   done
+
+  # A drop of two files on the Claude pane reaches the stand-in as one bracketed paste of their escaped paths, with a
+  # space after each. The unit tests cover the escaping. AppKit's drag hit test must pick the padded view that holds
+  # the terminal, in its margin and on the shell pane too. The first session's stand-in reads no input after the checks
+  # above, so the drop goes to a new session.
+  local first=$session
+  new_session terminal-drop
+  # The Claude pane refuses drops until sbd reports claude live.
+  session_live() { sb ls --json | jq -e --arg id "$session" '.[] | select(.id == $id) | .live' >/dev/null; }
+  wait_for 30 session_live || fail "sbd never reported the drop session live"
+  rx_bytes() { sb screen "$session" | sed -n 's/^rx //p' | tr '\n' ' ' | tr -s ' ' | sed 's/ $//'; }
+  local before folder line drop
+  before=$(rx_bytes)
+  mkdir "$shots/drop"
+  SB_SELECT="$session" SB_TERMINAL_DROP_TEST="$shots/drop" "$bin_dir/Switchboard" >"$shots/drop.log" 2>&1 &
+  app_pid=$!
+  wait_for 240 app_gone || fail "the app did not finish the terminal drop"
+  end_app
+  grep -qx 'droptest: done' "$shots/drop.log" || fail "the terminal drop did not reach the end"
+  grep -qx 'droptest: bracketed paste: true' "$shots/drop.log" || fail "the Claude pane never turned on bracketed paste"
+  for line in "left margin: PaddedTerminalView" "shell pane: PaddedTerminalView" "claude pane: PaddedTerminalView" \
+    "first responder is the terminal: true"; do
+    grep -qxF "droptest: $line" "$shots/drop.log" || fail "the terminal drop did not log: $line"
+  done
+  grep -qx 'droptest: copy button: \(none\|PaddedTerminalView\)' "$shots/drop.log" ||
+    fail "a drag over the copy button does not reach the padded view: $(grep '^droptest: copy button' "$shots/drop.log")"
+  folder=$(sed -n 's/^droptest: folder //p' "$shots/drop.log")
+  [ -n "$folder" ] || fail "the terminal drop did not log its folder"
+  drop=$(printf '\e[200~%s/a\\ b.png %s/c\\(1\\).png \e[201~' "$folder" "$folder" | od -An -tx1 | tr '\n' ' ' | tr -s ' ' |
+    sed 's/^ //; s/ $//')
+  dropped() { [ "$(rx_bytes)" = "${before:+$before }$drop" ]; }
+  if ! wait_for 10 dropped; then
+    echo "expected: ${before:+$before }$drop" >&2
+    echo "received: $(rx_bytes)" >&2
+    fail "the stand-in did not receive the dropped paths"
+  fi
+  sb screen "$session" >"$shots/drop-screen.txt"
+  # A full run starts many sessions, so the drop session stops to leave its live slot to the later checks.
+  sb stop "$session" >/dev/null
+  session=$first
+  save_shots
   echo "ok: $check (sizes ${sizes[*]})"
 }
 
@@ -456,7 +503,7 @@ check_drafts() {
   other=$session
   new_session drafts
   run_step() { # <step>
-    SB_SELECT="$session" SB_DRAFT_TEST="$1" SB_DRAFT_TEST_OTHER="$other" \
+    SB_INBOX="$session" SB_DRAFT_TEST="$1" SB_DRAFT_TEST_OTHER="$other" \
       "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
     app_pid=$!
     wait_for 120 app_gone || fail "the app did not finish the $1 step"
@@ -466,7 +513,7 @@ check_drafts() {
 
   run_step type
   logged "typed: $typed"
-  logged "other session: <no field>"
+  logged "other session: "
   logged "after switch: $typed"
   logged "after one esc: $typed hint true"
   logged "hint after the window: false"
@@ -476,8 +523,6 @@ check_drafts() {
   run_step check
   logged "after relaunch: $typed"
   logged "after two escs: "
-  logged "after two escs: field shows true"
-  logged "after a third esc: field shows false"
   wait_for 5 jq -e 'length == 0' "$home/drafts/drafts.json" >/dev/null || fail "drafts.json still holds a draft after two Escs"
   save_shots
   echo "ok: drafts (switch, Esc, relaunch)"
@@ -611,9 +656,8 @@ check_shell() {
     [[ $go == *"|$item|"* ]] || fail "the Go menu has no $item: $go"
     [[ $session_menu != *"|$item|"* ]] || fail "the Session menu still has $item: $session_menu"
   done
-  for item in "Message Claude" "Stop Claude"; do
-    [[ $session_menu == *"|$item|"* ]] || fail "the Session menu has no $item: $session_menu"
-  done
+  [[ $session_menu == *"|Stop Claude|"* ]] || fail "the Session menu has no Stop Claude: $session_menu"
+  [[ $session_menu != *"|Message Claude|"* ]] || fail "the Session menu still has Message Claude: $session_menu"
   # A focused terminal keeps every key but the menu's, so these must reach their own menu items. Without a
   # key window, SwiftUI does not refresh the menu's enabled states. Move Focus to Terminal then keeps its
   # state from launch, disabled, and the result names the item that owns ⌘T instead. ⌘K goes last, because
@@ -675,13 +719,9 @@ if wants shell; then check_shell; fi
 # for each step, and sbd's copies are the evidence for the send.
 check_drops() {
   check=drops
-  local shots="$home/shots/drops" view chat files line copies sent path target paths
+  local shots="$home/shots/drops" files line copies sent path paths
   mkdir "$shots"
-  echo "Checking drops on the message field…"
-  new_session drops-chat-member
-  "$bin_dir/sb" group add drops "$session" >/dev/null
-  chat=$("$bin_dir/sb" chat drops --json | jq -r '.id')
-  [ -n "$chat" ] && [ "$chat" != null ] || fail "sb chat returned no session id"
+  echo "Checking drops on the Inbox message field…"
   new_session drops
   local expected=(
     "two: targets DropView | chips a.png b.jpg | error  | text "
@@ -711,34 +751,27 @@ check_drops() {
     "after send: chips  | text "
     "done"
   )
-  for view in session inbox chat; do
-    files="$shots/$view"
-    mkdir "$files"
-    case $view in
-    session) target=(SB_SELECT="$session") ;;
-    inbox) target=(SB_INBOX="$session") ;;
-    chat) target=(SB_SELECT="$chat") ;;
-    esac
-    env "${target[@]}" SB_DROP_TEST="$files" "$bin_dir/Switchboard" >"$shots/$view.log" 2>&1 &
-    app_pid=$!
-    wait_for 180 app_gone || fail "the app did not finish the drops in the $view"
-    end_app
-    for line in "${expected[@]}"; do
-      grep -qxF "droptest: $line" "$shots/$view.log" || fail "the $view field did not log: $line"
-    done
-    [ -s "$files/chips.png" ] || fail "the $view run drew no chips.png"
+  files="$shots/inbox"
+  mkdir "$files"
+  SB_INBOX="$session" SB_DROP_TEST="$files" "$bin_dir/Switchboard" >"$shots/inbox.log" 2>&1 &
+  app_pid=$!
+  wait_for 180 app_gone || fail "the app did not finish the drops in the Inbox"
+  end_app
+  for line in "${expected[@]}"; do
+    grep -qxF "droptest: $line" "$shots/inbox.log" || fail "the Inbox field did not log: $line"
   done
+  [ -s "$files/chips.png" ] || fail "the Inbox run drew no chips.png"
 
-  # The session view and the Inbox each sent a.png b.jpg c.gif to the session.
+  # The Inbox sent a.png b.jpg c.gif to the session.
   copies=$(find "$home/sessions/$session/attachments" -type f | wc -l | tr -d ' ')
-  [ "$copies" -eq 6 ] || fail "sbd kept $copies copies for the session, not 6"
+  [ "$copies" -eq 3 ] || fail "sbd kept $copies copies for the session, not 3"
   sent=$("$bin_dir/sb" events --session "$session" --json | jq -rs '[.[] | select(.kind == "sent")] | last | .data.text')
   [ "$(head -n 1 <<<"$sent")" = "look at these" ] || fail "the last send's text is not \"look at these\": $sent"
   read -r -a paths <<<"$(tail -n 1 <<<"$sent")"
   [ ${#paths[@]} -eq 3 ] || fail "the last send does not name 3 copies: $sent"
   for path in "${paths[@]}"; do [ -f "$path" ] || fail "the send names $path, which is not a copy"; done
   save_shots
-  echo "ok: drops (session, Inbox, chat)"
+  echo "ok: drops (Inbox)"
 }
 
 if wants drops; then check_drops; fi
@@ -746,16 +779,10 @@ if wants drops; then check_drops; fi
 # Each field logs its text after each key, and sbd or the held hook shows what Claude got.
 check_keys() {
   check=keys
-  local shots="$home/shots/keys" inbox chat manager reply decide deny ask view got
+  local shots="$home/shots/keys" inbox reply decide deny ask view got
   local typed='"onex\ntwo"'
   mkdir "$shots"
   echo "Checking Return and Shift+Return in the fields that send to Claude…"
-  new_session keys-chat-member
-  sb group add keys "$session" >/dev/null
-  chat=$(sb chat keys --json | jq -r '.id')
-  [ -n "$chat" ] && [ "$chat" != null ] || fail "sb chat returned no session id"
-  manager=$(sb manager --json | jq -r '.id')
-  [ -n "$manager" ] && [ "$manager" != null ] || fail "sb manager returned no session id"
   new_session keys-reply
   reply=$session
   SB_SESSION_ID="$reply" sb summary set >/dev/null <<'CARD' || fail "sb summary set refused the reply card"
@@ -790,15 +817,11 @@ CARD
   wait_for 20 has_card "$ask" || fail "the question hook made no card"
   new_session keys-inbox
   inbox=$session
-  new_session keys
 
-  for view in session inbox chat manager reply decision deny answer prompt; do
+  for view in inbox reply decision deny answer prompt; do
     local target=() field="Message Claude…"
     case $view in
-    session) target=(SB_SELECT="$session") ;;
     inbox) target=(SB_INBOX="$inbox") ;;
-    chat) target=(SB_SELECT="$chat") ;;
-    manager) target=(SB_SELECT="$manager") ;;
     reply) target=(SB_INBOX="$reply") field="What else?" ;;
     decision) target=(SB_INBOX="$decide") field="Type your own answer" ;;
     deny) target=(SB_SELECT="$deny") field="Message for Claude (optional)" ;;
@@ -820,7 +843,7 @@ CARD
     field_logged keytest "$view" done
   done
 
-  for view in session inbox chat manager reply; do
+  for view in inbox reply; do
     got=$(sent_texts "${!view}")
     [ "$got" = "[$typed]" ] || fail "the $view sent $got, not [$typed]"
   done
@@ -831,7 +854,7 @@ CARD
   got=$(jq -c '[.. | .answers? // empty | .["Which fruit?"]]' "$shots/ask.out")
   [ "$got" = "[$typed]" ] || fail "the question hook got the answer $got: $(cat "$shots/ask.out")"
   save_shots
-  echo "ok: keys (session, Inbox, chat, Manager, reply, decision, deny, answer, prompt)"
+  echo "ok: keys (Inbox, reply, decision, deny, answer, prompt)"
 }
 
 if wants keys; then check_keys; fi
@@ -857,9 +880,9 @@ check_slash() {
     got=$(probe_rows "${!view}")
     [ "$got" = "$probe" ] || fail "sb slash gave the $view the probe rows $got, not $probe"
   done
-  # The keystroke check runs in the chat. Its view hides the field after each send, and SlashSelfTest shows it again.
-  view=chat
-  SB_SELECT="$chat" SB_SLASH_TEST=1 "$bin_dir/Switchboard" >"$shots/$view.log" 2>&1 &
+  # The keystroke check runs in the session's Inbox field.
+  view=inbox
+  SB_INBOX="$session" SB_SLASH_TEST=1 "$bin_dir/Switchboard" >"$shots/$view.log" 2>&1 &
   app_pid=$!
   wait_for 120 app_gone || fail "the app did not finish the slash check in the $view"
   end_app
@@ -868,8 +891,8 @@ check_slash() {
   field_logged slashtest "$view" 'down, tab: "/probe-cmd-user-only " open false focused true cursor at end true'
   field_logged slashtest "$view" 'return on /probe-d: "/probe-default " open false'
   field_logged slashtest "$view" 'return again: ""'
-  [ "$(grep -cxF 'slashtest: hidden after send: true' "$shots/$view.log")" = 3 ] ||
-    fail "the $view field did not hide after each of its three sends"
+  [ "$(grep -cxF 'slashtest: item after send: true field in window true' "$shots/$view.log")" = 3 ] ||
+    fail "the $view field did not stay on the session's item after each of its three sends"
   field_logged slashtest "$view" 'enter on /probe-d: "/probe-default " open false focused true'
   field_logged slashtest "$view" 'enter again: ""'
   field_logged slashtest "$view" "exact name: open true rows probe-user-only"
@@ -883,10 +906,10 @@ check_slash() {
   field_logged slashtest "$view" 'held tab on /probe-d: "/probe-default " focused true'
   field_logged slashtest "$view" done
 
-  got=$(sent_texts "$chat")
-  [ "$got" = '["/probe-default","/probe-default","/probe-user-only"]' ] || fail "the chat sent $got"
+  got=$(sent_texts "$session")
+  [ "$got" = '["/probe-default","/probe-default","/probe-user-only"]' ] || fail "the session sent $got"
   save_shots
-  echo "ok: slash (session rows, chat)"
+  echo "ok: slash (session and chat rows, Inbox)"
 }
 
 if wants slash; then check_slash; fi
@@ -1629,6 +1652,144 @@ check_stack() {
 }
 
 if wants stack; then check_stack; fi
+
+check_codex() {
+  check=codex
+  local shots="$home/shots/codex" claude_home="$home/.claude-gui" codex_home="$home/.codex-gui" repo="$home/codex-repo"
+  local long="Typo-tolerant search with rate-limit headers for the public flags API v2"
+  local codex claude group claude_group before result size id
+  mkdir "$shots"
+  echo "Checking Codex sessions and accounts in the app…"
+  # A Codex account adds account menus and rows that would change the layout that the checks before this one measure.
+  # sbd reads the accounts from config.json only when it starts, so the check restarts it, and at its end it puts the
+  # old config back and restarts it again.
+  cp "$home/config.json" "$shots/config.json.saved"
+  restart_sbd() {
+    kill "$sbd_pid" 2>/dev/null || true
+    wait "$sbd_pid" 2>/dev/null || true
+    start_sbd
+    wait_for 30 sb ls >/dev/null 2>&1 || fail "sbd did not answer after it restarted"
+  }
+  mkdir "$claude_home" "$codex_home"
+  echo '{}' >"$claude_home/.claude.json"
+  # With this login a usage read fails at the unreachable endpoint, so sbd doesn't call the account signed out.
+  echo '{"claudeAiOauth":{"accessToken":"t","refreshToken":"r","expiresAt":4102444800000,"scopes":["user:inference"]}}' \
+    >"$claude_home/.credentials.json"
+  # The stand-in codex answers `codex login status` as signed in, and it refuses a CODEX_HOME in the user's home.
+  # sbd reads Codex's system config from $home/etc-codex, which doesn't exist, instead of /etc/codex.
+  jq --arg claude "$claude_home" --arg codex_home "$codex_home" --arg stub "$root/Tests/IntegrationTests/Fixtures/codex-stub" \
+    --arg system "$home/etc-codex" \
+    '.claudeConfigDirs = [$claude] | .codexHomes = [$codex_home] | .codex = $stub | .codexSystemFolder = $system
+     | .usage = {pollSeconds: 0, keychain: false, url: "http://127.0.0.1:9/api/oauth/usage"}' \
+    "$home/config.json" >"$home/config.json.tmp"
+  mv "$home/config.json.tmp" "$home/config.json"
+  restart_sbd
+  sb account use gui --new-only >/dev/null
+  # The New Session sheet offers a group's repository only when it is a git repository.
+  git init -q -b main "$repo"
+  git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m first
+  # The header check's long name, so the agent has to fit beside it.
+  codex=$(sb new "$repo" --name "$long" --account codex-gui --json | jq -r '.id')
+  [ -n "$codex" ] && [ "$codex" != null ] || check=sbd fail "sb new --account codex-gui returned no session id"
+  codex_live() { sb get "$codex" --json | jq -e '.agent == "codex" and .live' >/dev/null; }
+  wait_for 30 codex_live || check=sbd fail "the Codex session did not start: $(sb get "$codex" --json | jq -c '{agent, live, account}')"
+  # The side panel hides beside an open shell at 1024 pt.
+  sb shell "$codex" --close >/dev/null 2>&1 || true
+  group=$(sb group add codex-gui-group "$codex" --json | jq -r '.id')
+  sb group account "$group" codex-gui >/dev/null || check=sbd fail "sbd refused codex-gui for a group of one Codex session"
+  new_session codex-gui-claude
+  claude=$session
+  claude_group=$(sb group add codex-gui-claude-group "$claude" --json | jq -r '.id')
+
+  shows() { [ "$(app where)" = "$1" ]; }
+  terminal_shows() { [ "$(app panes)" = 1 ]; }
+  # Each anchor is followed by :in or :out, so a name followed by :in is not a prefix of another name.
+  all_in() { # <anchors result> <name…>
+    local listed=$1 name
+    shift
+    [[ $listed != *":out"* ]] || return 1
+    for name in "$@"; do [[ ",$listed," == *",$name:in,"* ]] || return 1; done
+  }
+  agent_in_header() { result=$(app anchors session-agent session-header); [ "$result" = "session-agent:in" ]; }
+  agent_in_card() { result=$(app anchors hover-card-agent); all_in "$result" hover-card-agent; }
+  sheet_shows() { result=$(app anchors new-session-); all_in "$result" new-session-plan-mode new-session-start; }
+  codex_count() { sb ls --json | jq '[.[] | select(.agent == "codex")] | length'; }
+  more_codex() { [ "$(codex_count)" -gt "$before" ]; }
+  refused() { result=$(app banner); [[ $result == *"codex-gui is a Codex account"* ]]; }
+  group_account() { sb group ls --json | jq -r --arg g "$1" '.groups[] | select(.id == $g) | .account // "none"'; }
+
+  # The session header names the agent beside the long name, and stays at most 80 pt tall.
+  SB_SELECT="$codex" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "session(\"$codex\")" || fail "the app did not select $codex: $(app where)"
+  wait_for 30 terminal_shows || fail "the app did not show the Codex terminal of $codex: $(app panes) panes"
+  pinned
+  wait_for 10 agent_in_header || fail "the session header does not show the session's agent inside it at 1024 pt: $result"
+  size=$(app frame session-header)
+  echo "codex: the header's size at 1024 pt: $size"
+  [ "${size#*x}" -le 80 ] || fail "the header of the Codex session is ${size#*x} pt tall, more than 80 pt: $size"
+  app snapshot "$shots/header.png" >/dev/null
+  app width restore >/dev/null
+  end_app
+
+  # The Board's hover card names the agent.
+  SB_HOVER="$codex" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows board || fail "the app did not show the Board: $(app where)"
+  pinned
+  wait_for 20 agent_in_card || fail "the hover card of $codex does not show its agent inside the window at 1024 pt: $result"
+  app snapshot "$shots/hover-card.png" >/dev/null
+  app width restore >/dev/null
+  end_app
+
+  # The New Session sheet for the Codex group keeps Start off while plan mode is on, because no flag starts Codex in
+  # plan mode. A Start that ran would close the sheet, and sbd would refuse plan mode itself, so the check reads the
+  # sheet and not only sbd. With plan mode off, the same Start makes a Codex session.
+  before=$(codex_count)
+  SB_SHEET=new SB_SHEET_GROUP=codex-gui-group SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 sheet_shows || fail "the app did not show the New Session sheet's plan mode toggle and Start: $result"
+  pinned
+  wait_for 10 sheet_shows || fail "the New Session sheet's plan mode toggle and Start are not inside the window at 1024 pt: $result"
+  wait_for 10 pressed new-session-plan-mode || fail "the app could not click Start in plan mode: $result"
+  sleep 0.5
+  # Nothing reads the toggle's state, so the picture shows whether the press turned plan mode on.
+  app snapshot "$shots/new-session-plan-mode.png" >/dev/null
+  wait_for 10 pressed new-session-start || fail "the app could not click Start: $result"
+  sleep 2
+  sheet_shows ||
+    fail "Start ran with plan mode on in a group on a Codex account, or the press on the toggle did not turn plan mode on (see new-session-plan-mode.png): $result"
+  [ "$(codex_count)" = "$before" ] ||
+    fail "Start made a Codex session with plan mode on, or the press on the toggle did not turn plan mode on (see new-session-plan-mode.png)"
+  wait_for 10 pressed new-session-plan-mode || fail "the app could not turn plan mode off: $result"
+  sleep 0.5
+  wait_for 10 pressed new-session-start || fail "the app could not click Start with plan mode off: $result"
+  wait_for 30 more_codex || fail "Start with plan mode off made no Codex session in the Codex group: $(sb ls --json | jq -c '[.[] | {name, agent, group}]')"
+  app width restore >/dev/null
+  end_app
+
+  # sbd refuses a Codex account for a group with a Claude session (H12), and the app shows sbd's refusal.
+  SB_GROUP_ACCOUNT="$claude_group:codex-gui" SB_HISTORY=board SB_SHELL_TEST="$shots" \
+    "$bin_dir/Switchboard" -boardLanes group >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows board || fail "the app did not show the Board: $(app where)"
+  pinned
+  wait_for 20 refused || fail "the app did not show sbd's refusal of codex-gui for a group with a Claude session: $result"
+  [ "$(group_account "$claude_group")" = none ] ||
+    fail "sbd bound the group of Claude session $claude to codex-gui: $(group_account "$claude_group")"
+  app snapshot "$shots/group-account-refused.png" >/dev/null
+  app width restore >/dev/null
+  end_app
+
+  # sbd would start a stopped Codex session with the real codex once the stand-in is gone from config.json.
+  for id in $(sb ls --json | jq -r '.[] | select(.agent == "codex") | .id'); do sb stop "$id" >/dev/null 2>&1 || true; done
+  cp "$shots/config.json.saved" "$home/config.json"
+  restart_sbd
+  save_shots
+  echo "ok: codex (the agent in the header and the hover card, Start off in plan mode, the group refusal, 1024 pt)"
+}
+
+if wants codex; then check_codex; fi
 
 check_accountmove() {
   check=accountmove

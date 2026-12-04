@@ -901,7 +901,9 @@ extension OperatorItemsTests {
 
       let built = try #require(oiItem(session(), f))
 
-      #expect(!built.callouts.contains { $0.title.hasPrefix(Triage.replyAskPrefix) }, "\(built.callouts)")
+      #expect(built.source == .report)
+      #expect(!built.callouts.contains { $0.kind == .decision }, "\(built.callouts)")
+      #expect(!built.options.contains { $0.action == .send }, "\(built.options)")
       #expect(built.ref == "report:10")
     }
 
@@ -917,7 +919,8 @@ extension OperatorItemsTests {
       let built = try #require(oiItem(session(), f))
 
       #expect(built.decisions.isEmpty)
-      #expect(!built.callouts.contains { $0.title.hasPrefix(Triage.replyAskPrefix) }, "\(built.callouts)")
+      #expect(built.source == .report)
+      #expect(!built.callouts.contains { $0.kind == .decision }, "\(built.callouts)")
     }
   }
 }

@@ -52,6 +52,19 @@ final class FakePostHog: @unchecked Sendable {
     var tool: String? { call?.tool }
     var args: JSON? { call?.args }
 
+    /// What a call of `inbox-reports-claim` asks for, read from its arguments as PostHog's serializer reads them, or
+    /// nil for any other request.
+    var claimKind: ClaimKind? {
+      guard rpc == "tools/call", tool == FakePostHog.claimTool else { return nil }
+      if args?["release"]?.bool == true { return .release }
+      if args?["takeover"]?.bool == true { return .takeover }
+      if args?["pull_requests"] != nil { return .attach }
+      return .claim
+    }
+
+    /// The `clientInfo.name` of an initialize.
+    var clientName: String? { body?["params"]?["clientInfo"]?["name"]?.string }
+
     private var call: (tool: String, args: JSON?)? {
       guard let command, command.hasPrefix("call --json ") else { return nil }
       let rest = command.dropFirst("call --json ".count)
@@ -63,6 +76,11 @@ final class FakePostHog: @unchecked Sendable {
   struct Reply {
     var status: Int
     var body: String
+  }
+
+  /// The four things a call of `inbox-reports-claim` does.
+  enum ClaimKind: String, Sendable {
+    case claim, takeover, attach, release
   }
 
   /// A REST route of PostHog's API that self-driving setup reads.
@@ -136,6 +154,47 @@ final class FakePostHog: @unchecked Sendable {
   static let listTool = "inbox-reports-list"
   static let retrieveTool = "inbox-reports-retrieve"
   static let runTool = "inbox-report-actions-run"
+  static let claimTool = "inbox-reports-claim"
+
+  /// When every claim that the fake makes started.
+  static let claimedAt = "2026-12-03T09:00:00Z"
+
+  /// PostHog's 409 texts for a claim, from products/signals/backend/report_assignments.py. A bare claim on a report
+  /// that someone else holds gets `activeClaimText`.
+  static let activeClaimText = "409 This report already has an active claim. Use takeover=true to take ownership."
+  static let noLongerActive = "409 This claim is no longer active."
+  static let claimChanged = "409 The report's claim changed."
+
+  /// A person as a claim's `user` or `responsible_user` holds one. PostHog's `_UserSerializer` sends no distinct id.
+  static func person(_ uuid: String, first: String, last: String, email: String) -> JSON {
+    [
+      "id": 1, "uuid": .string(uuid), "first_name": .string(first), "last_name": .string(last),
+      "email": .string(email),
+    ]
+  }
+
+  /// Ada Lovelace, the key's owner.
+  static let ownerPerson = person(ownerUUID, first: "Ada", last: "Lovelace", email: "ada@example.com")
+  /// Grace Hopper, a teammate.
+  static let memberPerson = person(memberUUID, first: "Grace", last: "Hopper", email: "grace@example.com")
+
+  /// A claim that a person holds by hand.
+  static func userClaim(_ claimId: String, _ person: JSON) -> JSON {
+    [
+      "claim_id": .string(claimId), "kind": "user", "user": person, "task_id": .null, "agent": .null,
+      "claimed_at": .string(claimedAt), "responsible_user": person,
+    ]
+  }
+
+  /// A claim that an agent holds for a person. `kind` lets a test send a kind other than `agent`.
+  static func agentClaim(_ claimId: String, agent: String, for person: JSON = ownerPerson, kind: String = "agent")
+    -> JSON
+  {
+    [
+      "claim_id": .string(claimId), "kind": .string(kind), "user": .null, "task_id": .null, "agent": .string(agent),
+      "claimed_at": .string(claimedAt), "responsible_user": person,
+    ]
+  }
 
   /// The replies under Tests/SwitchboardCoreTests/Fixtures/selfdriving.
   static let fixtures = Instance.root.appendingPathComponent("Tests/SwitchboardCoreTests/Fixtures/selfdriving").path
@@ -174,6 +233,16 @@ final class FakePostHog: @unchecked Sendable {
   /// When set, the first members page carries this `next` in place of the one the fake builds.
   private var membersFirstNext: JSON?
   private var routeFailures: [Route: Reply] = [:]
+  /// The active claim of each report, by report id.
+  private var holders: [String: JSON] = [:]
+  /// The PR URLs linked to each report, in the order they were attached. A release keeps them.
+  private var linkedPRs: [String: [String]] = [:]
+  private var claimCount = 0
+  /// A claim that someone else makes between sbd's read and its claim, by report id, and whether PostHog answers
+  /// the claim with a 409 or resumes the claim.
+  private var races: [String: (holder: JSON, conflict: Bool)] = [:]
+  private var releaseFailure: Reply?
+  private var releaseToolError: String?
 
   /// It answers the list with list-results.json, a retrieve of any id with report-unclaimed.json under that id, and a
   /// run with run.json, until a test sets other replies.
@@ -201,6 +270,7 @@ final class FakePostHog: @unchecked Sendable {
     }
     fd = listener
     port = Int(UInt16(bigEndian: addr.sin_port))
+    _ = FakePostHog.ignoreSIGPIPE
     // The thread holds the fake weakly, so deinit closes the socket, which ends the thread's accept.
     Thread.detachNewThread { [weak self] in
       while true {
@@ -222,6 +292,9 @@ final class FakePostHog: @unchecked Sendable {
     release()
   }
 
+  /// A held answer to an sbd that a test killed fails with EPIPE instead of ending the test process.
+  private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
+
   /// The URL for config.json's `selfDriving.url`.
   var url: String { "http://127.0.0.1:\(port)/mcp" }
 
@@ -234,6 +307,18 @@ final class FakePostHog: @unchecked Sendable {
   func calls(of tool: String) -> [Request] { requests.filter { $0.rpc == "tools/call" && $0.tool == tool } }
 
   var runCalls: [Request] { calls(of: FakePostHog.runTool) }
+
+  /// Every call of `inbox-reports-claim`, whatever it asked for.
+  var claimCalls: [Request] { calls(of: FakePostHog.claimTool) }
+
+  /// The calls of `inbox-reports-claim` that asked for `kind`.
+  func claimCalls(_ kind: ClaimKind) -> [Request] { claimCalls.filter { $0.claimKind == kind } }
+
+  /// The report's active claim, or nil.
+  func holder(of id: String) -> JSON? { lock.withLock { holders[id] } }
+
+  /// The PR URLs linked to the report.
+  func pullRequests(of id: String) -> [String] { lock.withLock { linkedPRs[id] ?? [] } }
 
   /// The GETs of the REST route.
   func restCalls(_ route: Route) -> [Request] { requests.filter { $0.route == route } }
@@ -279,6 +364,32 @@ final class FakePostHog: @unchecked Sendable {
       toolFailures = [:]
       toolErrors = [:]
       routeFailures = [:]
+      releaseFailure = nil
+      releaseToolError = nil
+    }
+  }
+
+  // MARK: Claims
+
+  /// Gives the report this active claim, or none. A retrieve then answers `working` with it as the assignee.
+  func setHolder(_ id: String, _ claim: JSON?) { lock.withLock { holders[id] = claim } }
+
+  /// At the next bare claim of the report, `holder` claims it first. PostHog then answers the claim with a 409 when
+  /// `conflict` is set, and otherwise resumes `holder`'s claim and answers the report.
+  func claimFirst(_ id: String, holder: JSON, conflict: Bool) {
+    lock.withLock { races[id] = (holder, conflict) }
+  }
+
+  /// Answers every later release with this status and body.
+  func failReleases(status: Int, body: String) { lock.withLock { releaseFailure = Reply(status: status, body: body) } }
+
+  /// Answers every later release with an `isError` result that holds the text.
+  func releaseError(_ text: String) { lock.withLock { releaseToolError = text } }
+
+  func clearReleaseFailures() {
+    lock.withLock {
+      releaseFailure = nil
+      releaseToolError = nil
     }
   }
 
@@ -367,14 +478,15 @@ final class FakePostHog: @unchecked Sendable {
           let result: JSON = ["isError": true, "content": [["type": "text", "text": .string(text)]]]
           return (Reply(status: 200, body: message(id, result: result)), false, false)
         }
+        if tool == FakePostHog.claimTool {
+          let hold = holding.contains(tool)
+          if hold { held += 1 }
+          return (claimReply(request, id: id), hold, false)
+        }
         let output: String
         switch tool {
         case FakePostHog.listTool: output = listOutput
-        case FakePostHog.retrieveTool:
-          let reportId = request.args?["id"]?.string ?? ""
-          var detail = unclaimed.object ?? [:]
-          detail["id"] = .string(reportId)
-          output = details[reportId] ?? JSON.object(detail).text
+        case FakePostHog.retrieveTool: output = reportText(request.args?["id"]?.string ?? "")
         case FakePostHog.runTool: output = runOutput
         default: output = "{}"
         }
@@ -394,6 +506,92 @@ final class FakePostHog: @unchecked Sendable {
     let body = answer.body.replacingOccurrences(
       of: FakePostHog.echoAuthorization, with: request.authorization ?? "")
     write(client, answer.status, body: body, session: sessionHeader)
+  }
+
+  /// The retrieve answer for the report: its reply, or report-unclaimed.json under its id, with its active claim and
+  /// linked PRs. The caller holds the lock.
+  private func reportText(_ id: String) -> String {
+    let base: String
+    if let text = details[id] {
+      base = text
+    } else {
+      var detail = unclaimed.object ?? [:]
+      detail["id"] = .string(id)
+      base = JSON.object(detail).text
+    }
+    let prs = linkedPRs[id] ?? []
+    guard holders[id] != nil || !prs.isEmpty, var detail = JSON.parse(base)?.object else { return base }
+    if let holder = holders[id] {
+      detail["assignee"] = holder
+      detail["work_state"] = .string(prs.isEmpty ? "working" : "in_review")
+    } else {
+      detail["assignee"] = .null
+      detail["work_state"] = "in_review"
+    }
+    if let last = prs.last { detail["implementation_pr_url"] = .string(last) }
+    return JSON.object(detail).text
+  }
+
+  /// The `clientInfo.name` that the initialize of the request's operation sent. The caller holds the lock.
+  private func clientName(of request: Request) -> String {
+    log.first { $0.rpc == "initialize" && $0.answeredSession == request.session }?.clientName ?? ""
+  }
+
+  /// Answers a call of `inbox-reports-claim` as PostHog does, and changes the report's claim. The caller holds the
+  /// lock.
+  private func claimReply(_ request: Request, id: JSON) -> Reply {
+    let args = request.args ?? .null
+    let reportId = args["id"]?.string ?? ""
+    func answer() -> Reply {
+      let result: JSON = ["content": [["type": "text", "text": .string(reportText(reportId))]]]
+      return Reply(status: 200, body: message(id, result: result))
+    }
+    func refuse(_ text: String) -> Reply {
+      let result: JSON = ["isError": true, "content": [["type": "text", "text": .string(text)]]]
+      return Reply(status: 200, body: message(id, result: result))
+    }
+    func newClaim() -> JSON {
+      claimCount += 1
+      let claimId = String(format: "9f000000-0000-4000-8000-%012d", claimCount)
+      return FakePostHog.agentClaim(claimId, agent: clientName(of: request))
+    }
+    let active = holders[reportId]
+    let activeId = active?["claim_id"]?.string
+    switch request.claimKind ?? .claim {
+    case .release:
+      if let releaseFailure { return releaseFailure }
+      if let releaseToolError { return refuse(releaseToolError) }
+      guard active != nil else { return answer() }
+      guard args["claim_id"]?.string == activeId else { return refuse(FakePostHog.noLongerActive) }
+      holders[reportId] = nil
+      return answer()
+    case .attach:
+      guard active != nil, args["claim_id"]?.string == activeId else { return refuse(FakePostHog.noLongerActive) }
+      for url in args["pull_requests"]?.array?.compactMap(\.string) ?? []
+      where !(linkedPRs[reportId] ?? []).contains(url) {
+        linkedPRs[reportId, default: []].append(url)
+      }
+      return answer()
+    case .takeover:
+      guard active != nil, args["takeover_claim_id"]?.string == activeId else {
+        return refuse(FakePostHog.claimChanged)
+      }
+      holders[reportId] = newClaim()
+      return answer()
+    case .claim:
+      if let race = races.removeValue(forKey: reportId) {
+        holders[reportId] = race.holder
+        guard race.conflict else { return answer() }
+        return refuse(FakePostHog.activeClaimText)
+      }
+      if let active {
+        // PostHog resumes a claim that the same agent holds.
+        if active["kind"]?.string == "agent", active["agent"]?.string == clientName(of: request) { return answer() }
+        return refuse(FakePostHog.activeClaimText)
+      }
+      holders[reportId] = newClaim()
+      return answer()
+    }
   }
 
   /// The REST answer. The caller holds the lock.

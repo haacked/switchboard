@@ -422,11 +422,11 @@ import Testing
       let panePid = Int(pane.processIdentifier)
       try write(panes: "s9azgg-claude\t\(panePid)\t0\t1\ns9azgg-shell\t\(panePid)\t0\t0\n", in: home)
 
-      let snapshot = try site.readSnapshot(claudeProgram: "sleep")
+      let snapshot = try site.readSnapshot(programs: ["sleep"])
 
       #expect(snapshot.claudePids == ["s9azgg": child])
       let processes = ProcessTable.readLocal()
-      #expect(snapshot.claudePids["s9azgg"] == Service.findClaude(below: panePid, program: "sleep", in: processes))
+      #expect(snapshot.claudePids["s9azgg"] == Service.findClaude(below: panePid, programs: ["sleep"], in: processes))
     }
   }
 
@@ -435,7 +435,7 @@ import Testing
       let text = "s9azgg-claude\t5601\t0\t2\ns9azgg-shell\t5574\t0\t0\nold-claude\t\t1\t0\n"
       try write(panes: text, in: home)
 
-      let snapshot = try site.readSnapshot(claudeProgram: "claude")
+      let snapshot = try site.readSnapshot(programs: ["claude"])
 
       let expected = PaneRow.parse(text)
       #expect(Set(snapshot.panes.keys) == Set(expected.keys))
@@ -453,7 +453,7 @@ import Testing
       defer { endPane(pane, child: child) }
       try write(panes: "", in: home)
 
-      let snapshot = try site.readSnapshot(claudeProgram: "sleep")
+      let snapshot = try site.readSnapshot(programs: ["sleep"])
 
       #expect(snapshot.processes.children(of: Int(pane.processIdentifier)).map(\.pid) == [child])
     }
@@ -469,7 +469,7 @@ import Testing
         panes: "dead-claude\t\(panePid)\t1\t0\ns9azgg-shell\t\(panePid)\t0\t0\nmcp-github\t\(panePid)\t0\t0\n",
         in: home)
 
-      let snapshot = try site.readSnapshot(claudeProgram: "sleep")
+      let snapshot = try site.readSnapshot(programs: ["sleep"])
 
       #expect(snapshot.claudePids.isEmpty)
       #expect(snapshot.panes.count == 3)
@@ -482,7 +482,7 @@ import Testing
       defer { endPane(pane, child: child) }
       try write(panes: "s9azgg-claude\t\(pane.processIdentifier)\t0\t1\n", in: home)
 
-      let snapshot = try site.readSnapshot(claudeProgram: "claude")
+      let snapshot = try site.readSnapshot(programs: ["claude"])
 
       #expect(snapshot.claudePids.isEmpty)
       #expect(snapshot.panes["s9azgg-claude"]?.dead == false)
@@ -495,7 +495,7 @@ import Testing
       try "no server running on \(home.tmuxSocket)\n".write(
         toFile: "\(home.path)/panes-error", atomically: true, encoding: .utf8)
 
-      let snapshot = try site.readSnapshot(claudeProgram: "claude")
+      let snapshot = try site.readSnapshot(programs: ["claude"])
 
       #expect(snapshot.panes.isEmpty)
       #expect(snapshot.claudePids.isEmpty)
@@ -508,7 +508,7 @@ import Testing
       try "error connecting to \(home.tmuxSocket) (Permission denied)\n".write(
         toFile: "\(home.path)/panes-error", atomically: true, encoding: .utf8)
 
-      #expect(throws: (any Error).self) { try site.readSnapshot(claudeProgram: "claude") }
+      #expect(throws: (any Error).self) { try site.readSnapshot(programs: ["claude"]) }
     }
   }
 

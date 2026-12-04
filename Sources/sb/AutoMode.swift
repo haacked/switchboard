@@ -24,7 +24,7 @@ func onOffSetting(
   case ["off"]: args[key] = false
   default: die("\(command) takes on or off")
   }
-  if !args.isEmpty, let refusal { refuseInsideClaudeCode(refusal) }
+  if !args.isEmpty, let refusal { refuseInsideAgent(refusal) }
   guard let result = resultUnlessJSON(a, command, args) else { return }
   print((result[key]?.bool ?? absent) ? on : off)
   if !args.isEmpty { print(keeps) }

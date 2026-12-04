@@ -60,13 +60,13 @@ extension Service {
   }
 
   /// A new chat of the group `chat` in the group's chat folder, or without `chat` a new Manager conversation, or the
-  /// operator with `isOperator`. Without a name, it takes the first line of `prompt`, or `Manager.untitled` until
-  /// its first prompt names it. `mcp` names the MCP servers that it loads beside the switchboard server: an empty
-  /// list loads only that server, and nil loads the full setup. `account` is a Claude config folder, kept as it is,
-  /// so it need not be one that `sb account` knows. Without it, the conversation runs under the active account. It
-  /// runs on the state queue.
+  /// session of `kept`, a kind that has a reserved name. Without a name, it takes the first line of `prompt`, or
+  /// `Manager.untitled` until its first prompt names it. `mcp` names the MCP servers that it loads beside the
+  /// switchboard server: an empty list loads only that server, and nil loads the full setup. `account` is a Claude
+  /// config folder, kept as it is, so it need not be one that `sb account` knows. Without it, the conversation runs
+  /// under the active account. It runs on the state queue.
   func createConversation(
-    chat group: String? = nil, name: String?, prompt: String?, isOperator: Bool = false, account: String? = nil,
+    chat group: String? = nil, name: String?, prompt: String?, kept: SessionKind? = nil, account: String? = nil,
     mcp: [String]?
   ) throws -> SessionSummary {
     let folder = group.map(home.chatFolder) ?? home.managerFolder
@@ -79,7 +79,8 @@ extension Service {
       } else {
         $0.manager = true
         $0.mcpScoped = true
-        if isOperator { $0.isOperator = true }
+        if kept == .operator { $0.isOperator = true }
+        if kept == .operatorChat { $0.operatorChat = true }
       }
     }
     guard group == nil else { return created }
@@ -88,17 +89,20 @@ extension Service {
     return summary(created.id)
   }
 
-  /// The `operator` request: sends `text` to the operator, or without text
-  /// opens it. It creates the operator when none exists. The answer is the
-  /// operator's summary, with `delivery` when it took text. `from` and
-  /// `insideClaude` mark text that a Claude Code sent. That text doesn't
-  /// close the operator's reports.
-  func operatorRequest(_ args: JSON) -> Response {
+  /// The `operator` and `operator-chat` requests: sends `text` to the session of `kind`, the operator or the
+  /// Operator chat, or without text opens it. It creates the session when none exists. The answer is the session's
+  /// summary, with `delivery` when it took text. `from` and `insideClaude` mark text that a Claude Code sent. That
+  /// text doesn't close the operator's reports, and the Operator chat refuses text with `from`.
+  func keptSessionRequest(_ args: JSON, _ kind: SessionKind) -> Response {
     do {
       let text = args["text"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+      // The refusal runs before the lookup, so a refused message never creates the chat.
+      if kind == .operatorChat, text != nil, Self.author(args) == .claude {
+        throw APIError(Self.operatorChatSendRefusal)
+      }
       let (id, created) = try queue.sync { () -> (String, SessionSummary?) in
-        if let id = operatorID() { return (id, nil) }
-        let id = try ensureOperator()
+        if let id = keptSessionID(kind) { return (id, nil) }
+        let id = try ensureKept(kind)
         return (id, summary(id))
       }
       // An open right after the creation could read the starting claude as stopped and launch it again.
@@ -109,58 +113,68 @@ extension Service {
     }
   }
 
-  /// The operator's id. It creates the operator when none exists, with no
-  /// prompt, so claude starts and the idle stop stops it later. The caller
-  /// holds the state queue, so the lookup and the creation are one step.
-  /// The operator loads only the switchboard MCP server, so its launch
-  /// waits for no shared server.
-  func ensureOperator() throws -> String {
-    if let id = operatorID() { return id }
+  /// The id of the session of `kind`, a kind with a reserved name. It creates the session when none exists, with no
+  /// prompt, so claude starts and the idle stop stops it later. The caller holds the state queue, so the lookup and
+  /// the creation are one step. The session loads only the switchboard MCP server, so its launch waits for no shared
+  /// server.
+  func ensureKept(_ kind: SessionKind) throws -> String {
+    if let id = keptSessionID(kind) { return id }
+    guard let name = Manager.reservedName(of: kind) else { throw APIError("sbd keeps no single \(kind.rawValue)") }
     try ensureManagerFolder()
-    return try createConversation(name: Manager.operatorName, prompt: nil, isOperator: true, mcp: []).id
+    return try createConversation(name: name, prompt: nil, kept: kind, mcp: []).id
   }
 
-  /// The operator's id, or nil when none exists. When the store holds more
-  /// than one, it is the oldest. sbd logs the others, unless `quiet`, and leaves them as they are.
-  func operatorID(quiet: Bool = false) -> String? {
-    let operators = entries.values.map(\.session).filter { $0.kind == .operator }
+  func ensureOperator() throws -> String { try ensureKept(.operator) }
+
+  /// The id of the session of `kind`, or nil when none exists. When the store holds more than one, it is the oldest.
+  /// sbd logs the others, unless `quiet`, and leaves them as they are.
+  func keptSessionID(_ kind: SessionKind, quiet: Bool = false) -> String? {
+    let found = entries.values.map(\.session).filter { $0.kind == kind }
       .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
-    guard let oldest = operators.first else { return nil }
-    if operators.count > 1, !quiet {
-      let others = operators.dropFirst().map(\.id).joined(separator: ", ")
-      logLine("found more than one operator. Using \(oldest.id), the oldest, and leaving \(others)")
+    guard let oldest = found.first else { return nil }
+    if found.count > 1, !quiet {
+      let others = found.dropFirst().map(\.id).joined(separator: ", ")
+      logLine("found more than one \(kind.rawValue). Using \(oldest.id), the oldest, and leaving \(others)")
     }
     return oldest.id
   }
 
-  /// Refuses `name` for a session that is not the operator. The operator's prompt finds it with
-  /// `sb get Operator`. A second session with that name makes the lookup fail.
-  func refuseOperatorName(_ name: String?) throws {
-    guard name == Manager.operatorName else { return }
+  func operatorID(quiet: Bool = false) -> String? { keptSessionID(.operator, quiet: quiet) }
+
+  func operatorChatID() -> String? { keptSessionID(.operatorChat) }
+
+  /// Refuses `name` for a session of `kind` when the name is one of `Manager.reservedNames` and not the kind's own.
+  /// The prompts and the user's commands find the operator and the Operator chat by name. A second session with
+  /// either name makes the lookup fail.
+  func refuseReservedName(_ name: String?, for kind: SessionKind = .work) throws {
+    guard let name, let owner = Manager.reservedKind(named: name), owner != kind else { return }
     throw APIError(
-      "the name \(Manager.operatorName) belongs to the background operator, "
-        + "and a second session with it breaks `sb get \(Manager.operatorName)`. Pick another name.")
+      "the name \(name) belongs to \(owner.label ?? owner.rawValue), and a second session with it breaks `sb get \(name)`. "
+        + "Pick another name.")
   }
 
-  /// Refuses a rename that breaks `sb get Operator`: a new name for the operator, or the operator's name for
-  /// another session. An operator that an older sbd renamed may take its name back, unless another session
-  /// holds the name.
+  /// Refuses a rename that breaks `sb get` of a reserved name: a new name for the operator or the Operator chat, or
+  /// a reserved name for another session. An operator or a chat that an older sbd renamed may take its name back,
+  /// unless another session holds the name.
   func refuseRename(_ id: String, to name: String) throws {
-    guard entries[id]?.session.kind == .operator else { return try refuseOperatorName(name) }
-    if name == Manager.operatorName {
-      guard let other = entries.values.first(where: { $0.session.id != id && $0.session.name == name }) else { return }
-      throw APIError(
-        "\(mention(other.session.id)) already has the name \(name), and a second session with it breaks "
-          + "`sb get \(name)`. Rename that session first.")
+    guard let kind = entries[id]?.session.kind, let own = Manager.reservedName(of: kind) else {
+      return try refuseReservedName(name)
     }
+    guard name == own else {
+      throw APIError(
+        "\(own) keeps its name, because sbd and the prompts find it with `sb get \(own)`. "
+          + "Rename another session instead.")
+    }
+    guard let other = entries.values.first(where: { $0.session.id != id && $0.session.name == name }) else { return }
     throw APIError(
-      "the operator keeps the name \(Manager.operatorName), because its prompt finds it with "
-        + "`sb get \(Manager.operatorName)`. Rename another session instead.")
+      "\(mention(other.session.id)) already has the name \(name), and a second session with it breaks "
+        + "`sb get \(name)`. Rename that session first.")
   }
 
   /// Refuses to remove the operator while it has an open wait or an open `needsYou` report, because the
   /// removal would drop it without a message.
   func refuseOperatorRemoval(_ id: String) throws {
+    try refuseOnOperatorChat(id, Self.operatorChatRemovalRefusal)
     guard let e = entries[id], e.session.kind == .operator else { return }
     let name = Manager.operatorName
     let count = e.session.waits?.count ?? 0
@@ -183,7 +197,9 @@ extension Service {
   /// so `caller` must be the operator's id. `session` names the session that the report is about.
   func operatorReport(_ args: JSON) throws -> JSON {
     guard let caller = args["caller"]?.string, let id = operatorID(), caller == id else {
-      throw APIError("only the operator records reports. Send the operator a message with: sb operator <text>")
+      throw APIError(
+        "only \(Manager.operatorName) records reports. Send it a message with: "
+          + "sb send \(Manager.operatorName) \"<text>\"")
     }
     let text = oneLine(args["text"]?.string ?? "", max: TriageCard.lineLength)
     guard !text.isEmpty else { throw APIError("a report needs text") }
@@ -251,7 +267,7 @@ extension Service {
   /// It orders by the fields that `Manager.newestFirst` compares. It skips a paused or done conversation, which
   /// `mostRecentManager` would give, so that an item goes to the next conversation and not to the Operator.
   func newestConversation() -> String? {
-    entries.values.filter { $0.session.kind == .manager && mayOwnOperatorItems($0.session.id) }.min {
+    entries.values.filter { $0.session.kind.receivesOperatorItems && mayOwnOperatorItems($0.session.id) }.min {
       ($0.facts.lastActivity, $0.session.created) > ($1.facts.lastActivity, $1.session.created)
     }?.session.id
   }

@@ -65,7 +65,7 @@ To start a session and have the operator follow it, pass `wait` to the `spawn` t
 
 `clear_wait` with no session, or `sb wait --clear`, clears your own waits and the ones you handed to the operator.
 
-To hand over standing work, such as a loop, write the instructions into memory, then send the operator one message with `sb operator "<text>"` or the `send` tool to session `Operator`. The operator keeps a loop as a schedule. Don't hand over a request to keep N sessions running on a queue, such as "keep 10 sessions on the Switchboard queue". Add a top-up schedule yourself, as above.
+To hand over standing work, such as a loop, write the instructions into memory, then send {{managerOperatorName}} one message with the `send` tool to session `{{managerOperatorName}}`, or with `sb send {{managerOperatorName}} "<text>"`. {{managerOperatorName}} keeps a loop as a schedule. Don't hand over a request to keep N sessions running on a queue, such as "keep 10 sessions on the Switchboard queue". Add a top-up schedule yourself, as above.
 
 ## Hosts
 

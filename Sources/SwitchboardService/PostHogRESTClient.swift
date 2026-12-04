@@ -58,6 +58,20 @@ struct PostHogRESTClient {
     return (rows.compactMap { PostHogREST.member($0, owner: owner) }, cut)
   }
 
+  /// The members of the key's organization, or nil when the key is limited to projects or PostHog names no
+  /// organization that the key can read.
+  func members(of facts: PostHogKeyFacts) throws -> (rows: [PostHogMember], cut: Bool)? {
+    // PostHog refuses organization routes to a key that is limited to projects.
+    guard facts.scopedTeams.isEmpty, let found = facts.organization else { return nil }
+    return try members(organization: try Self.organizationPath(found), owner: facts.userDistinctId)
+  }
+
+  /// The uuid of the key's owner among the organization's members, or nil when PostHog lists no members for the key
+  /// or doesn't list the owner.
+  func keyOwnerUUID() throws -> String? {
+    try members(of: try currentKey())?.rows.first(where: \.isKeyOwner)?.uuid
+  }
+
   /// The organization id, which goes into a path only when it is a UUID.
   static func organizationPath(_ id: String) throws -> String {
     guard UUID(uuidString: id) != nil else {

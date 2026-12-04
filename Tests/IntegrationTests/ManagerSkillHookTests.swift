@@ -5,11 +5,10 @@ import Testing
 /// The UserPromptSubmit block of D17 for a work skill typed in a conversation named `conversation`.
 private func promptReason(_ skill: String, session: String) -> String {
   "Switchboard blocked /\(skill) in this Manager conversation. /\(skill) is a work skill, and a Manager rereads "
-    + "everything it loads on every later turn. Start a session for it instead: send it again from the "
-    + "conversation's Message Claude field in Switchboard (⇧⌘E) and pick Spawn a session with this, or run "
-    + "sb spawn --repo <owner/name> --branch <branch> --prompt \"/\(skill) …\". To run it here once, pick Run here "
-    + "anyway, or run sb send \(session) --run-here \"/\(skill) …\" in a terminal. sb manager skills lists the "
-    + "labels."
+    + "everything it loads on every later turn. Start a session for it instead: run sb spawn --repo "
+    + "<owner/name> --branch <branch> --prompt \"/\(skill) …\". To run it here once, run sb send \(session) "
+    + "--run-here \"/\(skill) …\" in a terminal outside Switchboard. Switchboard's Shell pane can't run it. sb "
+    + "manager skills lists the labels."
 }
 
 /// The PreToolUse deny of D17 for a work skill.
@@ -53,6 +52,38 @@ private func toolReason(_ skill: String) -> String {
     #expect(!reason.contains("Run the pipeline."), "\(reason)")
     #expect(!reason.contains("The go skill."), "\(reason)")
     #expect(!reason.contains("It runs a pipeline."), "\(reason)")
+  }
+
+  /// The app has no Message Claude field, so the block names only the `sb` routes.
+  @Test func theBlockNamesTheSbRoutesAndNoAppField() throws {
+    let sbd = try instance()
+    let c = try workGoConversation(sbd)
+
+    try sbd.sb("send", c.id, "/go x")
+
+    let answer = try sbd.waitFor("the stub's block", fetch: { blocks(sbd, c).first }, until: { _ in true })
+    let reason = try #require(answer["reason"]?.string)
+    #expect(reason.contains("sb spawn --repo "), "\(reason)")
+    #expect(reason.contains("sb send \(c.id) --run-here \"/go …\""), "\(reason)")
+    #expect(!reason.contains("Message Claude"), "\(reason)")
+    #expect(!reason.contains("⇧⌘E"), "\(reason)")
+  }
+
+  /// A user who runs the block's run-here command, with the placeholder filled in, gets the skill run once.
+  @Test func theRunHereCommandThatTheBlockNamesRunsTheSkill() throws {
+    let sbd = try instance()
+    let c = try workGoConversation(sbd)
+    try sbd.sb("send", c.id, "/go x")
+    let answer = try sbd.waitFor("the stub's block", fetch: { blocks(sbd, c).first }, until: { _ in true })
+    let reason = try #require(answer["reason"]?.string)
+    let match = try #require(reason.firstMatch(of: try Regex(#"sb send (\S+) --run-here "/go …""#)), "\(reason)")
+    let session = try #require(match.output[1].substring.map(String.init))
+    #expect(session == c.id)
+
+    try sbd.sb("send", session, "--run-here", "/go y")
+
+    try sbd.waitFor(c.id, "the run-here reply", timeout: 30) { $0.lastReply == "Done: /go y" }
+    #expect(try sbd.events(c.id, kind: "skill_bypassed").count == 1)
   }
 
   /// The next prompt's reply shows that the stub finished with the blocked one.
@@ -165,7 +196,7 @@ private func toolReason(_ skill: String) -> String {
     case .manager:
       s = c
     case .operatorSession:
-      let op = try decode(SessionSummary.self, sbd.sb("operator", "--json"))
+      let op = try decode(SessionSummary.self, sbd.sb("operator", "background", "--json"))
       s = try sbd.waitFor(op.id, "the operator's claude") { $0.live }
     case .work:
       let w = try sbd.new(prompt: "hello")
@@ -521,7 +552,7 @@ private func toolReason(_ skill: String) -> String {
     try sbd.waitFor(c.id, "the denied call's reply", timeout: 30) { $0.lastReply?.hasPrefix("Denied:") == true }
   }
 
-  /// The app sends `runHere` on the `send` request without `from` or `insideClaude`.
+  /// A `send` request with `runHere` and without `from` or `insideClaude` runs the skill.
   @Test func theSendRequestWithRunHereRunsTheSkill() throws {
     let sbd = try instance()
     let c = try workGoConversation(sbd)

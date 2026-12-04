@@ -125,13 +125,23 @@ struct MergeBaseButton: View {
   let session: SessionSummary
   let base: String
 
+  /// The item's own message when it offers the merge, which asks the session to pull first when its branch is behind.
+  /// sbd matches that message to the conflict's rule on the item of a reply that asks.
+  static func message(_ item: TriageItem?, base: String) -> String {
+    let plain = Attention.mergeBaseMessage(base: base)
+    // The rule's message ends as the plain one does. A turn's own option can share the label and ask for less.
+    let tail = plain.dropFirst("Merge ".count)
+    let offered = item?.options.first { $0.action == .send && $0.message?.hasSuffix(tail) == true }?.message
+    return offered ?? plain
+  }
+
   var body: some View {
     CardIconButton(
       systemImage: "arrow.triangle.2.circlepath", label: session.mergeBaseButtonLabel(base: base),
       help: "Ask the session to merge origin/\(base) in, resolve the conflicts, and push",
       disabled: model.sending.contains(session.id)
     ) {
-      model.send(session.id, Attention.mergeBaseMessage(base: base), ref: session.triage?.ref)
+      model.send(session.id, Self.message(session.triage, base: base), ref: session.triage?.ref)
     }
   }
 }

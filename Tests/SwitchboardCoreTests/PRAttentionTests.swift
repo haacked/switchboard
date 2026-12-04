@@ -433,12 +433,14 @@ private let readTheReply = Verdict(state: .needsYou, reason: "read its last repl
         == Verdict(state: .needsYou, reason: "merge main in; #42 conflicts with main"))
   }
 
-  @Test func openPRRuleWinsOverAnOffer() throws {
+  /// The conflict's only button sends the session a message, so the offer leads and the conflict is beside it.
+  @Test func anOfferLeadsAConflictingPR() throws {
     let f = try prFacts(samplePR(mergeable: .conflicting), reply: "Want me to push?")
 
-    #expect(
-      Attention.evaluate(session(), f, now: Self.now)
-        == Verdict(state: .needsYou, reason: "merge main in; #42 conflicts with main"))
+    let v = Attention.evaluate(session(), f, now: Self.now)
+
+    #expect(v == Verdict(state: .needsYou, reason: "offered: Want me to push?"))
+    #expect(v.also == [Verdict(state: .needsYou, reason: "merge main in; #42 conflicts with main")])
   }
 
   @Test func openWaitWinsOverAConflictingPR() throws {

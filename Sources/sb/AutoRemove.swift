@@ -16,7 +16,7 @@ func autoRemove(_ a: Args) {
   }
   if !args.isEmpty {
     // A session that read injected instructions could otherwise have sbd delete the user's sessions.
-    refuseInsideClaudeCode("auto-remove off|DAYS needs the user, so it doesn't run inside Claude Code")
+    refuseInsideAgent("auto-remove off|DAYS needs the user, so it doesn't run inside Claude Code")
   }
   guard let status = resultUnlessJSON(a, "auto-remove", args, as: AutoRemoveStatus.self) else { return }
   print(AutoRemoveStatus.sentence(status.days))

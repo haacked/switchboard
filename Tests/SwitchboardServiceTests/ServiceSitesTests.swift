@@ -22,7 +22,7 @@ import Testing
     func worktreeRoot() throws -> String { throw Unused() }
     func sessionFolder(_ id: String) throws -> String { "\(folder)/sessions/\(id)" }
     func confirmed<T>(_ what: String, _ body: (any Machine) throws -> T) throws -> T { throw Unused() }
-    func readSnapshot(claudeProgram: String) throws -> Service.Snapshot { throw Unused() }
+    func readSnapshot(programs: Set<String>) throws -> Service.Snapshot { throw Unused() }
     func processes() throws -> ProcessTable { throw Unused() }
     func alive(_ pids: Set<Int>) throws -> Set<Int> { throw Unused() }
     func folderUsers(_ folder: String) throws -> [FolderUser] { throw Unused() }
@@ -66,11 +66,11 @@ import Testing
 
   /// A host session's folder comes from its host, not from this Mac's accounts, even when sbd no longer holds it.
   @Test(.timeLimit(.minutes(1)))
-  func theClaudeFolderOfAHostSessionThatSbdDoesNotHoldAsksTheHost() throws {
+  func theConversationAccountOfAHostSessionThatSbdDoesNotHoldAsksTheHost() throws {
     try withService { service, _ in
       var session = makeSession("gone", name: "gone")
       session.host = "mini"
-      #expect(throws: HostUnread.self) { try service.queue.sync { try service.claudeFolder(of: session) } }
+      #expect(throws: HostUnread.self) { try service.queue.sync { try service.conversationAccount(of: session) } }
     }
   }
 }

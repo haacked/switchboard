@@ -253,10 +253,10 @@ extension Service {
     for check in checks {
       let id = check.session.id
       let (tail, landed): (TranscriptTail?, [Bool]) = try site.confirmed("the transcript of \(id)") { machine in
-        let path = try transcriptFile(check.session, named: check.named, on: machine)
+        let transcript = try transcriptFile(check.session, named: check.named, on: machine)
         return (
-          path.map { Transcript.tail($0, on: machine) },
-          check.pastes.map { $0.landed(in: $0.transcript ?? path, on: machine) }
+          transcript?.tail(),
+          check.pastes.map { $0.landed(in: $0.transcript ?? transcript?.path, on: machine) }
         )
       }
       queue.sync {
@@ -274,12 +274,13 @@ extension Service {
   /// reply and last activity when the tail's activity is after the session's, or when its reply differs and
   /// no turn runs. The tail ends no turn, because claude also writes text in the middle of a turn. Only
   /// `claude agents` ends a turn whose Stop never reached sbd. The tail's time is the host's clock, moved to
-  /// this Mac's clock and held at now. It runs on the state queue.
-  private func applyTail(_ tail: TranscriptTail, to id: String, offset: Int64) {
+  /// this Mac's clock and held at now. Newer activity alone counts only when it is more than `quietMs` newer. It
+  /// runs on the state queue.
+  func applyTail(_ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0) {
     guard let e = entries[id] else { return }
     let before = e.facts.lastActivity
     let activity = tail.lastActivity.map { min($0 &+ offset, nowMs()) } ?? 0
-    let newer = activity > before
+    let newer = activity - before > quietMs
     let differs = tail.lastReply != nil && tail.lastReply != e.facts.lastReply
     guard newer || (differs && !e.facts.turnRunning) else { return }
     record(

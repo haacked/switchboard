@@ -69,7 +69,7 @@ public enum QuickAsk: HeadlessPrompt {
     rest += ["Inbox:"] + (items.isEmpty ? ["- empty"] : items)
     rest.append("Accounts:")
     rest += accounts.map { a in
-      let agent = a.agent.runsSessions ? "" : " (\(a.agent.displayName): no session runs on it yet)"
+      let agent = a.agent == .claude ? "" : " (\(a.agent.displayName))"
       return
         "- \(a.name)\(a.active ? " (active: new sessions use it)" : "")\(agent): \(a.folder), \(a.sessions) sessions"
     }

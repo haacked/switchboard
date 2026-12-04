@@ -202,7 +202,7 @@ import Testing
   @Test func theLockLineNamesTheGroupAndItsAccount() {
     let s = session(group: "g1", account: Self.personal)
 
-    let lock = SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.personal))
+    let lock = SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.personal), accounts: Self.accounts)
 
     #expect(lock?.line == "Its project, Flags, runs on personal. Change the project's account instead.")
     #expect(lock?.groupName == "Flags")
@@ -226,7 +226,7 @@ import Testing
     let gone = "/Users/me/.claude-old"
 
     let list = entries(s, groups: groups(account: gone))
-    let lock = SessionAccountMenu.groupLock(for: s, groups: groups(account: gone))
+    let lock = SessionAccountMenu.groupLock(for: s, groups: groups(account: gone), accounts: Self.accounts)
 
     #expect(enabled(list).isEmpty)
     #expect(lock?.line == "Its project, Flags, runs on old. Change the project's account instead.")
@@ -234,7 +234,7 @@ import Testing
 
   /// A chat's group is in `chat`, not `group`, as in sbd's `accountGroup(of:)`.
   @Test func aGroupChatGetsTheLock() {
-    let lock = SessionAccountMenu.groupLock(for: chat(), groups: groups(account: Self.work))
+    let lock = SessionAccountMenu.groupLock(for: chat(), groups: groups(account: Self.work), accounts: Self.accounts)
     let list = entries(chat(), groups: groups(account: Self.work))
 
     #expect(lock?.groupID == "g1")
@@ -245,20 +245,22 @@ import Testing
   @Test func aGroupWithoutAnAccountGivesNoLock() {
     let s = session(group: "g2")
 
-    #expect(SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.work)) == nil)
+    #expect(SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.work), accounts: Self.accounts) == nil)
     #expect(enabled(entries(s, groups: groups(account: Self.work))) == [Self.work, Self.max])
   }
 
   @Test func aSessionWithoutAGroupGetsNoLock() {
     let s = session(group: nil)
 
-    #expect(SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.work)) == nil)
+    #expect(SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.work), accounts: Self.accounts) == nil)
     #expect(enabled(entries(s, groups: groups(account: Self.work))) == [Self.work, Self.max])
   }
 
   @Test func aManagerConversationAndTheOperatorGetNoLock() {
     for s in [conversation(), theOperator()] {
-      #expect(SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.work)) == nil, "\(s.kind)")
+      #expect(
+        SessionAccountMenu.groupLock(for: s, groups: groups(account: Self.work), accounts: Self.accounts) == nil,
+        "\(s.kind)")
       #expect(enabled(entries(s, groups: groups(account: Self.work))) == [Self.work, Self.max], "\(s.kind)")
     }
   }
@@ -267,7 +269,7 @@ import Testing
 
   @Test func theSubmenuShowsForAStartedLocalSessionWithAnotherAccount() {
     for s in [session(), conversation(), theOperator(), chat()] {
-      #expect(SessionAccountMenu.shows(s, accountCount: 2), "\(s.kind)")
+      #expect(SessionAccountMenu.shows(s, accounts: Array(Self.accounts.prefix(2))), "\(s.kind)")
     }
   }
 
@@ -275,7 +277,7 @@ import Testing
     var s = session()
     s.host = "devbox"
 
-    #expect(!SessionAccountMenu.shows(s, accountCount: 2))
+    #expect(!SessionAccountMenu.shows(s, accounts: Array(Self.accounts.prefix(2))))
   }
 
   @Test func theSubmenuHidesForAnUnstartedSession() {
@@ -283,11 +285,11 @@ import Testing
     s.cwd = ""
     s.state = .notStarted
 
-    #expect(!SessionAccountMenu.shows(s, accountCount: 2))
+    #expect(!SessionAccountMenu.shows(s, accounts: Array(Self.accounts.prefix(2))))
   }
 
   @Test(arguments: [0, 1]) func theSubmenuHidesWithoutAnotherAccount(_ count: Int) {
-    #expect(!SessionAccountMenu.shows(session(), accountCount: count))
+    #expect(!SessionAccountMenu.shows(session(), accounts: Array(Self.accounts.prefix(count))))
   }
 
   // MARK: The confirmation
@@ -444,5 +446,115 @@ import Testing
     #expect(full?.message.contains("memory") == false)
     #expect(full?.message.contains(Self.connectorLine) == true)
     #expect(listed?.message.contains("connectors") == false)
+  }
+}
+
+/// Codex accounts in the move menus. sbd's `account-move` refuses a move to an account of another agent and every
+/// move of a Codex session, and a group chat runs claude whatever its group's account is.
+extension SessionAccountMenuTests {
+  nonisolated static let codexWork = "/Users/me/.codex-work"
+  nonisolated static let codexHome = "/Users/me/.codex"
+  nonisolated static let withCodex =
+    accounts + [
+      AccountInfo(name: "codex-work", folder: codexWork, active: false, sessions: 1, agent: .codex),
+      AccountInfo(name: "codex", folder: codexHome, active: false, sessions: 0, agent: .codex),
+    ]
+
+  /// A stopped Codex work session on `account`, in `group` when one is given.
+  func codexSession(group: String? = nil, account: String = SessionAccountMenuTests.codexWork) -> SessionSummary {
+    var s = session("x", group: group, account: account)
+    s.agent = .codex
+    return s
+  }
+
+  @Test func aClaudeSessionCannotMoveToACodexAccount() {
+    let list = entries(session(), accounts: Self.withCodex)
+
+    #expect(enabled(list) == [Self.work, Self.max])
+    for folder in [Self.codexWork, Self.codexHome] {
+      let entry = list.first { $0.folder == folder }
+      #expect(entry?.disabled == true, "\(folder)")
+      #expect(entry?.help?.isEmpty == false, "\(folder)")
+    }
+  }
+
+  @Test func aClaudeSessionWhoseOnlyOtherAccountIsCodexCanMoveToNoAccount() {
+    let accounts = [
+      AccountInfo(name: "personal", folder: Self.personal, active: true, sessions: 1),
+      AccountInfo(name: "codex-work", folder: Self.codexWork, active: false, sessions: 0, agent: .codex),
+    ]
+
+    #expect(enabled(entries(session(), accounts: accounts)).isEmpty)
+    #expect(!SessionAccountMenu.shows(session(), accounts: accounts))
+  }
+
+  @Test func aClaudeSessionWithAnotherClaudeAccountBesideCodexShowsTheSubmenu() {
+    #expect(SessionAccountMenu.shows(session(), accounts: Self.withCodex))
+  }
+
+  /// A chat in a group on a Codex account runs claude, so the group's account names no lock even when sbd no longer
+  /// lists the folder.
+  @Test func aChatInAGroupOnAnUnlistedCodexFolderGetsNoLock() {
+    #expect(
+      SessionAccountMenu.groupLock(
+        for: chat(), groups: groups(account: "/Users/me/.codex-gone"), accounts: Self.accounts) == nil)
+  }
+
+  /// A `codexHomes` entry may have any name, so the listed account's agent decides.
+  @Test func aChatInAGroupOnACodexHomeWithAnyNameGetsNoLock() {
+    let home = "/Users/me/agents/work"
+    let accounts =
+      Self.accounts + [AccountInfo(name: "work-2", folder: home, active: false, sessions: 0, agent: .codex)]
+
+    #expect(SessionAccountMenu.groupLock(for: chat(), groups: groups(account: home), accounts: accounts) == nil)
+  }
+
+  @Test func theAccountHelpNamesTheSessionsAgent() {
+    let codex = codexSession()
+
+    #expect(SessionAccountControl.help(codex, moves: false).contains("Codex account"))
+    #expect(SessionAccountControl.help(session(), moves: false) == "The Claude account this session runs under")
+    #expect(
+      SessionAccountControl.help(session(), moves: true).hasPrefix("The Claude account this session runs under. "))
+  }
+
+  @Test func theStopAndResumeTitlesNameTheSessionsAgent() {
+    var unnamed = session()
+    unnamed.agent = nil
+
+    #expect(codexSession().stopTitle == "Stop Codex")
+    #expect(codexSession().resumeTitle == "Resume Codex")
+    for s in [session(), unnamed] {
+      #expect(s.stopTitle == "Stop Claude")
+      #expect(s.resumeTitle == "Resume Claude")
+    }
+  }
+
+  @Test func aCodexSessionCanMoveToNoAccount() {
+    #expect(enabled(entries(codexSession(), accounts: Self.withCodex)).isEmpty)
+  }
+
+  @Test func theMoveToAccountSubmenuHidesForACodexSession() {
+    #expect(!SessionAccountMenu.shows(codexSession(), accounts: Self.withCodex))
+  }
+
+  @Test func aChatInAGroupOnACodexAccountGetsNoLock() {
+    #expect(
+      SessionAccountMenu.groupLock(for: chat(), groups: groups(account: Self.codexWork), accounts: Self.withCodex)
+        == nil)
+  }
+
+  @Test func aChatInAGroupOnACodexAccountCanMoveToTheOtherClaudeAccounts() {
+    let list = entries(chat(), accounts: Self.withCodex, groups: groups(account: Self.codexWork))
+
+    #expect(enabled(list) == [Self.work, Self.max])
+  }
+
+  @Test func aCodexSessionInAGroupOnACodexAccountGetsTheLock() {
+    let lock = SessionAccountMenu.groupLock(
+      for: codexSession(group: "g1"), groups: groups(account: Self.codexWork), accounts: Self.withCodex)
+
+    #expect(lock?.folder == Self.codexWork)
+    #expect(lock?.accountName == "codex-work")
   }
 }

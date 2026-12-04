@@ -9,6 +9,9 @@ import os
 @Suite final class MessageAttachmentTests {
   static let png = DropSelfTest.png
 
+  static let dropTypes: Set<NSPasteboard.PasteboardType> =
+    Set([.fileURL, .string] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+
   let folder: String
 
   init() throws {
@@ -26,7 +29,7 @@ import os
   }
 
   /// A pasteboard of its own, so a test never reads or changes the user's clipboard.
-  func pasteboard() -> NSPasteboard {
+  static func pasteboard() -> NSPasteboard {
     let board = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
     board.clearContents()
     return board
@@ -43,6 +46,25 @@ import os
     #expect(draft.images.map(\.name) == ["shot.png"])
     #expect(draft.images.first?.data == Self.png)
     #expect(draft.error == nil)
+  }
+
+  @Test func addDroppedNamesTheImagesThatDidNotArriveAfterTheOtherErrors() throws {
+    let draft = MessageField.Draft()
+    let notes = try file("notes.png", Data("just some text".utf8))
+
+    _ = draft.add(dropped: [URL(fileURLWithPath: notes)], missing: ["a.png", "b.png"])
+
+    #expect(
+      draft.error
+        == "notes.png isn't an image. can't read a.png: it didn't arrive. can't read b.png: it didn't arrive.")
+  }
+
+  @Test func addDroppedSaysAnImageDidNotArriveWhenItsNameIsUnknown() {
+    let draft = MessageField.Draft()
+
+    _ = draft.add(dropped: [], missing: ["a.png", nil])
+
+    #expect(draft.error == "can't read a.png: it didn't arrive. can't read an image: it didn't arrive.")
   }
 
   @Test func addRefusesATextFileNamedPNG() throws {
@@ -156,16 +178,14 @@ import os
 
   // MARK: FileDropTarget.DropView
 
-  func drag(_ objects: [NSPasteboardWriting]) -> DropSelfTest.DraggingInfo {
-    let board = pasteboard()
+  func drag(_ objects: [NSPasteboardWriting]) -> DragSimulator.DraggingInfo {
+    let board = Self.pasteboard()
     board.writeObjects(objects)
-    return DropSelfTest.DraggingInfo(window: nil, location: .zero, pasteboard: board)
+    return DragSimulator.DraggingInfo(window: nil, location: .zero, pasteboard: board)
   }
 
   @Test func dropViewRegistersFileURLsTextAndFilePromises() {
-    let promises = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
-
-    #expect(Set(FileDropTarget.DropView().registeredDraggedTypes) == Set([.fileURL, .string] + promises))
+    #expect(Set(FileDropTarget.DropView().registeredDraggedTypes) == Self.dropTypes)
   }
 
   /// A provider's delegate, which names the promised file. AppKit asks it to write the file only during a real drag.
@@ -183,8 +203,16 @@ import os
   final class Source: @unchecked Sendable {
     var calls: [(folder: URL, reader: @Sendable (URL, (any Error)?) -> Void)] = []
 
-    @MainActor init(_ view: FileDropTarget.DropView) {
-      view.receiveFiles = { [unowned self] _, folder, _, reader in calls.append((folder, reader)) }
+    /// The stand-in for AppKit's receive call, for a view's `receiveFiles`.
+    var receiveFiles: FilePromises.ReceiveFiles {
+      { [unowned self] _, folder, _, reader in calls.append((folder, reader)) }
+    }
+
+    init() {}
+
+    @MainActor convenience init(_ view: FileDropTarget.DropView) {
+      self.init()
+      view.receiveFiles = receiveFiles
     }
 
     /// Writes the promise's file, if `data` is set, and runs its reader from another thread.
@@ -197,7 +225,7 @@ import os
   }
 
   /// A drag of promised files of the type, as the screenshot thumbnail offers its file.
-  func promiseDrag(_ names: [String], type: String = "public.png") -> (DropSelfTest.DraggingInfo, [Promise]) {
+  func promiseDrag(_ names: [String], type: String = "public.png") -> (DragSimulator.DraggingInfo, [Promise]) {
     let promises = names.map { Promise($0) }
     return (drag(promises.map { NSFilePromiseProvider(fileType: type, delegate: $0) }), promises)
   }
@@ -210,9 +238,9 @@ import os
     var dropped = false
 
     init() {
-      view.drop = { [unowned self] urls in
+      view.drop = { [unowned self] urls, missing in
         dropped = true
-        return draft.add(paths: urls.map(\.path)).map { URL(fileURLWithPath: $0) }
+        return draft.add(dropped: urls, missing: missing)
       }
       view.keep = { [unowned self] url in
         if FileManager.default.fileExists(atPath: url.path) { kept.append(url.lastPathComponent) }
@@ -268,7 +296,7 @@ import os
   }
 
   /// A source can write part of a file before it fails. The part never attaches.
-  @Test func dropViewReportsAFailedPromiseAndAttachesTheRest() async throws {
+  @Test func dropViewNamesAFailedPromiseAndAttachesTheRest() async throws {
     let target = Target()
     let source = Source(target.view)
     let (info, promises) = promiseDrag(["broken.png", "shot.png"])
@@ -282,6 +310,25 @@ import os
     #expect(target.draft.images.map(\.name) == ["shot.png"])
     #expect(target.draft.error?.hasPrefix("can't read broken.png") == true)
     #expect(target.kept.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: source.calls[0].folder.path))
+    withExtendedLifetime(promises) {}
+  }
+
+  /// Every promise of a drop writes into one folder. A failed promise's reader can therefore name the file that
+  /// another promise received.
+  @Test func dropViewAttachesTheFileThatAFailedPromiseNamed() async throws {
+    let target = Target()
+    let source = Source(target.view)
+    let (info, promises) = promiseDrag(["broken.png", "shot.png"])
+
+    #expect(target.view.performDragOperation(info))
+    try #require(source.calls.count == 2)
+    source.fulfill(1, "shot.png", Self.png)
+    source.fulfill(0, "shot.png", nil, error: PromiseFailed())
+    await target.waitForDrop()
+
+    #expect(target.draft.images.map(\.name) == ["shot.png"])
+    #expect(target.draft.error == "can't read an image: it didn't arrive.")
     withExtendedLifetime(promises) {}
   }
 
@@ -317,8 +364,8 @@ import os
   @Test func dropViewTakesFileURLsOverPromises() throws {
     let view = FileDropTarget.DropView()
     var dropped: [URL] = []
-    view.drop = {
-      dropped = $0
+    view.drop = { files, _ in
+      dropped = files
       return []
     }
     let source = Source(view)
@@ -342,8 +389,8 @@ import os
   @Test func dropViewHandsOverEveryFileInTheOrderOfTheDrag() throws {
     let view = FileDropTarget.DropView()
     var dropped: [URL] = []
-    view.drop = {
-      dropped = $0
+    view.drop = { files, _ in
+      dropped = files
       return []
     }
     let urls = try ["c.png", "a.png", "b.jpg"].map { URL(fileURLWithPath: try file($0)) }
@@ -358,8 +405,8 @@ import os
   @Test func dropViewLeavesOutAWebURL() throws {
     let view = FileDropTarget.DropView()
     var dropped: [URL] = []
-    view.drop = {
-      dropped = $0
+    view.drop = { files, _ in
+      dropped = files
       return []
     }
     let info = drag([
@@ -374,8 +421,8 @@ import os
   @Test func dropViewTakesTheFileOfAnItemThatAlsoHasText() throws {
     let view = FileDropTarget.DropView()
     var dropped: [URL] = []
-    view.drop = {
-      dropped = $0
+    view.drop = { files, _ in
+      dropped = files
       return []
     }
     let path = try file("a.png")
@@ -391,7 +438,7 @@ import os
   @Test func dropViewRefusesADragWithoutFiles() {
     let view = FileDropTarget.DropView()
     var dropped = false
-    view.drop = { _ in
+    view.drop = { _, _ in
       dropped = true
       return []
     }
@@ -488,9 +535,9 @@ import os
     window.contentView?.addSubview(field)
     window.contentView?.addSubview(view)
     try #require(window.makeFirstResponder(field))
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.writeObjects(["at this" as NSString])
-    let info = DropSelfTest.DraggingInfo(window: window, location: NSPoint(x: 280, y: 22), pasteboard: board)
+    let info = DragSimulator.DraggingInfo(window: window, location: NSPoint(x: 280, y: 22), pasteboard: board)
 
     #expect(view.draggingEntered(info) == .copy)
     #expect(view.performDragOperation(info))
@@ -508,9 +555,9 @@ import os
     window.contentView?.addSubview(field)
     window.contentView?.addSubview(view)
     try #require(window.makeFirstResponder(field))
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.writeObjects(["hello " as NSString])
-    let info = DropSelfTest.DraggingInfo(window: window, location: NSPoint(x: 2, y: 22), pasteboard: board)
+    let info = DragSimulator.DraggingInfo(window: window, location: NSPoint(x: 2, y: 22), pasteboard: board)
 
     #expect(view.performDragOperation(info))
     #expect((field.currentEditor() as? NSTextView)?.string == "hello world")
@@ -535,10 +582,10 @@ import os
     let index = layout.characterIndex(
       for: editor.convert(point, from: nil), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
     try #require((1..<5).contains(index))
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.writeObjects(["-" as NSString])
 
-    #expect(view.performDragOperation(DropSelfTest.DraggingInfo(window: window, location: point, pasteboard: board)))
+    #expect(view.performDragOperation(DragSimulator.DraggingInfo(window: window, location: point, pasteboard: board)))
     #expect(
       editor.string
         == ("hello world" as NSString).replacingCharacters(in: NSRange(location: index, length: 0), with: "-"))
@@ -558,9 +605,9 @@ import os
     try #require(window.makeFirstResponder(field))
     let editor = try #require(field.currentEditor() as? NSTextView)
     editor.setSelectedRange(selected)
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.writeObjects([(text as NSString).substring(with: selected) as NSString])
-    let info = DropSelfTest.DraggingInfo(
+    let info = DragSimulator.DraggingInfo(
       window: window, location: NSPoint(x: x, y: 22), pasteboard: board, source: editor)
     _ = view.draggingEntered(info)
     let handled = view.performDragOperation(info)
@@ -585,7 +632,7 @@ import os
 
   @Test func pasteAttachesPNGData() {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.setData(Self.png, forType: .png)
 
     let handled = draft.paste(from: board)
@@ -597,7 +644,7 @@ import os
 
   @Test func pasteAttachesTIFFDataAsAPNG() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let tiff = try #require(NSImage(data: Self.png)?.tiffRepresentation)
     board.setData(tiff, forType: .tiff)
 
@@ -611,7 +658,7 @@ import os
   /// A copy of several images in Preview's sidebar puts one item per image on the pasteboard.
   @Test func pasteAttachesTheImageDataOfEachItem() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let tiff = try #require(NSImage(data: Self.png)?.tiffRepresentation)
     let items = [Self.png, tiff, Self.png].enumerated().map { index, data in
       let item = NSPasteboardItem()
@@ -630,7 +677,7 @@ import os
   @Test func pasteAttachesUpToTheCountLimit() {
     let draft = MessageField.Draft()
     for n in 0..<(Attachments.countLimit - 1) { draft.append(name: "old\(n).png", data: Self.png) }
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.writeObjects(
       (0..<2).map { _ in
         let item = NSPasteboardItem()
@@ -647,7 +694,7 @@ import os
 
   @Test func pasteLeavesItemsWithAStringInAnyItemToTheTextField() {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let image = NSPasteboardItem()
     image.setData(Self.png, forType: .png)
     let text = NSPasteboardItem()
@@ -662,7 +709,7 @@ import os
 
   @Test func pasteLeavesAStringToTheTextField() {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.setString("hello", forType: .string)
 
     let handled = draft.paste(from: board)
@@ -674,7 +721,7 @@ import os
   /// A rich-text copy can carry an image of the text along with the text.
   @Test func pasteLeavesAStringWithImageDataToTheTextField() {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     board.declareTypes([.string, .png], owner: nil)
     board.setString("hello", forType: .string)
     board.setData(Self.png, forType: .png)
@@ -687,7 +734,7 @@ import os
 
   @Test func pasteAttachesAnImageFileURL() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let path = try file("shot.png")
     board.writeObjects([URL(fileURLWithPath: path) as NSURL])
 
@@ -700,7 +747,7 @@ import os
 
   @Test func pasteAttachesSeveralImageFileURLs() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let a = try file("a.png")
     let b = try file("b.jpg")
     board.writeObjects([URL(fileURLWithPath: a) as NSURL, URL(fileURLWithPath: b) as NSURL])
@@ -713,7 +760,7 @@ import os
 
   @Test func pasteLeavesAFileURLWithoutAnImageExtension() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let path = try file("notes.txt", Data("just some text".utf8))
     board.writeObjects([URL(fileURLWithPath: path) as NSURL])
 
@@ -725,7 +772,7 @@ import os
 
   @Test func pasteLeavesFileURLsWhenOneHasNoImageExtension() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let image = try file("shot.png")
     let notes = try file("notes.txt", Data("just some text".utf8))
     board.writeObjects([URL(fileURLWithPath: image) as NSURL, URL(fileURLWithPath: notes) as NSURL])
@@ -738,7 +785,7 @@ import os
 
   @Test func pasteOfAnImageFileURLThatIsNotAnImageSetsTheError() throws {
     let draft = MessageField.Draft()
-    let board = pasteboard()
+    let board = Self.pasteboard()
     let path = try file("notes.png", Data("just some text".utf8))
     board.writeObjects([URL(fileURLWithPath: path) as NSURL])
 
@@ -751,7 +798,7 @@ import os
   @Test func pasteOfAnEmptyPasteboardReturnsFalse() {
     let draft = MessageField.Draft()
 
-    #expect(!draft.paste(from: pasteboard()))
+    #expect(!draft.paste(from: Self.pasteboard()))
     #expect(draft.images.isEmpty)
   }
 

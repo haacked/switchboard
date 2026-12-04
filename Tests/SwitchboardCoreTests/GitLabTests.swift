@@ -322,3 +322,300 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
     return .object(object)
   }
 }
+
+/// A note as the notes endpoint lists it. A nil `author` or `at` leaves that field out.
+private func gitlabNote(
+  _ body: String, by author: String? = "ada", at: String? = "2030-06-15T12:00:01.000Z", system: Bool = true,
+  type: String? = nil
+) -> JSON {
+  var object: [String: JSON] = ["body": .string(body), "system": .bool(system), "type": type.map(JSON.string) ?? .null]
+  if let author { object["author"] = ["username": .string(author)] }
+  if let at { object["created_at"] = .string(at) }
+  return .object(object)
+}
+
+/// Notes that are not reviews. Each is a system note GitLab writes for something else, a comment on the
+/// conversation, a note that only looks like a review, or a review note that lacks its author or its time.
+private let notesThatAreNotReviews: [JSON] = [
+  gitlabNote("unapproved this merge request"),
+  gitlabNote("requested review from @bo"),
+  gitlabNote("added 1 commit"),
+  gitlabNote("resolved all threads"),
+  gitlabNote("changed this line in version 2 of the diff", type: "DiffNote"),
+  gitlabNote("Approved this merge request"),
+  gitlabNote("approved this merge request "),
+  gitlabNote("approved this merge request", system: false),
+  gitlabNote("left review comments", system: false, type: "DiscussionNote"),
+  gitlabNote("Looks good to me", system: false),
+  gitlabNote("Looks good to me", system: false, type: "DiscussionNote"),
+  gitlabNote("approved this merge request", by: nil),
+  gitlabNote("approved this merge request", by: ""),
+  gitlabNote("nit: rename this", by: nil, system: false, type: "DiffNote"),
+  gitlabNote("approved this merge request", at: nil),
+  gitlabNote("approved this merge request", at: "yesterday"),
+  gitlabNote("nit: rename this", at: nil, system: false, type: "DiffNote"),
+  .object([
+    "body": "approved this merge request", "system": true, "author": .null, "created_at": "2030-06-15T12:00:01Z",
+  ]),
+]
+
+/// Times around the wait, which `PRWaitTests.set` sets at 2030-06-15T12:00:00Z.
+private let beforeWait = "2030-06-15T11:59:59.000Z"
+private let afterWait = "2030-06-15T12:00:01.000Z"
+private let later = "2030-06-15T12:05:00.000Z"
+private let latest = "2030-06-15T12:10:00.000Z"
+
+/// `GitLab.reviews(of:)` and the review waits that a merge request built with notes settles.
+extension GitLabMergeRequest {
+  @Test(arguments: [
+    ("approved this merge request", "APPROVED"), ("requested changes", "CHANGES_REQUESTED"),
+    ("left review comments", "COMMENTED"),
+  ])
+  func aReviewSystemNoteBecomesAReviewAtItsTime(_ body: String, _ state: String) {
+    let reviews = GitLab.reviews(of: [gitlabNote(body, at: "2030-06-15T12:00:01.505Z")])
+
+    #expect(reviews == [Review(author: "ada", state: state, submittedAt: "2030-06-15T12:00:01.505Z")])
+  }
+
+  @Test func anInlineCommentOnTheDiffIsACommentedReview() {
+    let reviews = GitLab.reviews(of: [gitlabNote("nit: rename this", system: false, type: "DiffNote")])
+
+    #expect(reviews == [Review(author: "ada", state: "COMMENTED", submittedAt: afterWait)])
+  }
+
+  @Test(arguments: notesThatAreNotReviews)
+  func aNoteThatIsNotAReviewIsSkipped(_ note: JSON) {
+    #expect(GitLab.reviews(of: [note]).isEmpty)
+  }
+
+  @Test(
+    arguments: [nil, .null, ["body": "approved this merge request"], "approved this merge request", .number(3)]
+      as [JSON?])
+  func notesThatAreNotAListGiveNoReviews(_ notes: JSON?) {
+    #expect(GitLab.reviews(of: notes).isEmpty)
+  }
+
+  /// The poller asks for the newest notes first. A sort on the text of `created_at` puts `12:00:00.500Z` before
+  /// `12:00:00Z` and an earlier time in another zone after both.
+  @Test func reviewsComeOldestFirstByTimeWhateverTheNotesOrder() {
+    let notes: JSON = [
+      gitlabNote("left review comments", by: "cy", at: "2030-06-15T12:00:00.500Z"),
+      gitlabNote("unapproved this merge request", by: "bo", at: "2030-06-15T12:00:00.250Z"),
+      gitlabNote("approved this merge request", by: "bo", at: "2030-06-15T12:00:00Z"),
+      gitlabNote("nit", by: "di", at: "2030-06-15T13:30:00.000+02:00", system: false, type: "DiffNote"),
+      gitlabNote("requested changes", by: "ada", at: "2030-06-15T13:00:00.000+02:00"),
+    ]
+
+    let reviews = GitLab.reviews(of: notes)
+
+    #expect(reviews.map(\.author) == ["ada", "di", "bo", "cy"])
+  }
+
+  @Test func aMergeRequestReadWithoutNotesHasNoReviews() throws {
+    let pr = try #require(gitlabPR(notes: nil))
+
+    #expect(pr.reviews.isEmpty)
+  }
+
+  /// Notes add the timed reviews and leave every other field as the approvals endpoint and the merge request set it.
+  @Test func notesChangeOnlyTheReviews() throws {
+    let without = try #require(gitlabPR(notes: nil))
+    var withNotes = try #require(gitlabPR(notes: [gitlabNote("approved this merge request", by: "bo")]))
+    #expect(withNotes.reviews == [Review(author: "bo", state: "APPROVED", submittedAt: afterWait)])
+
+    withNotes.reviews = []
+
+    #expect(withNotes == without)
+  }
+
+  @Test func anApprovalAfterTheWaitResolvesAReviewWait() throws {
+    let pr = try #require(gitlabPR(notes: [gitlabNote("approved this merge request", at: afterWait)]))
+
+    let settlement = reviewWait().settlement(of: pr)
+
+    #expect(settlement?.outcome == "ada approved")
+    #expect(settlement?.changedAt == Transcript.milliseconds(afterWait))
+    #expect(settlement?.met == true)
+  }
+
+  @Test func anApprovalBeforeTheWaitDoesNotResolveIt() throws {
+    let pr = try #require(gitlabPR(notes: [gitlabNote("approved this merge request", at: beforeWait)]))
+
+    #expect(reviewWait().resolution(of: pr) == nil)
+  }
+
+  @Test func anUnapprovalAfterTheWaitDoesNotResolveIt() throws {
+    let pr = try #require(
+      gitlabPR(notes: [
+        gitlabNote("unapproved this merge request", at: later),
+        gitlabNote("approved this merge request", at: beforeWait),
+      ]))
+
+    #expect(reviewWait().resolution(of: pr) == nil)
+  }
+
+  @Test func aReapprovalAfterAnUnapprovalResolvesTheWait() throws {
+    let pr = try #require(
+      gitlabPR(notes: [
+        gitlabNote("approved this merge request", at: latest),
+        gitlabNote("unapproved this merge request", at: later),
+        gitlabNote("approved this merge request", at: beforeWait),
+      ]))
+
+    let settlement = reviewWait().settlement(of: pr)
+
+    #expect(settlement?.outcome == "ada approved")
+    #expect(settlement?.changedAt == Transcript.milliseconds(latest))
+  }
+
+  /// The notes come newest first, as the poller reads them, so the newest review wins only after the sort.
+  @Test(arguments: [
+    (
+      [gitlabNote("approved this merge request", at: later), gitlabNote("left review comments", at: afterWait)],
+      "ada approved"
+    ),
+    (
+      [gitlabNote("left review comments", at: later), gitlabNote("approved this merge request", at: afterWait)],
+      "ada reviewed"
+    ),
+    (
+      [
+        gitlabNote("requested changes", at: latest),
+        gitlabNote("nit", at: later, system: false, type: "DiffNote"),
+        gitlabNote("approved this merge request", at: afterWait),
+      ], "ada requested changes"
+    ),
+    (
+      [gitlabNote("nit", at: latest, system: false, type: "DiffNote"), gitlabNote("requested changes", at: afterWait)],
+      "ada reviewed"
+    ),
+  ])
+  func theNewestReviewAfterTheWaitNamesTheOutcome(_ notes: [JSON], _ outcome: String) throws {
+    let pr = try #require(gitlabPR(notes: .array(notes)))
+
+    #expect(reviewWait().resolution(of: pr) == outcome)
+  }
+
+  @Test func aConversationCommentAfterTheWaitDoesNotResolveIt() throws {
+    let pr = try #require(
+      gitlabPR(notes: [gitlabNote("Looks good to me", at: later, system: false, type: "DiscussionNote")]))
+
+    #expect(reviewWait().resolution(of: pr) == nil)
+  }
+
+  @Test func aReviewByAnotherPersonDoesNotResolveIt() throws {
+    let pr = try #require(gitlabPR(notes: [gitlabNote("approved this merge request", by: "bo", at: later)]))
+
+    #expect(reviewWait(who: "ada").resolution(of: pr) == nil)
+  }
+
+  @Test func aReviewBetweenSinceAndTheWaitResolvesIt() throws {
+    let pr = try #require(gitlabPR(notes: [gitlabNote("approved this merge request", at: "2030-06-15T11:30:00.000Z")]))
+    var wait = reviewWait()
+    wait.since = PRWaitTests.since
+
+    #expect(wait.resolution(of: pr) == "ada approved")
+  }
+
+  @Test func aBotReviewWaitThatNamesTheBotResolvesOnItsInlineComment() throws {
+    let bot = "project_7_bot_3f2a9c"
+    let pr = try #require(gitlabPR(notes: [gitlabNote("nit", by: bot, at: later, system: false, type: "DiffNote")]))
+
+    #expect(reviewWait(.botReview, who: bot).resolution(of: pr) == "\(bot) reviewed")
+  }
+
+  /// GitLab's note author has no bot flag, so the wait ends unmet and asks for the bot's name. `sb wait` refuses
+  /// this wait when it can see that the target is a merge request.
+  @Test func aBotReviewWaitWithoutWhoEndsUnmetOnAMergeRequest() throws {
+    let bot = "project_7_bot_3f2a9c"
+    let pr = try #require(
+      gitlabPR(notes: [
+        gitlabNote("left review comments", by: bot, at: later),
+        gitlabNote("nit", by: bot, at: later, system: false, type: "DiffNote"),
+      ]))
+
+    let settlement = try #require(reviewWait(.botReview, who: nil).settlement(of: pr))
+    #expect(settlement.met == false)
+    #expect(settlement.outcome.contains("needs who"), "\(settlement.outcome)")
+  }
+
+  /// GitLab writes a submitted review's verdict and its diff comments as separate notes, in either order.
+  @Test(arguments: [
+    (
+      [
+        gitlabNote("nit", at: "2030-06-15T12:05:00.500Z", system: false, type: "DiffNote"),
+        gitlabNote("requested changes", at: "2030-06-15T12:05:00.000Z"),
+      ], "ada requested changes"
+    ),
+    (
+      [
+        gitlabNote("approved this merge request", at: later),
+        gitlabNote("nit", at: later, system: false, type: "DiffNote"),
+      ], "ada approved"
+    ),
+    (
+      [
+        gitlabNote("requested changes", at: "2030-06-15T12:05:30.000Z"),
+        gitlabNote("nit", at: later, system: false, type: "DiffNote"),
+      ], "ada requested changes"
+    ),
+  ])
+  func aDiffCommentInTheSameSubmissionDoesNotHideItsVerdict(_ notes: [JSON], _ outcome: String) throws {
+    let pr = try #require(gitlabPR(notes: .array(notes)))
+
+    #expect(reviewWait().resolution(of: pr) == outcome)
+  }
+
+  /// A standalone diff comment soon after a verdict from before the wait still settles the wait.
+  @Test func aCommentJustAfterAnEarlierVerdictStillResolvesTheWait() throws {
+    let pr = try #require(
+      gitlabPR(notes: [
+        gitlabNote("nit", at: "2030-06-15T12:00:30.000Z", system: false, type: "DiffNote"),
+        gitlabNote("approved this merge request", at: beforeWait),
+      ]))
+
+    let settlement = try #require(reviewWait().settlement(of: pr))
+    #expect(settlement.met)
+    #expect(settlement.changedAt == Transcript.milliseconds("2030-06-15T12:00:30.000Z"))
+  }
+
+  @Test func anotherReviewersCommentNearAVerdictStillCounts() {
+    let reviews = GitLab.reviews(of: [
+      gitlabNote("nit", by: "bo", at: later, system: false, type: "DiffNote"),
+      gitlabNote("approved this merge request", at: later),
+    ])
+
+    #expect(reviews.map(\.author).sorted() == ["ada", "bo"])
+  }
+
+  @Test func aNoteAfterTheMergeIsNotAReview() throws {
+    var json = mr(iid: 4, state: "merged", source: 1, pipeline: "success")
+    if case .object(var object) = json {
+      object["merged_at"] = .string("2030-06-15T12:01:00Z")
+      json = .object(object)
+    }
+    let pr = try #require(
+      GitLab.pullRequest(
+        mr: json, approvals: nil,
+        notes: [gitlabNote("thanks", at: later, system: false, type: "DiffNote")],
+        host: "gitlab.com", project: "acme/widgets"))
+
+    #expect(pr.reviews.isEmpty)
+    #expect(reviewWait().resolution(of: pr) == "the PR merged first")
+  }
+
+  private func gitlabPR(notes: JSON?) -> PullRequest? {
+    GitLab.pullRequest(
+      mr: mr(iid: 4, state: "opened", source: 1, pipeline: "success", detailed: "not_approved"),
+      approvals: [
+        "approvals_required": 1, "approvals_left": 0, "approved": true,
+        "approved_by": [["user": ["username": "ada"]]],
+      ], notes: notes, host: "gitlab.com", project: "acme/widgets", defaultBranch: "main")
+  }
+
+  private func reviewWait(_ kind: Wait.Kind = .review, who: String? = "ada") -> Wait {
+    var wait = waitOn(kind, who: who)
+    wait.created = PRWaitTests.set
+    return wait
+  }
+}

@@ -29,6 +29,8 @@ extension Instance {
   /// A session in the middle of a long tool call.
   func busySession(_ sbd: Instance, name: String, seconds: Int = 30) throws -> SessionSummary {
     let s = try sbd.new(prompt: "slow \(seconds)", name: name)
+    // A launch prompt that claude has not taken yet also reads Working, before any turn runs.
+    try sbd.waitFor("\(name)'s PreToolUse") { try sbd.events(s.id).contains { $0.kind == "PreToolUse" } }
     return try sbd.waitFor(s.id, "\(name)'s slow tool") { $0.state == .working && $0.claudePid != nil }
   }
 

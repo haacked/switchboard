@@ -1,6 +1,7 @@
 #!/bin/bash
-# A stand-in for the codex CLI in sbd's integration tests. It answers only
-# these commands:
+# A stand-in for the codex CLI in sbd's integration tests.
+#
+# Commands other than the TUI:
 #   codex login status   exits 1 and prints "Not logged in" when
 #                        $CODEX_HOME/stub-signed-out exists, else exits 0
 #                        and prints "Logged in using ChatGPT". It never reads
@@ -8,8 +9,8 @@
 #                        When $CODEX_HOME/stub-slow exists, it sleeps 30 s
 #                        first, as a codex that never answers.
 #   codex --version      prints "codex-cli 0.161.0".
-# Anything else, such as the interactive `codex login`, prints a message and
-# exits 2.
+#   Any other subcommand, such as the interactive `codex login`, prints a
+#   message and exits 2.
 #
 # It requires CODEX_HOME. It refuses a CODEX_HOME in the real user's home, so
 # that a test never reads or writes the user's ~/.codex. The real home comes
@@ -18,6 +19,85 @@
 # Each run appends one record to $SB_HOME/codex-calls.log, or to
 # $CODEX_HOME/stub-codex-calls.log when SB_HOME is unset: CODEX_HOME and the
 # arguments, split by a tab. A NUL ends the record.
+#
+# The TUI, `codex [flags] [resume <thread id>] [flags] [PROMPT]`, plays the hook
+# payloads that the real codex 0.172 sent, from codex/<step>.jsonl next to this
+# file, which CodexTurnTests records. Like that codex:
+#   - It reads its hooks from -c 'hooks.<Event>=[{hooks=[{type="command",
+#     command="...",timeout=N}]}]' and runs a hook only when -c
+#     'hooks.state={...}' trusts it with the hash that codex computes:
+#     "sha256:" + hex(SHA-256) of the compact JSON, with sorted keys, of
+#     {event_name, hooks: [{async: false, command, timeout, type: "command"}]},
+#     keyed "/<session-flags>/config.toml:<snake event>:0:0".
+#     --dangerously-bypass-hook-trust runs untrusted hooks too. An untrusted
+#     hook prints a warning at start and never runs.
+#   - It fires SessionStart at the first prompt, not when it opens, with source
+#     startup, or resume after `resume <id>`. The thread id is a UUIDv7 that
+#     it makes then. A PROMPT argument is the first prompt.
+#   - Every payload's permission_mode is "default", in auto mode too.
+#   - It writes the rollout $CODEX_HOME/sessions/YYYY/MM/DD/
+#     rollout-<local time>-<thread id>.jsonl: a session_meta line with
+#     originator "codex-tui" and source "cli", then for each turn the lines of
+#     codex/rollout-turn.jsonl with the prompt and the reply. An interrupted
+#     turn ends with turn_aborted.
+#   - It sets the pane title: "<spinner> <title> | <folder>" during a turn,
+#     "[ . ] Action Required | <title> | <folder>" while its own approval
+#     dialog shows, and "<title> | <folder>" when idle. <title> is the start
+#     of the thread's first prompt, and <folder> the work folder's name.
+#   - SIGTERM ends it at once with no hook. It sends no SessionEnd.
+#   - It starts a child named codex-code-mode-host that leads its own process
+#     group for the TUI's whole life, and writes the child's pid to
+#     code-mode-host.pid. The child exits within a second of the TUI.
+#   - It asks to trust the work folder's project (the main checkout of its git
+#     repo, else the folder) unless -c 'projects={"<real path>"={trust_level=
+#     "trusted"}}' trusts it. 1 or y trusts it, and anything else quits.
+# Bracketed paste is on, so a paste is one prompt with its new lines kept, and
+# the next Enter submits it. Outside a paste, each line is a prompt. It
+# answers each prompt:
+#   ask ...          replies with a question
+#   perm <command>   asks permission to run the shell command. PreToolUse,
+#                    then PermissionRequest. A hook's allow runs it
+#                    (PostToolUse) and a deny ends the turn with
+#                    "Denied: <message>" and no PostToolUse. A decision with
+#                    any key besides behavior and message fails the hook.
+#                    Empty output, a failed hook, or no hook hands the
+#                    request on: with --approve-for-me to the reviewer, which
+#                    allows it unless the command holds "risky" (then the
+#                    screen shows "✗ Request denied for codex to run ...",
+#                    no PostToolUse follows, and the reply says the reviewer
+#                    refused it), and which writes a guardian subagent
+#                    rollout in the same folder. Without it, to codex's own
+#                    dialog, which y or p allows and any other key refuses.
+#   run <name>       runs sh $SB_HOME/<name>.sh as the model's shell command
+#                    and replies "Ran <name>.", or as anything else without
+#                    that file
+#   slow <n>         runs sleep n as a shell command. Escape interrupts it
+#   interrupt ...    starts sleep 30 as a shell command and stops, as Escape
+#                    does: an Interrupt hook and no Stop
+#   anything else    replies "Done: <prompt>"
+# The model's shell commands run with CODEX_THREAD_ID and CODEX_SESSION_ID
+# set to the thread id, CODEX_SANDBOX=seatbelt, and CODEX_CI=1, in a seatbelt
+# profile that denies connecting to $SB_HOME/sbd.sock unless the flags give
+# the socket-only permission profile: -c features.network_proxy=true
+# -c default_permissions="sb" and a permissions.sb profile whose network is
+# enabled with unix_sockets {"<SB_HOME>/sbd.sock"="allow"}.
+# With $CODEX_HOME/stub-nohooks it runs no hook, as when the hooks aren't
+# trusted. With $CODEX_HOME/stub-no-rollout it writes no rollout.
+# `resume <id>` fails with no rollout of that thread under $CODEX_HOME.
+# Its logs go to $SB_HOME, or to $CODEX_HOME without it:
+#   codex-argv.log     per run, the argument count and each argument, each
+#                      with a NUL after it
+#   codex-env.log      per run, the count and each NAME=value of SB_SESSION_ID,
+#                      SB_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, CLAUDECODE, and
+#                      CODEX_THREAD_ID that are set, each with a NUL after it
+#   codex-threads.log  per thread start: the pid, the thread id, and the
+#                      folder, split by tabs, and a NUL
+#   hook-output.log    the thread id, a tab, and what a hook printed, and a NUL
+#   permission-answers.log
+#                      the thread id, a tab, and the decision that a
+#                      PermissionRequest hook answered with, or null for
+#                      empty output, and a NUL
+#   codex-input.log    each line read from the terminal, with paste markers
 
 if [ -z "$CODEX_HOME" ]; then
   echo "codex-stub: CODEX_HOME is not set" >&2
@@ -51,8 +131,416 @@ case "$*" in
   echo "codex-cli 0.161.0"
   exit 0
   ;;
-*)
+esac
+case "${1-}" in
+login | logout | exec | e | app-server | mcp | mcp-server | apply | a | sandbox | debug | completion | cloud | \
+  features | agents | queue | fork | help)
   echo "codex-stub: unsupported: $*" >&2
   exit 2
   ;;
 esac
+
+# The TUI.
+state=${SB_HOME:-$CODEX_HOME}
+printf '%s\0' "$#" "$@" >>"$state/codex-argv.log"
+vars=()
+for name in SB_SESSION_ID SB_HOME CODEX_HOME CLAUDE_CONFIG_DIR CLAUDECODE CODEX_THREAD_ID; do
+  [ -n "${!name+x}" ] && vars+=("$name=${!name}")
+done
+printf '%s\0' "${#vars[@]}" ${vars[@]+"${vars[@]}"} >>"$state/codex-env.log"
+
+recordings="$(dirname "$0")/codex"
+cwd=$(pwd -P)
+folder=$(basename "$cwd")
+thread='' rollout='' source=startup prompt='' model=gpt-test approve='' bypass='' sandbox='' configs=()
+resuming=''
+while [ $# -gt 0 ]; do
+  case $1 in
+  -c | --config) configs+=("${2-}") && shift 2 ;;
+  -m | --model) model=${2-} && shift 2 ;;
+  -s | --sandbox) sandbox=${2-} && shift 2 ;;
+  -a | --ask-for-approval | -i | --image | -p | --profile | -C | --cd) shift 2 ;;
+  --approve-for-me) approve=1 && shift ;;
+  --dangerously-bypass-hook-trust) bypass=1 && shift ;;
+  --dangerously-bypass-approvals-and-sandbox | --yolo) sandbox=danger-full-access && shift ;;
+  --) prompt=${2-} && break ;;
+  -*) shift ;;
+  *)
+    # codex reads the first word that is no flag's value as the subcommand, so flags may come before `resume`.
+    if [ -z "$resuming" ] && [ -z "$prompt" ] && [ "$1" = resume ]; then
+      resuming=1 thread=${2-} source=resume
+      shift
+      [ $# -gt 0 ] && shift
+    else
+      prompt=$1 && shift
+    fi
+    ;;
+  esac
+done
+if [ -n "$resuming" ]; then
+  if [ -z "$thread" ]; then
+    echo "Error: resume needs a thread id" >&2
+    exit 1
+  fi
+  rollout=$(find "$CODEX_HOME/sessions" \( -name "rollout-*-$thread.jsonl" -o -name "rollout-*-$thread.jsonl.zst" \) 2>/dev/null | head -1)
+  if [ -z "$rollout" ]; then
+    echo "Error: no rollout found for thread id $thread" >&2
+    exit 1
+  fi
+  # A test writes a compressed rollout as plain JSON lines, so dropping .zst stands for decompressing it.
+  case $rollout in *.zst) mv "$rollout" "${rollout%.zst}" && rollout=${rollout%.zst} ;; esac
+fi
+
+# conf <key>: the value of the last -c for the key, or nothing.
+conf() {
+  local c v=''
+  for c in ${configs[@]+"${configs[@]}"}; do
+    case $c in "$1="*) v=${c#"$1="} ;; esac
+  done
+  printf '%s' "$v"
+}
+
+# string_field <text> <name>: the TOML basic string after <name>= in the text, decoded.
+string_field() {
+  local raw
+  raw=$(printf '%s' "$1" | N="$2" perl -0ne 'print $1 if /\b\Q$ENV{N}\E\s*=\s*("(?:[^"\\]|\\.)*")/s')
+  [ -n "$raw" ] && jq -r . <<<"$raw"
+}
+
+int_field() { printf '%s' "$1" | N="$2" perl -0ne 'print $1 if /\b\Q$ENV{N}\E\s*=\s*(\d+)/'; }
+
+label() { printf '%s' "$1" | perl -pe 's/([a-z])([A-Z])/$1_$2/g; $_ = lc'; }
+
+# trusted_hash <event> <command> <timeout or empty>
+trusted_hash() {
+  local t=$3
+  case $1 in
+  SessionEnd | Interrupt)
+    t=${t:-1}
+    [ "$t" -lt 1 ] && t=1
+    [ "$t" -gt 3 ] && t=3
+    ;;
+  *)
+    t=${t:-600}
+    [ "$t" -lt 1 ] && t=1
+    ;;
+  esac
+  printf 'sha256:%s' "$(jq -cnS --arg e "$(label "$1")" --arg c "$2" --argjson t "$t" \
+    '{event_name: $e, hooks: [{async: false, command: $c, timeout: $t, type: "command"}]}' | tr -d '\n' |
+    shasum -a 256 | cut -d' ' -f1)"
+}
+
+events="SessionStart SessionEnd UserPromptSubmit PreToolUse PermissionRequest PostToolUse PreCompact PostCompact SubagentStart SubagentStop Stop Interrupt"
+trust_table=$(conf hooks.state)
+untrusted=''
+for event in $events; do
+  def=$(conf "hooks.$event")
+  [ -z "$def" ] && continue
+  cmd=$(string_field "$def" command)
+  [ -z "$cmd" ] && continue
+  key="/<session-flags>/config.toml:$(label "$event"):0:0"
+  if [ -n "$bypass" ] || printf '%s' "$trust_table" | K="$key" H="$(trusted_hash "$event" "$cmd" "$(int_field "$def" timeout)")" \
+    perl -0777 -e '$_ = <STDIN> // ""; exit(/"\Q$ENV{K}\E"\s*=\s*\{\s*trusted_hash\s*=\s*"\Q$ENV{H}\E"\s*\}/ ? 0 : 1)'; then
+    printf -v "hook_$event" '%s' "$cmd"
+  else
+    untrusted+=" $event"
+  fi
+done
+
+project=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+if [ -n "$project" ]; then project=$(cd "$(dirname "$project")" && pwd -P); else project=$cwd; fi
+project_trusted() {
+  [ "$sandbox" = danger-full-access ] && return 0
+  conf projects | P="$project" perl -0777 -e '$_ = <STDIN> // ""; exit(/"\Q$ENV{P}\E"\s*=\s*\{\s*trust_level\s*=\s*"trusted"\s*\}/ ? 0 : 1)'
+}
+
+# socket_allowed: whether the flags let the model's shell reach $SB_HOME/sbd.sock.
+socket_allowed() {
+  [ "$sandbox" = danger-full-access ] && return 0
+  [ "$(conf sandbox_workspace_write.network_access)" = true ] && return 0
+  [ "$(conf features.network_proxy)" = true ] || return 1
+  [ "$(conf default_permissions)" = '"sb"' ] || return 1
+  local real
+  real=$(cd "${SB_HOME:-/}" 2>/dev/null && pwd -P)
+  conf permissions | S1="${SB_HOME-}/sbd.sock" S2="$real/sbd.sock" perl -0777 -e '
+    $_ = <STDIN> // "";
+    exit 1 unless /\bsb\s*=\s*\{/ && /\benabled\s*=\s*true\b/;
+    exit(/"(?:\Q$ENV{S1}\E|\Q$ENV{S2}\E)"\s*=\s*"allow"/ ? 0 : 1)'
+}
+
+set_title() { printf '\033]0;%s\007' "$1"; }
+named() { printf '%s' "${thread_title:+$thread_title | }$folder"; }
+title_idle() { set_title "$(named)"; }
+title_working() { set_title "⠋ $(named)"; }
+title_action() { set_title "[ . ] Action Required | $(named)"; }
+
+now_utc() { perl -MTime::HiRes=time -MPOSIX=strftime -e '$t = time; printf "%s.%03dZ", strftime("%Y-%m-%dT%H:%M:%S", gmtime($t)), ($t - int($t)) * 1000'; }
+
+# uuid7: a UUIDv7, as codex makes thread ids.
+uuid7() {
+  local hex r
+  hex=$(printf '%012x' "$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')")
+  r=$(od -An -N10 -tx1 /dev/urandom | tr -d ' \n')
+  printf '%s-%s-7%s-%x%s-%s' "${hex:0:8}" "${hex:8:4}" "${r:0:3}" $(((0x${r:3:1} & 3) | 8)) "${r:4:3}" "${r:7:12}"
+}
+
+# meta <id> [parent]: a session_meta line. A parent makes it a guardian subagent's.
+meta() {
+  jq -nc --arg id "$1" --arg parent "${2-}" --arg ts "$(now_utc)" --arg cwd "$cwd" '
+    {timestamp: $ts, ordinal: 0, type: "session_meta", payload: ({
+      session_id: (if $parent == "" then $id else $parent end), id: $id, timestamp: $ts, cwd: $cwd,
+      runtime_workspace_roots: [$cwd], originator: "codex-tui", cli_version: "0.172.0",
+      source: (if $parent == "" then "cli" else {subagent: {other: "guardian"}} end),
+      thread_source: (if $parent == "" then "user" else "guardian_review" end), model_provider: "openai",
+      history_mode: "paginated"} + (if $parent == "" then {} else {parent_thread_id: $parent} end))}'
+}
+
+# new_rollout <id>: the path of a new rollout of the thread, named after the local time.
+new_rollout() {
+  local day
+  day="$CODEX_HOME/sessions/$(date +%Y/%m/%d)"
+  mkdir -p "$day"
+  printf '%s/rollout-%s-%s.jsonl' "$day" "$(date +%Y-%m-%dT%H-%M-%S)" "$1"
+}
+
+writes_rollout() { [ ! -e "$CODEX_HOME/stub-no-rollout" ]; }
+
+# rollout_lines <from> <to>: lines from..<to of rollout-turn.jsonl for this turn.
+rollout_lines() {
+  writes_rollout || return 0
+  jq -sc --argjson from "$1" --argjson to "$2" --arg s "$thread" --arg turn "$turn_id" --arg ts "$(now_utc)" \
+    --arg p "$prompt_text" --arg r "$reply" --arg m "$(uuid7)" --arg c "$(uuid7)" --arg i1 "$(uuid7)" --arg i2 "$turn_id-a" '
+    .[$from:$to][]
+    | walk(if type == "string" then
+        gsub("\\{\\{session_id\\}\\}"; $s) | gsub("\\{\\{root_turn_id_1\\}\\}"; $turn) | gsub("\\{\\{timestamp\\}\\}"; $ts)
+        | gsub("\\{\\{message_id_1\\}\\}"; $m) | gsub("\\{\\{client_id_1\\}\\}"; $c) | gsub("\\{\\{id_1\\}\\}"; $i1)
+        | gsub("\\{\\{id_2\\}\\}"; $i2) | gsub("\\{\\{revision\\}\\}"; "1")
+      else . end)
+    | if .type == "response_item" and .payload.role == "user" then .payload.content[0].text = $p
+      elif .type == "response_item" and .payload.role == "assistant" then .payload.content[0].text = $r
+      elif .payload.type == "item_completed" and .payload.item.type == "UserMessage" then .payload.item.content[0].text = $p
+      elif .payload.type == "item_completed" and .payload.item.type == "AgentMessage" then .payload.item.content[0].text = $r
+      elif .payload.type == "task_complete" then .payload.last_agent_message = $r
+      else . end' "$recordings/rollout-turn.jsonl" >>"$rollout"
+}
+
+# template <step> <event>: the first payload of the event in the recorded step.
+template() { jq -c --arg e "$2" 'select(.hook_event_name == $e)' "$recordings/$1.jsonl" | head -1; }
+
+# payload <step> <event>: the recorded payload with this thread's values.
+payload() {
+  template "$1" "$2" | jq -c --arg s "$thread" --arg cwd "$cwd" --arg t "$rollout" --arg m "$model" \
+    --arg p "$prompt_text" --arg r "$reply" --arg turn "$turn_id" --arg tool "$tool_id" --arg c "$tool_cmd" \
+    --arg out "$tool_out" '
+    .session_id = $s | .cwd = $cwd | .transcript_path = $t | .model = $m
+    | if has("prompt") then .prompt = $p else . end
+    | if has("last_assistant_message") then .last_assistant_message = $r else . end
+    | if has("turn_id") then .turn_id = $turn else . end
+    | if has("tool_use_id") then .tool_use_id = $tool else . end
+    | if has("tool_input") then .tool_input.command = $c else . end
+    | if .tool_input.description? then .tool_input.description = "Run \($c)" else . end
+    | if has("tool_response") then .tool_response = $out else . end'
+}
+
+# hook <event> <payload>: runs the event's hook and prints what it printed. It fails when no hook ran.
+hook() {
+  local name="hook_$1" out
+  [ -e "$CODEX_HOME/stub-nohooks" ] && return 1
+  [ -z "${!name-}" ] && return 1
+  out=$(printf '%s\n' "$2" | sh -c "${!name}")
+  if [ -n "$out" ]; then printf '%s\t%s\0' "$thread" "$out" >>"$state/hook-output.log"; fi
+  printf '%s' "$out"
+}
+
+# start_thread: makes the thread at the first prompt and sends SessionStart.
+start_thread() {
+  [ -n "$started" ] && return
+  started=1
+  if [ -z "$thread" ]; then
+    thread=$(uuid7)
+    rollout=$(new_rollout "$thread")
+    if writes_rollout; then meta "$thread" >"$rollout"; fi
+  fi
+  printf '%s\t%s\t%s\0' "$$" "$thread" "$cwd" >>"$state/codex-threads.log"
+  hook SessionStart "$(payload "$source" SessionStart)" >/dev/null
+}
+
+# model_shell <command>: runs the command as the model's shell does, and prints its output.
+model_shell() {
+  local profile='(version 1)(allow default)' real
+  if ! socket_allowed && [ -n "${SB_HOME-}" ]; then
+    real=$(cd "$SB_HOME" && pwd -P)
+    profile+="(deny network-outbound (remote unix-socket (path-literal \"$SB_HOME/sbd.sock\")) (remote unix-socket (path-literal \"$real/sbd.sock\")))"
+  fi
+  CODEX_THREAD_ID=$thread CODEX_SESSION_ID=$thread CODEX_SANDBOX=seatbelt CODEX_CI=1 \
+    sandbox-exec -p "$profile" sh -c "$1" 2>&1
+}
+
+# tool <command>: a shell command that needs no approval. It sets tool_out.
+tool() {
+  tool_cmd=$1 tool_id="exec-$(uuid7)"
+  hook PreToolUse "$(payload tool PreToolUse)" >/dev/null
+  tool_out=$(model_shell "$1"; printf .)
+  tool_out=${tool_out%.}
+  hook PostToolUse "$(payload tool PostToolUse)" >/dev/null
+}
+
+# run_allowed: runs the approved command and sets the reply.
+run_allowed() {
+  tool_out=$(model_shell "$tool_cmd"; printf .)
+  tool_out=${tool_out%.}
+  hook PostToolUse "$(payload permission PostToolUse)" >/dev/null
+  reply="Ran $tool_cmd"
+}
+
+# guardian: the rollout of the reviewer, a subagent thread in the same folder.
+guardian() {
+  writes_rollout || return 0
+  local id
+  id=$(uuid7)
+  meta "$id" "$thread" >"$(new_rollout "$id")"
+}
+
+# permission <command>: asks to run the command.
+permission() {
+  local out decision behavior key
+  tool_cmd=$1 tool_id="exec-$(uuid7)" tool_out=''
+  hook PreToolUse "$(payload permission PreToolUse)" >/dev/null
+  if out=$(hook PermissionRequest "$(payload permission PermissionRequest)"); then
+    if [ -n "$out" ] && decision=$(jq -ce '.hookSpecificOutput.decision // empty' <<<"$out" 2>/dev/null); then
+      printf '%s\t%s\0' "$thread" "$decision" >>"$state/permission-answers.log"
+      if [ "$(jq -c 'keys - ["behavior", "message"]' <<<"$decision")" != "[]" ]; then
+        echo "⚠ PermissionRequest hook failed: unsupported field in its decision"
+      else
+        behavior=$(jq -r .behavior <<<"$decision")
+        if [ "$behavior" = allow ]; then
+          run_allowed
+          return
+        elif [ "$behavior" = deny ]; then
+          reply="Denied: $(jq -r '.message // ""' <<<"$decision")"
+          return
+        fi
+      fi
+    else
+      printf '%s\t%s\0' "$thread" null >>"$state/permission-answers.log"
+    fi
+  fi
+  if [ -n "$approve" ]; then
+    guardian
+    case $tool_cmd in
+    *risky*)
+      echo "✗ Request denied for codex to run $tool_cmd"
+      reply="The reviewer refused $tool_cmd."
+      ;;
+    *) run_allowed ;;
+    esac
+    return
+  fi
+  title_action
+  printf 'Would you like to run the following command?\n  $ %s\n› 1. Yes, proceed (y)\n  2. Yes, and don'"'"'t ask again for this command (p)\n  3. No, and tell Codex what to do differently (esc)\n' "$tool_cmd"
+  IFS= read -rsn1 key
+  title_working
+  case $key in
+  y | p | 1 | 2) run_allowed ;;
+  *) reply="Denied in the terminal." ;;
+  esac
+}
+
+# interrupted: ends the turn as Escape does, with an Interrupt hook and no Stop.
+interrupted() {
+  [ -n "${slow_pid-}" ] && kill "$slow_pid" 2>/dev/null
+  slow_pid=''
+  echo "■ Conversation interrupted - tell the model what to do differently."
+  if writes_rollout; then
+    jq -nc --arg ts "$(now_utc)" --arg turn "$turn_id" \
+      '{timestamp: $ts, ordinal: 0, type: "event_msg", payload: {type: "turn_aborted", turn_id: $turn, reason: "interrupted"}}' >>"$rollout"
+  fi
+  hook Interrupt "$(payload interrupt Interrupt)" >/dev/null
+  title_idle
+}
+
+# turn <prompt>: one turn.
+turn() {
+  local key
+  prompt_text=$1 reply='' tool_cmd='' tool_id='' tool_out=''
+  [ -z "$thread_title" ] && thread_title=$(printf '%s' "$1" | head -1 | cut -c1-30)
+  title_working
+  start_thread
+  turn_id=$(uuid7)
+  hook UserPromptSubmit "$(payload startup UserPromptSubmit)" >/dev/null
+  rollout_lines 0 3
+  case $1 in
+  ask*) reply="Which database should I use, Postgres or SQLite?" ;;
+  perm\ *) permission "${1#perm }" ;;
+  run\ *)
+    if [ -n "${SB_HOME-}" ] && [ -f "$SB_HOME/${1#run }.sh" ]; then
+      tool "sh '$SB_HOME/${1#run }.sh'"
+      reply="Ran ${1#run }."
+    else
+      reply="Done: $1"
+    fi
+    ;;
+  slow\ *)
+    tool_cmd="sleep ${1#slow }" tool_id="exec-$(uuid7)"
+    hook PreToolUse "$(payload tool PreToolUse)" >/dev/null
+    sleep "${1#slow }" &
+    slow_pid=$!
+    while kill -0 "$slow_pid" 2>/dev/null; do
+      if IFS= read -rsn1 -t 1 key && [ "$key" = $'\e' ]; then
+        interrupted
+        return
+      fi
+    done
+    slow_pid='' tool_out=''
+    hook PostToolUse "$(payload tool PostToolUse)" >/dev/null
+    reply="Slept ${1#slow } s."
+    ;;
+  interrupt*)
+    tool_cmd="sleep 30" tool_id="exec-$(uuid7)"
+    hook PreToolUse "$(payload interrupt PreToolUse)" >/dev/null
+    interrupted
+    return
+    ;;
+  *) reply="Done: $1" ;;
+  esac
+  echo "• $reply"
+  rollout_lines 3 6
+  hook Stop "$(payload startup Stop)" >/dev/null
+  title_idle
+}
+
+trap '[ -n "${slow_pid-}" ] && kill "$slow_pid" 2>/dev/null; kill "${host_pid-}" 2>/dev/null; exit 143' TERM
+started='' slow_pid='' thread_title=''
+# Job control gives the child a process group of its own.
+set -m
+(exec -a codex-code-mode-host /bin/bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' codex-code-mode-host $$) &
+host_pid=$!
+set +m
+printf '%s' "$host_pid" >"$state/code-mode-host.pid"
+printf '\033[?2004h'
+title_idle
+printf '>_ OpenAI Codex (v0.172.0)\n\nmodel: %s   directory: %s\n' "$model" "$cwd"
+[ "$source" = resume ] && printf 'Resumed thread %s\n' "$thread"
+[ -n "$untrusted" ] && printf '⚠ These hooks need review before they run. Open /hooks:%s\n' "$untrusted"
+if ! project_trusted; then
+  printf 'Do you trust the contents of this directory? %s\n› 1. Yes, continue\n  2. No, quit\n' "$project"
+  IFS= read -rsn1 key
+  case $key in 1 | y) ;; *) exit 1 ;; esac
+fi
+[ -n "$prompt" ] && turn "$prompt"
+printf '› \n  ? for shortcuts\n'
+start=$'\e[200~' end=$'\e[201~' typed='' pasting=''
+while IFS= read -r line; do
+  printf '%s\n' "$line" >>"$state/codex-input.log"
+  last=${line##*"$start"}
+  if [[ $line == *"$start"* && $last != *"$end"* ]]; then pasting=1; elif [[ $line == *"$end"* ]]; then pasting=''; fi
+  line=${line//"$start"/} line=${line//"$end"/}
+  if [ -n "$pasting" ]; then
+    typed+=$line$'\n'
+    continue
+  fi
+  typed+=$line
+  [ -n "$typed" ] && turn "$typed"
+  typed=''
+  printf '› \n  ? for shortcuts\n'
+done

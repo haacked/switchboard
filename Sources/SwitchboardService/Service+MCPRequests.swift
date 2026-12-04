@@ -8,7 +8,7 @@ extension Service {
   /// The `manager-mcp-request` request: opens an `mcp` card on the Manager conversation that asked, and changes
   /// nothing. It refuses a request that could not change the conversation's servers.
   func openMCPRequest(_ args: JSON) throws -> JSON {
-    guard let id = args["session"]?.string, let session = entries[id]?.session, session.kind == .manager else {
+    guard let id = args["session"]?.string, let session = entries[id]?.session, session.kind.mayRequestMCPServers else {
       throw APIError(
         "only a Manager conversation asks for an MCP server. The user adds one with: sb manager mcp <conversation> add <server>"
       )

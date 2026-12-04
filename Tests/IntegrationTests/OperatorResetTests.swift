@@ -27,7 +27,7 @@ import Testing
     try setOperator(sbd, ["maxTurns": .number(Double(turns))])
   }
 
-  /// An operator whose turns for each text, sent with `sb operator`, have ended. Its claude still runs.
+  /// An operator whose turns for each text, sent with `sb operator background`, have ended. Its claude still runs.
   @discardableResult
   func operatorAfter(_ sbd: Instance, turns texts: [String] = ["one", "two"]) throws -> SessionSummary {
     let op = try operatorHelpers.idleOperator(sbd, texts[0])
@@ -35,9 +35,9 @@ import Testing
     return try sbd.get(op.id)
   }
 
-  /// Sends `text` with `sb operator` and waits for its reply.
+  /// Sends `text` with `sb operator background` and waits for its reply.
   func turn(_ sbd: Instance, _ id: String, _ text: String) throws {
-    try sbd.sb("operator", text)
+    try sbd.sb("operator", "background", text)
     try sbd.waitFor(id, "the operator's reply to \(text)", timeout: 30) { $0.lastReply == "Done: \(text)" }
   }
 
@@ -70,12 +70,15 @@ import Testing
       try sbd.get(op.id).claudeSessionId == op.claudeSessionId, "\(what)", sourceLocation: sourceLocation)
   }
 
-  /// An operator that had two turns with `maxTurns` 2, after its reset. Returns the operator before the reset (with
-  /// the old id), after it (with the new id), and the reset event.
+  /// An operator that had two turns, after its reset. Returns the operator before the reset (with the old id), after
+  /// it (with the new id), and the reset event. The turns run under the default limit of 20. `maxTurns` drops to 2 only
+  /// after the test reads the operator. sbd ticks on its own timer. A lower limit set before the turns could let a
+  /// tick reset the operator before the test reads its old id.
   func rotatedOperator(_ sbd: Instance) throws -> (old: SessionSummary, new: SessionSummary, reset: Event) {
-    try setMaxTurns(sbd, 2)
     let old = try operatorAfter(sbd)
+    try setMaxTurns(sbd, 2)
     let reset = try waitForReset(sbd, old.id)
+    try #require(reset.data["from"]?.string == old.claudeSessionId, "\(reset.data.text)")
     return (old, try sbd.get(old.id), reset)
   }
 
@@ -95,7 +98,6 @@ import Testing
 
     let (old, new, reset) = try rotatedOperator(sbd)
 
-    #expect(reset.data["from"]?.string == old.claudeSessionId, "\(reset.data.text)")
     #expect(reset.data["to"]?.string == new.claudeSessionId, "\(reset.data.text)")
     #expect(new.claudeSessionId != old.claudeSessionId)
   }
@@ -201,7 +203,7 @@ import Testing
     let sbd = try Instance()
     let (old, new, _) = try rotatedOperator(sbd)
 
-    try sbd.sb("operator", "three")
+    try sbd.sb("operator", "background", "three")
 
     let launched = try conversationHelpers.launch(sbd, new, after: 0)
     #expect(launched.hasPrefix("--session-id \(new.claudeSessionId) "), "\(launched)")
@@ -213,8 +215,8 @@ import Testing
 
     let (old, _, _) = try rotatedOperatorAfterTheNextTurn(sbd)
 
-    #expect(sbd.transcriptContains(old, "one"))
-    #expect(sbd.transcriptContains(old, "two"))
+    #expect(sbd.transcriptContains(old, "Done: one"))
+    #expect(sbd.transcriptContains(old, "Done: two"))
   }
 
   @Test func theNextTurnGoesToTheNewTranscriptOnly() throws {
@@ -228,9 +230,9 @@ import Testing
 
   @Test func noEventIsDeletedByTheReset() throws {
     let sbd = try Instance()
-    try setMaxTurns(sbd, 2)
     let op = try operatorAfter(sbd)
     let before = try sbd.events(op.id).map(\.id)
+    try setMaxTurns(sbd, 2)
 
     try waitForReset(sbd, op.id)
     try turn(sbd, op.id, "three")
@@ -256,7 +258,7 @@ import Testing
     let sbd = try Instance()
     _ = try rotatedOperatorAfterTheNextTurn(sbd)
 
-    let log = try decode([ChatMessage].self, sbd.sb("operator", "--log", "--json"))
+    let log = try decode([ChatMessage].self, sbd.sb("operator", "background", "--log", "--json"))
 
     #expect(log.map { "\($0.role): \($0.text)" } == ["user: three", "assistant: Done: three"])
   }
@@ -385,10 +387,10 @@ extension OperatorResetTests {
       try sbd.sb("done", s.id)
       try followThrough.waitForStatus(sbd, wait, .awaitingJudgment)
       try sbd.waitFor("the operator's turn for the question", timeout: 30) { try mainStops(sbd, op.id) > stops }
-      return { try sbd.sb("wait", "Operator", "--clear") }
+      return { try sbd.sb("wait", Manager.operatorName, "--clear") }
     case .needsYouReport:
       try reportHelpers.reported(sbd, op)
-      return { try sbd.sb("ack", "Operator") }
+      return { try sbd.sb("ack", Manager.operatorName) }
     case .messageInFlight:
       try sbd.sb("send", op.id, "lag held")
       try sbd.waitFor("the paste of the held message") { try !sbd.events(op.id, "pasting", text: "lag held").isEmpty }

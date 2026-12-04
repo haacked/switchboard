@@ -274,7 +274,11 @@ struct OptionButton: View {
   var body: some View {
     let effect = option.effect(mergeMethod: session.pr?.mergeMethod)
     Button {
-      if let onClick { onClick() } else { model.choose(session.id, ref: ref, option: number, action: option.action) }
+      if let onClick {
+        onClick()
+      } else {
+        model.choose(session.id, ref: ref, option: number, action: option.action, label: option.label)
+      }
     } label: {
       OptionCardLabel(
         mark: .go, title: option.label, description: option.detail,

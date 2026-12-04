@@ -289,8 +289,12 @@ struct HoverCardBody: View {
             if let id = content.id { Text(verbatim: id).font(.caption.monospaced()).foregroundStyle(.secondary) }
           }
         }
-        ForEach(Array(content.details.enumerated()), id: \.offset) { _, line in
-          Text(verbatim: line).lineLimit(1).truncationMode(.middle)
+        ForEach(Array(content.details.enumerated()), id: \.offset) { index, line in
+          if index == content.agentLine {
+            Text(verbatim: line).lineLimit(1).truncationMode(.middle).clickAnchor("hover-card-agent")
+          } else {
+            Text(verbatim: line).lineLimit(1).truncationMode(.middle)
+          }
         }
         .secondaryCaption()
       }
