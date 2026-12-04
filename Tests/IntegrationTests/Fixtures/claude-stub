@@ -275,6 +275,11 @@
 # arrived, with the paste markers.
 
 args=("$@")
+# `claude --version` prints a version and exits, as claude does. `sb host doctor` runs it on a host.
+if [ "${1-}" = --version ]; then
+  echo '2.1.0 (Claude Code)'
+  exit 0
+fi
 # Prints the JSON that claude -p --output-format json prints for the structured output $1, with fixed token counts
 # under the model that --model named, as claude reports them.
 # Prints the --model that the call got, or haiku without one.

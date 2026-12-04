@@ -150,7 +150,6 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   static let fallbackSeconds = 30.0
   /// How long after a command's timeout the link gives up on the answer and closes.
   static let deadlineSlack = 3.0
-  static let setupSeconds = 20.0
   /// How long a failed setup waits for the link to report a drop before the failure counts as lasting.
   static let dropGraceSeconds = 1.0
   /// The host sends SIGKILL this long after the SIGTERM of a command's timeout, in `RemoteShellProtocol`'s
@@ -363,15 +362,10 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     return true
   }
 
-  /// Prints the facts, then creates the box's folders, writes tmux.conf, points agent.sock at the connection's
-  /// agent, and copies the connection's CLAUDE_CODE_OAUTH_TOKEN to `claude-token`, or removes that file when the
-  /// connection has none. `$1` is the host's `tmux` key or empty, `$2` is the text of tmux.conf, and `$3` is the
-  /// host's `shell` key or empty. The shell that it prints is `$3` when that is an absolute path to an executable
-  /// file, empty when it is not, and $SHELL when `$3` is empty. It creates nothing under a home that
-  /// `BoxFacts.parse` refuses. It exits 1, and changes nothing, when `.sb`, `.sb/bin`, or `.sb/sessions` is a
-  /// link.
-  private static let setupScript = #"""
-    set -f
+  /// A shell function. `find_tool <name>` prints the path of the executable `<name>` in a folder of PATH, in
+  /// `~/.local/bin`, or in a usual folder for programs. For a name that holds a slash, it prints the name when that
+  /// is an executable file. It prints nothing when it finds no such file.
+  static let findTool = #"""
     find_tool() {
       case $1 in
       */*)
@@ -391,40 +385,52 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       done
       IFS=$old
     }
-    python=$(find_tool python3)
-    clock=
-    if [ -n "$python" ]; then clock=$("$python" -c 'import time; print(time.time_ns())' 2>/dev/null); fi
-    sh=$SHELL
-    if [ -n "$3" ]; then
-      sh=
-      case $3 in /*) if [ -f "$3" ] && [ -x "$3" ]; then sh=$3; fi ;; esac
-    fi
-    printf '%s\0' "$HOME" "$(find_tool "${1:-tmux}")" "$(find_tool git)" "$python" "$sh" "$(id -un)" "$LANG" "$clock"
-    case $HOME in /*) ;; *) exit 0 ;; esac
-    case $HOME in *'
-    '*) exit 0 ;; esac
-    sb=$HOME/.sb
-    for d in "$sb" "$sb/bin" "$sb/sessions"; do
-      if [ -L "$d" ]; then
-        printf '%s is a link. Switchboard keeps its files on the host in a folder that is not a link\n' "$d" >&2
-        exit 1
-      fi
-    done
-    umask 077
-    mkdir -p "$sb/bin" "$sb/sessions" && chmod 700 "$sb" "$sb/bin" "$sb/sessions" || exit 1
-    rm -f "$sb/tmux.conf.new" && printf %s "$2" >"$sb/tmux.conf.new" && mv "$sb/tmux.conf.new" "$sb/tmux.conf" || exit 1
-    if [ -n "$SSH_AUTH_SOCK" ]; then
-      ln -sfn "$SSH_AUTH_SOCK" "$sb/agent.sock" || exit 1
-    elif [ -L "$sb/agent.sock" ]; then
-      rm -f "$sb/agent.sock"
-    fi
-    t=$sb/claude-token
-    if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-      rm -f "$t.new" && printf %s "$CLAUDE_CODE_OAUTH_TOKEN" >"$t.new" && mv "$t.new" "$t" || exit 1
-    else
-      rm -f "$t" || exit 1
-    fi
+
     """#
+
+  /// Prints the facts, then creates the box's folders, writes tmux.conf, points agent.sock at the connection's
+  /// agent, and copies the connection's CLAUDE_CODE_OAUTH_TOKEN to `claude-token`, or removes that file when the
+  /// connection has none. `$1` is the host's `tmux` key or empty, `$2` is the text of tmux.conf, and `$3` is the
+  /// host's `shell` key or empty. The shell that it prints is `$3` when that is an absolute path to an executable
+  /// file, empty when it is not, and $SHELL when `$3` is empty. It creates nothing under a home that
+  /// `BoxFacts.parse` refuses. It exits 1, and changes nothing, when `.sb`, `.sb/bin`, or `.sb/sessions` is a
+  /// link.
+  private static let setupScript =
+    "set -f\n" + findTool + #"""
+      python=$(find_tool python3)
+      clock=
+      if [ -n "$python" ]; then clock=$("$python" -c 'import time; print(time.time_ns())' 2>/dev/null); fi
+      sh=$SHELL
+      if [ -n "$3" ]; then
+        sh=
+        case $3 in /*) if [ -f "$3" ] && [ -x "$3" ]; then sh=$3; fi ;; esac
+      fi
+      printf '%s\0' "$HOME" "$(find_tool "${1:-tmux}")" "$(find_tool git)" "$python" "$sh" "$(id -un)" "$LANG" "$clock"
+      case $HOME in /*) ;; *) exit 0 ;; esac
+      case $HOME in *'
+      '*) exit 0 ;; esac
+      sb=$HOME/.sb
+      for d in "$sb" "$sb/bin" "$sb/sessions"; do
+        if [ -L "$d" ]; then
+          printf '%s is a link. Switchboard keeps its files on the host in a folder that is not a link\n' "$d" >&2
+          exit 1
+        fi
+      done
+      umask 077
+      mkdir -p "$sb/bin" "$sb/sessions" && chmod 700 "$sb" "$sb/bin" "$sb/sessions" || exit 1
+      rm -f "$sb/tmux.conf.new" && printf %s "$2" >"$sb/tmux.conf.new" && mv "$sb/tmux.conf.new" "$sb/tmux.conf" || exit 1
+      if [ -n "$SSH_AUTH_SOCK" ]; then
+        ln -sfn "$SSH_AUTH_SOCK" "$sb/agent.sock" || exit 1
+      elif [ -L "$sb/agent.sock" ]; then
+        rm -f "$sb/agent.sock"
+      fi
+      t=$sb/claude-token
+      if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+        rm -f "$t.new" && printf %s "$CLAUDE_CODE_OAUTH_TOKEN" >"$t.new" && mv "$t.new" "$t" || exit 1
+      else
+        rm -f "$t" || exit 1
+      fi
+      """#
 
   /// The lines that start a remote session's `claude.sh`. `$SB_HOME/bin` goes first on PATH, so claude and its
   /// tools run the host's `sb` wrapper. A Coder box gives its Claude login, CLAUDE_CODE_OAUTH_TOKEN, only to ssh
@@ -478,7 +484,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
           "-c", Self.hookScript, "sb", facts.folder, BoxShim.source, BoxShim.settings(for: facts),
           BoxShim.wrapper(for: facts),
         ],
-        env: nil, input: nil, timeout: Self.setupSeconds)
+        env: nil, input: nil, timeout: HostTimeouts.setupScriptSeconds)
     } catch {
       throw unread("setup got no answer: \(error)")
     }
@@ -491,7 +497,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     do {
       r = try machine.run(
         "/bin/sh", ["-c", Self.setupScript, "sb", config.tmux ?? "", TerminalHost.configText, config.shell ?? ""],
-        env: nil, input: nil, timeout: Self.setupSeconds)
+        env: nil, input: nil, timeout: HostTimeouts.setupScriptSeconds)
     } catch {
       throw unread("setup got no answer: \(error)")
     }

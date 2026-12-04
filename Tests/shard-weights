@@ -69,6 +69,7 @@
 123 IntegrationTests.MCPManagerToolTests
 122 IntegrationTests.HostLiveCapTests
 121 IntegrationTests.SupacodeLockTests
+120 IntegrationTests.HostIdleTests
 119 IntegrationTests.ManagerTests
 118 IntegrationTests.GroupAccountTests
 117 IntegrationTests.ImportTests
@@ -90,6 +91,7 @@
 95 IntegrationTests.AttachmentTests
 93 IntegrationTests.SessionArtifactTests
 92 IntegrationTests.IssueTests
+90 IntegrationTests.HostSetupTests
 89 IntegrationTests.ActivityLogCommandTests
 89 IntegrationTests.MCPSessionToolTests
 87 IntegrationTests.MCPHighlightToolTests

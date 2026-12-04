@@ -318,6 +318,12 @@ public final class Service {
   let coderList = CoderList()
   /// Each hogli site's starts of its box: hogli in flight, an ask for the link, and the retry schedule.
   var boxStarts: [SiteKey: BoxStart] = [:]
+  /// The requests and jobs that use each site now. A hogli site's link stays open while any does.
+  var siteUses: [SiteKey: Int] = [:]
+  /// When each site was last in use, as `closeIdleLinks` counts use.
+  var siteActiveAt: [SiteKey: Int64] = [:]
+  /// The hogli sites whose idle link waits for a fresh read of its panes before it closes.
+  var idleReads: Set<SiteKey> = []
   /// The last answered snapshot of each site. A session reads it only on the connection that answered it.
   var remoteSnapshots: [SiteKey: Snapshot] = [:]
   /// When sbd last started or killed a pane at each site. An older snapshot can't replace the site's.
@@ -622,6 +628,8 @@ public final class Service {
       return .success(try remove(request.args, caller: caller))
     case "host-connect":
       return .success(try hostConnect(request.args))
+    case "host-setup", "host-doctor":
+      return .success(try hostChecks(request.op, request.args))
     case "manager-end":
       return .success(try managerEnd(request.args, caller: caller))
     case "cleanup":
@@ -863,6 +871,8 @@ public final class Service {
       return (id, key, site(for: session))
     }
     guard let found else { return nil }
+    let use = beginSiteUse(found.site)
+    defer { endSiteUse(use) }
     do {
       try awaitSite(found.site)
       if request.op == "screen" { return nil }
@@ -1564,6 +1574,8 @@ public final class Service {
     let site = try remoteSite(key)
     if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
     try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
+    let use = beginSiteUse(site)
+    defer { endSiteUse(use) }
     try awaitSiteToStart(site)
     var args = args
     args.path = try site.expand(args.path)
@@ -2436,6 +2448,8 @@ public final class Service {
         site: site)
       return ReleasedFiles(worktree: false)
     }
+    let use = beginSiteUse(site)
+    defer { endSiteUse(use) }
     try awaitSite(site)
     let released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
       let check = try checkBeforeRemoval(
@@ -3148,6 +3162,7 @@ public final class Service {
       superviseBoxes(now: now)
       superviseHosts(now: now)
       superviseSites(now: now)
+      closeIdleLinks(now: now)
       closeExitedShells()
       superviseCodexSessions(now: now)
       // Pauses, removals, and conversations' activity change the owners of the operator's items without an event.

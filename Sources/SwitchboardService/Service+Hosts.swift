@@ -36,10 +36,17 @@ extension Service {
     try hostSite(name).link
   }
 
+  /// The config of the host with the name. It throws for a name that config.json does not list and for an invalid
+  /// host.
+  func hostConfig(_ name: String) throws -> HostConfig {
+    if let host = config.invalidHosts[name] { throw APIError("\(name) is not usable: \(host.problem)") }
+    guard let host = config.hosts[name] else { throw APIError("no host named \(name) in \(home.config)") }
+    return host
+  }
+
   /// The site of the host with the name. It throws as `hostLink` does.
   func hostSite(_ name: String) throws -> RemoteSite {
-    if let host = config.invalidHosts[name] { throw APIError("\(name) is not usable: \(host.problem)") }
-    guard config.hosts[name] != nil else { throw APIError("no host named \(name) in \(home.config)") }
+    _ = try hostConfig(name)
     guard let site = sites.site(.host(name)) else {
       throw APIError("\(name) uses the perSession layout, which this version can't connect to")
     }

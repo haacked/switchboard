@@ -160,6 +160,8 @@ extension Service {
   private func removalCheck(_ t: RemovalTarget) throws -> ReleaseTargets {
     let sharedWith = queue.sync { sharedSession(t.session) }
     let site = self.site(for: t.session)
+    let use = beginSiteUse(site)
+    defer { endSiteUse(use) }
     try awaitSite(site)
     return try site.scoped("the removal check of \(t.session.id)") { scope in
       try checkRemoval(

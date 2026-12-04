@@ -394,7 +394,8 @@ private let otherDestination = "haacked@other.local"
     "account-move",
     "usage", "mcp",
     "hosts",
-    "host-connect", "host-disconnect", "live", "auto-mode", "open-shell", "auto-remove", "autocontinue", "snapshots",
+    "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
+    "autocontinue", "snapshots",
     "poll",
     "sources", "repos",
     "repo-add",
@@ -487,6 +488,8 @@ private let otherDestination = "haacked@other.local"
     add("host-connect", ["name": "mini"])
     add("host-disconnect", ["name": "mini"])
     add("host-disconnect", ["name": "other"])
+    add("host-setup", ["host": "mini"])
+    add("host-doctor", ["host": "mini"])
     add("live")
     add("live", ["set": 1])
     add("accounts")

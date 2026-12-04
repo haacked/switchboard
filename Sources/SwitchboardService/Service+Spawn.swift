@@ -22,6 +22,8 @@ extension Service {
     let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
     let site: any SessionSite = try host.map { try remoteSite(.host($0)) } ?? mac
+    let use = beginSiteUse(site)
+    defer { endSiteUse(use) }
     try awaitSiteToStart(site)
     let repos = host.map { config.hosts[$0]?.repos ?? [:] } ?? config.repos
     let (checkout, named) = try site.scoped("the checkout of \(spawn.repository)") { scope in

@@ -659,6 +659,8 @@ private let notRunning = [
     try sbd.waitForLink(host, .connected)
     try sbd.waitFor(s.id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: wake up" }
     let row = try hostRow(sbd)
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "claude to stop on the box") { $0.claudePid == nil }
     try stopTheBox(sbd)
     try sbd.sb("send", s.id, "and again")
     try waitForHogliRuns(sbd, gaveUp + 1)
@@ -785,5 +787,29 @@ private let notRunning = [
     let later = try kinds(sbd, s.id, after: mark)
     let up = try #require(later.firstIndex(of: "link_up"))
     #expect(!later[up...].contains("box"), "\(later)")
+  }
+
+  /// `sb host disconnect` drops the ask of `sb host connect`, so a start that ends after the disconnect leaves the
+  /// link closed.
+  @Test func aDisconnectDuringAStartKeepsTheLinkClosed() throws {
+    let sbd = try Instance.remoteHogli(box: Instance.coderWorkspace("stopped", build: 2))
+    try sbd.holdBoxTool("start")
+    try sbd.sb("host", "connect", host)
+    try waitForHogliRuns(sbd, 1)
+
+    try sbd.sb("host", "disconnect", host)
+    try sbd.openBoxGate("start")
+    try waitForBox(sbd, "running")
+    for _ in 0..<3 { try sbd.advanceClock(31_000) }
+    let deadline = Date().addingTimeInterval(Instance.timeoutScale)
+    var states: Set<String> = []
+    while Date() < deadline {
+      states.insert(try hostRow(sbd)["link"]?.string ?? "")
+      usleep(50_000)
+    }
+
+    #expect(states == ["disconnected"])
+    #expect(sbd.sshStubMasters().isEmpty, "\(sbd.sshStubMasters())")
+    #expect(sbd.hogliLog() == [defaultStart])
   }
 }

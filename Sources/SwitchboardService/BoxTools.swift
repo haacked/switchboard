@@ -8,14 +8,12 @@ public struct BoxTools: Sendable {
   var list: @Sendable () throws -> [CoderWorkspace]
   /// Runs hogli with the arguments, stdin from /dev/null, and returns how it exited.
   var start: @Sendable ([String]) throws -> CommandResult
+  /// `coder whoami`: the first line it prints, or its error when Coder has no login or can't be reached.
+  var whoami: @Sendable () throws -> String = { throw BoxTools.refusal }
 
-  static let listSeconds = 30.0
-  /// hogli waits up to 960 s for a started box's agent.
-  static let startSeconds = 1200.0
+  private static let refusal = APIError("this process runs no coder or hogli")
 
-  public static let refusing = BoxTools(
-    list: { throw APIError("this process runs no coder or hogli") },
-    start: { _ in throw APIError("this process runs no coder or hogli") })
+  public static let refusing = BoxTools(list: { throw refusal }, start: { _ in throw refusal })
 
   /// The tools that config.json's `coder` and `hogli` name. Each call finds its command again, so a tool that
   /// the user installs later is found.
@@ -24,11 +22,16 @@ public struct BoxTools: Sendable {
     let hogli = config.hogli
     return BoxTools(
       list: {
-        let r = try runCommand(try find(coder, "coder"), ["list", "-o", "json"], timeout: listSeconds)
+        let r = try runCommand(try find(coder, "coder"), ["list", "-o", "json"], timeout: HostTimeouts.coderSeconds)
         guard r.status == 0, !r.timedOut else { throw APIError("coder list failed: \(r.problem)") }
         return try CoderWorkspace.parse(Data(r.stdout.utf8))
       },
-      start: { argv in try runCommand(try find(hogli, "hogli"), argv, timeout: startSeconds) })
+      start: { argv in try runCommand(try find(hogli, "hogli"), argv, timeout: HostTimeouts.boxStartSeconds) },
+      whoami: {
+        let r = try runCommand(try find(coder, "coder"), ["whoami"], timeout: HostTimeouts.coderSeconds)
+        guard r.status == 0, !r.timedOut else { throw APIError("coder whoami failed: \(r.problem)") }
+        return oneLine(r.stdout, max: 200)
+      })
   }
 
   private static func find(_ command: String, _ name: String) throws -> String {

@@ -2,7 +2,8 @@ import Foundation
 import SwitchboardCore
 
 /// `sb host [ls]` lists the remote hosts and their ssh links. `sb host connect <host>` and
-/// `sb host disconnect <host>` open and close one link and print the host's row.
+/// `sb host disconnect <host>` open and close one link and print the host's row. `sb host setup <host>` and
+/// `sb host doctor <host>` print one line per check and exit 1 when a check fails.
 func host(_ a: Args) {
   let verb = a.positional.first ?? "ls"
   switch verb {
@@ -17,8 +18,20 @@ func host(_ a: Args) {
     guard a.positional.count > 1 else { die("host \(verb) needs a host") }
     guard let result = resultUnlessJSON(a, "host-\(verb)", ["host": .string(a.positional[1])]) else { return }
     printHosts([decode(result, as: HostStatus.self)])
+  case "setup", "doctor":
+    guard a.positional.count > 1 else { die("host \(verb) needs a host") }
+    let hostWait = (try? client.home.readConfig())?.hostWaitSeconds ?? Config().hostWaitSeconds
+    let timeout = verb == "setup" ? HostCheck.setupSeconds(hostWaitSeconds: hostWait) : HostCheck.doctorSeconds
+    let result = call("host-\(verb)", ["host": .string(a.positional[1])], timeout: timeout)
+    let checks = decode(result, as: [HostCheck].self)
+    if a.json {
+      printJSON(result)
+    } else {
+      for c in checks { print("\(c.result.rawValue) \(c.check) \(c.detail)") }
+    }
+    if checks.contains(where: \.fails) { exit(1) }
   default:
-    die("unknown host command \(verb). Use ls, connect, or disconnect")
+    die("unknown host command \(verb). Use ls, connect, disconnect, setup, or doctor")
   }
 }
 

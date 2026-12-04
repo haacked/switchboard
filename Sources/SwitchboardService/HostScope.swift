@@ -99,7 +99,7 @@ enum HostScope {
     }
     for op in [
       "import", "importable", "accounts", "account-use", "account-move", "account-add", "usage", "mcp", "hosts",
-      "host-connect",
+      "host-connect", "host-setup", "host-doctor",
       "slash-commands", "removed-ls", "manager-pin", "manager-model", "operator-model", "operator-judge",
       "item-context", "manager-mcp-request", "operator", "operator-chat",
       "operator-report", "operator-reports", "wait-approve", "wait-check", "quick-ask", "ref-details", "pause",

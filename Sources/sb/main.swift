@@ -676,7 +676,16 @@ let usage = """
     host connect <host>           open the host's ssh link and keep it open. An
                                   open link keeps a devbox running. A hogli
                                   host's stopped devbox starts first
-    host disconnect <host>        close the host's ssh link
+    host disconnect <host>        close the host's ssh link. sbd also closes a
+                                  hogli host's link after its linkIdleSeconds
+                                  with no use, so Coder can stop the devbox
+    host setup <host>             start the host's devbox, open its link,
+                                  install tmux when it is missing, set up
+                                  Switchboard there, then check the host as
+                                  doctor does
+    host doctor <host>            check the host without opening its link or
+                                  starting its devbox. Prints ok, fail, or skip
+                                  for each check and exits 1 when one fails
     repo [ls]                     list the repositories that the New Session
                                   sheet offers, most recently used first
     repo add <path>               add the repository that holds the folder. A

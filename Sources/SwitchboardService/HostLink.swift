@@ -32,8 +32,6 @@ final class HostLink: @unchecked Sendable {
   static let attemptLimitMs: Int64 = 60_000
   /// A connection that stayed up this long starts a new run of failures when it closes.
   static let stableMs: Int64 = 60_000
-  /// How long `ssh -G` and `ssh -O check` may take.
-  private static let helperSeconds = 30.0
   /// How long an attempt waits for the last ssh process to exit.
   private static let exitSeconds = 5.0
   private static let options = [
@@ -107,7 +105,7 @@ final class HostLink: @unchecked Sendable {
     let r = try runCommand(
       ssh,
       ["-T", "-O", "forward", "-R", "\(remote):\(local)", "-o", Self.controlPathOption(path), "--", destination],
-      env: environment, timeout: Self.helperSeconds)
+      env: environment, timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure("the socket forward to \(config.name)", r) }
   }
 
@@ -248,7 +246,7 @@ final class HostLink: @unchecked Sendable {
     do {
       let r = try runCommand(
         ssh, ["-T", "-O", "check", "-o", Self.controlPathOption(controlPath), "--", destination],
-        env: environment, timeout: Self.helperSeconds)
+        env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
     } catch {
       fail(attempt, "\(error)")
@@ -297,7 +295,7 @@ final class HostLink: @unchecked Sendable {
     let folder = home.sshFolder
     let r = try runCommand(
       ssh, ["-T", "-G", "-o", Self.controlPathOption("\(folder)/%C"), "--", destination], env: environment,
-      timeout: Self.helperSeconds)
+      timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure("ssh -G", r) }
     return try Self.controlSocketName(inConfig: r.stdout, sshFolder: folder) { parent in
       var opened = stat()

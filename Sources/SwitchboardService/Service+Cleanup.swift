@@ -29,6 +29,8 @@ extension Service {
     }
     defer { queue.sync { _ = removing.remove(session.id) } }
     let site = self.site(for: session)
+    let use = beginSiteUse(site)
+    defer { endSiteUse(use) }
     try awaitSite(site)
     var branchName = session.branch ?? ""
     // On a host, every check and every git command runs on one connection, and the scope's machine refuses

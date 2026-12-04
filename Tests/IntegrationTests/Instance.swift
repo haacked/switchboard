@@ -806,13 +806,14 @@ extension Instance {
   }
 
   /// A sbd with the shared hogli host `devbox` on `workspace`, the stubs as its ssh, coder, and hogli, and the
-  /// Mac's machine log on. The stubs' state lists `workspace` as `box`, or leaves it out when `box` is nil.
+  /// Mac's machine log on. The stubs' state lists `workspace` as `box`, or leaves it out when `box` is nil. With
+  /// `boxBin`, the box's shell finds the programs of `boxBin` before any other, as `remote` gives them.
   static func remoteHogli(
     workspace: String = "devbox-\(coderUser)", box: JSON? = coderWorkspace("running"),
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    startingSbd: Bool = true
+    boxBin: Bool = false, startingSbd: Bool = true
   ) throws -> Instance {
-    let sbd = try unstartedRemote(config: settings)
+    let sbd = try unstartedRemote(config: settings, boxBin: boxBin)
     try sbd.set("hosts", to: .object([hogliHostName: hogliHost(workspace, extra)].merging(more) { $1 }))
     try sbd.setCoderState(coderStateListing(box.map { [workspace: $0] } ?? [:]))
     if startingSbd { try sbd.startSbd() }

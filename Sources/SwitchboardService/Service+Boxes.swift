@@ -6,7 +6,9 @@ struct BoxStart {
   /// hogli runs for the box.
   var running = false
   /// A request that wants the link while no session waits on the site. `user`, from `sb host connect`, starts a
-  /// stopped box whatever the host's `autoStart` says and lasts until the link connects or the retries run out. `work` lasts one decision.
+  /// stopped box whatever the host's `autoStart` says and lasts until the link connects or the retries run out.
+  /// `work` lasts one decision, or to the end of the start that the decision began. `sb host disconnect` and an
+  /// idle close drop either one.
   var asked: RemoteSite.LinkReason?
   var failures = 0
   var firstFailureAt: Int64?
@@ -102,7 +104,8 @@ extension Service {
     guard start.asked != nil || !waiting.isEmpty else { return nil }
     let starts = start.asked != nil || waiting.contains(where: startsBox)
     let fact = boxFact(key, site, workspace, &start, starts: starts, now: now)
-    if start.asked == .work { start.asked = nil }
+    // A work ask lasts through the start that it began, so the start's end opens the link.
+    if start.asked == .work, !start.running { start.asked = nil }
     if let fact {
       for e in waiting.sorted(by: { $0.session.id < $1.session.id }) where e.facts.box?.value != fact {
         record(e.session.id, "box", fact.data)
@@ -203,8 +206,8 @@ extension Service {
     let now = nowMs()
     switch outcome {
     case .running:
-      start = BoxStart()
-      site.openLink(reason: .work)
+      // The ask decides whether the link opens. `sb host disconnect` during the start dropped it.
+      start = BoxStart(asked: start.asked)
     case .skipped:
       break
     case .refused(let text):
@@ -295,5 +298,93 @@ extension Service {
   func boxHoldsStart(_ id: String) -> Bool {
     guard let site = entries[id]?.session.siteKey.flatMap(sites.site) else { return false }
     return site.config.kind == .hogli && site.link.status.state != .connected
+  }
+}
+
+// MARK: Idle close
+
+/// A hogli site's link closes once nothing has used the site for the host's `linkIdleSeconds`, so Coder can stop
+/// the box. Use is a claude that may run, a session that starts or waits to start, a pending message, a tmux client
+/// on the box, and a request or a job between `beginSiteUse` and `endSiteUse`. sbd's own reads are not use.
+extension Service {
+  /// Counts a request or a job as a use of the site until `endSiteUse`. It returns the key to pass there, or nil
+  /// for this Mac. It runs off the state queue.
+  func beginSiteUse(_ site: any SessionSite) -> SiteKey? {
+    guard let key = (site as? RemoteSite)?.key else { return nil }
+    queue.sync {
+      siteUses[key, default: 0] += 1
+      siteActiveAt[key] = nowMs()
+    }
+    return key
+  }
+
+  /// Ends a use that `beginSiteUse` began. The idle time starts again from now. It runs off the state queue.
+  func endSiteUse(_ key: SiteKey?) {
+    guard let key else { return }
+    queue.sync {
+      siteUses[key, default: 1] -= 1
+      siteActiveAt[key] = nowMs()
+    }
+  }
+
+  /// Closes the link of each hogli site that has been idle for its `linkIdleSeconds`. A fresh read of the site's
+  /// panes decides first, because the tick's last read may predate a tmux client. The tick calls it.
+  func closeIdleLinks(now: Int64) {
+    for (key, site) in sites.all where site.config.kind == .hogli && !idleReads.contains(key) {
+      guard let connection = idleConnection(key, site, now: now) else { continue }
+      idleReads.insert(key)
+      DispatchQueue.global().async { [self] in
+        // Before setup runs on the connection, sbd has no tmux server on the box, so a failed read shows no work.
+        // After it ran, a failed read leaves a client unknown, and a later tick reads again.
+        let read: Snapshot?
+        let unread: Bool
+        do {
+          read = try readSnapshot(onSite: key)
+          unread = false
+        } catch {
+          read = nil
+          unread = site.facts != nil
+        }
+        queue.async { [self] in
+          idleReads.remove(key)
+          if let read { install(read, onSite: key) }
+          guard !unread, idleConnection(key, site, now: nowMs()) == connection, !(read.map(Self.showsWork) ?? false)
+          else { return }
+          boxStarts[key]?.asked = nil
+          site.link.disconnect()
+          logLine("host \(key.folder): closed the idle link")
+        }
+      }
+    }
+  }
+
+  /// The connection of the site's link when nothing has used the site for its `linkIdleSeconds`, else nil. It
+  /// restarts the idle time while the site is in use. It runs on the state queue.
+  private func idleConnection(_ key: SiteKey, _ site: RemoteSite, now: Int64) -> Int? {
+    let status = site.link.status
+    guard status.state == .connected else { return nil }
+    if siteIsInUse(key) {
+      siteActiveAt[key] = now
+      return nil
+    }
+    // A read that shows a client or a claude shows use at the time it was taken, not now. So a read from before a
+    // client left does not restart the idle time after it left.
+    if let read = remoteSnapshots[key], Self.showsWork(read) {
+      siteActiveAt[key] = max(siteActiveAt[key] ?? read.taken, read.taken)
+    }
+    let since = max(status.since, siteActiveAt[key] ?? status.since)
+    return now - since >= Int64(site.config.linkIdleSeconds) * 1000 ? status.connection : nil
+  }
+
+  private func siteIsInUse(_ key: SiteKey) -> Bool {
+    siteUses[key, default: 0] > 0
+      || entries.values.contains {
+        $0.session.siteKey == key && (waitsOnSite($0) || starting.contains($0.session.id))
+      }
+  }
+
+  /// Whether the read shows a tmux client attached to a pane or a claude running in one.
+  private static func showsWork(_ read: Snapshot) -> Bool {
+    !read.claudePids.isEmpty || read.panes.values.contains { $0.clients > 0 }
   }
 }
