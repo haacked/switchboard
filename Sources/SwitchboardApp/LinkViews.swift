@@ -60,7 +60,7 @@ struct GroupLinksLink: View {
       links.rows.isEmpty
       ? ("Add a link, such as an RFC or a design doc", "Add a link to project \(group.name)")
       : ("Show the links of this project and its sessions", "\(links.linkTitle) in project \(group.name)")
-    LanePopoverLink(
+    PopoverListButton(
       title: links.linkTitle, help: help, accessibilityLabel: label,
       identifier: "group-links-\(group.id)"
     ) {
