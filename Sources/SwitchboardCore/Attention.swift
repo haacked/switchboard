@@ -892,8 +892,10 @@ public enum Attention {
     _ session: Session, _ facts: SessionFacts, _ box: BoxFact, host: String, now: Int64,
     stateOf: (String) -> AttentionState?
   ) -> Verdict {
-    let reason = box.reason(host: host, now: now)
+    let reason = box.reason(host: host, now: now, perSession: session.box != nil)
     if box.state == .failed { return Verdict(state: .needsYou, reason: reason) }
+    // The creation of a per-session box runs before the session's first claude, so nothing waits on the user yet.
+    if session.box != nil, !session.started { return Verdict(state: .working, reason: reason) }
     var rest = facts
     rest.box = nil
     return Verdict(state: rules(session, rest, now: now, stateOf: stateOf).state, reason: reason)

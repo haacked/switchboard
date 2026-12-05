@@ -15,6 +15,10 @@ $SB_HOME/ssh-stub when sbd passes ControlPath=$SB_HOME/ssh/%C:
                       ControlPath taken adds the line `multiplexing disabled`.
   <socket name>.pid   the pid of the master that last bound the socket
   home/               the HOME of the remote command, which stands in for the box
+  homes/<workspace>/  the HOME of the remote command for coder.<workspace>
+                      when that folder exists. hogli-stub makes it when it
+                      creates the workspace, so each per-session box has its
+                      own home. Any other destination uses home/.
   refuse              while it exists, a master prints its text to stderr and
                       exits 255
   hang                while it exists, a master sleeps before it does anything
@@ -347,6 +351,10 @@ else:
     with open(pid_file + ".tmp", "w") as f:
         f.write(str(os.getpid()))
     os.replace(pid_file + ".tmp", pid_file)
+
+own_home = os.path.join(folder, "homes", destination[len("coder."):])
+if destination.startswith("coder.") and os.path.isdir(own_home):
+    box_home = own_home
 
 env = dict(os.environ)
 env["HOME"] = box_home

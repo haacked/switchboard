@@ -10,6 +10,10 @@ public struct BoxTools: Sendable {
   var start: @Sendable ([String]) throws -> CommandResult
   /// `coder whoami`: the first line it prints, or its error when Coder has no login or can't be reached.
   var whoami: @Sendable () throws -> String = { throw BoxTools.refusal }
+  /// `coder users show me -o json`: the user name of Coder's login.
+  var me: @Sendable () throws -> String = { throw BoxTools.refusal }
+  /// `coder delete <workspace> --yes`. It throws what coder printed when the delete fails.
+  var delete: @Sendable (String) throws -> Void = { _ in throw BoxTools.refusal }
 
   private static let refusal = APIError("this process runs no coder or hogli")
 
@@ -31,6 +35,20 @@ public struct BoxTools: Sendable {
         let r = try runCommand(try find(coder, "coder"), ["whoami"], timeout: HostTimeouts.coderSeconds)
         guard r.status == 0, !r.timedOut else { throw APIError("coder whoami failed: \(r.problem)") }
         return oneLine(r.stdout, max: 200)
+      },
+      me: {
+        let r = try runCommand(
+          try find(coder, "coder"), ["users", "show", "me", "-o", "json"], timeout: HostTimeouts.coderSeconds)
+        guard r.status == 0, !r.timedOut else { throw APIError("coder users show me failed: \(r.problem)") }
+        guard let name = JSON.parse(r.stdout)?["username"]?.string, !name.isEmpty else {
+          throw APIError("coder users show me printed no username")
+        }
+        return name
+      },
+      delete: { workspace in
+        let r = try runCommand(
+          try find(coder, "coder"), ["delete", workspace, "--yes"], timeout: HostTimeouts.coderDeleteSeconds)
+        guard r.status == 0, !r.timedOut else { throw APIError("coder delete \(workspace) failed: \(r.problem)") }
       })
   }
 

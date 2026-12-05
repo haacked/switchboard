@@ -1382,7 +1382,12 @@ case "rm":
   addResolveFlags(a, to: &args)
   // sbd answers the removal of a self-driving session after PostHog answers its attach and release, each up to 30 s.
   let result = call("rm", args, timeout: 180)
-  if a.json { printJSON(result) } else { print("removed \(result["removed"]?.string ?? "")") }
+  if a.json {
+    printJSON(result)
+  } else {
+    print("removed \(result["removed"]?.string ?? "")")
+    if let box = result["box"]?.string { print(box) }
+  }
 case "merge":
   merge(a)
 case "review":

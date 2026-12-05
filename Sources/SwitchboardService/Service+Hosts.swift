@@ -18,7 +18,11 @@ extension Service {
   }
 
   private func hostStatus(_ host: HostConfig, link: HostLink?) -> HostStatus {
-    guard let link else { return HostStatus(name: host.name, kind: host.kind.rawValue) }
+    guard let link else {
+      let boxes = entries.values.filter { $0.session.host == host.name && $0.session.box != nil }.count
+      return HostStatus(
+        name: host.name, kind: host.kind.rawValue, boxes: host.layout == .perSession && boxes > 0 ? boxes : nil)
+    }
     let status = link.status
     let key = SiteKey.host(host.name)
     let site = sites.site(key)
@@ -31,7 +35,7 @@ extension Service {
   }
 
   /// The host's link. It throws for a name that config.json does not list, for an invalid
-  /// host, and for a hogli host with the perSession layout.
+  /// host, and for a hogli host with the perSession layout, whose links are its boxes'.
   func hostLink(_ name: String) throws -> HostLink {
     try hostSite(name).link
   }
@@ -48,7 +52,7 @@ extension Service {
   func hostSite(_ name: String) throws -> RemoteSite {
     _ = try hostConfig(name)
     guard let site = sites.site(.host(name)) else {
-      throw APIError("\(name) uses the perSession layout, which this version can't connect to")
+      throw APIError("\(name) gives each session its own box. Open a session with `sb open`")
     }
     return site
   }

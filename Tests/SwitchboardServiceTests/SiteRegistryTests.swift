@@ -75,6 +75,31 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
     }
   }
 
+  /// A request can still use a box's site when `rm` forgets the session, so the use that ends after the removal
+  /// leaves no count and no idle time for the removed site.
+  @Test(.timeLimit(.minutes(1)))
+  func aUseThatEndsAfterTheBoxWasForgottenLeavesNothing() throws {
+    try withHostService(hosts: registryHosts) { service, _ in
+      let config = try #require(service.config.hosts["boxes"])
+      let site = service.sites.add(key: boxKey, config: config, destination: LinkBench.destination)
+      var session = Session(
+        id: "s1", name: "s1", cwd: "~/posthog", branch: "feat", claudeSessionId: "", model: nil, created: 0)
+      session.host = "boxes"
+      session.box = Box(BoxRecord(workspace: "devbox-tester-feat"))
+      try #require(session.siteKey == boxKey)
+      let use = service.beginSiteUse(site)
+
+      service.queue.sync { service.forgetBox(session) }
+      service.endSiteUse(use)
+
+      service.queue.sync {
+        #expect(service.siteUses[boxKey] == nil)
+        #expect(service.siteActiveAt[boxKey] == nil)
+      }
+      #expect(service.sites.site(boxKey) == nil)
+    }
+  }
+
   /// A removed site's link has no other owner, so an open link would keep its box running. The site takes mini's
   /// config, because a hogli site's link connects only while `coder list` shows its box running.
   @Test(.timeLimit(.minutes(1)))

@@ -111,7 +111,7 @@ extension Service {
     if !data.isEmpty { logLine("host \(host): read \(data.count) bytes of spool in \(parsed.lines.count) lines") }
     let cut = queue.sync { () -> Int in
       if recording { recordSpool(parsed.lines, from: key) }
-      let cut = spoolCut(parsed.lines, from: host)
+      let cut = spoolCut(parsed.lines, from: key.folder)
       setSpoolFloor(key, keeping: parsed.lines)
       return cut
     }
@@ -188,9 +188,10 @@ extension Service {
   }
 
   /// The count of bytes at the start of the spool that sbd may remove. A line counts only when the store
-  /// holds its id for this host and its session, or the store lists its session as one that sbd removed from
-  /// this host and sbd holds no session of that id. A store that can't answer counts as no. It runs on the
-  /// state queue.
+  /// holds its id for this site and its session, or the store lists its session as one that sbd removed from
+  /// this site and sbd holds no session of that id. `host` is the site's `SiteKey.folder`, which the store
+  /// records, so two boxes of one host never share the records. A store that can't answer counts as no. It runs on
+  /// the state queue.
   func spoolCut(_ data: Data, from host: String) -> Int { spoolCut(Spool.parse(data).lines, from: host) }
 
   /// `spoolCut` of the spool whose `Spool.parse` gave `lines`.

@@ -362,7 +362,7 @@ private struct Lifecycle {
 
   @Test(arguments: [
     ("nope", "nope"), ("typo", "typo is not usable: a hogli host with the shared layout needs a workspace"),
-    ("boxes", "perSession"),
+    ("boxes", "a session on boxes needs --branch"),
   ])
   func newRefusesAHostThatHasNoLink(host: String, message: String) throws {
     let sbd = try Instance.remote(hosts: [

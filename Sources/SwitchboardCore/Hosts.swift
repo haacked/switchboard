@@ -194,7 +194,7 @@ public struct HostConfig: Codable, Equatable, Sendable {
 public enum LinkState: String, Codable, Sendable { case disconnected, connecting, connected, unreachable }
 
 /// One row of `sb host ls`. A host with no link has no `link`, `since`, or `failures`, and only
-/// an invalid host has a `problem`. Only a shared hogli host has a `box`.
+/// an invalid host has a `problem`. Only a shared hogli host has a `box`, and only a perSession host has `boxes`.
 public struct HostStatus: Codable, Equatable, Sendable {
   public var name: String
   public var kind: String?
@@ -208,10 +208,13 @@ public struct HostStatus: Codable, Equatable, Sendable {
   /// A shared hogli host's devbox: Coder's `latest_build.status`, `absent` when `coder list` lists no such
   /// workspace, or `unread` when `coder list` failed, with its error in `error`. It is nil before sbd's first read.
   public var box: String?
+  /// A perSession host's sessions that have a box record.
+  public var boxes: Int?
 
   public init(
     name: String, kind: String? = nil, destination: String? = nil, link: LinkState? = nil, since: Int64? = nil,
-    failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil, box: String? = nil
+    failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil, box: String? = nil,
+    boxes: Int? = nil
   ) {
     self.name = name
     self.kind = kind
@@ -223,6 +226,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
     self.error = error
     self.problem = problem
     self.box = box
+    self.boxes = boxes
   }
 }
 
@@ -263,8 +267,10 @@ public struct HostCheck: Codable, Equatable, Sendable {
 /// The limits of the commands that sbd runs for a remote host. `HostCheck` adds them up, so `sb host setup` and
 /// `sb host doctor` wait as long as sbd can take.
 public enum HostTimeouts {
-  /// `coder list` and `coder whoami`.
+  /// `coder list`, `coder whoami`, and `coder users show me`.
   public static let coderSeconds = 30.0
+  /// `coder delete` waits for the workspace's delete build.
+  public static let coderDeleteSeconds = 600.0
   /// hogli waits up to 960 s for a started box's agent.
   public static let boxStartSeconds = 1200.0
   /// Each of the two scripts of the automatic setup on the host.

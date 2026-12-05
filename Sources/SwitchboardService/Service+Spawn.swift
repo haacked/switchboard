@@ -21,17 +21,24 @@ extension Service {
     // A follow-up starts on this Mac, so it takes no host from its parent.
     let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
-    let site: any SessionSite = try host.map { try remoteSite(.host($0)) } ?? mac
-    let use = beginSiteUse(site)
+    let checkout: String
+    let named: String?
+    var use: SiteKey?
     defer { endSiteUse(use) }
-    try awaitSiteToStart(site)
-    let repos = host.map { config.hosts[$0]?.repos ?? [:] } ?? config.repos
-    let (checkout, named) = try site.scoped("the checkout of \(spawn.repository)") { scope in
-      let found = try spawnCheckout(spawn.repository, repos: repos, at: scope.site)
-      if branchOrFolderTaken(found.path, spawn.branch, at: scope.site) {
-        throw APIError("branch \(spawn.branch) or its worktree folder exists for \(found.path). Name a new branch")
+    if let host, try isPerSession(host) {
+      (checkout, named) = (try boxCheckout(spawn.repository, onHost: host), spawn.repository)
+    } else {
+      let site: any SessionSite = try host.map { try remoteSite(.host($0)) } ?? mac
+      use = beginSiteUse(site)
+      try awaitSiteToStart(site)
+      let repos = host.map { config.hosts[$0]?.repos ?? [:] } ?? config.repos
+      (checkout, named) = try site.scoped("the checkout of \(spawn.repository)") { scope in
+        let found = try spawnCheckout(spawn.repository, repos: repos, at: scope.site)
+        if branchOrFolderTaken(found.path, spawn.branch, at: scope.site) {
+          throw APIError("branch \(spawn.branch) or its worktree folder exists for \(found.path). Name a new branch")
+        }
+        return found
       }
-      return found
     }
 
     guard spawn.followup else {

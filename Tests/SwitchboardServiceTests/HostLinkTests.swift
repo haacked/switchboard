@@ -1592,7 +1592,7 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
     arguments: [
       ("nohost", "no host named nohost"),
       ("typo", "typo is not usable: a hogli host with the shared layout needs a workspace"),
-      ("boxes", "boxes uses the perSession layout, which this version can't connect to"),
+      ("boxes", "boxes gives each session its own box"),
       ("local", "no host named local"),
     ])
   func theMachineOfAHostWithNoLinkThrows(name: String, message: String) throws {

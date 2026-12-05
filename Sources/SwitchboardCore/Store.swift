@@ -8,7 +8,7 @@ public struct SessionRemoval: Equatable, Sendable {
   public var name: String
   /// The open to-dos that the delete resolves.
   public var todos: [ResolvedTodo]
-  /// The host of a session on a remote host, which `removed_host_sessions` records.
+  /// The `SiteKey.folder` of a session on a remote site, which `removed_host_sessions` records.
   public var host: String?
   /// The group to save in the same transaction, with the session's artifacts added to its kept rows.
   public var group: SessionGroup?
@@ -368,7 +368,8 @@ public final class Store {
   }
 
   /// Appends a hook event that a host's shim made, and records its id for the host, in one transaction. It
-  /// returns nil, and stores nothing, when the id is already recorded, whatever host or session recorded it.
+  /// returns nil, and stores nothing, when the id is already recorded, whatever host or session recorded it. Every
+  /// `host` of the host-event tables is a site's `SiteKey.folder`: a host's name, or `<host>/<session>` for a box.
   public func append(_ event: Event, hostEvent id: HostEventID, host: String) throws -> Event? {
     try transaction {
       guard try !hasHostEvent(id) else { return nil }

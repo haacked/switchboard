@@ -94,7 +94,8 @@ extension Service {
       entry.facts.artifacts.isEmpty
       ? nil : artifactGroup(of: session).flatMap { groups[$0] }.map { keepingArtifacts(of: [entry], in: $0) }
     let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
-    return SessionRemoval(id: id, name: session.name, todos: todos, host: session.host, group: group, claim: claim)
+    return SessionRemoval(
+      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim)
   }
 
   /// Deletes a session record. It refuses unless `resolving` names exactly
@@ -126,6 +127,7 @@ extension Service {
     if let removed { markAddressedIssues(removed) }
     if let claim = record.claim { selfDrivingClaims?.releaseRemoved(claim) }
     entries[id] = nil
+    forgetBox(session)
     forgetChild(id)
     slashListings[id] = nil
     hostEvents[id] = nil

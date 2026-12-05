@@ -18,7 +18,9 @@
 328 IntegrationTests.OperatorHandoffTests
 318 IntegrationTests.LiveCapTests
 311 IntegrationTests.PauseTests
+310 IntegrationTests.PerSessionBoxTests
 300 IntegrationTests.HogliBoxTests
+300 IntegrationTests.FailedBoxDeleteTests
 290 IntegrationTests.GroupMessageTests
 272 IntegrationTests.MCPPauseToolTestsInAScope
 266 IntegrationTests.ScheduleTests

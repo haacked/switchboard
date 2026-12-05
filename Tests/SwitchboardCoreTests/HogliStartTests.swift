@@ -140,3 +140,51 @@ private let started: [HogliCase] = [
     }
   }
 }
+
+/// The output of `hogli devbox:start` that shows its `coder create` made the workspace, as `cli.py` and `coder.py`
+/// print it.
+@Suite struct HogliCreatedTests {
+  private let workspace = "devbox-tester-feat-x"
+  private let creating =
+    "Creating devbox 'devbox-tester-feat-x' (template=devbox, preset=none, region=us-east-1)...\n"
+  private let buildFailed = "\n\u{1B}[31mBuild failed. Full output:\u{1B}[0m\n"
+  private let commandError =
+    "Encountered an error running \"coder create\", see \"coder create --help\" for more information\n"
+
+  @Test func aCreateWhoseBuildSucceededShowsTheCreation() {
+    #expect(HogliStart.created(workspace, output: creating + "Created.\n"))
+  }
+
+  @Test func aCreateWhoseBuildFailedShowsTheCreation() {
+    let output =
+      creating + buildFailed + "==> ⧗ Queued\n" + commandError
+      + "error: watch build: InsufficientInstanceCapacity: no capacity\n"
+      + "\u{1B}[31mVcpuLimitExceeded: no capacity\u{1B}[0m\n"
+    #expect(HogliStart.created(workspace, output: output))
+  }
+
+  @Test func aCreateWhoseBuildWatchFailedShowsTheCreation() {
+    let output = creating + buildFailed + commandError + "error: Trace=[watch build: fetch: ]\nConnection refused\n"
+    #expect(HogliStart.created(workspace, output: output))
+  }
+
+  @Test(arguments: [
+    "Devbox 'devbox-tester-feat-x' is already running.\n",
+    "Starting devbox 'devbox-tester-feat-x'...\nerror: watch build: failed\n",
+    "\u{1B}[31m--start-app and --no-start-app only apply when a devbox is created.\u{1B}[0m\n",
+    "Creating devbox 'devbox-tester-feat-x' (template=devbox, preset=none, region=us-east-1)...\n",
+    "Creating devbox 'devbox-tester-feat-x' (template=devbox, preset=none, region=us-east-1)...\n\nBuild failed. Full output:\n"
+      + "error: Trace=[create workspace: ]\nWorkspace \"devbox-tester-feat-x\" already exists.\n",
+    "Creating devbox 'devbox-tester-feat-x' (template=devbox, preset=none, region=us-east-1)...\n\nBuild failed. Full output:\n"
+      + "error: a workspace already exists named \"devbox-tester-feat-x\"\n",
+    "Creating devbox 'devbox-tester-feat-x' (template=devbox, preset=none, region=us-east-1)...\n\nBuild failed. Full output:\n"
+      + "error: prepare build: template version is invalid\n",
+    "Created.\nCreating devbox 'devbox-tester-feat-x' (template=devbox, preset=none, region=us-east-1)...\n",
+    "Creating devbox 'devbox-tester-feat-xy' (template=devbox, preset=none, region=us-east-1)...\nCreated.\n",
+    "Creating devbox 'devbox-tester-feat' (template=devbox, preset=none, region=us-east-1)...\nCreated.\n",
+    "",
+  ])
+  func anyOtherOutputShowsNoCreation(output: String) {
+    #expect(!HogliStart.created(workspace, output: output))
+  }
+}

@@ -796,6 +796,18 @@ extension Instance {
     try writer.close()
   }
 
+  /// Lets one held run go on when a run waits at the gate, and does nothing when no run holds the FIFO open, so it
+  /// never blocks. A test calls it when the run may have ended with the sbd that started it.
+  func releaseBoxGateIfHeld(_ command: String) throws {
+    let fd = open("\(coderStubFolder)/\(command).gate", O_WRONLY | O_NONBLOCK)
+    guard fd >= 0 else {
+      if errno == ENXIO { return }
+      throw TestError(description: "open \(command).gate: errno \(errno)")
+    }
+    defer { close(fd) }
+    _ = "go\n".withCString { write(fd, $0, 3) }
+  }
+
   /// A config.json `hosts` entry for a shared hogli host whose claude is the claude stub and whose panes run
   /// /bin/sh.
   static func hogliHost(_ workspace: String = "devbox-\(coderUser)", _ extra: [String: JSON] = [:]) -> JSON {
@@ -818,6 +830,101 @@ extension Instance {
     try sbd.setCoderState(coderStateListing(box.map { [workspace: $0] } ?? [:]))
     if startingSbd { try sbd.startSbd() }
     return sbd
+  }
+}
+
+/// A hogli host with the perSession layout, which gives each session its own box. hogli-stub creates each box with
+/// its own home under `ssh-stub/homes`, and ssh-stub runs `coder.<workspace>`'s commands there. Each new box's
+/// `~/posthog` is a clone of `posthogOrigin`.
+extension Instance {
+  /// The host name that `remoteBoxes` gives its perSession host.
+  static let boxesHostName = "boxes"
+
+  /// The folder that the host's `repos` lists for PostHog/posthog, as typed.
+  static let posthogFolder = "~/posthog"
+
+  /// A branch that `posthogOrigin` holds, one commit past main.
+  static let existingBranch = "tester/existing"
+
+  /// A config.json `hosts` entry for a perSession hogli host whose claude is the claude stub, whose panes run
+  /// /bin/sh, and whose `repos` lists PostHog/posthog at `posthogFolder`.
+  static func perSessionHost(_ extra: [String: JSON] = [:]) -> JSON {
+    let host: [String: JSON] = [
+      "kind": "hogli", "layout": "perSession", "repos": ["PostHog/posthog": .string(posthogFolder)],
+      "claude": .string(stub), "shell": "/bin/sh",
+    ]
+    return .object(host.merging(extra) { $1 })
+  }
+
+  /// A sbd with the perSession host `boxes` and the stubs as its ssh, coder, and hogli. The stubs' state lists no
+  /// workspace.
+  static func remoteBoxes(
+    host extra: [String: JSON] = [:], config settings: [String: JSON] = [:], startingSbd: Bool = true
+  ) throws -> Instance {
+    let sbd = try unstartedRemote(config: settings)
+    try sbd.set("hosts", to: [boxesHostName: perSessionHost(extra)])
+    try sbd.setCoderState(coderStateListing([:]))
+    try sbd.makePosthogOrigin()
+    if startingSbd { try sbd.startSbd() }
+    return sbd
+  }
+
+  /// The bare repo that hogli-stub clones into each new box's `~/posthog`.
+  var posthogOrigin: String { "\(home.path)/posthog-origin.git" }
+
+  /// Makes `posthogOrigin` with main and `existingBranch`, and names it in the stubs' `posthog-origin` file.
+  func makePosthogOrigin() throws {
+    let seed = try Repos.create("\(home.path)/posthog-seed")
+    try git(home.path, "init", "-q", "--bare", "-b", "main", posthogOrigin)
+    try git(seed, "push", "-q", posthogOrigin, "main")
+    try Repos.commit(seed, "existing")
+    try git(seed, "push", "-q", posthogOrigin, "HEAD:refs/heads/\(Instance.existingBranch)")
+    try posthogOrigin.write(toFile: "\(coderStubFolder)/posthog-origin", atomically: true, encoding: .utf8)
+  }
+
+  /// The home of the box `workspace`, which hogli-stub makes when it creates the workspace.
+  func perSessionHome(_ workspace: String) -> String { "\(sshStubFolder)/homes/\(workspace)" }
+
+  /// The `~/.sb` of the box `workspace`.
+  func perSessionSB(_ workspace: String) -> String { "\(perSessionHome(workspace))/.sb" }
+
+  /// The box's `~/posthog`.
+  func perSessionCheckout(_ workspace: String) -> String { "\(perSessionHome(workspace))/posthog" }
+
+  /// The socket on this Mac of the box of session `id` on `host`.
+  func boxSocket(host: String = Instance.boxesHostName, session id: String) -> String {
+    "\(home.path)/hosts/\(host)/\(id)/sbd.sock"
+  }
+
+  /// Runs the box's `~/.sb/bin/sb` in that box's home, whatever its exit status, as `boxSb` does for the shared box.
+  func perSessionSb(_ workspace: String, _ args: [String], env extra: [String: String] = [:]) throws -> CommandResult {
+    let home = perSessionHome(workspace)
+    let env = ["HOME": home, "SB_HOME": "\(home)/.sb", "PATH": "/usr/local/bin:/usr/bin:/bin"].merging(extra) { $1 }
+    return try runCommand("\(home)/.sb/bin/sb", args, env: env, timeout: 60, cwd: home)
+  }
+
+  /// Runs `sb new <folder> --host <host> --branch <branch> --json` with the extra arguments, whatever its exit status.
+  func newOnBoxes(
+    _ branch: String?, folder: String = Instance.posthogFolder, host: String = Instance.boxesHostName,
+    _ more: [String] = []
+  ) throws -> CommandResult {
+    try run(
+      ["new", folder, "--host", host] + (branch.map { ["--branch", $0] } ?? []) + ["--json"] + more, timeout: 30)
+  }
+
+  /// The session's row in the store's `sessions` table.
+  func storedSession(_ id: String) throws -> JSON {
+    let r = try sqlite("SELECT json FROM sessions WHERE id = '\(id)'", "-readonly")
+    try #require(r.status == 0, "\(r.stderr)")
+    return try #require(JSON.parse(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)), "\(r.stdout)")
+  }
+
+  /// The id that the stubs' state gives the workspace, or nil when it lists none.
+  func coderId(_ name: String) -> String? { coderState()["workspaces"]?[name]?["id"]?.string }
+
+  /// The workspaces that each `coder delete` named, oldest first.
+  func coderDeletes() -> [String] {
+    coderLog().filter { $0.first == "delete" }.compactMap { $0.dropFirst().first { $0 != "--yes" } }
   }
 }
 

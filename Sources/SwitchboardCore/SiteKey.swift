@@ -24,6 +24,9 @@ public enum SiteKey: Hashable, Sendable {
 }
 
 extension Session {
-  /// The key of the site that the session runs at, or nil for this Mac.
-  public var siteKey: SiteKey? { host.map(SiteKey.host) }
+  /// The key of the site that the session runs at, or nil for this Mac. A session with a box record runs at its own
+  /// box.
+  public var siteKey: SiteKey? {
+    host.map { box == nil ? .host($0) : .box(host: $0, session: id) }
+  }
 }

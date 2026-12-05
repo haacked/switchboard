@@ -92,7 +92,7 @@ extension Service {
   }
 
   /// Queues a start of the session's claude behind its site's other starts.
-  private func queueStart(_ id: String, trigger: LaunchTrigger) {
+  func queueStart(_ id: String, trigger: LaunchTrigger) {
     let host = entries[id]?.session.host
     if entries[id]?.queuedSince == nil {
       entries[id]?.queuedSince = nowMs()

@@ -320,7 +320,7 @@ private func withoutSince(_ value: JSON) -> JSON {
     #expect(invalid.status == 1)
     #expect(invalid.stderr.contains("typo is not usable: \(workspaceProblem)"))
     #expect(perSession.status == 1)
-    #expect(perSession.stderr.contains("boxes uses the perSession layout, which this version can't connect to"))
+    #expect(perSession.stderr.contains("boxes gives each session its own box. Open a session with `sb open`"))
     #expect(noName.status != 0)
     #expect(sbd.sshStubLog.isEmpty)
     #expect(try sbd.hosts().compactMap(\.link) == [.disconnected, .disconnected])

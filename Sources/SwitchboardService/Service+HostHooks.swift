@@ -172,7 +172,7 @@ extension Service {
     // A recorded id may be forgotten only when a read of the host's spool showed that its line is gone. sbd
     // knows what the spool holds only for a host whose spool a reconcile of this sbd read.
     for (key, floor) in spoolFloors {
-      logFailure("host \(key.folder)") { try store.pruneHostEvents(host: key.host, nowNs: clock, keeping: floor) }
+      logFailure("host \(key.folder)") { try store.pruneHostEvents(host: key.folder, nowNs: clock, keeping: floor) }
     }
   }
 }

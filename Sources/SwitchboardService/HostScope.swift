@@ -142,6 +142,8 @@ enum HostScope {
 
   static func notOnHost(_ host: String) -> APIError { APIError("that session is not on \(host)") }
 
+  static let boxCreates = APIError("a session on a per-session box can't start sessions. Start them from the Mac")
+
   /// The request with each session reference replaced by the exact id of a session at site `key`, and the `host`
   /// of `new` and `spawn` set to the site's host. It throws for an op that `rules` doesn't name, for arguments
   /// that aren't an object, for a key outside the op's rule, and for a reference that names no single session at
@@ -152,6 +154,8 @@ enum HostScope {
     guard let rule = rules[op] else {
       throw APIError("\(op) can't run from \(host)\(refused[op].map { ": \($0)" } ?? "")")
     }
+    // A child would get a billed box of its own, which its parent's box could not see.
+    if rule.creates, case .box = key { throw boxCreates }
     guard var args = request.args.object else { throw APIError("\(op) from \(host) takes an object of arguments") }
     let unread = Set(args.keys).subtracting(rule.keys)
     guard unread.isEmpty else {

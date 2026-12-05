@@ -69,7 +69,8 @@ extension Service {
   /// the link's current connection and the reconcile finished on that connection.
   private func snapshot(of id: String) -> Snapshot? {
     guard let key = entries[id]?.session.siteKey else { return mac.snapshot }
-    guard let read = remoteSnapshots[key], let connection = read.connection,
+    // A box stays unread until its creation checked out the branch, so nothing starts claude or pastes before.
+    guard boxCreations[id] == nil, let read = remoteSnapshots[key], let connection = read.connection,
       sites.site(key)?.facts?.epoch == connection, reconciledOn[key] == connection
     else { return nil }
     return read
@@ -80,7 +81,10 @@ extension Service {
 
   /// Throws why sbd can't read the session's host when the session's claude state is unknown.
   func requireRead(_ id: String) throws {
-    guard isUnread(id), let host = entries[id]?.session.host else { return }
+    guard isUnread(id), let session = entries[id]?.session, let host = session.host else { return }
+    if boxCreations[id] != nil, let box = session.box {
+      throw HostUnread(hostName: host, why: "sbd is creating \(box.workspace)")
+    }
     try site(of: id).requireReady()
     throw HostUnread(hostName: host, why: "it has not answered a read of its panes yet")
   }
@@ -168,18 +172,26 @@ extension Service {
   /// running throws the box's reason at once and does not start the box. It runs off the state queue.
   func awaitSite(_ site: any SessionSite) throws {
     if let remote = site as? RemoteSite {
-      if let hold = try boxHold(remote, starts: false) {
-        throw HostUnread(hostName: remote.config.name, why: hold.refusal(host: remote.config.name, now: nowMs()))
+      if let why = queue.sync(execute: { boxCreationRefusal(remote.key) }) {
+        throw HostUnread(hostName: remote.config.name, why: why)
       }
-      try remote.awaitReady(seconds: config.hostWaitSeconds)
-      // A site reconciled on this connection skips the site's queue, so a request never waits behind a spool cut.
-      if let reconciles = sites.queue(remote.key),
-        !queue.sync(execute: { isReconciled(remote.key, on: remote.facts?.epoch) })
-      {
-        try reconciles.sync { try reconcile(remote.key) }
-      }
+      try awaitRemoteSite(remote)
     } else {
       try site.requireReady()
+    }
+  }
+
+  /// `awaitSite` for a remote site, which the creation of a per-session box also calls. It runs off the state queue.
+  func awaitRemoteSite(_ remote: RemoteSite) throws {
+    if let hold = try boxHold(remote, starts: false) {
+      throw HostUnread(hostName: remote.config.name, why: hold.refusal(host: remote.config.name, now: nowMs()))
+    }
+    try remote.awaitReady(seconds: config.hostWaitSeconds)
+    // A site reconciled on this connection skips the site's queue, so a request never waits behind a spool cut.
+    if let reconciles = sites.queue(remote.key),
+      !queue.sync(execute: { isReconciled(remote.key, on: remote.facts?.epoch) })
+    {
+      try reconciles.sync { try reconcile(remote.key) }
     }
   }
 
@@ -206,7 +218,8 @@ extension Service {
   /// host has a started session. Both run off the state queue, one at a time per host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
-    for e in entries.values {
+    // A box that sbd deleted has no site, and its session's box event says why.
+    for e in entries.values where e.session.box?.deletedAt == nil {
       if let key = e.session.siteKey { atSites[key, default: []].append(e) }
     }
     let known = sites.all
@@ -216,7 +229,9 @@ extension Service {
     for (key, site) in known {
       let sessions = atSites[key] ?? []
       let status = site.link.status
-      if status.state == .disconnected, sessions.contains(where: { mayRunClaude($0) || !$0.pending.isEmpty }) {
+      if status.state == .disconnected, !creationEnded(key),
+        sessions.contains(where: { mayRunClaude($0) || !$0.pending.isEmpty })
+      {
         site.openLink(reason: .work)
       }
       // One read of the status decides both, so the reason below is the one of the state that was judged.

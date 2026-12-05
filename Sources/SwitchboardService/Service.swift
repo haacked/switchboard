@@ -318,6 +318,10 @@ public final class Service {
   let coderList = CoderList()
   /// Each hogli site's starts of its box: hogli in flight, an ask for the link, and the retry schedule.
   var boxStarts: [SiteKey: BoxStart] = [:]
+  /// The creation of each per-session box, by session id, from `sb new` until the box's branch is checked out.
+  var boxCreations: [String: BoxCreation] = [:]
+  /// The user name of Coder's login, which sbd reads once per run.
+  var coderUser: String?
   /// The requests and jobs that use each site now. A hogli site's link stays open while any does.
   var siteUses: [SiteKey: Int] = [:]
   /// When each site was last in use, as `closeIdleLinks` counts use.
@@ -490,6 +494,7 @@ public final class Service {
       entries[session.id] = e
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
+    resumeBoxSessions()
     for r in try store.removedSessions() { removedNames[r.id] = r.name }
     for s in try store.claudeSessions() { remembered[s.id] = s }
     for g in try store.groups() { groups[g.id] = g }
@@ -1157,7 +1162,7 @@ public final class Service {
     let event: Event
     if let stamp {
       let stored = try store.append(
-        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.host)
+        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
       lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
@@ -1571,31 +1576,44 @@ public final class Service {
     configure: (inout Session) -> Void
   ) throws -> SessionSummary {
     let key = SiteKey.host(host)
-    let site = try remoteSite(key)
-    if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
-    try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
-    let use = beginSiteUse(site)
-    defer { endSiteUse(use) }
-    try awaitSiteToStart(site)
     var args = args
-    args.path = try site.expand(args.path)
-    guard args.path.hasPrefix("/") else {
-      throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
+    var folder: (cwd: String, branch: String?, repo: String?)
+    var read: Snapshot?
+    var box: BoxRecord?
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    // A SessionSummary takes kilobytes of a debug build's stack, so both paths share the one create below.
+    if try isPerSession(host) {
+      box = try newBoxRecord(args, onHost: host)
+      folder = (cwd: args.path, branch: args.branch, repo: nil)
+    } else {
+      let site = try remoteSite(key)
+      if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
+      try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
+      use = beginSiteUse(site)
+      try awaitSiteToStart(site)
+      args.path = try site.expand(args.path)
+      guard args.path.hasPrefix("/") else {
+        throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
+      }
+      args.branch = branch(of: args, repo: args.path, at: site)
+      try refuseReservedName(args.name ?? args.branch)
+      do {
+        folder = try prepareFolder(args, at: site)
+      } catch {
+        // A check that got no answer reads as a missing folder. The host's own reason replaces that.
+        try site.requireReady()
+        throw error
+      }
+      read = try readSnapshot(onSite: key)
     }
-    args.branch = branch(of: args, repo: args.path, at: site)
-    try refuseReservedName(args.name ?? args.branch)
-    let folder: (cwd: String, branch: String?, repo: String?)
-    do {
-      folder = try prepareFolder(args, at: site)
-    } catch {
-      // A check that got no answer reads as a missing folder. The host's own reason replaces that.
-      try site.requireReady()
-      throw error
-    }
-    let read = try readSnapshot(onSite: key)
     return try queue.sync {
-      install(read, onSite: key)
-      let summary = try create(args, folder, origin: origin, configure: configure)
+      if let box {
+        try refuseTakenBox(box.workspace)
+      } else if let read {
+        install(read, onSite: key)
+      }
+      let summary = try create(args, folder, origin: origin, box: box, configure: configure)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       return summary
     }
@@ -1603,7 +1621,7 @@ public final class Service {
 
   /// A session with only the parent and the group of a new session, for the checks that run before its folder
   /// exists. It runs on the state queue.
-  private func probeSession(parent: String?, group: String?) throws -> Session {
+  func probeSession(parent: String?, group: String?) throws -> Session {
     var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
     probe.parent = parent.flatMap { try? lookup(["session": .string($0)]) }
     probe.group = try groupOfNew(group, parent: probe.parent)
@@ -1649,10 +1667,11 @@ public final class Service {
   }
 
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
-  /// on h, which this checks in the state queue block that saves the record.
+  /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
+  /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
   func create(
     _ args: NewSession, _ folder: (cwd: String, branch: String?, repo: String?), origin: RequestOrigin = .mac,
-    configure: (inout Session) -> Void = { _ in }
+    box: BoxRecord? = nil, configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let id = newSessionID()
     var session = Session(
@@ -1668,6 +1687,7 @@ public final class Service {
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)
     session.host = args.host
+    session.box = box.map(Box.init)
     session.issue = args.issue
     configure(&session)
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
@@ -1678,8 +1698,9 @@ public final class Service {
     if let host = session.host {
       guard session.kind == .work else { throw APIError("the Manager and a chat run on this Mac, not on \(host)") }
       try refuseGroup(of: session, onHost: host)
-      // The host's site is ready before the record is saved, so a host that dropped leaves no session behind.
-      try site(for: session).requireReady()
+      // The host's site is ready before the record is saved, so a host that dropped leaves no session behind. A box
+      // doesn't exist yet.
+      if box == nil { try site(for: session).requireReady() }
     } else {
       // After `configure`, which sets a chat's group. `configure` may also set an account folder that no name resolves.
       let account = try accountForNew(named: args.account, parent: session.parent, for: session)
@@ -1697,10 +1718,14 @@ public final class Service {
       record(parent, "child", ["child": .string(id)])
     }
     if session.kind.isConversation { recordRead(id, 0) }
-    if session.shellClosed != true {
-      try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
+    if session.box != nil {
+      try beginBoxCreation(id, prompt: args.prompt)
+    } else {
+      if session.shellClosed != true {
+        try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
+      }
+      try launch(id, prompt: args.prompt, trigger: .create)
     }
-    try launch(id, prompt: args.prompt, trigger: .create)
     return summary(id)
   }
 
@@ -2411,10 +2436,12 @@ public final class Service {
       if let kept = released.keptMessage(queue.sync { mention(id) }, remoteBranch: removesRemoteBranch) {
         throw APIError(kept)
       }
-      return [
+      var answer: [String: JSON] = [
         "removed": .string(id), "worktree_removed": .bool(released.worktree),
         "branch_removed": .bool(released.branch), "remote_branch_removed": .bool(released.remoteBranch),
       ]
+      if let box = released.box { answer["box"] = .string(box) }
+      return .object(answer)
     } catch var error as OpenTodoError {
       error.flags = flags
       throw error
@@ -2441,6 +2468,12 @@ public final class Service {
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
     let entry = try removalEntry(id, resolving: resolving, for: runner)
+    if entry.session.box != nil {
+      if let released = try removeUnfinishedBox(entry, resolving: resolving, for: runner, worktree: worktree) {
+        return released
+      }
+      if worktree { throw APIError("deleting a per-session box comes in a later change. Run `sb rm \(id)` to keep it") }
+    }
     let site = self.site(for: entry.session)
     if site is UnlistedSite {
       _ = try removeFromUnlistedHost(
@@ -2451,7 +2484,7 @@ public final class Service {
     let use = beginSiteUse(site)
     defer { endSiteUse(use) }
     try awaitSite(site)
-    let released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
+    var released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
       let check = try checkBeforeRemoval(
         entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
       let stopped = try stopAndCheckAgain(
@@ -2464,6 +2497,9 @@ public final class Service {
     try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
     // The removal answers after PostHog answers the release of the session's claim.
     if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
+    if let box = entry.session.box?.workspace, entry.session.box?.deletedAt == nil {
+      released.box = "Kept \(box). Delete it with `coder delete \(box) --yes` once you no longer need it."
+    }
     return released
   }
 
@@ -2584,6 +2620,8 @@ public final class Service {
     var remoteBranch = false
     var keptBranch: (name: String, error: any Error)?
     var keptRemoteBranch: (any Error)?
+    /// What the removal did with the session's per-session box, as one line for the user, or nil.
+    var box: String?
 
     /// The sentence that names the branch or remote branch that stayed after
     /// the session's removal, or nil when none stayed. `mention` names the
@@ -3160,6 +3198,7 @@ public final class Service {
       let now = nowMs()
       superviseMCPServers(now: now)
       superviseBoxes(now: now)
+      superviseBoxCreations(now: now)
       superviseHosts(now: now)
       superviseSites(now: now)
       closeIdleLinks(now: now)
@@ -3410,6 +3449,7 @@ public final class Service {
       out.host = key.host
       out.link = sites.link(key)?.status.state
       if let error = sites.site(key)?.setupError { out.reason = error }
+      out.box = s.box?.workspace
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal

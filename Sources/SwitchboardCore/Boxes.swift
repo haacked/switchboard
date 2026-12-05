@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One workspace of `coder list -o json`.
@@ -98,6 +99,23 @@ public enum HogliStart {
     stripTerminalCodes(output).split(whereSeparator: \.isNewline)
       .map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
   }
+
+  /// Whether hogli's output shows that its run created `workspace`. `devbox:start` prints "Creating devbox '<name>' ("
+  /// only when its own read of Coder found no such workspace, and then runs `coder create`. After that line, either
+  /// hogli's "Created." or coder's "watch build:" error shows that the create call made the workspace. coder reaches
+  /// "watch build" only after coderd created the workspace, and hogli prints coder's output when the build fails. A
+  /// create that coderd refused, such as one that lost a race for the name, prints neither.
+  public static func created(_ workspace: String, output: String) -> Bool {
+    let lines = stripTerminalCodes(output).split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+    guard let creating = lines.firstIndex(where: { $0.hasPrefix("Creating devbox '\(workspace)' (") }) else {
+      return false
+    }
+    // coder prints an API error of the watch as "error: Trace=[watch build: …]".
+    return lines[(creating + 1)...].contains {
+      $0 == "Created." || ($0.hasPrefix("error: ") && $0.contains("watch build: "))
+    }
+  }
 }
 
 /// When sbd starts a box again after a failed start: 5 minutes after the first failure, 10 after the second,
@@ -109,6 +127,117 @@ public enum BoxStartSchedule {
   public static func next(failures: Int, firstFailureAt: Int64, now: Int64) -> Int64? {
     guard now - firstFailureAt < 60 * minute else { return nil }
     return now + (failures <= 1 ? 5 : failures == 2 ? 10 : 20) * minute
+  }
+}
+
+/// hogli's `label_budget` and `derive_label` (`worktree.py`): the label of the devbox that a branch gets, which keeps
+/// the workspace's name within Coder's 32 characters.
+public enum BoxLabel {
+  private static let nameLimit = 32
+  private static let hashLength = 4
+  private static let euRegion = "eu-central-1"
+
+  /// The label of the devbox that `owner` gets for `branch` in `region`. It drops a `worktree-`, `worktree/`, and
+  /// `<owner>/` prefix in that order, lowercases, and replaces each run of characters other than a to z and 0 to 9
+  /// with one -. A label that is empty, too long, or reads as the region gets the first 4 hex digits of the branch's
+  /// SHA-256, after as much of it as fits. It throws when the owner's name leaves room for fewer than 4 characters.
+  public static func derive(branch: String, owner: String, region: String) throws -> String {
+    let budget =
+      nameLimit - "devbox-\(owner)-".unicodeScalars.count - (region == euRegion ? "-eu".unicodeScalars.count : 0)
+    guard budget >= hashLength else {
+      throw APIError(
+        "the Coder user name \(owner) leaves room for \(max(budget, 0)) characters of a devbox label, and a label "
+          + "needs \(hashLength)")
+    }
+    var lowered = Array(branch.lowercased().unicodeScalars)
+    for prefix in ["worktree-", "worktree/", "\(owner.lowercased())/"].map({ Array($0.unicodeScalars) }) {
+      if lowered.count > prefix.count, lowered.starts(with: prefix) { lowered.removeFirst(prefix.count) }
+    }
+    var slug = ""
+    var inRun = false
+    for scalar in lowered {
+      if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+        slug.unicodeScalars.append(scalar)
+        inRun = false
+      } else if !inRun {
+        slug.append("-")
+        inRun = true
+      }
+    }
+    slug = slug.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    let reserved = slug == "eu" || slug.hasSuffix("-eu")
+    if !slug.isEmpty, slug.count <= budget, !reserved { return slug }
+    let digest = SHA256.hash(data: Data(branch.utf8)).map { String(format: "%02x", $0) }.joined().prefix(hashLength)
+    let stemLength = budget - hashLength - 1
+    var stem = stemLength > 0 ? String(slug.prefix(stemLength)) : ""
+    while stem.hasSuffix("-") { stem.removeLast() }
+    return stem.isEmpty ? String(digest) : "\(stem)-\(digest)"
+  }
+
+  /// The name of the workspace with the label: `devbox-<owner>-<label>`, with `-eu` in eu-central-1.
+  public static func workspace(label: String, owner: String, region: String) -> String {
+    "devbox-\(owner)-\(label)\(region == euRegion ? "-eu" : "")"
+  }
+}
+
+/// The devbox that a perSession host made for one session. A session that an older sbd stored has none.
+public struct BoxRecord: Codable, Equatable, Sendable {
+  public var workspace: String
+  /// Coder's id of the workspace. sbd sets it only when `coder list` lacked the workspace's name before sbd created
+  /// it, so a record without one means that sbd did not create a workspace for the session.
+  public var id: String?
+  /// True once sbd read the workspace running with an agent. Such a box may hold work.
+  public var ran: Bool
+  /// The failed creations of the box, which `BoxStartSchedule` reads.
+  public var failures: Int
+  public var firstFailureAt: Int64?
+  /// When the creation's next attempt runs, or nil while none waits. A restart keeps it.
+  public var retryAt: Int64?
+  /// When sbd deleted the workspace.
+  public var deletedAt: Int64?
+
+  public init(
+    workspace: String, id: String? = nil, ran: Bool = false, failures: Int = 0, firstFailureAt: Int64? = nil,
+    retryAt: Int64? = nil, deletedAt: Int64? = nil
+  ) {
+    self.workspace = workspace
+    self.id = id
+    self.ran = ran
+    self.failures = failures
+    self.firstFailureAt = firstFailureAt
+    self.retryAt = retryAt
+    self.deletedAt = deletedAt
+  }
+}
+
+/// The rule for deleting a per-session workspace that failed at its creation, without the checks that show a box
+/// holds no work. Coder lists no earlier builds, so only a failed build 1 shows that no build succeeded.
+public enum FailedBoxDelete {
+  /// Why sbd may not delete the record's workspace, or nil when it may. It also returns nil when `listed` lacks the
+  /// workspace, which is then already gone. `listed` is a fresh read of `coder list` that exited 0 and parsed. sbd
+  /// may delete only when no hogli run for the box is in flight and the workspace is listed under the record's name
+  /// with the record's id, at build 1, failed on a start, with no agent, and sbd never read it running.
+  public static func refusal(record: BoxRecord, listed: [CoderWorkspace], hogliRunning: Bool) -> String? {
+    let name = record.workspace
+    if hogliRunning { return "hogli runs for \(name)" }
+    if let id = record.id, let other = listed.first(where: { $0.id == id && $0.name != name }) {
+      return "coder list shows the id of \(name) on \(other.name)"
+    }
+    guard let workspace = listed.first(where: { $0.name == name }) else { return nil }
+    guard let id = record.id else { return "sbd didn't create \(name) for this session" }
+    if workspace.id != id { return "coder list shows \(name) with an id other than the one sbd recorded" }
+    if record.ran { return "sbd saw \(name) run" }
+    if workspace.buildNumber != 1 { return "coder list shows \(name) at build \(workspace.buildNumber)" }
+    if workspace.status != "failed" { return "coder list shows \(name) as \(workspace.status)" }
+    if workspace.transition != "start" { return "the last build of \(name) was a \(workspace.transition)" }
+    if !workspace.agents.isEmpty { return "coder list shows an agent on \(name)" }
+    return nil
+  }
+
+  /// The line of a workspace that sbd kept because `refusal` says it can't show that the workspace never ran.
+  public static func kept(_ workspace: String, because refusal: String) -> String {
+    "\(refusal). sbd can't show that \(workspace) never ran, so it kept it. Check it and delete it with "
+      + "`coder delete \(workspace) --yes`"
   }
 }
 
@@ -167,8 +296,9 @@ public struct BoxFact: Codable, Equatable, Sendable {
     status == "absent" ? "coder list lists no workspace \(workspace)" : "coder list shows \(workspace) as \(status)"
   }
 
-  /// The session's reason line while the fact holds. `host` is the host's name in config.json.
-  public func reason(host: String, now: Int64) -> String {
+  /// The session's reason line while the fact holds. `host` is the host's name in config.json. A failed box of a
+  /// perSession host has no `sb host connect` to try again with, so its line is the failure alone.
+  public func reason(host: String, now: Int64, perSession: Bool = false) -> String {
     let failure = "\(workspace) didn't start: \(error ?? "no error text")"
     let text: String
     switch state {
@@ -182,7 +312,8 @@ public struct BoxFact: Codable, Equatable, Sendable {
     case .retrying:
       let at = retryAt.map { SnoozePresets.shortTime(until: $0, now: now, zone: .current) } ?? "a later tick"
       text = "\(failure). Tries again at \(at)"
-    case .failed: text = fix(host: host) ?? "\(failure). Run `sb host connect \(host)` to try again."
+    case .failed:
+      text = perSession ? failure : fix(host: host) ?? "\(failure). Run `sb host connect \(host)` to try again."
     }
     return oneLine(stripTerminalCodes(text), max: 300)
   }

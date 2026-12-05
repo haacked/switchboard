@@ -14,12 +14,17 @@ public enum HostServer {
   /// because its hooks could not reach sbd.
   public static func start(service: Service) {
     for (key, site) in service.sites.all.sorted(by: { $0.key.folder < $1.key.folder }) {
-      do {
-        try listen(service: service, key: key).run()
-      } catch {
-        logLine("host \(key.folder): \(error)")
-        site.listenerProblem = "\(error)"
-      }
+      serve(service: service, key: key, site: site)
+    }
+  }
+
+  /// Starts the listener of one site. A socket that can't listen becomes the site's setup error.
+  static func serve(service: Service, key: SiteKey, site: RemoteSite) {
+    do {
+      try listen(service: service, key: key).run()
+    } catch {
+      logLine("host \(key.folder): \(error)")
+      site.listenerProblem = "\(error)"
     }
   }
 

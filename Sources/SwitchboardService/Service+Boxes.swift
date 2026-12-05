@@ -32,8 +32,10 @@ struct BoxStart {
 /// box with `hogli devbox:start`. A hogli site's link connects only while a fresh read shows the box running, so ssh
 /// never starts a box. The state here runs on the state queue, and coder and hogli run off it.
 extension Service {
-  /// The sites whose box sbd reads and starts.
-  private var hogliSites: [SiteKey: RemoteSite] { sites.all.filter { $0.value.config.kind == .hogli } }
+  /// The sites whose box sbd reads and starts. A box whose creation has not finished is the creation's.
+  private var hogliSites: [SiteKey: RemoteSite] {
+    sites.all.filter { $0.value.config.kind == .hogli && !creationOwns($0.key) }
+  }
 
   /// Whether a message waits for the session or its start is queued. Only these sessions start the box.
   private func startsBox(_ e: Entry) -> Bool { !e.pending.isEmpty || e.queuedSince != nil }
@@ -90,7 +92,7 @@ extension Service {
   /// the link, and while no read can say what the box does.
   @discardableResult
   func superviseBox(_ key: SiteKey, _ site: RemoteSite, now: Int64) -> BoxFact? {
-    guard let workspace = site.config.workspace else { return nil }
+    guard let workspace = site.config.workspace, !creationOwns(key) else { return nil }
     var start = boxStarts[key] ?? BoxStart()
     defer { boxStarts[key] = start }
     let state = site.link.status.state
@@ -322,6 +324,12 @@ extension Service {
   func endSiteUse(_ key: SiteKey?) {
     guard let key else { return }
     queue.sync {
+      // A removal can take a box's site out of the registry while a request still uses it.
+      guard sites.site(key) != nil else {
+        siteUses[key] = nil
+        siteActiveAt[key] = nil
+        return
+      }
       siteUses[key, default: 1] -= 1
       siteActiveAt[key] = nowMs()
     }
