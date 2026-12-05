@@ -22,7 +22,8 @@ extension Service {
   func resetConversation(_ id: String, now: Int64, viewBlocks: Bool, due: (Entry) -> Bool) {
     guard let e = entries[id], e.session.host == nil, e.facts.turnsSinceReset > 0,
       ConversationReset.blocker(waits: e.session.waits ?? [], facts: e.facts) == nil,
-      canTakeNotice(e, now: now), e.pending.isEmpty, e.mcpRelaunch == nil, e.resumeLaunch == nil
+      canTakeNotice(e, now: now), e.pending.isEmpty, e.mcpRelaunch == nil, e.resumeLaunch == nil,
+      e.facts.codeModeRetry == nil
     else { return }
     guard due(e) else { return }
     switch claudeState(id) {

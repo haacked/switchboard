@@ -362,15 +362,20 @@ extension Service {
     do { try stop(id, reason: "paused") } catch { logLine("can't stop paused \(id): \(error)") }
   }
 
-  private func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
+  func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
     guard !e.facts.hookSinceLaunch,
       // `closeTrust` puts the prompt back when a trust card is open.
       e.facts.trustCard == nil,
       let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
       !e.pending.contains(where: { $0.text == prompt })
     else { return }
+    // The held message keeps the author and the send details of the prompt's own `sent` event.
+    let sent = launchSent(id, e.launchSent, text: prompt)
+    var extra: [String: JSON] = ["held": true]
+    if sent?.data["runHere"]?.bool == true { extra["runHere"] = true }
+    let by = sent?.data["by"]?.string.flatMap(MessageAuthor.init(rawValue:)) ?? .you
     logFailure("can't hold the launch prompt of paused \(id)") {
-      try queueFirst(id, prompt, by: .you, from: nil, extra: ["held": true])
+      try queueFirst(id, prompt, by: by, from: sent?.data["from"]?.string, extra: extra)
     }
   }
 

@@ -119,6 +119,10 @@ public final class Service {
     var skillBypass: SkillBypass?
     /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
     var codeModeChecked: Int64?
+    /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
+    /// claude never read goes back to the queue with that event's send details. A restart of sbd forgets it, as it
+    /// forgets the `sent` event of each queued message.
+    var launchSent: Int64?
 
     var dialogs = DialogWatch()
   }
@@ -147,6 +151,20 @@ public final class Service {
     }
     guard !e.pending.isEmpty else { return false }
     return e.queuedSince != nil || Pause.blocker(e.session) != nil || claudeState(e.session.id) != .stopped
+  }
+
+  /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
+  /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
+  /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
+  /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
+  /// resume, and a start that the live cap queued waits for its slot.
+  func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
+    guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+      return nil
+    }
+    if let retry = e.facts.codeModeRetry { return retry }
+    guard !e.pending.isEmpty, e.facts.startedSinceLaunch || e.resumeLaunch != nil else { return nil }
+    return e.resumeLaunch ?? .pending
   }
 
   /// How long a message counts as in flight without its UserPromptSubmit.
@@ -1783,13 +1801,22 @@ public final class Service {
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
   }
 
+  /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
+  /// replaces the dead pane. It ends an open trust card and reads the pane for a Code Mode refusal, as the tick does.
+  /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
+  func settleExitedLaunch(_ id: String) {
+    guard claudeState(id) == .stopped else { return }
+    if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+    noteCodeModeRefusalBeforeLaunch(id)
+  }
+
   /// Starts claude in the session's Claude pane. A launch resumes the
   /// conversation when its transcript exists, and starts it otherwise.
   /// `prompt` becomes the first prompt. The pane runs only claude, so the pane
   /// dies when claude exits. tmux keeps the dead pane's last screen until the
   /// next launch. It ignores the live cap. Callers use `launch` unless they
-  /// have already found a free slot.
-  func startClaude(_ id: String, prompt: String?, trigger: LaunchTrigger) throws {
+  /// have already found a free slot. `sent` is the `sent` event of the message that `prompt` delivers.
+  func startClaude(_ id: String, prompt: String?, sent: Event? = nil, trigger: LaunchTrigger) throws {
     // A session on a host runs under the host's Claude login, with the host's hook settings and no shared
     // MCP servers or `claudeArgs` of this Mac. It gets the triage nudge, because claude on the host runs `sb`
     // through the host's wrapper. This Mac's trust file and groups do not apply.
@@ -1858,6 +1885,7 @@ public final class Service {
     entries[id]?.skillBypass = nil
     entries[id]?.inFlight =
       prompt.flatMap { $0.isEmpty ? nil : InFlight(nowMs(), startsTurn: !SlashCommand.isBuiltIn(prompt: $0)) }
+    entries[id]?.launchSent = prompt == nil ? nil : sent?.id
     record(
       id, resume ? "resumed" : "started",
       [
@@ -2030,6 +2058,8 @@ public final class Service {
       entries[id]?.pending.append(QueuedMessage(text: text, sent: sent))
       return SentMessage(delivery: .queued, sent: sent)
     }
+    // The launch below replaces a dead pane whose prompt claude never read, so that prompt goes first.
+    settleExitedLaunch(id)
     let now = nowMs()
     // Claude Code does not attach the images of a prompt that starts it, so
     // a message with images waits for a paste.
@@ -2040,7 +2070,7 @@ public final class Service {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
       _ = try requireStartable(id)
       let sent = try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
-      try startClaude(id, prompt: text, trigger: trigger)
+      try startClaude(id, prompt: text, sent: sent, trigger: trigger)
       if runHere { armSkillBypass(id, text) }
       return SentMessage(delivery: .resumed, sent: sent)
     } else if case .running = claudeState(id), entries[id]!.pending.isEmpty, readyForPaste(id, now: now) {
@@ -3215,15 +3245,8 @@ public final class Service {
           if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
           // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
           entries[id]?.startedFromQueue = false
-          // A message sent while claude exited waits in `pending` for a launch.
-          // A claude that dies before its SessionStart isn't launched again,
-          // unless a resume came while it ran. These launches come at most
-          // every 5 s. A paused session's messages wait for the resume.
-          if let e = entries[id], !e.pending.isEmpty, Pause.blocker(e.session) == nil,
-            e.facts.startedSinceLaunch || e.resumeLaunch != nil, now - (e.facts.lastLaunch ?? 0) >= 5_000,
-            !mcpStarting(now: now)
-          {
-            try? launch(id, prompt: nil, trigger: e.resumeLaunch ?? .pending)
+          if let e = entries[id], let trigger = relaunchTrigger(e, now: now), !mcpStarting(now: now) {
+            try? launch(id, prompt: nil, trigger: trigger)
           }
         case .starting:
           entries[id]?.unreportedSince = nil

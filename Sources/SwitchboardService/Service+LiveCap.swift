@@ -81,6 +81,8 @@ extension Service {
   /// `author` is who wrote the prompt, which the queued message's `sent` event records.
   func launch(_ id: String, prompt: String?, by author: MessageAuthor = .you, trigger: LaunchTrigger) throws {
     if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
+    // A prompt that the dead pane's launch never delivered goes ahead of this launch's prompt.
+    settleExitedLaunch(id)
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) { return try startClaude(id, prompt: prompt, trigger: trigger) }
     _ = try requireStartable(id)

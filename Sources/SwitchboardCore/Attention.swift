@@ -100,6 +100,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// reads Needs you again, so a claude that hangs before it takes the prompt does not hide.
   public static let launchPromptWindowMs: Int64 = 5 * 60_000
 
+  /// The trigger of the refused resume while sbd's retry with Code Mode on has not launched claude: the last launch is
+  /// the refused one, and the refusal left no reason for the user. The tick launches the retry while it is due, so a
+  /// retry whose launch failed runs again, also after sbd restarts. It reads only other facts, because each byte of
+  /// `SessionFacts` adds to the stack frames of `Attention`.
+  public var codeModeRetry: LaunchTrigger? {
+    guard let refused = codeModeRefusedLaunch, refused == lastLaunch, codeModeRefusal == nil else { return nil }
+    return lastResumeTrigger ?? .pending
+  }
+
   /// Whether a prompt that sbd passed at launch or pasted is still waiting for claude to take it. It stops
   /// waiting when claude ends after the prompt was sent, and when `launchPromptWindowMs` passes.
   public func launchPromptPending(now: Int64) -> Bool {
@@ -772,7 +781,23 @@ public enum Attention {
     let verdict = unheld(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
     // A held verdict is Waiting. The hold comes after `readyForReview`, which would turn it into Ready for review.
     // While sbd can't read the host, the hold must not move the kept state either.
-    return facts.unread != nil || verdict.savedAtAsk ? verdict : requested(verdict, facts, now: now)
+    if facts.unread != nil || verdict.savedAtAsk { return verdict }
+    return unpostedDrafts(session, requested(verdict, facts, now: now), facts)
+  }
+
+  /// Needs you while an idle session that the other rules leave out of the Inbox has a draft reply in its own
+  /// summary that can post and that GitHub doesn't have yet. Only the Inbox item shows the draft's Post button, and
+  /// a reviewer can wait on the reply. Done and Working keep their state. It returns `verdict` otherwise.
+  static func unpostedDrafts(_ session: Session, _ verdict: Verdict, _ facts: SessionFacts) -> Verdict {
+    guard Triage.summarizes(session.kind), [.waiting, .readyForReview, .stale].contains(verdict.state) else {
+      return verdict
+    }
+    let count = Triage.unpostedDrafts(facts)
+    guard count > 0 else { return verdict }
+    let drafts = count == 1 ? "a drafted reply" : "\(count) drafted replies"
+    var out = Verdict(state: .needsYou, reason: oneLine("post \(drafts); \(verdict.reason)", max: 200))
+    out.replacedByTurn = true
+    return out
   }
 
   /// The verdict without the hold of the user's request, which a new

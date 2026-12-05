@@ -1122,3 +1122,131 @@ extension DraftRepliesTests {
     try expectEachDraftOnce(item)
   }
 }
+
+// MARK: An unposted draft outside the Inbox's states (#723)
+
+/// A turn that pushed and ended in a reply that asks nothing, with the session's card holding `drafts`, then the
+/// poll's read of `pr`, then `more` events. The reply's own verdict leaves the PR's rules to decide the state.
+private func pushedWithDrafts(_ drafts: [TriageDraft], pr: PullRequest, _ more: [Event] = []) throws -> SessionFacts {
+  var card = sessionCard
+  card.drafts = drafts
+  return facts(
+    [
+      event("UserPromptSubmit", 0, ["prompt": "go"]), try summaryEvent(2, 1, card), stop(3, 2, "Pushed the fixes."),
+      try prEvent(3, pr),
+    ] + more)
+}
+
+/// Where the PR stands after the push that the session drafted its replies for, and the state that the session
+/// has there without a draft. None of these states is in the Inbox.
+enum PushedPRStage: String, CaseIterable, Sendable, CustomTestStringConvertible {
+  /// The repo dismissed the approval, and ann's review is requested again.
+  case reviewRequired
+  /// The session waits for the checks of its push.
+  case ciWait
+
+  var testDescription: String { rawValue }
+
+  var pr: PullRequest {
+    switch self {
+    case .reviewRequired: readyPR(reviewDecision: .reviewRequired, reviewRequests: ["ann"])
+    case .ciWait: readyPR(checks: "PENDING")
+    }
+  }
+
+  var session: Session {
+    var s = SwitchboardCoreTests.session()
+    if self == .ciWait { s.waits = [Wait(id: "wa", kind: .ci, created: 0)] }
+    return s
+  }
+
+  var state: AttentionState {
+    switch self {
+    case .reviewRequired: .readyForReview
+    case .ciWait: .waiting
+    }
+  }
+}
+
+@Suite struct UnpostedDraftInboxTests {
+  private static let now: Int64 = 1_000
+
+  private static func verdict(_ f: SessionFacts, _ s: Session = session()) -> Verdict {
+    Attention.evaluate(s, f, now: now)
+  }
+
+  @Test(arguments: PushedPRStage.allCases)
+  func aDraftThatCanPostKeepsTheSessionInNeedsYouWithItsItem(_ stage: PushedPRStage) throws {
+    let without = Self.verdict(try pushedWithDrafts([], pr: stage.pr), stage.session)
+    try #require(without.state == stage.state, "the fixture gave \(without.state): \(without.reason)")
+    let f = try pushedWithDrafts([draft()], pr: stage.pr, [try resolvedEvent(4)])
+
+    let v = Self.verdict(f, stage.session)
+
+    #expect(v.state == .needsYou, "\(v.reason)")
+    #expect(v.reason == "post a drafted reply; \(without.reason)")
+    let item = try #require(Triage.item(f, v, kind: .work))
+    #expect(item.source == .session)
+    #expect(item.drafts.map(\.post) == [.ready(resolvedComment)])
+  }
+
+  /// sbd hasn't read the draft's target yet, so its Post button may still come.
+  @Test func aDraftWhoseTargetIsStillCheckedCounts() throws {
+    let v = Self.verdict(try pushedWithDrafts([draft()], pr: PushedPRStage.reviewRequired.pr))
+
+    #expect(v.state == .needsYou, "\(v.reason)")
+  }
+
+  @Test func theReasonCountsEachUnpostedDraft() throws {
+    let second = draft("Renamed it.")
+    let f = try pushedWithDrafts(
+      [draft(), second, draft(replyTo: nil)], pr: PushedPRStage.reviewRequired.pr, [try resolvedEvent(4)])
+
+    #expect(Self.verdict(f).reason.hasPrefix("post 2 drafted replies; "))
+  }
+
+  @Test func aPostedDraftLeavesTheState() throws {
+    let stage = PushedPRStage.reviewRequired
+    let f = try pushedWithDrafts(
+      [draft()], pr: stage.pr, [try resolvedEvent(4), try postingEvent(5), try postedEvent(6)])
+
+    #expect(Self.verdict(f).state == stage.state)
+  }
+
+  /// A draft without `replyTo` only copies, so nothing tells sbd when the user sent it.
+  @Test func aCopyOnlyDraftLeavesTheState() throws {
+    let stage = PushedPRStage.reviewRequired
+    let f = try pushedWithDrafts([draft(replyTo: nil)], pr: stage.pr)
+
+    #expect(Self.verdict(f).state == stage.state)
+  }
+
+  /// The session's card can come while its turn runs. The session is Working until the turn ends.
+  @Test func aRunningTurnStaysWorking() throws {
+    var card = sessionCard
+    card.drafts = [draft()]
+    let f = facts(
+      [
+        event("UserPromptSubmit", 0, ["prompt": "go"]), try summaryEvent(2, 1, card),
+        try prEvent(3, PushedPRStage.reviewRequired.pr), try resolvedEvent(4),
+      ])
+
+    #expect(Self.verdict(f).state == .working)
+  }
+
+  @Test func aPausedSessionStaysWaiting() throws {
+    var s = session()
+    s.pause = Pause(by: .you, since: 0)
+    let f = try pushedWithDrafts([draft()], pr: PushedPRStage.reviewRequired.pr, [try resolvedEvent(4)])
+
+    #expect(Self.verdict(f, s).state == .waiting)
+  }
+
+  @Test func aSessionMarkedDoneStaysDone() throws {
+    var s = session()
+    s.done = true
+    let f = try pushedWithDrafts([draft()], pr: PushedPRStage.reviewRequired.pr, [try resolvedEvent(4)])
+
+    #expect(Self.verdict(f, s).state == .done)
+  }
+}

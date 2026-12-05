@@ -375,11 +375,17 @@ public enum Decision: Equatable, Sendable {
 extension Card {
   /// The card for Claude Code's trust dialog, from a `trust_dialog` event. Its
   /// summary and cwd are the folder that the dialog shows. Its input holds
-  /// the prompt that the launch carried, which Exit keeps for the next start.
+  /// the prompt that the launch carried, which Exit keeps for the next start,
+  /// and the id of the prompt's `sent` event.
   init(trustDialog event: Event) {
     let folder = event.data["folder"]?.string ?? ""
     self.init(decision: event, kind: .trust, tool: "trust", summary: folder)
-    input = event.data["prompt"]?.string.map { ["prompt": .string($0)] } ?? [:]
+    var input: [String: JSON] = [:]
+    if let prompt = event.data["prompt"]?.string {
+      input["prompt"] = .string(prompt)
+      if let sent = event.data["sent"], sent.int != nil { input["sent"] = sent }
+    }
+    self.input = .object(input)
     cwd = folder
   }
 }

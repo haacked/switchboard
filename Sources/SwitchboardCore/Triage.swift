@@ -570,7 +570,7 @@ public enum Triage {
     for i in item.drafts.indices {
       // Only the session's own card names a target. The model's summary reads text that can quote PR comments.
       if item.source == .session {
-        item.drafts[i].post = DraftReplies.state(item.drafts[i], ref: item.ref, pr: facts.pr, facts: facts.draftReplies)
+        item.drafts[i].post = sessionDraftPost(item.drafts[i], ref: item.ref, facts: facts)
       } else {
         item.drafts[i].replyTo = nil
         item.drafts[i].post = .copyOnly(reason: nil)
@@ -618,6 +618,22 @@ public enum Triage {
       return
     }
     item.options += reviewThreadOptions.filter { !item.offers($0) }
+  }
+
+  /// The `post` of a draft on the item of the session's own summary, whose ref is `ref`.
+  static func sessionDraftPost(_ draft: InboxDraft, ref: String, facts: SessionFacts) -> DraftPost {
+    DraftReplies.state(draft, ref: ref, pr: facts.pr, facts: facts.draftReplies)
+  }
+
+  /// The number of drafts in the session's own summary that can post, or may post after a check, and that GitHub
+  /// doesn't have yet.
+  static func unpostedDrafts(_ facts: SessionFacts) -> Int {
+    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts) else {
+      return 0
+    }
+    return TriageItem(own, source: .session, ref: ref).drafts.filter {
+      blocksReviewThreadOptions(sessionDraftPost($0, ref: ref, facts: facts))
+    }.count
   }
 
   /// Whether a draft in this state would lose the user's edits to the prompt that a review thread option sends: the

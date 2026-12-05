@@ -245,3 +245,28 @@ private func refused(_ t: Int64, _ cause: CodeModeRefusal, retry: Bool, launch: 
     #expect(r.pending == ["fix it", "later"])
   }
 }
+
+/// The facts that keep a refused resume's retry across a restart of sbd (#648).
+@Suite struct CodeModeRetryFactsTests {
+  @Test func aRetriedRefusalKeepsTheRefusedResumesTrigger() {
+    let f = facts([event("resumed", 1, ["trigger": "send"]), refused(2, .off, retry: true, launch: 1)])
+
+    #expect(f.codeModeRetry == .send)
+  }
+
+  @Test func aRefusalWithoutARetryKeepsNone() {
+    let f = facts([event("resumed", 1, ["trigger": "send"]), refused(2, .managed, retry: false, launch: 1)])
+
+    #expect(f.codeModeRetry == nil)
+  }
+
+  @Test(arguments: ["started", "resumed"])
+  func theNextLaunchClearsTheRetry(_ kind: String) {
+    let f = facts([
+      event("resumed", 1, ["trigger": "send"]), refused(2, .off, retry: true, launch: 1),
+      event(kind, 3, ["trigger": "pending"]),
+    ])
+
+    #expect(f.codeModeRetry == nil)
+  }
+}
