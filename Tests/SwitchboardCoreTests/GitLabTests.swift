@@ -90,6 +90,14 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
     #expect(GitLab.page(host: "gitlab.com", project: "acme/team/widgets", number: 12) == url)
   }
 
+  @Test func anIssuePageIsNotAMergeRequestAndRoundTrips() {
+    let url = "https://gitlab.com/acme/team/widgets/-/issues/12"
+    #expect(GitLab.issue(url) == GitLab.Ref(host: "gitlab.com", project: "acme/team/widgets", number: 12))
+    #expect(GitLab.ref(url) == nil)
+    #expect(!GitLab.isMR(url))
+    #expect(GitLab.issuePage(host: "gitlab.com", project: "acme/team/widgets", number: 12) == url)
+  }
+
   @Test func aPageKeepsTheServersPort() {
     let url = "https://gitlab.example.com:8443/acme/widgets/-/merge_requests/4"
     let ref = GitLab.ref(url)

@@ -487,7 +487,8 @@ extension Service {
     if s.waitsToStart { return s.followup?.repository }
     // A fork's checkout names the fork as its origin, while sbd starts sessions there for the upstream repository.
     let origin = checkout.flatMap { repository($0, of: s) }
-    let named = [e.facts.pr?.repo, s.issue?.repo, s.followup?.repository].compactMap { $0 }
+    let githubIssueRepo = s.issue.flatMap { $0.host == nil ? $0.repo : nil }
+    let named = [e.facts.pr?.repo, githubIssueRepo, s.followup?.repository].compactMap { $0 }
     return named.contains { Dependencies.sameRepo($0, gate.repo) } ? gate.repo : origin
   }
 

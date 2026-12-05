@@ -7,18 +7,24 @@ public struct IssueSource: Codable, Equatable, Hashable, Sendable {
   public var label: String?
   /// A login that the issues are assigned to.
   public var person: String?
+  /// The GitLab host that `name` is a group or project on, or nil for GitHub.
+  public var host: String?
 
-  public init(name: String, label: String? = nil, person: String? = nil) {
+  public init(name: String, label: String? = nil, person: String? = nil, host: String? = nil) {
     self.name = name
     self.label = label
     self.person = person
+    self.host = host
   }
 
   public var isOrg: Bool { !name.contains("/") }
 
-  /// Names the source in the cache and in `sb issues source rm`.
+  /// Names the source in the cache. It also names a GitHub source in `sb issues source rm`, which can't name a GitLab
+  /// source yet. A GitLab source's key joins its host with `:`, which a GitHub `owner/name` can't hold, so `acme` on
+  /// host `gitlab` never shares a key with GitHub's `gitlab/acme`.
   public var key: String {
-    ([name.lowercased()] + [label.map { "label:\($0)" }, person.map { "person:\($0)" }].compactMap { $0 })
+    let place = host.map { "\(GitLab.hostKey($0)):\(name.lowercased())" } ?? name.lowercased()
+    return ([place] + [label.map { "label:\($0)" }, person.map { "person:\($0)" }].compactMap { $0 })
       .joined(separator: " ")
   }
 
@@ -182,12 +188,14 @@ public struct IssueSettings: Codable, Equatable, Sendable {
     return IssuePreset.choose(presets, last: nil, default: defaultPreset) ?? presets[0]
   }
 
-  /// The sources that pass `IssueSource.parse`, and why each other one fails, by its key. A source written into
-  /// config.json by hand skips `sb issues source add`'s check, and an org without a filter would read up to 1,000
-  /// issues.
+  /// The GitHub sources that pass `IssueSource.parse`, and why each other GitHub source fails, by its key. A source
+  /// with a host names a GitLab group or project, which the GitHub poll can't read, so it is left out. A source
+  /// written into config.json by hand skips `sb issues source add`'s check, and an org without a filter would read
+  /// up to 1,000 issues.
   public var checkedSources: (valid: [IssueSource], invalid: [String: String]) {
     var invalid: [String: String] = [:]
     let valid = sources.filter { source in
+      if source.host != nil { return false }
       do {
         _ = try IssueSource.parse(source.name, label: source.label, person: source.person)
         return true
@@ -217,7 +225,7 @@ public enum IssueState: String, Codable, Sendable {
 
 /// An issue as sbd caches it.
 public struct InboxIssue: Codable, Equatable, Identifiable, Sendable {
-  /// owner/name
+  /// owner/name on GitHub, or the project's full path on GitLab.
   public var repo: String
   public var number: Int
   public var title: String
@@ -233,11 +241,13 @@ public struct InboxIssue: Codable, Equatable, Identifiable, Sendable {
   public var updatedAt: String
   /// The keys of the sources that returned the issue.
   public var sources: [String]
+  /// The GitLab host of the issue, or nil for a GitHub issue.
+  public var host: String?
 
   public init(
     repo: String, number: Int, title: String, url: String, body: String = "", state: IssueState = .open,
     labels: [String] = [], assignees: [String] = [], author: String? = nil, createdAt: String, updatedAt: String,
-    sources: [String] = []
+    sources: [String] = [], host: String? = nil
   ) {
     self.repo = repo
     self.number = number
@@ -251,16 +261,26 @@ public struct InboxIssue: Codable, Equatable, Identifiable, Sendable {
     self.createdAt = createdAt
     self.updatedAt = updatedAt
     self.sources = sources
+    self.host = host
   }
 
-  public var id: String { Self.id(repo, number) }
+  public var id: String { Self.id(repo, number, host: host) }
 
-  /// owner/name#N, as `sb issues start` and `sb issue` read it.
-  public var ref: String { "\(repo)#\(number)" }
+  /// owner/name#N for a GitHub issue, as `sb issues start` and `sb issue` read it. A GitLab issue's ref is its page,
+  /// because group/name#N reads as a GitHub issue. It is built from the fields, so it parses back to this issue
+  /// whatever page `url` holds.
+  public var ref: String {
+    host.map { GitLab.issuePage(host: $0, project: repo, number: number) } ?? "\(repo)#\(number)"
+  }
 
-  public var issueRef: IssueRef { IssueRef(repo: repo, number: number) }
+  public var issueRef: IssueRef { IssueRef(repo: repo, number: number, host: host) }
 
-  public static func id(_ repo: String, _ number: Int) -> String { "\(repo.lowercased())#\(number)" }
+  /// The id of an issue on GitHub, `owner/name#N`, or on the GitLab `host`, where it starts with the host as
+  /// `GitLab.hostKey` writes it.
+  public static func id(_ repo: String, _ number: Int, host: String? = nil) -> String {
+    let base = "\(repo.lowercased())#\(number)"
+    return host.map { "\(GitLab.hostKey($0))/\(base)" } ?? base
+  }
 
   /// The branch that Start makes. The number goes first, so `Issues.branchNumber` links a same-repo session to the
   /// issue when the title's slug starts with a letter. Start also sets the session's issue, so other titles link too.
@@ -301,8 +321,10 @@ public struct IssueMark: Codable, Equatable, Sendable {
   public var repo: String
   public var number: Int
   public var pr: Int
+  /// The GitLab host of the issue, or nil for a GitHub issue.
+  public var host: String?
 
-  public var id: String { InboxIssue.id(repo, number) }
+  public var id: String { InboxIssue.id(repo, number, host: host) }
 
   /// The marks that removing `session` stores: one for each of its issues that is still in `open`, when its PR
   /// merged.
@@ -310,7 +332,7 @@ public struct IssueMark: Codable, Equatable, Sendable {
     guard let pr = session.pr, pr.state == .merged else { return [] }
     let byId = Dictionary(open.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     return IssueInbox.ids(of: session).compactMap { byId[$0] }.map {
-      IssueMark(repo: $0.repo, number: $0.number, pr: pr.number)
+      IssueMark(repo: $0.repo, number: $0.number, pr: pr.number, host: $0.host)
     }
   }
 }
@@ -349,6 +371,8 @@ public struct ListedIssue: Codable, Equatable, Identifiable, Sendable {
 /// What `sb issues` answers.
 public struct IssueList: Codable, Equatable, Sendable {
   public var viewer: String?
+  /// The username of the glab token of each GitLab host, by host. nil from an sbd that predates GitLab sources.
+  public var gitlabViewers: [String: String]?
   public var issues: [ListedIssue]
   public var sources: [IssueSource]
   public var team: IssueTeam
@@ -366,11 +390,12 @@ public struct IssueList: Codable, Equatable, Sendable {
   public var pausedUntil: Int64?
 
   public init(
-    viewer: String?, issues: [ListedIssue], sources: [IssueSource], team: IssueTeam, presets: [IssuePreset],
-    defaultPreset: String? = nil, branchPrefix: String = "", polledAt: Int64? = nil, error: String? = nil,
-    sourceErrors: [String: String] = [:], pausedUntil: Int64? = nil
+    viewer: String?, gitlabViewers: [String: String]? = nil, issues: [ListedIssue], sources: [IssueSource],
+    team: IssueTeam, presets: [IssuePreset], defaultPreset: String? = nil, branchPrefix: String = "",
+    polledAt: Int64? = nil, error: String? = nil, sourceErrors: [String: String] = [:], pausedUntil: Int64? = nil
   ) {
     self.viewer = viewer
+    self.gitlabViewers = gitlabViewers
     self.issues = issues
     self.sources = sources
     self.team = team
@@ -383,6 +408,9 @@ public struct IssueList: Codable, Equatable, Sendable {
     self.pausedUntil = pausedUntil
   }
 
+  /// The inbox of the list's logins and team, which sorts and trusts as sbd did.
+  public var inbox: IssueInbox { IssueInbox(viewer: viewer, gitlabViewers: gitlabViewers ?? [:], team: team) }
+
   /// The picker's count: issues assigned to me plus the team's unassigned ones, in the repos that `shows` keeps. The
   /// count leaves out the backlog.
   public func count(shows: (String) -> Bool) -> Int {
@@ -394,14 +422,18 @@ public struct IssueList: Codable, Equatable, Sendable {
 public struct IssueInbox: Sendable {
   /// The login of sbd's GitHub token.
   public var viewer: String?
+  /// The username of the glab token of each GitLab host, by host.
+  public var gitlabViewers: [String: String]
   public var team: IssueTeam
 
   private let labels: Set<String>
   private let people: Set<String>
   private let backlogLabels: Set<String>
 
-  public init(viewer: String?, team: IssueTeam) {
+  public init(viewer: String?, gitlabViewers: [String: String] = [:], team: IssueTeam) {
     self.viewer = viewer
+    // A list or cache read from disk can hold a host that `GitLab.hostKey` would write differently.
+    self.gitlabViewers = Dictionary(gitlabViewers.map { (GitLab.hostKey($0.key), $0.value) }) { $1 }
     self.team = team
     labels = Set(team.labels.map { $0.lowercased() })
     people = Set(team.people.map { $0.lowercased() })
@@ -417,14 +449,26 @@ public struct IssueInbox: Sendable {
   /// Anyone else can write an issue that tells the session to do something, so its session starts in manual mode.
   public func trusts(_ issue: InboxIssue) -> Bool {
     guard let author = issue.author else { return false }
-    return ([viewer].compactMap { $0 } + team.people).contains { Wait.sameLogin($0, author) }
+    let people = teamPeopleApply(to: issue) ? team.people : []
+    return ([viewer(for: issue)].compactMap { $0 } + people).contains { Wait.sameLogin($0, author) }
+  }
+
+  /// Whether `team.people` can name the issue's author or assignees. They are GitHub logins, so a GitLab login that
+  /// happens to match one neither earns trust nor puts the issue in a team bucket.
+  private func teamPeopleApply(to issue: InboxIssue) -> Bool { issue.host == nil }
+
+  /// The login that the issue's forge knows the user by: the GitHub login, or the username on the issue's GitLab host.
+  public func viewer(for issue: InboxIssue) -> String? {
+    guard let host = issue.host else { return viewer }
+    return gitlabViewers[GitLab.hostKey(host)]
   }
 
   /// The bucket of an issue that no session lists.
   public func bucket(of issue: InboxIssue) -> IssueBucket {
     let assignees = Set(issue.assignees.map { $0.lowercased() })
-    if let viewer, assignees.contains(viewer.lowercased()) { return .mine }
-    guard issue.labels.contains(where: { labels.contains($0.lowercased()) }) || !assignees.isDisjoint(with: people)
+    if let viewer = viewer(for: issue), assignees.contains(viewer.lowercased()) { return .mine }
+    let teamPeople = teamPeopleApply(to: issue) ? people : []
+    guard issue.labels.contains(where: { labels.contains($0.lowercased()) }) || !assignees.isDisjoint(with: teamPeople)
     else { return .other }
     return assignees.isEmpty ? .teamUnassigned : .teamAssigned
   }
@@ -449,10 +493,12 @@ public struct IssueInbox: Sendable {
   }
 
   /// The ids of the issues that a session lists. An issue with no repo, which a branch name gives, is in the
-  /// session's repository. A session with no known repository lists none of those.
+  /// session's GitHub repository, or in its GitLab project when the issue has a host. A session with no known
+  /// repository or project for that forge lists none of those.
   static func ids(of session: SessionSummary) -> [String] {
     (session.issues ?? []).compactMap { issue in
-      (issue.repo ?? session.repository).map { InboxIssue.id($0, issue.number) }
+      let repo = issue.repo ?? (issue.host == nil ? session.repository : session.gitlabProject)
+      return repo.map { InboxIssue.id($0, issue.number, host: issue.host) }
     }
   }
 }
@@ -498,6 +544,8 @@ public struct IssueSourcePoll: Codable, Equatable, Sendable {
 /// sbd's issues.json.
 public struct IssueCache: Codable, Equatable, Sendable {
   public var viewer: String?
+  /// The username of the glab token of each GitLab host, by host. nil in a cache from before GitLab sources.
+  public var gitlabViewers: [String: String]?
   public var issues: [InboxIssue] = []
   /// By source key.
   public var polls: [String: IssueSourcePoll] = [:]
@@ -515,6 +563,11 @@ public struct IssueCache: Codable, Equatable, Sendable {
   public var pausedUntil: Int64?
 
   public init(viewer: String? = nil) { self.viewer = viewer }
+
+  /// The inbox of the cache's logins and `team`.
+  public func inbox(team: IssueTeam) -> IssueInbox {
+    IssueInbox(viewer: viewer, gitlabViewers: gitlabViewers ?? [:], team: team)
+  }
 
   /// Folds in a poll. `sources` are the keys of the sources that config.json lists now. A source that config.json
   /// no longer lists leaves the cache. A source that the poll read gets its issues merged, and its `polls` entry
@@ -539,6 +592,11 @@ public struct IssueCache: Codable, Equatable, Sendable {
       }
     }
     if let viewer = poll.viewer { self.viewer = viewer }
+    if !poll.gitlabViewers.isEmpty {
+      var lowered: [String: String] = [:]
+      for (host, user) in poll.gitlabViewers { lowered[GitLab.hostKey(host)] = user }
+      gitlabViewers = (gitlabViewers ?? [:]).merging(lowered) { $1 }
+    }
     if poll.error == nil { polledAt = poll.ended }
     error = poll.error
     sourceErrors = poll.sourceErrors
@@ -604,6 +662,8 @@ public struct IssuePoll: Sendable {
   /// The keys of the sources that still had pages left when the poll reached its page limit.
   public var truncated: Set<String> = []
   public var viewer: String?
+  /// The username of the glab token of each GitLab host that the poll read, by host.
+  public var gitlabViewers: [String: String] = [:]
   public var error: String?
   public var sourceErrors: [String: String] = [:]
   public var pausedUntil: Int64?

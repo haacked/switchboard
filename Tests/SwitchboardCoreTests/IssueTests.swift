@@ -37,6 +37,14 @@ private let badRepos = [
     ("https://github.com/PostHog/posthog/issues/123/timeline", IssueRef(repo: "PostHog/posthog", number: 123)),
     ("https://github.com/PostHog/posthog/issues/123#issuecomment-1", IssueRef(repo: "PostHog/posthog", number: 123)),
     ("https://github.com/PostHog/posthog/issues/123?q=1", IssueRef(repo: "PostHog/posthog", number: 123)),
+    (
+      "https://gitlab.com/acme/billing/ledger/-/issues/7",
+      IssueRef(repo: "acme/billing/ledger", number: 7, host: "gitlab.com")
+    ),
+    (
+      "https://gitlab.example.com:8443/acme/ledger/-/issues/3/notes?q=1",
+      IssueRef(repo: "acme/ledger", number: 3, host: "gitlab.example.com:8443")
+    ),
     ("999999999", IssueRef(repo: nil, number: 999_999_999)),
   ])
   func readsEachAcceptedForm(_ text: String, _ expected: IssueRef) {
@@ -47,6 +55,7 @@ private let badRepos = [
     "https://github.com/PostHog/posthog/pull/123",
     "https://github.com/PostHog/posthog/pull/123/files",
     "https://gitlab.com/PostHog/posthog/issues/123",
+    "https://gitlab.com/acme/ledger/-/merge_requests/3",
     "https://github.com.evil.com/PostHog/posthog/issues/123",
     "https://github.com/PostHog/issues/123",
     "https://github.com/PostHog/posthog/issues/",

@@ -62,6 +62,15 @@ public enum SessionNamer: HeadlessPrompt {
     return lines.joined(separator: "\n")
   }
 
+  /// The session's issue as the input names it: owner/name#N for a GitHub issue, with `repository` when the ref has
+  /// no repo, or the page of a GitLab issue. A GitLab issue without a project is nil, because group/name#N reads as a
+  /// GitHub issue.
+  public static func issue(_ ref: IssueRef?, repository: String?) -> String? {
+    guard let ref else { return nil }
+    guard let host = ref.host else { return "\(ref.repo ?? repository ?? "")#\(ref.number)" }
+    return ref.repo.flatMap { Issues.url(repo: $0, number: ref.number, host: host) }
+  }
+
   /// The name in the output of `claude -p --output-format json`, which `validate` accepts.
   public static func parse(_ output: String) throws -> String {
     guard let name = try Headless.answer(output)["name"]?.string else {

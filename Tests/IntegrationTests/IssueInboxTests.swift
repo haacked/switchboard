@@ -272,6 +272,19 @@ private final class Inbox {
     #expect(try inbox.sources() == rest)
   }
 
+  /// sb can't name a GitLab source yet, so --host refuses the command instead of acting on the GitHub source.
+  @Test(arguments: ["add", "rm"])
+  func sourceWithAHostIsRefusedAndChangesNothing(_ verb: String) throws {
+    let inbox = try Inbox()
+    try inbox.sbd.sb("issues", "source", "add", ledger)
+
+    let r = try inbox.sbd.run("issues", "source", verb, ledger, "--host", "gitlab.com")
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("can't name a GitLab source yet"))
+    #expect(try inbox.sources() == [IssueSource(name: ledger)])
+  }
+
   @Test func sourceRmOfASourceThatIsNotThereIsAnError() throws {
     let inbox = try Inbox()
     try inbox.sbd.sb("issues", "source", "add", ledger)

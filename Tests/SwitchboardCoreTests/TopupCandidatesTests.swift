@@ -150,6 +150,22 @@ extension TopupCandidatesTests {
       #expect(refs(result).isEmpty)
     }
 
+    /// A session's GitLab issue is not the GitHub issue with the same path and number.
+    @Test(arguments: [IssueRef(repo: repo, number: 12, host: "gitlab.com"), IssueRef(number: 12, host: "gitlab.com")])
+    func aGitLabIssueLinkDoesNotCoverTheGitHubIssue(_ link: IssueRef) {
+      #expect(refs(build(issues: [issue(12)], sessions: [sessionRow(issue: link)])) == ["#12"])
+    }
+
+    /// A ref names a GitHub issue by number, so a GitLab issue of the same path is never a candidate.
+    @Test func aGitLabIssueOfTheSamePathIsNotACandidate() {
+      var gitlab = issue(12)
+      gitlab.host = "gitlab.com"
+
+      let result = build(issues: [gitlab])
+      #expect(refs(result).isEmpty)
+      #expect(result.skips.isEmpty)
+    }
+
     /// An issue link without a repository names an issue in the session's repository.
     @Test func anIssueLinkWithoutARepositoryCoversTheIssueOfASessionInTheRepository() {
       let result = build(issues: [issue(12)], sessions: [sessionRow(issue: IssueRef(number: 12))])
