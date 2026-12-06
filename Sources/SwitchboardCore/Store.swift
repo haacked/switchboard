@@ -400,6 +400,15 @@ public final class Store {
     Set(try query("SELECT id FROM removed_host_sessions WHERE host = ?", [host]) { $0.text(0) })
   }
 
+  /// Deletes the recorded ids and the removed sessions of `host`, in one transaction. sbd calls it once nothing
+  /// reads the site's spool again.
+  public func forgetHostSite(_ host: String) throws {
+    try transaction {
+      try run("DELETE FROM host_events WHERE host = ?", [host])
+      try run("DELETE FROM removed_host_sessions WHERE host = ?", [host])
+    }
+  }
+
   /// How far behind a host's newest id a recorded id is kept. It is far past the longest time an event can be
   /// in flight after its spool line is cut.
   public static let hostEventKeepNs: UInt64 = 24 * 3_600 * 1_000_000_000

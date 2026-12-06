@@ -2287,14 +2287,13 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
 func withHostService(
   hosts: [String: JSON] = ["mini": ["kind": "ssh", "destination": .string(LinkBench.destination)]],
   ssh: String = LinkBench.stub, config extra: [String: JSON] = [:], sbPath: String = "/usr/bin/true",
-  boxTools: ((Config) -> BoxTools)? = nil, _ body: (Service, Home) throws -> Void
+  boxTools: (Config) -> BoxTools = { _ in .refusing }, _ body: (Service, Home) throws -> Void
 ) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
   let config: [String: JSON] = ["ssh": .string(ssh), "hosts": .object(hosts)].merging(extra) { $1 }
   try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  let service =
-    try boxTools.map { try Service(home: home, sbPath: sbPath, boxTools: $0) } ?? Service(home: home, sbPath: sbPath)
+  let service = try Service(home: home, sbPath: sbPath, boxTools: boxTools)
   defer { for link in service.sites.all.values.map(\.link) { link.disconnect() } }
   try body(service, home)
 }

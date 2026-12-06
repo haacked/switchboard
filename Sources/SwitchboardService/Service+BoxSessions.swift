@@ -12,8 +12,6 @@ struct BoxCreation {
   var ended = false
   /// When the box's link, setup, or checkout first failed after the box ran.
   var firstUnpreparedAt: Int64?
-  /// The read of `coder list` that `sb new` made, which the first attempt uses in place of a read of its own.
-  var listed: [CoderWorkspace]?
 }
 
 /// A box per session on a perSession host. `sb new` and `sb spawn` save the session with a box record and a queued
@@ -29,10 +27,11 @@ extension Service {
 
   /// The box record of a new session on its own box of the perSession host `name`. It refuses a request without a
   /// branch, with a worktree, or with a folder that the host's `repos` don't name as typed. It refuses a workspace that
-  /// `coder list` already lists, because sbd never takes over a box that it didn't create. It also returns that read
-  /// of `coder list`. The session's start returns once the session is saved, and the creation job makes the box. It
-  /// runs off the state queue.
-  func newBoxRecord(_ args: NewSession, onHost name: String) throws -> (record: BoxRecord, listed: [CoderWorkspace]) {
+  /// `coder list` already lists, because sbd never takes over a box that it didn't create. It also refuses when
+  /// `coder list` lists the other region's workspace with the same label, because hogli would start that one. The
+  /// session's start returns once the session is saved, and the creation job makes the box. It runs off the state
+  /// queue.
+  func newBoxRecord(_ args: NewSession, onHost name: String) throws -> BoxRecord {
     let host = try hostConfig(name)
     guard let branch = args.branch, !branch.isEmpty else {
       throw APIError("a session on \(name) needs --branch, because its box takes its label from the branch")
@@ -56,13 +55,20 @@ extension Service {
     let label = try BoxLabel.derive(branch: branch, owner: owner, region: region)
     let workspace = BoxLabel.workspace(label: label, owner: owner, region: region)
     let read = readCoderList()
-    guard let listed = read.workspaces else {
+    guard read.workspaces != nil else {
       throw APIError("sbd can't tell whether \(workspace) exists: \(read.error ?? "coder list failed")")
     }
     if read.workspace(workspace) != nil {
       throw APIError("\(workspace) already exists, and sbd didn't create it for this session")
     }
-    return (BoxRecord(workspace: workspace), listed)
+    let twinRegion = region == "eu-central-1" ? "us-east-1" : "eu-central-1"
+    let twin = BoxLabel.workspace(label: label, owner: owner, region: twinRegion)
+    if read.workspace(twin) != nil {
+      throw APIError(
+        "\(twin) already has the label \(label), so hogli would use it instead of creating \(workspace). Use another branch name"
+      )
+    }
+    return BoxRecord(workspace: workspace)
   }
 
   /// Refuses a workspace that the record of another session holds. It runs on the state queue.
@@ -118,12 +124,11 @@ extension Service {
   }
 
   /// Registers the new session's box site, queues the session's start with the prompt, and records that its box is
-  /// starting. The next tick starts the creation job. `listed` is the read of `coder list` that `sb new` made. It
-  /// runs on the state queue.
-  func beginBoxCreation(_ id: String, prompt: String?, listed: [CoderWorkspace]?) throws {
+  /// starting. The next tick starts the creation job. It runs on the state queue.
+  func beginBoxCreation(_ id: String, prompt: String?) throws {
     guard let session = entries[id]?.session, let box = session.box else { return }
     registerBoxSite(session, listening: true)
-    boxCreations[id] = BoxCreation(listed: listed)
+    boxCreations[id] = BoxCreation()
     record(id, "box", BoxFact(workspace: box.workspace, state: .starting).data)
     queueStart(id, trigger: .create)
     if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: .you) }
@@ -148,14 +153,17 @@ extension Service {
   }
 
   /// Ends the creation of a forgotten session's box and removes the box's site, with all that sbd keeps for the
-  /// site. The box stays. It runs on the state queue.
+  /// site and the site's rows in the host-event tables. The box stays. It runs on the state queue.
   func forgetBox(_ session: Session) {
     boxCreations[session.id] = nil
     guard session.box != nil, let key = session.siteKey else { return }
     unregisterBoxSite(key)
+    logFailure("can't forget the host events of \(key.folder)") { try store.forgetHostSite(key.folder) }
   }
 
-  /// Removes the site of a box from the registry, with all that sbd keeps for the site. It runs on the state queue.
+  /// Removes the site of a box from the registry, with all that sbd keeps for the site. It keeps the site's rows in
+  /// the host-event tables. A creation that gives up keeps its session. A restart that registers that session's site
+  /// again needs the rows to skip the spool's lines that sbd recorded. It runs on the state queue.
   private func unregisterBoxSite(_ key: SiteKey) {
     sites.remove(key)
     siteStates[key] = nil
@@ -258,22 +266,17 @@ extension Service {
     }
   }
 
-  /// Creates the session's box with hogli. The first attempt takes the read of `coder list` that `sb new` made, or
-  /// reads it after a restart, and keeps a workspace that the read lists. Each later attempt deletes the workspace that
-  /// the last one left through `deleteFailedBox`, so the box starts again from build 1. The record takes the
-  /// workspace's id only when hogli's output shows that this run created the workspace, so sbd never deletes a
-  /// workspace that someone else created after its read. Without that line, a listed workspace is kept. It returns nil
-  /// once `coder list` shows the box running with an agent, and the attempt's end otherwise. It runs off the state
-  /// queue.
+  /// Creates the session's box with hogli. The first attempt reads `coder list` and keeps a workspace that the read
+  /// lists. Each later attempt deletes the workspace that the last one left through `deleteFailedBox`, so the box
+  /// starts again from build 1. The record takes the workspace's id only when hogli's output shows that this run
+  /// created the workspace, so sbd never deletes a workspace that someone else created after its read. Without that
+  /// line, a listed workspace is kept. It returns nil once `coder list` shows the box running with an agent, and the
+  /// attempt's end otherwise. It runs off the state queue.
   private func createBox(_ id: String, _ box: BoxRecord) -> BoxCreationOutcome? {
     let workspace = box.workspace
     if box.id == nil, box.failures == 0 {
-      let held = queue.sync { () -> [CoderWorkspace]? in
-        defer { boxCreations[id]?.listed = nil }
-        return boxCreations[id]?.listed
-      }
-      let read = held == nil ? readCoderList() : nil
-      guard let listed = held ?? read?.workspaces else { return .failed(read?.error ?? "coder list failed") }
+      let read = readCoderList()
+      guard let listed = read.workspaces else { return .failed(read.error ?? "coder list failed") }
       if let refusal = FailedBoxDelete.refusal(record: box, listed: listed, hogliRunning: false) {
         return .kept(FailedBoxDelete.kept(workspace, because: refusal))
       }

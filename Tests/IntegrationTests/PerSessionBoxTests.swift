@@ -5,6 +5,12 @@ import Testing
 private let host = Instance.boxesHostName
 private let startingReason = "Starting \(Instance.boxWorkspace)"
 private let boxSocketRefusal = "a session on a per-session box can't start sessions. Start them from the Mac"
+private let keptLine =
+  "Kept \(Instance.boxWorkspace). Delete it with `coder delete \(Instance.boxWorkspace) --yes` once you no longer "
+  + "need it."
+private let idleSeconds: Int64 = 60
+private let idleMs = idleSeconds * 1000
+private let idleHost: [String: JSON] = ["linkIdleSeconds": .number(Double(idleSeconds))]
 
 /// A region of the host, the workspace that a session on `branch` gets there, and hogli's argv that creates it.
 private let regions: [(String?, String, [String])] = [
@@ -23,6 +29,34 @@ private let regions: [(String?, String, [String])] = [
 
   private func sessionIds(_ answer: JSON?) -> [String] {
     (answer?["result"]?.array ?? []).compactMap { $0["id"]?.string }
+  }
+
+  /// Whether the session's link stays connected for a second. A box's link shows on its session. The host's row of
+  /// `sb host ls` shows no link for a perSession host.
+  private func staysConnected(_ sbd: Instance, _ id: String) throws -> Bool {
+    let deadline = Date().addingTimeInterval(Instance.timeoutScale)
+    while Date() < deadline {
+      if try sbd.get(id).link != .connected { return false }
+      usleep(50_000)
+    }
+    return true
+  }
+
+  /// A session on its own box whose claude answered and stopped, and whose link closed once the site was idle.
+  private func idleClosedBoxSession(_ sbd: Instance) throws -> String {
+    let id = try sbd.readyBoxSession()
+    try sbd.stop(id)
+    try sbd.advanceClock(idleMs + 1_000)
+    try sbd.waitFor(id, "the idle close of the box's link", timeout: 30) { $0.link == .disconnected }
+    return id
+  }
+
+  /// Leaves the box stopped under its own id, as Coder's autostop does once its link closed. The clock then moves
+  /// past the 30 s that sbd keeps a read of `coder list`.
+  private func stopTheSessionsBox(_ sbd: Instance) throws {
+    try sbd.setCoderWorkspace(
+      Instance.boxWorkspace, Instance.coderWorkspace("stopped", build: 2, id: sbd.coderId(Instance.boxWorkspace)))
+    try sbd.advanceClock(31_000)
   }
 
   // MARK: Creating the box
@@ -101,15 +135,45 @@ private let regions: [(String?, String, [String])] = [
     for _ in 0..<3 { try sbd.advanceClock(31_000) }
     let whileCreating = sbd.stubCalls(in: sbd.perSessionSB(Instance.boxWorkspace)).count
     let held = try sbd.get(id)
+    let screen = try sbd.run("screen", id)
     try sbd.openBoxGate("start")
     let replied = try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
 
     #expect(whileCreating == 0)
     #expect(held.claudePid == nil)
     #expect(held.reason == startingReason, "\(held.reason)")
+    #expect(held.state == .working, "\(held.state)")
+    #expect(screen.status != 0, "\(text(screen))")
+    #expect(screen.stderr.contains("sbd is creating \(Instance.boxWorkspace)"), "\(screen.stderr)")
     #expect(replied.claudePid != nil)
     #expect(sbd.stubCalls(in: sbd.perSessionSB(Instance.boxWorkspace)).count >= 1)
     #expect(sbd.boxStubCalls().isEmpty, "a claude ran in the shared box's home")
+  }
+
+  /// The box's link is up while git fetches in the box's checkout. The session stays unread until the branch is
+  /// checked out, so no tick starts claude on the box's old branch.
+  @Test func noClaudeStartsUntilTheBranchIsCheckedOut() throws {
+    let sbd = try Instance.remoteBoxes(boxBin: true, startingSbd: false)
+    try sbd.installBoxGit()
+    try sbd.startSbd()
+    try sbd.holdBoxGit("fetch origin")
+
+    let id = try sbd.newBoxSession()
+    try sbd.waitFor("the box's git fetch to wait", timeout: 60) { sbd.boxGitHeld }
+    for _ in 0..<3 {
+      try sbd.advanceClock(31_000)
+      usleep(200_000)
+    }
+    let held = try sbd.get(id)
+    let launchedWhileHeld = sbd.stubCalls(in: sbd.perSessionSB(Instance.boxWorkspace)).count
+    try sbd.releaseBoxGit()
+    try sbd.waitFor(id, "the reply once the branch is checked out", timeout: 60) { $0.lastReply == "Done: hello" }
+
+    #expect(held.link == .connected, "\(String(describing: held.link))")
+    #expect(held.claudePid == nil)
+    #expect(launchedWhileHeld == 0)
+    #expect(
+      try sbd.git(sbd.perSessionCheckout(Instance.boxWorkspace), "branch", "--show-current") == Instance.boxBranch)
   }
 
   // MARK: One link and one socket per box
@@ -217,6 +281,24 @@ private let regions: [(String?, String, [String])] = [
     #expect(sbd.coderState() == before)
   }
 
+  /// hogli resolves a label to the user's box in the other region when the exact name is missing.
+  @Test func newRefusesALabelThatTheOtherRegionHolds() throws {
+    let sbd = try Instance.remoteBoxes()
+    let twin = "\(Instance.boxWorkspace)-eu"
+    try sbd.setCoderWorkspace(twin, Instance.coderWorkspace("running", build: 1))
+    let before = sbd.coderState()
+
+    let r = try sbd.newOnBoxes(Instance.boxBranch)
+
+    #expect(r.status == 1, "\(text(r))")
+    #expect(
+      r.stderr.contains("\(twin) already has the label feat-x, so hogli would use it instead of creating"),
+      "\(r.stderr)")
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(sbd.hogliLog().isEmpty)
+    #expect(sbd.coderState() == before)
+  }
+
   @Test func newRefusesWithoutABranch() throws {
     let sbd = try Instance.remoteBoxes()
 
@@ -226,6 +308,51 @@ private let regions: [(String?, String, [String])] = [
     #expect(
       r.stderr.contains("a session on boxes needs --branch, because its box takes its label from the branch"),
       "\(r.stderr)")
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(sbd.hogliLog().isEmpty)
+  }
+
+  /// `tester/feat-x` and `feat-x` derive one label. hogli waits before it writes the first box, so `coder list` doesn't
+  /// list it yet. Only the box record of the first session refuses the second.
+  @Test func newRefusesABranchWhoseBoxAnotherSessionIsCreating() throws {
+    let sbd = try Instance.remoteBoxes()
+    try sbd.holdBoxTool("begin")
+    let first = try sbd.newBoxSession(Instance.boxBranch)
+    try sbd.waitForHogliRuns(1)
+
+    let r = try sbd.newOnBoxes("feat-x")
+    let sessions = try sbd.client.sessions().map(\.id)
+    let runs = sbd.hogliLog().count
+    try sbd.openBoxGate("begin")
+
+    #expect(r.status == 1, "\(text(r))")
+    #expect(r.stderr.contains("\(Instance.boxWorkspace) is the box of"), "\(r.stderr)")
+    #expect(r.stderr.contains("Name another branch"), "\(r.stderr)")
+    #expect(sessions == [first])
+    #expect(runs == 1)
+  }
+
+  @Test func newRefusesWhenCoderListFails() throws {
+    let sbd = try Instance.remoteBoxes()
+    try sbd.setBoxTool("list.error", "error: query workspaces: dial tcp: lookup coder.example.test: no such host\n")
+
+    let r = try sbd.newOnBoxes(Instance.boxBranch)
+
+    #expect(r.status == 1, "\(text(r))")
+    #expect(r.stderr.contains("sbd can't tell whether \(Instance.boxWorkspace) exists"), "\(r.stderr)")
+    #expect(r.stderr.contains("no such host"), "\(r.stderr)")
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(sbd.hogliLog().isEmpty)
+  }
+
+  @Test(arguments: ["-x", "--force", "a..b"])
+  func newRefusesABranchThatGitRejects(branch: String) throws {
+    let sbd = try Instance.remoteBoxes()
+
+    let r = try sbd.newOnBoxes(branch)
+
+    #expect(r.status == 1, "\(text(r))")
+    #expect(r.stderr.contains("\(branch) is not a name that git takes for a branch"), "\(r.stderr)")
     #expect(try sbd.client.sessions().isEmpty)
     #expect(sbd.hogliLog().isEmpty)
   }
@@ -317,6 +444,7 @@ private let regions: [(String?, String, [String])] = [
     try sbd.startSbd()
     for _ in 0..<3 { try sbd.advanceClock(31_000) }
     let runsBeforeTheRetry = sbd.hogliLog().count
+    let heldRetry = try sbd.storedSession(id)["box"]?["retryAt"]
     try sbd.advanceClock(5 * Instance.minute)
     try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
     let runsWhenReady = sbd.hogliLog().count
@@ -329,6 +457,7 @@ private let regions: [(String?, String, [String])] = [
     try sbd.waitFor(id, "the reply after the restart", timeout: 60) { $0.lastReply == "Done: after the restart" }
 
     #expect(runsBeforeTheRetry == 1)
+    #expect(heldRetry != nil && heldRetry != .null, "\(heldRetry?.text ?? "no retryAt")")
     #expect(runsWhenReady == 2)
     #expect(sbd.hogliLog().count == 2)
     #expect(sbd.coderStatus(Instance.boxWorkspace) == "running")
@@ -350,12 +479,75 @@ private let regions: [(String?, String, [String])] = [
     let summary = try sbd.waitFor(id, "Needs you", timeout: 30) { $0.state == .needsYou }
 
     #expect(try sbd.storedSession(id)["box"]?["ran"] == true)
-    #expect(summary.link != .connected)
+    #expect(summary.link == .disconnected, "\(String(describing: summary.link))")
     #expect(sbd.hogliLog().count == 1)
     #expect(sbd.coderDeletes().isEmpty)
   }
 
+  // MARK: Idle close
+
+  @Test func anIdleBoxLinkClosesAndASendReopensIt() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try sbd.readyBoxSession()
+    try sbd.stop(id)
+
+    try sbd.advanceClock(idleMs - 10_000)
+    let openBeforeTheIdleTime = try staysConnected(sbd, id)
+    try sbd.advanceClock(11_000)
+    try sbd.waitFor(id, "the idle close of the box's link", timeout: 30) { $0.link == .disconnected }
+    try sbd.waitFor("the close's log line") {
+      ((try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? "").contains("closed the idle link")
+    }
+    let masters = sbd.sshStubMasters().count
+    try sbd.sb("send", id, "again")
+    try sbd.waitFor(id, "the reply after the link reopens", timeout: 60) { $0.lastReply == "Done: again" }
+
+    #expect(openBeforeTheIdleTime)
+    #expect(try sbd.get(id).link == .connected)
+    #expect(sbd.sshStubMasters().count == masters + 1, "\(sbd.sshStubMasters().dropFirst(masters))")
+    #expect(sbd.hogliLog().count == 1)
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
+  }
+
   // MARK: Removal
+
+  /// A perSession host has no `sb host connect`, so the refusal names the open that starts the box.
+  @Test func rmOfAStoppedBoxNamesOpen() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try idleClosedBoxSession(sbd)
+    try stopTheSessionsBox(sbd)
+
+    let r = try sbd.run("rm", id)
+
+    #expect(r.status == 1, "\(text(r))")
+    #expect(
+      r.stderr.contains("\(Instance.boxWorkspace) is stopped. Run `sb open \(id)` to start it"), "\(r.stderr)")
+    #expect(!r.stderr.contains("sb host connect"), "\(r.stderr)")
+    #expect(try sbd.client.sessions().map(\.id) == [id])
+    #expect(sbd.hogliLog().count == 1)
+    #expect(sbd.coderStatus(Instance.boxWorkspace) == "stopped")
+  }
+
+  /// An open starts a stopped box whatever `autoStart` says. The removal then keeps the box.
+  @Test func openStartsAStoppedBoxWithAutoStartOffAndRmKeepsIt() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost.merging(["autoStart": false]) { $1 })
+    let id = try idleClosedBoxSession(sbd)
+    try stopTheSessionsBox(sbd)
+
+    let opened = try sbd.run("open", id)
+    try sbd.waitForHogliRuns(2)
+    try sbd.waitFor(id, "claude to run once the box runs", timeout: 60) { $0.claudePid != nil }
+    let removed = try sbd.run("rm", id)
+
+    #expect(opened.status == 0, "\(text(opened))")
+    #expect(sbd.hogliLog().count == 2, "\(sbd.hogliLog())")
+    #expect(sbd.hogliLog().last == ["devbox:start", "feat-x", "--region", "us-east-1"], "\(sbd.hogliLog())")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
+    #expect(removed.status == 0, "\(text(removed))")
+    #expect(removed.stdout.contains(keptLine), "\(text(removed))")
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(sbd.coderDeletes().isEmpty)
+  }
 
   @Test func rmRefusesWhileHogliRuns() throws {
     let sbd = try Instance.remoteBoxes()

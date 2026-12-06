@@ -257,7 +257,7 @@ public struct HostCheck: Codable, Equatable, Sendable {
   public init(_ check: String, _ result: Result, _ detail: String) {
     self.check = check
     self.result = result
-    self.detail = detail
+    self.detail = oneLine(stripTerminalCodes(detail), max: 500)
   }
 
   /// Whether the check makes the command exit 1.

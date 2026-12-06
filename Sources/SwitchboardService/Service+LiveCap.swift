@@ -223,7 +223,8 @@ extension Service {
   /// this launch may stop it to make room. It refuses a session that can't
   /// start before it records anything. A paused session only records the view.
   /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
-  /// runs and the reconcile reads the site.
+  /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
+  /// `autoStart` says.
   func openSession(_ id: String) throws {
     let paused = entries[id].flatMap { Pause.blocker($0.session) } != nil
     let stopped = claudeState(id) == .stopped && !paused
@@ -236,6 +237,7 @@ extension Service {
     guard stopped || held else { return }
     entries[id]?.jumpedAt = now
     if held {
+      if let key = entries[id]?.session.siteKey, case .box = key { userAsksForBox(key) }
       queueStart(id, trigger: .open)
     } else {
       try launch(id, prompt: nil, trigger: .open)

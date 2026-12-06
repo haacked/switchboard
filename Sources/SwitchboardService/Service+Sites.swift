@@ -115,9 +115,7 @@ extension Service {
   /// Throws why sbd can't read the session's host when the session's claude state is unknown.
   func requireRead(_ id: String) throws {
     guard isUnread(id), let session = entries[id]?.session, let host = session.host else { return }
-    if let key = session.siteKey, creationOwns(key), let box = session.box {
-      throw HostUnread(hostName: host, why: "sbd is creating \(box.workspace)")
-    }
+    if let key = session.siteKey, let why = boxCreationRefusal(key) { throw HostUnread(hostName: host, why: why) }
     try site(of: id).requireReady()
     throw HostUnread(hostName: host, why: "it has not answered a read of its panes yet")
   }
@@ -219,7 +217,9 @@ extension Service {
   /// `awaitSite` for a remote site, which the creation of a per-session box also calls. It runs off the state queue.
   func awaitRemoteSite(_ remote: RemoteSite) throws {
     if let hold = try boxHold(remote, starts: false) {
-      throw HostUnread(hostName: remote.config.name, why: hold.refusal(host: remote.config.name, now: nowMs()))
+      let session: String? = if case .box(_, let id) = remote.key { id } else { nil }
+      throw HostUnread(
+        hostName: remote.config.name, why: hold.refusal(host: remote.config.name, now: nowMs(), session: session))
     }
     try remote.awaitReady(seconds: config.hostWaitSeconds)
     // A site reconciled on this connection skips the site's queue, so a request never waits behind a spool cut.

@@ -890,8 +890,9 @@ public final class Service {
         if request.op == "screen" { return nil }
         return (found.key, try readSnapshot(onSite: found.key))
       } catch {
-        let queues = request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
-        guard queues else { throw error }
+        let queuesInsteadOfFailing =
+          request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
+        guard queuesInsteadOfFailing else { throw error }
         return (found.key, nil)
       }
     }
@@ -1588,7 +1589,7 @@ public final class Service {
     var args = args
     var folder: (cwd: String, branch: String?, repo: String?)
     var read: Snapshot?
-    var box: (record: BoxRecord, listed: [CoderWorkspace])?
+    var box: BoxRecord?
     var use: SiteKey?
     defer { endSiteUse(use) }
     // A SessionSummary takes kilobytes of a debug build's stack, so both paths share the one create below.
@@ -1618,7 +1619,7 @@ public final class Service {
     }
     return try queue.sync {
       if let box {
-        try refuseTakenBox(box.record.workspace)
+        try refuseTakenBox(box.workspace)
       } else if let read {
         install(read, onSite: key)
       }
@@ -1679,11 +1680,10 @@ public final class Service {
 
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
   /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
-  /// site and a queued start, and `beginBoxCreation` makes the box and its panes. `box.listed` is the read of
-  /// `coder list` that `newBoxRecord` made.
+  /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
   func create(
     _ args: NewSession, _ folder: (cwd: String, branch: String?, repo: String?), origin: RequestOrigin = .mac,
-    box: (record: BoxRecord, listed: [CoderWorkspace])? = nil, configure: (inout Session) -> Void = { _ in }
+    box: BoxRecord? = nil, configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let id = newSessionID()
     var session = Session(
@@ -1699,7 +1699,7 @@ public final class Service {
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)
     session.host = args.host
-    session.box = box.map { Box($0.record) }
+    session.box = box.map { Box($0) }
     session.issue = args.issue
     configure(&session)
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
@@ -1731,7 +1731,7 @@ public final class Service {
     }
     if session.kind.isConversation { recordRead(id, 0) }
     if session.box != nil {
-      try beginBoxCreation(id, prompt: args.prompt, listed: box?.listed)
+      try beginBoxCreation(id, prompt: args.prompt)
     } else {
       if session.shellClosed != true {
         try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
@@ -2505,7 +2505,9 @@ public final class Service {
       _ = try removeFromUnlistedHost(
         entry.session, resolving: resolving, for: runner, worktree: worktree, mayRunClaude: entry.mayRunClaude,
         site: site)
-      return ReleasedFiles(worktree: false)
+      var released = ReleasedFiles(worktree: false)
+      released.box = keptBox
+      return released
     }
     return try withSiteUse(site) {
       try awaitSite(site)

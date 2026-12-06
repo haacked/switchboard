@@ -5,8 +5,9 @@ import SwitchboardCore
 struct BoxStart {
   /// hogli runs for the box.
   var running = false
-  /// A request that wants the link while no session waits on the site. `user`, from `sb host connect`, starts a
-  /// stopped box whatever the host's `autoStart` says and lasts until the link connects or the retries run out.
+  /// A request that wants the link while no session waits on the site. `user`, from `sb host connect` or from
+  /// `sb open` of a session on a per-session box, starts a stopped box whatever the host's `autoStart` says and
+  /// lasts until the link connects or the retries run out.
   /// `work` lasts one decision, or to the end of the start that the decision began. `sb host disconnect` and an
   /// idle close drop either one.
   var asked: RemoteSite.LinkReason?
@@ -15,7 +16,7 @@ struct BoxStart {
   var retryAt: Int64?
   /// The last failure, on one line.
   var error: String?
-  /// The retries ran out, or the workspace is not one that sbd starts. Only `sb host connect` starts the box again.
+  /// The retries ran out, or the workspace is not one that sbd starts. Only a user's ask starts the box again.
   var gaveUp = false
 
   /// Forgets the failures, so the box's next stop starts a new hour of retries.
@@ -137,7 +138,8 @@ extension Service {
     case "running":
       // A stale read waits for the next one, because the box may have stopped since.
       guard site.mayConnect else { return nil }
-      site.openLink()
+      // An unreachable link retries on `pollLink`'s backoff.
+      if site.link.status.state == .disconnected || start.asked == .user { site.openLink() }
       start.asked = nil
       return nil
     case _ where CoderList.startable.contains(status):
@@ -286,10 +288,16 @@ extension Service {
       }
     }
     queue.sync {
-      siteStates[site.key, default: SiteState()].boxStart = BoxStart(
-        running: siteStates[site.key]?.boxStart.running ?? false, asked: .user)
+      userAsksForBox(site.key)
       superviseBox(site.key, site, now: nowMs())
     }
+  }
+
+  /// Resets the site's retry schedule and asks for the link as the user, which starts a stopped box whatever
+  /// `autoStart` says. It runs on the state queue.
+  func userAsksForBox(_ key: SiteKey) {
+    siteStates[key, default: SiteState()].boxStart = BoxStart(
+      running: siteStates[key]?.boxStart.running ?? false, asked: .user)
   }
 
   /// The box's error that `sb host ls` shows: why `coder list` failed, else why the last start failed.

@@ -122,9 +122,9 @@ private let notRunning = [
     #expect(rows["absent"]?["box"] == "absent")
     #expect(rows["mini"]?.object?.keys.contains("box") == false)
     #expect(rows["boxes"]?.object?.keys.contains("box") == false)
-    #expect(text["running"]?.contains("running") == true, "\(text)")
-    #expect(text["stopped"]?.contains("stopped") == true, "\(text)")
-    #expect(text["absent"]?.contains("absent") == true, "\(text)")
+    #expect(text["running"] == ["running", "hogli", "disconnected", "running", "coder.devbox-tester"], "\(text)")
+    #expect(text["stopped"] == ["stopped", "hogli", "disconnected", "stopped", "coder.devbox-tester-api"], "\(text)")
+    #expect(text["absent"] == ["absent", "hogli", "disconnected", "absent", "coder.devbox-tester-gone"], "\(text)")
     #expect(text["mini"] == ["mini", "ssh", "disconnected", "haacked@mini.local"])
     #expect(sbd.sshStubMasters().isEmpty)
     #expect(sbd.hogliLog().isEmpty)
@@ -299,6 +299,36 @@ private let notRunning = [
     #expect(lines.contains { $0["argv"]?.array?.contains("forward") == true })
     for line in lines { #expect(line["CODER_SSH_DISABLE_AUTOSTART"] == "true", "\(line.text)") }
     #expect(sbd.autostarts().isEmpty)
+  }
+
+  /// When ssh to a running box fails, the link retries on its backoff, so a live session on the box does not start an
+  /// ssh attempt on each tick. Each tick waits for the attempt that it began to end.
+  @Test func anUnreachableLinkToARunningBoxBacksOff() throws {
+    let sbd = try Instance.remoteHogli()
+    let s = try sbd.startOnHost(host: host, prompt: "hello")
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    try sbd.dropLinkAndRefuse("ssh: connect to host \(destination) port 22: Connection refused", host: host)
+    let masters = sbd.sshStubMasters().count
+
+    let ticks = 60
+    for _ in 0..<ticks {
+      try sbd.advanceClock(1000)
+      try sbd.waitForHost(host, "the attempt to end") { $0.link != .connecting }
+    }
+    let attempts = sbd.sshStubMasters().count - masters
+    // The backoff's attempts in the ticks' time, counted from a failure that retries at once.
+    var allowed = 0
+    var failures = 1
+    var next = retryDelayMs(failuresInARow: failures)
+    while next <= Int64(ticks) * 1000 {
+      allowed += 1
+      failures += 1
+      next += retryDelayMs(failuresInARow: failures)
+    }
+
+    #expect(attempts >= 1, "the link stopped trying")
+    #expect(attempts <= allowed, "\(attempts) ssh attempts in \(ticks) ticks")
+    #expect(sbd.coderStatus(workspace) == "running")
   }
 
   /// A dropped link to a stopped box, a session that may run claude, and a pending message, with autoStart off. Each

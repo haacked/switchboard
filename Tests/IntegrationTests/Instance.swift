@@ -921,11 +921,13 @@ extension Instance {
   }
 
   /// A sbd with the perSession host `boxes` and the stubs as its ssh, coder, and hogli. The stubs' state lists no
-  /// workspace.
+  /// workspace. With `boxBin`, each box's shell finds the programs of `boxBin` before any other, as the box's shell
+  /// of `remote` does.
   static func remoteBoxes(
-    host extra: [String: JSON] = [:], config settings: [String: JSON] = [:], startingSbd: Bool = true
+    host extra: [String: JSON] = [:], config settings: [String: JSON] = [:], boxBin: Bool = false,
+    startingSbd: Bool = true
   ) throws -> Instance {
-    let sbd = try unstartedRemote(config: settings)
+    let sbd = try unstartedRemote(config: settings, boxBin: boxBin)
     try sbd.set("hosts", to: [boxesHostName: perSessionHost(extra)])
     try sbd.setCoderState(coderStateListing([:]))
     try sbd.makePosthogOrigin()

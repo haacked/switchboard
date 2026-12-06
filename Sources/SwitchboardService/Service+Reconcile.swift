@@ -298,9 +298,10 @@ extension Service {
 
   // MARK: link_up
 
-  /// Step 4: reads the panes and processes, then records `link_up` for each session that a `link_down` froze or a
-  /// `box` event holds, installs the read, and delivers the queued messages of each running claude. It throws, and
-  /// changes nothing, unless the link is still on the connection that every step ran on.
+  /// Step 4: reads the panes and processes, then records `link_up` for each session whose facts still hold a
+  /// `link_down`'s unread host or a `box` event's fact, which `link_up` clears. It then installs the read and delivers
+  /// the queued messages of each running claude. It throws, and changes nothing, unless the link is still on the
+  /// connection that every step ran on.
   private func finishReconcile(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts) throws {
     let host = key.host
     let read = try readSnapshot(onSite: key)

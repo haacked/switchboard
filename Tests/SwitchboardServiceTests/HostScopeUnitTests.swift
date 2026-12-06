@@ -60,6 +60,24 @@ private func withSessions(
   }
 }
 
+/// A service that holds the sessions of `withSessions` and three sessions on the perSession host boxes: `b1` and
+/// `b2`, which have box records, and `p1`, which has none and so runs at the host itself.
+private func withBoxSessions(_ body: (Service) throws -> Void) throws {
+  var hosts = twoHosts
+  hosts["boxes"] = ["kind": "hogli", "layout": "perSession"]
+  try withSessions(hosts: hosts) { service in
+    service.queue.sync {
+      for id in ["b1", "b2"] {
+        var s = session(id, host: "boxes")
+        s.box = Box(BoxRecord(workspace: "devbox-tester-\(id)"))
+        service.entries[id] = Service.Entry(session: s)
+      }
+      service.entries["p1"] = Service.Entry(session: session("p1", host: "boxes"))
+    }
+    try body(service)
+  }
+}
+
 /// What a request can change: the log, each session's record, cards, and queued messages.
 private struct ScopeState: Equatable {
   var events: [Event]
@@ -145,6 +163,47 @@ private func settle(_ service: Service) {
         service.queue.sync { service.entries.values.map(\.session.claudeSessionId).sorted() } == [
           "u-l1", "u-m1", "u-o1",
         ])
+    }
+  }
+
+  /// A box's socket reaches only the box's own session. A sibling box, a session at the host itself, and a session
+  /// of another host or of this Mac are all refused. The host's own socket can't reach a box's session either.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (SiteKey.box(host: "boxes", session: "b1"), "b2"), (.box(host: "boxes", session: "b1"), "p1"),
+      (.box(host: "boxes", session: "b1"), "m1"), (.box(host: "boxes", session: "b1"), "l1"),
+      (.box(host: "boxes", session: "b2"), "b1"), (.host("boxes"), "b1"),
+    ] as [(SiteKey, String)])
+  func aHookThatNamesNoSessionOfTheSocketsBoxIsRefusedAndRecordsNothing(origin: SiteKey, named: String) throws {
+    try withBoxSessions { service in
+      for kind in ["Notification", "SessionStart", "PermissionRequest", "PreToolUse", "Stop"] {
+        let answer = service.handleOnLargeStack(
+          hook(session: .string(named), payload("scope", kind: kind), id: eventId(suffix: "00aa")),
+          origin: .remote(origin))
+
+        #expect(!answer.ok, "\(kind)")
+        #expect(answer.error?.contains("that session is not on boxes") == true, "\(answer.error ?? "")")
+      }
+      settle(service)
+      let recorded = try service.logged()
+
+      #expect(recorded.isEmpty)
+      #expect(service.queue.sync { service.held.isEmpty && service.hostEvents.isEmpty })
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aHookFromABoxForItsOwnSessionIsRecorded() throws {
+    try withBoxSessions { service in
+      let answer = service.handleOnLargeStack(
+        hook(session: "b1", payload("own")), origin: .remote(.box(host: "boxes", session: "b1")))
+      settle(service)
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+      let recorded = try service.logged()
+      #expect(recorded.map(\.session) == ["b1"])
+      #expect(recorded.first?.data["probe"] == "own")
     }
   }
 

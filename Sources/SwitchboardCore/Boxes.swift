@@ -313,13 +313,18 @@ public struct BoxFact: Codable, Equatable, Sendable {
     status == "absent" ? "coder list lists no workspace \(workspace)" : "coder list shows \(workspace) as \(status)"
   }
 
-  /// The session's reason line while the fact holds. `host` is the host's name in config.json. A failed box of a
-  /// perSession host has no `sb host connect` to try again with, so its line is the failure alone.
+  /// The session's reason line while the fact holds. `host` is the host's name in config.json. `sb host connect`
+  /// refuses a perSession host, so the line of a per-session box names `sb open` instead. The line of a failed
+  /// per-session box is the failure alone.
   public func reason(host: String, now: Int64, perSession: Bool = false) -> String {
     let failure = "\(workspace) didn't start: \(error ?? "no error text")"
     let text: String
     switch state {
     case .starting: text = "Starting \(workspace)"
+    case .stopped where perSession:
+      text =
+        error.map { "\(workspace) is stopped, and \($0). Send a message or run `sb open` on the session" }
+        ?? "\(workspace) is stopped, and autoStart is off. Run `sb open` on the session to start it"
     case .stopped:
       text =
         error.map {
@@ -336,9 +341,11 @@ public struct BoxFact: Codable, Equatable, Sendable {
   }
 
   /// The line of a request that needs the host but runs no claude, which sbd refuses without starting the box.
-  public func refusal(host: String, now: Int64) -> String {
-    guard state == .stopped else { return reason(host: host, now: now) }
-    return "\(workspace) is stopped. Run `sb host connect \(host)` to start it"
+  /// `session` is the id of the session whose per-session box the fact is about. It is nil for a shared host.
+  public func refusal(host: String, now: Int64, session: String? = nil) -> String {
+    guard state == .stopped else { return reason(host: host, now: now, perSession: session != nil) }
+    guard let session else { return "\(workspace) is stopped. Run `sb host connect \(host)` to start it" }
+    return "\(workspace) is stopped. Run `sb open \(session)` to start it"
   }
 
   /// What the user does about a box that sbd refuses to start or create. `sb host connect` refuses it too.

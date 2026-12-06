@@ -85,7 +85,8 @@ enum SourceAudit {
     Rule("snapshot.processes", bare + #"snapshot\.processes\b"#, under: service, allowed: snapshotReaders),
     Rule("machine(for:)", #"(?<![A-Za-z0-9_])machine\(for\b"#, under: service),
     Rule("machine(of:)", #"(?<![A-Za-z0-9_])machine\(of\b"#, under: service),
-    // `RemoteSite.openLink` is the one connect of a link, so a check there covers every connect.
+    // Every connect goes through `RemoteSite.openLink`, which connects a hogli site's link only while a fresh
+    // `coder list` shows its box running.
     Rule("link connect", #"\.connect\(\)"#, under: service, allowed: ["\(service)RemoteSite.swift"]),
     // Swift extensions hold no stored properties, so only `Service.swift` can give `Service` one.
     Rule("Service.host", #"\b(?:let|var)\s+host\s*:\s*TerminalHost\b"#, under: serviceFile),

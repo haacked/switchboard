@@ -175,12 +175,12 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   }
 
   /// Records the event the way a hook from the host's socket or a spool line does.
-  private func hook(_ service: Service, _ ns: UInt64) throws {
+  private func hook(_ service: Service, _ ns: UInt64, session: String = "s1", site: SiteKey = .host("mini")) throws {
     let id = try #require(HostEventID(id(ns)))
     let payload: JSON = ["hook_event_name": "Notification", "message": .string("event \(ns)")]
     let recorded = try service.queue.sync {
       try service.hook(
-        ["session": "s1", "payload": payload], stamp: HostEventStamp(id: id, site: .host("mini"), t: 1_000))
+        ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: site, t: 1_000))
     }
     try #require(recorded != nil)
   }
@@ -319,6 +319,38 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
 
       #expect(try !isRecorded(service, old))
       #expect(try isRecorded(service, now))
+    }
+  }
+
+  /// Each box of a perSession host has its own spool, so the store keeps each box's ids apart from the other
+  /// boxes' ids. A read of one box's spool lets the prune forget only that box's ids.
+  @Test(.timeLimit(.minutes(1)))
+  func aBoxsFloorForgetsOnlyThatBoxsIds() throws {
+    let first = SiteKey.box(host: "boxes", session: "s1")
+    let second = SiteKey.box(host: "boxes", session: "s2")
+    try withHostService(hosts: ["boxes": ["kind": "hogli", "layout": "perSession"]]) { service, _ in
+      service.queue.sync {
+        for id in ["s1", "s2"] {
+          var s = remoteSession(id, host: "boxes")
+          s.box = Box(BoxRecord(workspace: "devbox-tester-\(id)"))
+          service.entries[id] = Service.Entry(session: s)
+        }
+      }
+      try hook(service, old, session: "s1", site: first)
+      try hook(service, now, session: "s1", site: first)
+      try hook(service, old + 1, session: "s2", site: second)
+      try hook(service, now + 1, session: "s2", site: second)
+
+      service.queue.sync {
+        service.setSpoolFloor(first, keeping: Spool.parse(line(now)).lines)
+        service.setSpoolFloor(second, keeping: Spool.parse(line(old + 1, session: "s2")).lines)
+      }
+      prune(service)
+
+      #expect(try !isRecorded(service, old))
+      #expect(try isRecorded(service, now))
+      #expect(try isRecorded(service, old + 1))
+      #expect(try isRecorded(service, now + 1))
     }
   }
 }

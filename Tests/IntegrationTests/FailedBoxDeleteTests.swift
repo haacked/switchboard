@@ -15,17 +15,11 @@ private let keptLine =
 @Suite(.blocking(timeLimit: .seconds(300))) struct FailedBoxDeleteTests {
   // MARK: Fixtures
 
-  private func newSession(_ sbd: Instance) throws -> String {
-    let r = try sbd.newOnBoxes(Instance.boxBranch, ["--prompt", "hello"])
-    try #require(r.status == 0, "\(text(r))")
-    return try sbd.id(of: try #require(JSON.parse(r.stdout), "\(r.stdout)"))
-  }
-
   /// A session whose box failed at its creation, as hogli leaves a workspace when Coder has no capacity, and the
   /// id that sbd recorded for it. It returns once sbd scheduled the retry.
   private func failedCreation(_ sbd: Instance) throws -> (id: String, workspaceId: String) {
     try sbd.setBoxTool("start.error", Instance.capacityOutput)
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try sbd.waitForBoxEvent(id, "retrying")
     let recorded = try sbd.waitFor(
       "the record's id", fetch: { try sbd.storedSession(id)["box"]?["id"]?.string }, until: { !$0.isEmpty })
@@ -123,7 +117,7 @@ private let keptLine =
   @Test func refusesAWorkspaceSbdDidNotCreate() throws {
     let sbd = try Instance.remoteBoxes()
     try sbd.holdBoxTool("begin")
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try sbd.waitForHogliRuns(1)
     let theirs = "theirs-\(UUID().uuidString.lowercased())"
 
@@ -137,11 +131,14 @@ private let keptLine =
     }
     try passTheHour(sbd)
     let record = try sbd.storedSession(id)["box"]
-    _ = try sbd.run("rm", id)
+    let r = try sbd.run("rm", id)
 
     expectKept(sbd, id: theirs)
     #expect(record?["id"] == nil || record?["id"] == .null, "\(record?.text ?? "no box")")
     #expect(summary.reason.contains(keptLine), "\(summary.reason)")
+    #expect(r.status == 0, "\(text(r))")
+    #expect(r.stdout.contains(keptLine), "\(text(r))")
+    #expect(try sbd.client.sessions().isEmpty)
     #expect(sbd.coderStatus(Instance.boxWorkspace) == "failed")
   }
 
@@ -150,7 +147,7 @@ private let keptLine =
   @Test func refusesAWorkspaceSbdDidNotCreateWithoutARestart() throws {
     let sbd = try Instance.remoteBoxes()
     try sbd.holdBoxTool("begin")
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try sbd.waitForHogliRuns(1)
     let theirs = "theirs-\(UUID().uuidString.lowercased())"
 
@@ -179,7 +176,7 @@ private let keptLine =
     let sbd = try Instance.remoteBoxes()
     let theirs = "theirs-\(UUID().uuidString.lowercased())"
     try sbd.setBoxTool("create.conflict", Instance.coderWorkspace("failed", build: 1, id: theirs).text)
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
 
     let summary = try sbd.waitFor(id, "Needs you for a workspace sbd didn't create", timeout: 30) {
       $0.state == .needsYou
@@ -219,7 +216,7 @@ private let keptLine =
     let sbd = try Instance.remoteBoxes()
     try sbd.setBoxTool("start.error", Instance.capacityOutput)
     try sbd.holdBoxTool("start")
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try sbd.waitForHogliRuns(1)
     // hogli logs its run before it creates the workspace.
     let created = try sbd.waitFor(
@@ -243,15 +240,22 @@ private let keptLine =
   @Test func refusesAfterSbdSawItRun() throws {
     let sbd = try Instance.remoteBoxes(config: Instance.shortHostWait)
     try sbd.setSSHStub("refuse", "ssh: connect to host coder.\(Instance.boxWorkspace) port 22: Connection refused\n")
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     _ = try sbd.waitFor("the record's ran", fetch: { try sbd.storedSession(id)["box"] }, until: { $0["ran"] == true })
     let created = try #require(sbd.coderId(Instance.boxWorkspace))
 
     try setBuild(sbd, 1, id: created)
     try passTheHour(sbd)
-    _ = try sbd.run("rm", id)
+    // rm refuses while an attempt of the creation runs. The last step of the clock can begin an attempt.
+    _ = try sbd.waitFor(
+      "the attempt to end", fetch: { try sbd.events(id, kind: "box").last?.data["state"]?.string },
+      until: { $0 != "starting" })
+    let r = try sbd.run("rm", id)
 
     expectKept(sbd, id: created)
+    #expect(r.status == 0, "\(text(r))")
+    #expect(r.stdout.contains(keptLine), "\(text(r))")
+    #expect(try sbd.client.sessions().isEmpty)
     #expect(sbd.hogliLog() == [Instance.createArgv])
   }
 

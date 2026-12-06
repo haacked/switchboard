@@ -69,8 +69,9 @@ final class SiteRegistry: @unchecked Sendable {
   func setListener(_ server: Server, for key: SiteKey) throws {
     let (held, replaced) = lock.withLock { () -> (Bool, Server?) in
       guard slots[key] != nil else { return (false, nil) }
-      defer { slots[key]?.listener = server }
-      return (true, slots[key]?.listener)
+      let previous = slots[key]?.listener
+      slots[key]?.listener = server
+      return (true, previous)
     }
     replaced?.stop()
     guard held else {
@@ -82,8 +83,9 @@ final class SiteRegistry: @unchecked Sendable {
   /// Stops the listener of `key`, if it has one.
   func stopListener(_ key: SiteKey) {
     let listener = lock.withLock { () -> Server? in
-      defer { slots[key]?.listener = nil }
-      return slots[key]?.listener
+      let removed = slots[key]?.listener
+      slots[key]?.listener = nil
+      return removed
     }
     listener?.stop()
   }

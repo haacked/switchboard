@@ -41,8 +41,8 @@ private func printHosts(_ hosts: [HostStatus]) {
   func pad(_ text: String, _ length: Int) -> String { text.padding(toLength: length, withPad: " ", startingAt: 0) }
   for h in hosts {
     let state = h.problem != nil ? "invalid" : h.link?.rawValue ?? "-"
-    let detail =
-      h.problem ?? h.destination ?? "perSession layout\(h.boxes.map { ", \($0) \($0 == 1 ? "box" : "boxes")" } ?? "")"
+    let boxCount = h.boxes.map { ", \($0) \($0 == 1 ? "box" : "boxes")" } ?? ""
+    let detail = h.problem ?? h.destination ?? "perSession layout\(boxCount)"
     // The widths of the longest kind, hogli, the longest state, disconnected, and the longest box status, canceling.
     let box = boxes ? "\(pad(h.box ?? "", 9))  " : ""
     print("\(pad(h.name, width))  \(pad(h.kind ?? "-", 5))  \(pad(state, 12))  \(box)\(detail)")

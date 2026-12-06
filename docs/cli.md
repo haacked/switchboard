@@ -52,8 +52,8 @@ sb pause <session> --reason "waiting on Slack" --until <slack thread link> --rem
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
 sb resume <session>          # starts it again with the pause's message, then the messages that waited
 sb rm <session>              # stops claude and forgets the session; the folder and transcript stay
+sb rm <session>              # on a perSession host, keeps a ready box and prints the coder delete that removes it; deletes a box whose creation failed when sbd can show that it never ran, and otherwise keeps it and prints the coder delete
 sb rm <session> --worktree   # also deletes its worktree
-sb rm <session>              # on a perSession host, keeps a ready box and prints the coder delete that removes it; deletes a box whose creation failed
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest
@@ -74,7 +74,7 @@ sb mcp-server [--project <project>]  # the MCP server for Claude, on stdin and s
 sb host                      # the remote hosts in config.json, each host's ssh link, a hogli host's devbox as coder list shows it, and the count of a perSession host's boxes
 sb host connect <host>       # opens the host's ssh link, keeps it open, and sets up ~/.sb there (needs tmux, git, python3); an open link keeps a devbox running, and a hogli host's stopped devbox starts first. sbd closes a hogli host's link once nothing has used it for the host's linkIdleSeconds, after a connect too
 sb host disconnect <host>    # closes the host's ssh link
-sb host setup <host> [--json]   # starts a hogli host's devbox whatever autoStart says, opens the link, installs tmux with `sudo -n apt-get install -y tmux` when it is missing, sets up ~/.sb, then runs the doctor's checks
+sb host setup <host> [--json]   # starts a hogli host's devbox whatever autoStart says, opens the link, installs tmux with `sudo -n apt-get install -y tmux` when it is missing, sets up ~/.sb, then runs the doctor's checks; on a perSession host it runs only the checks on this Mac
 sb host doctor <host> [--json]  # checks the host without opening its link or starting its devbox: one line per check (ok, fail, or skip, its name, and what it found), or [{check, result, detail}] with --json; exits 1 when a check fails, except signing-key, whose fail is a warning
 sb repo                      # the repositories that the New Session sheet offers, most recently used first
 sb repo add <path>           # adds the repository that holds the folder; a worktree adds its main checkout

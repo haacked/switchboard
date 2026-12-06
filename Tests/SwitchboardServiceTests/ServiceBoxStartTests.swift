@@ -42,12 +42,8 @@ private final class Runs: @unchecked Sendable {
     try withHostService(hosts: devbox, boxTools: tools) { service, _ in
       let site = try #require(service.sites.site(.host("devbox")))
       try service.askForBox(site)
-      let deadline = Date().addingTimeInterval(10)
-      var start = service.queue.sync { service.siteStates[site.key]?.boxStart }
-      while start?.failures != 1, Date() < deadline {
-        Thread.sleep(forTimeInterval: 0.05)
-        start = service.queue.sync { service.siteStates[site.key]?.boxStart }
-      }
+      #expect(waitUntil(seconds: 10) { service.queue.sync { service.siteStates[site.key]?.boxStart.failures == 1 } })
+      let start = service.queue.sync { service.siteStates[site.key]?.boxStart }
 
       #expect(runs.all == [["devbox:start", "@tester", "--region", "us-east-1"]])
       #expect(start?.running == false)

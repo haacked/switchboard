@@ -75,14 +75,14 @@ private let closedLine = "host \(host): closed the idle link"
 
   /// Puts a `ps` on the box that counts each `ps -A`, which only the read of the panes and processes runs.
   private func installPsCounter(_ sbd: Instance) throws {
-    let script = """
+    try sbd.writeBoxProgram(
+      "ps",
+      """
       #!/bin/sh
       case " $* " in *" -A "*) echo read >>'\(psReadsFile(sbd))' ;; esac
       exec /bin/ps "$@"
 
-      """
-    try script.write(toFile: "\(sbd.boxBin)/ps", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(sbd.boxBin)/ps")
+      """)
   }
 
   private func psReadsFile(_ sbd: Instance) -> String { "\(sbd.home.path)/box-ps-reads" }
@@ -389,13 +389,14 @@ private let closedLine = "host \(host): closed the idle link"
   @Test func itStaysOpenWhileTheReadOfTheBoxFails() throws {
     let sbd = try Instance.remoteHogli(host: idleHost, boxBin: true, startingSbd: false)
     let fails = "\(sbd.home.path)/box-ps-fails"
-    try """
-    #!/bin/sh
-    case " $* " in *" -A "*) if [ -e '\(fails)' ]; then exit 1; fi ;; esac
-    exec /bin/ps "$@"
+    try sbd.writeBoxProgram(
+      "ps",
+      """
+      #!/bin/sh
+      case " $* " in *" -A "*) if [ -e '\(fails)' ]; then exit 1; fi ;; esac
+      exec /bin/ps "$@"
 
-    """.write(toFile: "\(sbd.boxBin)/ps", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(sbd.boxBin)/ps")
+      """)
     try sbd.startSbd()
     _ = try sbd.stoppedSession()
     FileManager.default.createFile(atPath: fails, contents: nil)

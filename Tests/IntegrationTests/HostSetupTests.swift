@@ -16,6 +16,16 @@ private let hogliChecks = macChecks + ["box"] + linkChecks
 
 /// A public key that the box's git signs with and the box's agent lists.
 private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLXRlc3Qta2V5LW9ubHk tester@box"
+/// A public key that the box's agent lists in place of `signingKey`.
+private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJvYXJkLXRlc3Qta2V5LW9ubHk other@box"
+
+extension Instance {
+  /// Writes an executable script into the box's bin.
+  func writeBoxProgram(_ name: String, _ script: String) throws {
+    try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
+  }
+}
 
 /// `sb host setup` and `sb host doctor` run the checks of the plan's D15 for a host. Each prints one line per check
 /// (its result, ok, fail, or skip, then its name and its detail), or `[{check, result, detail}]` with `--json`, and
@@ -62,8 +72,8 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     }
     try "[user]\n\tsigningkey = \(signingKey)\n[gpg]\n\tformat = ssh\n".write(
       toFile: "\(sbd.boxHome)/.gitconfig", atomically: true, encoding: .utf8)
-    try writeBoxProgram(
-      sbd, "ssh-add",
+    try sbd.writeBoxProgram(
+      "ssh-add",
       """
       #!/bin/sh
       [ "$1" = -L ] || exit 2
@@ -74,17 +84,12 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     return sbd
   }
 
-  private func writeBoxProgram(_ sbd: Instance, _ name: String, _ script: String) throws {
-    try script.write(toFile: "\(sbd.boxBin)/\(name)", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(sbd.boxBin)/\(name)")
-  }
-
   /// A `sudo` on the box that logs its arguments and, for `-n apt-get install -y tmux`, installs tmux in the box's bin
   /// by linking the real one.
   private func installFakeSudo(_ sbd: Instance) throws {
     let tmux = try #require(findExecutable("tmux"))
-    try writeBoxProgram(
-      sbd, "sudo",
+    try sbd.writeBoxProgram(
+      "sudo",
       """
       #!/bin/sh
       printf '%s\\n' "$*" >>'\(sudoLogFile(sbd))'
@@ -260,8 +265,8 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
   @Test func setupReportsTmuxWhenSudoRefuses() throws {
     let sbd = try healthyBox(startingSbd: false)
     try sbd.set("hosts", to: [host: Instance.hogliHost(workspace, ["tmux": .string("\(sbd.boxBin)/tmux")])])
-    try writeBoxProgram(
-      sbd, "sudo",
+    try sbd.writeBoxProgram(
+      "sudo",
       """
       #!/bin/sh
       echo 'sudo: a password is required' >&2
@@ -301,6 +306,20 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     #expect(check(json.checks, "box")?.result == "ok", "\(json.checks)")
     #expect(try sbd.hostLink() == .connected)
     #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
+  }
+
+  /// Setup answers as soon as hogli's start fails. It does not wait until hogli's time limit passes.
+  @Test func setupReportsAFailedBoxStart() throws {
+    let sbd = try healthyBox(box: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false])
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
+
+    let json = try checks(sbd, "setup")
+
+    let tmux = try #require(check(json.checks, "tmux"), "\(json.checks)")
+    #expect(json.status == 1, "\(json.checks)")
+    #expect(tmux.result == "fail")
+    #expect(tmux.detail.contains(Instance.capacityLine), "\(tmux.detail)")
+    #expect(sbd.hogliLog() == [defaultStart])
   }
 
   /// Both commands print each check as an object of exactly `check`, `result`, and `detail`, and the text output
@@ -350,12 +369,12 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
   /// A signing key that the box's agent lacks is a warning. Doctor prints it as failed and still exits 0.
   @Test func aSigningKeyThatTheAgentLacksIsAWarning() throws {
     let sbd = try healthyBox(startingSbd: false)
-    try writeBoxProgram(
-      sbd, "ssh-add",
+    try sbd.writeBoxProgram(
+      "ssh-add",
       """
       #!/bin/sh
-      echo 'The agent has no identities.'
-      exit 1
+      [ "$1" = -L ] || exit 2
+      echo '\(otherKey)'
 
       """)
     try sbd.startSbd()
@@ -367,6 +386,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     let key = try #require(check(json.checks, "signing-key"), "\(json.checks)")
     #expect(key.result == "fail")
     #expect(key.detail.hasPrefix("warning:"), "\(key.detail)")
+    #expect(key.detail.contains("does not hold user.signingkey"), "\(key.detail)")
     #expect(json.checks.filter { $0.check != "signing-key" }.allSatisfy { $0.result == "ok" }, "\(json.checks)")
     #expect(json.status == 0)
     #expect(printed.status == 0, "\(text(printed))")
