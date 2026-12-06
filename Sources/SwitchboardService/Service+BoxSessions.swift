@@ -61,8 +61,7 @@ extension Service {
     if read.workspace(workspace) != nil {
       throw APIError("\(workspace) already exists, and sbd didn't create it for this session")
     }
-    let twinRegion = region == "eu-central-1" ? "us-east-1" : "eu-central-1"
-    let twin = BoxLabel.workspace(label: label, owner: owner, region: twinRegion)
+    let twin = BoxLabel.twin(label: label, owner: owner, region: region)
     if read.workspace(twin) != nil {
       throw APIError(
         "\(twin) already has the label \(label), so hogli would use it instead of creating \(workspace). Use another branch name"

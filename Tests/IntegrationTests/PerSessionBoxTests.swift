@@ -31,17 +31,6 @@ private let regions: [(String?, String, [String])] = [
     (answer?["result"]?.array ?? []).compactMap { $0["id"]?.string }
   }
 
-  /// Whether the session's link stays connected for a second. A box's link shows on its session. The host's row of
-  /// `sb host ls` shows no link for a perSession host.
-  private func staysConnected(_ sbd: Instance, _ id: String) throws -> Bool {
-    let deadline = Date().addingTimeInterval(Instance.timeoutScale)
-    while Date() < deadline {
-      if try sbd.get(id).link != .connected { return false }
-      usleep(50_000)
-    }
-    return true
-  }
-
   /// A session on its own box whose claude answered and stopped, and whose link closed once the site was idle.
   private func idleClosedBoxSession(_ sbd: Instance) throws -> String {
     let id = try sbd.readyBoxSession()
@@ -492,7 +481,8 @@ private let regions: [(String?, String, [String])] = [
     try sbd.stop(id)
 
     try sbd.advanceClock(idleMs - 10_000)
-    let openBeforeTheIdleTime = try staysConnected(sbd, id)
+    // A box's link shows on its session. The host's row of `sb host ls` shows no link for a perSession host.
+    try stays("the box's link before the idle time", for: Instance.timeoutScale) { try sbd.get(id).link == .connected }
     try sbd.advanceClock(11_000)
     try sbd.waitFor(id, "the idle close of the box's link", timeout: 30) { $0.link == .disconnected }
     try sbd.waitFor("the close's log line") {
@@ -502,7 +492,6 @@ private let regions: [(String?, String, [String])] = [
     try sbd.sb("send", id, "again")
     try sbd.waitFor(id, "the reply after the link reopens", timeout: 60) { $0.lastReply == "Done: again" }
 
-    #expect(openBeforeTheIdleTime)
     #expect(try sbd.get(id).link == .connected)
     #expect(sbd.sshStubMasters().count == masters + 1, "\(sbd.sshStubMasters().dropFirst(masters))")
     #expect(sbd.hogliLog().count == 1)

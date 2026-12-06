@@ -195,6 +195,11 @@ public enum BoxLabel {
   public static func workspace(label: String, owner: String, region: String) -> String {
     "devbox-\(owner)-\(label)\(region == euRegion ? "-eu" : "")"
   }
+
+  /// The name of the workspace with the label in the region other than `region`.
+  public static func twin(label: String, owner: String, region: String) -> String {
+    workspace(label: label, owner: owner, region: region == euRegion ? "us-east-1" : euRegion)
+  }
 }
 
 /// The devbox that a perSession host made for one session. A session that an older sbd stored has none.

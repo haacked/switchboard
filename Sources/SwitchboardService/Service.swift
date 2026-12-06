@@ -2505,9 +2505,7 @@ public final class Service {
       _ = try removeFromUnlistedHost(
         entry.session, resolving: resolving, for: runner, worktree: worktree, mayRunClaude: entry.mayRunClaude,
         site: site)
-      var released = ReleasedFiles(worktree: false)
-      released.box = keptBox
-      return released
+      return ReleasedFiles(worktree: false, box: keptBox)
     }
     return try withSiteUse(site) {
       try awaitSite(site)

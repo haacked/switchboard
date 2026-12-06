@@ -19,14 +19,6 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
 /// A public key that the box's agent lists in place of `signingKey`.
 private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJvYXJkLXRlc3Qta2V5LW9ubHk other@box"
 
-extension Instance {
-  /// Writes an executable script into the box's bin.
-  func writeBoxProgram(_ name: String, _ script: String) throws {
-    try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
-  }
-}
-
 /// `sb host setup` and `sb host doctor` run the checks of the plan's D15 for a host. Each prints one line per check
 /// (its result, ok, fail, or skip, then its name and its detail), or `[{check, result, detail}]` with `--json`, and
 /// exits 1 when a check fails. Doctor never opens a link and never starts a box. Setup starts a stopped box whatever

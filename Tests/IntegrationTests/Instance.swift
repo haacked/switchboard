@@ -1220,6 +1220,12 @@ extension Instance {
   /// A folder of programs that the box's shell finds first. Only a sbd from `remote(boxBin: true)` uses it.
   var boxBin: String { "\(home.path)/box-bin" }
 
+  /// Writes an executable script into the box's bin.
+  func writeBoxProgram(_ name: String, _ script: String) throws {
+    try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
+  }
+
   /// Puts a `ps` on the box that waits before it lists every process. While the home's `ps-gate` exists, a `ps -A`
   /// creates `ps-waiting` and waits for `ps-gate` to go. Every other `ps` runs at once.
   func installBoxPsGate() throws {
@@ -1236,8 +1242,7 @@ extension Instance {
       exec /bin/ps "$@"
 
       """
-    try script.write(toFile: "\(boxBin)/ps", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/ps")
+    try writeBoxProgram("ps", script)
   }
 
   // MARK: The link
@@ -1532,15 +1537,11 @@ extension Instance {
   /// Writes the wrappers into `boxBin`. A wrapper waits while a gate is held and its run matches the gate: one of
   /// its arguments holds the gate's word, or its stdin is the gate's file. It then runs the real program.
   func installBoxGates() throws {
-    func write(_ name: String, _ script: String) throws {
-      try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
-      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
-    }
     var programs = Instance.gatedPrograms
     let python = try #require(Instance.python, "python3 is not installed")
     programs["python3"] = python
     for (name, path) in programs {
-      try write(
+      try writeBoxProgram(
         name,
         """
         #!/bin/sh
@@ -1568,7 +1569,7 @@ extension Instance {
     }
     let agents = boxGateFile(.agents, "on")
     // sbd finds a pane's claude by the last word of the host's claude command, so the wrapper has the stub's name.
-    try write(
+    try writeBoxProgram(
       "claude-stub",
       """
       #!/bin/sh
@@ -1870,8 +1871,7 @@ extension Instance {
       exec /usr/bin/git "$@"
 
       """
-    try script.write(toFile: "\(boxBin)/git", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/git")
+    try writeBoxProgram("git", script)
   }
 
   /// Holds each run of the box's git whose arguments hold `word`, after the first `skipping` of them.
