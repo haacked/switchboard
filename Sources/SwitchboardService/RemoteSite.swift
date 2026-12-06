@@ -292,7 +292,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// `dropGraceSeconds`. A setup that ends because its connection dropped runs again on the next connection,
   /// until the deadline. A setup that `HostLink.disconnect()` ended throws, and the link stays disconnected.
   func awaitReady(seconds: Double) throws {
-    openLink(reason: .work)
+    openLink()
     let deadline = Date().addingTimeInterval(seconds)
     while true {
       let status = link.status
@@ -307,7 +307,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
           // `disconnect()` also ends setup. The user closed that link, so it stays closed.
           guard waitToLeave(status.connection, until: wait), link.status.state != .disconnected else { throw error }
           // Only the service's tick polls the link, so the next connection starts here.
-          openLink(reason: .work)
+          openLink()
           continue
         }
       }
@@ -320,7 +320,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
   }
 
-  /// Why sbd opens a site's link: `user` for `sb host connect`, and `work` for a session or a request that
+  /// Who asked for a hogli site's link: `user` for `sb host connect`, and `work` for a session or a request that
   /// needs the site.
   enum LinkReason {
     case user
@@ -328,7 +328,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   }
 
   /// Connects the link unless `mayConnect` is false. Every connect that sbd makes goes through here.
-  func openLink(reason: LinkReason) {
+  func openLink() {
     if mayConnect { link.connect() }
   }
 

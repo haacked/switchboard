@@ -47,17 +47,24 @@ extension Service {
     entries.values.filter { $0.session.siteKey == key && waitsOnSite($0) }
   }
 
+  private func isWaitedOn(_ key: SiteKey) -> Bool {
+    entries.values.contains { $0.session.siteKey == key && waitsOnSite($0) }
+  }
+
   /// Reads `coder list` in the background when sbd holds no read, or when the last one is `CoderList.freshMs` old
   /// and a hogli site wants its box: a session waits on it, a request asked for it, its link is not disconnected, or
   /// hogli runs for it. Then it decides each hogli site's box. The tick calls it.
   func superviseBoxes(now: Int64) {
     let boxes = hogliSites
     guard !boxes.isEmpty else { return }
-    let wanted = boxes.contains { key, site in
-      boxStarts[key]?.running == true || boxStarts[key]?.asked != nil || site.link.status.state != .disconnected
-        || !waiting(at: key).isEmpty
-    }
-    if coderList.read == nil || (wanted && !coderList.isFresh(now: now)) { refreshCoderList() }
+    let stale =
+      !coderList.isFresh(now: now)
+      && boxes.contains { key, site in
+        siteStates[key]?.boxStart.running == true || siteStates[key]?.boxStart.asked != nil
+          || site.link.status.state != .disconnected
+          || isWaitedOn(key)
+      }
+    if coderList.read == nil || stale { refreshCoderList() }
     for (key, site) in boxes { superviseBox(key, site, now: now) }
   }
 
@@ -93,8 +100,8 @@ extension Service {
   @discardableResult
   func superviseBox(_ key: SiteKey, _ site: RemoteSite, now: Int64) -> BoxFact? {
     guard let workspace = site.config.workspace, !creationOwns(key) else { return nil }
-    var start = boxStarts[key] ?? BoxStart()
-    defer { boxStarts[key] = start }
+    var start = siteStates[key]?.boxStart ?? BoxStart()
+    defer { siteStates[key, default: SiteState()].boxStart = start }
     let state = site.link.status.state
     let up = state == .connected || state == .connecting
     if up || coderList.status(of: workspace) == "running" { start.resetSchedule() }
@@ -130,7 +137,7 @@ extension Service {
     case "running":
       // A stale read waits for the next one, because the box may have stopped since.
       guard site.mayConnect else { return nil }
-      site.openLink(reason: start.asked ?? .work)
+      site.openLink()
       start.asked = nil
       return nil
     case _ where CoderList.startable.contains(status):
@@ -190,20 +197,25 @@ extension Service {
       return .failed(oneLine("\(error)", max: 200))
     }
     let after = readCoderList()
-    let status = after.workspace(workspace)?.status
-    if ran.status == 0, !ran.timedOut, status == "running" { return .running }
-    if ran.status != 0 || ran.timedOut {
+    if ran.status == 0, !ran.timedOut, after.workspace(workspace)?.status == "running" { return .running }
+    return .failed(Self.hogliFailure(ran, workspace, after: after))
+  }
+
+  /// Why a run of hogli left the workspace not running, on one line: hogli's last line or its exit status when it
+  /// failed, and what `after`, the read after it, shows when it exited 0.
+  static func hogliFailure(_ ran: CommandResult, _ workspace: String, after: CoderList.Read) -> String {
+    guard ran.status == 0, !ran.timedOut else {
       let line = HogliStart.lastLine(ran.stdout + "\n" + ran.stderr) ?? "hogli exited with status \(ran.status)"
-      return .failed(oneLine(line, max: 200))
+      return oneLine(line, max: 200)
     }
-    let shown = after.error ?? "coder list shows \(workspace) as \(status ?? "absent")"
-    return .failed(oneLine("hogli exited 0, but \(shown)", max: 200))
+    let shown = after.error ?? "coder list shows \(workspace) as \(after.workspace(workspace)?.status ?? "absent")"
+    return oneLine("hogli exited 0, but \(shown)", max: 200)
   }
 
   /// Ends a start on the state queue: it opens the link of a box that runs, or counts the failure and sets the next
   /// start on the schedule of `BoxStartSchedule`.
   private func finishBoxStart(_ key: SiteKey, _ site: RemoteSite, _ outcome: BoxStartOutcome) {
-    var start = boxStarts[key] ?? BoxStart()
+    var start = siteStates[key]?.boxStart ?? BoxStart()
     start.running = false
     let now = nowMs()
     switch outcome {
@@ -216,15 +228,16 @@ extension Service {
       start.gaveUp = true
       start.error = text
     case .failed(let text):
-      start.failures += 1
-      let first = start.firstFailureAt ?? now
-      start.firstFailureAt = first
+      let after = BoxStartSchedule.afterFailure(
+        failures: start.failures, firstFailureAt: start.firstFailureAt, now: now)
+      start.failures = after.failures
+      start.firstFailureAt = after.firstFailureAt
       start.error = text
-      start.retryAt = BoxStartSchedule.next(failures: start.failures, firstFailureAt: first, now: now)
+      start.retryAt = after.retryAt
       start.gaveUp = start.retryAt == nil
       logLine("host \(key.folder): its box didn't start: \(text)")
     }
-    boxStarts[key] = start
+    siteStates[key, default: SiteState()].boxStart = start
     superviseBox(key, site, now: now)
   }
 
@@ -238,10 +251,12 @@ extension Service {
     if !coderList.isFresh(now: nowMs()) { readCoderList() }
     let fact = queue.sync { () -> BoxFact? in
       guard starts else {
-        var start = boxStarts[site.key] ?? BoxStart()
+        var start = siteStates[site.key]?.boxStart ?? BoxStart()
         return boxFact(site.key, site, workspace, &start, starts: false, now: nowMs())
       }
-      if boxStarts[site.key]?.asked != .user { boxStarts[site.key, default: BoxStart()].asked = .work }
+      if siteStates[site.key]?.boxStart.asked != .user {
+        siteStates[site.key, default: SiteState()].boxStart.asked = .work
+      }
       return superviseBox(site.key, site, now: nowMs())
     }
     if fact == nil, !site.mayConnect {
@@ -271,14 +286,15 @@ extension Service {
       }
     }
     queue.sync {
-      boxStarts[site.key] = BoxStart(running: boxStarts[site.key]?.running ?? false, asked: .user)
+      siteStates[site.key, default: SiteState()].boxStart = BoxStart(
+        running: siteStates[site.key]?.boxStart.running ?? false, asked: .user)
       superviseBox(site.key, site, now: nowMs())
     }
   }
 
   /// The box's error that `sb host ls` shows: why `coder list` failed, else why the last start failed.
   func boxError(_ key: SiteKey) -> String? {
-    coderList.read?.error ?? boxStarts[key]?.error
+    coderList.read?.error ?? siteStates[key]?.boxStart.error
   }
 
   /// Waits for the site of a new session. On a hogli site whose box is not running, it refuses at once, and a
@@ -314,10 +330,17 @@ extension Service {
   func beginSiteUse(_ site: any SessionSite) -> SiteKey? {
     guard let key = (site as? RemoteSite)?.key else { return nil }
     queue.sync {
-      siteUses[key, default: 0] += 1
-      siteActiveAt[key] = nowMs()
+      siteStates[key, default: SiteState()].uses = (siteStates[key]?.uses ?? 0) + 1
+      siteStates[key, default: SiteState()].activeAt = nowMs()
     }
     return key
+  }
+
+  /// Runs `body` as a use of the site, between `beginSiteUse` and `endSiteUse`. It runs off the state queue.
+  func withSiteUse<T>(_ site: any SessionSite, _ body: () throws -> T) rethrows -> T {
+    let use = beginSiteUse(site)
+    defer { endSiteUse(use) }
+    return try body()
   }
 
   /// Ends a use that `beginSiteUse` began. The idle time starts again from now. It runs off the state queue.
@@ -326,21 +349,21 @@ extension Service {
     queue.sync {
       // A removal can take a box's site out of the registry while a request still uses it.
       guard sites.site(key) != nil else {
-        siteUses[key] = nil
-        siteActiveAt[key] = nil
+        siteStates[key]?.uses = nil
+        siteStates[key]?.activeAt = nil
         return
       }
-      siteUses[key, default: 1] -= 1
-      siteActiveAt[key] = nowMs()
+      siteStates[key, default: SiteState()].uses = (siteStates[key]?.uses ?? 1) - 1
+      siteStates[key, default: SiteState()].activeAt = nowMs()
     }
   }
 
   /// Closes the link of each hogli site that has been idle for its `linkIdleSeconds`. A fresh read of the site's
   /// panes decides first, because the tick's last read may predate a tmux client. The tick calls it.
   func closeIdleLinks(now: Int64) {
-    for (key, site) in sites.all where site.config.kind == .hogli && !idleReads.contains(key) {
+    for (key, site) in sites.all where site.config.kind == .hogli && siteStates[key]?.idleRead != true {
       guard let connection = idleConnection(key, site, now: now) else { continue }
-      idleReads.insert(key)
+      siteStates[key, default: SiteState()].idleRead = true
       DispatchQueue.global().async { [self] in
         // Before setup runs on the connection, sbd has no tmux server on the box, so a failed read shows no work.
         // After it ran, a failed read leaves a client unknown, and a later tick reads again.
@@ -354,11 +377,11 @@ extension Service {
           unread = site.facts != nil
         }
         queue.async { [self] in
-          idleReads.remove(key)
+          siteStates[key]?.idleRead = false
           if let read { install(read, onSite: key) }
           guard !unread, idleConnection(key, site, now: nowMs()) == connection, !(read.map(Self.showsWork) ?? false)
           else { return }
-          boxStarts[key]?.asked = nil
+          siteStates[key]?.boxStart.asked = nil
           site.link.disconnect()
           logLine("host \(key.folder): closed the idle link")
         }
@@ -372,20 +395,20 @@ extension Service {
     let status = site.link.status
     guard status.state == .connected else { return nil }
     if siteIsInUse(key) {
-      siteActiveAt[key] = now
+      siteStates[key, default: SiteState()].activeAt = now
       return nil
     }
     // A read that shows a client or a claude shows use at the time it was taken, not now. So a read from before a
     // client left does not restart the idle time after it left.
-    if let read = remoteSnapshots[key], Self.showsWork(read) {
-      siteActiveAt[key] = max(siteActiveAt[key] ?? read.taken, read.taken)
+    if let read = siteStates[key]?.snapshot, Self.showsWork(read) {
+      siteStates[key, default: SiteState()].activeAt = max(siteStates[key]?.activeAt ?? read.taken, read.taken)
     }
-    let since = max(status.since, siteActiveAt[key] ?? status.since)
+    let since = max(status.since, siteStates[key]?.activeAt ?? status.since)
     return now - since >= Int64(site.config.linkIdleSeconds) * 1000 ? status.connection : nil
   }
 
   private func siteIsInUse(_ key: SiteKey) -> Bool {
-    siteUses[key, default: 0] > 0
+    (siteStates[key]?.uses ?? 0) > 0
       || entries.values.contains {
         $0.session.siteKey == key && (waitsOnSite($0) || starting.contains($0.session.id))
       }

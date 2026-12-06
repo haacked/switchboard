@@ -888,7 +888,7 @@ func withReadyService(
       read.taken = nowMs()
       read.connection = facts.epoch
       // A session on a host reads its snapshot only on a connection whose reconcile finished.
-      service.reconciledOn[.host("mini")] = facts.epoch
+      service.siteStates[.host("mini"), default: SiteState()].reconciledOn = facts.epoch
       service.install(read, onSite: .host("mini"))
       return service.autoContinueBlocker("s1", canContinue(), live: 0, now: nowMs())
     }
@@ -1285,7 +1285,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
     var read = snapshot
     read.taken = nowMs()
     read.connection = facts.epoch
-    service.reconciledOn[.host("mini")] = facts.epoch
+    service.siteStates[.host("mini"), default: SiteState()].reconciledOn = facts.epoch
     service.install(read, onSite: .host("mini"))
   }
 }

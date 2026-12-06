@@ -24,31 +24,29 @@ public struct BoxTools: Sendable {
   public static func real(_ config: Config) -> BoxTools {
     let coder = config.coder
     let hogli = config.hogli
+    let coderRun: @Sendable ([String], String, Double) throws -> CommandResult = { args, what, timeout in
+      let r = try runCommand(try find(coder, "coder"), args, timeout: timeout)
+      guard r.status == 0, !r.timedOut else { throw APIError("\(what) failed: \(r.problem)") }
+      return r
+    }
     return BoxTools(
       list: {
-        let r = try runCommand(try find(coder, "coder"), ["list", "-o", "json"], timeout: HostTimeouts.coderSeconds)
-        guard r.status == 0, !r.timedOut else { throw APIError("coder list failed: \(r.problem)") }
+        let r = try coderRun(["list", "-o", "json"], "coder list", HostTimeouts.coderSeconds)
         return try CoderWorkspace.parse(Data(r.stdout.utf8))
       },
       start: { argv in try runCommand(try find(hogli, "hogli"), argv, timeout: HostTimeouts.boxStartSeconds) },
       whoami: {
-        let r = try runCommand(try find(coder, "coder"), ["whoami"], timeout: HostTimeouts.coderSeconds)
-        guard r.status == 0, !r.timedOut else { throw APIError("coder whoami failed: \(r.problem)") }
-        return oneLine(r.stdout, max: 200)
+        oneLine(try coderRun(["whoami"], "coder whoami", HostTimeouts.coderSeconds).stdout, max: 200)
       },
       me: {
-        let r = try runCommand(
-          try find(coder, "coder"), ["users", "show", "me", "-o", "json"], timeout: HostTimeouts.coderSeconds)
-        guard r.status == 0, !r.timedOut else { throw APIError("coder users show me failed: \(r.problem)") }
+        let r = try coderRun(["users", "show", "me", "-o", "json"], "coder users show me", HostTimeouts.coderSeconds)
         guard let name = JSON.parse(r.stdout)?["username"]?.string, !name.isEmpty else {
           throw APIError("coder users show me printed no username")
         }
         return name
       },
       delete: { workspace in
-        let r = try runCommand(
-          try find(coder, "coder"), ["delete", workspace, "--yes"], timeout: HostTimeouts.coderDeleteSeconds)
-        guard r.status == 0, !r.timedOut else { throw APIError("coder delete \(workspace) failed: \(r.problem)") }
+        _ = try coderRun(["delete", workspace, "--yes"], "coder delete \(workspace)", HostTimeouts.coderDeleteSeconds)
       })
   }
 

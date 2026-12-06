@@ -26,7 +26,8 @@ extension Service {
     var use: SiteKey?
     defer { endSiteUse(use) }
     if let host, try isPerSession(host) {
-      (checkout, named) = (try boxCheckout(spawn.repository, onHost: host), spawn.repository)
+      // A follow-up has no host, so nothing reads `named` here.
+      (checkout, named) = (try boxCheckout(spawn.repository, onHost: host), nil)
     } else {
       let site: any SessionSite = try host.map { try remoteSite(.host($0)) } ?? mac
       use = beginSiteUse(site)

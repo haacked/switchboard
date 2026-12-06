@@ -712,6 +712,20 @@ extension Instance {
   /// The host name that `remoteHogli` gives its shared hogli host.
   static let hogliHostName = "devbox"
 
+  /// The workspace of the shared hogli host's box when a test names no other.
+  static let hogliWorkspace = "devbox-\(coderUser)"
+
+  static let minute: Int64 = 60_000
+
+  /// What hogli prints when Coder has no capacity. hogli prints its error last, in red, and leaves the workspace
+  /// failed with no agent.
+  static let capacityOutput =
+    "Waiting for the build...\n\u{1B}[31mVcpuLimitExceeded: no c7i.4xlarge capacity in us-east-1\u{1B}[0m\n"
+  static let capacityLine = "VcpuLimitExceeded: no c7i.4xlarge capacity in us-east-1"
+
+  /// The minutes from each failed start or creation to the next one, per the plan's D5, before sbd gives up.
+  static let retryMinutes: [Int64] = [5, 10, 20, 20, 20]
+
   /// Where the stubs keep their state, logs, and fault files.
   var coderStubFolder: String { "\(home.path)/coder-stub" }
 
@@ -785,8 +799,8 @@ extension Instance {
     try FileManager.default.removeItem(atPath: "\(coderStubFolder)/\(file)")
   }
 
-  /// Makes each run of the stub command, such as `start` or `list`, wait at a FIFO until `openBoxGate`. hogli-stub
-  /// marks the workspace starting before it waits.
+  /// Makes each run of hogli-stub wait at the FIFO of `begin` or `start` until `openBoxGate`. hogli-stub marks the
+  /// workspace starting before it waits at `start`.
   func holdBoxTool(_ command: String) throws {
     guard mkfifo("\(coderStubFolder)/\(command).gate", 0o600) == 0 else {
       throw TestError(description: "mkfifo failed")
@@ -835,6 +849,51 @@ extension Instance {
     try sbd.setCoderState(coderStateListing(box.map { [workspace: $0] } ?? [:]))
     if startingSbd { try sbd.startSbd() }
     return sbd
+  }
+
+  func waitForHogliRuns(_ count: Int) throws {
+    try waitFor("hogli's run \(count)", timeout: 30) { self.hogliLog().count >= count }
+  }
+
+  /// Waits for the session's `box` event with the state, the `count`th of that state, and returns it.
+  @discardableResult
+  func waitForBoxEvent(_ id: String, _ state: String, _ count: Int = 1) throws -> Event {
+    try waitFor(
+      "box event \(count) with state \(state) for \(id)", timeout: 30,
+      fetch: { () -> Event? in
+        let events = try self.events(id, kind: "box").filter { $0.data["state"]?.string == state }
+        return events.count >= count ? events[count - 1] : nil
+      }, until: { _ in true })
+  }
+
+  /// The lines that ssh-stub logs when a master would have started a stopped box.
+  func autostarts() -> [String] {
+    sshStubLog.split(separator: "\n").map(String.init).filter { $0.hasPrefix("autostart ") }
+  }
+
+  /// A session on the host whose claude answered its first prompt and then stopped.
+  func stoppedSession(_ folder: String = "sb-box-repo", host: String = Instance.hogliHostName) throws -> (
+    id: String, claudeSessionId: String
+  ) {
+    let s = try startOnHost(folder, host: host, prompt: "hello")
+    try waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    try stop(s.id)
+    return (s.id, s.claudeSessionId)
+  }
+
+  /// Closes the shared hogli host's link and leaves its box in the status, as Coder's autostop does once nothing
+  /// uses the box. The clock then moves past the 30 s that sbd keeps a read of `coder list`.
+  func stopTheBox(_ status: String = "stopped") throws {
+    try sb("host", "disconnect", Instance.hogliHostName)
+    try waitForLink(Instance.hogliHostName, .disconnected)
+    try setCoderWorkspace(
+      Instance.hogliWorkspace, status == "absent" ? nil : Instance.coderWorkspace(status, build: 2))
+    try advanceClock(31_000)
+  }
+
+  /// The state of the host's link, as `sb host ls` shows it.
+  func hostLink(_ name: String = Instance.hogliHostName) throws -> LinkState? {
+    try hosts().first { $0.name == name }?.link
   }
 }
 
@@ -913,6 +972,9 @@ extension Instance {
 
   /// The workspace that hogli-stub creates for `boxBranch`.
   static let boxWorkspace = "devbox-tester-feat-x"
+
+  /// hogli's argv that creates `boxWorkspace`.
+  static let createArgv = ["devbox:start", "feat-x", "--no-start-app", "--region", "us-east-1"]
 
   /// Starts a session on its own box, and returns its id once `sb new` returned.
   func newBoxSession(_ branch: String = Instance.boxBranch, prompt: String = "hello") throws -> String {

@@ -29,47 +29,47 @@ extension Service {
     }
     defer { queue.sync { _ = removing.remove(session.id) } }
     let site = self.site(for: session)
-    let use = beginSiteUse(site)
-    defer { endSiteUse(use) }
-    try awaitSite(site)
-    var branchName = session.branch ?? ""
-    // On a host, every check and every git command runs on one connection, and the scope's machine refuses
-    // each command once one got no answer. After the worktree is gone, the cleanup is recorded even when the
-    // scope's final check fails.
-    let released = try releaseInScope("the cleanup of \(session.id)", at: site) { scope in
-      let at = scope.site
-      let (repo, branch, supacode, pr) = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
-      branchName = branch?.name ?? session.branch ?? ""
-      let fresh = try freshSnapshot(of: session)
-      let stop: PaneStop = try queue.sync {
-        guard let e = entries[session.id], e.session.cwd == session.cwd, !starting.contains(session.id) else {
-          throw APIError("\(session.mention) changed while it was being cleaned up")
+    return try withSiteUse(site) {
+      try awaitSite(site)
+      var branchName = session.branch ?? ""
+      // On a host, every check and every git command runs on one connection, and the scope's machine refuses
+      // each command once one got no answer. After the worktree is gone, the cleanup is recorded even when the
+      // scope's final check fails.
+      let released = try releaseInScope("the cleanup of \(session.id)", at: site) { scope in
+        let at = scope.site
+        let (repo, branch, supacode, pr) = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
+        branchName = branch?.name ?? session.branch ?? ""
+        let fresh = try freshSnapshot(of: session)
+        let stop: PaneStop = try queue.sync {
+          guard let e = entries[session.id], e.session.cwd == session.cwd, !starting.contains(session.id) else {
+            throw APIError("\(session.mention) changed while it was being cleaned up")
+          }
+          try requireNoTurn(e)
+          install(fresh, of: session)
+          try scope.require()
+          let stop = try beginPaneStop(session.id, ancestry: ancestry, command: command)
+          // A run sbd started is below no pane, so no pane stop reaches it.
+          cancelRuns(of: session.id)
+          return stop
         }
-        try requireNoTurn(e)
-        install(fresh, of: session)
-        try scope.require()
-        let stop = try beginPaneStop(session.id, ancestry: ancestry, command: command)
-        // A run sbd started is below no pane, so no pane stop reaches it.
-        cancelRuns(of: session.id)
-        return stop
+        try finishPaneStop(session, stop, again: "run `\(command)` again")
+        _ = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
+        return try releaseFiles(
+          session, repo: repo, branch: branch, supacode: supacode, pr: pr, folderGone: false, remoteBranch: nil, at: at)
       }
-      try finishPaneStop(session, stop, again: "run `\(command)` again")
-      _ = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
-      return try releaseFiles(
-        session, repo: repo, branch: branch, supacode: supacode, pr: pr, folderGone: false, remoteBranch: nil, at: at)
+      queue.sync {
+        _ = record(
+          session.id, "cleanup",
+          [
+            "worktree": .string(session.cwd), "branch": .string(branchName),
+            "branch_removed": .bool(released.branch),
+          ])
+      }
+      if let kept = released.keptBranch {
+        throw APIError("Removed the worktree of \(session.mention), and kept \(branchName): \(kept.error)")
+      }
+      return ["cleaned": .string(session.id), "worktree": .string(session.cwd), "branch": .string(branchName)]
     }
-    queue.sync {
-      _ = record(
-        session.id, "cleanup",
-        [
-          "worktree": .string(session.cwd), "branch": .string(branchName),
-          "branch_removed": .bool(released.branch),
-        ])
-    }
-    if let kept = released.keptBranch {
-      throw APIError("Removed the worktree of \(session.mention), and kept \(branchName): \(kept.error)")
-    }
-    return ["cleaned": .string(session.id), "worktree": .string(session.cwd), "branch": .string(branchName)]
   }
 
   /// The message of the first cleanup check that fails for the session with
@@ -86,6 +86,7 @@ extension Service {
       return ((e.session, sharedSession(e.session)), nil)
     }
     guard let (session, sharedWith) = found else { return gone }
+    // This check is sbd's own read, so it takes no site use.
     do {
       _ = try site(for: session).scoped("the cleanup check of \(session.mention)") {
         try checkCleanup(

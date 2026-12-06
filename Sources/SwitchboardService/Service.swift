@@ -337,39 +337,12 @@ public final class Service {
   let boxTools: BoxTools
   /// The last read of `coder list`, which every hogli site shares.
   let coderList = CoderList()
-  /// Each hogli site's starts of its box: hogli in flight, an ask for the link, and the retry schedule.
-  var boxStarts: [SiteKey: BoxStart] = [:]
   /// The creation of each per-session box, by session id, from `sb new` until the box's branch is checked out.
   var boxCreations: [String: BoxCreation] = [:]
   /// The user name of Coder's login, which sbd reads once per run.
   var coderUser: String?
-  /// The requests and jobs that use each site now. A hogli site's link stays open while any does.
-  var siteUses: [SiteKey: Int] = [:]
-  /// When each site was last in use, as `closeIdleLinks` counts use.
-  var siteActiveAt: [SiteKey: Int64] = [:]
-  /// The hogli sites whose idle link waits for a fresh read of its panes before it closes.
-  var idleReads: Set<SiteKey> = []
-  /// The last answered snapshot of each site. A session reads it only on the connection that answered it.
-  var remoteSnapshots: [SiteKey: Snapshot] = [:]
-  /// When sbd last started or killed a pane at each site. An older snapshot can't replace the site's.
-  var remotePaneChanges: [SiteKey: Int64] = [:]
-  /// The sites whose reconcile or snapshot read runs off the state queue.
-  var siteReads: Set<SiteKey> = []
-  /// The connection of each site on which a reconcile finished. A session at a site reads `.unknown` on any
-  /// other connection.
-  var reconciledOn: [SiteKey: Int] = [:]
-  /// The connection on which each site's last reconcile failed, and when. The tick waits
-  /// `reconcileRetryMs` before it tries again on that connection.
-  var reconcileFailures: [SiteKey: (connection: Int, at: Int64)] = [:]
-  /// For each site whose spool a reconcile of this sbd read: the lowest recorded id whose line may still be in
-  /// the spool, or nil when no recorded line may be. The shim spools every hook, so each id that sbd records
-  /// after the read lowers it.
-  var spoolFloors: [SiteKey: HostEventID?] = [:]
-  /// For each site whose spool a reconcile reads now: the lowest id recorded since the read began, or nil when
-  /// sbd recorded none. The read may not hold the lines of these ids.
-  var spoolReadFloors: [SiteKey: HostEventID?] = [:]
-  /// When the spool of each reconciled site was last cut, by the reconcile or the tick.
-  var spoolCutAt: [SiteKey: Int64] = [:]
+  /// What sbd holds in memory for each remote site.
+  var siteStates: [SiteKey: SiteState] = [:]
   /// The messages of each session on a host whose paste may have reached claude before sbd stopped. The
   /// reconcile settles them from the transcript on the host.
   var unsettled: [String: [String]] = [:]
@@ -911,16 +884,16 @@ public final class Service {
       return (id, key, site(for: session))
     }
     guard let found else { return nil }
-    let use = beginSiteUse(found.site)
-    defer { endSiteUse(use) }
-    do {
-      try awaitSite(found.site)
-      if request.op == "screen" { return nil }
-      return (found.key, try readSnapshot(onSite: found.key))
-    } catch {
-      let queues = request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
-      guard queues else { throw error }
-      return (found.key, nil)
+    return try withSiteUse(found.site) {
+      do {
+        try awaitSite(found.site)
+        if request.op == "screen" { return nil }
+        return (found.key, try readSnapshot(onSite: found.key))
+      } catch {
+        let queues = request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
+        guard queues else { throw error }
+        return (found.key, nil)
+      }
     }
   }
 
@@ -1615,7 +1588,7 @@ public final class Service {
     var args = args
     var folder: (cwd: String, branch: String?, repo: String?)
     var read: Snapshot?
-    var box: BoxRecord?
+    var box: (record: BoxRecord, listed: [CoderWorkspace])?
     var use: SiteKey?
     defer { endSiteUse(use) }
     // A SessionSummary takes kilobytes of a debug build's stack, so both paths share the one create below.
@@ -1645,7 +1618,7 @@ public final class Service {
     }
     return try queue.sync {
       if let box {
-        try refuseTakenBox(box.workspace)
+        try refuseTakenBox(box.record.workspace)
       } else if let read {
         install(read, onSite: key)
       }
@@ -1706,10 +1679,11 @@ public final class Service {
 
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
   /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
-  /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
+  /// site and a queued start, and `beginBoxCreation` makes the box and its panes. `box.listed` is the read of
+  /// `coder list` that `newBoxRecord` made.
   func create(
     _ args: NewSession, _ folder: (cwd: String, branch: String?, repo: String?), origin: RequestOrigin = .mac,
-    box: BoxRecord? = nil, configure: (inout Session) -> Void = { _ in }
+    box: (record: BoxRecord, listed: [CoderWorkspace])? = nil, configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let id = newSessionID()
     var session = Session(
@@ -1725,7 +1699,7 @@ public final class Service {
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)
     session.host = args.host
-    session.box = box.map(Box.init)
+    session.box = box.map { Box($0.record) }
     session.issue = args.issue
     configure(&session)
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
@@ -1757,7 +1731,7 @@ public final class Service {
     }
     if session.kind.isConversation { recordRead(id, 0) }
     if session.box != nil {
-      try beginBoxCreation(id, prompt: args.prompt)
+      try beginBoxCreation(id, prompt: args.prompt, listed: box?.listed)
     } else {
       if session.shellClosed != true {
         try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
@@ -2521,11 +2495,10 @@ public final class Service {
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
     let entry = try removalEntry(id, resolving: resolving, for: runner)
-    if entry.session.box != nil {
-      if let released = try removeUnfinishedBox(entry, resolving: resolving, for: runner, worktree: worktree) {
-        return released
-      }
-      if worktree, let refusal = queue.sync(execute: { boxDeleteRefusal(id) }) { throw refusal }
+    let keptBox: String?
+    switch try removeBox(entry, resolving: resolving, for: runner, worktree: worktree) {
+    case .removed(let released): return released
+    case .continues(let kept): keptBox = kept
     }
     let site = self.site(for: entry.session)
     if site is UnlistedSite {
@@ -2534,29 +2507,27 @@ public final class Service {
         site: site)
       return ReleasedFiles(worktree: false)
     }
-    let use = beginSiteUse(site)
-    defer { endSiteUse(use) }
-    try awaitSite(site)
-    var released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
-      let check = try checkBeforeRemoval(
-        entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
-      let stopped = try stopAndCheckAgain(
-        check, worktree: worktree, branch: branch, resolving: resolving, for: runner, ancestry: ancestry,
-        whileIdle: whileIdle, scope: scope)
-      return try release(check, stopped, scope.site)
+    return try withSiteUse(site) {
+      try awaitSite(site)
+      var released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
+        let check = try checkBeforeRemoval(
+          entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
+        let stopped = try stopAndCheckAgain(
+          check, worktree: worktree, branch: branch, resolving: resolving, for: runner, ancestry: ancestry,
+          whileIdle: whileIdle, scope: scope)
+        return try release(check, stopped, scope.site)
+      }
+      waitAtGate("hold-removal-forget")
+      if let keptBox { released.box = keptBox }
+      let stayed = [released.keptMessage(entry.session.mention, remoteBranch: remoteBranch), released.box].compactMap {
+        $0
+      }
+      let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
+      try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+      // The removal answers after PostHog answers the release of the session's claim.
+      if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
+      return released
     }
-    waitAtGate("hold-removal-forget")
-    if let box = entry.session.box?.workspace, entry.session.box?.deletedAt == nil {
-      released.box = "Kept \(box). Delete it with `coder delete \(box) --yes` once you no longer need it."
-    }
-    let stayed = [released.keptMessage(entry.session.mention, remoteBranch: remoteBranch), released.box].compactMap {
-      $0
-    }
-    let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
-    try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
-    // The removal answers after PostHog answers the release of the session's claim.
-    if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
-    return released
   }
 
   /// Runs `body` in one scope of the site, as `SessionSite.scoped` says, and returns what `body` released. When
@@ -3498,17 +3469,15 @@ public final class Service {
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }
     out.pr?.mergeMethod = facts.mergeMethod
     if verdict.state == .readyToMerge, let since = facts.readyToMergeSince { out.since = since }
-    if e.queuedSince != nil {
-      // The box's reason says why the start waits, and the place in line does not.
-      if facts.box == nil { out.reason = queuedReason(id, onHost: e.session.host) }
-      out.queued = true
-    } else if verdict.queuedTurn {
-      out.reason = "starting with its queued message"
-    }
+    if e.queuedSince != nil { out.queued = true }
+    // The box's reason says why a start waits, and the place in line does not.
+    let setupError = s.siteKey.flatMap { sites.site($0)?.setupError }
+    let queuedPlace = e.queuedSince != nil && facts.box == nil ? queuedReason(id, onHost: e.session.host) : nil
+    let queuedTurn = e.queuedSince == nil && verdict.queuedTurn ? "starting with its queued message" : nil
+    out.reason = setupError ?? queuedPlace ?? queuedTurn ?? out.reason
     if let key = s.siteKey {
       out.host = key.host
       out.link = sites.link(key)?.status.state
-      if let error = sites.site(key)?.setupError { out.reason = error }
       out.box = s.box?.workspace
     }
     out.shellClosed = s.shellClosed

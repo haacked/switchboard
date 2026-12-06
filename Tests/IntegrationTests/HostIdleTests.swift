@@ -18,24 +18,12 @@ private let closedLine = "host \(host): closed the idle link"
 @Suite(.blocking(timeLimit: .seconds(300))) struct HostIdleTests {
   // MARK: Fixtures
 
-  /// A session on the host whose claude answered its first prompt and then stopped.
-  private func stoppedSession(_ sbd: Instance, host name: String = host) throws -> String {
-    let s = try sbd.startOnHost(host: name, prompt: "hello")
-    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
-    try sbd.stop(s.id)
-    return s.id
-  }
-
-  private func link(_ sbd: Instance, _ name: String = host) throws -> LinkState? {
-    try sbd.hosts().first { $0.name == name }?.link
-  }
-
   /// Whether the link stays connected for a second. The close runs after the tick that decides it, so one read
   /// right after the tick could miss it.
   private func staysConnected(_ sbd: Instance, _ name: String = host) throws -> Bool {
     let deadline = Date().addingTimeInterval(Instance.timeoutScale)
     while Date() < deadline {
-      if try link(sbd, name) != .connected { return false }
+      if try sbd.hostLink(name) != .connected { return false }
       usleep(50_000)
     }
     return true
@@ -50,26 +38,12 @@ private let closedLine = "host \(host): closed the idle link"
     try sbd.waitForLink(host, .disconnected)
   }
 
-  /// The lines that ssh-stub logs when a master would have started a stopped box.
-  private func autostarts(_ sbd: Instance) -> [String] {
-    sbd.sshStubLog.split(separator: "\n").map(String.init).filter { $0.hasPrefix("autostart ") }
-  }
-
   private func sbdLog(_ sbd: Instance) -> String {
     (try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? ""
   }
 
   /// The runs of `coder list`, which sbd makes on this Mac.
   private func coderLists(_ sbd: Instance) -> Int { sbd.coderLog().filter { $0.first == "list" }.count }
-
-  /// Closes the link and leaves the box stopped, as Coder's autostop does. The clock then moves past the 30 s that
-  /// sbd keeps a read of `coder list`.
-  private func stopTheBox(_ sbd: Instance) throws {
-    try sbd.sb("host", "disconnect", host)
-    try sbd.waitForLink(host, .disconnected)
-    try sbd.setCoderWorkspace(workspace, Instance.coderWorkspace("stopped", build: 2))
-    try sbd.advanceClock(31_000)
-  }
 
   /// The tmux clients of the box's tmux server.
   private func boxClients(_ sbd: Instance) throws -> Int {
@@ -121,7 +95,7 @@ private let closedLine = "host \(host): closed the idle link"
 
   @Test func aHogliLinkClosesAfterLinkIdleSeconds() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    let id = try stoppedSession(sbd)
+    let id = try sbd.stoppedSession().id
     let before = try sbd.get(id)
     let mark = try sbd.lastEventId(id)
 
@@ -144,22 +118,22 @@ private let closedLine = "host \(host): closed the idle link"
 
   @Test func itStaysClosedOverLaterTicks() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
     try passIdleTimeToTheClose(sbd)
     let masters = sbd.sshStubMasters().count
 
     for _ in 0..<10 { try sbd.advanceClock(61_000) }
 
     #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
-    #expect(try link(sbd) == .disconnected)
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(try sbd.hostLink() == .disconnected)
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
     #expect(sbd.hogliLog().isEmpty)
   }
 
   /// sbd reads `coder list` every 30 s only while a hogli site wants its box, so a closed idle link ends the reads.
   @Test func coderListStopsOnceTheIdleLinkCloses() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
     try passIdleTimeToTheClose(sbd)
     // A read that began before the close ends first.
     usleep(500_000)
@@ -199,17 +173,17 @@ private let closedLine = "host \(host): closed the idle link"
 
   @Test func aSendReopensAnIdleClosedLink() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    let id = try stoppedSession(sbd)
+    let id = try sbd.stoppedSession().id
     try passIdleTimeToTheClose(sbd)
     let masters = sbd.sshStubMasters().count
 
     try sbd.sb("send", id, "again")
     try sbd.waitFor(id, "the reply after the link reopens", timeout: 60) { $0.lastReply == "Done: again" }
 
-    #expect(try link(sbd) == .connected)
+    #expect(try sbd.hostLink() == .connected)
     #expect(sbd.sshStubMasters().count == masters + 1, "\(sbd.sshStubMasters().dropFirst(masters))")
     #expect(sbd.hogliLog().isEmpty)
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
   }
 
   // MARK: What keeps the link open
@@ -229,7 +203,7 @@ private let closedLine = "host \(host): closed the idle link"
 
   @Test func itStaysOpenWhileATmuxClientIsAttached() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    let id = try stoppedSession(sbd)
+    let id = try sbd.stoppedSession().id
     let attached = try attachToTheBox(sbd, id)
     defer {
       if attached.client.isRunning {
@@ -278,8 +252,8 @@ private let closedLine = "host \(host): closed the idle link"
     let sbd = try Instance.remoteHogli(host: idleHost, boxBin: true, startingSbd: false)
     try sbd.installBoxGates()
     try sbd.startSbd()
-    let id = try stoppedSession(sbd)
-    try stopTheBox(sbd)
+    let id = try sbd.stoppedSession().id
+    try sbd.stopTheBox()
     if !FileManager.default.fileExists(atPath: sbd.boxSpool) {
       FileManager.default.createFile(atPath: sbd.boxSpool, contents: nil)
     }
@@ -307,7 +281,7 @@ private let closedLine = "host \(host): closed the idle link"
   /// A request that uses the site restarts the idle time. `screen` waits for the site before it reads the pane.
   @Test func aRequestThatUsesTheSiteRestartsTheIdleTime() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    let id = try stoppedSession(sbd)
+    let id = try sbd.stoppedSession().id
     try sbd.advanceClock(idleMs - 10_000)
     _ = try sbd.run("screen", id)
 
@@ -324,7 +298,7 @@ private let closedLine = "host \(host): closed the idle link"
     let sbd = try Instance.remoteHogli(host: idleHost, boxBin: true, startingSbd: false)
     try installPsCounter(sbd)
     try sbd.startSbd()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
     let readsBefore = psReads(sbd)
 
     for _ in 0..<5 {
@@ -332,7 +306,7 @@ private let closedLine = "host \(host): closed the idle link"
       usleep(300_000)
     }
     try #require(psReads(sbd) > readsBefore, "no pane and process read ran in the idle time")
-    let openBeforeTheIdleTime = try link(sbd) == .connected
+    let openBeforeTheIdleTime = try sbd.hostLink() == .connected
     try sbd.advanceClock(11_000)
     try sbd.waitForLink(host, .disconnected)
 
@@ -345,7 +319,7 @@ private let closedLine = "host \(host): closed the idle link"
   /// it closed the session's panes, the link stays open past the idle time.
   @Test func itStaysOpenWhileARequestUsesTheSite() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    let id = try stoppedSession(sbd)
+    let id = try sbd.stoppedSession().id
     try #require(try sbd.boxTmuxSessions().contains { $0.hasPrefix("\(id)-") })
     sbd.hold("hold-removal-forget")
     let removal = try BackgroundSb(sbd, ["rm", id])
@@ -367,7 +341,7 @@ private let closedLine = "host \(host): closed the idle link"
   /// A claude that sbd launched and that sent no SessionStart yet may still run, so the link stays open.
   @Test func itStaysOpenWhileALaunchedClaudeHasNoSessionStart() throws {
     let sbd = try Instance.remoteHogli(host: idleHost)
-    let id = try stoppedSession(sbd)
+    let id = try sbd.stoppedSession().id
     let holdStart = "\(sbd.boxSB)/hold-start"
     FileManager.default.createFile(atPath: holdStart, contents: nil)
     let mark = try sbd.lastEventId(id)
@@ -394,7 +368,7 @@ private let closedLine = "host \(host): closed the idle link"
       host: ["linkIdleSeconds": .number(Double(longIdleSeconds))], boxBin: true, startingSbd: false)
     try sbd.installBoxGates()
     try sbd.startSbd()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
     if !FileManager.default.fileExists(atPath: sbd.boxSpool) {
       FileManager.default.createFile(atPath: sbd.boxSpool, contents: nil)
     }
@@ -423,7 +397,7 @@ private let closedLine = "host \(host): closed the idle link"
     """.write(toFile: "\(sbd.boxBin)/ps", atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(sbd.boxBin)/ps")
     try sbd.startSbd()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
     FileManager.default.createFile(atPath: fails, contents: nil)
 
     try passIdleTime(sbd)

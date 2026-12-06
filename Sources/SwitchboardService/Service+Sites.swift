@@ -1,6 +1,39 @@
 import Foundation
 import SwitchboardCore
 
+/// What sbd holds in memory for one remote site, in `Service.siteStates`. A site without an entry reads as one whose
+/// fields all hold their defaults. The removal of a box's site removes its entry.
+struct SiteState {
+  /// A hogli site's starts of its box: hogli in flight, an ask for the link, and the retry schedule.
+  var boxStart = BoxStart()
+  /// The requests and jobs that use the site now. A hogli site's link stays open while any does.
+  var uses: Int?
+  /// When the site was last in use, as `closeIdleLinks` counts use.
+  var activeAt: Int64?
+  /// A hogli site's idle link waits for a fresh read of its panes before it closes.
+  var idleRead = false
+  /// The last answered snapshot. A session reads it only on the connection that answered it.
+  var snapshot: Service.Snapshot?
+  /// When sbd last started or killed a pane at the site. An older snapshot can't replace the site's.
+  var paneChangedAt: Int64?
+  /// The site's reconcile or snapshot read runs off the state queue.
+  var reading = false
+  /// The connection on which a reconcile finished. A session at the site reads `.unknown` on any other connection.
+  var reconciledOn: Int?
+  /// The connection on which the last reconcile failed, and when. The tick waits `reconcileRetryMs` before it tries
+  /// again on that connection.
+  var reconcileFailure: (connection: Int, at: Int64)?
+  /// Set once a reconcile of this sbd read the site's spool: the lowest recorded id whose line may still be in the
+  /// spool, or nil when no recorded line may be. The shim spools every hook, so each id that sbd records after the
+  /// read lowers it.
+  var spoolFloor: HostEventID??
+  /// Set while a reconcile reads the spool: the lowest id recorded since the read began, or nil when sbd recorded
+  /// none. The read may not hold the lines of these ids.
+  var spoolReadFloor: HostEventID??
+  /// When the spool was last cut, by the reconcile or the tick.
+  var spoolCutAt: Int64?
+}
+
 /// Each session's site, and the reads and writes of a site's snapshot. They run on the state queue.
 extension Service {
   /// The site that the session runs at: this Mac, or the remote site of its key. A session whose key has no site
@@ -70,8 +103,8 @@ extension Service {
   private func snapshot(of id: String) -> Snapshot? {
     guard let key = entries[id]?.session.siteKey else { return mac.snapshot }
     // A box stays unread until its creation checked out the branch, so nothing starts claude or pastes before.
-    guard boxCreations[id] == nil, let read = remoteSnapshots[key], let connection = read.connection,
-      sites.site(key)?.facts?.epoch == connection, reconciledOn[key] == connection
+    guard !creationOwns(key), let read = siteStates[key]?.snapshot, let connection = read.connection,
+      sites.site(key)?.facts?.epoch == connection, siteStates[key]?.reconciledOn == connection
     else { return nil }
     return read
   }
@@ -82,7 +115,7 @@ extension Service {
   /// Throws why sbd can't read the session's host when the session's claude state is unknown.
   func requireRead(_ id: String) throws {
     guard isUnread(id), let session = entries[id]?.session, let host = session.host else { return }
-    if boxCreations[id] != nil, let box = session.box {
+    if let key = session.siteKey, creationOwns(key), let box = session.box {
       throw HostUnread(hostName: host, why: "sbd is creating \(box.workspace)")
     }
     try site(of: id).requireReady()
@@ -116,9 +149,9 @@ extension Service {
   /// this can no longer replace it.
   func markStarting(_ name: String) {
     if let key = siteKey(ofPane: name) {
-      let clients = remoteSnapshots[key]?.panes[name]?.clients ?? 0
-      remoteSnapshots[key]?.panes[name] = PaneRow(pid: 0, dead: false, clients: clients)
-      remotePaneChanges[key] = nowMs()
+      let clients = siteStates[key]?.snapshot?.panes[name]?.clients ?? 0
+      siteStates[key]?.snapshot?.panes[name] = PaneRow(pid: 0, dead: false, clients: clients)
+      siteStates[key, default: SiteState()].paneChangedAt = nowMs()
       return
     }
     mac.snapshot.panes[name] = PaneRow(pid: 0, dead: false, clients: mac.snapshot.panes[name]?.clients ?? 0)
@@ -128,8 +161,8 @@ extension Service {
   /// Drops a pane that sbd just killed. A snapshot that began before this can no longer show the pane again.
   func markKilled(_ name: String) {
     if let key = siteKey(ofPane: name) {
-      remoteSnapshots[key]?.panes[name] = nil
-      remotePaneChanges[key] = nowMs()
+      siteStates[key]?.snapshot?.panes[name] = nil
+      siteStates[key, default: SiteState()].paneChangedAt = nowMs()
       return
     }
     mac.snapshot.panes[name] = nil
@@ -139,7 +172,7 @@ extension Service {
   /// Forgets the session's claude process until the next snapshot finds the one that a launch starts.
   func forgetClaudePid(_ id: String) {
     if let key = entries[id]?.session.siteKey {
-      remoteSnapshots[key]?.claudePids[id] = nil
+      siteStates[key]?.snapshot?.claudePids[id] = nil
     } else {
       mac.snapshot.claudePids[id] = nil
     }
@@ -157,11 +190,13 @@ extension Service {
   /// then read `.unknown`.
   func install(_ s: Snapshot?, onSite key: SiteKey) {
     guard let s else {
-      remoteSnapshots[key] = nil
+      siteStates[key]?.snapshot = nil
       return
     }
-    guard s.taken >= remotePaneChanges[key] ?? 0, s.taken >= remoteSnapshots[key]?.taken ?? 0 else { return }
-    remoteSnapshots[key] = s
+    guard s.taken >= siteStates[key]?.paneChangedAt ?? 0, s.taken >= siteStates[key]?.snapshot?.taken ?? 0 else {
+      return
+    }
+    siteStates[key, default: SiteState()].snapshot = s
   }
 
   // MARK: Hosts
@@ -197,7 +232,7 @@ extension Service {
 
   /// Whether a reconcile finished on the site's connection `connection`. It runs on the state queue.
   func isReconciled(_ key: SiteKey, on connection: Int?) -> Bool {
-    connection != nil && reconciledOn[key] == connection
+    connection != nil && siteStates[key]?.reconciledOn == connection
   }
 
   /// A fresh snapshot of the site, read off the state queue.
@@ -232,7 +267,7 @@ extension Service {
       if status.state == .disconnected, !creationEnded(key),
         sessions.contains(where: { mayRunClaude($0) || !$0.pending.isEmpty })
       {
-        site.openLink(reason: .work)
+        site.openLink()
       }
       // One read of the status decides both, so the reason below is the one of the state that was judged.
       let read = status.state == .connected && isReconciled(key, on: status.connection)
@@ -243,32 +278,34 @@ extension Service {
           sessions, host: key.host, link: status.state,
           error: status.lastFailure ?? site.setupError ?? waits)
       }
-      guard status.state == .connected, !siteReads.contains(key), let reconciles = sites.queue(key) else { continue }
+      guard status.state == .connected, siteStates[key]?.reading != true, let reconciles = sites.queue(key) else {
+        continue
+      }
       if !read {
         // A failed setup waits for the next request or the next connection.
         guard site.setupError == nil, !reconcileFailedLately(key, now: now) else { continue }
-        siteReads.insert(key)
+        siteStates[key, default: SiteState()].reading = true
         reconciles.async { [self] in
           try? reconcile(key)
-          queue.async { [self] in siteReads.remove(key) }
+          queue.async { [self] in siteStates[key]?.reading = false }
         }
         continue
       }
-      if let cutAt = spoolCutAt[key], now - cutAt >= Service.spoolCutIntervalMs, let facts = site.facts,
+      if let cutAt = siteStates[key]?.spoolCutAt, now - cutAt >= Service.spoolCutIntervalMs, let facts = site.facts,
         facts.epoch == status.connection
       {
-        spoolCutAt[key] = now
-        siteReads.insert(key)
+        siteStates[key, default: SiteState()].spoolCutAt = now
+        siteStates[key, default: SiteState()].reading = true
         reconciles.async { [self] in
           do { try reconcileSpool(key, site, facts, recording: false) } catch {
             logLine("host \(key.folder): \(error)")
           }
-          queue.async { [self] in siteReads.remove(key) }
+          queue.async { [self] in siteStates[key]?.reading = false }
         }
         continue
       }
       guard sessions.contains(where: { $0.session.started }) else { continue }
-      siteReads.insert(key)
+      siteStates[key, default: SiteState()].reading = true
       DispatchQueue.global().async { [self] in
         var snapshot: Snapshot?
         do {
@@ -277,7 +314,7 @@ extension Service {
           if !(error is HostUnread) { logLine("host \(key.folder): \(error)") }
         }
         queue.async { [self] in
-          siteReads.remove(key)
+          siteStates[key]?.reading = false
           install(snapshot, onSite: key)
         }
       }

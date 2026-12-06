@@ -93,8 +93,8 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
       service.endSiteUse(use)
 
       service.queue.sync {
-        #expect(service.siteUses[boxKey] == nil)
-        #expect(service.siteActiveAt[boxKey] == nil)
+        #expect(service.siteStates[boxKey]?.uses == nil)
+        #expect(service.siteStates[boxKey]?.activeAt == nil)
       }
       #expect(service.sites.site(boxKey) == nil)
     }
@@ -107,7 +107,7 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
     try withHostService(hosts: registryHosts) { service, _ in
       let config = try #require(service.config.hosts["mini"])
       let site = service.sites.add(key: boxKey, config: config, destination: LinkBench.destination)
-      site.openLink(reason: .work)
+      site.openLink()
       try #require(site.link.status.state != .disconnected)
 
       service.sites.remove(boxKey)
@@ -122,25 +122,20 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
   func aHogliSiteConnectsOnlyWhileAFreshReadShowsItsBoxRunning() throws {
     try withHostService(hosts: registryHosts) { service, _ in
       let site = try #require(service.sites.site(.host("devbox")))
-      func listing(_ status: String) throws -> [CoderWorkspace] {
-        try CoderWorkspace.parse(
-          Data(
-            #"[{"id": "w-1", "name": "devbox-haacked", "owner_name": "haacked", "latest_build": {"build_number": 2, "transition": "start", "status": "\#(status)"}}]"#
-              .utf8))
-      }
       func opens(_ read: CoderList.Read?) -> Bool {
         if let read { service.coderList.keep(read) }
-        site.openLink(reason: .user)
+        site.openLink()
         defer { site.link.disconnect() }
         return site.link.status.state != .disconnected
       }
       let now = nowMs()
 
       let withoutARead = opens(nil)
-      let stale = opens(CoderList.Read(at: now - CoderList.freshMs, workspaces: try listing("running")))
-      let stopped = opens(CoderList.Read(at: now, workspaces: try listing("stopped")))
+      let stale = opens(
+        CoderList.Read(at: now - CoderList.freshMs, workspaces: try listing("running", name: "devbox-haacked")))
+      let stopped = opens(CoderList.Read(at: now, workspaces: try listing("stopped", name: "devbox-haacked")))
       let failed = opens(CoderList.Read(at: now + 1, error: "coder list failed"))
-      let fresh = opens(CoderList.Read(at: now + 2, workspaces: try listing("running")))
+      let fresh = opens(CoderList.Read(at: now + 2, workspaces: try listing("running", name: "devbox-haacked")))
 
       #expect(!withoutARead)
       #expect(!stale)
@@ -221,8 +216,7 @@ private let boxKey = SiteKey.box(host: "boxes", session: "s1")
     }
   }
 
-  /// No session has a box record before stage 4, so every session on a host keeps the key of that host, whether
-  /// or not the registry holds a site for it.
+  /// A session without a box record keeps the key of its host, whether or not the registry holds a site for it.
   @Test(.timeLimit(.minutes(1)), arguments: ["mini", "devbox", "boxes", "gone"])
   func aSessionWithoutABoxHasItsHostsKey(host: String) throws {
     var session = Session(id: "s1", name: "s1", cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)

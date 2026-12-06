@@ -66,7 +66,7 @@ extension Service {
       _ = try hostSession(args, on: key)
       let status = sites.link(key)?.status
       return (
-        status?.state == .connected && reconciledOn[key] != status?.connection,
+        status?.state == .connected && siteStates[key]?.reconciledOn != status?.connection,
         reconcileFailedLately(key, now: nowMs())
       )
     }
@@ -171,7 +171,7 @@ extension Service {
     let clock = UInt64(max(0, Date().timeIntervalSince1970) * 1_000_000_000)
     // A recorded id may be forgotten only when a read of the host's spool showed that its line is gone. sbd
     // knows what the spool holds only for a host whose spool a reconcile of this sbd read.
-    for (key, floor) in spoolFloors {
+    for (key, floor) in siteStates.compactMapValues(\.spoolFloor) {
       logFailure("host \(key.folder)") { try store.pruneHostEvents(host: key.folder, nowNs: clock, keeping: floor) }
     }
   }

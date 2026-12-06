@@ -33,7 +33,7 @@ extension Service {
   /// Whether a reconcile failed on the link's current connection less than `reconcileRetryMs` ago. It runs on
   /// the state queue.
   func reconcileFailedLately(_ key: SiteKey, now: Int64) -> Bool {
-    guard let failed = reconcileFailures[key], failed.connection == sites.link(key)?.status.connection
+    guard let failed = siteStates[key]?.reconcileFailure, failed.connection == sites.link(key)?.status.connection
     else { return false }
     return (0..<Service.reconcileRetryMs).contains(now - failed.at)
   }
@@ -59,7 +59,7 @@ extension Service {
       logLine("host \(key.folder): \(error)")
       if let connection {
         site.noteReconcile(failure: "\(error)", on: connection)
-        queue.sync { reconcileFailures[key] = (connection, nowMs()) }
+        queue.sync { siteStates[key, default: SiteState()].reconcileFailure = (connection, nowMs()) }
       }
       throw error
     }
@@ -104,8 +104,8 @@ extension Service {
   /// empty answer, so only the reconcile records.
   func reconcileSpool(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts, recording: Bool = true) throws {
     let host = key.host
-    queue.sync { spoolReadFloors[key] = .some(nil) }
-    defer { queue.sync { spoolReadFloors[key] = nil } }
+    queue.sync { siteStates[key, default: SiteState()].spoolReadFloor = .some(nil) }
+    defer { queue.sync { siteStates[key]?.spoolReadFloor = nil } }
     let data = try site.confirmed("the read of the spool") { try Service.readSpool($0, facts: facts, host: host) }
     let parsed = Spool.parse(data)
     if !data.isEmpty { logLine("host \(host): read \(data.count) bytes of spool in \(parsed.lines.count) lines") }
@@ -144,16 +144,20 @@ extension Service {
     // because a floor above a recorded id lets the prune forget that id while its line is still in the spool.
     // The floor matches the id alone, as the dedup in `recordSpool` does.
     let kept = lines.filter { (try? store.hasHostEvent($0.id)) != false }
-    let ids = kept.map(\.id) + [spoolReadFloors[key] ?? nil].compactMap { $0 }
-    spoolFloors[key] = .some(ids.min())
+    let ids = kept.map(\.id) + [siteStates[key]?.spoolReadFloor ?? nil].compactMap { $0 }
+    siteStates[key, default: SiteState()].spoolFloor = .some(ids.min())
   }
 
   /// Lowers the host's spool floors to an id that sbd just recorded. The shim appended the id's line to the
   /// spool before it sent the hook, and only a later read of the spool shows that the line is gone. It runs on
   /// the state queue.
   func lowerSpoolFloors(_ id: HostEventID, site key: SiteKey) {
-    if let floor = spoolFloors[key] { spoolFloors[key] = .some(min(floor ?? id, id)) }
-    if let floor = spoolReadFloors[key] { spoolReadFloors[key] = .some(min(floor ?? id, id)) }
+    if let floor = siteStates[key]?.spoolFloor {
+      siteStates[key, default: SiteState()].spoolFloor = .some(min(floor ?? id, id))
+    }
+    if let floor = siteStates[key]?.spoolReadFloor {
+      siteStates[key, default: SiteState()].spoolReadFloor = .some(min(floor ?? id, id))
+    }
   }
 
   /// Records each line's event, lowest id first within a session, merged with the session's events that
@@ -295,9 +299,8 @@ extension Service {
   // MARK: link_up
 
   /// Step 4: reads the panes and processes, then records `link_up` for each session that a `link_down` froze or a
-  /// `box` event holds,
-  /// installs the read, and delivers the queued messages of each running claude. It throws, and changes
-  /// nothing, unless the link is still on the connection that every step ran on.
+  /// `box` event holds, installs the read, and delivers the queued messages of each running claude. It throws, and
+  /// changes nothing, unless the link is still on the connection that every step ran on.
   private func finishReconcile(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts) throws {
     let host = key.host
     let read = try readSnapshot(onSite: key)
@@ -306,9 +309,9 @@ extension Service {
       guard status.state == .connected, status.connection == facts.epoch, read.connection == facts.epoch else {
         throw HostUnread(hostName: host, why: site.link.status.error ?? "the link dropped during the reconcile")
       }
-      reconciledOn[key] = facts.epoch
-      spoolCutAt[key] = nowMs()
-      reconcileFailures[key] = nil
+      siteStates[key, default: SiteState()].reconciledOn = facts.epoch
+      siteStates[key, default: SiteState()].spoolCutAt = nowMs()
+      siteStates[key]?.reconcileFailure = nil
       site.noteReconcile(failure: nil, on: facts.epoch)
       let ids = entries.values.filter { $0.session.siteKey == key }.map(\.session.id).sorted()
       for id in ids where entries[id]?.facts.unread != nil || entries[id]?.facts.box != nil {

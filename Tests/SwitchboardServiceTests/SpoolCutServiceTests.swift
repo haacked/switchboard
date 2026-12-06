@@ -112,7 +112,7 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
       service.queue.sync { service.pruneHostEvents(now: 1) }
       let keptBeforeARead = try service.store.hasHostEvent(old)
       service.queue.sync {
-        service.spoolFloors[.host("mini")] = .some(nil)
+        service.siteStates[.host("mini"), default: SiteState()].spoolFloor = .some(nil)
         service.hostEventsPruned = 0
         service.pruneHostEvents(now: 1)
       }
@@ -224,13 +224,13 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   func anIdRecordedDuringTheReadWhoseLineTheReadDoesNotHoldIsKept() throws {
     try withSession { service in
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors[.host("mini")] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
       try hook(service, old)
       let read = Spool.parse(line(now)).lines
 
       service.queue.sync {
         service.setSpoolFloor(.host("mini"), keeping: read)
-        service.spoolReadFloors[.host("mini")] = nil
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
@@ -243,14 +243,14 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   @Test(.timeLimit(.minutes(1)))
   func theIdOfALineThatACutDidNotRemoveIsKept() throws {
     try withSession { service in
-      service.queue.sync { service.spoolReadFloors[.host("mini")] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
       try hook(service, old)
       try hook(service, now)
       let read = Spool.parse(line(old) + line(now)).lines
 
       service.queue.sync {
         service.setSpoolFloor(.host("mini"), keeping: read)
-        service.spoolReadFloors[.host("mini")] = nil
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
@@ -267,19 +267,19 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
       service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
       try hook(service, old)
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors[.host("mini")] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
       let read = Spool.parse(line(old) + line(now)).lines
 
       try renameTable("host_events", to: "host_events_gone", in: home)
       service.queue.sync {
         service.setSpoolFloor(.host("mini"), keeping: read)
-        service.spoolReadFloors[.host("mini")] = nil
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       try renameTable("host_events_gone", to: "host_events", in: home)
       prune(service)
 
       #expect(try isRecorded(service, old))
-      #expect(service.queue.sync { service.spoolFloors[.host("mini")] ?? nil }?.text == id(old))
+      #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
     }
   }
 
@@ -290,16 +290,16 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
     try withSession { service in
       try hook(service, old)
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors[.host("mini")] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
 
       service.queue.sync {
         service.setSpoolFloor(.host("mini"), keeping: Spool.parse(line(old, session: "s2") + line(now)).lines)
-        service.spoolReadFloors[.host("mini")] = nil
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
       #expect(try isRecorded(service, old))
-      #expect(service.queue.sync { service.spoolFloors[.host("mini")] ?? nil }?.text == id(old))
+      #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
     }
   }
 
@@ -309,11 +309,11 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
     try withSession { service in
       try hook(service, old)
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors[.host("mini")] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
 
       service.queue.sync {
         service.setSpoolFloor(.host("mini"), keeping: Spool.parse(line(now)).lines)
-        service.spoolReadFloors[.host("mini")] = nil
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 

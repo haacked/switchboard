@@ -5,7 +5,6 @@ import Testing
 private let host = Instance.hogliHostName
 private let workspace = "devbox-\(Instance.coderUser)"
 private let destination = "coder.\(workspace)"
-private let minute: Int64 = 60_000
 
 private let defaultStart = ["devbox:start", "@\(Instance.coderUser)", "--region", "us-east-1"]
 private let startingReason = "Starting \(workspace)"
@@ -17,15 +16,8 @@ private let unaskedReason =
   + "or run `sb host connect \(host)`"
 private let stoppedRefusal = "\(workspace) is stopped. Run `sb host connect \(host)` to start it"
 
-/// What hogli prints when Coder has no capacity. hogli prints its error last, in red.
-private let capacityOutput =
-  "Waiting for the build...\n\u{1B}[31mVcpuLimitExceeded: no c7i.4xlarge capacity in us-east-1\u{1B}[0m\n"
-private let capacityLine = "VcpuLimitExceeded: no c7i.4xlarge capacity in us-east-1"
-private let didNotStart = "\(workspace) didn't start: \(capacityLine)"
+private let didNotStart = "\(workspace) didn't start: \(Instance.capacityLine)"
 private let gaveUpReason = "\(didNotStart). Run `sb host connect \(host)` to try again."
-
-/// The minutes from each failed start to the next start, per the plan's D5, before the start gives up.
-private let retryMinutes: [Int64] = [5, 10, 20, 20, 20]
 
 /// The statuses of a box that sbd must not connect to, and `absent` for a workspace that `coder list` doesn't list.
 private let notRunning = [
@@ -59,26 +51,6 @@ private let notRunning = [
     try sbd.events(id, kind: "box").filter { state == nil || $0.data["state"]?.string == state }
   }
 
-  /// Waits for the session's `box` event with the state, the `count`th of that state, and returns it.
-  @discardableResult
-  private func waitForBoxEvent(_ sbd: Instance, _ id: String, _ state: String, _ count: Int = 1) throws -> Event {
-    try sbd.waitFor(
-      "box event \(count) with state \(state) for \(id)", timeout: 30,
-      fetch: { () -> Event? in
-        let events = try boxEvents(sbd, id, state: state)
-        return events.count >= count ? events[count - 1] : nil
-      }, until: { _ in true })
-  }
-
-  private func waitForHogliRuns(_ sbd: Instance, _ count: Int) throws {
-    try sbd.waitFor("hogli's run \(count)", timeout: 30) { sbd.hogliLog().count >= count }
-  }
-
-  /// The lines that ssh-stub logs when a master would have started a stopped box.
-  private func autostarts(_ sbd: Instance) -> [String] {
-    sbd.sshStubLog.split(separator: "\n").map(String.init).filter { $0.hasPrefix("autostart ") }
-  }
-
   /// Each JSON line of ssh-stub's log whose arguments name the destination. It leaves out the runs that this test
   /// process started itself, such as the `-G` of `sshStubPid`.
   private func sshStubLines(_ sbd: Instance, to destination: String) -> [JSON] {
@@ -87,30 +59,10 @@ private let notRunning = [
     }
   }
 
-  /// A session on the box whose claude answered its first prompt and then stopped.
-  private func stoppedSession(_ sbd: Instance, _ folder: String = "sb-box-repo") throws -> (
-    id: String, claudeSessionId: String
-  ) {
-    let s = try sbd.startOnHost(folder, host: host, prompt: "hello")
-    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
-    try sbd.sb("stop", s.id)
-    try sbd.waitFor(s.id, "claude to stop on the box") { $0.claudePid == nil }
-    return (s.id, s.claudeSessionId)
-  }
-
-  /// Closes the link and leaves the box in the status, as Coder's autostop does once nothing uses the box. The clock
-  /// then moves past the 30 s that sbd keeps a read of `coder list`.
-  private func stopTheBox(_ sbd: Instance, _ status: String = "stopped") throws {
-    try sbd.sb("host", "disconnect", host)
-    try sbd.waitForLink(host, .disconnected)
-    try sbd.setCoderWorkspace(workspace, status == "absent" ? nil : Instance.coderWorkspace(status, build: 2))
-    try sbd.advanceClock(31_000)
-  }
-
   /// A stopped session on a box that has stopped since, with the link closed.
   private func parked(_ sbd: Instance) throws -> (id: String, claudeSessionId: String) {
-    let s = try stoppedSession(sbd)
-    try stopTheBox(sbd)
+    let s = try sbd.stoppedSession()
+    try sbd.stopTheBox()
     return s
   }
 
@@ -129,16 +81,16 @@ private let notRunning = [
 
   /// Fails every start from the first one until the start gives up. Each retry runs 30 s after its time.
   private func failUntilGivingUp(_ sbd: Instance, _ ids: [String]) throws {
-    try waitForHogliRuns(sbd, 1)
-    for id in ids { try waitForBoxEvent(sbd, id, "retrying", 1) }
-    for (index, delay) in retryMinutes.enumerated() {
-      try sbd.advanceClock(delay * minute + 30_000)
-      try waitForHogliRuns(sbd, index + 2)
-      if index + 2 <= retryMinutes.count {
-        for id in ids { try waitForBoxEvent(sbd, id, "retrying", index + 2) }
+    try sbd.waitForHogliRuns(1)
+    for id in ids { try sbd.waitForBoxEvent(id, "retrying", 1) }
+    for (index, delay) in Instance.retryMinutes.enumerated() {
+      try sbd.advanceClock(delay * Instance.minute + 30_000)
+      try sbd.waitForHogliRuns(index + 2)
+      if index + 2 <= Instance.retryMinutes.count {
+        for id in ids { try sbd.waitForBoxEvent(id, "retrying", index + 2) }
       }
     }
-    for id in ids { try waitForBoxEvent(sbd, id, "failed") }
+    for id in ids { try sbd.waitForBoxEvent(id, "failed") }
   }
 
   // MARK: sb host ls
@@ -243,7 +195,7 @@ private let notRunning = [
     #expect(sbd.hogliLog() == [defaultStart])
     #expect(sbd.coderStatus(workspace) == "running")
     #expect(sbd.sshStubMasters().count == masters + 1)
-    #expect(autostarts(sbd).isEmpty)
+    #expect(sbd.autostarts().isEmpty)
     let args = sbd.boxStubArgs()
     #expect(args.count == 2, "\(args)")
     #expect(args.last?.hasPrefix("--resume \(s.claudeSessionId)") == true, "\(args)")
@@ -257,9 +209,9 @@ private let notRunning = [
     try sbd.holdBoxTool("start")
 
     try sbd.sb("send", s.id, "wake up")
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
     let held = try sbd.waitFor(s.id, "the starting reason") { $0.reason == startingReason }
-    let event = try waitForBoxEvent(sbd, s.id, "starting")
+    let event = try sbd.waitForBoxEvent(s.id, "starting")
     let mastersWhileHeld = sbd.sshStubMasters().count
     try sbd.openBoxGate("start")
     try sbd.waitFor(s.id, "the reply after the box starts", timeout: 60) { $0.lastReply == "Done: wake up" }
@@ -280,7 +232,7 @@ private let notRunning = [
     #expect(sbd.hogliLog() == [["devbox:start", "api", "--region", "eu-central-1"]])
     #expect(sbd.coderState()["workspaces"]?.object.map { Array($0.keys) } == ["devbox-tester-api-eu"])
     #expect(sbd.coderStatus("devbox-tester-api-eu") == "running")
-    #expect(autostarts(sbd).isEmpty)
+    #expect(sbd.autostarts().isEmpty)
   }
 
   /// hogli-stub resolves its target as hogli does. A wrong argv starts or creates another workspace, which the
@@ -346,7 +298,7 @@ private let notRunning = [
     #expect(lines.contains { $0["argv"]?.array?.contains("check") == true })
     #expect(lines.contains { $0["argv"]?.array?.contains("forward") == true })
     for line in lines { #expect(line["CODER_SSH_DISABLE_AUTOSTART"] == "true", "\(line.text)") }
-    #expect(autostarts(sbd).isEmpty)
+    #expect(sbd.autostarts().isEmpty)
   }
 
   /// A dropped link to a stopped box, a session that may run claude, and a pending message, with autoStart off. Each
@@ -361,7 +313,7 @@ private let notRunning = [
 
     #expect(printed == "queued\n")
     #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
     #expect(sbd.hogliLog().isEmpty)
     #expect(sbd.coderStatus(workspace) == "stopped")
     #expect(try sbd.get(s.id).reason == stoppedReason)
@@ -377,7 +329,7 @@ private let notRunning = [
     for _ in 0..<4 { try sbd.advanceClock(61_000) }
 
     #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
     #expect(sbd.hogliLog().isEmpty)
     #expect(sbd.coderStatus(workspace) == (status == "absent" ? nil : status))
   }
@@ -389,66 +341,67 @@ private let notRunning = [
     let s = try parked(sbd)
     let before = try sbd.get(s.id)
     let masters = sbd.sshStubMasters().count
-    try sbd.setBoxTool("start.error", capacityOutput)
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
 
     try sbd.sb("send", s.id, "wake up")
-    try waitForHogliRuns(sbd, 1)
-    var failure = try waitForBoxEvent(sbd, s.id, "retrying", 1)
+    try sbd.waitForHogliRuns(1)
+    var failure = try sbd.waitForBoxEvent(s.id, "retrying", 1)
     let firstReason = try sbd.get(s.id)
 
     #expect(failure.data["workspace"] == .string(workspace))
-    #expect(failure.data["error"]?.string?.contains(capacityLine) == true, "\(failure.data.text)")
+    #expect(failure.data["error"]?.string?.contains(Instance.capacityLine) == true, "\(failure.data.text)")
     #expect(firstReason.state == before.state)
     #expect(firstReason.reason.hasPrefix("\(didNotStart). Tries again at "), "\(firstReason.reason)")
     #expect(!firstReason.reason.contains("\u{1B}"))
     #expect(!firstReason.reason.contains("\n"))
 
-    for (index, delay) in retryMinutes.prefix(4).enumerated() {
+    for (index, delay) in Instance.retryMinutes.prefix(4).enumerated() {
       let runs = index + 1
       let retryAt = try #require(failure.data["retry_at"]?.int, "\(failure.data.text)")
       #expect(
-        abs(Int64(retryAt) - failure.t - delay * minute) <= 2_000, "retry \(runs) at \(retryAt), failed at \(failure.t)"
+        abs(Int64(retryAt) - failure.t - delay * Instance.minute) <= 2_000,
+        "retry \(runs) at \(retryAt), failed at \(failure.t)"
       )
 
-      try sbd.advanceClock(delay * minute - 30_000)
+      try sbd.advanceClock(delay * Instance.minute - 30_000)
       usleep(300_000)
       let early = sbd.hogliLog().count
       try sbd.advanceClock(60_000)
-      try waitForHogliRuns(sbd, runs + 1)
-      failure = try waitForBoxEvent(sbd, s.id, "retrying", runs + 1)
+      try sbd.waitForHogliRuns(runs + 1)
+      failure = try sbd.waitForBoxEvent(s.id, "retrying", runs + 1)
 
       #expect(early == runs, "hogli ran before the retry's time")
       #expect(try sbd.get(s.id).state == before.state)
     }
     #expect(sbd.hogliLog().allSatisfy { $0 == defaultStart })
     #expect(sbd.sshStubMasters().count == masters, "sbd connected to a box whose start failed")
-    #expect(autostarts(sbd).isEmpty)
+    #expect(sbd.autostarts().isEmpty)
   }
 
   @Test func theStartGivesUpAfterAnHourAndMovesWaitingSessionsToNeedsYou() throws {
     let sbd = try Instance.remoteHogli()
-    let a = try stoppedSession(sbd, "box-a")
-    let b = try stoppedSession(sbd, "box-b")
-    let bystander = try stoppedSession(sbd, "box-c")
-    try stopTheBox(sbd)
+    let a = try sbd.stoppedSession("box-a")
+    let b = try sbd.stoppedSession("box-b")
+    let bystander = try sbd.stoppedSession("box-c")
+    try sbd.stopTheBox()
     let bystanderBefore = try sbd.get(bystander.id)
-    try sbd.setBoxTool("start.error", capacityOutput)
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
 
     try sbd.sb("send", a.id, "wake up")
     try sbd.sb("send", b.id, "wake up too")
     try failUntilGivingUp(sbd, [a.id, b.id])
     let runs = sbd.hogliLog().count
-    try sbd.advanceClock(21 * minute)
+    try sbd.advanceClock(21 * Instance.minute)
     usleep(300_000)
 
     for id in [a.id, b.id] {
       let summary = try sbd.waitFor(id, "Needs you after the start gave up") { $0.state == .needsYou }
       #expect(summary.reason == gaveUpReason)
       let failed = try #require(try boxEvents(sbd, id, state: "failed").last)
-      #expect(failed.data["error"]?.string?.contains(capacityLine) == true, "\(failed.data.text)")
+      #expect(failed.data["error"]?.string?.contains(Instance.capacityLine) == true, "\(failed.data.text)")
       #expect(failed.data["retry_at"] == nil)
     }
-    #expect(runs == retryMinutes.count + 1)
+    #expect(runs == Instance.retryMinutes.count + 1)
     #expect(sbd.hogliLog().count == runs, "hogli ran after the start gave up")
     #expect(try boxEvents(sbd, bystander.id).isEmpty)
     #expect(try sbd.get(bystander.id).state == bystanderBefore.state)
@@ -459,23 +412,23 @@ private let notRunning = [
   @Test func hostConnectAfterGivingUpStartsAgain() throws {
     let sbd = try Instance.remoteHogli()
     let s = try parked(sbd)
-    try sbd.setBoxTool("start.error", capacityOutput)
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
     try sbd.sb("send", s.id, "wake up")
     try failUntilGivingUp(sbd, [s.id])
     let gaveUp = sbd.hogliLog().count
 
     try sbd.sb("host", "connect", host)
-    try waitForHogliRuns(sbd, gaveUp + 1)
-    let failure = try waitForBoxEvent(sbd, s.id, "retrying", retryMinutes.count + 1)
+    try sbd.waitForHogliRuns(gaveUp + 1)
+    let failure = try sbd.waitForBoxEvent(s.id, "retrying", Instance.retryMinutes.count + 1)
     let retryAt = try #require(failure.data["retry_at"]?.int)
     try sbd.clearBoxTool("start.error")
-    try sbd.advanceClock(5 * minute + 30_000)
+    try sbd.advanceClock(5 * Instance.minute + 30_000)
     try sbd.waitForLink(host, .connected)
     let delivered = try sbd.waitFor(s.id, "the reply after the box starts", timeout: 60) {
       $0.lastReply == "Done: wake up"
     }
 
-    #expect(abs(Int64(retryAt) - failure.t - 5 * minute) <= 2_000, "the schedule did not reset")
+    #expect(abs(Int64(retryAt) - failure.t - 5 * Instance.minute) <= 2_000, "the schedule did not reset")
     #expect(sbd.hogliLog().count == gaveUp + 2)
     #expect(delivered.reason != gaveUpReason)
     #expect(sbd.coderStatus(workspace) == "running")
@@ -508,7 +461,7 @@ private let notRunning = [
 
     #expect(sbd.hogliLog() == [defaultStart])
     #expect(sbd.coderStatus(workspace) == "running")
-    #expect(autostarts(sbd).isEmpty)
+    #expect(sbd.autostarts().isEmpty)
   }
 
   // MARK: Open, new, and a start in progress
@@ -519,7 +472,7 @@ private let notRunning = [
     try sbd.holdBoxTool("start")
 
     let opened = try sbd.run("open", s.id)
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
     let held = try sbd.waitFor(s.id, "the starting reason") { $0.reason == startingReason }
     let launchedWhileHeld = sbd.boxStubArgs().count
     try sbd.openBoxGate("start")
@@ -575,7 +528,7 @@ private let notRunning = [
     try sbd.holdBoxTool("start")
 
     try sbd.sb("send", s.id, "wake up")
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
     let connect = try BackgroundSb(sbd, ["host", "connect", host])
     let new = try BackgroundSb(sbd, ["new", "~/sb-box-repo", "--host", host])
     try sbd.sb("send", s.id, "and again")
@@ -595,8 +548,8 @@ private let notRunning = [
   /// hogli.
   @Test func aBoxThatCoderListsAsStartingIsWaitedForAndNotStarted() throws {
     let sbd = try Instance.remoteHogli()
-    let s = try stoppedSession(sbd)
-    try stopTheBox(sbd, "starting")
+    let s = try sbd.stoppedSession()
+    try sbd.stopTheBox("starting")
 
     let printed = try sbd.sb("send", s.id, "wake up")
     for _ in 0..<3 { try sbd.advanceClock(31_000) }
@@ -625,31 +578,31 @@ private let notRunning = [
 
     #expect(try boxEvents(sbd, s.id).last?.data["state"] == "stopped")
     #expect(sbd.hogliLog().isEmpty)
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
     #expect(sbd.coderStatus(workspace) == "stopped")
   }
 
   @Test func aResolvedWaitOnAStoppedBoxStartsIt() throws {
     let sbd = try Instance.remoteHogli()
-    let s = try stoppedSession(sbd)
+    let s = try sbd.stoppedSession()
     try sbd.sb("wait", s.id, "--kind", "manual", "--note", "the deploy", "--until", "2h", "--then", "resume")
-    try stopTheBox(sbd)
+    try sbd.stopTheBox()
 
     try sbd.sb("wait", s.id, "--resolve", "it deployed")
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
     try sbd.waitForLink(host, .connected)
     let resumed = try sbd.waitFor(s.id, "the reply to the resolved wait", timeout: 60) { $0.lastReply != "Done: hello" }
 
     #expect(resumed.lastReply?.contains("it deployed") == true, "\(resumed.lastReply ?? "")")
     #expect(sbd.hogliLog() == [defaultStart])
-    #expect(autostarts(sbd).isEmpty)
+    #expect(sbd.autostarts().isEmpty)
   }
 
   /// A box that comes up after the start gave up ends that hour of retries, so its next stop starts a new one.
   @Test func aBoxThatRunsAgainAfterGivingUpStartsANewSchedule() throws {
     let sbd = try Instance.remoteHogli()
     let s = try parked(sbd)
-    try sbd.setBoxTool("start.error", capacityOutput)
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
     try sbd.sb("send", s.id, "wake up")
     try failUntilGivingUp(sbd, [s.id])
     let gaveUp = sbd.hogliLog().count
@@ -661,29 +614,29 @@ private let notRunning = [
     let row = try hostRow(sbd)
     try sbd.sb("stop", s.id)
     try sbd.waitFor(s.id, "claude to stop on the box") { $0.claudePid == nil }
-    try stopTheBox(sbd)
+    try sbd.stopTheBox()
     try sbd.sb("send", s.id, "and again")
-    try waitForHogliRuns(sbd, gaveUp + 1)
-    let failure = try waitForBoxEvent(sbd, s.id, "retrying", retryMinutes.count + 1)
+    try sbd.waitForHogliRuns(gaveUp + 1)
+    let failure = try sbd.waitForBoxEvent(s.id, "retrying", Instance.retryMinutes.count + 1)
 
     #expect(row["error"] == nil, "\(row.text)")
     let retryAt = try #require(failure.data["retry_at"]?.int)
-    #expect(abs(Int64(retryAt) - failure.t - 5 * minute) <= 2_000, "the schedule did not reset")
+    #expect(abs(Int64(retryAt) - failure.t - 5 * Instance.minute) <= 2_000, "the schedule did not reset")
   }
 
   /// With `autoStart` off, only `sb host connect` starts the box, and its failed start retries on the schedule.
   @Test func aStartThatHostConnectAskedForRetriesWithAutoStartFalse() throws {
     let sbd = try Instance.remoteHogli(box: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false])
-    try sbd.setBoxTool("start.error", capacityOutput)
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
 
     _ = try sbd.run("host", "connect", host)
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
     _ = try sbd.waitFor(
       "the start's error", fetch: { try hostRow(sbd) },
-      until: { $0["error"]?.string?.contains(capacityLine) == true })
+      until: { $0["error"]?.string?.contains(Instance.capacityLine) == true })
     try sbd.clearBoxTool("start.error")
-    try sbd.advanceClock(5 * minute + 30_000)
-    try waitForHogliRuns(sbd, 2)
+    try sbd.advanceClock(5 * Instance.minute + 30_000)
+    try sbd.waitForHogliRuns(2)
     try sbd.waitForLink(host, .connected)
 
     #expect(sbd.hogliLog() == [defaultStart, defaultStart])
@@ -708,7 +661,7 @@ private let notRunning = [
     }
     #expect(sbd.hogliLog().isEmpty)
     #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
     #expect(sbd.coderStatus(workspace) == "stopped")
     #expect(try sbd.get(s.id).id == s.id)
   }
@@ -751,7 +704,7 @@ private let notRunning = [
   @Test func aSessionOnAWorkspaceThatIsNotTheUsersDevboxNeedsYouWithTheConfigFix() throws {
     let shared = "devbox-shared"
     let sbd = try Instance.remoteHogli(workspace: shared)
-    let s = try stoppedSession(sbd)
+    let s = try sbd.stoppedSession()
     try sbd.sb("host", "disconnect", host)
     try sbd.waitForLink(host, .disconnected)
     try sbd.setCoderWorkspace(shared, Instance.coderWorkspace("stopped", build: 2))
@@ -774,7 +727,7 @@ private let notRunning = [
     let s = try parked(sbd)
     try sbd.holdBoxTool("start")
     try sbd.sb("send", s.id, "wake up")
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
     try sbd.waitFor(s.id, "the starting reason") { $0.reason == startingReason }
     let mark = try sbd.lastEventId(s.id)
 
@@ -795,7 +748,7 @@ private let notRunning = [
     let sbd = try Instance.remoteHogli(box: Instance.coderWorkspace("stopped", build: 2))
     try sbd.holdBoxTool("start")
     try sbd.sb("host", "connect", host)
-    try waitForHogliRuns(sbd, 1)
+    try sbd.waitForHogliRuns(1)
 
     try sbd.sb("host", "disconnect", host)
     try sbd.openBoxGate("start")

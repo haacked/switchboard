@@ -41,6 +41,9 @@ public struct CoderWorkspace: Equatable, Sendable {
         agents: resources.flatMap { $0["agents"]?.array ?? [] })
     }
   }
+
+  /// The command that deletes the workspace `name`, in backticks, for a line that tells the user to run it.
+  public static func deleteCommand(_ name: String) -> String { "`coder delete \(name) --yes`" }
 }
 
 /// The argv of `hogli devbox:start` for a workspace. hogli takes a label or `@user`, never a full workspace name,
@@ -96,8 +99,7 @@ public enum HogliStart {
   /// The last line of hogli's output that holds text, without terminal codes, or nil when there is none. hogli
   /// prints its error last.
   public static func lastLine(_ output: String) -> String? {
-    stripTerminalCodes(output).split(whereSeparator: \.isNewline)
-      .map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+    lines(output).last { !$0.isEmpty }
   }
 
   /// Whether hogli's output shows that its run created `workspace`. `devbox:start` prints "Creating devbox '<name>' ("
@@ -106,15 +108,19 @@ public enum HogliStart {
   /// "watch build" only after coderd created the workspace, and hogli prints coder's output when the build fails. A
   /// create that coderd refused, such as one that lost a race for the name, prints neither.
   public static func created(_ workspace: String, output: String) -> Bool {
-    let lines = stripTerminalCodes(output).split(whereSeparator: \.isNewline)
-      .map { $0.trimmingCharacters(in: .whitespaces) }
-    guard let creating = lines.firstIndex(where: { $0.hasPrefix("Creating devbox '\(workspace)' (") }) else {
+    let all = lines(output)
+    guard let creating = all.firstIndex(where: { $0.hasPrefix("Creating devbox '\(workspace)' (") }) else {
       return false
     }
     // coder prints an API error of the watch as "error: Trace=[watch build: …]".
-    return lines[(creating + 1)...].contains {
+    return all[(creating + 1)...].contains {
       $0 == "Created." || ($0.hasPrefix("error: ") && $0.contains("watch build: "))
     }
+  }
+
+  /// hogli's output as lines without terminal codes, each trimmed of spaces.
+  private static func lines(_ output: String) -> [String] {
+    stripTerminalCodes(output).split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
   }
 }
 
@@ -122,11 +128,22 @@ public enum HogliStart {
 /// and 20 after each later one, while less than an hour has passed since the first.
 public enum BoxStartSchedule {
   private static let minute: Int64 = 60_000
+  /// How long after the first failure sbd stops trying.
+  public static let giveUpMs: Int64 = 60 * minute
 
   /// The time of the next start after the failure count `failures` at `now`, or nil to give up.
   public static func next(failures: Int, firstFailureAt: Int64, now: Int64) -> Int64? {
-    guard now - firstFailureAt < 60 * minute else { return nil }
+    guard now - firstFailureAt < giveUpMs else { return nil }
     return now + (failures <= 1 ? 5 : failures == 2 ? 10 : 20) * minute
+  }
+
+  /// The count and the first failure's time after one more failure at `now`, and the time of the next start, or
+  /// nil to give up. `failures` and `firstFailureAt` are the values before this failure.
+  public static func afterFailure(failures: Int, firstFailureAt: Int64?, now: Int64) -> (
+    failures: Int, firstFailureAt: Int64, retryAt: Int64?
+  ) {
+    let first = firstFailureAt ?? now
+    return (failures + 1, first, next(failures: failures + 1, firstFailureAt: first, now: now))
   }
 }
 
@@ -237,7 +254,7 @@ public enum FailedBoxDelete {
   /// The line of a workspace that sbd kept because `refusal` says it can't show that the workspace never ran.
   public static func kept(_ workspace: String, because refusal: String) -> String {
     "\(refusal). sbd can't show that \(workspace) never ran, so it kept it. Check it and delete it with "
-      + "`coder delete \(workspace) --yes`"
+      + CoderWorkspace.deleteCommand(workspace)
   }
 }
 

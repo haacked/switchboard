@@ -104,15 +104,6 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     ((try? String(contentsOfFile: sudoLogFile(sbd), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
   }
 
-  /// A session on the box whose claude answered its first prompt and then stopped. Its start ran the automatic
-  /// setup.
-  private func stoppedSession(_ sbd: Instance) throws -> String {
-    let s = try sbd.startOnHost(host: host, prompt: "hello")
-    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
-    try sbd.stop(s.id)
-    return s.id
-  }
-
   /// Each regular file under the folder with its size and modification time, and every other entry by name.
   private func files(under folder: String) -> [String: String] {
     let names = FileManager.default.enumerator(atPath: folder)?.compactMap { $0 as? String } ?? []
@@ -126,18 +117,11 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
       })
   }
 
-  /// The lines that ssh-stub logs when a master would have started a stopped box.
-  private func autostarts(_ sbd: Instance) -> [String] {
-    sbd.sshStubLog.split(separator: "\n").map(String.init).filter { $0.hasPrefix("autostart ") }
-  }
-
-  private func link(_ sbd: Instance) throws -> LinkState? { try sbd.hosts().first { $0.name == host }?.link }
-
   // MARK: Doctor
 
   @Test func doctorReportsEachCheck() throws {
     let sbd = try healthyBox()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
 
     let json = try checks(sbd, "doctor")
     let printed = try sbd.run(["host", "doctor", host], timeout: 120)
@@ -153,7 +137,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
 
   @Test func doctorExits1WhenACheckFails() throws {
     let sbd = try healthyBox(token: "")
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
 
     let printed = try sbd.run(["host", "doctor", host], timeout: 120)
     let lines = printed.stdout.split(separator: "\n").map(fields)
@@ -167,7 +151,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
 
   @Test func doctorOpensNoLinkAndWritesNothing() throws {
     let sbd = try healthyBox()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
     try sbd.sb("host", "disconnect", host)
     try sbd.waitForLink(host, .disconnected)
     let masters = sbd.sshStubMasters().count
@@ -177,7 +161,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
 
     #expect(json.checks.map(\.check) == hogliChecks)
     #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
-    #expect(try link(sbd) == .disconnected)
+    #expect(try sbd.hostLink() == .disconnected)
     #expect(!before.isEmpty)
     #expect(files(under: sbd.boxSB) == before)
     #expect(sbd.hogliLog().isEmpty)
@@ -210,7 +194,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     #expect(sbd.hogliLog().isEmpty, "\(sbd.hogliLog())")
     #expect(sbd.coderStatus(workspace) == "stopped")
     #expect(sbd.sshStubMasters().isEmpty, "\(sbd.sshStubMasters())")
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
   }
 
   @Test func doctorReportsCoderLoginNeeded() throws {
@@ -303,7 +287,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     #expect(FileManager.default.fileExists(atPath: sbd.boxSettings))
     #expect(check(json.checks, "shim")?.result == "ok", "\(json.checks)")
     #expect(json.status == 0, "\(json.checks)")
-    #expect(try link(sbd) == .connected)
+    #expect(try sbd.hostLink() == .connected)
   }
 
   @Test func setupStartsAStoppedBoxWithAutoStartFalse() throws {
@@ -315,8 +299,8 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
     #expect(sbd.hogliLog() == [defaultStart])
     #expect(sbd.coderStatus(workspace) == "running")
     #expect(check(json.checks, "box")?.result == "ok", "\(json.checks)")
-    #expect(try link(sbd) == .connected)
-    #expect(autostarts(sbd).isEmpty, "\(autostarts(sbd))")
+    #expect(try sbd.hostLink() == .connected)
+    #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
   }
 
   /// Both commands print each check as an object of exactly `check`, `result`, and `detail`, and the text output
@@ -324,7 +308,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
   @Test(arguments: ["setup", "doctor"])
   func setupAndDoctorJSON(verb: String) throws {
     let sbd = try healthyBox()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
 
     let r = try sbd.run(["host", verb, host, "--json"], timeout: 120)
     let printed = try sbd.run(["host", verb, host], timeout: 120)
@@ -375,7 +359,7 @@ private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLX
 
       """)
     try sbd.startSbd()
-    _ = try stoppedSession(sbd)
+    _ = try sbd.stoppedSession()
 
     let json = try checks(sbd, "doctor")
     let printed = try sbd.run(["host", "doctor", host], timeout: 120)

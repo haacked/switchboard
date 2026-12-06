@@ -86,4 +86,24 @@ private let first: Int64 = 1_794_377_500_000
       BoxStartSchedule.next(failures: 5, firstFailureAt: reset, now: reset + 55 * minute)
         == reset + 75 * minute)
   }
+
+  /// The first failure starts the hour, and a later one keeps it.
+  @Test func afterFailureCountsTheFailureAndKeepsTheFirstFailuresTime() {
+    let firstOne = BoxStartSchedule.afterFailure(failures: 0, firstFailureAt: nil, now: first)
+    let secondOne = BoxStartSchedule.afterFailure(failures: 1, firstFailureAt: first, now: first + 5 * minute)
+
+    #expect(firstOne.failures == 1)
+    #expect(firstOne.firstFailureAt == first)
+    #expect(firstOne.retryAt == first + 5 * minute)
+    #expect(secondOne.failures == 2)
+    #expect(secondOne.firstFailureAt == first)
+    #expect(secondOne.retryAt == first + 15 * minute)
+  }
+
+  @Test func afterFailureGivesUpAnHourAfterTheFirstFailure() {
+    let after = BoxStartSchedule.afterFailure(failures: 5, firstFailureAt: first, now: first + hour)
+
+    #expect(after.failures == 6)
+    #expect(after.retryAt == nil)
+  }
 }

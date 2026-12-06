@@ -2287,15 +2287,24 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
 func withHostService(
   hosts: [String: JSON] = ["mini": ["kind": "ssh", "destination": .string(LinkBench.destination)]],
   ssh: String = LinkBench.stub, config extra: [String: JSON] = [:], sbPath: String = "/usr/bin/true",
-  _ body: (Service, Home) throws -> Void
+  boxTools: ((Config) -> BoxTools)? = nil, _ body: (Service, Home) throws -> Void
 ) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
   let config: [String: JSON] = ["ssh": .string(ssh), "hosts": .object(hosts)].merging(extra) { $1 }
   try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  let service = try Service(home: home, sbPath: sbPath)
+  let service =
+    try boxTools.map { try Service(home: home, sbPath: sbPath, boxTools: $0) } ?? Service(home: home, sbPath: sbPath)
   defer { for link in service.sites.all.values.map(\.link) { link.disconnect() } }
   try body(service, home)
+}
+
+/// `coder list` with the workspace `name`, owned by tester, in the status.
+func listing(_ status: String, name: String = "devbox-tester") throws -> [CoderWorkspace] {
+  try CoderWorkspace.parse(
+    Data(
+      #"[{"id": "w-1", "name": "\#(name)", "owner_name": "tester", "latest_build": {"build_number": 2, "transition": "start", "status": "\#(status)"}}]"#
+        .utf8))
 }
 
 private func session(_ id: String, host: String?) -> Session {
@@ -2406,14 +2415,14 @@ private func session(_ id: String, host: String?) -> Session {
 
         service.markStarting("s1-claude")
         service.install(early, onSite: .host("mini"))
-        let afterEarly = service.remoteSnapshots[.host("mini")]
+        let afterEarly = service.siteStates[.host("mini")]?.snapshot
         service.install(late, onSite: .host("mini"))
-        let afterLate = service.remoteSnapshots[.host("mini")]
+        let afterLate = service.siteStates[.host("mini")]?.snapshot
         service.install(nil, onSite: .host("mini"))
 
         #expect(afterEarly == nil)
         #expect(afterLate?.taken == late.taken)
-        #expect(service.remoteSnapshots[.host("mini")] == nil)
+        #expect(service.siteStates[.host("mini")]?.snapshot == nil)
         #expect(service.mac.snapshot.panes["s1-claude"] == nil)
       }
     }
@@ -2433,14 +2442,14 @@ private func session(_ id: String, host: String?) -> Session {
         service.install(fresh, onSite: .host("mini"))
         service.install(stale, onSite: .host("mini"))
 
-        #expect(service.remoteSnapshots[.host("mini")]?.taken == 2_000)
-        #expect(service.remoteSnapshots[.host("mini")]?.claudePids["s1"] == 7)
+        #expect(service.siteStates[.host("mini")]?.snapshot?.taken == 2_000)
+        #expect(service.siteStates[.host("mini")]?.snapshot?.claudePids["s1"] == 7)
 
         var newer = Service.Snapshot()
         newer.taken = 3_000
         service.install(newer, onSite: .host("mini"))
 
-        #expect(service.remoteSnapshots[.host("mini")]?.taken == 3_000)
+        #expect(service.siteStates[.host("mini")]?.snapshot?.taken == 3_000)
       }
     }
   }

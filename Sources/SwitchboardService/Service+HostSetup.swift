@@ -15,12 +15,12 @@ extension Service {
     var checks = host.kind == .hogli ? macChecks() : []
     guard host.layout == .shared else { return try JSON(encoding: checks) }
     let site = try queue.sync { try hostSite(name) }
-    let use = beginSiteUse(site)
-    defer { endSiteUse(use) }
-    let run = op == "host-setup" ? setUp(site) : nil
-    if host.kind == .hogli { checks.append(boxCheck(site)) }
-    checks += linkChecks(site, run)
-    return try JSON(encoding: checks)
+    return try withSiteUse(site) {
+      let run = op == "host-setup" ? setUp(site) : nil
+      if host.kind == .hogli { checks.append(boxCheck(site)) }
+      checks += linkChecks(site, run)
+      return try JSON(encoding: checks)
+    }
   }
 
   // MARK: The checks on this Mac
@@ -82,11 +82,7 @@ extension Service {
   private func setUp(_ site: RemoteSite) -> SetupRun {
     var run = SetupRun()
     do {
-      if site.config.kind == .hogli {
-        try askForBox(site)
-      } else {
-        queue.sync { site.openLink(reason: .user) }
-      }
+      try connectForUser(site)
       try awaitLink(site)
     } catch {
       run.link = clause(error)
@@ -115,7 +111,7 @@ extension Service {
       if status.state == .connected { return }
       var waits = status.state == .connecting
       if site.config.kind == .hogli {
-        let start = queue.sync { boxStarts[site.key] } ?? BoxStart()
+        let start = queue.sync { siteStates[site.key]?.boxStart } ?? BoxStart()
         if !start.running, let error = start.error {
           throw APIError("\(site.config.workspace ?? site.config.name) didn't start: \(error)")
         }
@@ -213,19 +209,19 @@ extension Service {
   /// `claude --version` in the host's shell, run as the Claude pane runs claude, with a login and an interactive
   /// shell. The shell prints a token first, so the output of a login or rc file is not read as the version.
   private func claudeCheck(_ site: RemoteSite, shell: String) -> HostCheck {
-    let token = "sb-doctor-\(UUID().uuidString)"
+    let token = OutputToken("sb-doctor")
     let claude = shellQuote(claudeCommand(onHost: site.config.name))
-    let command = "printf '%s\\n' \(token); exec \(claude) --version"
     do {
       let r = try site.link.machine.run(
         "/bin/sh",
-        ["-c", #"s=${1:-$SHELL}; shift; exec "$s" "$@""#, "sb", shell] + Service.claudeShellFlags + [command],
+        ["-c", #"s=${1:-$SHELL}; shift; exec "$s" "$@""#, "sb", shell] + Service.claudeShellFlags
+          + [token.command("\(claude) --version")],
         env: nil, input: nil, timeout: HostTimeouts.checkSeconds)
-      guard r.status == 0, let mark = r.stdout.range(of: token + "\n") else {
+      guard r.status == 0, let version = token.output(r.stdout) else {
         return HostCheck(
           "claude", .fail, "`\(claude) --version` in a login shell failed: \(oneLine(r.problem, max: 200))")
       }
-      return HostCheck("claude", .ok, oneLine(String(r.stdout[mark.upperBound...]), max: 200))
+      return HostCheck("claude", .ok, oneLine(version, max: 200))
     } catch {
       return HostCheck("claude", .fail, "`\(claude) --version` got no answer: \(clause(error))")
     }

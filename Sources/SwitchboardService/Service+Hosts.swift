@@ -34,12 +34,6 @@ extension Service {
       box: hogli ? host.workspace.flatMap(coderList.status) : nil)
   }
 
-  /// The host's link. It throws for a name that config.json does not list, for an invalid
-  /// host, and for a hogli host with the perSession layout, whose links are its boxes'.
-  func hostLink(_ name: String) throws -> HostLink {
-    try hostSite(name).link
-  }
-
   /// The config of the host with the name. It throws for a name that config.json does not list and for an invalid
   /// host.
   func hostConfig(_ name: String) throws -> HostConfig {
@@ -48,7 +42,8 @@ extension Service {
     return host
   }
 
-  /// The site of the host with the name. It throws as `hostLink` does.
+  /// The site of the host with the name. It throws for a name that config.json does not list, for an invalid host,
+  /// and for a host with the perSession layout, whose sites are its boxes'.
   func hostSite(_ name: String) throws -> RemoteSite {
     _ = try hostConfig(name)
     guard let site = sites.site(.host(name)) else {
@@ -57,7 +52,7 @@ extension Service {
     return site
   }
 
-  /// The site at the key. For a host's key it throws as `hostLink` does. It throws for a key that the registry
+  /// The site at the key. For a host's key it throws as `hostSite` does. It throws for a key that the registry
   /// lacks.
   func remoteSite(_ key: SiteKey) throws -> RemoteSite {
     if case .host(let name) = key { return try hostSite(name) }
@@ -67,14 +62,14 @@ extension Service {
 
   /// The machine of the host with the name. It never falls back to this Mac: it throws for a
   /// host that has no link, and the machine's commands fail while the link is not connected.
-  func machine(onHost name: String) throws -> any Machine { try hostLink(name).machine }
+  func machine(onHost name: String) throws -> any Machine { try hostSite(name).link.machine }
 
   /// `hosts` and `host-disconnect`, on the state queue.
   func hostRequest(_ op: String, _ args: JSON) throws -> JSON {
     if op == "hosts" { return try JSON(encoding: hostStatuses()) }
     guard let name = args["host"]?.string else { throw APIError("\(op) needs a host") }
     let site = try hostSite(name)
-    boxStarts[site.key]?.asked = nil
+    siteStates[site.key]?.boxStart.asked = nil
     site.link.disconnect()
     return try JSON(encoding: hostStatus(site.config, link: site.link))
   }
@@ -83,11 +78,17 @@ extension Service {
   func hostConnect(_ args: JSON) throws -> JSON {
     guard let name = args["host"]?.string else { throw APIError("host-connect needs a host") }
     let site = try queue.sync { try hostSite(name) }
+    try connectForUser(site)
+    return try queue.sync { try JSON(encoding: hostStatus(site.config, link: site.link)) }
+  }
+
+  /// Opens the link that the user asked for. A hogli host goes through `askForBox`, which starts a stopped box
+  /// whatever `autoStart` says. It runs off the state queue.
+  func connectForUser(_ site: RemoteSite) throws {
     if site.config.kind == .hogli {
       try askForBox(site)
     } else {
-      queue.sync { site.openLink(reason: .user) }
+      queue.sync { site.openLink() }
     }
-    return try queue.sync { try JSON(encoding: hostStatus(site.config, link: site.link)) }
   }
 }

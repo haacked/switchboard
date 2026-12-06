@@ -2,7 +2,7 @@
 """A stand-in for coder in sbd's tests. It never reaches a Coder server.
 
 Usage:
-  coder-stub list -o json [--search <query>]
+  coder-stub list -o json
   coder-stub users show me -o json
   coder-stub whoami
   coder-stub delete <workspace> --yes
@@ -19,12 +19,9 @@ files in $SB_HOME/coder-stub, which it shares with hogli-stub and ssh-stub:
                   is a count or a list of agent objects. "owner" defaults to
                   "user". A missing file is user "tester" with no workspaces.
   log             one line per run: a JSON array of the run's arguments
-  <command>.gate  while it is a FIFO, the run reads one line from it before it
-                  answers, so a test can keep the call running
   list.error      `list` prints its text to stderr and exits 1
   list.garbage    `list` prints its text in place of JSON and exits 0
   whoami.error    `whoami` and `users show me` print its text to stderr and exit 1
-  delete.error    `delete` prints its text to stderr and exits 1
 
 `list` prints each workspace of the user in the shape of `coder list -o json`:
 id, name, owner_name, and latest_build with build_number, transition, status,
@@ -34,7 +31,6 @@ resource with agents, as a stopped box does. `delete` removes the workspace.
 import fcntl
 import json
 import os
-import stat
 import sys
 
 home = os.environ.get("SB_HOME", "")
@@ -88,16 +84,6 @@ def fault(name):
         return None
     with open(path) as f:
         return f.read()
-
-
-def gate(command):
-    path = os.path.join(folder, command + ".gate")
-    try:
-        if stat.S_ISFIFO(os.stat(path).st_mode):
-            with open(path) as f:
-                f.readline()
-    except FileNotFoundError:
-        pass
 
 
 def fail(message, status=1):
@@ -161,7 +147,6 @@ append_log(argv)
 command = argv[0] if argv else ""
 
 if command == "list":
-    gate("list")
     error = fault("list.error")
     if error is not None:
         fail(error)
@@ -182,7 +167,6 @@ if command == "list":
     sys.exit(0)
 
 if argv[:3] == ["users", "show", "me"]:
-    gate("me")
     error = fault("whoami.error")
     if error is not None:
         fail(error)
@@ -193,7 +177,6 @@ if argv[:3] == ["users", "show", "me"]:
     sys.exit(0)
 
 if command == "whoami":
-    gate("whoami")
     error = fault("whoami.error")
     if error is not None:
         fail(error)
@@ -201,13 +184,9 @@ if command == "whoami":
     sys.exit(0)
 
 if command == "delete":
-    gate("delete")
     if len(argv) != 3 or "--yes" not in argv[1:]:
         fail("coder-stub: delete needs <workspace> --yes", 2)
     name = argv[2] if argv[1] == "--yes" else argv[1]
-    error = fault("delete.error")
-    if error is not None:
-        fail(error)
     with StateLock():
         state = load()
         if name not in state["workspaces"]:

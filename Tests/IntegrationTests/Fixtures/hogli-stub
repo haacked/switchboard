@@ -42,7 +42,6 @@ Fault files in $SB_HOME/coder-stub:
                logs its arguments, before it reads or writes the state
   start.gate   while it is a FIFO, the run reads one line from it after it marks
                the workspace starting
-  start.sleep  the run sleeps that many seconds after the gate
   start.error  the run prints its text, leaves the workspace failed with no
                agent, as VcpuLimitExceeded does, and exits 1. A run that
                created the workspace first prints what hogli prints when
@@ -64,7 +63,6 @@ import re
 import stat
 import subprocess
 import sys
-import time
 import uuid
 
 home = os.environ.get("SB_HOME", "")
@@ -290,9 +288,6 @@ with StateLock():
     save(state)
 
 wait_at("start.gate")
-pause = fault("start.sleep")
-if pause is not None:
-    time.sleep(float(pause.strip() or "0"))
 
 with StateLock():
     state = load()
