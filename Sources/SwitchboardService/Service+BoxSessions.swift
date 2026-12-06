@@ -70,6 +70,20 @@ extension Service {
     }
   }
 
+  /// The refusal of `rm --worktree`, `rm --done --worktree`, and `cleanup` for a session whose box is ready, or nil
+  /// for any other session. sbd can't yet show that a box holds no work that a delete would lose, so it never deletes
+  /// a box that ran (#637). A box whose creation hasn't finished goes through `removeUnfinishedBox`, which keeps the
+  /// failed-creation delete. It runs on the state queue.
+  func boxDeleteRefusal(_ id: String) -> APIError? {
+    guard let session = entries[id]?.session, let box = session.box, box.deletedAt == nil, boxCreations[id] == nil
+    else { return nil }
+    let workspace = box.workspace
+    return APIError(
+      "sbd doesn't delete per-session boxes, so it kept \(session.mention) and its box \(workspace). Run `sb rm \(id)` "
+        + "to remove the session and keep the box, and `coder delete \(workspace) --yes` to delete the box once it "
+        + "holds nothing you need.")
+  }
+
   /// Whether config.json gives the host the perSession layout. It throws as `hostConfig` does.
   func isPerSession(_ host: String) throws -> Bool { try hostConfig(host).layout == .perSession }
 

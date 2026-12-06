@@ -11,6 +11,9 @@ It refuses to run unless SB_HOME is set and holds a coder-stub folder, so a test
 that forgets to isolate its home never reads or writes a real one. It keeps its
 files in $SB_HOME/coder-stub, which it shares with hogli-stub and ssh-stub:
 
+  state.lock      every write of state.json, here, in hogli-stub, and in
+                  ssh-stub's autostart, holds an flock on it from its load to
+                  its save
   state.json      {"user": <name>, "workspaces": {<name>: {"id", "status",
                   "transition", "build_number", "agents", "owner"?}}}. "agents"
                   is a count or a list of agent objects. "owner" defaults to
@@ -28,6 +31,7 @@ id, name, owner_name, and latest_build with build_number, transition, status,
 job.status, and resources[].agents[]. A workspace with no agent lists no
 resource with agents, as a stopped box does. `delete` removes the workspace.
 """
+import fcntl
 import json
 import os
 import stat
@@ -64,6 +68,18 @@ def save(state):
     with open(state_path + ".tmp", "w") as f:
         json.dump(state, f)
     os.replace(state_path + ".tmp", state_path)
+
+
+class StateLock:
+    """Holds the flock that the writes of hogli-stub and ssh-stub take too."""
+
+    def __enter__(self):
+        self.fd = os.open(os.path.join(folder, "state.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        return False
 
 
 def fault(name):
@@ -192,11 +208,12 @@ if command == "delete":
     error = fault("delete.error")
     if error is not None:
         fail(error)
-    state = load()
-    if name not in state["workspaces"]:
-        fail(f'error: Resource not found or you do not have access to this resource: workspace "{name}"')
-    del state["workspaces"][name]
-    save(state)
+    with StateLock():
+        state = load()
+        if name not in state["workspaces"]:
+            fail(f'error: Resource not found or you do not have access to this resource: workspace "{name}"')
+        del state["workspaces"][name]
+        save(state)
     print(f"The {name} workspace has been deleted")
     sys.exit(0)
 

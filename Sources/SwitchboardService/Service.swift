@@ -2525,7 +2525,7 @@ public final class Service {
       if let released = try removeUnfinishedBox(entry, resolving: resolving, for: runner, worktree: worktree) {
         return released
       }
-      if worktree { throw APIError("deleting a per-session box comes in a later change. Run `sb rm \(id)` to keep it") }
+      if worktree, let refusal = queue.sync(execute: { boxDeleteRefusal(id) }) { throw refusal }
     }
     let site = self.site(for: entry.session)
     if site is UnlistedSite {
@@ -2546,13 +2546,16 @@ public final class Service {
       return try release(check, stopped, scope.site)
     }
     waitAtGate("hold-removal-forget")
-    let notice = runner == .job ? released.keptMessage(entry.session.mention, remoteBranch: remoteBranch) : nil
-    try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
-    // The removal answers after PostHog answers the release of the session's claim.
-    if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
     if let box = entry.session.box?.workspace, entry.session.box?.deletedAt == nil {
       released.box = "Kept \(box). Delete it with `coder delete \(box) --yes` once you no longer need it."
     }
+    let stayed = [released.keptMessage(entry.session.mention, remoteBranch: remoteBranch), released.box].compactMap {
+      $0
+    }
+    let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
+    try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+    // The removal answers after PostHog answers the release of the session's claim.
+    if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
     return released
   }
 

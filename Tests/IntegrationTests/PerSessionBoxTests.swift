@@ -37,22 +37,6 @@ private let regions: [(String?, String, [String])] = [
       fetch: { try sbd.events(id, kind: "box").last { $0.data["state"]?.string == state } }, until: { _ in true })
   }
 
-  /// Starts a session on its own box, and returns its id once `sb new` returned.
-  private func newSession(_ sbd: Instance, _ branch: String = branch, prompt: String = "hello") throws -> String {
-    let r = try sbd.newOnBoxes(branch, ["--prompt", prompt])
-    try #require(r.status == 0, "\(text(r))")
-    return try sbd.id(of: try #require(JSON.parse(r.stdout), "\(r.stdout)"))
-  }
-
-  /// A session whose box was created and whose claude answered the prompt.
-  private func readySession(_ sbd: Instance, _ branch: String = branch, prompt: String = "hello") throws -> String {
-    let id = try newSession(sbd, branch, prompt: prompt)
-    try sbd.waitFor(id, "the first reply on the new box", timeout: 60) {
-      $0.lastReply == "Done: \(prompt)" && $0.claudePid != nil
-    }
-    return id
-  }
-
   private func sessionIds(_ answer: JSON?) -> [String] {
     (answer?["result"]?.array ?? []).compactMap { $0["id"]?.string }
   }
@@ -82,7 +66,7 @@ private let regions: [(String?, String, [String])] = [
   func itCreatesTheBoxWithItsLabelNoStartAppAndRegion(region: String?, name: String, argv: [String]) throws {
     let sbd = try Instance.remoteBoxes(host: region.map { ["region": .string($0)] } ?? [:])
 
-    let id = try readySession(sbd)
+    let id = try sbd.readyBoxSession()
 
     #expect(sbd.hogliLog() == [argv])
     #expect(sbd.coderState()["workspaces"]?.object.map { Array($0.keys) } == [name])
@@ -93,7 +77,7 @@ private let regions: [(String?, String, [String])] = [
   @Test func itRecordsTheWorkspaceAndItsId() throws {
     let sbd = try Instance.remoteBoxes()
 
-    let id = try readySession(sbd)
+    let id = try sbd.readyBoxSession()
     let box = try sbd.storedSession(id)["box"]
 
     #expect(box?["workspace"] == .string(workspace), "\(box?.text ?? "no box")")
@@ -107,7 +91,7 @@ private let regions: [(String?, String, [String])] = [
     let sbd = try Instance.remoteBoxes()
     let name = "devbox-tester-existing"
 
-    let id = try readySession(sbd, Instance.existingBranch)
+    let id = try sbd.readyBoxSession(Instance.existingBranch)
     let checkout = sbd.perSessionCheckout(name)
 
     #expect(try sbd.git(checkout, "branch", "--show-current") == Instance.existingBranch)
@@ -120,7 +104,7 @@ private let regions: [(String?, String, [String])] = [
   @Test func itCreatesANewBranchAtTheBoxHead() throws {
     let sbd = try Instance.remoteBoxes()
 
-    let id = try readySession(sbd)
+    let id = try sbd.readyBoxSession()
     let checkout = sbd.perSessionCheckout(workspace)
 
     #expect(try sbd.git(checkout, "branch", "--show-current") == branch)
@@ -132,7 +116,7 @@ private let regions: [(String?, String, [String])] = [
     let sbd = try Instance.remoteBoxes()
     try sbd.holdBoxTool("start")
 
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try waitForHogliRuns(sbd, 1)
     for _ in 0..<3 { try sbd.advanceClock(31_000) }
     let whileCreating = sbd.stubCalls(in: sbd.perSessionSB(workspace)).count
@@ -151,7 +135,7 @@ private let regions: [(String?, String, [String])] = [
   @Test func aNewBoxGetsTheBoxCreatedMarker() throws {
     let sbd = try Instance.remoteBoxes()
 
-    _ = try readySession(sbd)
+    _ = try sbd.readyBoxSession()
     let marker = "\(sbd.perSessionSB(workspace))/box-created"
 
     #expect(FileManager.default.fileExists(atPath: marker))
@@ -163,8 +147,8 @@ private let regions: [(String?, String, [String])] = [
   @Test func eachBoxHasItsOwnLinkAndSocket() throws {
     let sbd = try Instance.remoteBoxes()
 
-    let a = try readySession(sbd, "tester/feat-a")
-    let b = try readySession(sbd, "tester/feat-b")
+    let a = try sbd.readyBoxSession("tester/feat-a")
+    let b = try sbd.readyBoxSession("tester/feat-b")
     let destinations = Set(sbd.sshStubMasters().compactMap { $0.first { $0.hasPrefix("coder.") } })
 
     #expect(destinations == ["coder.devbox-tester-feat-a", "coder.devbox-tester-feat-b"])
@@ -181,8 +165,8 @@ private let regions: [(String?, String, [String])] = [
 
   @Test func aBoxSocketSeesOnlyItsOwnSession() throws {
     let sbd = try Instance.remoteBoxes()
-    let a = try readySession(sbd, "tester/feat-a")
-    let b = try readySession(sbd, "tester/feat-b")
+    let a = try sbd.readyBoxSession("tester/feat-a")
+    let b = try sbd.readyBoxSession("tester/feat-b")
     let socket = sbd.boxSocket(session: a)
     let sentToB = try sbd.events(b, kind: "sent").count
 
@@ -200,8 +184,8 @@ private let regions: [(String?, String, [String])] = [
 
   @Test func aBoxsSbListsOnlyItsOwnSessionThroughTheCliRequest() throws {
     let sbd = try Instance.remoteBoxes()
-    let a = try readySession(sbd, "tester/feat-a")
-    _ = try readySession(sbd, "tester/feat-b")
+    let a = try sbd.readyBoxSession("tester/feat-a")
+    _ = try sbd.readyBoxSession("tester/feat-b")
 
     let ls = try sbd.perSessionSb("devbox-tester-feat-a", ["ls", "--json"], env: ["SB_SESSION_ID": a])
 
@@ -213,7 +197,7 @@ private let regions: [(String?, String, [String])] = [
   /// program on the box can ask for a session is refused.
   @Test func aBoxSocketCantStartASession() throws {
     let sbd = try Instance.remoteBoxes()
-    let a = try readySession(sbd)
+    let a = try sbd.readyBoxSession()
     let socket = sbd.boxSocket(session: a)
     let claude = ["SB_SESSION_ID": a, "CLAUDECODE": "1"]
     let runs = sbd.hogliLog().count
@@ -332,8 +316,8 @@ private let regions: [(String?, String, [String])] = [
   /// The plan's D7: a perSession host's row of `sb host ls` counts its sessions that have a box record.
   @Test func hostLsCountsTheBoxesOfAPerSessionHost() throws {
     let sbd = try Instance.remoteBoxes()
-    _ = try newSession(sbd, "tester/feat-a")
-    _ = try newSession(sbd, "tester/feat-b")
+    _ = try sbd.newBoxSession("tester/feat-a")
+    _ = try sbd.newBoxSession("tester/feat-b")
 
     let rows = try #require(JSON.parse(try sbd.sb("host", "ls", "--json"))?.array)
     let row = rows.first { $0["name"] == .string(host) }
@@ -352,7 +336,7 @@ private let regions: [(String?, String, [String])] = [
   @Test func aRestartResumesACreationAndKeepsAReadyBox() throws {
     let sbd = try Instance.remoteBoxes()
     try sbd.setBoxTool("start.error", capacityOutput)
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try waitForBoxEvent(sbd, id, "retrying")
 
     sbd.stopSbd()
@@ -385,7 +369,7 @@ private let regions: [(String?, String, [String])] = [
   @Test func aBoxThatRanButNeverConnectsStopsAfterAnHour() throws {
     let sbd = try Instance.remoteBoxes(config: Instance.shortHostWait)
     try sbd.setSSHStub("refuse", "ssh: connect to host coder.\(workspace) port 22: Connection refused\n")
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     _ = try waitForBoxEvent(sbd, id, "retrying")
 
     try sbd.advanceClock(61 * minute)
@@ -400,27 +384,10 @@ private let regions: [(String?, String, [String])] = [
 
   // MARK: Removal
 
-  @Test func plainRmKeepsAReadyBoxAndSaysSo() throws {
-    let sbd = try Instance.remoteBoxes()
-    let id = try readySession(sbd)
-
-    let r = try sbd.run("rm", id)
-
-    #expect(r.status == 0, "\(text(r))")
-    #expect(
-      r.stdout.contains(
-        "Kept \(workspace). Delete it with `coder delete \(workspace) --yes` once you no longer need it."),
-      "\(text(r))")
-    #expect(try sbd.client.sessions().isEmpty)
-    #expect(sbd.coderDeletes().isEmpty)
-    #expect(sbd.coderStatus(workspace) == "running")
-    #expect(!FileManager.default.fileExists(atPath: sbd.boxSocket(session: id)), "the box's site is still registered")
-  }
-
   @Test func rmRefusesWhileHogliRuns() throws {
     let sbd = try Instance.remoteBoxes()
     try sbd.holdBoxTool("start")
-    let id = try newSession(sbd)
+    let id = try sbd.newBoxSession()
     try waitForHogliRuns(sbd, 1)
 
     let plain = try sbd.run("rm", id)
@@ -435,26 +402,13 @@ private let regions: [(String?, String, [String])] = [
     #expect(sbd.coderDeletes().isEmpty)
   }
 
-  @Test func rmWorktreeOfAReadyBoxStillRefuses() throws {
-    let sbd = try Instance.remoteBoxes()
-    let id = try readySession(sbd)
-
-    let r = try sbd.run("rm", id, "--worktree")
-
-    #expect(r.status != 0, "\(text(r))")
-    #expect(r.stderr.contains("deleting a per-session box comes in a later change"), "\(r.stderr)")
-    #expect(try sbd.client.sessions().map(\.id) == [id])
-    #expect(sbd.coderDeletes().isEmpty)
-    #expect(sbd.coderStatus(workspace) == "running")
-  }
-
   // MARK: The live cap
 
   @Test func liveCapCountsClaudesAcrossBoxes() throws {
     let sbd = try Instance.remoteBoxes(host: ["liveCap": 1])
-    let a = try readySession(sbd, "tester/feat-a")
+    let a = try sbd.readyBoxSession("tester/feat-a")
 
-    let b = try newSession(sbd, "tester/feat-b")
+    let b = try sbd.newBoxSession("tester/feat-b")
     let queued = try sbd.waitFor(b, "the queued start on the second box", timeout: 60) {
       $0.claudePid == nil && $0.reason.contains("queued") && $0.reason.contains("1 of 1")
     }

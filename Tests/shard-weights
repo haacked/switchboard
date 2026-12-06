@@ -33,6 +33,7 @@
 240 IntegrationTests.OperatorTests
 231 IntegrationTests.CodeOwnerTests
 216 IntegrationTests.ConversationEndHintTests
+210 IntegrationTests.BoxDeleteTests
 216 IntegrationTests.OperatorResetTests
 215 IntegrationTests.RemoteSessionTests
 206 IntegrationTests.PauseGroupTests

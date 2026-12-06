@@ -9,7 +9,9 @@ Usage:
 It refuses to run unless SB_HOME is set and holds a coder-stub folder. It reads
 and writes the state that coder-stub lists, $SB_HOME/coder-stub/state.json, and
 appends one line per run to $SB_HOME/coder-stub/hogli.log: a JSON array of the
-run's arguments.
+run's arguments. Each load and the save that follows it hold an flock on
+$SB_HOME/coder-stub/state.lock, which coder-stub's delete and ssh-stub's
+autostart take too, so two runs at once never drop each other's workspace.
 
 It resolves WORKSPACE as hogli does, from the state's user U and the region
 (us-east-1 unless --region names eu-central-1, which adds -eu):
@@ -55,6 +57,7 @@ Fault files in $SB_HOME/coder-stub:
 A run that created a workspace whose build succeeded prints "Created.", as
 hogli does.
 """
+import fcntl
 import json
 import os
 import re
@@ -99,6 +102,19 @@ def save(state):
     with open(state_path + ".tmp", "w") as f:
         json.dump(state, f)
     os.replace(state_path + ".tmp", state_path)
+
+
+class StateLock:
+    """Holds an flock on state.lock, which the writes of coder-stub and ssh-stub take too, so no other write lands
+    between a run's load and its save. No gate waits inside it, so a held run blocks no other run."""
+
+    def __enter__(self):
+        self.fd = os.open(os.path.join(folder, "state.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        return False
 
 
 def fault(name):
@@ -224,10 +240,6 @@ if target is not None and named is not None:
     usage("Pass WORKSPACE or --name, not both.")
 target = named if named is not None else target
 
-state = load()
-name = resolve(target, region or "us-east-1", state)
-workspace = state["workspaces"].get(name)
-
 def build_failed(coder_output):
     # hogli's _run_build prints coder's combined output after this line when the build command exits non-zero.
     print()
@@ -242,55 +254,61 @@ def coder_create_error(message):
     )
 
 
-created = False
-if workspace is not None:
-    if start_app is not None:
-        fail(f"--start-app and --no-start-app only apply when a devbox is created. {CHANGE_PARAMETER_HINT}")
-    status = workspace.get("status")
-    if status == "running":
-        print(f"Devbox '{name}' is already running.")
-        sys.exit(0)
-    if status in PENDING:
-        print(f"Devbox '{name}' is in state: {status}")
-        print("Wait for the current operation to complete.")
-        sys.exit(0)
-    print(f"Starting devbox '{name}'...")
-    workspace["build_number"] = workspace.get("build_number", 0) + 1
-else:
-    print(f"Creating devbox '{name}' (template=devbox, preset=none, region={region or 'us-east-1'})...")
-    conflict = fault("create.conflict")
-    if conflict is not None:
-        # Someone else created the workspace after this run read Coder, so coderd refuses the create.
-        state["workspaces"][name] = json.loads(conflict)
-        save(state)
-        build_failed(coder_create_error(f'Trace=[create workspace: ]\nWorkspace "{name}" already exists.'))
-        sys.exit(1)
-    workspace = {"id": str(uuid.uuid4()), "build_number": 1}
-    state["workspaces"][name] = workspace
-    make_box_home(name)
-    created = True
-workspace.update({"status": "starting", "transition": "start", "agents": 0})
-save(state)
+with StateLock():
+    state = load()
+    name = resolve(target, region or "us-east-1", state)
+    workspace = state["workspaces"].get(name)
+
+    created = False
+    if workspace is not None:
+        if start_app is not None:
+            fail(f"--start-app and --no-start-app only apply when a devbox is created. {CHANGE_PARAMETER_HINT}")
+        status = workspace.get("status")
+        if status == "running":
+            print(f"Devbox '{name}' is already running.")
+            sys.exit(0)
+        if status in PENDING:
+            print(f"Devbox '{name}' is in state: {status}")
+            print("Wait for the current operation to complete.")
+            sys.exit(0)
+        print(f"Starting devbox '{name}'...")
+        workspace["build_number"] = workspace.get("build_number", 0) + 1
+    else:
+        print(f"Creating devbox '{name}' (template=devbox, preset=none, region={region or 'us-east-1'})...")
+        conflict = fault("create.conflict")
+        if conflict is not None:
+            # Someone else created the workspace after this run read Coder, so coderd refuses the create.
+            state["workspaces"][name] = json.loads(conflict)
+            save(state)
+            build_failed(coder_create_error(f'Trace=[create workspace: ]\nWorkspace "{name}" already exists.'))
+            sys.exit(1)
+        workspace = {"id": str(uuid.uuid4()), "build_number": 1}
+        state["workspaces"][name] = workspace
+        make_box_home(name)
+        created = True
+    workspace.update({"status": "starting", "transition": "start", "agents": 0})
+    save(state)
 
 wait_at("start.gate")
 pause = fault("start.sleep")
 if pause is not None:
     time.sleep(float(pause.strip() or "0"))
 
-state = load()
-workspace = state["workspaces"].get(name)
-if workspace is None:
-    fail(f"Devbox '{name}' is gone.")
-error = fault("start.error")
-if error is not None:
-    workspace.update({"status": "failed", "agents": 0})
+with StateLock():
+    state = load()
+    workspace = state["workspaces"].get(name)
+    if workspace is None:
+        fail(f"Devbox '{name}' is gone.")
+    error = fault("start.error")
+    if error is not None:
+        workspace.update({"status": "failed", "agents": 0})
+        save(state)
+        if created:
+            # coder create made the workspace, and its build failed, so coder names the build that it watched.
+            last = error.strip().splitlines()[-1] if error.strip() else "the build failed"
+            build_failed("==> ⧗ Queued\n==> ⧗ Running\n" + coder_create_error("watch build: " + last))
+        sys.stdout.write(error)
+        sys.exit(1)
+    workspace.update({"status": "running", "agents": 1})
     save(state)
-    if created:
-        # coder create made the workspace, and its build failed, so coder names the build that it watched.
-        last = error.strip().splitlines()[-1] if error.strip() else "the build failed"
-        build_failed("==> ⧗ Queued\n==> ⧗ Running\n" + coder_create_error("watch build: " + last))
-    sys.stdout.write(error)
-    sys.exit(1)
-workspace.update({"status": "running", "agents": 1})
-save(state)
-print("Created." if created else f"Devbox '{name}' is running.")
+    print("Created." if created else f"Devbox '{name}' is running.")

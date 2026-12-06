@@ -248,6 +248,8 @@ extension Service {
     } catch {
       return skip(s.name, (error as? OpenTodoError).map { "\(s.name) has an open to-do: \($0.list)" } ?? "\(error)")
     }
+    // A box session has no repo, so `removesWorktree` is false for it and can't gate this refusal.
+    if options.worktree, let refusal = boxDeleteRefusal(id) { return skip(s.name, "\(refusal)") }
     let removesWorktree = options.worktree && s.repo != nil
     if removesWorktree, let refusal = insideRefusal(id, options.ancestry, command: Self.removalCommand) {
       return skip(s.name, "\(refusal)")

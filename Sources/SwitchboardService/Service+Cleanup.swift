@@ -20,7 +20,7 @@ extension Service {
     let (session, pr, sharedWith): (Session, PullRequest?, String?) = try queue.sync {
       let id = try lookup(args)
       guard !starting.contains(id) else { throw APIError("\(mention(id)) is starting") }
-      if let refusal = removalRefusal(id) { throw refusal }
+      if let refusal = removalRefusal(id) ?? boxDeleteRefusal(id) { throw refusal }
       let e = entries[id]!
       if e.facts.cleanedUp != nil { throw APIError("\(mention(id)) is already cleaned up") }
       try requireNoTurn(e)
@@ -82,6 +82,7 @@ extension Service {
   func cleanupBlocker(_ id: String, pr: PullRequest, gitSeconds: Double? = nil) throws -> String? {
     let (found, gone): ((Session, String?)?, String?) = queue.sync {
       guard let e = entries[id] else { return (nil, "\(mention(id)) is gone") }
+      if let refusal = boxDeleteRefusal(id) { return (nil, "\(refusal)") }
       return ((e.session, sharedSession(e.session)), nil)
     }
     guard let (session, sharedWith) = found else { return gone }

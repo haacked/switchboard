@@ -908,6 +908,28 @@ extension Instance {
     return try runCommand("\(home)/.sb/bin/sb", args, env: env, timeout: 60, cwd: home)
   }
 
+  /// The branch of a session on its own box when a test names no other.
+  static let boxBranch = "tester/feat-x"
+
+  /// The workspace that hogli-stub creates for `boxBranch`.
+  static let boxWorkspace = "devbox-tester-feat-x"
+
+  /// Starts a session on its own box, and returns its id once `sb new` returned.
+  func newBoxSession(_ branch: String = Instance.boxBranch, prompt: String = "hello") throws -> String {
+    let r = try newOnBoxes(branch, ["--prompt", prompt])
+    try #require(r.status == 0, "\(text(r))")
+    return try id(of: try #require(JSON.parse(r.stdout), "\(r.stdout)"))
+  }
+
+  /// A session whose box was created and whose claude answered the prompt.
+  func readyBoxSession(_ branch: String = Instance.boxBranch, prompt: String = "hello") throws -> String {
+    let id = try newBoxSession(branch, prompt: prompt)
+    try waitFor(id, "the first reply on the new box", timeout: 60) {
+      $0.lastReply == "Done: \(prompt)" && $0.claudePid != nil
+    }
+    return id
+  }
+
   /// Runs `sb new <folder> --host <host> --branch <branch> --json` with the extra arguments, whatever its exit status.
   func newOnBoxes(
     _ branch: String?, folder: String = Instance.posthogFolder, host: String = Instance.boxesHostName,

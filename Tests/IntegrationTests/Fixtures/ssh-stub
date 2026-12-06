@@ -64,6 +64,7 @@ connection by killing that pid with SIGKILL, which leaves the socket file
 behind as a killed master does.
 """
 import hashlib
+import fcntl
 import json
 import os
 import re
@@ -299,33 +300,42 @@ def wake_coder_box():
     if not destination.startswith("coder."):
         return
     workspace_name = destination[len("coder."):]
-    state_path = os.path.join(os.path.dirname(folder), "coder-stub", "state.json")
+    coder_folder = os.path.join(os.path.dirname(folder), "coder-stub")
+    state_path = os.path.join(coder_folder, "state.json")
+    if not os.path.isdir(coder_folder):
+        return
+    # coder-stub and hogli-stub take the same lock for their writes.
+    lock = os.open(os.path.join(coder_folder, "state.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        with open(state_path) as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        return
-    workspace = state.get("workspaces", {}).get(workspace_name)
-    if workspace is None or workspace.get("status") == "running":
-        return
-    if os.environ.get("CODER_SSH_DISABLE_AUTOSTART") == "true":
-        sys.stderr.write(
-            f"ssh-stub: workspace {workspace_name} is {workspace.get('status')}, "
-            "and CODER_SSH_DISABLE_AUTOSTART is set\n"
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(state_path) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return
+        workspace = state.get("workspaces", {}).get(workspace_name)
+        if workspace is None or workspace.get("status") == "running":
+            return
+        if os.environ.get("CODER_SSH_DISABLE_AUTOSTART") == "true":
+            sys.stderr.write(
+                f"ssh-stub: workspace {workspace_name} is {workspace.get('status')}, "
+                "and CODER_SSH_DISABLE_AUTOSTART is set\n"
+            )
+            sys.exit(255)
+        append_log(f"autostart {workspace_name}")
+        workspace.update(
+            {
+                "status": "running",
+                "transition": "start",
+                "build_number": workspace.get("build_number", 0) + 1,
+                "agents": 1,
+            }
         )
-        sys.exit(255)
-    append_log(f"autostart {workspace_name}")
-    workspace.update(
-        {
-            "status": "running",
-            "transition": "start",
-            "build_number": workspace.get("build_number", 0) + 1,
-            "agents": 1,
-        }
-    )
-    with open(state_path + ".tmp", "w") as f:
-        json.dump(state, f)
-    os.replace(state_path + ".tmp", state_path)
+        with open(state_path + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(state_path + ".tmp", state_path)
+    finally:
+        os.close(lock)
 
 
 wake_coder_box()
