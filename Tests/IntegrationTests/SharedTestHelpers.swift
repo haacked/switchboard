@@ -21,6 +21,13 @@ func decode<T: Decodable>(_ type: T.Type, _ text: String) throws -> T { try JSON
 
 func decode(_ text: String) throws -> SessionSummary { try JSONCoding.decode(SessionSummary.self, from: text) }
 
+/// Signs the program at `path` with an ad hoc signature. macOS kills a copy of a system program that keeps Apple's
+/// signature, and a program that a test builds needs a signature for sbd to read its code.
+func signAdHoc(_ path: String) throws {
+  let signed = try runCommand("/usr/bin/codesign", ["--force", "-s", "-", path])
+  guard signed.status == 0 else { throw TestError(description: "codesign failed: \(signed.stderr)") }
+}
+
 /// The environment of a command that Claude runs inside the session.
 func inside(_ id: String) -> [String: String] { ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
 

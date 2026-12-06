@@ -396,7 +396,7 @@ private let otherDestination = "haacked@other.local"
     "hosts",
     "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
     "autocontinue", "snapshots",
-    "poll",
+    "poll", "poll-health",
     "sources", "repos",
     "repo-add",
     "clock",

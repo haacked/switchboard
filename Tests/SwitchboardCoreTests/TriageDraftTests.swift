@@ -225,8 +225,8 @@ private let reviewDraft = TriageDraft(label: "Review request", text: "Could some
     #expect(result.kept.count == 1)
   }
 
-  @Test func theLimitsAreFiveDraftsOfTenThousandCharacters() {
-    #expect(TriageDrafts.maxDrafts == 5)
+  @Test func theLimitsAreTenDraftsOfTenThousandCharacters() {
+    #expect(TriageDrafts.maxDrafts == 10)
     #expect(TriageDrafts.maxLength == 10_000)
   }
 }
@@ -281,7 +281,7 @@ private let reviewDraft = TriageDraft(label: "Review request", text: "Could some
 
     let summary = try TriageSummarizer.parse(output, reply: lines.joined(separator: "\n\n"))
 
-    #expect(summary.drafts.map(\.text) == Array(lines.prefix(TriageDrafts.maxDrafts)))
+    #expect(summary.drafts.map(\.text) == Array(lines.prefix(TriageSummarizer.maxDrafts)))
   }
 
   @Test func dropsALongDraftRatherThanCuttingIt() throws {
@@ -372,8 +372,8 @@ private let reviewDraft = TriageDraft(label: "Review request", text: "Could some
     #expect(result.card.drafts.map(\.text) == [expected])
   }
 
-  @Test func keepsTheFirstFiveAndReportsTheRest() throws {
-    let texts = (1...7).map { "Draft \($0)." }
+  @Test func keepsTheFirstTenAndReportsTheRest() throws {
+    let texts = (1...(TriageDrafts.maxDrafts + 2)).map { "Draft \($0)." }
 
     let result = try TriageCard.clean(draftCard(texts.map { .string($0) }))
 

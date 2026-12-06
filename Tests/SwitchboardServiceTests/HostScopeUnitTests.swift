@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 @testable import SwitchboardService
@@ -97,10 +98,13 @@ private func settle(_ service: Service) {
     try withSessions { service in
       let id = eventId()
 
-      let first = service.handle(hook(session: "m1", payload("own"), id: id), origin: .remote(.host("mini")))
-      let second = service.handle(hook(session: "m1", payload("changed"), id: id), origin: .remote(.host("mini")))
+      let first = service.handleOnLargeStack(
+        hook(session: "m1", payload("own"), id: id), origin: .remote(.host("mini")))
+      let second = service.handleOnLargeStack(
+        hook(session: "m1", payload("changed"), id: id), origin: .remote(.host("mini")))
       settle(service)
-      let third = service.handle(hook(session: "m1", payload("again"), id: id), origin: .remote(.host("mini")))
+      let third = service.handleOnLargeStack(
+        hook(session: "m1", payload("again"), id: id), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(first.ok && second.ok && third.ok)
@@ -123,7 +127,7 @@ private func settle(_ service: Service) {
   func aHookThatNamesNoSessionOfTheSocketsHostIsRefusedAndRecordsNothing(host: String, named: JSON) throws {
     try withSessions { service in
       for kind in ["Notification", "SessionStart", "PermissionRequest", "PreToolUse", "Stop"] {
-        let answer = service.handle(
+        let answer = service.handleOnLargeStack(
           hook(
             session: named, payload("scope", kind: kind), id: eventId(suffix: "00aa"),
             extra: ["host": .string(host), "origin": "mac"]),
@@ -148,8 +152,8 @@ private func settle(_ service: Service) {
   @Test(.timeLimit(.minutes(1)))
   func aSessionIsFoundByItsIdAndNeverByAName() throws {
     try withSessions { service in
-      let onOther = service.handle(hook(session: "m1", payload("by-name")), origin: .remote(.host("other")))
-      let onMini = service.handle(hook(session: "l1", payload("by-name")), origin: .remote(.host("mini")))
+      let onOther = service.handleOnLargeStack(hook(session: "m1", payload("by-name")), origin: .remote(.host("other")))
+      let onMini = service.handleOnLargeStack(hook(session: "l1", payload("by-name")), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(!onOther.ok && !onMini.ok)
@@ -182,7 +186,7 @@ private func settle(_ service: Service) {
       ]
       let clock = nowMs()
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(!answer.ok)
@@ -216,7 +220,7 @@ private func settle(_ service: Service) {
     sent: JSON?, id: String?
   ) throws {
     try withSessions { service in
-      let answer = service.handle(hook(session: "m1", sent, id: id), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(hook(session: "m1", sent, id: id), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(!answer.ok)
@@ -249,7 +253,8 @@ private func settle(_ service: Service) {
     try withSessions { service in
       let id = eventId()
 
-      let answer = service.handle(hook(session: "m1", Self.forged(kind), id: id), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(
+        hook(session: "m1", Self.forged(kind), id: id), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(!answer.ok)
@@ -297,10 +302,11 @@ private func settle(_ service: Service) {
   func anIdThatOneHostRecordedIsNotRecordedAgainForAnotherHost() throws {
     try withSessions { service in
       let id = eventId()
-      _ = service.handle(hook(session: "m1", payload("first"), id: id), origin: .remote(.host("mini")))
+      _ = service.handleOnLargeStack(hook(session: "m1", payload("first"), id: id), origin: .remote(.host("mini")))
       settle(service)
 
-      let answer = service.handle(hook(session: "o1", payload("second"), id: id), origin: .remote(.host("other")))
+      let answer = service.handleOnLargeStack(
+        hook(session: "o1", payload("second"), id: id), origin: .remote(.host("other")))
       settle(service)
 
       #expect(answer.ok)
@@ -313,8 +319,9 @@ private func settle(_ service: Service) {
   @Test(.timeLimit(.minutes(1)))
   func theOriginOfSbdsOwnSocketTakesAHookForALocalSession() throws {
     try withSessions { service in
-      let onHost = service.handle(hook(session: "l1", payload("mac"), id: nil), origin: .remote(.host("mini")))
-      let onMac = service.handle(hook(session: "l1", payload("mac"), id: nil))
+      let onHost = service.handleOnLargeStack(
+        hook(session: "l1", payload("mac"), id: nil), origin: .remote(.host("mini")))
+      let onMac = service.handleOnLargeStack(hook(session: "l1", payload("mac"), id: nil))
 
       #expect(!onHost.ok)
       #expect(onMac.ok)
@@ -328,7 +335,7 @@ private func settle(_ service: Service) {
   func anEventOfASessionThatWasRemovedInTheOrderWindowIsNotRecorded() throws {
     // The removal must land inside the window, so the test keeps the window of sbd.
     try withSessions(windowMs: HostEventOrder.windowMs) { service in
-      let answer = service.handle(hook(session: "m1", payload("gone")), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(hook(session: "m1", payload("gone")), origin: .remote(.host("mini")))
       service.queue.sync { service.entries["m1"] = nil }
       settle(service)
 
@@ -344,8 +351,9 @@ private func settle(_ service: Service) {
       let before = service.queue.sync { service.record("m1", "note", ["text": "earlier"]) }
       let ns = UInt64(Int64(Date().timeIntervalSince1970 * 1_000_000_000) + Int64(secondsOff) * 1_000_000_000)
 
-      _ = service.handle(hook(session: "m1", payload("time"), id: eventId(ns)), origin: .remote(.host("mini")))
-      _ = service.handle(
+      _ = service.handleOnLargeStack(
+        hook(session: "m1", payload("time"), id: eventId(ns)), origin: .remote(.host("mini")))
+      _ = service.handleOnLargeStack(
         hook(session: "m1", payload("max"), id: eventId(UInt64.max, suffix: "ffff")), origin: .remote(.host("mini")))
       settle(service)
 
@@ -478,7 +486,7 @@ private func ids(_ answer: Response) -> [String] {
     try withSessions { service in
       let before = try service.scopeState()
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: slot.op, args: .object(slot.args(with: .string(ref)))), origin: .remote(.host("mini")))
       settle(service)
 
@@ -498,8 +506,8 @@ private func ids(_ answer: Response) -> [String] {
       try withSessions { onMini in
         let request = Request(op: op, args: .object(args))
 
-        let fromMac = onMac.handle(request)
-        let fromMini = onMini.handle(request, origin: .remote(.host("mini")))
+        let fromMac = onMac.handleOnLargeStack(request)
+        let fromMini = onMini.handleOnLargeStack(request, origin: .remote(.host("mini")))
         settle(onMac)
         settle(onMini)
 
@@ -519,8 +527,8 @@ private func ids(_ answer: Response) -> [String] {
       try withReadySessions { onMini, _, miniRoots in
         let request = Request(op: op, args: .object(args))
 
-        let fromMac = onMac.handle(request)
-        let fromMini = onMini.handle(request, origin: .remote(.host("mini")))
+        let fromMac = onMac.handleOnLargeStack(request)
+        let fromMini = onMini.handleOnLargeStack(request, origin: .remote(.host("mini")))
         settle(onMac)
         settle(onMini)
 
@@ -537,9 +545,9 @@ private func ids(_ answer: Response) -> [String] {
   @Test(.timeLimit(.minutes(1)))
   func lsOnAHostsSocketListsOnlyTheHostsSessions() throws {
     try withSessions { service in
-      let onMini = service.handle(Request(op: "ls"), origin: .remote(.host("mini")))
-      let onOther = service.handle(Request(op: "ls"), origin: .remote(.host("other")))
-      let onMac = service.handle(Request(op: "ls"))
+      let onMini = service.handleOnLargeStack(Request(op: "ls"), origin: .remote(.host("mini")))
+      let onOther = service.handleOnLargeStack(Request(op: "ls"), origin: .remote(.host("other")))
+      let onMac = service.handleOnLargeStack(Request(op: "ls"))
 
       #expect(onMini.ok && onOther.ok && onMac.ok)
       #expect(ids(onMini) == ["m1"])
@@ -557,7 +565,8 @@ private func ids(_ answer: Response) -> [String] {
         for id in ["l1", "m1", "o1"] { _ = service.record(id, "note", ["text": .string("by \(id)")]) }
       }
 
-      let answer = service.handle(Request(op: "events", args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(
+        Request(op: "events", args: .object(args)), origin: .remote(.host("mini")))
 
       #expect(answer.ok, "\(answer.error ?? "")")
       let sessions = (answer.result?.array ?? []).compactMap { $0["session"]?.string }
@@ -585,7 +594,7 @@ private func ids(_ answer: Response) -> [String] {
       }
       let before = try service.scopeState()
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(
           op: "answer", args: ["session": "m1", "card": .number(Double(card.id)), "behavior": .string(behavior)]),
         origin: .remote(.host("mini")))
@@ -602,7 +611,7 @@ private func ids(_ answer: Response) -> [String] {
     try withReadySessions { service, _, _ in
       let card = service.queue.sync { service.record("m1", "send_pending", Self.sendCard([("m2", "m2")])) }
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "answer", args: ["session": "m1", "card": .number(Double(card.id)), "behavior": "deny"]),
         origin: .remote(.host("mini")))
       settle(service)
@@ -621,7 +630,7 @@ private func ids(_ answer: Response) -> [String] {
       var args: [String: JSON] = ["path": .string("\(facts.home)/work"), "prompt": "hello"]
       args["host"] = host
 
-      let answer = service.handle(Request(op: "new", args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: "new", args: .object(args)), origin: .remote(.host("mini")))
 
       #expect(answer.ok, "\(answer.error ?? "")")
       let id = try #require(answer.result?["id"]?.string)
@@ -636,7 +645,7 @@ private func ids(_ answer: Response) -> [String] {
       var args: [String: JSON] = ["repository": "o/n", "branch": "b1", "prompt": "hello"]
       args["host"] = host
 
-      let answer = service.handle(Request(op: "spawn", args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: "spawn", args: .object(args)), origin: .remote(.host("mini")))
 
       #expect(answer.ok, "\(answer.error ?? "")")
       let id = try #require(answer.result?["id"]?.string)
@@ -655,7 +664,7 @@ private func ids(_ answer: Response) -> [String] {
         ? ["path": .string("\(facts.home)/work"), "prompt": "hello", "parent": "twin"]
         : ["repository": "o/n", "branch": "b2", "prompt": "hello", "parent": "twin"]
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
 
       #expect(answer.ok, "\(answer.error ?? "")")
       let id = try #require(answer.result?["id"]?.string)
@@ -671,7 +680,7 @@ private func ids(_ answer: Response) -> [String] {
       args["host"] = .string(host)
       let before = try service.scopeState()
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
 
       #expect(!answer.ok)
       #expect(answer.error?.contains("can start sessions only on mini") == true, "\(answer.error ?? "")")
@@ -689,11 +698,15 @@ private func ids(_ answer: Response) -> [String] {
 
       do {
         if op == "new" {
-          _ = try service.newSession(
-            NewSession(path: "\(facts.home)/work", prompt: "hello", parent: "l1"), origin: .remote(.host("mini")))
+          _ = try onLargeStack {
+            try service.newSession(
+              NewSession(path: "\(facts.home)/work", prompt: "hello", parent: "l1"), origin: .remote(.host("mini")))
+          }
         } else {
-          _ = try service.spawn(
-            ["repository": "o/n", "branch": "b3", "prompt": "hello", "parent": "l1"], origin: .remote(.host("mini")))
+          _ = try onLargeStack {
+            try service.spawn(
+              ["repository": "o/n", "branch": "b3", "prompt": "hello", "parent": "l1"], origin: .remote(.host("mini")))
+          }
         }
         Issue.record("\(op) from mini created a session with the local parent l1")
       } catch {
@@ -701,6 +714,25 @@ private func ids(_ answer: Response) -> [String] {
       }
 
       #expect(try service.scopeState() == before)
+    }
+  }
+
+  /// sbd handles each host request on a connection thread with `LargeStackThread.stackSize` of stack. The tests send
+  /// theirs through `handleOnLargeStack` and `onLargeStack`, because a request that starts a session on mini
+  /// overflows the 512 KB of a test's own thread.
+  @Test(.timeLimit(.minutes(1)))
+  func aTestsRequestFromTheHostRunsOnALargeStack() throws {
+    try withSessions { service in
+      let stack = OSAllocatedUnfairLock<Int?>(initialState: nil)
+      service.afterHostAuthorize = { stack.withLock { $0 = pthread_get_stacksize_np(pthread_self()) } }
+
+      let answer = service.handleOnLargeStack(Request(op: "ls"), origin: .remote(.host("mini")))
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+      let size = try #require(stack.withLock { $0 }, "the request never reached the op")
+      #expect(size >= LargeStackThread.stackSize, "the request ran on \(size / 1024) KB of stack")
+      let called = try onLargeStack { pthread_get_stacksize_np(pthread_self()) }
+      #expect(called >= LargeStackThread.stackSize, "onLargeStack ran on \(called / 1024) KB of stack")
     }
   }
 
@@ -718,7 +750,7 @@ private func ids(_ answer: Response) -> [String] {
         service.queue.sync { service.entries["m1"] = Service.Entry(session: taken) }
       }
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(!answer.ok)
@@ -748,7 +780,7 @@ private func ids(_ answer: Response) -> [String] {
       }
       let before = try service.logged()
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(!answer.ok)
@@ -766,7 +798,7 @@ private func ids(_ answer: Response) -> [String] {
     try withSessions(sbPath: builtSb) { service in
       let before = try service.scopeState()
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "cli", args: ["argv": ["ls", "--json"], "cwd": "/srv/repo", "env": ["SB_HOME": "/"]]),
         origin: .remote(.host("mini")))
 
@@ -847,7 +879,7 @@ private func text(_ answer: Response) -> String {
     try withSessions(hosts: listedHosts) { service in
       try service.givePR("m1", listed: false)
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
 
       for mark in unlistedMarks { #expect(!text(answer).contains(mark), "\(op) answered \(mark)") }
     }
@@ -858,7 +890,7 @@ private func text(_ answer: Response) -> String {
     try withReadySessions { service, _, _ in
       try service.givePR("m1", listed: false)
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
 
       for mark in unlistedMarks { #expect(!text(answer).contains(mark), "\(op) answered \(mark)") }
     }
@@ -871,7 +903,7 @@ private func text(_ answer: Response) -> String {
       try service.givePR("m1", listed: false)
       try service.givePR("m2", listed: true)
 
-      let answer = service.handle(Request(op: "ls"), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: "ls"), origin: .remote(.host("mini")))
 
       let rows = answer.result?.array ?? []
       #expect(rows.first { $0["id"] == "m1" }?["pr"] == nil)
@@ -886,9 +918,9 @@ private func text(_ answer: Response) -> String {
       try service.givePR("m1", listed: false)
       try service.givePR("m1", listed: true)
 
-      let get = service.handle(Request(op: "get", args: ["session": "m1"]), origin: .remote(.host("mini")))
-      let ls = service.handle(Request(op: "ls"), origin: .remote(.host("mini")))
-      let mac = service.handle(Request(op: "get", args: ["session": "m1"]))
+      let get = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]), origin: .remote(.host("mini")))
+      let ls = service.handleOnLargeStack(Request(op: "ls"), origin: .remote(.host("mini")))
+      let mac = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]))
 
       #expect(get.result?["pr"]?["title"] == "Listed title")
       #expect(get.result?["earlierPRs"] == nil)
@@ -902,8 +934,8 @@ private func text(_ answer: Response) -> String {
     try withSessions(hosts: listedHosts) { service in
       try service.givePR("m1", listed: false)
 
-      let get = service.handle(Request(op: "get", args: ["session": "m1"]))
-      let ls = service.handle(Request(op: "ls"))
+      let get = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]))
+      let ls = service.handleOnLargeStack(Request(op: "ls"))
 
       #expect(get.result?["pr"]?["title"] == "Vault sentinel title")
       #expect(ls.result?.array?.first { $0["id"] == "m1" }?["pr"]?["repo"] == "secret/vault")
@@ -917,9 +949,9 @@ private func text(_ answer: Response) -> String {
     try withSessions(hosts: listedHosts) { service in
       let args: JSON = ["session": "m1", "full": .bool(full)]
       try service.givePR("m1", listed: false)
-      let unlisted = service.handle(Request(op: "events", args: args), origin: .remote(.host("mini")))
+      let unlisted = service.handleOnLargeStack(Request(op: "events", args: args), origin: .remote(.host("mini")))
       try service.givePR("m1", listed: true)
-      let listed = service.handle(Request(op: "events", args: args), origin: .remote(.host("mini")))
+      let listed = service.handleOnLargeStack(Request(op: "events", args: args), origin: .remote(.host("mini")))
 
       let first = unlisted.result?.array?.first { $0["kind"] == "pr" }
       #expect(first?["data"] == .object([:]))
@@ -941,10 +973,10 @@ private func text(_ answer: Response) -> String {
       try resolved(.date, "the date came")
       try resolved(.ci, "Vault sentinel title checks passed")
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "events", args: ["session": "m1", "full": .bool(full)]), origin: .remote(.host("mini")))
-      let get = service.handle(Request(op: "get", args: ["session": "m1"]), origin: .remote(.host("mini")))
-      let onMac = service.handle(Request(op: "get", args: ["session": "m1"]))
+      let get = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]), origin: .remote(.host("mini")))
+      let onMac = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]))
 
       #expect(onMac.result?["reason"]?.string?.contains("checks passed") == true, "\(text(onMac))")
       let resolutions = (answer.result?.array ?? []).filter { $0["kind"] == "wait-resolved" }
@@ -966,11 +998,11 @@ private func text(_ answer: Response) -> String {
     try withSessions(hosts: listedHosts) { service in
       try service.givePR("m1", listed: false)
       try service.giveHeldAsk("m1")
-      let onMac = service.handle(Request(op: "get", args: ["session": "m1"]))
+      let onMac = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]))
       try #require(onMac.result?["reason"] == .string(heldReason), "\(text(onMac))")
       try #require(onMac.result?["triage"]?["summary"] == .string(heldSummary), "\(text(onMac))")
 
-      let answer = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
 
       for mark in unlistedMarks { #expect(!text(answer).contains(mark), "\(op) answered \(mark)") }
     }
@@ -982,7 +1014,7 @@ private func text(_ answer: Response) -> String {
       try service.givePR("m1", listed: false)
       try service.giveHeldAsk("m1")
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "events", args: ["session": "m1", "full": .bool(full)]), origin: .remote(.host("mini")))
 
       let asked = try #require(answer.result?.array?.first { $0["kind"] == "decision_asked" }, "\(text(answer))")
@@ -1001,7 +1033,7 @@ private func text(_ answer: Response) -> String {
       var args: [String: JSON] = ["session": "m1", "kind": .string(kind), "target": "4242"]
       if ["review", "approval"].contains(kind) { args["who"] = "bob" }
 
-      let answer = service.handle(Request(op: "wait", args: .object(args)), origin: .remote(.host("mini")))
+      let answer = service.handleOnLargeStack(Request(op: "wait", args: .object(args)), origin: .remote(.host("mini")))
 
       #expect(!answer.ok)
       #expect(answer.error?.contains("repos of mini") == true, "\(answer.error ?? "")")
@@ -1012,7 +1044,7 @@ private func text(_ answer: Response) -> String {
   @Test(.timeLimit(.minutes(1)))
   func aGitHubWaitFromTheHostOnASessionWithNoKnownRepoIsRefused() throws {
     try withSessions(hosts: listedHosts) { service in
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "wait", args: ["session": "m1", "kind": "ci", "target": "12"]), origin: .remote(.host("mini")))
 
       #expect(!answer.ok)
@@ -1036,7 +1068,7 @@ private func text(_ answer: Response) -> String {
       #expect(originCounts, "the origin remote should name the listed repo")
       let before = try service.scopeState()
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "wait", args: ["session": "m1", "kind": "ci", "target": "12"]), origin: .remote(.host("mini")))
 
       #expect(!answer.ok)
@@ -1050,7 +1082,7 @@ private func text(_ answer: Response) -> String {
     try withSessions(hosts: listedHosts) { service in
       try service.givePR("m1", listed: true)
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "wait", args: ["session": "m1", "kind": "ci", "target": "77"]), origin: .remote(.host("mini")))
 
       #expect(answer.ok, "\(answer.error ?? "")")
@@ -1065,7 +1097,7 @@ private func text(_ answer: Response) -> String {
       try service.givePR("m1", listed: true)
       let before = try service.scopeState()
 
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "wait", args: ["session": "m1", "kind": "deploy", "target": "77", "service": "vault-api"]),
         origin: .remote(.host("mini")))
 
@@ -1080,7 +1112,8 @@ private func text(_ answer: Response) -> String {
     try withSessions(hosts: listedHosts) { service in
       try service.givePR("m1", listed: false)
 
-      let answer = service.handle(Request(op: "wait", args: ["session": "m1", "kind": "ci", "target": "4242"]))
+      let answer = service.handleOnLargeStack(
+        Request(op: "wait", args: ["session": "m1", "kind": "ci", "target": "4242"]))
 
       #expect(answer.ok, "\(answer.error ?? "")")
     }
@@ -1221,8 +1254,8 @@ private func cliOutput(_ answer: Response) throws -> (status: Int?, stdout: Data
       try HostServer.listen(service: service, key: .host("mini")).run()
       let before = try service.scopeState()
 
-      let raw = service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
-      let cli = try cliOutput(service.handle(cliRequest(argv), origin: .remote(.host("mini"))))
+      let raw = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let cli = try cliOutput(service.handleOnLargeStack(cliRequest(argv), origin: .remote(.host("mini"))))
       settle(service)
 
       let refusal = try #require(raw.error, "the raw request was not refused")
@@ -1245,8 +1278,9 @@ private func cliOutput(_ answer: Response) throws -> (status: Int?, stdout: Data
         service.checkouts[SitePath(m1.cwd, at: service.site(for: m1))] = (nil, Int64.max / 2, false)
       }
 
-      let raw = service.handle(Request(op: "get", args: ["session": "m1"]), origin: .remote(.host("mini")))
-      let cli = try cliOutput(service.handle(cliRequest(["get", "m1", "--json"]), origin: .remote(.host("mini"))))
+      let raw = service.handleOnLargeStack(Request(op: "get", args: ["session": "m1"]), origin: .remote(.host("mini")))
+      let cli = try cliOutput(
+        service.handleOnLargeStack(cliRequest(["get", "m1", "--json"]), origin: .remote(.host("mini"))))
 
       let roots = service.benchRoots()
       #expect(cli.status == 0, "\(String(decoding: cli.stderr, as: UTF8.self))")
@@ -1262,7 +1296,7 @@ private func cliOutput(_ answer: Response) throws -> (status: Int?, stdout: Data
     try withSessions(sbPath: builtSb) { service in
       try HostServer.listen(service: service, key: .host("mini")).run()
 
-      let cli = try cliOutput(service.handle(cliRequest(argv), origin: .remote(.host("mini"))))
+      let cli = try cliOutput(service.handleOnLargeStack(cliRequest(argv), origin: .remote(.host("mini"))))
 
       let printed = String(decoding: cli.stdout, as: UTF8.self)
       #expect(cli.status == 0, "\(String(decoding: cli.stderr, as: UTF8.self))")
@@ -1341,7 +1375,8 @@ private func cliOutput(_ answer: Response) throws -> (status: Int?, stdout: Data
       try HostServer.listen(service: service, key: .host("mini")).run()
       service.hostCLIRunner = HostCLIRunner(program: service.sbPath, deadline: 1)
 
-      let cli = try cliOutput(service.handle(cliRequest(["get", "m1", "--json"]), origin: .remote(.host("mini"))))
+      let cli = try cliOutput(
+        service.handleOnLargeStack(cliRequest(["get", "m1", "--json"]), origin: .remote(.host("mini"))))
 
       #expect(cli.status == 0, "\(String(decoding: cli.stderr, as: UTF8.self))")
       #expect(JSON.parse(String(decoding: cli.stdout, as: UTF8.self))?["id"] == "m1")

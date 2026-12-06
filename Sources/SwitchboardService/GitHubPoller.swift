@@ -3,10 +3,11 @@ import SwitchboardCore
 import os
 
 /// Finds each session's PR and polls GitHub for its state. One poll runs at
-/// a time, on `queue`. A poll reads the sessions from the service, asks
-/// GitHub off the service's queue, and records a `pr` event for each session
-/// whose PR changed, and a `worktree` event when a finished PR's folder
-/// changes between clean and dirty.
+/// a time, on `queue`, from a thread with `LargeStackThread.stackSize` of
+/// stack. A poll reads the sessions from the service, asks GitHub off the
+/// service's queue, and records a `pr` event for each session whose PR
+/// changed, and a `worktree` event when a finished PR's folder changes between
+/// clean and dirty.
 final class GitHubPoller {
   unowned let service: Service
   let settings: GitHubSettings
@@ -99,6 +100,33 @@ final class GitHubPoller {
 
   /// Each session's `Tracked.divergence` count, which the summaries read off the poller's queue.
   let divergences = OSAllocatedUnfairLock(initialState: [String: CountedDivergence]())
+
+  struct Progress {
+    /// When the poll that runs started, or nil between polls.
+    var started: Int64?
+    /// When the last poll finished.
+    var finished: Int64?
+    /// The git work that the poll waits on, or nil while it waits on none.
+    var step: String?
+  }
+
+  /// The poll that runs. `health` reads it off `queue`, which a stalled poll holds.
+  let progress = OSAllocatedUnfairLock(initialState: Progress())
+  private let createdAt = nowMs()
+
+  /// Whether the poll keeps up: since when no poll has finished, once that is longer than
+  /// `PollHealth.stalledAfterMs`, with what the running poll waits on, the repos where git didn't answer, and the
+  /// failure of GitHub's requests. With the timer off, no poll is due, so none counts as late.
+  func health(now: Int64) -> PollHealth {
+    let p = progress.withLock { $0 }
+    let since = p.started ?? p.finished ?? createdAt
+    let stalled =
+      settings.pollSeconds > 0 && now - since > PollHealth.stalledAfterMs(pollSeconds: settings.pollSeconds)
+      ? since : nil
+    return PollHealth(
+      stalledSince: stalled, step: stalled == nil ? nil : p.step, lastPoll: p.finished,
+      stalls: service.gitStalls.list(now: now), github: client.failure)
+  }
 
   /// The session's count, unless `pr` calls for another base than the count used. The poller records a PR change
   /// after it counts, so a count can lag the PR by one poll.
@@ -237,6 +265,8 @@ final class GitHubPoller {
     var stamp: [String]?
     var at: Int64?
     var counted: Counted?
+    /// The ref and the HEAD that git last counted, as `recount` takes them.
+    var against: String?
   }
 
   /// The folder's count against its base branch.
@@ -330,9 +360,17 @@ final class GitHubPoller {
     guard settings.pollSeconds > 0 else { return }
     let t = DispatchSource.makeTimerSource(queue: queue)
     t.schedule(deadline: .now() + settings.pollSeconds, repeating: settings.pollSeconds)
-    t.setEventHandler { [self] in _ = cycle(all: false) }
+    // The handler runs on `queue`, so the ticks that come during a cycle merge into one.
+    t.setEventHandler { [self] in onCycleThread { [self] in _ = cycle(all: false) } }
     t.resume()
     timer = t
+  }
+
+  /// Runs `body` on `queue` from a new thread with `LargeStackThread.stackSize` of stack, and returns at once. A
+  /// block on `queue` from a GCD thread or a Swift concurrency thread gets 512 KB of stack. `cycle` can use more
+  /// when its events evaluate sessions. `queue.sync` runs the block on the new thread.
+  private func onCycleThread(_ body: @escaping @Sendable () -> Void) {
+    LargeStackThread.start { [self] in queue.sync(execute: body) }
   }
 
   /// Reads the PRs, whether or not they are due, at a poll `after` ms from now or later. The requests that come
@@ -368,7 +406,10 @@ final class GitHubPoller {
       readTimer
       ?? {
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.setEventHandler { [weak self] in self?.readWake() }
+        t.setEventHandler { [weak self] in
+          guard let self else { return }
+          onCycleThread { self.readWake() }
+        }
         t.resume()
         readTimer = t
         return t
@@ -399,7 +440,8 @@ final class GitHubPoller {
   /// Runs one poll and returns what it did. With `all`, it reads every PR,
   /// looks up every branch, and counts every finished PR's folder, due or not.
   func poll(all: Bool) -> JSON {
-    queue.sync { cycle(all: all) }
+    dispatchPrecondition(condition: .notOnQueue(queue))
+    return LargeStackThread.run { [self] in queue.sync { cycle(all: all) } }
   }
 
   /// The sources of PR changes, for `sb sources`. With `recheck`, each provider first tries again what made it
@@ -429,6 +471,7 @@ final class GitHubPoller {
       }
     }
     let now = nowMs()
+    progress.withLock { $0.started = now }
     let requested = readRequests.take(now: now)
     let ids = Set(sessions.map(\.id))
     tracked = tracked.filter { ids.contains($0.key) }
@@ -521,6 +564,10 @@ final class GitHubPoller {
     let comments = Set(prs.values.flatMap { $0.comments.map(\.id) })
     bodies = bodies.filter { comments.contains($0.key) }
     feedHub(sessions, interest)
+    progress.withLock {
+      $0.started = nil
+      $0.finished = nowMs()
+    }
     var result = (try? JSON(encoding: stats).object) ?? [:]
     if let failure { result["error"] = .string(failure) }
     if let depotError { result["depotError"] = .string(depotError) }
@@ -613,34 +660,43 @@ final class GitHubPoller {
     let machine = site.machine
     let read = machine.text
     var head = b.gitDir.flatMap { read("\($0)/HEAD") }
+    // A git that didn't answer keeps the last folders and branch, and the next poll asks again.
     if head == nil && (all || GitHub.elapsed(since: b.gitDirRead, settings.idleMs, now: now)) {
-      let dirs = git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], at: site)?
-        .split(separator: "\n").map(String.init)
-      b.gitDir = dirs?.first
-      b.commonDir = dirs?.last
-      b.gitDirRead = now
-      head = b.gitDir.flatMap { read("\($0)/HEAD") }
+      do {
+        let dirs = try git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], at: site)?
+          .split(separator: "\n").map(String.init)
+        b.gitDir = dirs?.first
+        b.commonDir = dirs?.last
+        b.gitDirRead = now
+        head = b.gitDir.flatMap { read("\($0)/HEAD") }
+      } catch {
+        b.gitDirRead = nil
+        return
+      }
     }
     let stamp = b.commonDir.flatMap { machine.modified("\($0)/config") }
     let reflogMoved = watchReflog && b.gitDir.flatMap { machine.size("\($0)/logs/HEAD") } != b.reflogSize
     guard all || head != b.head || stamp != b.configStamp || reflogMoved else { return }
+    let branch = head.flatMap { GitHub.branch(head: $0) }
+    // The worktrees of a repo share its config, so git reads it once per poll.
+    let repo = b.commonDir.map { SitePath($0, at: site) }
+    if branch != nil, let repo, configs[repo] == nil {
+      // git exits 1 when no key matches. A read that fails in another way keeps the last known remotes.
+      do {
+        let r = try runGit(cwd, ["config", "--get-regexp", Self.branchKeyConfig], at: site)
+        if r.status <= 1 { configs[repo] = GitHub.gitConfig(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) }
+      } catch is GitUnanswered {
+        // Without the remotes, the branch would lose its PR. The branch stays as it was, and the next poll reads again.
+        return
+      } catch {}
+    }
     b.head = head
     b.configStamp = stamp
     // A rebase or a bisect detaches HEAD for a while, and the session keeps
     // its branch's PR meanwhile.
     var key = head != nil ? b.key : nil
-    let branch = head.flatMap { GitHub.branch(head: $0) }
     if let branch { b.name = branch }
-    if let branch, let common = b.commonDir {
-      // The worktrees of a repo share its config, so git reads it once per poll.
-      let repo = SitePath(common, at: site)
-      // git exits 1 when no key matches. A read that fails in another way keeps the last known remotes.
-      if configs[repo] == nil {
-        let r = try? machine.run(site.git(), ["-C", cwd, "config", "--get-regexp", Self.branchKeyConfig])
-        if let r, r.status <= 1 {
-          configs[repo] = GitHub.gitConfig(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-      }
+    if let branch, let common = b.commonDir, let repo {
       let config = configs[repo] ?? [:]
       b.prRemote = GitHub.prRemote(branch: branch, config: config)
       b.pushRemote = GitHub.pushRemote(branch: branch, config: config)
@@ -678,7 +734,9 @@ final class GitHubPoller {
     }
     let ref = "refs/remotes/\(remote)/\(base)"
     let stamp = ["\(target)"] + countStamp(ref, b, gitDir: gitDir, common: common, head: head, machine)
-    recount(&d, stamp: stamp, ref: ref, base: "\(remote)/\(base)", s, at: site, all: all, now: now) {
+    recount(
+      &d, stamp: stamp, against: "\(ref) \(head)", ref: ref, base: "\(remote)/\(base)", s, at: site, all: all, now: now
+    ) {
       CountedDivergence(base: target, value: $0)
     }
   }
@@ -698,21 +756,30 @@ final class GitHubPoller {
     let pushRef = "\(pushRemote)/\(pr.head)"
     let ref = "refs/remotes/\(pushRef)"
     let stamp = countStamp(ref, b, gitDir: gitDir, common: common, head: head, site.machine)
-    recount(&d, stamp: stamp, ref: ref, base: pushRef, s, at: site, all: all, now: now) { $0 }
+    recount(&d, stamp: stamp, against: "\(ref) \(head)", ref: ref, base: pushRef, s, at: site, all: all, now: now) {
+      $0
+    }
   }
 
   /// Runs `git rev-list --left-right --count` against `ref` when `stamp` differs from the last count's, and once
   /// per idle interval besides.
   private func recount<Counted>(
-    _ d: inout CountRead<Counted>, stamp: [String], ref: String, base: String, _ s: Watched, at site: any SessionSite,
-    all: Bool, now: Int64, _ counted: (BranchDivergence) -> Counted
+    _ d: inout CountRead<Counted>, stamp: [String], against: String, ref: String, base: String, _ s: Watched,
+    at site: any SessionSite, all: Bool, now: Int64, _ counted: (BranchDivergence) -> Counted
   ) {
     guard all || stamp != d.stamp || GitHub.elapsed(since: d.at, settings.idleMs, now: now) else { return }
+    let output: String?
+    do {
+      output = try git(s.cwd, ["rev-list", "--left-right", "--count", "\(ref)...HEAD", "--"], at: site)
+    } catch {
+      // A git that didn't answer keeps the last count of the same ref and HEAD, and the next poll counts again.
+      if d.against != against { d = CountRead() }
+      return
+    }
+    d.against = against
     d.stamp = stamp
     d.at = now
-    d.counted = git(s.cwd, ["rev-list", "--left-right", "--count", "\(ref)...HEAD", "--"], at: site).flatMap {
-      BranchDivergence(base: base, revListCount: $0).map(counted)
-    }
+    d.counted = output.flatMap { BranchDivergence(base: base, revListCount: $0).map(counted) }
   }
 
   /// What a count against `ref` depends on: the ref, the HEAD file, the reflog's size, the loose files of HEAD's
@@ -729,18 +796,18 @@ final class GitHubPoller {
   }
 
   /// The folder's count of uncommitted files, or nil when git can't count them, and whether the folder is
-  /// gone. For a session on a host, it is nil unless the host answered both reads, so the session keeps its
-  /// last `worktree` facts.
+  /// gone. It is nil when git didn't answer, and for a session on a host unless the host answered both reads, so
+  /// the session keeps its last `worktree` facts.
   func worktreeCount(_ s: Watched) -> (dirty: Int?, gone: Bool)? {
     // Without the optional index lock, the count can't make a git commit
     // in the session fail.
     let count = { (site: any SessionSite) in
-      self.git(s.cwd, ["--no-optional-locks", "status", "--porcelain"], at: site)
+      try self.git(s.cwd, ["--no-optional-locks", "status", "--porcelain"], at: site)
         .map { $0.split(separator: "\n").count }
     }
     do {
       let dirty = try s.site.confirmed("the count of \(s.id)'s uncommitted files") { machine in
-        count(CheckedSite(s.site, machine: machine))
+        try count(CheckedSite(s.site, machine: machine))
       }
       return (dirty, try dirty == nil && s.site.folderGone(s.cwd))
     } catch {
@@ -751,7 +818,7 @@ final class GitHubPoller {
   /// Whether some remote's default branch contains the folder's HEAD, or nil when git can't tell.
   func headOnDefault(_ s: Watched) -> Bool? {
     try? s.site.confirmed("whether \(s.id)'s HEAD is on a default branch") { machine in
-      self.git(
+      try self.git(
         s.cwd, ["for-each-ref", "--contains=HEAD", "--format=%(symref)", "refs/remotes/*/HEAD"],
         at: CheckedSite(s.site, machine: machine)
       ).map(GitHub.namesRemoteHead)
@@ -762,23 +829,68 @@ final class GitHubPoller {
   /// PR adds its cleanup checks. A session without a PR adds whether HEAD is on a default branch. It returns nil when
   /// that read failed, so the poller records nothing.
   private func folderExtra(_ s: Watched, finished pr: PullRequest?, dirty: Int?) -> (
-    data: [String: JSON], changed: Bool
+    data: [String: JSON], changed: Bool, answered: Bool
   )? {
     guard let pr else {
       guard let onDefault = dirty == 0 ? headOnDefault(s) : false else { return nil }
-      return (["onDefault": .bool(onDefault)], onDefault != s.facts.headOnDefault)
+      return (["onDefault": .bool(onDefault)], onDefault != s.facts.headOnDefault, true)
     }
     // The checks run 8 git commands, or 9 in a worktree that Supacode locked.
     // `sb cleanup` refuses a running turn, so the poller keeps the last result during one.
-    let checked: CleanupStatus? =
-      dirty != 0 || pr.state != .merged
-      ? nil
-      : s.facts.turnRunning ? s.facts.cleanupChecked : CleanupStatus(blocker: service.cleanupBlocker(s.id, pr: pr))
-    return (checked.map { ["cleanup": $0.reason.map(JSON.string) ?? .null] } ?? [:], checked != s.facts.cleanupChecked)
+    let checked: CleanupStatus?
+    var answered = true
+    if dirty != 0 || pr.state != .merged {
+      checked = nil
+    } else if s.facts.turnRunning {
+      checked = s.facts.cleanupChecked
+    } else {
+      do {
+        checked = CleanupStatus(blocker: try cleanupBlocker(s, pr: pr))
+      } catch {
+        // A check that git didn't answer blocks cleanup until a later poll checks again.
+        checked = CleanupStatus(blocker: "\(error)")
+        answered = false
+      }
+    }
+    return (
+      checked.map { ["cleanup": $0.reason.map(JSON.string) ?? .null] } ?? [:], checked != s.facts.cleanupChecked,
+      answered
+    )
   }
 
-  private func git(_ cwd: String, _ args: [String], at site: any SessionSite) -> String? {
-    try? service.gitOutput(cwd, args, at: site)
+  /// `Service.cleanupBlocker`, which `health` names while it runs.
+  private func cleanupBlocker(_ s: Watched, pr: PullRequest) throws -> String? {
+    try waiting(on: "the cleanup checks of \(s.id) in \(s.cwd)") {
+      try service.cleanupBlocker(s.id, pr: pr, gitSeconds: Self.gitSeconds)
+    }
+  }
+
+  /// The longest the poll waits for a git command, unless `Config.gitTimeoutSeconds` is shorter.
+  private static let gitSeconds: Double = 30
+
+  /// Runs `body` while `health` names `step` as what the poll waits on.
+  private func waiting<T>(on step: String, _ body: () throws -> T) rethrows -> T {
+    progress.withLock { $0.step = step }
+    defer { progress.withLock { $0.step = nil } }
+    return try body()
+  }
+
+  /// `Service.runGit` with the poll's limit.
+  private func runGit(_ cwd: String, _ args: [String], at site: any SessionSite) throws -> CommandResult {
+    try waiting(on: "git \(args.joined(separator: " ")) in \(cwd)") {
+      try service.runGit(cwd, args, at: CheckedSite(site, machine: site.machine, gitSeconds: Self.gitSeconds))
+    }
+  }
+
+  /// git's trimmed output, or nil when git failed. It throws `GitUnanswered` when git didn't answer in time, so the
+  /// caller can keep what it read before.
+  private func git(_ cwd: String, _ args: [String], at site: any SessionSite) throws -> String? {
+    do {
+      let r = try runGit(cwd, args, at: site)
+      return r.status == 0 ? r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    } catch  where !(error is GitUnanswered) {
+      return nil
+    }
   }
 
   /// Reads the transcript's lines since the last read. Until the poller knows
@@ -1045,10 +1157,6 @@ final class GitHubPoller {
   /// Records what changed in the session's branch, folder, and PR. The count comes before the PR, so the attention
   /// rules never judge a finished PR by the count of the session's previous PR. Returns whether it recorded a `pr`
   /// event.
-  ///
-  /// A debug build gives each local and temporary of a function its own stack slot. Each part is its own function, so
-  /// the deep fold of the `pr` event sits under only `recordPR`'s locals on the 512 KB GCD thread that runs `cycle`.
-  /// `PollStackDepthTests` measures this path.
   private func record(_ s: Watched, all: Bool, now: Int64) -> Bool {
     guard var t = tracked[s.id] else { return false }
     defer { tracked[s.id] = t }
@@ -1095,7 +1203,8 @@ final class GitHubPoller {
     if let key = countKey, shouldCount(t, s, key, all, now), let (dirty, gone) = worktreeCount(s),
       let extra = folderExtra(s, finished: finished, dirty: dirty)
     {
-      t.counted = (now, s.facts.lastActivity, key)
+      // A count whose checks git didn't answer counts again at the next poll.
+      t.counted = extra.answered ? (now, s.facts.lastActivity, key) : nil
       if dirty != s.facts.dirty || gone != s.facts.folderGone || extra.changed {
         let data: [String: JSON] = ["dirty": dirty.map { .number(Double($0)) } ?? .null, "gone": .bool(gone)]
         // A finished PR's count must land before its `pr` event, so only a count without a PR waits for the next poll.

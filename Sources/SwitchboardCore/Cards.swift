@@ -102,8 +102,9 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   }
 
   /// Whether an allow can also apply the extra. Auto mode needs a permission
-  /// card from manual or acceptEdits mode whose hook still waits. Always needs
-  /// a permission card whose hook still waits and whose suggestions
+  /// card from manual or acceptEdits mode, or a plan approval from plan mode,
+  /// whose hook still waits. Always needs a permission card other than a plan
+  /// approval whose hook still waits and whose suggestions
   /// `AlwaysAllow.describe` can describe.
   public func offers(_ extra: AllowExtra) -> Bool { refusal(extra) == nil }
 
@@ -123,10 +124,13 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     switch extra {
     case .autoMode:
       guard let mode = permissionMode else { return "card \(id)'s hook didn't report the permission mode" }
-      if PermissionMode.offeringAutoMode.contains(mode) { return nil }
+      if PermissionMode.offeringAutoMode.contains(mode) || (isPlanApproval && mode == PermissionMode.plan) {
+        return nil
+      }
       let named = sessionName.map { sessionMention(name: $0, id: session) } ?? session
       return mode == PermissionMode.auto ? "\(named) is already in auto mode" : "card \(id) came from \(mode) mode"
     case .always:
+      if isPlanApproval { return "card \(id) approves a plan, which has no always-allow rule" }
       if permissionSuggestions == nil || permissionSuggestions == [] {
         return "card \(id)'s request offered no always-allow rule"
       }
@@ -135,6 +139,31 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       }
       return nil
     }
+  }
+
+  /// Whether the card asks the user to approve a plan with ExitPlanMode.
+  public var isPlanApproval: Bool { kind == .permission && tool == "ExitPlanMode" }
+
+  /// The allow that the card's hook prints, and the mode that the allow leaves the session in. The mode is nil when the
+  /// allow doesn't change it. The `answered` event records the mode, which keeps a resume before claude's next hook out
+  /// of plan mode.
+  ///
+  /// Claude Code ignores an allow of ExitPlanMode without `updatedInput` and keeps its own dialog open. A plan
+  /// approval therefore sends the call's input back unchanged. It switches the session to auto mode when `autoMode`
+  /// is on, as Claude's own first option does. Without auto mode and without the auto mode extra, the session leaves
+  /// plan mode in manual mode.
+  public func allow(_ extra: AllowExtra?, autoMode: Bool) -> (decision: Decision, mode: String?) {
+    guard isPlanApproval else {
+      return (
+        .allow(updatedInput: nil, permissions: extra.map(permissions) ?? []),
+        extra == .autoMode ? PermissionMode.auto : nil
+      )
+    }
+    let toAuto = extra == .autoMode || autoMode
+    return (
+      .allow(updatedInput: input, permissions: toAuto ? permissions(.autoMode) : []),
+      toAuto ? PermissionMode.auto : PermissionMode.manual
+    )
   }
 
   /// The permission updates that the hook's allow sends for the extra.
@@ -346,11 +375,17 @@ public enum Decision: Equatable, Sendable {
 extension Card {
   /// The card for Claude Code's trust dialog, from a `trust_dialog` event. Its
   /// summary and cwd are the folder that the dialog shows. Its input holds
-  /// the prompt that the launch carried, which Exit keeps for the next start.
+  /// the prompt that the launch carried, which Exit keeps for the next start,
+  /// and the id of the prompt's `sent` event.
   init(trustDialog event: Event) {
     let folder = event.data["folder"]?.string ?? ""
     self.init(decision: event, kind: .trust, tool: "trust", summary: folder)
-    input = event.data["prompt"]?.string.map { ["prompt": .string($0)] } ?? [:]
+    var input: [String: JSON] = [:]
+    if let prompt = event.data["prompt"]?.string {
+      input["prompt"] = .string(prompt)
+      if let sent = event.data["sent"], sent.int != nil { input["sent"] = sent }
+    }
+    self.input = .object(input)
     cwd = folder
   }
 }
@@ -497,14 +532,18 @@ extension SessionFacts {
   /// result, a message from another session, or a message that sbd sent on
   /// its own. A wait's outcome and the answer to a deferred card are sbd's
   /// own messages. This remembers each one from its `sent` event and forgets
-  /// it when claude reports it.
+  /// it when claude reports it. A `sent` event that resends an earlier one, as
+  /// a pause's hold of an unread launch prompt does, adds nothing.
   mutating func isUserPrompt(_ event: Event) -> Bool {
     let text = event.data[event.kind == "sent" ? "text" : "prompt"]?.string ?? ""
     switch event.kind {
-    case "sent" where event.data["by"]?.string == "sbd":
+    case "sent" where event.data["by"]?.string == "sbd" && event.data["resends"] == nil:
       sbdMessages.append(text)
     case "UserPromptSubmit" where !Attention.isSubagentResult(text) && !Attention.isPeerMessage(text):
-      guard let i = sbdMessages.firstIndex(of: text) else { return true }
+      guard
+        let i = sbdMessages.firstIndex(of: text)
+          ?? sbdMessages.firstIndex(of: PermissionMode.withoutPlanCommand(text))
+      else { return true }
       sbdMessages.remove(at: i)
     default:
       break

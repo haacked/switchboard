@@ -1,11 +1,11 @@
 import SwiftUI
 import SwitchboardCore
 
-/// One link with its kind's icon, Open, and Remove.
+/// One link with its kind's icon, Open, Remove, and Approve on a row that waits for the user's approval.
 struct LinkRowView: View {
   @EnvironmentObject var model: BoardModel
   let row: LinkRows.Row
-  /// The row's click anchor. The Remove button's anchor adds `-remove`.
+  /// The row's click anchor. The Remove button's anchor adds `-remove`, and the Approve button's adds `-approve`.
   let anchor: String
 
   var body: some View {
@@ -17,9 +17,12 @@ struct LinkRowView: View {
           url: $0, help: row.link.url, label: "Open link \(row.spokenTitle)", action: { model.openLink(row) })
       },
       caption: row.caption,
-      titleLines: 2,
+      titleLines: row.waitsForApproval ? nil : 2,
       titleHelp: row.link.url
     ) {
+      if row.waitsForApproval {
+        LinkApproveButton(title: row.spokenTitle, anchor: "\(anchor)-approve") { model.approveLink(row) }
+      }
       Button("Remove") { model.removeLink(row) }
         .buttonStyle(.link).font(.caption)
         .help(row.removeHelp)
@@ -27,6 +30,21 @@ struct LinkRowView: View {
         .clickAnchor("\(anchor)-remove")
     }
     .clickAnchor(anchor)
+  }
+}
+
+/// The Approve button of a group link that waits for the user's approval. `title` names the link for VoiceOver.
+struct LinkApproveButton: View {
+  let title: String
+  let anchor: String
+  let action: () -> Void
+
+  var body: some View {
+    Button("Approve", action: action)
+      .buttonStyle(.link).font(.caption)
+      .help("Let this project's sessions see this link")
+      .accessibilityLabel("Approve link \(title)")
+      .clickAnchor(anchor)
   }
 }
 

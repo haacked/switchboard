@@ -13,7 +13,7 @@ extension Service {
     do {
       let group = try queue.sync {
         let group = try lookupGroup(args)
-        try ensureChatFolder(group, description: groups[group]?.description)
+        try ensureChatFolder(groups[group]!)
         return group
       }
       let text = args["text"]?.string.flatMap { $0.isEmpty ? nil : $0 }
@@ -179,36 +179,38 @@ extension Service {
     return mostRecentChat(of: group)
   }
 
-  func ensureChatFolder(_ group: String, description: String?) throws {
-    let folder = home.chatFolder(group)
+  func ensureChatFolder(_ group: SessionGroup) throws {
+    let folder = home.chatFolder(group.id)
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-    try writeGuide(Chat.guide(description: description), in: folder)
+    try writeGuide(Chat.guide(group: group), in: folder)
   }
 
-  /// Rewrites CLAUDE.md in each chat folder that exists. A folder is named
-  /// for its group's id.
-  func refreshChatGuides() throws {
+  /// Rewrites CLAUDE.md in each chat folder that exists. A folder is named for its group's id. A folder that fails
+  /// is logged, so the other folders still get their guide.
+  func refreshChatGuides() {
     for name in (try? FileManager.default.contentsOfDirectory(atPath: home.chatsFolder)) ?? [] {
-      try refreshChatGuide(name)
+      logFailure("chats: can't rewrite the guide of \(name)") { try refreshChatGuide(name) }
     }
   }
 
-  /// Writes the group chat's CLAUDE.md with the group's description, when the chat's folder exists.
+  /// Writes the group chat's CLAUDE.md, when the chat's folder exists. The folder of a removed group gets the guide
+  /// without a description.
   private func refreshChatGuide(_ group: String) throws {
     let folder = home.chatFolder(group)
-    if isDirectory(folder) { try writeGuide(Chat.guide(description: groups[group]?.description), in: folder) }
+    if isDirectory(folder) { try writeGuide(groups[group].map(Chat.guide(group:)) ?? Chat.guide, in: folder) }
   }
 
   /// Rewrites the group's chat guide, and tells each chat of the group that is not done and whose claude runs. A
   /// chat whose claude is not live reads the new guide when it starts. The pane reads `starting` while a stopped
   /// claude exits, so the check reads `live` and not the pane. A failed send is logged, so the other chats still
   /// get the notice.
-  func groupDescribed(_ group: String) throws {
-    try refreshChatGuide(group)
-    for id in chats(of: group) {
+  func groupDescribed(_ group: SessionGroup) throws {
+    try refreshChatGuide(group.id)
+    let notice = Chat.describedNotice(group: group)
+    for id in chats(of: group.id) {
       guard let e = entries[id], !e.session.done, e.facts.live else { continue }
-      logFailure("groups: can't tell \(id) about the description of \(group)") {
-        _ = try deliver(id, Chat.describedNotice(groups[group]?.description), by: .sbd, trigger: .chat)
+      logFailure("groups: can't tell \(id) about the description of \(group.id)") {
+        _ = try deliver(id, notice, by: .sbd, trigger: .chat)
       }
     }
   }

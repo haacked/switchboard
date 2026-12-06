@@ -41,7 +41,8 @@ public struct InboxDraft: Codable, Equatable, Sendable {
 }
 
 public enum TriageDrafts {
-  public static let maxDrafts = 5
+  /// A session drafts a reply to each review thread that the merge panel shows.
+  public static let maxDrafts = MergeDetails.maxThreadDetails
   /// sbd drops a longer draft rather than cut it, because the user would
   /// paste a cut draft as if it were whole.
   public static let maxLength = 10_000

@@ -97,8 +97,7 @@ import Testing
     if FileManager.default.fileExists(atPath: copy) { return copy }
     try FileManager.default.createDirectory(atPath: path(sbd, "run-bin"), withIntermediateDirectories: true)
     try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: copy)
-    let signed = try runCommand("/usr/bin/codesign", ["--force", "-s", "-", copy])
-    try #require(signed.status == 0, "codesign: \(signed.stderr)")
+    try signAdHoc(copy)
     return copy
   }
 

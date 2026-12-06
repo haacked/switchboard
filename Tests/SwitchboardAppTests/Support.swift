@@ -79,13 +79,34 @@ func appliedModel(_ list: [SessionSummary], followups: [SessionSummary]? = nil) 
 @MainActor
 func firstRequest(_ action: (BoardModel) -> Void) async -> (op: String, args: [String: JSON], count: Int) {
   let model = offlineModel()
+  return await countedFirst(model) { action(model) }
+}
+
+/// The first request that sbd gets after `action` runs. A `stop` follows the action, and the model sends requests
+/// in order on one queue. A first request of `stop` therefore means that the action sent nothing. The action reads
+/// the model's state before the test awaits, because a refresh after sbd answers can replace the groups.
+@MainActor
+func firstSent(_ model: BoardModel, _ action: () -> Void) async -> (op: String, args: [String: JSON]) {
+  let first = await countedFirst(model) {
+    action()
+    model.stop("end")
+  }
+  return (first.op, first.args)
+}
+
+/// Runs `action` with the model's `send` counting requests, and returns the first request and the count once the
+/// test resumes.
+@MainActor
+private func countedFirst(_ model: BoardModel, _ action: () -> Void) async
+  -> (op: String, args: [String: JSON], count: Int)
+{
   let sent = Counter()
   let (op, args) = await withCheckedContinuation { first in
     model.send = { op, args in
       if sent.increment() == 1 { first.resume(returning: (op, args)) }
       return .null
     }
-    action(model)
+    action()
   }
   return (op, args, sent.value)
 }

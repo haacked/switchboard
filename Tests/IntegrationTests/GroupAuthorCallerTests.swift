@@ -35,7 +35,8 @@ import Testing
     #expect(after.descriptionBy == .claude)
   }
 
-  /// Claude can add only a claude.ai artifact link, so a link to any other page from a pane is refused.
+  /// Claude can add only a claude.ai artifact link, so a link to any other page from a pane is refused. The refusal
+  /// sends the user to the app, where a link that the user adds needs no approval.
   @Test func aLinkFromAClaudePaneWithoutClaudeCodeIsRefused() throws {
     let sbd = try Instance()
     let g = try addGroup(sbd, "Flags")
@@ -45,7 +46,8 @@ import Testing
       sbd, of: worker, ["group", "link", "add", "Flags", "https://example.com/rfc", "--title", "RFC"], name: "link")
 
     #expect(r.status != 0, "\(r.stdout)")
-    #expect(r.stderr.contains("from a terminal outside the sessions"), "\(r.stderr)")
+    #expect(r.stderr.contains("Switchboard app"), "\(r.stderr)")
+    #expect(!r.stderr.contains("from a terminal"), "\(r.stderr)")
     #expect(try group(sbd, g.id).links == nil)
   }
 

@@ -123,12 +123,21 @@ private func printGroup(_ result: JSON, json: Bool) {
 }
 
 /// The lines under a group's name: its description, its account, and a `link:` line per link, such as
-/// `link: l4k2m  Flag Evaluations RFC  https://…`.
+/// `link: l4k2m  Flag Evaluations RFC  https://…`. A description or link of the user's that waits for approval
+/// carries `waitsMark`.
 private func printGroupHeader(_ g: GroupSummary) {
-  if let d = g.description { print("  \(d)\(g.descriptionBy == .claude ? "  (written by Claude)" : "")".printable) }
+  if let d = g.description {
+    let mark = g.descriptionBy == .claude ? "  (written by Claude)" : g.descriptionWaitsForApproval ? waitsMark : ""
+    print("  \(d)\(mark)".printable)
+  }
   if let account = g.account { print("  account: \(Account.name(ofFolder: account)) (\(account))".printable) }
-  for link in g.links ?? [] { print("  link: \(link.id)  \(link.title)  \(link.url)".printable) }
+  for link in g.links ?? [] {
+    let mark = link.waitsForApproval ? waitsMark : ""
+    print("  link: \(link.id)  \(link.title)  \(link.url)\(mark)".printable)
+  }
 }
+
+private let waitsMark = "  (waits for approval in the Switchboard app)"
 
 private func printGroups(_ list: GroupList) {
   if list.groups.isEmpty && list.ungrouped.isEmpty {

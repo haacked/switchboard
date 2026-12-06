@@ -471,7 +471,7 @@ extension Service {
         id: s.id, name: s.name, kind: s.kind, group: s.group, repository: repository,
         repositoryRead: repositoryKnown(s, checkout: checkout), markedDone: s.done, paused: Pause.blocker(s) != nil,
         removing: s.removal?.holdsSession == true,
-        state: Attention.evaluate(s, e.facts, now: now, stateOf: lastState).state, unreadHost: e.facts.unread != nil,
+        state: evaluate(s, e.facts, now: now).state, unreadHost: e.facts.unread != nil,
         prMerged: e.facts.pr?.state == .merged, hasMergeAction: subjects.merging.contains(s.id),
         hasRemovalAction: subjects.removing.contains(s.id), started: !s.waitsToStart,
         startWaitingForSlot: e.queuedSince != nil && !e.pending.isEmpty)

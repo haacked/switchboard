@@ -59,25 +59,19 @@ private func summaryText(_ item: TriageItem) -> String {
     let f = try prFacts(
       changesRequestedPR(), reply: "Fixes 1 and 2 are in. The regression suites are running.",
       then: [event("job", 3, ["count": 1])])
-    withKnownIssue("D7, D8: Stage 3 puts a running job above the rules that message the session") {
-      #expect(Attention.evaluate(session(), f, now: 10).state == .waiting)
-      #expect(!auditChecks(f).contains(.sendWhileBusy))
-    }
+    #expect(Attention.evaluate(session(), f, now: 10).state == .waiting)
+    #expect(!auditChecks(f).contains(.sendWhileBusy))
   }
 
   @Test func aQuestionShowsWhileAWaitIsOpen() throws {
     let s = session(wait: "check the recalc tomorrow")
     let asked = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, cohortQuestion)])
-    withKnownIssue("D9: Stage 3 puts a question above an open wait") {
-      #expect(Attention.evaluate(s, asked, now: 10).state == .needsYou)
-      #expect(!auditChecks(asked, session: s).contains(.unansweredQuestion))
-    }
+    #expect(Attention.evaluate(s, asked, now: 10).state == .needsYou)
+    #expect(!auditChecks(asked, session: s).contains(.unansweredQuestion))
     let approved = readyPR(
       reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "PENDING")
     let underChecks = try prFacts(approved, reply: cohortQuestion)
-    withKnownIssue("D9: Stage 3 puts a question above an approved PR whose checks run") {
-      #expect(Attention.evaluate(session(), underChecks, now: 10).state == .needsYou)
-    }
+    #expect(Attention.evaluate(session(), underChecks, now: 10).state == .needsYou)
     let offered = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, "Pushed.\n\nWant me to merge it?")])
     #expect(Attention.evaluate(s, offered, now: 10).state == .waiting)
   }

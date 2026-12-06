@@ -41,7 +41,8 @@ extension Service {
       )
     }
     guard let raw = args["card"] else { throw APIError("summary set needs the card as JSON") }
-    let cleaned = try TriageCard.clean(raw, now: nowMs())
+    // A host that may not read the session's repo sees no PR, so `clean` checks its calls against no PR.
+    let cleaned = try TriageCard.clean(raw, now: nowMs(), pr: shownFacts(id, for: origin).pr)
     var card = cleaned.card
     let shown = summary(id)
     card.seen = TriageSeen(pr: shown.pr?.line, state: shown.state)
@@ -53,6 +54,7 @@ extension Service {
       "callouts": .number(Double(cleaned.card.callouts.count)),
       "decisions": .number(Double(cleaned.card.decisions.count)),
       "drafts": .number(Double(cleaned.card.drafts.count)),
+      "reviewCalls": .number(Double(card.reviewCalls.count)),
       "dropped": .array(cleaned.dropped.map(JSON.string)),
       "childItems": .array(asks ? childItems(of: id, for: origin) : []),
     ]
@@ -80,7 +82,8 @@ extension Service {
   private func chooseRequest(_ args: JSON) throws -> Request {
     let id = try lookup(args)
     let name = entries[id]!.session.name
-    guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
+    let shown = summary(id)
+    guard let item = shown.triage else { throw APIError("\(name) needs nothing from you") }
     guard !item.options.isEmpty else { throw APIError("\(name) offers no options. Send it a message instead") }
     // The caller's `ref` names the item that the user saw.
     if let ref = args["ref"]?.string, ref != item.ref {
@@ -100,6 +103,11 @@ extension Service {
         throw APIError("\(name) has a new item since you looked. Look again")
       }
     }
+    // Only Address reads the thread ids. Another option that ignored them would run without the user's picks.
+    if option.action != .addressThreads, let key = ["threads", "seen"].first(where: { args[$0] != nil }) {
+      throw APIError(
+        "the option \"\(oneLine(option.label, max: 80))\" doesn't address review threads, so it takes no \(key)")
+    }
     // Claude Code may not approve its own prompt, act on its own PR, or answer the operator's report for the user.
     if item.source == .card || item.source == .report || option.action.needsClick {
       try Service.refuseClaude(args, "choose answers a prompt, answers a report, or acts on a PR")
@@ -115,6 +123,10 @@ extension Service {
           "session": session, "text": .string(text), "ref": .string(item.ref), "insideClaude": insideClaude,
           "via": .string(via),
         ])
+    }
+    func reviewed() throws -> (MergeReview, PRSummary) {
+      guard let review = item.review, let pr = shown.pr else { throw APIError("\(name) has no review threads") }
+      return (review, pr)
     }
     switch option.action {
     case .send:
@@ -142,6 +154,21 @@ extension Service {
       return Request(op: "wait", args: .object(wait))
     case .done:
       return Request(op: "done", args: ["session": session])
+    case .evaluateThreads:
+      let (review, pr) = try reviewed()
+      return send(review.evaluateMessage(pr: pr), via: "option")
+    case .addressThreads:
+      let (review, pr) = try reviewed()
+      // The app sends the covered threads that it showed. A poll can add a thread without a new ref. Address would
+      // then draft a decline on a thread that the user never saw.
+      if let seen = try args["seen"].map({ try Service.threadIDs($0, "seen") }),
+        !review.coveredIDs.isSubset(of: seen)
+      {
+        throw APIError("\(name) has review threads that you haven't seen. Look again")
+      }
+      // A missing list means the legit threads. An empty list means that the user unchecked every thread.
+      let fix = try args["threads"].map { try Service.threadIDs($0, "threads") } ?? review.defaultPicks
+      return send(try review.addressMessage(pr: pr, fix: fix), via: "option")
     case .allow, .deny, .allowAutoMode, .answer:
       // A conversation's item can name a card behind a send card.
       guard item.source == .card, let card = entries[id]!.facts.cards.first(where: { $0.ref == item.ref }) else {
@@ -157,6 +184,18 @@ extension Service {
       }
       return Request(op: "answer", args: .object(answer))
     }
+  }
+
+  /// The root ids that the `key` argument of a `choose` of Address review comments names, each as a string.
+  private static func threadIDs(_ threads: JSON, _ key: String) throws -> Set<Int64> {
+    guard let list = threads.array else { throw APIError("\(key) must be a list of review thread ids") }
+    return Set(
+      try list.map { value in
+        guard let text = value.string, let id = Int64(text.trimmingCharacters(in: .whitespaces)) else {
+          throw APIError("\(oneLine(value.string ?? value.text, max: 40)) is not a review thread id")
+        }
+        return id
+      })
   }
 
   /// The request that sends the reply on `id`'s ask item to the operator. It names the session, unless `id` is the
@@ -308,10 +347,9 @@ extension Service {
     let state = verdict.state
     guard Triage.summarizes(e.session.kind) else { return }
     let also = Triage.rulesBesideAsk(e.facts, verdict).map(\.reason)
-    // `fold` calls this deep inside whatever recorded the event, such as a poll that the poller's timer runs on the
-    // `sbd.github` queue, whose GCD thread has a 512 KB stack. `summary` and the evaluation under it take about
-    // 190 KB of stack in a debug build. The block below runs them later on a state-queue thread, whose stack holds
-    // only that block.
+    // `fold` calls this deep inside whatever recorded the event, such as a `queue.async` block on a GCD thread with a
+    // 512 KB stack. `summary` and the evaluation under it take about 190 KB of stack in a debug build. The block
+    // below runs them later on a state-queue thread, whose stack holds only that block.
     queue.async { [self] in
       // A turn that ended after this one gets its own summary.
       guard entries[id]?.facts.lastStop == stop else { return }

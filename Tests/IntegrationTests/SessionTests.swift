@@ -604,6 +604,17 @@ import Testing
     #expect(second.cwd != first.cwd)
     #expect(second.branch?.range(of: #"^haacked/fix-it-[0-9a-f]{4}$"#, options: .regularExpression) != nil)
   }
+
+  /// git can't say whether a branch exists outside a repo, so the request fails instead of drawing names forever.
+  @Test func refusesAWorktreeInAFolderThatIsNotARepo() throws {
+    let sbd = try Instance()
+    let plain = "\(sbd.home.path)/plain"
+    try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
+    let refused = failure(sbd, "new", ["path": .string(plain), "worktree": true])
+    #expect(refused.contains("not a git repository"), Comment(rawValue: refused))
+    let missing = failure(sbd, "new", ["path": .string("\(sbd.home.path)/missing"), "worktree": true])
+    #expect(missing.contains("no folder"), Comment(rawValue: missing))
+  }
 }
 
 @Suite struct HookTests {

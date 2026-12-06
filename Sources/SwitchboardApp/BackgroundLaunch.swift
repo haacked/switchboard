@@ -7,11 +7,18 @@ import AppKit
 @MainActor
 enum BackgroundLaunch {
   /// A new hook that drives the app with no one watching belongs here. A hook that only chooses what to show, such
-  /// as SB_SELECT, does not.
-  static let hooks = [
-    "SB_SNAPSHOT", "SB_TERMINAL_TEST", "SB_DRAFT_TEST", "SB_SHELL_TEST", "SB_DROP_TEST", "SB_KEY_TEST", "SB_SLASH_TEST",
-    "SB_WAKE_TEST", "SB_QUIT_FILE", "SB_TERMINAL_DROP_TEST",
-  ]
+  /// as SB_SELECT, does not. A hook that runs commands or clicks buttons goes inside `#if DEBUG`, so a release build
+  /// never reads it.
+  static let hooks: [String] = {
+    var names = ["SB_SNAPSHOT", "SB_QUIT_FILE"]
+    #if DEBUG
+      names += [
+        "SB_TERMINAL_TEST", "SB_DRAFT_TEST", "SB_SHELL_TEST", "SB_DROP_TEST", "SB_KEY_TEST", "SB_SLASH_TEST",
+        "SB_WAKE_TEST", "SB_TERMINAL_DROP_TEST",
+      ]
+    #endif
+    return names
+  }()
 
   /// True when this launch runs hidden. The hidden window can sit under the user's pointer, so a view that reads the
   /// pointer's position ignores it while this is true.

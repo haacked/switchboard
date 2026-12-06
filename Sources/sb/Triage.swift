@@ -63,6 +63,7 @@ func commaKeys(_ key: String) -> JSON {
 /// in the order to go through them.
 func triage(_ a: Args) {
   guard let list = resultUnlessJSON(a, "triage", as: [SessionSummary].self) else { return }
+  defer { warnPollHealth() }
   if list.isEmpty { return print("Nothing needs you.") }
   for (i, s) in list.enumerated() {
     if i > 0 { print("") }
@@ -81,13 +82,19 @@ func next(_ a: Args) {
 /// `sb choose <session> <option>` does what a click on the option does.
 func choose(_ a: Args) {
   let id = a.session("choose")
-  // Everything after the session is the option's name, up to a --text.
+  // Everything after the session is the option's name, up to a --text, except a --threads and its value.
   var words = Array(a.positional.dropFirst())
   var text = a.values["--text"]
   if let i = words.firstIndex(of: "--text") {
     guard i + 1 < words.count else { die("--text needs a value") }
     text = words[(i + 1)...].joined(separator: " ")
     words = Array(words[..<i])
+  }
+  var threads = a.values["--threads"]
+  if let i = words.firstIndex(of: "--threads") {
+    guard i + 1 < words.count else { die("--threads needs a value") }
+    threads = words[i + 1]
+    words.removeSubrange(i...(i + 1))
   }
   let key = words.joined(separator: " ")
   if key.isEmpty { die("choose needs an option, by number or label") }
@@ -107,6 +114,7 @@ func choose(_ a: Args) {
     }
   }
   if let text { args["text"] = .string(text) }
+  if let threads { args["threads"] = commaKeys(threads) }
   // A choice can allow, answer, merge, or request a review. `allow`, `answer`, `merge`, and `review` refuse those
   // inside an agent.
   if insideAgent() { args["insideClaude"] = true }
@@ -166,10 +174,12 @@ func summaryCommand(_ a: Args) {
     let callouts = result["callouts"]?.int ?? 0
     let decisions = result["decisions"]?.int ?? 0
     let drafts = result["drafts"]?.int ?? 0
+    let calls = result["reviewCalls"]?.int ?? 0
     let counts = [
       "\(options) option\(options == 1 ? "" : "s")", "\(callouts) callout\(callouts == 1 ? "" : "s")",
       decisions == 0 ? nil : "\(decisions) decision\(decisions == 1 ? "" : "s")",
       drafts == 0 ? nil : "\(drafts) draft\(drafts == 1 ? "" : "s")",
+      calls == 0 ? nil : "\(calls) review call\(calls == 1 ? "" : "s")",
     ]
     print("Recorded the summary with \(englishList(counts.compactMap { $0 })).")
     for line in result["dropped"]?.array ?? [] { print("Dropped \(line.string ?? "")".printable) }

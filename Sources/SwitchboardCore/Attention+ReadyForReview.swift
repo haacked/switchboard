@@ -6,9 +6,10 @@ extension Attention {
   /// needs a review that the base branch's rules ask for. A session therefore
   /// stays in Needs you, Ready to merge, Claude can continue, or Working. The
   /// reason keeps a wait's or a dependency's line after the PR's. A Waiting
-  /// session whose PR needs no review stays Waiting, and its reason says why.
+  /// session whose PR needs no review stays Waiting, and its reason says why. A busy hold stays as it is, as the
+  /// request hold does, because the session works on a PR rule.
   static func readyForReview(_ verdict: Verdict, _ facts: SessionFacts) -> Verdict? {
-    guard verdict.state == .waiting, let pr = readyPR(facts) else { return nil }
+    guard verdict.state == .waiting, verdict.busyHold != .holds, let pr = readyPR(facts) else { return nil }
     guard let line = readyPRLine(facts) else {
       var out = verdict
       out.reason = oneLine("\(verdict.reason); \(whyNotReadyForReview(pr))", max: 200)

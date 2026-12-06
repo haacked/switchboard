@@ -495,6 +495,14 @@ private final class KeyAnswer {
     #expect(rows.map(\.uuid) == members.map(\.uuid))
   }
 
+  /// The key's owner comes first among the members, so the owner that the draft selects is in view in a long list.
+  @Test func theKeyOwnerIsTheFirstMemberRow() {
+    let rows = SelfDrivingSetupView.reviewerRows(
+      loaded: [ada], selected: [ada], members: SelfDrivingSetupOwnerTests.otherKeyMembers)
+
+    #expect(rows.map(\.uuid) == [ada, hopper, gone])
+  }
+
   /// Checking a member whose UUID differs from a stored one only in case leaves one entry.
   @Test func checkingAStoredReviewerInOtherCaseAddsNoDuplicate() async {
     var fields = Fields(saved(reviewers: [hopper.uppercased()]))
@@ -514,5 +522,314 @@ private final class KeyAnswer {
 
     #expect(args["projectId"] == 5)
     #expect(args["reviewers"] == [.string(gone), .string(hopper)])
+  }
+}
+
+// MARK: - The key owner's check
+
+/// With no reviewer stored, the draft checks the key owner once the member list loads, and Save sends it. The settings
+/// list and the setup answer arrive separately, in either order.
+@MainActor
+@Suite struct SelfDrivingSetupOwnerTests {
+  static func members() throws -> [PostHogMember] { try setupFixture().members }
+
+  /// Members of another organization, whose key Grace Hopper owns.
+  static let otherKeyMembers = [
+    PostHogMember(uuid: gone, name: "Someone", email: "s@example.com"),
+    PostHogMember(uuid: hopper, name: "Grace Hopper", email: "g@example.com", isKeyOwner: true),
+  ]
+
+  /// A draft that loaded no reviewers and then checked Ada, the key owner.
+  static func offered() throws -> SelfDrivingSetupDraft {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(reviewers: []), members: [])
+    draft.offerOwner(try members())
+    return draft
+  }
+
+  @Test func theOwnerIsCheckedWhenTheMembersArriveAfterTheSettings() throws {
+    let draft = try Self.offered()
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(draft.canSave(loading: false))
+  }
+
+  @Test func theOwnerIsCheckedWhenTheMembersArriveBeforeTheSettings() throws {
+    var draft = SelfDrivingSetupDraft()
+
+    draft.offerOwner(try Self.members())
+    #expect(draft.fields.reviewers.isEmpty)
+    draft.load(saved(reviewers: []), members: try Self.members())
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(draft.canSave(loading: false))
+  }
+
+  /// A non-admin's member list holds only the owner.
+  @Test func aMemberListOfOnlyTheOwnerChecksTheOwner() throws {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(reviewers: []), members: [])
+
+    draft.offerOwner(try setupFixture(members: [ada], membersLimited: true).members)
+
+    #expect(draft.fields.reviewers == [ada])
+  }
+
+  @Test func aStoredSelectionStays() throws {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(reviewers: [hopper]), members: try Self.members())
+
+    draft.offerOwner(try Self.members())
+
+    #expect(draft.fields.reviewers == [hopper])
+    #expect(!draft.canSave(loading: false))
+  }
+
+  /// PostHog lists no members for a key that is limited to projects.
+  @Test func aProjectLimitedKeyChecksNoOne() throws {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(reviewers: []), members: [])
+
+    draft.offerOwner(try setupFixture(members: [], membersError: "This key is limited to projects").members)
+
+    #expect(draft.fields.reviewers.isEmpty)
+    #expect(!draft.canSave(loading: false))
+  }
+
+  @Test func anEditToAnotherFieldBeforeTheMembersArriveStillChecksTheOwner() throws {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(reviewers: []), members: [])
+    draft.fields.projectId = 7
+
+    draft.offerOwner(try Self.members())
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(draft.fields.projectId == 7)
+  }
+
+  /// "Check Again" reads the same members again after the user unchecked the owner.
+  @Test func anUncheckedOwnerStaysUnchecked() throws {
+    var draft = try Self.offered()
+
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, ada, on: false)
+    draft.offerOwner(try Self.members())
+    draft.load(saved(reviewers: [], tags: ["inbox"]), members: try Self.members())
+
+    #expect(draft.fields.reviewers.isEmpty)
+    #expect(draft.fields.tags == "inbox")
+  }
+
+  @Test func editedReviewersStayWhenTheKeyChanges() throws {
+    var draft = try Self.offered()
+
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, gone, on: true)
+    draft.offerOwner(Self.otherKeyMembers)
+
+    #expect(draft.fields.reviewers == [ada, gone])
+  }
+
+  /// Unchecking and checking the owner again is an edit. A new key's owner doesn't replace it.
+  @Test func anOwnerTheUserCheckedAgainStaysWhenTheKeyChanges() throws {
+    var draft = try Self.offered()
+
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, ada, on: false)
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, ada, on: true)
+    draft.offerOwner(Self.otherKeyMembers)
+
+    #expect(draft.fields.reviewers == [ada])
+  }
+
+  /// A replaced key can belong to another person. The check moves to the new key's owner.
+  @Test func aKeyOfAnotherOwnerMovesTheCheck() throws {
+    var draft = try Self.offered()
+
+    draft.offerOwner(Self.otherKeyMembers)
+
+    #expect(draft.fields.reviewers == [hopper])
+  }
+
+  /// The old owner would show as an unknown person, because the new member list lacks them.
+  @Test func aKeyWithNoMemberListClearsTheCheck() throws {
+    var draft = try Self.offered()
+
+    draft.offerOwner([])
+
+    #expect(draft.fields.reviewers.isEmpty)
+    let rows = SelfDrivingSetupView.reviewerRows(
+      loaded: draft.loaded?.reviewers ?? [], selected: draft.fields.reviewers, members: [])
+    #expect(rows.isEmpty)
+  }
+
+  /// `sb self-driving settings` changes the stored settings while the pane shows the owner's check.
+  @Test func aStoredChangeStillLoadsWhileTheOwnerIsChecked() throws {
+    var draft = try Self.offered()
+
+    draft.load(saved(reviewers: [], tags: ["inbox"]), members: try Self.members())
+    #expect(draft.fields.tags == "inbox")
+    #expect(draft.fields.reviewers == [ada])
+
+    draft.load(saved(reviewers: [hopper]), members: try Self.members())
+    #expect(draft.fields.reviewers == [hopper])
+    #expect(!draft.canSave(loading: false))
+  }
+
+  /// An edit to another field keeps both that edit and the owner's check when the stored settings change.
+  @Test func anEditToAnotherFieldBlocksAStoredChange() throws {
+    var draft = try Self.offered()
+
+    draft.fields.tags = "x"
+    draft.load(saved(reviewers: [], tags: ["inbox"]), members: try Self.members())
+
+    #expect(draft.fields.tags == "x")
+    #expect(draft.fields.reviewers == [ada])
+  }
+
+  /// The user's own check of the owner is an edit. A stored change keeps it and updates the fields the user didn't edit.
+  @Test func anOwnerTheUserCheckedAgainSurvivesAStoredChange() throws {
+    var draft = try Self.offered()
+
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, ada, on: false)
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, ada, on: true)
+    draft.load(saved(reviewers: [], tags: ["inbox"]), members: try Self.members())
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(draft.fields.tags == "inbox")
+  }
+
+  @Test func aSavedOwnerStaysWhenTheKeyChanges() throws {
+    var draft = try Self.offered()
+
+    let sent = draft.save()
+    draft.load(saved(reviewers: [ada]), members: try Self.members())
+    draft.offerOwner(Self.otherKeyMembers)
+
+    #expect(sent?.reviewers == [ada])
+    #expect(draft.fields.reviewers == [ada])
+    #expect(!draft.canSave(loading: false))
+  }
+
+  @Test func theOwnerCheckWithNoProjectPickedDoesNotSave() throws {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(projectId: 0, reviewers: []), members: try Self.members())
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(!draft.canSave(loading: false))
+    #expect(draft.save() == nil)
+
+    draft.fields.projectId = 2
+    #expect(draft.canSave(loading: false))
+  }
+
+  /// A stored change updates the fields that the user didn't edit, so undoing the edit leaves nothing to save.
+  @Test func aStoredChangeDuringAnEditReplacesTheOwnerCheck() throws {
+    var draft = try Self.offered()
+
+    draft.fields.enabled = false
+    draft.load(saved(reviewers: [hopper]), members: try Self.members())
+    #expect(draft.fields.reviewers == [hopper])
+    #expect(!draft.fields.enabled)
+    draft.fields.enabled = true
+
+    #expect(!draft.canSave(loading: false))
+  }
+
+  /// A stored value that matches the user's edit doesn't come back after the user changes the field again.
+  @Test func aStoredChangeThatMatchesAnEditDoesNotRevertTheNextChange() throws {
+    var draft = SelfDrivingSetupDraft()
+    draft.load(saved(enabled: false, reviewers: []), members: try Self.members())
+
+    draft.fields.enabled = true
+    draft.load(saved(enabled: true, reviewers: []), members: try Self.members())
+    draft.fields.enabled = false
+
+    #expect(!draft.fields.enabled)
+    #expect(draft.save()?.enabled == false)
+  }
+
+  /// A refusal restores the stored reviewers that arrived during the user's edit.
+  @Test func aRefusedSaveKeepsAStoredChangeThatArrivedDuringAnEdit() throws {
+    var draft = try Self.offered()
+
+    draft.fields.tags = ""
+    draft.load(saved(reviewers: [hopper]), members: try Self.members())
+    _ = draft.save()
+    draft.refused(saved(reviewers: [hopper]))
+    draft.fields.tags = "feature-flags"
+
+    #expect(draft.fields.reviewers == [hopper])
+    #expect(!draft.canSave(loading: false))
+  }
+
+  /// Members that arrive while a save is on its way count after sbd refuses the save.
+  @Test(arguments: [false, true])
+  func aRefusedSaveSelectsTheOwnerOfTheMembersThatArrivedDuringIt(_ otherOwner: Bool) throws {
+    var draft = try Self.offered()
+
+    _ = draft.save()
+    draft.offerOwner(otherOwner ? Self.otherKeyMembers : [])
+    draft.refused(saved(reviewers: []))
+
+    #expect(draft.fields.reviewers == (otherOwner ? [hopper] : []))
+  }
+
+  /// A read of the setup can follow a key change, so the previous key's members are not news until it answers.
+  @Test func noMembersArriveWhileTheSetupLoads() throws {
+    let setup = try setupFixture()
+
+    #expect(SelfDrivingSetupView.ownerCandidates(setup, loading: true) == nil)
+    #expect(SelfDrivingSetupView.ownerCandidates(setup, loading: false) == setup.members)
+    #expect(SelfDrivingSetupView.ownerCandidates(nil, loading: false) == [])
+  }
+
+  /// Reopening the pane loads with the last members while the setup loads. The owner among them can be the previous
+  /// key's, so Save waits, even with an edit to another field.
+  @Test func anOwnerCheckCannotSaveWhileTheSetupLoads() throws {
+    var draft = try Self.offered()
+    draft.load(saved(reviewers: []), members: nil)
+    draft.fields.enabled = false
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(!draft.canSave(loading: true))
+    #expect(draft.canSave(loading: false))
+  }
+
+  /// A new answer replaces the owner that the draft selected from the last members.
+  @Test func theSetupsAnswerReplacesTheLastMembersOwner() throws {
+    var draft = try Self.offered()
+    draft.load(saved(reviewers: []), members: nil)
+
+    draft.offerOwner(Self.otherKeyMembers)
+
+    #expect(draft.fields.reviewers == [hopper])
+  }
+
+  /// The user's own pick is not the previous key's owner, so it can save while the setup loads.
+  @Test func aUserPickCanSaveWhileTheSetupLoads() throws {
+    var draft = try Self.offered()
+
+    draft.reviewers = SelfDrivingReviewerPicker.toggled(draft.reviewers, hopper, on: true)
+
+    #expect(draft.canSave(loading: true))
+  }
+
+  @Test func aRefusedSaveKeepsTheOwnerCheckedAndSaveEnabled() throws {
+    var draft = try Self.offered()
+
+    _ = draft.save()
+    draft.refused(saved(reviewers: []))
+
+    #expect(draft.fields.reviewers == [ada])
+    #expect(draft.canSave(loading: false))
+  }
+
+  /// After a refusal, the fields still follow the stored settings.
+  @Test func aStoredChangeAfterARefusedSaveStillLoads() throws {
+    var draft = try Self.offered()
+
+    _ = draft.save()
+    draft.refused(saved(reviewers: []))
+    draft.load(saved(reviewers: [hopper]), members: try Self.members())
+
+    #expect(draft.fields.reviewers == [hopper])
   }
 }

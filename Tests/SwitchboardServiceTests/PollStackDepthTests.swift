@@ -40,21 +40,19 @@ private func peakStack(size: Int = 2 << 20, _ body: @escaping () -> Void) throws
 }
 
 @Suite struct PollStackDepthTests {
-  /// The poller's timer runs `cycle` on the `sbd.github` queue, whose GCD thread has a 512 KB stack that sbd can't
-  /// change. A `poll` request runs the same `cycle` under `handle`, so its peak bounds the timer's. The peak leaves
-  /// out the summary that `queue.async` runs later on a state-queue thread. Painting misses the part of the deepest
-  /// frame that it reserves but never writes, which for `Attention.openPR` is up to 17 KB in a debug build. 64 KB of
-  /// headroom covers that part and the GCD frames above `cycle`.
+  /// An event that the state queue records folds into the session's facts and evaluates the session. The state queue
+  /// records events in `queue.async` blocks, such as the one that records `delivered`, on GCD threads whose 512 KB
+  /// stack sbd can't change. The budget keeps the fold of a `pr` event within that stack. The peak leaves out the
+  /// summary that `queue.async` runs later on a state-queue thread. Painting misses the part of the deepest frame that
+  /// it reserves but never writes, which for `Attention.openPR` is up to 17 KB in a debug build. 64 KB of headroom
+  /// covers that part and the GCD frames above the block.
   static let budget = 448 * 1024
 
-  /// A poll that clears a draft PR's conflict records a `pr` event. The request hold on the conflict then ends, and
-  /// the reply decides the session's state. The event's fold then starts the turn's summary, which evaluates the
-  /// session again.
-  @Test func aPollThatStartsATurnSummaryFitsAGCDThread() throws {
+  /// A `pr` event that clears a draft PR's conflict ends the request hold on the conflict. The reply then decides the
+  /// session's state. The event's fold then starts the turn's summary, which evaluates the session again.
+  @Test func aPREventThatStartsATurnSummaryFitsAGCDThread() throws {
     let h = try PollerHarness()
-    let (home, service, poller) = (h.home, h.service, h.poller)
-    let github = StatusReads()
-    poller.client.transport = github.answer
+    let (home, service) = (h.home, h.service)
 
     let cwd = "\(home.path)/work/\(sessionId)"
     try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -62,7 +60,7 @@ private func peakStack(size: Int = 2 << 20, _ body: @escaping () -> Void) throws
     s.started = true
     s.claudeConfigDir = "\(cwd)/claude"
     try service.store.save(s)
-    let pr = PullRequest(
+    var pr = PullRequest(
       id: StatusReads.prId, number: 42, url: "https://github.com/\(StatusReads.repo)/pull/42", repo: StatusReads.repo,
       title: "Count the DLQ lookups",
       draft: true, head: "haacked/dlq", headSha: "abc123", mergeable: .conflicting, checks: "SUCCESS",
@@ -73,8 +71,6 @@ private func peakStack(size: Int = 2 << 20, _ body: @escaping () -> Void) throws
       _ = service.record(sessionId, "UserPromptSubmit", ["hook_event_name": "UserPromptSubmit", "prompt": "Open it."])
       _ = service.record(sessionId, "pr", ["pr": prJSON, "comments": []])
     }
-    // The turn runs, so this poll's read of the PR starts no summary.
-    _ = poller.poll(all: true)
     try service.queue.sync {
       // You asked the session to merge main in, so the conflict holds it in Waiting, and the Stop starts no summary.
       var ended = service.entries[sessionId]!.facts
@@ -91,22 +87,19 @@ private func peakStack(size: Int = 2 << 20, _ body: @escaping () -> Void) throws
     try #require(before?.0 == 0, "the request holds the conflict, so no summary started yet")
     try #require(before?.1 == .waiting, "\(String(describing: before?.1))")
 
-    github.mergeable = "MERGEABLE"
-    var answer: Response?
+    pr.mergeable = .mergeable
+    let cleared = try JSON(encoding: pr)
     let peak = try peakStack {
-      service.handle(Request(op: "poll", args: ["all": true]), origin: .mac, caller: .inProcess, hookGone: { false }) {
-        answer = $0
-      }
+      service.queue.sync { _ = service.record(sessionId, "pr", ["pr": cleared, "comments": []]) }
     }
     service.queue.sync {}
     service.triageJobs.waitUntilAllOperationsAreFinished()
     service.queue.sync {}
 
-    #expect(answer?.ok == true)
     let e = try #require(service.queue.sync { service.entries[sessionId] })
     try #require(
-      e.summaryAttempt != 0 && e.summaryAttempt == e.facts.lastStop, "the poll must start the turn's summary")
+      e.summaryAttempt != 0 && e.summaryAttempt == e.facts.lastStop, "the event must start the turn's summary")
     try #require(!e.facts.summaryCalls.isEmpty, "the summary must run, not skip")
-    #expect(peak <= Self.budget, "the poll used \(peak / 1024) KB of stack")
+    #expect(peak <= Self.budget, "the event used \(peak / 1024) KB of stack")
   }
 }

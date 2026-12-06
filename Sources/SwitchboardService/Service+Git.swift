@@ -1,0 +1,140 @@
+import Foundation
+import SwitchboardCore
+import os
+
+/// A git command that ran past its timeout, or that sbd did not start because an earlier one in the same repo did.
+struct GitUnanswered: Error, CustomStringConvertible {
+  var description: String
+}
+
+/// The repos where a git read ran past its timeout. For `retryMs`, sbd starts no git read in such a repo that has no
+/// more time than the read that ran past it. A git process that waits on a slow disk can outlive SIGKILL. A new read
+/// there would add another stuck process, and each poll would wait out one more timeout. A read with more time, such
+/// as a removal's check after the poll's 30 s ran out, still runs.
+final class GitStalls: Sendable {
+  static let retryMs: Int64 = 600_000
+
+  private struct State {
+    var stalls: [SitePath: GitStall] = [:]
+
+    /// The repo's stall if it still lasts at `now`. It drops a stall that ended.
+    mutating func live(_ repo: SitePath, now: Int64) -> GitStall? {
+      guard let stall = stalls[repo], now < stall.retryAt else {
+        stalls[repo] = nil
+        return nil
+      }
+      return stall
+    }
+  }
+
+  private let state = OSAllocatedUnfairLock(initialState: State())
+
+  /// The stall that keeps a read with `seconds` from running in `repo` at `now`, if any.
+  func stall(_ repo: SitePath, seconds: Double, now: Int64) -> GitStall? {
+    state.withLock { s in s.live(repo, now: now).flatMap { seconds <= $0.seconds ? $0 : nil } }
+  }
+
+  /// `stall(_:seconds:now:)` for the repo that holds `folder`, or for the folder itself when a timeout there left
+  /// its repo unknown. It reads no file while no repo has a stall.
+  func stall(of folder: String, at site: any SessionSite, seconds: Double, now: Int64) -> GitStall? {
+    guard state.withLock({ !$0.stalls.isEmpty }) else { return nil }
+    return stall(SitePath(folder, at: site), seconds: seconds, now: now)
+      ?? stall(repo(of: folder, at: site), seconds: seconds, now: now)
+  }
+
+  /// Records that a read with `seconds` ran past them. A stall that still lasts with at least as long a limit stays
+  /// as it is.
+  func record(_ repo: SitePath, command: String, seconds: Double, now: Int64) {
+    state.withLock { s in
+      if let live = s.live(repo, now: now), live.seconds >= seconds { return }
+      s.stalls[repo] = GitStall(
+        repo: repo.path, host: repo.host, command: command, seconds: seconds, at: now, retryAt: now + Self.retryMs)
+    }
+  }
+
+  /// The stalls that still keep git from running at `now`.
+  func list(now: Int64) -> [GitStall] {
+    state.withLock { s in
+      s.stalls = s.stalls.filter { now < $0.value.retryAt }
+      return s.stalls.values.sorted { $0.at < $1.at }
+    }
+  }
+
+  /// The common git folder of the repo that holds `folder`, read from the `.git` file or folder of `folder` or of
+  /// the nearest folder above it, or the nearest bare repo, without running git, because every worktree of a slow repo
+  /// is slow. A folder outside a repo, or one that the site can't read, is its own key. It reads the files on each
+  /// call, because a folder can hold another clone after its worktree goes.
+  func repo(of folder: String, at site: any SessionSite) -> SitePath {
+    let machine = site.machine
+    var top = folder
+    let common: String
+    while true {
+      let dotGit = (top as NSString).appendingPathComponent(".git")
+      if let text = machine.text(dotGit), text.hasPrefix("gitdir: ") {
+        let gitDir = Self.resolve(String(text.dropFirst("gitdir: ".count)), from: top)
+        common = machine.text("\(gitDir)/commondir").map { Self.resolve($0, from: gitDir) } ?? gitDir
+        break
+      }
+      if machine.isFolder(dotGit) {
+        common = dotGit
+        break
+      }
+      if machine.isFolder("\(top)/objects"), machine.isFolder("\(top)/refs"), machine.text("\(top)/HEAD") != nil {
+        common = top
+        break
+      }
+      let parent = (top as NSString).deletingLastPathComponent
+      guard !parent.isEmpty, parent != top else { return SitePath(folder, at: site) }
+      top = parent
+    }
+    return SitePath(common, at: site)
+  }
+
+  private static func resolve(_ path: String, from folder: String) -> String {
+    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+    let full = trimmed.hasPrefix("/") ? trimmed : (folder as NSString).appendingPathComponent(trimmed)
+    return (full as NSString).standardizingPath
+  }
+}
+
+/// How long sbd waits for a git command.
+enum GitLimit {
+  /// `Config.gitTimeoutSeconds`, or the site's `gitSeconds` when that is shorter, for a command that only reads.
+  case read
+  /// No limit and no stall, for a command that writes, because stopping it midway can leave a half-done change, and
+  /// for one that waits on the network, whose wait says nothing about the local repo.
+  case unlimited
+}
+
+extension Service {
+  /// Runs git in `cwd` at the site. With a limit, it throws `GitUnanswered` when git runs past it, whatever git's
+  /// status, because the output may be cut off. It then records a stall for the repo, and throws `GitUnanswered`
+  /// without running git while that stall lasts. A command without a limit runs whatever the stalls are.
+  func runGit(_ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read) throws
+    -> CommandResult
+  {
+    guard case .read = limit else { return try site.machine.run(site.git(), ["-C", cwd] + args) }
+    let timeout = min(config.gitTimeoutSeconds, site.gitSeconds ?? .infinity)
+    if let stall = gitStalls.stall(of: cwd, at: site, seconds: timeout, now: nowMs()) {
+      throw GitUnanswered(description: stall.line(now: nowMs()))
+    }
+    let r = try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: nil, timeout: timeout)
+    guard r.timedOut else { return r }
+    let command = args.joined(separator: " ")
+    let repo = gitStalls.repo(of: cwd, at: site)
+    gitStalls.record(repo, command: command, seconds: timeout, now: nowMs())
+    let message = "git \(command) in \(cwd) didn't answer within \(Int(timeout)) s"
+    logLine("\(message), so sbd runs no git in \(repo.path) for a while")
+    throw GitUnanswered(description: message)
+  }
+
+  /// The trimmed output of git in `cwd` at the site, or throws what git printed when it fails. `limit` is as
+  /// `runGit` takes it.
+  func gitOutput(_ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read) throws -> String {
+    let r = try runGit(cwd, args, at: site, limit: limit)
+    guard r.status == 0 else {
+      throw APIError("git \(args.joined(separator: " ")): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
+    return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+}

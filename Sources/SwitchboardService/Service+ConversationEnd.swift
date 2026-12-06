@@ -207,20 +207,17 @@ extension Service {
 
   /// Starts an untitled conversation of the kind of `ended`, or one named `name`, with the account, MCP servers,
   /// and pin of `ended`. A chat starts in the group of `ended`, which must still exist. It runs off the state queue.
+  /// The chat's guide is written on the state queue, so a description change can't land between the read of the
+  /// group and the write.
   private func startInPlace(of ended: Session, name: String?) throws -> SessionSummary {
     let name = name.flatMap { $0.isEmpty ? nil : $0 }
-    if let group = ended.chat {
-      let description = try queue.sync { () throws -> String? in
-        guard let found = groups[group] else { throw APIError("the project \(group) was removed") }
-        return found.description
-      }
-      try ensureChatFolder(group, description: description)
-    } else {
-      try ensureManagerFolder()
-    }
+    if ended.chat == nil { try ensureManagerFolder() }
     awaitMCPServers()
     return try queue.sync {
-      if let group = ended.chat, groups[group] == nil { throw APIError("the project \(group) was removed") }
+      if let group = ended.chat {
+        guard let found = groups[group] else { throw APIError("the project \(group) was removed") }
+        try ensureChatFolder(found)
+      }
       let id = try createConversation(
         chat: ended.chat, name: name, prompt: nil, account: ended.claudeConfigDir, mcp: ended.mcp
       ).id

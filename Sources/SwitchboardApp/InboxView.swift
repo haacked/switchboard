@@ -237,11 +237,3 @@ struct LeftInboxBanner: View {
   /// What the banner says for a session in `state`.
   static func message(_ state: AttentionState) -> String { "Left the Inbox: \(state.title)" }
 }
-
-extension BoardModel {
-  /// The shown Inbox session when it is not in the Inbox list, such as one Claude works on after an answer.
-  var leftInboxItem: SessionSummary? {
-    guard let id = currentInboxItem, !triage.contains(where: { $0.id == id }) else { return nil }
-    return sessions.first { $0.id == id }
-  }
-}

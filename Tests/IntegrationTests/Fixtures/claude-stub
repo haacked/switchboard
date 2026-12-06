@@ -56,6 +56,15 @@
 #                    with the Write tool, and writes it after an allow
 #   fetch <url>      asks permission to fetch <url> with the WebFetch tool.
 #                    Its dialog offers only Yes and No
+#   exitplan <name>  asks permission to call ExitPlanMode with the plan in
+#                    $SB_HOME/<name>.md and a planFilePath. Its dialog offers
+#                    "Yes, and use auto mode" first, as Claude Code 2.1.336
+#                    does. A hook's allow without updatedInput leaves the call
+#                    waiting with no PostToolUse, no reply, and no Stop, as
+#                    Claude Code 2.1.336 leaves its dialog open. An allow with
+#                    updatedInput leaves plan mode for the setMode's mode, or
+#                    for manual mode (default) without one, and replies "Plan
+#                    approved"
 #   pick             asks two questions with AskUserQuestion, the second
 #                    one multi-select
 #   pick colors      asks only the multi-select question
@@ -80,6 +89,11 @@
 #   a prompt that holds "Switchboard plan artifact task." plays the chat's
 #                    side of the task with a fake Artifact tool. See artifact
 #   reply <name>     replies with the text of $SB_HOME/<name>.md
+#   /plan <prompt>   switches the permission mode to plan, as Claude Code's
+#                    /plan does, and answers <prompt> as a prompt of its own.
+#                    The turn's hooks report plan mode. Its UserPromptSubmit
+#                    and transcript line carry the whole line, /plan included,
+#                    as Claude Code 2.1.336's do
 #   /compact ...     sends only SessionStart with source compact, as Claude
 #                    Code runs a built-in command with no UserPromptSubmit
 #                    and no turn
@@ -661,7 +675,7 @@ payload() {
 # transcript <text>: appends a line to the conversation's transcript.
 transcript() {
   mkdir -p "$project"
-  jq -nc --arg t "$1" '{type: "user", message: {role: "user", content: $t}}' >>"$project/$session.jsonl"
+  jq -nc --arg t "${plan_command-}$1" '{type: "user", message: {role: "user", content: $t}}' >>"$project/$session.jsonl"
 }
 
 # status <idle|busy>: what `claude agents` reports for this session, or
@@ -796,6 +810,10 @@ dialog() {
     echo "⏺ Write($shown)" >&2
     head=(" Create file" " $shown" "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌" " Do you want to create ${file##*/}?")
     items=("1. Yes" "2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)" "3. No")
+  elif [ "$tool" = ExitPlanMode ]; then
+    echo "⏺ ExitPlanMode" >&2
+    head=(" Ready to code?" " $(jq -r '.tool_input.plan | split("\n")[0]' <<<"$1")" " Would you like to proceed?")
+    items=("1. Yes, and use auto mode" "2. Yes, manually approve edits" "3. No, keep planning")
   elif [ "$tool" = WebFetch ]; then
     local url
     url=$(jq -r .tool_input.url <<<"$1")
@@ -903,7 +921,8 @@ trust_head() {
 
 # vars <prompt> <reply> [command]: the values that fill a step's placeholders.
 vars() {
-  jq -nc --arg p "$1" --arg r "$2" --arg c "${3:-}" '{prompt: $p, reply: $r, command: $c, description: $p}'
+  jq -nc --arg p "${plan_command-}$1" --arg r "$2" --arg c "${3:-}" --arg d "$1" \
+    '{prompt: $p, reply: $r, command: $c, description: $d}'
 }
 
 # answer <output>: handles what a hook printed. It appends the conversation's
@@ -970,6 +989,8 @@ answered() {
   '') return ;;
   "terminal y")
     input=${4:-$input}
+    # The plan dialog's first item is "Yes, and use auto mode".
+    [ "$tool" = ExitPlanMode ] && printf auto >"$mode_file"
     ;;
   "terminal auto")
     printf auto >"$mode_file"
@@ -983,8 +1004,17 @@ answered() {
     printf '%s\t%s\0' "$session" "$decision" >>"$SB_HOME/permission-answers.log"
     case $(jq -r .behavior <<<"$decision") in
     allow)
+      local left
+      left=$(<"$mode_file")
+      if [ "$tool" = ExitPlanMode ]; then
+        if [ "$(jq -r 'has("updatedInput")' <<<"$decision")" != true ]; then
+          echo "⏺ ExitPlanMode: the dialog still waits" >&2
+          return
+        fi
+        left=default
+      fi
       input=$(jq -c --argjson i "$input" '.updatedInput // $i' <<<"$decision")
-      jq -r --arg m "$(<"$mode_file")" '[.updatedPermissions[]? | select(.type == "setMode") | .mode] | last // $m' \
+      jq -r --arg m "$left" '[.updatedPermissions[]? | select(.type == "setMode") | .mode] | last // $m' \
         <<<"$decision" >"$mode_file.new" && mv "$mode_file.new" "$mode_file"
       ;;
     deny)
@@ -1020,6 +1050,8 @@ answered() {
     mkdir -p "$(dirname "$file")"
     jq -j .content <<<"$input" >"$file"
     echo "Wrote $file"
+  elif [ "$tool" = ExitPlanMode ]; then
+    echo "Plan approved"
   elif [ "$tool" = WebFetch ]; then
     echo "Fetched $(jq -r .url <<<"$input")"
   else
@@ -1217,6 +1249,13 @@ turn() {
   fi
   listed=1
   case $p in
+  /plan\ *)
+    printf plan >"$mode_file"
+    plan_command='/plan '
+    turn "${p#/plan }"
+    plan_command=
+    return
+    ;;
   /compact*)
     hook SessionStart '{"source":"compact"}'
     echo "⏺ compacted"
@@ -1323,6 +1362,11 @@ turn() {
     read -r -a args <<<"${p#write }"
     asks "$p" Write "$(jq -nc --arg f "$(absolute "${args[0]}")" --rawfile c "$SB_HOME/${args[1]}.md" \
       '{file_path: $f, content: $c}')"
+    return
+    ;;
+  exitplan\ *)
+    asks "$p" ExitPlanMode "$(jq -nc --rawfile c "$SB_HOME/${p#exitplan }.md" --arg f "$PWD/plans/${p#exitplan }.md" \
+      '{plan: $c, planFilePath: $f}')"
     return
     ;;
   fetch\ *)

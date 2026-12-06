@@ -21,6 +21,7 @@ final class GitHubClient {
     /// Other `gh` calls with the same token spend `core`.
     var graphQLPausedUntil: Int64 = 0
     var restPausedUntil: Int64 = 0
+    var failure: GitHubFailure?
   }
   private let http = OSAllocatedUnfairLock(initialState: HTTPState())
   /// The requests and points since sbd started.
@@ -34,6 +35,9 @@ final class GitHubClient {
   }
 
   var graphQLPausedUntil: Int64 { http.withLock { $0.graphQLPausedUntil } }
+
+  /// The latest failure of the requests. `authorized` and `send` set it, and `send` clears it.
+  var failure: GitHubFailure? { http.withLock { $0.failure } }
 
   /// The later of the GraphQL and REST pauses.
   var pausedUntil: Int64 { http.withLock { max($0.graphQLPausedUntil, $0.restPausedUntil) } }
@@ -55,8 +59,12 @@ final class GitHubClient {
     req.httpBody = Data(JSON.object(["query": .string(query), "variables": variables]).text.utf8)
     let (status, _, _, json) = try send(req, stats: &stats)
     guard status == 200, let json, let data = json["data"], data != .null else {
-      throw APIError("GitHub answered \(status) \(GitHub.message(json))")
+      let error = "GitHub answered \(status) \(GitHub.message(json))"
+      // `send` already recorded these, with the fix for a 401.
+      if !Self.isFailure(status) { failed(error) }
+      throw APIError(error)
     }
+    http.withLock { $0.failure = nil }
     if json["errors"] != nil { logLine("github: \(GitHub.message(json))") }
     let cost = data["rateLimit"]?["cost"]?.int ?? 0
     stats.points += cost
@@ -66,7 +74,11 @@ final class GitHubClient {
 
   /// A request to `path` under the API base.
   func apiRequest(_ path: String) throws -> URLRequest {
-    guard let url = URL(string: "\(settings.url)/\(path)") else { throw APIError("bad github url \(settings.url)") }
+    guard let url = URL(string: "\(settings.url)/\(path)") else {
+      let error = "bad github url \(settings.url)"
+      failed(error)
+      throw APIError(error)
+    }
     // URLSession's cache would answer a conditional request itself and hide the 304.
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
     req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -80,11 +92,17 @@ final class GitHubClient {
   func send(_ request: URLRequest, stats: inout some GitHubCost) throws -> (
     status: Int, headers: [String: String], body: Data, json: JSON?
   ) {
-    let graphQL = request.url?.lastPathComponent == "graphql"
+    let graphQL = request.url?.absoluteString == "\(settings.url)/graphql"
     func attempt() throws -> (Int, [String: String], Data) {
       let req = try authorized(request, graphQL: graphQL)
       stats.requests += 1
-      return try transport(req)
+      do {
+        return try transport(req)
+      } catch {
+        // The interpolation of a URLError prints the whole NSError, with its userInfo.
+        failed((error as? URLError)?.localizedDescription ?? "\(error)")
+        throw error
+      }
     }
     var (status, headers, body) = try attempt()
     if status == 401 {
@@ -93,9 +111,26 @@ final class GitHubClient {
     }
     let json = JSON.parse(String(decoding: body, as: UTF8.self))
     if pauses(after: status, headers: headers, json: json, graphQL: graphQL) {
-      throw APIError("GitHub rate limit: \(GitHub.message(json))")
+      let error = "GitHub rate limit: \(GitHub.message(json))"
+      failed(error)
+      throw APIError(error)
+    }
+    // A 403 or a 404 can refuse one repo while GitHub answers the others. Only a 401, a 429, and a 5xx count as
+    // failures here. `request` decides whether a GraphQL answer clears the failure, because a 200 can carry no data.
+    if Self.isFailure(status) {
+      failed("GitHub answered \(status) \(GitHub.message(json))", fix: status == 401 ? signIn : nil)
+    } else if !graphQL {
+      http.withLock { $0.failure = nil }
     }
     return (status, headers, body, json)
+  }
+
+  /// Records `error` as the latest failure. It keeps `since` from the failure it replaces.
+  private func failed(_ error: String, fix: String? = nil) {
+    let now = nowMs()
+    http.withLock {
+      $0.failure = GitHubFailure(error: oneLine(error, max: 200), fix: fix, since: $0.failure?.since ?? now)
+    }
   }
 
   /// A GET of an Event Streams stream, with the token. A stream answers as it goes, so `send` can't run it: the
@@ -109,13 +144,18 @@ final class GitHubClient {
 
   /// The request with the token, counted in the usage. It throws while the request's quota is paused.
   private func authorized(_ request: URLRequest, graphQL: Bool) throws -> URLRequest {
-    if http.withLock({ graphQL ? $0.graphQLPausedUntil : $0.restPausedUntil }) > nowMs() {
-      throw APIError("paused after a GitHub \(graphQL ? "GraphQL" : "core") rate limit")
+    do {
+      if http.withLock({ graphQL ? $0.graphQLPausedUntil : $0.restPausedUntil }) > nowMs() {
+        throw APIError("paused after a GitHub \(graphQL ? "GraphQL" : "core") rate limit")
+      }
+      var req = request
+      req.setValue("bearer \(try currentToken())", forHTTPHeaderField: "Authorization")
+      usage.withLock { $0.requests += 1 }
+      return req
+    } catch {
+      failed("\(error)", fix: (error as? GitHubLoginError)?.fix)
+      throw error
     }
-    var req = request
-    req.setValue("bearer \(try currentToken())", forHTTPHeaderField: "Authorization")
-    usage.withLock { $0.requests += 1 }
-    return req
   }
 
   /// Takes a stream's answer that isn't 200. A 401 drops the token, so the next request gets a new one from gh. A
@@ -145,15 +185,34 @@ final class GitHubClient {
     return limit.limited
   }
 
+  private static func isFailure(_ status: Int) -> Bool { status == 401 || status == 429 || status >= 500 }
+
+  /// The command that signs in the gh that sbd runs.
+  var signIn: String {
+    let plain = settings.gh.allSatisfy { $0.isLetter || $0.isNumber || "/._-~".contains($0) }
+    return "Run `\(plain ? settings.gh : shellQuote(settings.gh)) auth login`."
+  }
+
   private func currentToken() throws -> String {
     if let token = http.withLock({ $0.token }) { return token }
-    guard let gh = findExecutable(settings.gh) else { throw APIError("can't find \(settings.gh)") }
+    guard let gh = findExecutable(settings.gh) else {
+      throw GitHubLoginError(
+        description: "can't find \(settings.gh)",
+        fix: "Run `brew install gh`, or set github.gh in sbd's config.json to the path of gh.")
+    }
     let r = try runCommand(gh, ["auth", "token"])
     let t = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     guard r.status == 0, !t.isEmpty else {
-      throw APIError("gh auth token failed: \(oneLine(r.stderr, max: 120))")
+      throw GitHubLoginError(
+        description: "gh auth token failed: \(oneLine(r.stderr, max: 120))", fix: signIn)
     }
     http.withLock { $0.token = t }
     return t
   }
+}
+
+/// sbd can't get a token from gh. `fix` says what the user runs to give it one.
+struct GitHubLoginError: Error, CustomStringConvertible {
+  let description: String
+  let fix: String
 }

@@ -8,6 +8,8 @@ struct WaitPanel: View {
   @EnvironmentObject var model: BoardModel
   @ObservedObject var store: ReferenceStore
   let session: SessionSummary
+  /// The id of the Inbox item's session. It differs from `session` for a held wait, which the Operator holds.
+  let item: String
   /// The item's `overdueWaits`.
   let ids: [String]
 
@@ -126,7 +128,7 @@ struct WaitPanel: View {
     if !rows.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
         SectionTitle(text: rows.count == 1 ? "Overdue wait" : "Overdue waits")
-        ForEach(rows) { WaitPanelRow(session: session, row: $0) }
+        ForEach(rows) { WaitPanelRow(session: session, item: item, row: $0) }
         RefusalLabel(refusal: model.waitErrors[session.id])
       }
       .announcesRefusal(model.waitErrors[session.id])
@@ -139,6 +141,7 @@ private struct WaitPanelRow: View {
   @EnvironmentObject var model: BoardModel
   @Environment(\.openURL) private var openURL
   let session: SessionSummary
+  let item: String
   let row: WaitPanel.Row
 
   var body: some View {
@@ -164,7 +167,7 @@ private struct WaitPanelRow: View {
         Text(verbatim: footnote).font(.caption).foregroundStyle(.secondary)
       }
       WrappingRow(spacing: 8) {
-        Button("Clear wait") { model.clearWait(session.id, wait: row.id) }
+        Button("Clear wait") { model.clearWait(session.id, wait: row.id, item: item) }
           .help("Ask sbd to drop this wait")
           .accessibilityLabel("Clear wait: \(row.summary)")
           .disabled(model.isClearingWait(session.id, row.id))

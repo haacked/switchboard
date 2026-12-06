@@ -16,8 +16,9 @@ func draftCommand(_ a: Args) {
   // sbd reads the comment and its thread's root, each with a 30 s limit.
   let result = call("draft-check", ["session": .string(id), "draft": .number(Double(number))], timeout: 120)
   if a.json { return printJSON(result) }
-  let item = decode(result, as: TriageItem.self)
-  guard let draft = item.drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
+  // A session that left the Inbox when the draft settled answers with the draft alone.
+  let drafts = result["draft"].map { [decode($0, as: InboxDraft.self)] } ?? decode(result, as: TriageItem.self).drafts
+  guard let draft = drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
   print((draftStateLine(draft, session: id) ?? "Copy only").printable)
 }
 

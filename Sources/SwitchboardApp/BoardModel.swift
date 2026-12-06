@@ -188,6 +188,12 @@ final class BoardModel: ObservableObject {
   /// Counts ⌘J presses in the Inbox. Each one scrolls to the current item,
   /// even when ⌘J lands on the item it reached last time.
   @Published var inboxJumps = 0
+  /// The Inbox item that a Board double-click opened, until the window shows another place. An action on it
+  /// doesn't move the Inbox on, because the user came from the Board.
+  var inboxOpenedFromBoard: String?
+  /// The Inbox item that an action answered when no other item was left, while the Inbox still shows it. The
+  /// refresh that moves the Inbox off it records a new history entry, so Back returns to the item.
+  var inboxAnsweredLast: String?
   /// The Board card that a click, the arrow keys, or Next and Previous Session last moved to.
   @Published var boardFocus: String?
   /// Counts the focus moves that scroll the Board to the focused card: the arrow keys and Next and Previous
@@ -454,6 +460,8 @@ final class BoardModel: ObservableObject {
   @Published var accounts: [AccountInfo] = []
   /// Each account's last usage reading.
   @Published var usage: [AccountUsage] = []
+  /// Whether sbd's GitHub poll keeps up. The window shows a banner for each of its lines.
+  @Published var pollHealth = PollHealth()
   /// A switch of the active account that waits for the user to say whether
   /// the sessions on the other accounts move too.
   @Published var switchingAccount: AccountSwitch?
@@ -541,6 +549,14 @@ final class BoardModel: ObservableObject {
   var followupsDue: Bool { Date().timeIntervalSince(followupsRead) >= 5 }
   /// sbd reads the usage every few minutes, so the app asks once a minute.
   private var usageRead = Date.distantPast
+  private var pollHealthRead = Date.distantPast
+
+  /// Whether `seconds` have passed since `last`. When they have, `last` becomes now.
+  private static func due(_ last: inout Date, every seconds: TimeInterval) -> Bool {
+    guard Date().timeIntervalSince(last) >= seconds else { return false }
+    last = Date()
+    return true
+  }
 
   static let orgFilterKey = "orgFilter"
   static let groupFilterKey = "groupFilter"
@@ -578,12 +594,17 @@ final class BoardModel: ObservableObject {
   /// the Inbox's first item.
   private func clearHiddenSelectionAndUpdateBadge() {
     let listed = shownIDs
-    navigate(.replace) {
-      // Clearing `selection` ends the multi-selection and can show the Board, so both are read first.
-      let multi = multiSelection.intersection(listed)
-      let onBoard = visibleView == .board
-      if let id = selection, id != pendingSelection, !listed.contains(id) { selection = nil }
-      keepMultiSelection(multi, onBoard: onBoard)
+    // A refresh that moves the Inbox off the item that an action answered last adds an entry, so Back returns to
+    // the item. The app made the move, so activity logs it as its own.
+    let leftAnswered = inboxAnsweredLast.map { $0 != currentInboxItem } ?? false
+    withNavVia(leftAnswered ? "auto" : nil) {
+      navigate(leftAnswered ? .push : .replace) {
+        // Clearing `selection` ends the multi-selection and can show the Board, so both are read first.
+        let multi = multiSelection.intersection(listed)
+        let onBoard = visibleView == .board
+        if let id = selection, id != pendingSelection, !listed.contains(id) { selection = nil }
+        keepMultiSelection(multi, onBoard: onBoard)
+      }
     }
     hoverCard?.sessionsChanged(shown: listed)
     if NSApp != nil { NSApp.dockTile.badgeLabel = needsUser.isEmpty ? nil : "\(needsUser.count)" }
@@ -867,13 +888,6 @@ final class BoardModel: ObservableObject {
   /// The main view while no session is selected, else nil.
   var visibleView: MainView? { selection == nil ? mainView : nil }
 
-  /// The focused Inbox session while it exists, else the first item. A session
-  /// that the user just answered leaves the list while it works, and the
-  /// right pane stays on it to show its next reply.
-  var currentInboxItem: String? {
-    sessions.contains { $0.id == inboxFocus } ? inboxFocus : triage.first?.id
-  }
-
   func start() {
     guard timer == nil else { return }
     hoverCard?.closeOnEvents()
@@ -892,8 +906,8 @@ final class BoardModel: ObservableObject {
     let client = client
     let readFollowups = followups || followupsDue
     if readFollowups { followupsRead = Date() }
-    let readUsage = Date().timeIntervalSince(usageRead) >= 60
-    if readUsage { usageRead = Date() }
+    let readUsage = Self.due(&usageRead, every: 60)
+    let readPollHealth = Self.due(&pollHealthRead, every: 10)
     let readNotices = readFollowups || !removalNotices.isEmpty || allSessions.contains(where: \.isBeingRemoved)
     let readRemoved = takeRemovedRead()
     poller.async {
@@ -908,6 +922,7 @@ final class BoardModel: ObservableObject {
       let issues = readFollowups ? try? client.call("issues", as: IssueList.self) : nil
       let selfDriving = readFollowups ? try? client.call("selfdriving", as: SelfDrivingList.self) : nil
       let usage = readUsage ? try? client.usage() : nil
+      let pollHealth = readPollHealth ? try? client.call("poll-health", as: PollHealth.self) : nil
       let removed = readRemoved ? try? client.call("removed-ls", as: [RemovedSession].self) : nil
       let activity = readFollowups ? try? client.call("activity", ["counts": false], as: ActivityStatus.self) : nil
       Task { @MainActor in
@@ -919,6 +934,7 @@ final class BoardModel: ObservableObject {
         if let issues, self.issueList != issues { self.issueList = issues }
         if let selfDriving { self.apply(selfDrivingList: selfDriving) }
         if let usage, self.usage != usage { self.usage = usage }
+        if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
         if let notices, self.removalNotices != notices { self.removalNotices = notices }
         self.apply(result, followups: more, groups: groups, removed: removed, readRemoved: readRemoved)
       }
@@ -1077,10 +1093,10 @@ final class BoardModel: ObservableObject {
 
   /// Runs a request off the main thread, then refreshes. `finally` runs
   /// whether the request succeeds or fails. `failed` takes sbd's refusal in
-  /// place of the window's error banner.
+  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts.
   func perform(
     _ op: String, _ args: [String: JSON], on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil,
-    failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil
+    failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil, advance: InboxAdvance? = nil
   ) {
     let send = send
     (queue ?? worker).async {
@@ -1089,7 +1105,9 @@ final class BoardModel: ObservableObject {
         switch result {
         case .success(let value):
           if failed == nil { self.actionError = nil }
+          let advance = advance.flatMap { self.inboxAdvanceHolds($0) ? $0 : nil }
           then?(value)
+          if let advance { self.advanceInbox(advance, record: .push) }
         case .failure(let error):
           self.recordError(op, error)
           if let failed { failed(error) } else { self.actionError = "\(op): \(error)" }
@@ -1247,7 +1265,11 @@ final class BoardModel: ObservableObject {
     perform("shell", ["session": .string(id), "open": .bool(open)])
   }
   func stop(_ id: String) { perform("stop", ["session": .string(id)]) }
-  func resume(_ id: String) { perform("resume", ["session": .string(id)]) }
+  /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't.
+  func resume(_ id: String) {
+    let due = sessions.first { $0.id == id }?.pauseDue != nil
+    perform("resume", ["session": .string(id)], advance: inboxAdvance(for: id, finishes: due))
+  }
   /// Starts claude in a stopped session after a key or a click in its terminal. It sends `open`, not `resume`.
   /// sbd launches on `open` only while claude is stopped, so the keys that arrive before the summary shows
   /// claude starting do nothing. A second `resume` would fail with "already running".
@@ -1287,8 +1309,8 @@ final class BoardModel: ObservableObject {
       return false
     }
     guard clean != opened else { return true }
-    groups[index].description = clean
-    groups[index].descriptionBy = nil
+    // sbd stores the app's text as approved.
+    groups[index].describe(clean, by: .you, approved: true)
     if let clean {
       perform("group-describe", ["group": .string(id), "text": .string(clean), "by": .string(Author.you.rawValue)])
     } else {
@@ -1371,14 +1393,14 @@ final class BoardModel: ObservableObject {
   func answer(
     _ id: String, in answering: ReferenceWritableKeyPath<BoardModel, Set<String>>, _ op: String,
     _ args: [String: JSON], on queue: DispatchQueue? = nil, answered: ((JSON) -> Void)? = nil,
-    remove: @escaping (BoardModel) -> Void
+    advance: InboxAdvance? = nil, remove: @escaping (BoardModel) -> Void
   ) {
     performOnce(
       id, in: answering, op, args, on: queue,
       then: { result in
         remove(self)
         answered?(result)
-      })
+      }, advance: advance)
   }
 
   /// Sends `op` unless a request for `key` is still in flight. `pending` holds `key` until sbd answers. A second
@@ -1386,10 +1408,13 @@ final class BoardModel: ObservableObject {
   /// Pass `then:` and `failed:` by label. An unlabeled trailing closure binds to `failed:`.
   func performOnce<Key: Hashable>(
     _ key: Key, in pending: ReferenceWritableKeyPath<BoardModel, Set<Key>>, _ op: String, _ args: [String: JSON],
-    on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil, failed: ((Error) -> Void)? = nil
+    on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil, failed: ((Error) -> Void)? = nil,
+    advance: InboxAdvance? = nil
   ) {
     guard self[keyPath: pending].insert(key).inserted else { return }
-    perform(op, args, on: queue, then: then, failed: failed, finally: { self[keyPath: pending].remove(key) })
+    perform(
+      op, args, on: queue, then: then, failed: failed, finally: { self[keyPath: pending].remove(key) },
+      advance: advance)
   }
   func applyProposal(_ id: String) { answerProposal(id, "plan-apply", on: planWrites) }
   func rejectProposal(_ id: String) { answerProposal(id, "plan-reject") }
@@ -1471,7 +1496,11 @@ final class BoardModel: ObservableObject {
     var args: [String: JSON] = ["session": .string(id), "text": .string(text), "via": "field"]
     if let ref { args["ref"] = .string(ref) }
     if !images.isEmpty { args["images"] = .array(images.map { Attachments.json(name: $0.name, data: $0.data) }) }
-    performOnce(id, in: \.sending, "send", args, then: { _ in sent?() })
+    // A slash command runs a Claude Code command, such as /compact, and doesn't answer the item.
+    let answers = ref != nil && text.drop(while: \.isWhitespace).first != "/"
+    performOnce(
+      id, in: \.sending, "send", args, then: { _ in sent?() },
+      advance: inboxAdvance(for: id, finishes: answers && inboxItemFinishes(id, message: true)))
   }
 
   /// Opens the window when the user has closed it. The always-present menu bar item sets this.
@@ -1624,11 +1653,23 @@ final class BoardModel: ObservableObject {
   /// Answers a card: allow, deny with an optional message, or one answer per
   /// question. `extra` with allow also applies that extra, such as auto mode.
   func answer(
-    _ card: Card, behavior: String? = nil, message: String = "", answers: [String]? = nil, extra: AllowExtra? = nil
+    _ card: Card, behavior: String? = nil, message: String = "", answers: [String]? = nil, extra: AllowExtra? = nil,
+    batch: [Int64] = []
   ) {
     guard answering.insert(card.id).inserted else { return }
     // A second refusal with the same text then still announces itself.
     cardErrors[card.id] = nil
+    // A group message shows on the item of each session that has one, so the item can be another session's.
+    let shown = currentInboxItem.flatMap { id in sessions.first { $0.id == id } }
+    let item = shown.flatMap { s in Card.inbox(s, all: sessions).contains { $0.id == card.id } ? s.id : nil }
+    let owner = item ?? card.session
+    // A batch moves the Inbox on once, from its last card. sbd answers in order, so a refusal of an earlier card
+    // lands first and keeps the Inbox on the item.
+    let own = (sessions.first { $0.id == owner }?.cards ?? []).map(\.id)
+    let advance =
+      batch.last.map { $0 == card.id } ?? true
+      ? inboxAdvance(for: owner, finishes: inboxItemFinishes(owner), cards: Set(own + batch).subtracting([card.id]))
+      : nil
     var args: [String: JSON] = ["session": .string(card.session), "card": .number(Double(card.id))]
     if let behavior { args["behavior"] = .string(behavior) }
     if let extra { args[extra.argument] = true }
@@ -1640,6 +1681,9 @@ final class BoardModel: ObservableObject {
       "answer", args,
       then: { result in
         self.actionError = nil
+        // sbd lists an answered card until the next refresh. A listed card counts as open, so the answer to the
+        // session's last card would not move the Inbox to the next item.
+        self.update(card.session) { $0.cards.removeAll { $0.id == card.id } }
         guard card.kind == .send, let sent = try? JSONCoding.convert(result, to: GroupSend.self) else { return }
         let failed = (sent.deliveries ?? []).compactMap { d in
           d.error.map { "\(self.sessionNames.name(d.session)): \($0)" }
@@ -1647,11 +1691,11 @@ final class BoardModel: ObservableObject {
         if !failed.isEmpty { self.actionError = "send: \(failed.joined(separator: "; "))" }
       },
       failed: { self.cardErrors[card.id] = "\($0)" },
-      finally: { self.answering.remove(card.id) })
+      finally: { self.answering.remove(card.id) }, advance: advance)
   }
 
   func merge(_ id: String) {
-    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: merges)
+    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: merges, advance: inboxAdvance(for: id))
   }
 
   /// Takes the session's item out of the Inbox, or with `undo` puts it back.
@@ -1676,28 +1720,15 @@ final class BoardModel: ObservableObject {
     if let s = try? JSONCoding.convert(reply, to: SessionSummary.self) { lastSeen[id] = s }
   }
 
-  /// Moves the Inbox's focus to the next item when `id` is the current one,
-  /// because the user set that item aside.
-  func stepInboxPast(_ id: String) {
-    guard currentInboxItem == id else { return }
-    navigate(.replace) { moveInbox(by: 1) }
-    // A field in the item that scrolls away would keep the keystrokes. A
-    // session's terminal outside the Inbox keeps them.
-    if visibleView == .inbox { NSApp.keyWindow?.makeFirstResponder(nil) }
-  }
-
-  /// The session that the Session menu's Acknowledge acts on: the current
-  /// Inbox item while the Inbox shows, else the selected session.
-  var acknowledgeTarget: SessionSummary? {
-    visibleView == .inbox ? sessions.first { $0.id == currentInboxItem } : selected
-  }
-
   /// Clicks the item's option. `text` is what the user typed for a reply
   /// option, or the reviewers, separated by commas, for a review request.
-  /// `sent` runs once sbd accepts the choice.
+  /// `threads` are the root ids of the review threads to fix. sbd fixes the
+  /// legit threads when it is nil. `seen` are the root ids of the covered
+  /// threads that the card showed. sbd refuses Address when another thread is
+  /// covered now. `sent` runs once sbd accepts the choice.
   func choose(
     _ session: String, ref: String, option number: Int, action: TriageAction, label: String? = nil,
-    text: String? = nil, sent: (() -> Void)? = nil
+    text: String? = nil, threads: Set<Int64>? = nil, seen: Set<Int64>? = nil, sent: (() -> Void)? = nil
   ) {
     let key = "\(session)/\(number)"
     // The Board's merge buttons read `merging`, so a merge from the card shows there too.
@@ -1710,14 +1741,19 @@ final class BoardModel: ObservableObject {
     ]
     if let label { args["label"] = .string(label) }
     if let text { args["text"] = .string(text) }
+    if let threads { args["threads"] = Self.threadIDs(threads) }
+    if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
     perform(
       "choose", args, on: action.waitsOnGh ? merges : nil, then: { _ in sent?() },
       finally: {
         self.choosing.remove(key)
         if merge { self.merging.remove(session) }
-      })
+      }, advance: inboxAdvance(for: session))
   }
+
+  /// Review thread root ids as sbd reads them: sorted strings, because event JSON can't hold every Int64 exactly.
+  private static func threadIDs(_ ids: Set<Int64>) -> JSON { .array(ids.sorted().map { .string(String($0)) }) }
 
   /// The reviewers that sbd suggests for the session's PR. sbd asks GitHub
   /// with gh, which can take seconds. The request runs off the action queue.
@@ -1741,7 +1777,7 @@ final class BoardModel: ObservableObject {
     let args: [String: JSON] = [
       "session": .string(session), "options": .array(picks.map(JSON.string)), "ref": .string(ref),
     ]
-    performOnce(key, in: \.choosing, "choose", args)
+    performOnce(key, in: \.choosing, "choose", args, advance: inboxAdvance(for: session))
   }
 
   /// The step set for the list with `ref`. A list with another ref has no step, so a new list starts on its first
@@ -1776,12 +1812,14 @@ final class BoardModel: ObservableObject {
   func submitDecisions(_ session: String, stale: Bool = false) {
     var args: [String: JSON] = ["session": .string(session)]
     if stale { args["stale"] = true }
-    decide(session, "decision-submit", args, key: "\(session)/submit")
+    decide(session, "decision-submit", args, key: "\(session)/submit", advance: inboxAdvance(for: session))
   }
 
   /// Sends the submitted answers again, which sbd allows only while it can't tell whether they arrived.
   func resendDecisions(_ session: String) {
-    decide(session, "decision-resend", ["session": .string(session)], key: "\(session)/resend")
+    decide(
+      session, "decision-resend", ["session": .string(session)], key: "\(session)/resend",
+      advance: inboxAdvance(for: session))
   }
 
   func discardDecisions(_ session: String) {
@@ -1799,7 +1837,8 @@ final class BoardModel: ObservableObject {
 
   /// A second request with the same key does nothing until sbd answers the first.
   private func decide(
-    _ session: String, _ op: String, _ args: [String: JSON], key: String, then: (() -> Void)? = nil
+    _ session: String, _ op: String, _ args: [String: JSON], key: String, then: (() -> Void)? = nil,
+    advance: InboxAdvance? = nil
   ) {
     performOnce(
       key, in: \.deciding, op, args,
@@ -1811,7 +1850,7 @@ final class BoardModel: ObservableObject {
         }
         then?()
       },
-      failed: { self.decisionErrors[session] = "\($0)" })
+      failed: { self.decisionErrors[session] = "\($0)" }, advance: advance)
   }
 
   /// Reads the session's newest events for its card's details.
@@ -1984,13 +2023,16 @@ final class BoardModel: ObservableObject {
     return read.text
   }
 
-  /// Asks sbd to drop one wait of the session. A refusal shows in the wait panel, not in the error banner.
-  func clearWait(_ session: String, wait: String) {
+  /// Asks sbd to drop one wait of the session. A refusal shows in the wait panel, not in the error banner. `item`
+  /// is the Inbox item's session, which differs from `session` when the Operator holds the wait for it.
+  func clearWait(_ session: String, wait: String, item: String) {
     let key = Self.clearingWaitKey(session, wait)
     guard clearingWaits.insert(key).inserted else { return }
     performWaitRequest(
       "clear-wait", ["session": .string(session), "wait": .string(wait)], session: session,
-      finally: { self.clearingWaits.remove(key) })
+      // sbd lists the wait as overdue until the next refresh. A listed wait keeps the next Clear wait from moving on.
+      cleared: { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } },
+      finally: { self.clearingWaits.remove(key) }, advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item)))
   }
 
   /// Asks sbd to read a reply wait's thread first at its next Slack poll. A refusal shows in the wait panel, not in
@@ -2003,11 +2045,15 @@ final class BoardModel: ObservableObject {
 
   /// Sends a request about one of the session's waits. Its refusal goes to the session's wait panel.
   private func performWaitRequest(
-    _ op: String, _ args: [String: JSON], session: String, finally: (() -> Void)? = nil
+    _ op: String, _ args: [String: JSON], session: String, cleared: (() -> Void)? = nil,
+    finally: (() -> Void)? = nil, advance: InboxAdvance? = nil
   ) {
     perform(
-      op, args, then: { _ in self.waitErrors[session] = nil }, failed: { self.waitErrors[session] = "\($0)" },
-      finally: finally)
+      op, args,
+      then: { _ in
+        self.waitErrors[session] = nil
+        cleared?()
+      }, failed: { self.waitErrors[session] = "\($0)" }, finally: finally, advance: advance)
   }
 
   /// Whether sbd has not yet answered the Clear wait of this wait.
@@ -2078,14 +2124,26 @@ final class BoardModel: ObservableObject {
     let args: [String: JSON] = [
       "session": .string(session), "ref": .string(ref), "draft": .number(Double(number)), "text": .string(text),
     ]
+    let drafts = sessions.first { $0.id == session }?.triage?.drafts ?? []
+    let posting = Set(drafts.map { MessageDrafts.replyKey(session: session, ref: ref, number: $0.number) })
+      .subtracting([key]).intersection(postingDrafts)
+    let advance = inboxAdvance(for: session, finishes: inboxItemFinishes(session, posting: number), drafts: posting)
     performOnce(
       key, in: \.postingDrafts, "draft-post", args, on: merges,
       then: { _ in
         self.draftErrors[key] = nil
         let field = self.replyField(session: session, ref: ref, number: number)
         if field.text == text { field.text = "" }
+        // sbd lists the draft as ready until the next refresh. A ready draft keeps the next post from moving on.
+        self.update(session) { s in
+          guard s.triage?.ref == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }),
+            let target = s.triage?.drafts[i].post.target
+          else { return }
+          s.triage?.drafts[i].post = .posting(target)
+        }
       },
-      failed: { self.draftErrors[key] = "\($0)" })
+      failed: { self.draftErrors[key] = "\($0)" },
+      advance: advance)
   }
 
   /// Asks sbd to read the draft's GitHub comment again, or to look for the reply of a post whose outcome it
@@ -2138,6 +2196,22 @@ final class BoardModel: ObservableObject {
   /// and hides a link that it found. When it deletes a session's added link, it also hides a found link to the same
   /// page.
   func removeLink(_ row: LinkRows.Row) { removeLink(row.link.id, of: row.owner) }
+
+  /// Approves the row's link when a group owns it, as `approveLink(_:of:)` does.
+  func approveLink(_ row: LinkRows.Row) {
+    guard case .group(let id) = row.owner else { return }
+    approveLink(row.link, of: id)
+  }
+
+  /// Approves the group's link as the app shows it. sbd approves only a link whose stored URL and title match the
+  /// request, so the request carries the stored title and not the shorter title that a row shows. Only a click on
+  /// Approve may call it.
+  func approveLink(_ link: ExternalLink, of group: String) {
+    guard link.waitsForApproval else { return }
+    perform(
+      "group-link-approve",
+      ["group": .string(group), "link": .string(link.id), "url": .string(link.url), "title": .string(link.title)])
+  }
 
   /// Removes the link with the id `link` from its session or group, as `removeLink(_:)` does for a row.
   func removeLink(_ link: String, of owner: LinkRows.Owner) {
@@ -2236,7 +2310,7 @@ final class BoardModel: ObservableObject {
   func startFollowup(_ id: String, path: String? = nil) {
     var args: [String: JSON] = ["session": .string(id)]
     if let path { args["path"] = .string(path) }
-    performOnce(id, in: \.starting, "followup-start", args)
+    performOnce(id, in: \.starting, "followup-start", args, advance: inboxAdvance(for: id))
   }
 
   /// Puts the session's repository first in `knownRepos` at once. A New Session sheet opened before `new`
@@ -2289,46 +2363,6 @@ final class BoardModel: ObservableObject {
     navigate {
       selection = nil
       mainView = view
-    }
-  }
-
-  /// Opens a Board card. A session in the Inbox list is focused there and
-  /// scrolled into view. Any other session opens directly, because the Inbox
-  /// has no row for it.
-  func openFromBoard(_ id: String) {
-    guard triage.contains(where: { $0.id == id }) else {
-      selection = id
-      return
-    }
-    navigate {
-      show(.inbox)
-      inboxFocus = id
-    }
-    inboxJumps += 1
-  }
-
-  /// Focuses the Inbox item `step` places after the current one. With `wrap`,
-  /// the step goes around the end of the list, else it stops there.
-  func moveInbox(by step: Int, wrap: Bool = true) {
-    guard let next = ListStep.step(triage.map(\.id), from: currentInboxItem, by: step, wrap: wrap) else { return }
-    inboxFocus = next
-    inboxJumps += 1
-  }
-
-  /// Moves to the next Inbox item while the Inbox shows. Otherwise selects
-  /// the next session that needs you, after the selected one.
-  func selectNextNeedingYou() {
-    let showingInbox = visibleView == .inbox
-    let list = showingInbox ? triage : needsUser
-    guard !list.isEmpty else { return }
-    if showingInbox {
-      moveInbox(by: 1)
-      // A field in the item that scrolls away would keep the keystrokes.
-      NSApp.keyWindow?.makeFirstResponder(nil)
-    } else if let current = selection, let i = list.firstIndex(where: { $0.id == current }) {
-      selection = list[(i + 1) % list.count].id
-    } else {
-      selection = list[0].id
     }
   }
 

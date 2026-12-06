@@ -45,8 +45,7 @@ private func copySleep(to path: String) throws {
   try FileManager.default.createDirectory(
     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
   try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: path)
-  let r = try runCommand("/usr/bin/codesign", ["--force", "-s", "-", path])
-  guard r.status == 0 else { throw TestError(description: "codesign: \(r.stderr)") }
+  try signAdHoc(path)
 }
 
 /// The processes that a test starts. Fixtures/reap finds a process only by a home path in its arguments, and

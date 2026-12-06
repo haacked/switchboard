@@ -81,8 +81,16 @@ extension Service {
   /// `author` is who wrote the prompt, which the queued message's `sent` event records.
   func launch(_ id: String, prompt: String?, by author: MessageAuthor = .you, trigger: LaunchTrigger) throws {
     if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
+    // A prompt that the dead pane's launch never delivered goes ahead of this launch's prompt.
+    settleExitedLaunch(id)
     let host = entries[id]?.session.host
-    if hasRoom(onHost: host) { return try startClaude(id, prompt: prompt, trigger: trigger) }
+    if hasRoom(onHost: host) {
+      // Queued messages arrive as pastes after SessionStart, so a launch prompt would go ahead of them.
+      let behind = prompt?.isEmpty == false && entries[id]?.pending.isEmpty == false
+      try startClaude(id, prompt: behind ? nil : prompt, trigger: trigger)
+      if behind, let prompt { try queueMessage(id, prompt, by: author) }
+      return
+    }
     _ = try requireStartable(id)
     queueStart(id, trigger: trigger)
     if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author) }
@@ -253,7 +261,7 @@ extension Service {
       liveEntries(onHost: host).map { e in
         var s = LiveStatus.LiveSession(
           session: e.session.id, name: e.session.name, pid: claudePid(e.session.id),
-          state: Attention.evaluate(e.session, e.facts, now: now, stateOf: lastState).state)
+          state: evaluate(e.session, e.facts, now: now).state)
         s.priority = livePriorityEntry(e)
         if e.facts.exiting { s.stopping = true }
         return s

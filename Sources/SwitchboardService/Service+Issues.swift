@@ -220,7 +220,7 @@ extension Service {
     } else {
       throw APIError("no repository names the checkout, so choose its folder")
     }
-    guard !branchOrFolderTaken(repo, branch, at: mac) else {
+    guard try !branchOrFolderTaken(repo, branch, at: mac) else {
       throw APIError("branch \(branch) or its worktree exists in \(repo)")
     }
     return repo

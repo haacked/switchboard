@@ -62,7 +62,7 @@ extension Service {
     if merging.contains(id) {
       return .busy(APIError("\(e.facts.pr.map { "#\($0.number)" } ?? e.session.name) is already merging"))
     }
-    let verdict = Attention.evaluate(e.session, e.facts, now: nowMs(), stateOf: lastState)
+    let verdict = evaluate(e.session, e.facts, now: nowMs())
     return verdict.state == .readyToMerge ? .ready(e, verdict) : .notReady(verdict)
   }
 

@@ -19,6 +19,7 @@ private func event(_ kind: String, session: String? = nil, _ data: JSON) -> Acti
     event("window", ["width": 1440, "height": 900, "fullScreen": false]),
     event("error", ["where": "open", "code": "refused"]),
     event("error", ["where": "other", "code": "other"]),
+    event("error", ["where": "group-link-approve", "code": "refused"]),
   ])
   func acceptsAnEventWhoseFieldsAllPassTheirRules(_ e: ActivityEvent) {
     #expect(ActivityKinds.accepts(e))

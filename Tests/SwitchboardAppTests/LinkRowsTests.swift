@@ -16,9 +16,11 @@ private let artifactURL = "https://claude.ai/artifact/AbCdEfGhIjKlMnOpQrStUv"
 
 /// A link as sbd stores it. Without `title`, the title is the one that sbd fills in for a link added without one.
 private func linkFixture(
-  _ id: String, url: String = webURL, title: String? = nil, by: LinkAuthor = .you, t: Int64 = now - 5 * minute
+  _ id: String, url: String = webURL, title: String? = nil, by: LinkAuthor = .you, t: Int64 = now - 5 * minute,
+  approved: Bool? = nil
 ) -> ExternalLink {
-  ExternalLink(id: id, title: title ?? (try! ExternalLink.cleanTitle(nil, url: url)), url: url, by: by, t: t)
+  ExternalLink(
+    id: id, title: title ?? (try! ExternalLink.cleanTitle(nil, url: url)), url: url, by: by, t: t, approved: approved)
 }
 
 /// A link that sbd found, with the title that `LinkTarget` gives.
@@ -370,6 +372,61 @@ extension LinkRowsTests {
 
       #expect(rows.count == 6)
       #expect(Set(rows.map(\.id)).count == rows.count)
+    }
+  }
+}
+
+// MARK: - Pending group links
+
+/// A group link that `sb` added from a terminal waits for the user's approval, and its row offers Approve. Only a
+/// link that the user added can be approved, and only the group's own links reach session prompts.
+extension LinkRowsTests {
+  @Suite struct PendingRows {
+    @Test func aGroupLinkThatWaitsForApprovalIsPending() throws {
+      let row = try #require(groupRows([linkFixture("l1", approved: false)], members: []).first)
+
+      #expect(row.waitsForApproval)
+    }
+
+    /// An approved link, and one that an older sbd stored, are trusted.
+    @Test(arguments: [true, nil] as [Bool?])
+    func aGroupLinkThatDoesNotWaitIsNotPending(_ approved: Bool?) throws {
+      let row = try #require(groupRows([linkFixture("l1", approved: approved)], members: []).first)
+
+      #expect(!row.waitsForApproval)
+    }
+
+    /// sbd refuses to approve a link that Claude added, so its row offers no Approve.
+    @Test func aClaudeGroupLinkIsNotPending() throws {
+      let row = try #require(groupRows([linkFixture("l1", by: .claude, approved: false)], members: []).first)
+
+      #expect(!row.waitsForApproval)
+    }
+
+    @Test func aMembersLinkInTheGroupListIsNotPending() throws {
+      let member = sessionFixture("s1", links: [linkFixture("l1", approved: false)])
+
+      let row = try #require(groupRows(nil, live: [member]).first)
+
+      #expect(!row.waitsForApproval)
+    }
+
+    @Test func aSessionPanelRowIsNotPending() throws {
+      let row = try #require(sessionRows([linkFixture("l1", approved: false)]).first)
+
+      #expect(!row.waitsForApproval)
+    }
+
+    @Test func aPendingRowsCaptionSaysItWaitsForApproval() throws {
+      let row = try #require(groupRows([linkFixture("l1", approved: false)], members: []).first)
+
+      #expect(row.caption.localizedCaseInsensitiveContains("waits for your approval"), "\(row.caption)")
+    }
+
+    @Test func anApprovedRowsCaptionSaysNothingAboutApproval() throws {
+      let row = try #require(groupRows([linkFixture("l1", approved: true)], members: []).first)
+
+      #expect(!row.caption.localizedCaseInsensitiveContains("approval"), "\(row.caption)")
     }
   }
 }

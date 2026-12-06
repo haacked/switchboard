@@ -562,6 +562,16 @@ func trustCard(_ folder: String = "/w/repo") -> Card { facts(trustLaunch(folder:
     #expect(facts(trustLaunch(prompt: nil)).cards.first?.input == [:])
   }
 
+  /// The prompt goes back to the queue with its own `sent` event, so it keeps the send's details.
+  @Test func aTrustCardKeepsTheIdOfThePromptsSentEvent() {
+    let dialog = Event(
+      id: 5, session: "s1", t: 3, kind: "trust_dialog",
+      data: ["folder": "/w/repo", "prompt": "hello", "sent": 4, "launch": 1])
+
+    #expect(
+      facts([event("started", 1, ["prompt": "hello"]), dialog]).cards.first?.input == ["prompt": "hello", "sent": 4])
+  }
+
   @Test func aTrustDialogOpensOneCard() {
     let f = facts(trustLaunch() + [trustDialog(id: 8, t: 4)])
 

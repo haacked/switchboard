@@ -425,11 +425,11 @@ private let readTheReply = Verdict(state: .needsYou, reason: "read its last repl
         == Verdict(state: .needsYou, reason: "merge main in; #42 conflicts with main"))
   }
 
-  @Test func openPRRuleWinsOverARunningJob() throws {
+  @Test func openPRRuleWinsOverAJobThatOutlastsTheHold() throws {
     let f = try prFacts(samplePR(mergeable: .conflicting), then: [event("job", 3, ["count": 1])])
 
     #expect(
-      Attention.evaluate(session(), f, now: Self.now)
+      Attention.evaluate(session(), f, now: 1 + RecheckSettings().requestedMs)
         == Verdict(state: .needsYou, reason: "merge main in; #42 conflicts with main"))
   }
 

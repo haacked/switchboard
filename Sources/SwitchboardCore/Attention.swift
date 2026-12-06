@@ -31,6 +31,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var live = false
   public var turnRunning = false
   public var turnStarted: Int64?
+  /// When the last turn that ran ended. Each Stop moves it, and so does a StopFailure, an Escape, or claude's exit
+  /// that ends a running turn. The idle prompt after a Stop does not move it.
+  public var lastTurnEnd: Int64?
   public var runningTool: ToolCall?
   public var openPermission: ToolCall?
   public var openQuestion: ToolCall?
@@ -96,6 +99,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// How long a prompt that sbd passed at launch counts as pending when claude takes none. Past it, the session
   /// reads Needs you again, so a claude that hangs before it takes the prompt does not hide.
   public static let launchPromptWindowMs: Int64 = 5 * 60_000
+
+  /// The trigger of the refused resume while sbd's retry with Code Mode on has not launched claude: the last launch is
+  /// the refused one, and the refusal left no reason for the user. The tick launches the retry while it is due, so a
+  /// retry whose launch failed runs again, also after sbd restarts. It reads only other facts, because each byte of
+  /// `SessionFacts` adds to the stack frames of `Attention`.
+  public var codeModeRetry: LaunchTrigger? {
+    guard let refused = codeModeRefusedLaunch, refused == lastLaunch, codeModeRefusal == nil else { return nil }
+    return lastResumeTrigger ?? .pending
+  }
 
   /// Whether a prompt that sbd passed at launch or pasted is still waiting for claude to take it. It stops
   /// waiting when claude ends after the prompt was sent, and when `launchPromptWindowMs` passes.
@@ -567,6 +579,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     applyMergeBrief(event)
     applyPlanBrief(event)
     let turnEnded = turnWasRunning && !turnRunning
+    // A Stop hook can continue a turn that already ended, and its last Stop ends it again.
+    if turnEnded || (event.kind == "Stop" && !event.fromSubagent) { lastTurnEnd = event.t }
     applyDecisions(event, turnEnded: turnEnded)
     applyDraftReplies(event)
     applyAutoContinue(event, userPrompt: userPrompt)
@@ -706,8 +720,20 @@ public struct Verdict: Equatable, Sendable {
   /// The kinds of the holds that the item shows: the lead's, then those in `also`. nil for a verdict that no hold
   /// gave. An acknowledgment matches them in place of the reason.
   public var holdKinds: [Hold.Kind]?
+  /// Whether a running background job or subagent holds back the PR rule of this verdict or runs past its hold. Nil
+  /// when no job or subagent runs beside a rule that only sends.
+  public var busyHold: BusyHold?
 
   public static func == (a: Verdict, b: Verdict) -> Bool { a.state == b.state && a.reason == b.reason }
+}
+
+/// How a session's running background job or subagent holds back a PR rule whose only buttons send it a message.
+public enum BusyHold: Equatable, Sendable {
+  /// The job or subagent leads, so the session is Waiting.
+  case holds
+  /// The rule leads while the work still runs, because `requestedMs` passed since the turn ended or because a request
+  /// of the user's on the rule decides.
+  case ended
 }
 
 public enum ReplyKind: Equatable, Sendable {
@@ -750,27 +776,48 @@ public enum Attention {
   public static let jobReportMs: Int64 = 2_000
 
   /// `stateOf` gives another session's last state, which the dependency
-  /// rules read for the session of a stack base.
+  /// rules read for the session of a stack base. `requestedMs` is `recheckSeconds.requested`, which also limits how
+  /// long a running background job or subagent keeps a PR rule behind it after the turn ends.
   public static func evaluate(
-    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil }
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil },
+    requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> Verdict {
     if let paused = pausedVerdict(session, now: now) { return paused }
-    let verdict = unheld(session, facts, now: now, stateOf: stateOf)
+    let verdict = unheld(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
     // A held verdict is Waiting. The hold comes after `readyForReview`, which would turn it into Ready for review.
     // While sbd can't read the host, the hold must not move the kept state either.
-    return facts.unread != nil || verdict.savedAtAsk ? verdict : requested(verdict, facts, now: now)
+    if facts.unread != nil || verdict.savedAtAsk { return verdict }
+    return unpostedDrafts(session, requested(verdict, facts, now: now), facts)
+  }
+
+  /// Needs you while an idle session that the other rules leave out of the Inbox has a draft reply in its own
+  /// summary that can post and that GitHub doesn't have yet. Only the Inbox item shows the draft's Post button, and
+  /// a reviewer can wait on the reply. Done and Working keep their state. It returns `verdict` otherwise.
+  static func unpostedDrafts(_ session: Session, _ verdict: Verdict, _ facts: SessionFacts) -> Verdict {
+    guard Triage.summarizes(session.kind), [.waiting, .readyForReview, .stale].contains(verdict.state) else {
+      return verdict
+    }
+    let count = Triage.unpostedDrafts(facts)
+    guard count > 0 else { return verdict }
+    let drafts = count == 1 ? "a drafted reply" : "\(count) drafted replies"
+    var out = Verdict(state: .needsYou, reason: oneLine("post \(drafts); \(verdict.reason)", max: 200))
+    out.replacedByTurn = true
+    // `sb ack --undo` reads the flag to end a request hold.
+    out.requested = verdict.requested
+    return out
   }
 
   /// The verdict without the hold of the user's request, which a new
   /// request records.
   public static func unheld(
-    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil }
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil },
+    requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> Verdict {
     if let paused = pausedVerdict(session, now: now) { return paused }
     var facts = facts
     // Only a work session has a PR. A pr event recorded for a Manager or a chat must not fire a PR rule.
     if session.kind != .work { facts.pr = nil }
-    let verdict = rules(session, facts, now: now, stateOf: stateOf)
+    let verdict = rules(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
     // A PR that became ready while sbd can't read the host must not move the kept state.
     if facts.unread != nil || verdict.savedAtAsk { return verdict }
     return readyForReview(verdict, facts) ?? verdict
@@ -801,7 +848,8 @@ public enum Attention {
   }
 
   static func rules(
-    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?,
+    requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> Verdict {
     // A failed removal comes first, because the sessions that Delete All takes are Done.
     if let removal = session.removal, removal.state == .failed {
@@ -812,9 +860,11 @@ public enum Attention {
     if let verdict = followupVerdict(session) { return verdict }
     if let verdict = docketVerdict(session, facts) { return verdict }
     if let box = facts.box, let host = session.host {
-      return boxVerdict(session, facts, box.value, host: host, now: now, stateOf: stateOf)
+      return boxVerdict(session, facts, box.value, host: host, now: now, stateOf: stateOf, requestedMs: requestedMs)
     }
-    if let unread = facts.unread { return unreadVerdict(session, facts, unread, stateOf: stateOf) }
+    if let unread = facts.unread {
+      return unreadVerdict(session, facts, unread, stateOf: stateOf, requestedMs: requestedMs)
+    }
     let ask = askVerdict(facts.operatorItems)
     // An ask outranks a card that doesn't block, which a conversation's Inbox would not show (Decision 55 in the
     // notes repo's `plans/410-invisible-operator.md`).
@@ -840,7 +890,7 @@ public enum Attention {
     if !facts.turnRunning, let v = loginFailureVerdict(facts) { return v }
     if let v = finishedPR(session, facts, now: now) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }
-    var idle = idleRules(session, facts, now: now, stateOf: stateOf)
+    var idle = idleRules(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
     idle.replacedByTurn = true
     // A merge wait watches for Ready to merge, which `openPR` gives below the session's own waits, and a `session` wait
     // settles on Stale and on its wanted state, so a routed held wait must hide none of them. It comes before every
@@ -859,9 +909,9 @@ public enum Attention {
 
   /// The verdict of the first hold that the Inbox shows, or the last reply's verdict when none does.
   private static func idleRules(
-    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?, requestedMs: Int64
   ) -> Verdict {
-    holds(session, facts, now: now, stateOf: stateOf).lazy.compactMap(\.verdict).first
+    holds(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs).lazy.compactMap(\.verdict).first
       ?? replyVerdict(facts.lastReply ?? "")
   }
 
@@ -890,7 +940,7 @@ public enum Attention {
   /// Otherwise the session keeps the state that the rules give without the box, and the box gives the reason.
   private static func boxVerdict(
     _ session: Session, _ facts: SessionFacts, _ box: BoxFact, host: String, now: Int64,
-    stateOf: (String) -> AttentionState?
+    stateOf: (String) -> AttentionState?, requestedMs: Int64
   ) -> Verdict {
     let reason = box.reason(host: host, now: now, perSession: session.box != nil)
     if box.state == .failed { return Verdict(state: .needsYou, reason: reason) }
@@ -898,7 +948,8 @@ public enum Attention {
     if session.box != nil, !session.started { return Verdict(state: .working, reason: reason) }
     var rest = facts
     rest.box = nil
-    return Verdict(state: rules(session, rest, now: now, stateOf: stateOf).state, reason: reason)
+    return Verdict(
+      state: rules(session, rest, now: now, stateOf: stateOf, requestedMs: requestedMs).state, reason: reason)
   }
 
   /// The verdict of a session whose host sbd can't read: the state that the session had when the link
@@ -907,14 +958,16 @@ public enum Attention {
   /// Done when the link dropped and no longer is, gets the state that the rules give at the time of the drop.
   /// `track` then keeps that state.
   private static func unreadVerdict(
-    _ session: Session, _ facts: SessionFacts, _ unread: UnreadHost, stateOf: (String) -> AttentionState?
+    _ session: Session, _ facts: SessionFacts, _ unread: UnreadHost, stateOf: (String) -> AttentionState?,
+    requestedMs: Int64
   ) -> Verdict {
     let cause = unread.why.map { ": \($0)" } ?? ""
     let reason = oneLine("\(unread.host) is not connected\(cause)", max: 200)
     if let state = unread.state, state != .done { return Verdict(state: state, reason: reason) }
     var read = facts
     read.unread = nil
-    return Verdict(state: rules(session, read, now: unread.since, stateOf: stateOf).state, reason: reason)
+    let state = rules(session, read, now: unread.since, stateOf: stateOf, requestedMs: requestedMs).state
+    return Verdict(state: state, reason: reason)
   }
 
   /// Evaluates the session at `now`, and records in `facts` when its state
@@ -922,9 +975,10 @@ public enum Attention {
   /// each tick, for the states that time alone changes.
   @discardableResult
   public static func track(
-    _ session: Session, _ facts: inout SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil }
+    _ session: Session, _ facts: inout SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil },
+    requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> Verdict {
-    let verdict = evaluate(session, facts, now: now, stateOf: stateOf)
+    let verdict = evaluate(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
     if verdict.state != facts.lastState {
       facts.lastState = verdict.state
       facts.stateSince = now

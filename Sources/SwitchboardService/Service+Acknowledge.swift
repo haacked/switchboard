@@ -10,7 +10,7 @@ extension Service {
     let id = try lookupOther(args, refusing: "acknowledge itself out of the Inbox")
     let e = entries[id]!
     let now = nowMs()
-    let verdict = Attention.evaluate(e.session, e.facts, now: now, stateOf: lastState)
+    let verdict = evaluate(e.session, e.facts, now: now)
     if args["undo"]?.bool == true {
       // The operator's reports reopen even while a wait or a prompt gives it an item that hides Undo Acknowledge.
       let reopensReports = e.session.kind == .operator && !e.facts.acknowledgedReports.isEmpty
@@ -75,9 +75,9 @@ extension Service {
   func inboxRequest(_ id: String, ref: String, message: String) -> InboxRequest? {
     let e = entries[id]!
     let now = nowMs()
-    let shownVerdict = shown(id, Attention.evaluate(e.session, e.facts, now: now, stateOf: lastState), now: now)
+    let shownVerdict = shown(id, evaluate(e.session, e.facts, now: now), now: now)
     guard let item = Triage.item(e.facts, shownVerdict, kind: e.session.kind), item.ref == ref else { return nil }
-    let verdict = Attention.unheld(e.session, e.facts, now: now, stateOf: lastState)
+    let verdict = unheldVerdict(e.session, e.facts, now: now)
     guard AttentionState.inbox.contains(verdict.state) else { return nil }
     let rules = (verdict.source == .rule ? [verdict] : []) + verdict.also
     // Only a rule that asks the session to do something holds. A permission or question prompt and Ready to merge

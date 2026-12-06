@@ -444,13 +444,15 @@ let usage = """
                                   finding. --fresh first reads every PR from
                                   GitHub and compares each transcript's last
                                   reply with the one sbd recorded
-    choose <session> <option> [--text T]
+    choose <session> <option> [--threads ID,ID] [--text T]
                                   click an option, by number or label: run its action,
                                   such as send its message or merge. A reply option
                                   sends T. On a pick-any card, options separated by
                                   commas (1,3) go as one reply. Request review requests
-                                  the reviewers in T. Card, merge, and review options
-                                  refuse inside Claude Code
+                                  the reviewers in T. Address review comments fixes the
+                                  threads whose ids --threads lists, or else the legit
+                                  ones. Card, merge, and review options refuse inside
+                                  Claude Code
     decide <session>              the decisions of the session's item, each with its
                                   options and its answer so far
     decide <session> <n> <option> | --text T | --skip
@@ -780,7 +782,7 @@ struct Args {
       "--id", "--resolve", "--rm", "--card",
       "--title", "--repo", "--on", "--after", "--link", "--parent", "--path", "--file",
       "--to", "--note", "--accept", "--decline", "--undecline", "--existing", "--send", "--pending",
-      "--plan", "--text", "--wait",
+      "--plan", "--text", "--threads", "--wait",
       "--set", "--description", "--artifact", "--kind", "--version", "--limit", "--org", "--next",
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
@@ -1151,6 +1153,22 @@ func service(_ a: Args) {
       try data.write(to: URL(fileURLWithPath: plistPath))
     } catch { die("can't write \(plistPath): \(error)") }
     launch(["bootout", "gui/\(uid)/\(label)"])
+    // bootout returns while the old sbd still handles SIGTERM. launchd keeps the service loaded until the
+    // process exits. A bootstrap before then fails with "5: Input/output error". launchd kills the process
+    // after the job's exit timeout. The plist sets no ExitTimeOut, so the system default applies. The 30 s
+    // wait is meant to outlast that default. SB_SERVICE_STOP_WAIT lets a test shorten the wait.
+    let stopWait = ProcessInfo.processInfo.environment["SB_SERVICE_STOP_WAIT"].flatMap(TimeInterval.init) ?? 30
+    let stopping = ProcessInfo.processInfo.systemUptime
+    while case let left = stopWait - (ProcessInfo.processInfo.systemUptime - stopping), left > 0 {
+      // print exits 113 when launchd has no service with the label. A print that fails to start or times out
+      // leaves the service's state unknown.
+      if let probe = try? runCommand(launchctl, ["print", "gui/\(uid)/\(label)"], timeout: min(5, left)),
+        !probe.timedOut, probe.status == 113
+      {
+        break
+      }
+      usleep(100_000)
+    }
     let bootstrap: CommandResult
     do { bootstrap = try runCommand(launchctl, ["bootstrap", "gui/\(uid)", plistPath]) } catch {
       die("can't run \(launchctl): \(error)")
@@ -1278,6 +1296,7 @@ case "ls", "list":
       } else {
         printSessionList(listed, filter: filter)
       }
+      warnPollHealth()
     }
   }
 case "new":

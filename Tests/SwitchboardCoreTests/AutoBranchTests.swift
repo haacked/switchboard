@@ -32,6 +32,13 @@ struct AutoBranchTests {
     #expect(branch("x", prefix: "p/", taken: ["p/x", "p/x-aaaa"], suffixes: ["aaaa", "bbbb"]) == "p/x-bbbb")
   }
 
+  @Test func anErrorFromExistsEndsTheSearch() {
+    struct NoAnswer: Error {}
+    #expect(throws: NoAnswer.self) {
+      try NewSession.freeAutoBranch(prefix: "", name: "x", exists: { _ in throw NoAnswer() })
+    }
+  }
+
   @Test func defaultSuffixIsFourHexCharacters() {
     let name = NewSession.freeAutoBranch(prefix: "", name: "x", exists: { $0 == "x" })
     #expect(name.range(of: #"^x-[0-9a-f]{4}$"#, options: .regularExpression) != nil)

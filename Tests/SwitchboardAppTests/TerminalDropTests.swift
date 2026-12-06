@@ -215,7 +215,7 @@ enum TerminalDropTests {
     /// Writes a 1×1 PNG to a file of the name in the test's folder and returns its URL.
     func file(_ name: String) throws -> NSURL {
       let path = "\(folder)/\(name)"
-      try DropSelfTest.png.write(to: URL(fileURLWithPath: path))
+      try MessageAttachmentTests.png.write(to: URL(fileURLWithPath: path))
       return NSURL(fileURLWithPath: path)
     }
 
@@ -300,7 +300,7 @@ enum TerminalDropTests {
       try #require(source.calls.count == 1)
 
       view.acceptsDrops = false
-      source.fulfill(0, "shot.png", DropSelfTest.png)
+      source.fulfill(0, "shot.png", MessageAttachmentTests.png)
       await TerminalDropTests.drainMainQueue()
 
       #expect(pasted.isEmpty)
@@ -430,7 +430,7 @@ enum TerminalDropTests {
 
       #expect(drop(boards.board([boards.promise(name)])))
       try #require(source.calls.count == 1)
-      source.fulfill(0, name, DropSelfTest.png)
+      source.fulfill(0, name, MessageAttachmentTests.png)
       await waitForPaste()
 
       let received = source.calls[0].folder
@@ -445,7 +445,7 @@ enum TerminalDropTests {
     @Test func aPromisedImageStaysAfterThePaste() async throws {
       #expect(drop(boards.board([boards.promise("shot.png")])))
       try #require(source.calls.count == 1)
-      source.fulfill(0, "shot.png", DropSelfTest.png)
+      source.fulfill(0, "shot.png", MessageAttachmentTests.png)
       await waitForPaste()
       await TerminalDropTests.drainMainQueue()
 
@@ -455,8 +455,8 @@ enum TerminalDropTests {
     @Test func promisedImagesPasteInTheOrderOfTheDragWhateverOrderTheyArrive() async throws {
       #expect(drop(boards.board([boards.promise("2.png"), boards.promise("1.png")])))
       try #require(source.calls.count == 2)
-      source.fulfill(1, "1.png", DropSelfTest.png)
-      source.fulfill(0, "2.png", DropSelfTest.png)
+      source.fulfill(1, "1.png", MessageAttachmentTests.png)
+      source.fulfill(0, "2.png", MessageAttachmentTests.png)
       await waitForPaste()
 
       #expect(pasted == ["\(source.calls[0].folder.path)/2.png \(source.calls[1].folder.path)/1.png "])
@@ -465,8 +465,9 @@ enum TerminalDropTests {
     @Test func aFailedPromisePastesOnlyTheImagesThatArrived() async throws {
       #expect(drop(boards.board([boards.promise("broken.png"), boards.promise("shot.png")])))
       try #require(source.calls.count == 2)
-      source.fulfill(0, "broken.png", DropSelfTest.png.prefix(16), error: MessageAttachmentTests.PromiseFailed())
-      source.fulfill(1, "shot.png", DropSelfTest.png)
+      source.fulfill(
+        0, "broken.png", MessageAttachmentTests.png.prefix(16), error: MessageAttachmentTests.PromiseFailed())
+      source.fulfill(1, "shot.png", MessageAttachmentTests.png)
       await waitForPaste()
 
       #expect(pasted == ["\(source.calls[1].folder.path)/shot.png "])
@@ -477,8 +478,9 @@ enum TerminalDropTests {
     @Test func aFailedPromiseLeavesNoPartialFile() async throws {
       #expect(drop(boards.board([boards.promise("partial.png"), boards.promise("shot.png")])))
       try #require(source.calls.count == 2)
-      source.fulfill(0, "partial.png", DropSelfTest.png.prefix(16), error: MessageAttachmentTests.PromiseFailed())
-      source.fulfill(1, "shot.png", DropSelfTest.png)
+      source.fulfill(
+        0, "partial.png", MessageAttachmentTests.png.prefix(16), error: MessageAttachmentTests.PromiseFailed())
+      source.fulfill(1, "shot.png", MessageAttachmentTests.png)
       await waitForPaste()
       await TerminalDropTests.drainMainQueue()
 
@@ -495,8 +497,8 @@ enum TerminalDropTests {
       try #require(source.calls.count == 2)
       let received = source.calls[0].folder
       let named = received.appendingPathComponent(name).path
-      source.fulfill(1, "shot.png", DropSelfTest.png)
-      source.fulfill(0, name, DropSelfTest.png.prefix(16), error: MessageAttachmentTests.PromiseFailed())
+      source.fulfill(1, "shot.png", MessageAttachmentTests.png)
+      source.fulfill(0, name, MessageAttachmentTests.png.prefix(16), error: MessageAttachmentTests.PromiseFailed())
       try #require(FileManager.default.fileExists(atPath: named))
       await waitForPaste()
       await TerminalDropTests.drainMainQueue()
@@ -510,7 +512,7 @@ enum TerminalDropTests {
     @Test func aFailedPromisePastesAndKeepsTheFileThatAnotherPromiseReceivedAndBeeps() async throws {
       #expect(drop(boards.board([boards.promise("broken.png"), boards.promise("shot.png")])))
       try #require(source.calls.count == 2)
-      source.fulfill(1, "shot.png", DropSelfTest.png)
+      source.fulfill(1, "shot.png", MessageAttachmentTests.png)
       source.fulfill(0, "shot.png", nil, error: MessageAttachmentTests.PromiseFailed())
       await waitForPaste()
       await TerminalDropTests.drainMainQueue()
@@ -525,7 +527,7 @@ enum TerminalDropTests {
     @Test func aFailedPromiseKeepsTheFileThatAnotherPromiseReceivedUnderAnotherPath() async throws {
       #expect(drop(boards.board([boards.promise("broken.png"), boards.promise("shot.png")])))
       try #require(source.calls.count == 2)
-      source.fulfill(1, "shot.png", DropSelfTest.png)
+      source.fulfill(1, "shot.png", MessageAttachmentTests.png)
       source.fulfill(0, "./shot.png", nil, error: MessageAttachmentTests.PromiseFailed())
       await waitForPaste()
       await TerminalDropTests.drainMainQueue()
@@ -550,7 +552,7 @@ enum TerminalDropTests {
     @Test func aDropOfAPromiseAndTextPastesTheReceivedPath() async throws {
       #expect(drop(boards.board([boards.promise("shot.png"), "look at this" as NSString])))
       try #require(source.calls.count == 1)
-      source.fulfill(0, "shot.png", DropSelfTest.png)
+      source.fulfill(0, "shot.png", MessageAttachmentTests.png)
       await waitForPaste()
 
       #expect(pasted == ["\(source.calls[0].folder.path)/shot.png "])
@@ -562,7 +564,7 @@ enum TerminalDropTests {
 
       #expect(drop(boards.board([boards.promise(name)])))
       try #require(source.calls.count == 1)
-      source.fulfill(0, name, DropSelfTest.png)
+      source.fulfill(0, name, MessageAttachmentTests.png)
       await TerminalDropTests.drainMainQueue()
 
       #expect(pasted.isEmpty)

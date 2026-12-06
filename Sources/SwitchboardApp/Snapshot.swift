@@ -4,7 +4,7 @@ import SwiftUI
 import SwitchboardCore
 
 /// Hooks for scripted checks of the GUI. SB_SELECT selects a session when the
-/// app starts, SB_INBOX focuses a session's item in the Inbox, SB_ISSUES starts on the Issues view, SB_ISSUES=backlog-hidden also turns on Hide Backlog, SB_SETTINGS=<general|issues|selfDriving|advanced> opens the Settings window at that tab once sbd lists the sessions, SB_LOOPS starts on the Loops view, SB_SELF_DRIVING starts on the Self-driving view once sbd's `selfdriving` answer shows it, SB_BOARD_CLICK starts on the Board and opens that session's card after 2 seconds, SB_BOARD_SELECT=<id,id> starts on the Board and selects those cards once sbd lists the sessions, SB_JUMP then runs Next Needing You (⌘J) after 3, SB_SHEET=import opens the import sheet, SB_SHEET=new opens the New Session sheet, SB_SHEET_GROUP=<name or id> opens it instead with that group chosen once sessions are listed, SB_REPO_PICKER=open then opens its repository picker once the repositories are read, SB_SHEET=search opens the search panel once sessions are listed, SB_SHEET=loop opens New Loop… once sessions are listed, SB_SEARCH=<query> types that query into the panel, SB_DETAILS opens each card's Details, SB_HOVER=<id> starts on the Board, scrolls to that session's card once the Board lists it, and opens the card's hover card a second after the card appears, because the hover card otherwise opens only on a real hover, SB_HOVER_REF=<owner/name#N> opens the reference card on the first text that names that reference a second after the text appears, and SB_HOVER_REF=<session id> opens the session card on the first text that names that session by its id or links to its id link, SB_ACCOUNTS=open opens the account menu once the accounts and their usage are read, SB_ACCOUNTS_CHOOSE=<name> then chooses that account a second later, SB_ACCOUNTS_MOVE=1 instead presses the menu's Move button, SB_ACCOUNTS_CONFIRM=new-only or move then answers the switch's dialog 2 seconds after that, SB_ACCOUNT_MOVE=<session id>:<account name> asks to move that session to that account once both are listed, which shows the move's confirmation when it asks one, SB_GROUP_ACCOUNT=<group name or id>:<account name> sets that group's account the way the group's lane menu does once both are listed, and sets nothing when the change would move sessions, SB_ORG_FILTER=<org,org> starts the app with that org filter, where `(local)` names the sessions with no GitHub remote, SB_ORGS=open opens the org filter's menu once sbd lists the sessions, SB_HISTORY=<place,place> goes to each place in turn once sbd lists the sessions, where a place is a session id, `inbox`, `board`, `issues`, `loops`, or `selfdriving`, SB_HISTORY_BACK=<n> then goes back n times, SB_HISTORY_MENU=open then opens Recent Places, and SB_QUIT_FILE=<path> quits the app (⌘Q) once that file exists. SB_SNAPSHOT names a
+/// app starts, SB_INBOX focuses a session's item in the Inbox, SB_ISSUES starts on the Issues view, SB_ISSUES=backlog-hidden also turns on Hide Backlog, SB_SETTINGS=<general|issues|selfDriving|advanced> opens the Settings window at that tab once sbd lists the sessions, SB_LOOPS starts on the Loops view, SB_SELF_DRIVING starts on the Self-driving view once sbd's `selfdriving` answer shows it, SB_BOARD_CLICK starts on the Board and opens that session's card after 2 seconds, SB_BOARD_SELECT=<id,id> starts on the Board and selects those cards once sbd lists the sessions, SB_JUMP then runs Next Needing You (⌘J) after 3, SB_SHEET=import opens the import sheet, SB_SHEET=new opens the New Session sheet, SB_SHEET_GROUP=<name or id> opens it instead with that group chosen once sessions are listed, SB_REPO_PICKER=open then opens its repository picker once the repositories are read, SB_SHEET=search opens the search panel once sessions are listed, SB_SHEET=loop opens New Loop… once sessions are listed, SB_SEARCH=<query> types that query into the panel, SB_DETAILS opens each card's Details, SB_HOVER=<id> starts on the Board, scrolls to that session's card once the Board lists it, and opens the card's hover card a second after the card appears, because the hover card otherwise opens only on a real hover, SB_HOVER_REF=<owner/name#N> opens the reference card on the first text that names that reference a second after the text appears, and SB_HOVER_REF=<session id> opens the session card on the first text that names that session by its id or links to its id link, SB_ACCOUNTS=open opens the account menu once the accounts and their usage are read, SB_ACCOUNTS_CHOOSE=<name> then chooses that account a second later, SB_ACCOUNTS_MOVE=1 instead presses the menu's Move button, SB_ACCOUNTS_CONFIRM=new-only or move then answers the switch's dialog 2 seconds after that, SB_ACCOUNT_MOVE=<session id>:<account name> asks to move that session to that account once both are listed, which shows the move's confirmation when it asks one, SB_GROUP_ACCOUNT=<group name or id>:<account name> sets that group's account the way the group's lane menu does once both are listed, and sets nothing when the change would move sessions, SB_ORG_FILTER=<org,org> starts the app with that org filter, where `(local)` names the sessions with no GitHub remote, SB_ORGS=open opens the org filter's menu once sbd lists the sessions, SB_HISTORY=<place,place> goes to each place in turn once sbd lists the sessions, where a place is a session id, `inbox`, `board`, `issues`, `loops`, or `selfdriving`, SB_HISTORY_BACK=<n> then goes back n times, SB_HISTORY_MENU=open then opens Recent Places, and SB_QUIT_FILE=<path> quits the app (⌘Q) once that file exists. Only a debug build reads SB_SEARCH, SB_ACCOUNTS_CHOOSE, SB_ACCOUNTS_MOVE, SB_ACCOUNTS_CONFIRM, SB_ACCOUNT_MOVE, SB_GROUP_ACCOUNT, and the self-tests' variables, because each one acts as the user would. A session can start the installed app with any environment. SB_SNAPSHOT names a
 /// PNG file that the app draws its windows into after SB_SNAPSHOT_DELAY
 /// seconds (default 3): the main window with its toolbar, and any sheet or
 /// popover in front of it. The app draws the windows itself, so this needs no
@@ -29,7 +29,11 @@ enum Snapshot {
     if let ref = GitHubRef(parsing: value) { return Referent.github(ref).key }
     return SessionID.isValid(value) ? Referent.session(.id(value)).key : nil
   }
-  static let searchQuery = ProcessInfo.processInfo.environment["SB_SEARCH"]
+  #if DEBUG
+    static let searchQuery = ProcessInfo.processInfo.environment["SB_SEARCH"]
+  #else
+    static let searchQuery: String? = nil
+  #endif
 
   static func start(_ model: BoardModel) {
     let env = ProcessInfo.processInfo.environment
@@ -81,9 +85,13 @@ enum Snapshot {
     if env["SB_SHEET"] == "search" { openSearch(model) }
     if env["SB_SHEET"] == "loop" { whenListed(model) { model.loopEditor = .new } }
     if env["SB_ACCOUNTS"] == "open" {
-      openAccounts(
-        model, choose: env["SB_ACCOUNTS_CHOOSE"], move: env["SB_ACCOUNTS_MOVE"] != nil,
-        confirm: env["SB_ACCOUNTS_CONFIRM"])
+      #if DEBUG
+        openAccounts(
+          model, choose: env["SB_ACCOUNTS_CHOOSE"], move: env["SB_ACCOUNTS_MOVE"] != nil,
+          confirm: env["SB_ACCOUNTS_CONFIRM"])
+      #else
+        openAccounts(model, choose: nil, move: false, confirm: nil)
+      #endif
     }
     if env["SB_ORGS"] == "open" {
       whenListed(model) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { model.showingFilter = true } }
@@ -93,25 +101,27 @@ enum Snapshot {
         places.split(separator: ",").map(String.init), model, back: Int(env["SB_HISTORY_BACK"] ?? "") ?? 0,
         openList: env["SB_HISTORY_MENU"] == "open")
     }
-    if let spec = env["SB_ACCOUNT_MOVE"], let colon = spec.lastIndex(of: ":") {
-      requestAccountMove(model, id: String(spec[..<colon]), account: String(spec[spec.index(after: colon)...]))
-    }
-    if let spec = env["SB_GROUP_ACCOUNT"], let colon = spec.lastIndex(of: ":") {
-      requestGroupAccount(model, group: String(spec[..<colon]), account: String(spec[spec.index(after: colon)...]))
-    }
     if let path = env["SB_QUIT_FILE"] {
       Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
         if FileManager.default.fileExists(atPath: path) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
       }
     }
-    TerminalSelfTest.start(model)
-    DraftSelfTest.start(model)
-    ShellSelfTest.start(model)
-    DropSelfTest.start(model)
-    DropSelfTest.startTerminalDrop(model)
-    KeySelfTest.start(model)
-    SlashSelfTest.start(model)
-    WakeSelfTest.start(model)
+    #if DEBUG
+      if let spec = env["SB_ACCOUNT_MOVE"], let colon = spec.lastIndex(of: ":") {
+        requestAccountMove(model, id: String(spec[..<colon]), account: String(spec[spec.index(after: colon)...]))
+      }
+      if let spec = env["SB_GROUP_ACCOUNT"], let colon = spec.lastIndex(of: ":") {
+        requestGroupAccount(model, group: String(spec[..<colon]), account: String(spec[spec.index(after: colon)...]))
+      }
+      TerminalSelfTest.start(model)
+      DraftSelfTest.start(model)
+      ShellSelfTest.start(model)
+      DropSelfTest.start(model)
+      DropSelfTest.startTerminalDrop(model)
+      KeySelfTest.start(model)
+      SlashSelfTest.start(model)
+      WakeSelfTest.start(model)
+    #endif
     guard let path = env["SB_SNAPSHOT"] else { return }
     NSApp.appearance = NSAppearance(named: env["SB_SNAPSHOT_APPEARANCE"] == "dark" ? .darkAqua : .aqua)
     let delay = Double(env["SB_SNAPSHOT_DELAY"] ?? "3") ?? 3
@@ -189,21 +199,23 @@ enum Snapshot {
     }
   }
 
-  /// The move needs the session and the accounts, so the hook waits for both.
-  private static func requestAccountMove(_ model: BoardModel, id: String, account name: String) {
-    let account = { model.accounts.first { $0.name == name } }
-    when({ model.summary(id) != nil && account() != nil }) {
-      if let account = account() { model.requestAccountMove(id, to: account.folder) }
+  #if DEBUG
+    /// The move needs the session and the accounts, so the hook waits for both.
+    private static func requestAccountMove(_ model: BoardModel, id: String, account name: String) {
+      let account = { model.accounts.first { $0.name == name } }
+      when({ model.summary(id) != nil && account() != nil }) {
+        if let account = account() { model.requestAccountMove(id, to: account.folder) }
+      }
     }
-  }
 
-  private static func requestGroupAccount(_ model: BoardModel, group ref: String, account name: String) {
-    let group = { model.groups.first { $0.id == ref || $0.name == ref } }
-    let account = { model.accounts.first { $0.name == name } }
-    when({ group() != nil && account() != nil }) {
-      if let group = group(), let account = account() { model.requestGroupAccount(group.id, account.folder) }
+    private static func requestGroupAccount(_ model: BoardModel, group ref: String, account name: String) {
+      let group = { model.groups.first { $0.id == ref || $0.name == ref } }
+      let account = { model.accounts.first { $0.name == name } }
+      when({ group() != nil && account() != nil }) {
+        if let group = group(), let account = account() { model.requestGroupAccount(group.id, account.folder) }
+      }
     }
-  }
+  #endif
 
   /// The size that `<width>x<height>` names, or nil when the text is not one.
   nonisolated static func contentSize(_ text: String) -> NSSize? {

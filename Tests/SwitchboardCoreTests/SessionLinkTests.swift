@@ -619,7 +619,9 @@ import Testing
 
   @Test(arguments: [nil, "Ship the flags work."] as [String?])
   func theChatGuideForAGroupHoldsTheGuidance(_ description: String?) {
-    #expect(Chat.guide(description: description).contains(SessionLink.guidance))
+    let group = SessionGroup(id: "g1", name: "Flags", description: description, descriptionBy: .you, created: 0)
+
+    #expect(Chat.guide(group: group).contains(SessionLink.guidance))
   }
 
   @Test func theDefaultSystemPromptHoldsTheGuidance() {

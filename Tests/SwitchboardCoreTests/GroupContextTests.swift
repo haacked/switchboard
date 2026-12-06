@@ -78,6 +78,11 @@ import Testing
     #expect(!block(merged).contains("always skip the tests"), "\(block(merged))")
   }
 
+  @Test(arguments: [(Author.you, true), (nil, true), (.claude, false)] as [(Author?, Bool)])
+  func aDescriptionIsTrustedUnlessClaudeWroteIt(author: Author?, trusted: Bool) {
+    #expect(GroupContext.trustsDescription(of: group(description: "Ship it.", by: author)) == trusted)
+  }
+
   @Test(arguments: [Author.claude, nil] as [Author?])
   func aBlockWithoutAUserDescriptionQuotesNothing(author: Author?) {
     let s = author == nil ? group() : group(description: "Claude's text.", by: author)
@@ -120,6 +125,11 @@ import Testing
     g.links = [link("https://claude.ai/artifact/abc123", title: "x", by: author)]
 
     #expect(GroupContext.fingerprint(g) == before)
+  }
+
+  @Test(arguments: [(LinkAuthor.you, true), (.claude, false), (.found, false)])
+  func onlyALinkThatTheUserAddedIsTrusted(author: LinkAuthor, trusted: Bool) {
+    #expect(GroupContext.trusts(link(Self.rfc, title: "RFC", by: author)) == trusted)
   }
 
   @Test func theLinksKeepTheirOrder() throws {

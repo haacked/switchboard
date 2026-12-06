@@ -44,6 +44,9 @@ enum SourceAudit {
   /// `Service+ScheduleRuns.swift` stops orphaned script and headless runs. sbd refuses those runs for a session on a
   /// host, so every run is on this Mac.
   static let scheduleRunsFile = "\(service)Service+ScheduleRuns.swift"
+  /// `Service+AppCaller.swift` resolves the paths of the app and of a client on this Mac's socket, which a host
+  /// never reaches.
+  static let appCallerFile = "\(service)Service+AppCaller.swift"
 
   /// The files of `sb` that may read stdin. The box's `sb` sends stdin through the `cli` request only for `summary
   /// set`, so a command in any other file would read an empty stdin on a host. `main.swift` reads a hook's payload,
@@ -76,7 +79,7 @@ enum SourceAudit {
     Rule(
       "ProcessTable.readLocal(", #"(?<![A-Za-z0-9_])readLocal(?![A-Za-z0-9_])"#, under: service,
       allowed: local.union([scheduleRunsFile])),
-    Rule("realPath(", bare + #"realPath\("#, under: service, allowed: local.union([folderUsersFile])),
+    Rule("realPath(", bare + #"realPath\("#, under: service, allowed: local.union([folderUsersFile, appCallerFile])),
     Rule("snapshot.panes", bare + #"snapshot\.panes\b"#, under: service, allowed: snapshotReaders),
     Rule("snapshot.claudePids", bare + #"snapshot\.claudePids\b"#, under: service, allowed: snapshotReaders),
     Rule("snapshot.processes", bare + #"snapshot\.processes\b"#, under: service, allowed: snapshotReaders),

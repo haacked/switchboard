@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 
@@ -135,6 +136,35 @@ import Testing
 
     #expect(r.timedOut)
     #expect(kill(pid, 0) != 0, "yes still runs")
+  }
+
+  /// `exec` keeps the ignored SIGTERM, so only SIGKILL ends `sleep`.
+  @Test(.timeLimit(.minutes(1))) func aProgramThatIgnoresSIGTERMEndsBySIGKILL() throws {
+    let start = Date()
+    let r = try runCommand("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 30"], timeout: 0.3)
+
+    #expect(Date().timeIntervalSince(start) < 0.3 + 3 * killGrace + 2)
+    #expect(r.timedOut)
+    #expect(r.status == SIGKILL)
+  }
+
+  /// No signal reaches `sleep` here, as none ends a program in uninterruptible sleep before its system call returns.
+  /// `runCommand` returns without reading the status of a program that still runs, which would end this process.
+  @Test(.timeLimit(.minutes(1))) func aProgramThatNoSignalEndsDoesNotHoldTheCaller() throws {
+    let signalled = OSAllocatedUnfairLock<[Int32]>(initialState: [])
+    let pid = OSAllocatedUnfairLock<pid_t?>(initialState: nil)
+    let start = Date()
+    let r = try runCommand("/bin/sleep", ["30"], env: nil, input: nil, timeout: 0.3, cwd: nil) { p, s in
+      pid.withLock { $0 = p }
+      signalled.withLock { $0.append(s) }
+    }
+    let elapsed = Date().timeIntervalSince(start)
+    if let p = pid.withLock({ $0 }) { kill(p, SIGKILL) }
+
+    #expect(elapsed < 0.3 + 3 * killGrace + 2)
+    #expect(signalled.withLock { $0 } == [SIGTERM, SIGKILL])
+    #expect(r.timedOut)
+    #expect(r.status == CommandResult.unfinished)
   }
 
   @Test func aProgramThatFinishesInTimeIsNotTimedOut() throws {

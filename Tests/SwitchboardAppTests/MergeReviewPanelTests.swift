@@ -282,3 +282,467 @@ private func approval(atHead: Bool?, commitsSince: Int? = nil, url: String? = ni
     #expect(MergeReviewPanel.accessibilityLabel(amber) != MergeReviewPanel.accessibilityLabel(green))
   }
 }
+
+// MARK: - Review comment flow (#623)
+
+private let threadsPRURL = "https://github.com/PostHog/charts/pull/18303"
+
+/// The session's call on the thread whose root is `root` on PostHog/charts#18303.
+private func reviewCall(_ root: Int64, legit: Bool, reason: String = "It names a real bug.") -> ReviewCall {
+  ReviewCall(
+    target: ReplyTarget(repo: "PostHog/charts", pr: 18303, kind: .reviewComment, id: root),
+    url: "\(threadsPRURL)#discussion_r\(root)", verdict: .init(legit: legit, reason: reason))
+}
+
+/// A ready reply target in the thread whose root is `root` on PostHog/charts#18303.
+private func threadTarget(_ root: Int64) -> ResolvedTarget {
+  ResolvedTarget(
+    target: ReplyTarget(repo: "PostHog/charts", pr: 18303, kind: .reviewComment, id: root), root: root, author: "ann",
+    path: "a.swift", line: 12, excerpt: "Why not use a guard?", url: "\(threadsPRURL)#discussion_r\(root)")
+}
+
+/// The Ready to merge item that sbd's rule gives for PostHog/charts#18303 showing `threads`, with `calls` and a
+/// ready draft in each thread whose root `drafted` names. `open` is GitHub's count of open threads.
+private func threadsItem(
+  _ threads: [MergeDetails.ThreadDetail], calls: [ReviewCall] = [], drafted: [Int64] = [], open: Int? = nil,
+  method: MergeMethod = .merge, ref: String = "summary:1"
+) -> TriageItem {
+  let open = open ?? threads.count
+  var pr = reviewedPR(
+    details: MergeDetails(threads: open, threadsRead: open, openThreads: open, threadDetails: threads), method: method)
+  if method == .unknown { pr.trunkConfig = nil }
+  var facts = SessionFacts()
+  facts.pr = pr
+  var item = Triage.item(facts, Attention.readyToMerge(pr, facts), kind: .work)!
+  item.ref = ref
+  item.drafts = drafted.enumerated().map {
+    targetedDraft(.ready(threadTarget($1)), number: $0 + 1, replyTo: "\(threadsPRURL)#discussion_r\($1)")
+  }
+  item.review?.attach(drafts: item.drafts, repo: "PostHog/charts", number: 18303)
+  item.review?.attach(calls: calls, repo: "PostHog/charts", number: 18303)
+  return item
+}
+
+/// Three covered threads: 1001 legit, 1002 not legit, and 1003 without a call.
+private func threeThreadsItem(drafted: [Int64] = [], extra: [Int64] = []) -> TriageItem {
+  threadsItem(
+    ([1001, 1002, 1003] + extra).map { reviewThread($0) },
+    calls: [reviewCall(1001, legit: true), reviewCall(1002, legit: false)], drafted: drafted)
+}
+
+private func coveredIDs(_ item: TriageItem) -> Set<Int64> {
+  item.review?.coveredIDs ?? []
+}
+
+/// The panel's checkboxes: they start at the legit threads and belong to the item on screen.
+@Suite struct MergeReviewPanelThreadPicks {
+  @Test func picksStartAtTheLegitThreads() {
+    let item = threeThreadsItem()
+
+    #expect(ThreadPicks().on(item).ids == [1001])
+  }
+
+  @Test func picksStartAtTheReviewsDefaultPicks() throws {
+    let item = threeThreadsItem()
+
+    #expect(ThreadPicks().on(item).ids == (try #require(item.review)).defaultPicks)
+  }
+
+  @Test func picksStartEmptyWithoutCalls() {
+    let item = threadsItem([reviewThread(1001), reviewThread(1002)])
+
+    #expect(ThreadPicks().on(item).ids.isEmpty)
+  }
+
+  @Test func aCheckedThreadStaysCheckedOnTheSameItem() {
+    let item = threeThreadsItem()
+    var picks = ThreadPicks().on(item)
+
+    picks.toggle(1002)
+
+    #expect(picks.on(item).ids == [1001, 1002])
+  }
+
+  @Test func anUncheckedLegitThreadStaysUncheckedOnTheSameItem() {
+    let item = threeThreadsItem()
+    var picks = ThreadPicks().on(item)
+
+    picks.toggle(1001)
+
+    #expect(picks.on(item).ids.isEmpty)
+  }
+
+  /// A thread that takes a draft leaves the covered set without a new ref, because the draft can resolve later.
+  @Test func aThreadThatTakesADraftKeepsThePicksOnTheOtherThreads() throws {
+    var picks = ThreadPicks().on(threeThreadsItem())
+    picks.toggle(1003)
+    let drafted = threeThreadsItem(drafted: [1002])
+    try #require(coveredIDs(drafted) == [1001, 1003])
+
+    let next = picks.on(drafted)
+
+    #expect(next.ids == [1001, 1003])
+  }
+
+  /// A poll can add a thread without a new ref. A legit thread that the user unchecked stays unchecked, and the new
+  /// thread starts checked when its call is legit.
+  @Test func aNewCoveredThreadKeepsTheUsersPicks() throws {
+    var picks = ThreadPicks().on(threeThreadsItem())
+    picks.toggle(1001)
+    let grown = threadsItem(
+      [1001, 1002, 1003, 1004].map { reviewThread($0) },
+      calls: [reviewCall(1001, legit: true), reviewCall(1002, legit: false), reviewCall(1004, legit: true)])
+    try #require(coveredIDs(grown) == [1001, 1002, 1003, 1004])
+
+    let next = picks.on(grown)
+
+    #expect(next.ids == [1004])
+  }
+
+  /// Address sends the picks to sbd. sbd refuses an id that is not covered.
+  @Test(arguments: [Int64(9999), 1003])
+  func thePicksStayInsideTheCoveredSet(_ id: Int64) {
+    let item = threadsItem(
+      [reviewThread(1001), reviewThread(1002), reviewThread(1003, replied: true)],
+      calls: [reviewCall(1001, legit: true), reviewCall(1003, legit: true)])
+    var picks = ThreadPicks().on(item)
+
+    picks.toggle(id)
+
+    #expect(picks.on(item).ids.isSubset(of: coveredIDs(item)))
+  }
+
+  /// The call on a replied thread is legit, but the thread is not covered, so it starts unchecked.
+  @Test func aRepliedLegitThreadIsNotPicked() {
+    let item = threadsItem(
+      [reviewThread(1001, replied: true), reviewThread(1002)], calls: [reviewCall(1001, legit: true)])
+
+    #expect(ThreadPicks().on(item).ids.isEmpty)
+  }
+}
+
+/// The line under the threads that previews what Address does.
+@Suite struct MergeReviewPanelAddressPreview {
+  @Test func twoOfThreeCheckedFixTwoAndDeclineOne() throws {
+    let item = threeThreadsItem()
+    var picks = ThreadPicks().on(item)
+    picks.toggle(1003)
+
+    #expect(picks.preview(in: try #require(item.review)) == "Fixes 2, drafts a decline for 1")
+  }
+
+  @Test func everyThreadCheckedDeclinesNone() throws {
+    let item = threeThreadsItem()
+    var picks = ThreadPicks().on(item)
+    picks.toggle(1002)
+    picks.toggle(1003)
+
+    let preview = picks.preview(in: try #require(item.review))
+
+    #expect(preview.contains("Fixes 3"))
+    #expect(!preview.contains("decline"))
+  }
+
+  @Test func noThreadCheckedFixesNone() throws {
+    let item = threeThreadsItem()
+    var picks = ThreadPicks().on(item)
+    picks.toggle(1001)
+
+    let preview = picks.preview(in: try #require(item.review))
+
+    #expect(preview.contains("decline for 3"))
+    #expect(!preview.contains("Fixes"))
+  }
+
+  /// A pick that names no covered thread is no fix.
+  @Test func aPickOutsideTheCoveredSetIsNotCounted() throws {
+    let item = threadsItem([reviewThread(1001), reviewThread(1002)])
+    var picks = ThreadPicks().on(item)
+    picks.toggle(1001)
+    picks.toggle(9999)
+
+    #expect(picks.preview(in: try #require(item.review)) == "Fixes 1, drafts a decline for 1")
+  }
+}
+
+@Suite struct MergeReviewPanelThreadsSection {
+  // MARK: The buttons run the item's options
+
+  @Test(
+    arguments: [MergeMethod.merge, .mergeQueue, .trunk, .unknown], [TriageAction.evaluateThreads, .addressThreads])
+  func eachButtonRunsTheItemsOptionAtItsIndex(_ method: MergeMethod, _ action: TriageAction) throws {
+    let item = threadsItem([reviewThread(1001)], method: method)
+    let index = try #require(item.options.firstIndex { $0.action == action })
+
+    #expect(ThreadsSection.optionIndex(action, in: item) == index)
+  }
+
+  /// The merge option is absent when sbd can't tell how the repository merges, so the review options move up.
+  @Test func withoutAMergeOptionTheButtonsStillFindTheirOptions() throws {
+    let item = threadsItem([reviewThread(1001)], method: .unknown)
+    try #require(!item.options.contains { $0.action == .merge })
+
+    #expect(ThreadsSection.optionIndex(.evaluateThreads, in: item) == 1)
+    #expect(ThreadsSection.optionIndex(.addressThreads, in: item) == 2)
+  }
+
+  /// sbd refuses Address when a covered thread is missing from `seen`, so a thread that a poll added after the panel
+  /// drew gets no decline draft that the user never saw.
+  @Test func addressPassesTheCheckedThreadsAndTheCoveredThreadsThatThePanelShows() throws {
+    let item = threadsItem(
+      [reviewThread(1001), reviewThread(1002), reviewThread(1003), reviewThread(1004, replied: true)],
+      calls: [reviewCall(1001, legit: true)])
+    var picks = ThreadPicks().on(item)
+    picks.toggle(1003)
+    let index = try #require(ThreadsSection.optionIndex(.addressThreads, in: item))
+
+    let choice = ThreadsSection.choice(index, in: item, review: try #require(item.review), picks: picks)
+
+    #expect(
+      choice
+        == ThreadsSection.Choice(
+          number: index + 1, action: .addressThreads, label: "Address review comments", threads: [1001, 1003],
+          seen: [1001, 1002, 1003]))
+  }
+
+  /// An empty pick is the user's choice to fix nothing, which differs from a missing one.
+  @Test func addressPassesAnEmptyPickWhenEveryThreadIsUnchecked() throws {
+    let item = threadsItem([reviewThread(1001)], calls: [reviewCall(1001, legit: true)])
+    var picks = ThreadPicks().on(item)
+    picks.toggle(1001)
+    let index = try #require(ThreadsSection.optionIndex(.addressThreads, in: item))
+
+    let choice = ThreadsSection.choice(index, in: item, review: try #require(item.review), picks: picks)
+
+    #expect(choice.threads == [])
+    #expect(choice.seen == [1001])
+  }
+
+  @Test func evaluatePassesNeitherThreadsNorTheShownThreads() throws {
+    let item = threeThreadsItem()
+    let index = try #require(ThreadsSection.optionIndex(.evaluateThreads, in: item))
+
+    let choice = ThreadsSection.choice(
+      index, in: item, review: try #require(item.review), picks: ThreadPicks().on(item))
+
+    #expect(
+      choice
+        == ThreadsSection.Choice(
+          number: index + 1, action: .evaluateThreads, label: "Evaluate review comments", threads: nil, seen: nil))
+  }
+
+  @Test(arguments: [TriageAction.evaluateThreads, .addressThreads])
+  func anItemWithoutCoveredThreadsShowsNoButton(_ action: TriageAction) {
+    let item = threadsItem([reviewThread(1001, replied: true)])
+
+    #expect(ThreadsSection.optionIndex(action, in: item) == nil)
+  }
+
+  // MARK: Badges
+
+  @Test func aLegitCallShowsALegitBadge() {
+    #expect(ThreadsSection.badgeText(ReviewCall.Verdict(legit: true, reason: "A real bug.")) == "Legit")
+  }
+
+  @Test func aNotLegitCallShowsANotLegitBadge() {
+    #expect(ThreadsSection.badgeText(ReviewCall.Verdict(legit: false, reason: "Style only.")) == "Not legit")
+  }
+
+  @Test func aThreadWithoutACallShowsNoBadge() {
+    #expect(ThreadsSection.badgeText(nil) == nil)
+  }
+
+  // MARK: VoiceOver
+
+  private func thread(call: ReviewCall.Verdict?) -> MergeReview.Thread {
+    var thread = MergeReview.Thread(reviewThread(1001, path: "a.swift", line: 12, author: "ann"))
+    thread.call = call
+    return thread
+  }
+
+  @Test(arguments: [nil, ReviewCall.Verdict(legit: true, reason: "A real bug.")])
+  func aCheckboxNamesTheThreadsPlaceAndAuthor(_ call: ReviewCall.Verdict?) {
+    let label = ThreadsSection.checkboxLabel(thread(call: call))
+
+    #expect(label.contains("a.swift:12"))
+    #expect(label.contains("ann"))
+  }
+
+  @Test func aLegitCheckboxSaysLegit() {
+    let label = ThreadsSection.checkboxLabel(thread(call: .init(legit: true, reason: "A real bug."))).lowercased()
+
+    #expect(label.contains("legit"))
+    #expect(!label.contains("not legit"))
+  }
+
+  @Test func aNotLegitCheckboxSaysNotLegit() {
+    let label = ThreadsSection.checkboxLabel(thread(call: .init(legit: false, reason: "Style only."))).lowercased()
+
+    #expect(label.contains("not legit"))
+  }
+
+  /// VoiceOver can't see the badge's text, so two threads that differ only in their call read differently.
+  @Test func twoCallsOnTheSameThreadReadDifferently() {
+    let legit = ThreadsSection.checkboxLabel(thread(call: .init(legit: true, reason: "Same.")))
+    let notLegit = ThreadsSection.checkboxLabel(thread(call: .init(legit: false, reason: "Same.")))
+
+    #expect(legit != notLegit)
+  }
+
+  @Test func aCheckboxWithoutACallSaysNoCall() {
+    let label = ThreadsSection.checkboxLabel(thread(call: nil)).lowercased()
+
+    #expect(!label.contains("legit"))
+  }
+
+  // MARK: The row's start
+
+  /// A thread that the user replied to is not covered, so the row has no checkbox or button to show.
+  @Test func aRowWithoutCoveredThreadsCallsOrDraftsStartsClosed() throws {
+    let review = try #require(threadsItem([reviewThread(1001, replied: true)]).review)
+    try #require(review.covered.isEmpty)
+
+    #expect(!MergeReviewPanel.startsOpen(review, held: []))
+  }
+
+  /// The Action section leaves Evaluate and Address to the row, so a covered thread opens it to show them.
+  @Test func aRowWithACoveredThreadStartsOpen() throws {
+    let review = try #require(threadsItem([reviewThread(1001)]).review)
+    try #require(!review.covered.isEmpty)
+
+    #expect(MergeReviewPanel.startsOpen(review, held: []))
+  }
+
+  @Test func aRowWithADraftStartsOpen() throws {
+    let item = threadsItem([reviewThread(1001)], drafted: [1001])
+    let review = try #require(item.review)
+    try #require(review.covered.isEmpty)
+
+    #expect(MergeReviewPanel.startsOpen(review, held: Set(review.draftNumbers)))
+  }
+
+  /// A replied thread is not covered, so only its call opens the row.
+  @Test(arguments: [true, false])
+  func aRowWithACallStartsOpen(_ legit: Bool) throws {
+    let item = threadsItem(
+      [reviewThread(1001, replied: true), reviewThread(1002, replied: true)], calls: [reviewCall(1002, legit: legit)])
+    let review = try #require(item.review)
+    try #require(review.covered.isEmpty)
+
+    #expect(MergeReviewPanel.startsOpen(review, held: []))
+  }
+
+  /// A call on a thread that the panel doesn't show attaches nowhere, so there is nothing to show.
+  @Test func aCallOnAnUnshownThreadLeavesTheRowClosed() throws {
+    let item = threadsItem([reviewThread(1001, replied: true)], calls: [reviewCall(4242, legit: true)])
+
+    #expect(!MergeReviewPanel.startsOpen(try #require(item.review), held: []))
+  }
+
+  // MARK: The row on the same ref
+
+  /// A rule item keeps its ref when a poll adds a thread at the same head, so only the change opens the row.
+  @Test func aThreadThatAPollAddsOpensTheRow() {
+    #expect(MergeReviewPanel.opensThreads(coveredIDs(threeThreadsItem()), coveredIDs(threeThreadsItem(extra: [1004]))))
+  }
+
+  @Test func aThreadThatLosesItsDraftOpensTheRow() throws {
+    let drafted = coveredIDs(threeThreadsItem(drafted: [1002]))
+    try #require(drafted == [1001, 1003])
+
+    #expect(MergeReviewPanel.opensThreads(drafted, coveredIDs(threeThreadsItem())))
+  }
+
+  /// The row closes only when the user closes it, so it stays as it is when a thread leaves the covered set.
+  @Test func aThreadThatTakesADraftLeavesTheRowAsItIs() {
+    #expect(
+      !MergeReviewPanel.opensThreads(coveredIDs(threeThreadsItem()), coveredIDs(threeThreadsItem(drafted: [1002]))))
+  }
+
+  @Test func theSameCoveredThreadsLeaveTheRowAsItIs() {
+    #expect(!MergeReviewPanel.opensThreads(coveredIDs(threeThreadsItem()), coveredIDs(threeThreadsItem())))
+  }
+
+  @Test func aCoveredSetSwapOpensTheRow() {
+    let first = coveredIDs(threadsItem([reviewThread(1001)]))
+    let next = coveredIDs(threadsItem([reviewThread(1002)]))
+
+    #expect(MergeReviewPanel.opensThreads(first, next))
+  }
+
+  @Test func aNewDraftOpensTheRowAndARemovedDraftDoesNot() {
+    #expect(MergeReviewPanel.opensThreads([1], [1, 2]))
+    #expect(!MergeReviewPanel.opensThreads([1, 2], [1]))
+  }
+
+  // MARK: Threads the panel doesn't show
+
+  /// The flow covers only the shown threads, so the panel says when the PR has more.
+  @Test func moreOpenThreadsThanShownAddANote() throws {
+    let shown = (1...MergeDetails.maxThreadDetails).map { reviewThread(Int64(1000 + $0)) }
+    let review = try #require(threadsItem(shown, open: shown.count + 2).review)
+    try #require(review.moreOpen)
+
+    #expect(review.threadsNote != nil)
+  }
+
+  @Test func everyOpenThreadShownAddsNoNote() throws {
+    let review = try #require(threadsItem([reviewThread(1001), reviewThread(1002)]).review)
+    try #require(!review.moreOpen)
+
+    #expect(review.threadsNote == nil)
+  }
+}
+
+/// The two buttons click the item's options through `BoardModel.choose`. sbd builds the text, so the app sends only
+/// which threads to fix.
+@MainActor
+@Suite struct MergeReviewPanelChoose {
+  @Test func addressSendsTheCheckedThreadsAsStrings() async throws {
+    let sent = await firstRequest {
+      $0.choose("s1", ref: "summary:1", option: 4, action: .addressThreads, threads: [1002, 1001])
+    }
+
+    #expect(sent.op == "choose")
+    let threads = try #require(sent.args["threads"]?.array)
+    #expect(Set(threads.compactMap(\.string)) == ["1001", "1002"])
+    #expect(threads.count == 2)
+  }
+
+  @Test func addressSendsTheItemsRefOptionAndAction() async {
+    let sent = await firstRequest {
+      $0.choose("s1", ref: "summary:1", option: 4, action: .addressThreads, threads: [1001])
+    }
+
+    #expect(sent.args["session"] == "s1")
+    #expect(sent.args["ref"] == "summary:1")
+    #expect(sent.args["option"] == "4")
+    #expect(sent.args["action"] == "addressThreads")
+  }
+
+  /// sbd fixes the legit threads when `threads` is missing, so an empty pick must still send the key.
+  @Test func addressWithNothingCheckedSendsAnEmptyList() async {
+    let sent = await firstRequest {
+      $0.choose("s1", ref: "summary:1", option: 4, action: .addressThreads, threads: [])
+    }
+
+    #expect(sent.args["threads"] == .array([]))
+  }
+
+  /// The session reads the threads with gh. A text from the app would reach it as the user's words.
+  @Test func addressSendsNoText() async {
+    let sent = await firstRequest {
+      $0.choose("s1", ref: "summary:1", option: 4, action: .addressThreads, threads: [1001])
+    }
+
+    #expect(Set(sent.args.keys) == ["session", "option", "ref", "action", "threads"])
+  }
+
+  @Test func evaluateSendsNoThreads() async {
+    let sent = await firstRequest {
+      $0.choose("s1", ref: "summary:1", option: 3, action: .evaluateThreads)
+    }
+
+    #expect(sent.args == ["session": "s1", "option": "3", "ref": "summary:1", "action": "evaluateThreads"])
+  }
+}

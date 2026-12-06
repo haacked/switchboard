@@ -362,15 +362,21 @@ extension Service {
     do { try stop(id, reason: "paused") } catch { logLine("can't stop paused \(id): \(error)") }
   }
 
-  private func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
+  func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
     guard !e.facts.hookSinceLaunch,
       // `closeTrust` puts the prompt back when a trust card is open.
       e.facts.trustCard == nil,
       let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
       !e.pending.contains(where: { $0.text == prompt })
     else { return }
+    // The held message keeps the author, `from`, and `runHere` of the prompt's own `sent` event.
+    let sent = sentEvent(id, eventId: e.launchSent, text: prompt)
+    var extra: [String: JSON] = ["held": true]
+    if sent?.data["runHere"]?.bool == true { extra["runHere"] = true }
+    if let sent { extra["resends"] = .number(Double(sent.id)) }
+    let by = sent?.data["by"]?.string.flatMap(MessageAuthor.init(rawValue:)) ?? .you
     logFailure("can't hold the launch prompt of paused \(id)") {
-      try queueFirst(id, prompt, by: .you, from: nil, extra: ["held": true])
+      try queueFirst(id, prompt, by: by, from: sent?.data["from"]?.string, extra: extra)
     }
   }
 
@@ -384,8 +390,8 @@ extension Service {
   }
 
   /// Resumes the session or each paused session of the group that the request names, with the request's
-  /// message, else each pause's own. A session that isn't paused launches as `sb resume` always did, with the
-  /// message as its prompt. A group skips a session that isn't paused.
+  /// message, else each pause's own. A session that isn't paused launches with the message as its prompt, or
+  /// queues the message behind the messages that already wait. A group skips a session that isn't paused.
   func resumeRequest(_ args: JSON, origin: RequestOrigin = .mac) throws -> JSON {
     let target = try pauseTarget(args)
     let message = args["message"]?.string
@@ -453,6 +459,8 @@ extension Service {
     if let folderGone { throw folderGone }
     let text = pause.resumeText(outcome: outcome, override: message)
     let author = MessageAuthor(by)
+    // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
+    settleExitedLaunch(id)
     if claudeState(id) == .stopped, entries[id]!.pending.isEmpty {
       _ = try deliver(id, text, by: author, trigger: trigger, from: from)
       return

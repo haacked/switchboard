@@ -21,21 +21,26 @@ extension Service {
   /// with `tmux send-keys`. It never changes `claude` to `you`. It runs off the state queue, because it takes a
   /// snapshot.
   func withCallerAuthor(_ request: Request, origin: RequestOrigin, caller: Caller) -> Request {
-    guard origin == .mac, Self.groupAuthorOps.contains(request.op), case .client(let pid) = caller,
+    guard origin == .mac, Self.groupAuthorOps.contains(request.op), case .client(let pid, _) = caller,
       var args = request.args.object, args["by"]?.string != Author.claude.rawValue
     else { return request }
-    // A walk that stops before launchd (pid 1) read only part of the chain.
-    let ancestry = pid.flatMap(Processes.ancestors(of:)).flatMap { $0.contains(1) ? $0 : nil }
-    let fresh = ancestry == nil ? nil : buildSnapshot()
-    let inSession: Bool = queue.sync {
-      guard let ancestry, let fresh else { return true }
-      install(fresh)
-      let place = callerPlace(ancestry)
-      return !place.inside.isEmpty || place.inServer
-    }
-    guard inSession else { return request }
+    guard !isOutsideSessions(pid: pid) else { return request }
     args["by"] = .string(Author.claude.rawValue)
     return Request(op: request.op, args: .object(args))
+  }
+
+  /// Whether the client with `pid` runs below no session's pane or tracked run and outside sbd's tmux server. It is
+  /// false when sbd can't read the client's parents up to launchd or can't read the panes. It runs off the state
+  /// queue, because it takes a snapshot.
+  func isOutsideSessions(pid: Int?) -> Bool {
+    // A walk that stops before launchd (pid 1) read only part of the chain.
+    guard let ancestry = pid.flatMap(Processes.ancestors(of:)), ancestry.contains(1), let fresh = buildSnapshot()
+    else { return false }
+    return queue.sync {
+      install(fresh)
+      let place = callerPlace(ancestry)
+      return place.inside.isEmpty && !place.inServer
+    }
   }
 
   /// Throws `refusal` unless the request's `by` names the user. A missing `by` means the user.

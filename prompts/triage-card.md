@@ -52,6 +52,13 @@ drafts    Optional. Messages you wrote for the user to send to someone else, suc
           #discussion_r<id>, #r<id>, #issuecomment-<id>, or #pullrequestreview-<id>. Leave replyTo out when
           you don't have that URL: the draft then only has a copy button. Switchboard checks the URL with gh,
           and the user posts the reply from the Inbox. Don't post the reply yourself.
+reviewCalls  Optional. Your call on each open review thread of your PR, when Switchboard's message asks for
+          them, up to {{reviewCallsMaxCalls}}. Each has "thread" (the review comment's html_url, copied as is, ending in
+          #discussion_r<id> or #r<id>), "legit" (true when the comment names a real problem that the PR should
+          fix, and false otherwise), and "reason" (one line, under {{triageCardLineLength}} characters). The Inbox shows each
+          call on its thread and checks the legit threads for the user to address. A later call on the same
+          thread replaces an earlier one. A new card replaces the old one, so a later card that should keep the
+          calls names them again.
 callouts  Optional, and most cards have none. Up to {{triageCardMaxCallouts}} things the user must read before deciding that
           the summary doesn't already say: a conflict, a failing check, a risk, a call you made
           without asking, a destructive step. Each has "kind" (warning, decision, or info), "title"

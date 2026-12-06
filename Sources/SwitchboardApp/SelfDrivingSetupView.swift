@@ -25,9 +25,7 @@ struct SelfDrivingSetupView: View {
   }
 
   @EnvironmentObject var model: BoardModel
-  @State private var fields = Fields()
-  /// The values that the fields loaded, or nil before sbd's first answer. The pane can open before it.
-  @State private var loaded: Fields?
+  @State private var draft = SelfDrivingSetupDraft()
   /// sbd's refusal of the last save.
   @State private var saveError: String?
 
@@ -43,18 +41,20 @@ struct SelfDrivingSetupView: View {
           Text("Reviewers").font(.subheadline)
           SelfDrivingReviewerPicker(
             rows: Self.reviewerRows(
-              loaded: loaded?.reviewers ?? [], selected: fields.reviewers, members: setup?.members ?? []),
-            selected: $fields.reviewers)
+              loaded: draft.loaded?.reviewers ?? [], selected: draft.fields.reviewers, members: setup?.members ?? []),
+            selected: $draft.reviewers
+          )
+          .disabled(draft.loaded == nil)
           if let error = setup?.membersError { caption(error) }
           if setup?.membersLimited == true { caption(SelfDriving.membersLimitedHint) }
-          TextField("Tags", text: $fields.tags, prompt: Text("Tags, separated by commas"))
+          TextField("Tags", text: $draft.fields.tags, prompt: Text("Tags, separated by commas"))
           caption(
             "The view lists the reports that PostHog suggests to these reviewers. Its flags filter keeps the reports with one of these tags."
           )
         }
         .padding(Spacing.xSmall)
       }
-      Toggle("Show the Self-driving view", isOn: $fields.enabled)
+      Toggle("Show the Self-driving view", isOn: $draft.fields.enabled)
       ForEach(problems, id: \.self) { line in
         Label(line, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
       }
@@ -62,7 +62,7 @@ struct SelfDrivingSetupView: View {
         if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
         Spacer()
         Button("Save") { save() }
-          .disabled(fields == loaded || fields.projectId <= 0)
+          .disabled(!draft.canSave(loading: model.selfDrivingSetupLoading))
           .keyboardShortcut(.defaultAction)
       }
       .announcesRefusal(saveError)
@@ -71,25 +71,24 @@ struct SelfDrivingSetupView: View {
     .padding(20)
     .frame(width: 600)
     .onAppear {
-      reload()
       model.loadSelfDrivingSetup()
+      reload()
     }
     // The Settings window keeps the pane between opens, so a change through `sb self-driving` shows in it.
     .onChange(of: model.selfDrivingList.map(Fields.init)) { reload() }
+    .onChange(of: ownerCandidates) { _, members in draft.offerOwner(members) }
   }
 
   /// The key's projects, plus the saved project when the list lacks it, so the picker never changes it on its own.
   private func projectPicker(_ setup: SelfDrivingSetup?) -> some View {
     let projects = setup?.projects ?? []
-    return Picker("Project", selection: $fields.projectId) {
-      if fields.projectId <= 0 { Text("Pick a project").tag(fields.projectId) }
+    let id = draft.fields.projectId
+    return Picker("Project", selection: $draft.fields.projectId) {
+      if id <= 0 { Text("Pick a project").tag(id) }
       ForEach(projects) { Text($0.name).tag($0.id) }
-      if fields.projectId > 0, !projects.contains(where: { $0.id == fields.projectId }) {
-        Text(
-          Self.unlisted(fields.projectId, setup)
-            ? "Project \(fields.projectId) (not one of this key's projects)" : "Project \(fields.projectId)"
-        )
-        .tag(fields.projectId)
+      if id > 0, !projects.contains(where: { $0.id == id }) {
+        Text(Self.unlisted(id, setup) ? "Project \(id) (not one of this key's projects)" : "Project \(id)")
+          .tag(id)
       }
     }
   }
@@ -116,14 +115,16 @@ struct SelfDrivingSetupView: View {
     return lines
   }
 
-  /// The saved reviewers, then the members. A selected reviewer outside both keeps a row, so the user can see and
-  /// clear it after the member list changes.
+  /// The saved reviewers, then the key's owner, then the other members. A selected reviewer that neither list holds
+  /// keeps a row, so the user can see and clear it after the member list changes. The owner's row comes first among
+  /// the members, so the owner that the draft selects stays in view in a long list.
   static func reviewerRows(loaded: [String], selected: [String], members: [PostHogMember]) -> [SelfDrivingSetup
     .ReviewerRow]
   {
     let known = Set(members.map { $0.uuid.lowercased() })
+    let ownerFirst = members.filter(\.isKeyOwner) + members.filter { !$0.isKeyOwner }
     return SelfDrivingSetup.reviewerRows(
-      stored: loaded + selected.filter { !known.contains($0.lowercased()) }, members: members)
+      stored: loaded + selected.filter { !known.contains($0.lowercased()) }, members: ownerFirst)
   }
 
   /// Whether PostHog listed the key's projects, even none, and the list leaves out `id`.
@@ -134,16 +135,23 @@ struct SelfDrivingSetupView: View {
       && !setup.missingScopes.contains("project:read") && !setup.projects.contains(where: { $0.id == id })
   }
 
-  /// Takes sbd's settings into the fields, unless the user has edited a field since the last load or save.
+  private var ownerCandidates: [PostHogMember]? {
+    Self.ownerCandidates(model.selfDrivingSetup, loading: model.selfDrivingSetupLoading)
+  }
+
+  /// The members among whom the draft looks for the key's owner, or nil while a read of the setup runs. The read can
+  /// follow a key change, so the members of the previous answer are not news.
+  static func ownerCandidates(_ setup: SelfDrivingSetup?, loading: Bool) -> [PostHogMember]? {
+    loading ? nil : setup?.members ?? []
+  }
+
   private func reload() {
-    guard let list = model.selfDrivingList, loaded == nil || fields == loaded else { return }
-    loaded = Fields(list)
-    fields = Fields(list)
+    guard let list = model.selfDrivingList else { return }
+    draft.load(list, members: ownerCandidates)
   }
 
   private func save() {
-    guard fields.projectId > 0 else { return }
-    let saved = fields
+    guard let saved = draft.save() else { return }
     saveError = nil
     model.saveSelfDrivingSettings(
       enabled: saved.enabled, projectId: saved.projectId, reviewers: saved.reviewers,
@@ -151,10 +159,82 @@ struct SelfDrivingSetupView: View {
     ) { error in
       guard let error else { return }
       saveError = error
-      // A refusal leaves config.json as it was, so the loaded values go back to sbd's, and Save works again.
-      loaded = model.selfDrivingList.map(Fields.init)
+      draft.refused(model.selfDrivingList)
     }
-    loaded = saved
+  }
+}
+
+/// The pane's fields and the stored values that they loaded. Save sends the fields. While no reviewer is stored, the
+/// draft makes the key's owner the only reviewer, until the user edits the reviewers.
+struct SelfDrivingSetupDraft {
+  typealias Fields = SelfDrivingSetupView.Fields
+
+  /// The picker writes the reviewers through `reviewers`. That property records the user's edit.
+  var fields = Fields()
+  /// The values that the fields loaded, or nil before sbd's first answer. The pane can open before it.
+  private(set) var loaded: Fields?
+  private var reviewersEdited = false
+  /// The latest members, so a later load or refusal selects the current key's owner.
+  private var members: [PostHogMember] = []
+
+  /// The reviewers as the picker sets them. A change through this property counts as the user's edit. The draft never
+  /// selects the owner after such an edit.
+  var reviewers: [String] {
+    get { fields.reviewers }
+    set {
+      reviewersEdited = true
+      fields.reviewers = newValue
+    }
+  }
+
+  /// Whether the reviewers hold the draft's own selection of the owner.
+  var selectsOwner: Bool { !reviewersEdited && loaded?.reviewers.isEmpty == true && !fields.reviewers.isEmpty }
+
+  /// Whether Save sends anything: the fields differ from the loaded values, and a project is picked. While the setup
+  /// loads, the selected owner can belong to the previous key, so Save waits for the setup.
+  func canSave(loading: Bool) -> Bool {
+    fields != loaded && fields.projectId > 0 && !(loading && selectsOwner)
+  }
+
+  /// Takes sbd's value for each field that the user hasn't changed since the last load or save. A field that the user
+  /// changed keeps the user's value. Then it selects the owner among `members`, or among the draft's last members when
+  /// `members` is nil.
+  mutating func load(_ list: SelfDrivingList, members: [PostHogMember]?) {
+    let stored = Fields(list)
+    var merged = stored
+    if let loaded {
+      if fields.enabled != loaded.enabled { merged.enabled = fields.enabled }
+      if fields.projectId != loaded.projectId { merged.projectId = fields.projectId }
+      if fields.tags != loaded.tags { merged.tags = fields.tags }
+      if reviewersEdited, fields.reviewers != loaded.reviewers { merged.reviewers = fields.reviewers }
+    }
+    loaded = stored
+    fields = merged
+    offerOwner(members)
+  }
+
+  /// Makes the owner among `members` the only reviewer, while no reviewer is stored and the user hasn't edited the
+  /// reviewers. A nil `members` uses the draft's last members. A replaced key can belong to another person. A new member
+  /// list makes its owner the only reviewer. A list without an owner, such as a project-limited key's empty list,
+  /// leaves no reviewer.
+  mutating func offerOwner(_ members: [PostHogMember]?) {
+    if let members { self.members = members }
+    guard let loaded, loaded.reviewers.isEmpty, !reviewersEdited else { return }
+    fields.reviewers = self.members.first(where: \.isKeyOwner).map { [$0.uuid] } ?? []
+  }
+
+  /// The fields to send, which become the loaded values, or nil when no project is picked.
+  mutating func save() -> Fields? {
+    guard fields.projectId > 0 else { return nil }
+    loaded = fields
+    return fields
+  }
+
+  /// A refusal leaves config.json as it was, so the loaded values go back to sbd's, and Save works again. Members that
+  /// arrived during the save then count.
+  mutating func refused(_ list: SelfDrivingList?) {
+    loaded = list.map(Fields.init)
+    offerOwner(nil)
   }
 }
 

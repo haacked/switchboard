@@ -46,6 +46,7 @@ extension Service {
         else { continue }
         var data: [String: JSON] = ["folder": .string(folder)]
         data["prompt"] = f.lastLaunchPrompt.map(JSON.string)
+        data["sent"] = entries[s.id]?.launchSent.map { .number(Double($0)) }
         data["launch"] = s.launch.map { .number(Double($0)) }
         record(s.id, "trust_dialog", .object(data))
       }
@@ -56,16 +57,30 @@ extension Service {
   /// which claude never read, goes back to the queue.
   func closeTrust(_ card: Card) {
     var data: [String: JSON] = ["card": .number(Double(card.id))]
-    data["prompt"] = requeueLaunchPrompt(card.session, card.input["prompt"]?.string).map(JSON.string)
+    let sent = card.input["sent"]?.int.map(Int64.init)
+    data["prompt"] = requeueLaunchPrompt(card.session, card.input["prompt"]?.string, sent: sent).map(JSON.string)
     record(card.session, "trust_closed", .object(data))
   }
 
   /// Puts a launch's prompt that claude never read at the front of the queue, so the next start delivers it before
-  /// later messages. It returns the prompt, or nil when there is none to queue. The caller records the prompt in an
-  /// event that `SessionReplay` queues the same way.
-  func requeueLaunchPrompt(_ id: String, _ prompt: String?) -> String? {
-    guard let prompt, !prompt.isEmpty else { return nil }
-    entries[id]?.pending.insert(QueuedMessage(text: prompt), at: 0)
+  /// later messages. `sent` is the id of the prompt's `sent` event. The queued message keeps that event, so its
+  /// paste keeps the send's details, such as `runHere`. It returns the prompt, or nil when there is none to queue.
+  /// The caller records the prompt in an event. `SessionReplay` queues the event's text alone at the front, so a
+  /// restart loses the `sent` event's `runHere` and author.
+  func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> String? {
+    guard let prompt, !prompt.isEmpty,
+      // A pause's hold put the prompt back already.
+      entries[id]?.pending.contains(where: { $0.text == prompt && $0.sent?.data["resends"] != nil }) == false
+    else { return nil }
+    entries[id]?.pending.insert(QueuedMessage(text: prompt, sent: sentEvent(id, eventId: sent, text: prompt)), at: 0)
     return prompt
+  }
+
+  /// The session's `sent` event with the id `eventId` and the text `text`, or nil when the log no longer holds it.
+  func sentEvent(_ id: String, eventId: Int64?, text: String) -> Event? {
+    guard let eventId, let row = try? store.event(id: eventId), row.session == id, row.kind == "sent",
+      row.data["text"]?.string == text
+    else { return nil }
+    return row
   }
 }

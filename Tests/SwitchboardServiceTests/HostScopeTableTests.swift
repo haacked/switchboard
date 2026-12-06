@@ -79,7 +79,9 @@ enum PlannedScope {
   /// The `argocd` ops log in through this Mac's browser and keep the login in this Mac's Keychain.
   static let refused: [String] = [
     "rm", "cleanup", "rm-done", "send-group", "send-pending", "group-ls", "group-add", "group-rm", "group-move",
-    "group-note", "group-describe", "group-link-add", "group-link-rm", "group-account", "group-suggest", "manager",
+    "group-note", "group-describe", "group-describe-approve", "group-link-add", "group-link-approve", "group-link-rm",
+    "group-account",
+    "group-suggest", "manager",
     "manager-ls", "manager-mcp",
     "manager-skills", "chat",
     "chat-log", "chat-ls", "slash-commands", "removed-ls", "manager-pin", "manager-end", "manager-hint",
@@ -101,7 +103,7 @@ enum PlannedScope {
     "hosts",
     "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
     "autocontinue", "snapshots",
-    "poll",
+    "poll", "poll-health",
     "sources", "repos",
     "repo-add",
     "clock",

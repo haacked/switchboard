@@ -113,6 +113,12 @@ private func refused(_ t: Int64, _ cause: CodeModeRefusal, retry: Bool, launch: 
     #expect(!CodeModeRefusal.shouldRead(facts(resumed()), session: session(), checked: nil, now: now))
   }
 
+  /// A send or a start replaces the dead pane, so it reads a refusal of any age first.
+  @Test func aLaunchReadsTheDeadPaneOfAnOldResume() {
+    let now = 1000 + CodeModeRefusal.windowMs
+    #expect(CodeModeRefusal.shouldRead(facts(resumed()), session: session(), checked: nil, now: now, window: false))
+  }
+
   @Test func sbdReadsEachLaunchsPaneOnce() {
     #expect(!CodeModeRefusal.shouldRead(facts(resumed()), session: session(), checked: 1000, now: 2000))
     let f = facts(resumed() + [refused(1500, .off, retry: true, launch: 1000)])
@@ -243,5 +249,30 @@ private func refused(_ t: Int64, _ cause: CodeModeRefusal, retry: Bool, launch: 
       ], session: session())
 
     #expect(r.pending == ["fix it", "later"])
+  }
+}
+
+/// The facts that keep a refused resume's retry across a restart of sbd (#648).
+@Suite struct CodeModeRetryFactsTests {
+  @Test func aRetriedRefusalKeepsTheRefusedResumesTrigger() {
+    let f = facts([event("resumed", 1, ["trigger": "send"]), refused(2, .off, retry: true, launch: 1)])
+
+    #expect(f.codeModeRetry == .send)
+  }
+
+  @Test func aRefusalWithoutARetryKeepsNone() {
+    let f = facts([event("resumed", 1, ["trigger": "send"]), refused(2, .managed, retry: false, launch: 1)])
+
+    #expect(f.codeModeRetry == nil)
+  }
+
+  @Test(arguments: ["started", "resumed"])
+  func theNextLaunchClearsTheRetry(_ kind: String) {
+    let f = facts([
+      event("resumed", 1, ["trigger": "send"]), refused(2, .off, retry: true, launch: 1),
+      event(kind, 3, ["trigger": "pending"]),
+    ])
+
+    #expect(f.codeModeRetry == nil)
   }
 }

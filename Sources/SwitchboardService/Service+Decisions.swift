@@ -159,7 +159,7 @@ extension Service {
       let (list, decision, text, message) = try askable(id, args)
       let e = entries[id]!
       let askId = shortId("q", taken: list.exchanges.map(\.askId))
-      let verdict = Attention.evaluate(e.session, e.facts, now: nowMs(), stateOf: lastState)
+      let verdict = evaluate(e.session, e.facts, now: nowMs())
       guard let item = Triage.item(e.facts, verdict, kind: e.session.kind) else {
         throw APIError("\(e.session.name) shows no item to ask about")
       }

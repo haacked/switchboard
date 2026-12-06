@@ -8,12 +8,16 @@ import os
 /// A harness whose session names a settled PR, which the poller read a second ago. The timer is off, which makes the
 /// pending interval 0, but a settled PR polls at the idle interval, so no poll finds it due. GitHub answers
 /// every request with a 502, apart from a status read when `status` is set, and `requests` counts the status reads.
-/// Each poll that reads the PR sends one. `otherRequests` counts the other GraphQL requests, such as lookups. The
-/// poller holds the PR's stack as read just now, so no poll walks it.
-private final class RequestedReads {
+/// Each poll that reads the PR sends one. `stacks` holds the stack size of the thread that sent each status read.
+/// `otherRequests` counts the other GraphQL requests, such as lookups. The poller holds the PR's stack as read just
+/// now, so no poll walks it.
+private final class RequestedReads: @unchecked Sendable {
   let h: PollerHarness
   let requests = OSAllocatedUnfairLock(initialState: 0)
   let otherRequests = OSAllocatedUnfairLock(initialState: 0)
+  let stacks = OSAllocatedUnfairLock(initialState: [Int]())
+  /// Signals once for each status read.
+  let statusRead = DispatchSemaphore(value: 0)
   /// The times at which the poller scheduled a wake, in order.
   let wakes = OSAllocatedUnfairLock(initialState: [Int64]())
 
@@ -35,9 +39,11 @@ private final class RequestedReads {
     h.poller.store(pr, comments: [], polled: nowMs() - 1_000)
     let stack = GitHubPoller.CachedStack(head: pr.head, base: pr.base, read: nowMs(), stack: nil)
     h.poller.stacks.withLock { [id = pr.id] in $0[id] = stack }
-    h.poller.client.transport = { [requests, otherRequests] req in
+    h.poller.client.transport = { [requests, otherRequests, stacks, statusRead] req in
       if JSON.parse(String(decoding: req.httpBody ?? Data(), as: UTF8.self))?["query"]?.string == GitHub.statusQuery {
         requests.withLock { $0 += 1 }
+        stacks.withLock { $0.append(pthread_get_stacksize_np(pthread_self())) }
+        defer { statusRead.signal() }
         if let status { return (200, [:], Data(status.text.utf8)) }
       } else {
         otherRequests.withLock { $0 += 1 }
@@ -56,7 +62,8 @@ private final class RequestedReads {
   func request(_ ids: [String], after: Int64, trigger: ReadTrigger = .event) {
     poller.queue.sync { poller.requestRead(ids, after: after, trigger: trigger) }
   }
-  func wake() { poller.queue.sync { poller.readWake() } }
+  /// Runs the wake on a large stack, as the poller's read timer does, because the wake can run a cycle.
+  func wake() { LargeStackThread.run { [self] in poller.queue.sync { poller.readWake() } } }
 
   /// What a poll at `now` would take from the requests, with each one's trigger.
   func pendingReads(now: Int64 = .max) -> [String: ReadTrigger] {
@@ -124,6 +131,8 @@ private final class RequestedReads {
   /// Without the test's wakes, the poller's own timer runs the poll.
   @Test func theTimerRunsThePollOfARequest() throws {
     let r = try RequestedReads(fakeWakes: false)
+    // The cycle holds `queue` until it ends. It reads the service, which the harness frees when the test returns.
+    defer { r.poller.queue.sync {} }
     r.request(["PR_7"], after: 0)
     let deadline = Date().addingTimeInterval(30)
     while r.count == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
@@ -306,5 +315,42 @@ private final class RequestedReads {
     _ = r.poller.poll(all: false)
 
     #expect(r.usedTriggers() == ["wait"])
+  }
+}
+
+/// The poller runs each cycle on a thread with `LargeStackThread.stackSize` of stack, whatever thread asks for it.
+@Suite struct GitHubPollerCycleThreadTests {
+  @Test func aPollRunsTheCycleOnALargeStackThread() throws {
+    let r = try RequestedReads()
+
+    _ = r.poller.poll(all: true)
+
+    try expectLargeStacks(r)
+  }
+
+  @Test func aReadWakeRunsTheCycleOnALargeStackThread() throws {
+    let r = try RequestedReads(fakeWakes: false)
+    // The cycle holds `queue` until it ends. It reads the service, which the harness frees when the test returns.
+    defer { r.poller.queue.sync {} }
+
+    r.request(["PR_7"], after: 0)
+
+    try #require(r.statusRead.wait(timeout: .now() + 10) == .success, "the wake sent no status read")
+    try expectLargeStacks(r)
+  }
+
+  @Test func aTestsWakeRunsTheCycleOnALargeStackThread() throws {
+    let r = try RequestedReads()
+    r.request(["PR_7"], after: 0)
+
+    r.wake()
+
+    try expectLargeStacks(r)
+  }
+
+  private func expectLargeStacks(_ r: RequestedReads) throws {
+    let stacks = r.stacks.withLock { $0 }
+    try #require(!stacks.isEmpty, "the cycle sent no status read")
+    #expect(stacks.allSatisfy { $0 >= LargeStackThread.stackSize }, "stacks of \(stacks.map { $0 / 1024 }) KB")
   }
 }

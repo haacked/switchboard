@@ -172,6 +172,8 @@ struct OptionList: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   let item: TriageItem
+  /// The indices of the options to draw. Each keeps its number in the item.
+  let indices: [Int]
   /// False when another control on the card answers ⌘⇧Return.
   var takesShortcut = true
   /// Typed replies by item ref and option index. The view outlives its item,
@@ -205,7 +207,7 @@ struct OptionList: View {
     let owner = Self.shortcutOwner(item)
     let primary = item.primaryIndex
     VStack(alignment: .leading, spacing: 8) {
-      ForEach(item.options.indices, id: \.self) { i in
+      ForEach(indices, id: \.self) { i in
         let option = item.options[i]
         if option.action == .reply {
           let key = "\(item.ref)/\(i)"
@@ -285,14 +287,28 @@ struct OptionButton: View {
         note: option.showsEffect ? effect : nil, shortcut: shortcut)
     }
     .buttonStyle(OptionCardStyle(prominent: primary))
-    .disabled(
-      model.choosing.contains("\(session.id)/\(number)")
-        || (option.action.isMerge && model.merging.contains(session.id))
-    )
-    .help(effect)
-    .accessibilityLabel(option.accessibilityLabel(pr: session.pr?.number))
-    .accessibilityHint(option.accessibilityHint(mergeMethod: session.pr?.mergeMethod))
+    .modifier(OptionControl(session: session, number: number, option: option))
     .primaryShortcut(shortcut)
+  }
+}
+
+/// The state and the descriptions that every button that runs an option shares. The modifier disables the button
+/// while its option runs. It also disables a merge option's button while the session merges.
+struct OptionControl: ViewModifier {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+  let number: Int
+  let option: TriageOption
+
+  func body(content: Content) -> some View {
+    content
+      .disabled(
+        model.choosing.contains("\(session.id)/\(number)")
+          || (option.action.isMerge && model.merging.contains(session.id))
+      )
+      .help(option.effect(mergeMethod: session.pr?.mergeMethod))
+      .accessibilityLabel(option.accessibilityLabel(pr: session.pr?.number))
+      .accessibilityHint(option.accessibilityHint(mergeMethod: session.pr?.mergeMethod))
   }
 }
 

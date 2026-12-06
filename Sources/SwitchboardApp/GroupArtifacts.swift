@@ -15,8 +15,13 @@ struct GroupArtifactRows {
     var sessionLabel: String
     var caption: String
     var action: Action
+    /// The group link that gives the row, when it waits for the user's approval. The row then offers Approve.
+    var pendingLink: ExternalLink? = nil
 
     var id: String { artifact.url }
+    /// A row with a waiting link shows the link's own title, because Approve sends that title to sbd. A merged row's
+    /// artifact title comes from the session and can differ from it.
+    var title: String { pendingLink?.title ?? artifact.title }
   }
 
   let rows: [Row]
@@ -32,9 +37,12 @@ struct GroupArtifactRows {
       // A plan stays attached after a delete removes its artifact, so "Plan" wins over "Removed".
       let action: Action =
         planLinks.contains(where: artifact.names) ? .plan : artifact.removed == nil ? .useAsPlan : .removed
+      let link = artifact.link.flatMap { id in group.links?.first { $0.id == id } }
+      let pending = link?.waitsForApproval == true ? link : nil
       return Row(
         artifact: artifact, sessionLabel: Self.sessionLabel(artifact, group: group, liveNames: liveNames),
-        caption: artifact.caption(now: now), action: action)
+        caption: LinkRows.caption(artifact.caption(now: now), waiting: pending != nil), action: action,
+        pendingLink: pending)
     }
     linkTitle = Self.linkTitle(group)
   }
@@ -69,7 +77,7 @@ struct GroupArtifactsLink: View {
 }
 
 /// The rows of a group's artifact popover, each with Use as plan, Plan, or Removed. A row that a group link gives
-/// also has Remove.
+/// also has Remove, and Approve while the link waits for the user's approval.
 struct GroupArtifactList: View {
   @EnvironmentObject var model: BoardModel
   let group: GroupSummary
@@ -83,18 +91,23 @@ struct GroupArtifactList: View {
             Button {
               NSWorkspace.shared.open(url)
             } label: {
-              Text(verbatim: row.artifact.title)
+              Text(verbatim: row.title)
             }
             .buttonStyle(.link)
             .help(row.artifact.url)
           } else {
-            Text(verbatim: row.artifact.title)
+            Text(verbatim: row.title)
           }
           Text(verbatim: "\(row.sessionLabel) · \(row.caption)").font(.caption).foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
         action(row)
-        // A row that a group link gives lists only here, not under Links, so its Remove is here too.
+        // A row that a group link gives lists only here, not under Links, so its Approve and Remove are here too.
+        if let pending = row.pendingLink {
+          LinkApproveButton(title: row.title, anchor: "group-artifact-\(pending.id)-approve") {
+            model.approveLink(pending, of: group.id)
+          }
+        }
         if let link = row.artifact.link {
           Button("Remove") { model.removeLink(link, of: .group(group.id)) }
             .buttonStyle(.link).font(.caption)

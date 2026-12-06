@@ -750,7 +750,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let status = try bench.waitFor(.unreachable)
 
     #expect(status.failures == 1)
-    #expect(status.error == "the host did not answer before the deadline")
+    #expect(status.error == "the host did not answer command 1 (/bin/echo) before the deadline")
     try bench.waitForExit(master.pid)
   }
 

@@ -50,9 +50,17 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   case allowAutoMode
   /// Answers the session's held question with the option's message.
   case answer
+  /// Sends the session sbd's message that asks it to judge each review thread that the merge panel covers.
+  case evaluateThreads
+  /// Sends the session sbd's message that asks it to fix the picked review threads and draft a reply to each covered
+  /// thread.
+  case addressThreads
 
   /// Whether the action runs `sb merge`, which also acknowledges.
   public var isMerge: Bool { self == .merge || self == .dismiss }
+
+  /// Whether the action is one of the two review thread options that `Triage.item` offers.
+  public var isReviewThreads: Bool { self == .evaluateThreads || self == .addressThreads }
 
   /// Whether a click waits on gh for up to two minutes, so the app runs it
   /// apart from its other actions. The switch has no default, so a new
@@ -60,7 +68,9 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   public var waitsOnGh: Bool {
     switch self {
     case .merge, .requestReview: true
-    case .send, .reply, .dismiss, .wait, .done, .allow, .deny, .allowAutoMode, .answer: false
+    case .send, .reply, .dismiss, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+      .addressThreads:
+      false
     }
   }
 
@@ -70,7 +80,7 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   public var needsClick: Bool {
     switch self {
     case .merge, .dismiss, .requestReview: true
-    case .send, .reply, .wait, .done, .allow, .deny, .allowAutoMode, .answer: false
+    case .send, .reply, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads, .addressThreads: false
     }
   }
 
@@ -126,6 +136,8 @@ public struct TriageOption: Codable, Equatable, Sendable {
     case .allowAutoMode: return "Allows the prompt and switches the session to auto mode"
     case .deny: return "Denies the prompt"
     case .answer: return "Answers: \(oneLine(message ?? label, max: 200))"
+    case .evaluateThreads: return "Asks the session to judge each review thread and change nothing"
+    case .addressThreads: return "Asks the session to fix the checked threads and draft a reply to each thread"
     }
   }
 
@@ -193,12 +205,15 @@ public struct TriageSummary: Codable, Equatable, Sendable {
   /// The separate decisions that the reply asks for, each with its own options.
   public var decisions: [PendingDecision]
   public var drafts: [TriageDraft]
+  /// The session's call on each open review thread of its PR.
+  public var reviewCalls: [ReviewCall]
   /// What sbd recorded beside the card or the summary. The session and the model never set it.
   public var seen: TriageSeen?
 
   public init(
     title: String, kind: TriageKind, summary: String, options: [TriageOption] = [], callouts: [Callout] = [],
-    multiSelect: Bool = false, decisions: [PendingDecision] = [], drafts: [TriageDraft] = []
+    multiSelect: Bool = false, decisions: [PendingDecision] = [], drafts: [TriageDraft] = [],
+    reviewCalls: [ReviewCall] = []
   ) {
     self.title = title
     self.kind = kind
@@ -208,10 +223,11 @@ public struct TriageSummary: Codable, Equatable, Sendable {
     self.multiSelect = multiSelect
     self.decisions = decisions
     self.drafts = drafts
+    self.reviewCalls = reviewCalls
   }
 
   /// A `triage` event recorded before cards had callouts, multiSelect,
-  /// decisions, or drafts holds none and a single-choice card.
+  /// decisions, drafts, or review calls holds none and a single-choice card.
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     title = try c.decode(String.self, forKey: .title)
@@ -222,6 +238,7 @@ public struct TriageSummary: Codable, Equatable, Sendable {
     multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
     decisions = try c.decodeIfPresent([PendingDecision].self, forKey: .decisions) ?? []
     drafts = try c.decodeIfPresent([TriageDraft].self, forKey: .drafts) ?? []
+    reviewCalls = try c.decodeIfPresent([ReviewCall].self, forKey: .reviewCalls) ?? []
     seen = try c.decodeIfPresent(TriageSeen.self, forKey: .seen)
   }
 }
@@ -361,10 +378,13 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 
   /// The option that the card's main button runs: the recommended one, or
-  /// the only one. An option with a caution is never the main one.
+  /// the only one. An option with a caution is never the main one. The
+  /// review thread options don't count, so a Ready to merge card that offers
+  /// only Acknowledge keeps it as the main option.
   public var primary: TriageOption? {
     // A lone option of a rule beside the reply's ask is not the main option, because the ask leads.
-    let main = options.first(where: \.recommended) ?? (options.count == 1 && !besideAsk ? options.first : nil)
+    let own = options.filter { !$0.action.isReviewThreads }
+    let main = options.first(where: \.recommended) ?? (own.count == 1 && !besideAsk ? own.first : nil)
     return main?.caution == nil ? main : nil
   }
 
@@ -550,14 +570,86 @@ public enum Triage {
     for i in item.drafts.indices {
       // Only the session's own card names a target. The model's summary reads text that can quote PR comments.
       if item.source == .session {
-        item.drafts[i].post = DraftReplies.state(item.drafts[i], ref: item.ref, pr: facts.pr, facts: facts.draftReplies)
+        item.drafts[i].post = sessionDraftPost(item.drafts[i], ref: item.ref, facts: facts)
       } else {
         item.drafts[i].replyTo = nil
         item.drafts[i].post = .copyOnly(reason: nil)
       }
     }
-    if let pr = facts.pr { item.review?.attach(drafts: item.drafts, repo: pr.repo, number: pr.number) }
+    if let pr = facts.pr {
+      item.review?.attach(drafts: item.drafts, repo: pr.repo, number: pr.number)
+      if item.source == .session, item.ref == sessionSummaryRef(facts),
+        let calls = facts.sessionSummary?.value.reviewCalls
+      {
+        item.review?.attach(calls: calls, repo: pr.repo, number: pr.number)
+      }
+    }
+    offerReviewThreadOptions(&item, held: verdict.savedAtAsk)
     return item
+  }
+
+  /// The two review thread options, in the order that an item offers them.
+  public static let reviewThreadOptions = [
+    TriageOption(label: "Evaluate review comments", action: .evaluateThreads),
+    TriageOption(label: "Address review comments", action: .addressThreads),
+  ]
+
+  /// Whether `sb choose` reads `label` as the label of a review thread option.
+  public static func namesReviewThreadOption(_ label: String) -> Bool {
+    reviewThreadOptions.contains { optionKey(label, names: $0.label) }
+  }
+
+  /// Offers the two review thread options after the item's other options while its review covers a thread, so every
+  /// other option keeps its number. Neither is the main option. Either option sends a prompt. A prompt drops the item
+  /// with its drafts and the user's edits of them. So an item with a draft that can post and is not posted yet offers
+  /// neither. A copy-only draft has no Post button, so it does not count.
+  /// `held` is true while a decision's clarification holds the item that the user asked from. That item's review
+  /// is a saved copy whose threads can be stale, so it offers neither. The saved copy can carry both options. The
+  /// function removes them.
+  static func offerReviewThreadOptions(_ item: inout TriageItem, held: Bool = false) {
+    // `TriageCard.clean` refuses such a label. A card that an older sbd stored can still hold one.
+    // `sb choose` by that label would run the card's own action.
+    if item.source == .session || item.source == .summary {
+      item.options.removeAll { !$0.action.isReviewThreads && namesReviewThreadOption($0.label) }
+    }
+    let unposted = item.drafts.contains { blocksReviewThreadOptions($0.post) }
+    guard !held, !unposted, item.review?.covered.isEmpty == false else {
+      item.options.removeAll { $0.action.isReviewThreads }
+      return
+    }
+    item.options += reviewThreadOptions.filter { !item.offers($0) }
+  }
+
+  /// The `post` of a draft on the item of the session's own summary, whose ref is `ref`.
+  static func sessionDraftPost(_ draft: InboxDraft, ref: String, facts: SessionFacts) -> DraftPost {
+    DraftReplies.state(draft, ref: ref, pr: facts.pr, facts: facts.draftReplies)
+  }
+
+  /// The number of drafts in the session's own summary that can post, or may post after a check, and that GitHub
+  /// doesn't have yet.
+  static func unpostedDrafts(_ facts: SessionFacts) -> Int {
+    sessionDrafts(facts).filter { blocksReviewThreadOptions($0.post) }.count
+  }
+
+  /// The drafts of the session's own summary, each with the `post` that the summary's item shows.
+  public static func sessionDrafts(_ facts: SessionFacts) -> [InboxDraft] {
+    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts) else {
+      return []
+    }
+    return TriageItem(own, source: .session, ref: ref).drafts.map { draft in
+      var draft = draft
+      draft.post = sessionDraftPost(draft, ref: ref, facts: facts)
+      return draft
+    }
+  }
+
+  /// Whether a draft in this state would lose the user's edits to the prompt that a review thread option sends: the
+  /// draft can post, or may post after a check, and GitHub doesn't have it yet.
+  static func blocksReviewThreadOptions(_ post: DraftPost) -> Bool {
+    switch post {
+    case .copyOnly, .posted: false
+    case .checking, .unresolved, .ready, .posting, .unknown, .failed: true
+    }
   }
 
   /// The open decision list, with the decisions of a later item in `newer`.
@@ -639,7 +731,8 @@ public enum Triage {
   static func addHolds(_ rules: [Verdict], to item: inout TriageItem) {
     guard !rules.isEmpty else { return }
     item.callouts.insert(contentsOf: rules.map(holdCallout), at: 0)
-    item.besideAsk = true
+    // A Waiting rule without options, such as an open wait, leaves the ask's lone option as the main one.
+    if rules.contains(where: { $0.state != .waiting }) { item.besideAsk = true }
     for rule in rules {
       if let review = rule.review { item.review = review }
       if !rule.overdueWaits.isEmpty { item.details.overdueWaits = rule.overdueWaits }
@@ -647,6 +740,7 @@ public enum Triage {
       for var option in rule.options where !item.offers(option) && !item.isTickable(option) {
         option.recommended = false
         item.options.append(option)
+        item.besideAsk = true
       }
     }
   }

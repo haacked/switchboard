@@ -29,14 +29,20 @@ struct DecisionCard: View {
         let text = Self.summaryText(item, reply: reply)
         switch Self.summaryLayout(summary: text, callouts: item.callouts, listOpen: list != nil) {
         case .firstLine:
-          if let line = text.split(separator: "\n").first { MarkdownView(text: String(line)) }
+          // The line can cut a quote short. Its button copies the whole quote.
+          if let line = text.split(separator: "\n").first {
+            HStack(alignment: .top, spacing: 8) {
+              MarkdownView(text: String(line))
+              if let source = MarkdownView.firstQuoteSource(text) { DraftCopyButton.quote(source) }
+            }
+          }
         case .columns:
           SummaryCalloutColumns {
-            MarkdownView(text: text)
+            MarkdownView(text: text).environment(\.markdownQuoteCopy, true)
             callouts
           }
         case .stack:
-          if !text.isEmpty { MarkdownView(text: text) }
+          if !text.isEmpty { MarkdownView(text: text).environment(\.markdownQuoteCopy, true) }
           if !item.callouts.isEmpty { callouts }
         }
         switch reply.presentation {
@@ -47,7 +53,7 @@ struct DecisionCard: View {
       if !item.details.overdueWaits.isEmpty,
         let holder = Self.waitPanelSession(item, on: session, sessions: model.allSessions)
       {
-        WaitPanel(store: model.references, session: holder, ids: item.details.overdueWaits)
+        WaitPanel(store: model.references, session: holder, item: session.id, ids: item.details.overdueWaits)
       }
       if Self.showsReview(item, listOpen: list != nil), let review = item.review {
         MergeReviewPanel(session: session, item: item, review: review, held: held).id(item.ref)
@@ -127,6 +133,12 @@ struct DecisionCard: View {
     item.review != nil && !listOpen
   }
 
+  /// The indices of the options that the Action draws. It never draws a review thread option. Only the threads of
+  /// Before you merge offer those, because only their buttons send the checked and the shown threads.
+  static func actionOptionIndices(_ item: TriageItem) -> [Int] {
+    item.options.indices.filter { !item.options[$0].action.isReviewThreads }
+  }
+
   /// The numbers of the drafts that the threads of Before you merge show.
   /// None while the card hides the panel.
   static func heldDrafts(_ item: TriageItem, listOpen: Bool) -> Set<Int> {
@@ -191,7 +203,9 @@ struct DecisionCard: View {
           offersTerminal: true)
       }
     } else if !item.options.isEmpty {
-      OptionList(session: session, item: item, takesShortcut: !item.hasDecisionList)
+      OptionList(
+        session: session, item: item, indices: Self.actionOptionIndices(item),
+        takesShortcut: !item.hasDecisionList)
     } else if session.openPrompt {
       // A message would only queue behind the open dialog. The Summary says why the prompt has no card.
       OpenTerminalButton().disabled(!session.runsClaude)

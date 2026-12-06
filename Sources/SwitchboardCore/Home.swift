@@ -151,6 +151,9 @@ public struct Config: Codable, Equatable, Sendable {
   public var stopWaitSeconds: Double = 5
   /// How long sbd waits for a gh call that requests a review or posts or lists a draft reply. Only tests change it.
   public var reviewTimeoutSeconds: Double = 60
+  /// How long sbd waits for a git command that only reads, such as the checks before a worktree goes. The GitHub
+  /// poll waits at most 30 s. Only tests change it.
+  public var gitTimeoutSeconds: Double = 120
   /// The MCP servers that sbd runs once and shares with every session, by
   /// the name that sessions see.
   public var mcpServers: [String: MCPServer] = [:]
@@ -189,7 +192,8 @@ public struct Config: Codable, Equatable, Sendable {
   /// The context size in tokens at which a Manager conversation's header suggests ending it. 0 turns that hint off.
   public var conversationHintTokens = 120_000
   public static let maxConversationHintTokens = 10_000_000
-  /// The longest wait that `pasteSettleSeconds`, `stopWaitSeconds`, and `reviewTimeoutSeconds` accept.
+  /// The longest wait that `pasteSettleSeconds`, `stopWaitSeconds`, `reviewTimeoutSeconds`, and `gitTimeoutSeconds`
+  /// accept.
   public static let maxWaitSeconds = 86_400.0
   /// Makes the removal job treat the trash as on another volume than every
   /// worktree. sbd reads it only with `testClock`.
@@ -236,7 +240,8 @@ public struct Config: Codable, Equatable, Sendable {
       tmux, shell,
       claudeArgs,
       autoMode, openShell, env
-    case testClock, machineLog, hostWaitSeconds, pasteSettleSeconds, stopWaitSeconds, reviewTimeoutSeconds, mcpServers,
+    case testClock, machineLog, hostWaitSeconds, pasteSettleSeconds, stopWaitSeconds, reviewTimeoutSeconds,
+      gitTimeoutSeconds, mcpServers,
       ssh, coder, hogli, hosts, repos, repoRoots, branchPrefix, followupsFile,
       cleanupDeletes, supacode, removalDelaySeconds, removeDoneAfterDays, conversationHintTokens
     case claudeConfigDirs, codexHomes, github, gitlab, depot, argocd, trunk, snapshotEvery, triage, autoContinue, usage,
@@ -306,6 +311,7 @@ public struct Config: Codable, Equatable, Sendable {
     pasteSettleSeconds = try Self.wait(c, .pasteSettleSeconds) ?? d.pasteSettleSeconds
     stopWaitSeconds = try Self.wait(c, .stopWaitSeconds) ?? d.stopWaitSeconds
     reviewTimeoutSeconds = try Self.wait(c, .reviewTimeoutSeconds) ?? d.reviewTimeoutSeconds
+    gitTimeoutSeconds = try Self.wait(c, .gitTimeoutSeconds) ?? d.gitTimeoutSeconds
     // This skips a server that doesn't decode, such as a stdio one copied from
     // a Claude config. Throwing would make sbd ignore all of config.json.
     for (name, value) in try c.decodeIfPresent([String: JSON].self, forKey: .mcpServers) ?? [:] {

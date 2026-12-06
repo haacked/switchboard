@@ -104,6 +104,12 @@ extension JSON: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, Express
   }
 }
 
+extension JSON {
+  /// Every id below this limit survives event JSON, which stores a number as a Double. An id at or above it may read
+  /// back as another id. For example, 2^53 + 1 reads back as 2^53.
+  public static let idLimit: Int64 = 1 << 53
+}
+
 public enum JSONCoding {
   public static let encoder: JSONEncoder = {
     let e = JSONEncoder()

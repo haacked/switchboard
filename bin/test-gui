@@ -95,6 +95,9 @@
 # plan mode, and checks that Start leaves the sheet open and starts no session, and that Start with plan mode off starts a
 # Codex session. Last it sets a group with a Claude session to the Codex account, the way the group's account menu does,
 # and checks that the app shows sbd's refusal. It then puts the old config.json back and restarts sbd.
+# The inboxadvance check makes three sessions, sends a message from the Inbox field of the middle one, and checks that
+# the Inbox moves to another item and that Go > Back returns to it. It then opens the first one with a Board double
+# click, sends a message, and checks that the Inbox stays on it.
 # The accountmove check restarts sbd with two accounts, alpha and beta, that hold a login, so it runs last. It makes
 # alpha the account for new sessions and starts three work sessions and a Manager conversation on it. Through the app's
 # ShellSelfTest commands it runs Move to Account > beta from the context menu of one stopped work session's sidebar row
@@ -102,7 +105,7 @@
 # same item on the Manager conversation's row, checks that the app asks first, presses the confirmation's button, and
 # checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect,
-# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
+# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, inboxadvance, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder
 # in /tmp when it exits, whether or not the checks passed. It keeps the app's
 # log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
@@ -117,9 +120,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | codex | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | codex | inboxadvance | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, inboxadvance, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -891,6 +894,7 @@ check_slash() {
   field_logged slashtest "$view" 'down, tab: "/probe-cmd-user-only " open false focused true cursor at end true'
   field_logged slashtest "$view" 'return on /probe-d: "/probe-default " open false'
   field_logged slashtest "$view" 'return again: ""'
+  # Slash commands don't answer the item, so the Inbox stays on it after each send.
   [ "$(grep -cxF 'slashtest: item after send: true field in window true' "$shots/$view.log")" = 3 ] ||
     fail "the $view field did not stay on the session's item after each of its three sends"
   field_logged slashtest "$view" 'enter on /probe-d: "/probe-default " open false focused true'
@@ -1081,7 +1085,8 @@ check_boardselect() {
   app snapshot "$shots/rectangle.png" >/dev/null
   posted board-click "$a" 2 || fail "the app could not double-click the card of $a: $result"
   # The stand-in's sessions wait for input, so a double click opens the Inbox on the session's item.
-  wait_for 5 shows "inbox(Optional(\"$a\"))" || fail "a double click did not open $a: $(app where)"
+  wait_for 5 shows "inbox(Optional(\"$a\"))" ||
+    fail "a double click did not open $a: $(app where), Board selection $(app board-selection)"
   selection_is none || fail "opening $a kept the Board selection: $(app board-selection)"
   end_app
   save_shots
@@ -1411,7 +1416,8 @@ check_group() {
   echo "Checking a project's description author, links, and notes on the Board…"
   new_session group-work
   group=$(sb group add group-context "$session" --json | jq -r '.id')
-  CLAUDECODE=1 sb group describe "$group" "Ship the flag cache." >/dev/null
+  # sb in this shell runs outside the app, so sbd stores its description and link as waiting for the user's approval.
+  sb group describe "$group" "Ship the flag cache." >/dev/null
   sb group note "$group" "Ask Ana before the deploy." >/dev/null
   sb group note "$group" "The cache lives in Redis." >/dev/null
   sb group link add "$group" https://example.com/rfc --title RFC >/dev/null
@@ -1419,20 +1425,34 @@ check_group() {
   rfc=$(group_json '.links[0].id')
   notes=$(group_json '[.notes[].id | "group-note-" + . + ":in"] | sort | join(",")')
   author_is() { [ "$(group_json '.descriptionBy // "you"')" = "$1" ]; }
+  # jq's // replaces false, so the approval reads use no fallback.
+  description_approved_is() { [ "$(group_json .descriptionApproved)" = "$1" ]; }
+  rfc_approved_is() { [ "$(group_json "(.links[] | select(.id == \"$rfc\") | .approved)")" = "$1" ]; }
   links_are() { [ "$(group_json '[.links[]?.title]')" = "$1" ]; }
   shows() { [ "$(app where)" = "$1" ]; }
+  approve_shown() { result=$(app anchors "group-description-approve-$group"); [[ $result == *":in"* ]]; }
   # A control can draw a moment after the Board shows, so each first click on it is retried.
   notes_shown() { [ "$(app anchors group-note-)" = "$notes" ]; }
-  author_is claude || fail "sb did not record Claude as the author: $(group_json .descriptionBy)"
+  author_is you || fail "sb did not record the user as the author: $(group_json .descriptionBy)"
+  description_approved_is false ||
+    fail "the description from sb did not wait for approval: $(group_json .descriptionApproved)"
+  rfc_approved_is false || fail "the RFC link from sb did not wait for approval: $(group_json .links)"
 
   SB_HISTORY=board SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -boardLanes group >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows board || fail "the app did not show the Board: $(app where)"
   pinned
-  wait_for 10 clicked "group-description-accept-$group" || fail "the app could not click Accept: $result"
-  wait_for 10 author_is you || fail "Accept did not make the description yours: $(group_json .descriptionBy)"
-  [ "$(group_json .description)" = "Ship the flag cache." ] || fail "Accept changed the text: $(group_json .description)"
+  wait_for 10 approve_shown || fail "the description did not offer Approve inside the window: $result"
+  app snapshot "$shots/pending.png" >/dev/null
+  wait_for 10 clicked "group-description-approve-$group" || fail "the app could not click Approve: $result"
+  wait_for 10 description_approved_is true ||
+    fail "Approve did not approve the description: $(group_json .descriptionApproved)"
+  author_is you || fail "Approve changed the author: $(group_json .descriptionBy)"
+  [ "$(group_json .description)" = "Ship the flag cache." ] || fail "Approve changed the text: $(group_json .description)"
   wait_for 10 clicked "group-links-$group" || fail "the app could not open the links: $result"
+  wait_for 5 clicked "group-link-$group-$rfc-approve" || fail "the links popover did not offer Approve on the RFC link: $result"
+  wait_for 10 rfc_approved_is true || fail "Approve did not approve the RFC link: $(group_json .links)"
+  links_are '["RFC"]' || fail "Approve changed the link: $(group_json .links)"
   wait_for 5 clicked "group-link-$group-$rfc-remove" || fail "the links popover did not show the RFC link: $result"
   wait_for 10 links_are '[]' || fail "Remove did not remove the link: $(group_json .links)"
   [ "$(app fill 'Link URL|https://example.com/design')" = filled ] || fail "the app could not fill the URL field"
@@ -1456,7 +1476,7 @@ check_group() {
   app width restore >/dev/null
   end_app
   save_shots
-  echo "ok: group (Accept, links add and remove, notes, 1024 pt)"
+  echo "ok: group (Approve on a description and a link, links add and remove, notes, 1024 pt)"
 }
 
 if wants group; then check_group; fi
@@ -1790,6 +1810,54 @@ check_codex() {
 }
 
 if wants codex; then check_codex; fi
+
+check_inboxadvance() {
+  check=inboxadvance
+  local shots="$home/shots/inboxadvance" a b c next result
+  mkdir "$shots"
+  echo "Checking that an action moves the Inbox to the next item…"
+  new_session advance-a
+  a=$session
+  new_session advance-b
+  b=$session
+  new_session advance-c
+  c=$session
+  shows() { [ "$(app where)" = "$1" ]; }
+  left() { result=$(app where); [[ $result == "inbox(Optional("* && $result != "inbox(Optional(\"$1\"))" ]]; }
+  got() { [ "$(sent_texts "$1")" = "$2" ]; }
+  posted() {
+    result=$(app "$@")
+    [[ $result == posted* ]]
+  }
+
+  SB_INBOX="$b" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "inbox(Optional(\"$b\"))" || fail "the app did not show the Inbox item of $b: $(app where)"
+  result=$(app submit 'Message Claude…|go on')
+  [ "$result" = submitted ] || fail "the app could not send from the Inbox field of $b: $result"
+  wait_for 20 left "$b" || fail "a message that answers $b did not move the Inbox to the next item: $result"
+  next=$result
+  # The three sessions share a state, so the list draws them in the order sb made them.
+  [ "$next" = "inbox(Optional(\"$c\"))" ] || fail "a message that answers $b moved the Inbox to $next, not to $c"
+  [ "$(sent_texts "$b")" = '["go on"]' ] || fail "$b did not get the message: $(sent_texts "$b")"
+  [ "$(app menu Go Back)" = ran ] || fail "the Go menu has no Back"
+  wait_for 5 shows "inbox(Optional(\"$b\"))" || fail "Back after the move did not return to $b: $(app where)"
+  app menu View "Show Board" >/dev/null
+  wait_for 10 shows board || fail "Show Board did not show the Board: $(app where)"
+  wait_for 10 posted board-click "$a" 2 || fail "the app could not double-click the card of $a: $result"
+  wait_for 5 shows "inbox(Optional(\"$a\"))" ||
+    fail "a double click did not open $a: $(app where), Board selection $(app board-selection)"
+  result=$(app submit 'Message Claude…|from the board')
+  [ "$result" = submitted ] || fail "the app could not send from the Inbox field of $a: $result"
+  wait_for 20 got "$a" '["from the board"]' || fail "$a did not get the message: $(sent_texts "$a")"
+  sleep 3
+  shows "inbox(Optional(\"$a\"))" || fail "a message to an item that the Board opened moved the Inbox on: $(app where) after $next"
+  end_app
+  save_shots
+  echo "ok: inboxadvance (a message moves to the next item, Back returns, an item opened from the Board stays)"
+}
+
+if wants inboxadvance; then check_inboxadvance; fi
 
 check_accountmove() {
   check=accountmove

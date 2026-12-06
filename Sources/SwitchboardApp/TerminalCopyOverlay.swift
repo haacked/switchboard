@@ -234,7 +234,7 @@ final class TerminalCopyOverlay: NSResponder {
   private func showCopyLabel() {
     button.title = ""
     button.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
-    button.setAccessibilityLabel(shown?.kind == .code ? "Copy code" : "Copy quote")
+    button.setAccessibilityLabel(shown?.kind == .code ? "Copy code" : DraftCopyButton.quoteLabel)
     button.sizeToFit()
   }
 }

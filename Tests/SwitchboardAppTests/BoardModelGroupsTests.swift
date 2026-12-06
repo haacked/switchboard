@@ -16,23 +16,6 @@ import Testing
     return model
   }
 
-  /// The first request that sbd gets after `action` runs. A `stop` follows
-  /// the action, and the model sends requests in order on one queue. A first
-  /// request of `stop` therefore means that the action sent nothing. The
-  /// action reads the model's state before the test awaits, because a
-  /// refresh after sbd answers can replace the groups.
-  func firstSent(_ model: BoardModel, _ action: () -> Void) async -> (op: String, args: [String: JSON]) {
-    let sent = Counter()
-    return await withCheckedContinuation { first in
-      model.send = { op, args in
-        if sent.increment() == 1 { first.resume(returning: (op, args)) }
-        return .null
-      }
-      action()
-      model.stop("end")
-    }
-  }
-
   // MARK: startNewGroup
 
   @Test func startNewGroupShowsTheBoardInGroupLanesAndOpensTheNameField() {

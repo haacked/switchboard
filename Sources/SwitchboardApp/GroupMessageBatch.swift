@@ -23,9 +23,14 @@ struct GroupMessageBatch: View {
       HStack {
         Text("\(cards.count) project messages wait for you").font(.headline)
         Spacer()
-        Button("Send All") { for card in cards { model.answer(card, behavior: "allow") } }
-        Button("Cancel All") { for card in cards { model.answer(card, behavior: "deny") } }
+        Button("Send All") { answerAll("allow") }
+        Button("Cancel All") { answerAll("deny") }
       }
     }
+  }
+
+  private func answerAll(_ behavior: String) {
+    let ids = cards.map(\.id)
+    for card in cards { model.answer(card, behavior: behavior, batch: ids) }
   }
 }

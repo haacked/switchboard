@@ -318,8 +318,10 @@ enum ZeroWidthStart: String, CaseIterable, Sendable {
 /// first measurement.
 @MainActor
 @Suite struct SidebarFitRestored {
-  @Test func aHiddenSidebarThatTheRuleHidShowsOnASessionView() {
-    var fit = SidebarFit(ruleHidLastRun: true)
+  /// The rule hid the sidebar on the Inbox and showed it again on a session view. A SIGKILL ended the app before AppKit
+  /// saved the shown state.
+  @Test func aRestoredHideThatTheUserDidNotMakeShowsOnASessionView() {
+    var fit = SidebarFit(userHidLastRun: false)
     fit.userSet(.detailOnly)
 
     fit.update(windowWidth: narrow, isListDetail: false)
@@ -327,8 +329,8 @@ enum ZeroWidthStart: String, CaseIterable, Sendable {
     #expect(fit.showsSidebar)
   }
 
-  @Test func aHiddenSidebarThatTheRuleHidStaysHiddenOnTheInboxAndShowsWhenASessionOpens() {
-    var fit = SidebarFit(ruleHidLastRun: true)
+  @Test func aRestoredHideThatTheUserDidNotMakeStaysHiddenOnTheInboxAndShowsWhenASessionOpens() {
+    var fit = SidebarFit(userHidLastRun: false)
     fit.userSet(.detailOnly)
 
     fit.update(windowWidth: narrow, isListDetail: true)
@@ -339,8 +341,8 @@ enum ZeroWidthStart: String, CaseIterable, Sendable {
     #expect(fit.showsSidebar)
   }
 
-  @Test func aHiddenSidebarThatTheRuleHidShowsInAWideWindow() {
-    var fit = SidebarFit(ruleHidLastRun: true)
+  @Test func aRestoredHideThatTheUserDidNotMakeShowsInAWideWindow() {
+    var fit = SidebarFit(userHidLastRun: false)
     fit.userSet(.detailOnly)
 
     fit.update(windowWidth: wide, isListDetail: true)
@@ -349,8 +351,8 @@ enum ZeroWidthStart: String, CaseIterable, Sendable {
   }
 
   @Test(arguments: [(narrow, false), (narrow, true), (wide, false), (wide, true)] as [(CGFloat, Bool)])
-  func aHiddenSidebarThatTheUserHidStaysHidden(_ width: CGFloat, _ listDetail: Bool) {
-    var fit = SidebarFit(ruleHidLastRun: false)
+  func aRestoredHideThatTheUserMadeStaysHidden(_ width: CGFloat, _ listDetail: Bool) {
+    var fit = SidebarFit(userHidLastRun: true)
     fit.userSet(.detailOnly)
 
     fit.update(windowWidth: width, isListDetail: listDetail)
@@ -359,21 +361,83 @@ enum ZeroWidthStart: String, CaseIterable, Sendable {
     #expect(!fit.showsSidebar)
   }
 
-  @Test func theRuleRecordsThatItHidTheSidebarAndThatItShowedItAgain() {
+  /// The user hid the sidebar and showed it again. A SIGKILL ended the app before AppKit saved the shown state. A later
+  /// hide by the rule still counts as the rule's.
+  @Test func aUserHideRecordWithARestoredShownSidebarLeavesTheRuleOn() {
+    var fit = SidebarFit(userHidLastRun: true)
+
+    fit.update(windowWidth: narrow, isListDetail: true)
+    let ruleHid = fit.autoHidden
+    fit.update(windowWidth: narrow, isListDetail: false)
+
+    #expect(ruleHid)
+    #expect(fit.showsSidebar)
+  }
+
+  @Test func aHideThatTheRuleMakesIsNotTheUsers() {
     var fit = measured(narrow, listDetail: false)
 
     fit.update(windowWidth: narrow, isListDetail: true)
-    let hid = fit.autoHidden
-    fit.update(windowWidth: narrow, isListDetail: false)
 
-    #expect(hid)
-    #expect(!fit.autoHidden)
+    #expect(!fit.showsSidebar)
+    #expect(!fit.userHidden)
   }
 
-  @Test func aUserToggleClearsTheRecord() {
-    var fit = measured(narrow, listDetail: true)
+  @Test func aUserHideIsTheUsersUntilTheUserShowsTheSidebar() {
+    var fit = measured(wide, listDetail: false)
+
+    fit.userSet(.detailOnly)
+    let hid = fit.userHidden
     fit.userSet(.all)
 
-    #expect(!fit.autoHidden)
+    #expect(hid)
+    #expect(!fit.userHidden)
+  }
+
+  @Test func aUserHideAfterTheRuleHidAndTheUserShowedIsTheUsers() throws {
+    var fit = try userShownOnTheInbox()
+
+    fit.userSet(.detailOnly)
+
+    #expect(fit.userHidden)
+  }
+}
+
+/// These tests keep the record of the user's hide in a private defaults suite.
+@MainActor
+@Suite struct SidebarFitSaved {
+  /// Runs `body` with a defaults suite that records a user hide. It removes the suite afterward.
+  func withUserHideRecord(_ body: (UserDefaults) throws -> Void) throws {
+    let name = "SidebarFitTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(true, forKey: SidebarFit.userHiddenKey)
+    try body(defaults)
+  }
+
+  @Test func aStaleUserHideRecordIsClearedWhenOnlyTheRuleHides() throws {
+    try withUserHideRecord { defaults in
+      var fit = SidebarFit(restoringFrom: defaults)
+      fit.update(windowWidth: narrow, isListDetail: true)
+      try #require(!fit.showsSidebar)
+
+      fit.save(to: defaults)
+
+      #expect(!defaults.bool(forKey: SidebarFit.userHiddenKey))
+    }
+  }
+
+  @Test func aRestoredUserHideIsSavedAgain() throws {
+    try withUserHideRecord { defaults in
+      var fit = SidebarFit(restoringFrom: defaults)
+      fit.userSet(.detailOnly)
+      fit.update(windowWidth: wide, isListDetail: false)
+      defaults.removeObject(forKey: SidebarFit.userHiddenKey)
+
+      fit.save(to: defaults)
+
+      #expect(!fit.showsSidebar)
+      #expect(defaults.bool(forKey: SidebarFit.userHiddenKey))
+    }
   }
 }

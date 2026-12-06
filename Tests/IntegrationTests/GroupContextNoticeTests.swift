@@ -12,9 +12,10 @@ import Testing
 
   static let rfc = "https://example.com/rfcs/flag-evaluations"
 
+  /// Adds the project from the app, because a description from a terminal waits for approval and changes nothing
+  /// that a member reads.
   func addGroup(_ sbd: Instance, _ name: String, description: String? = nil) throws -> GroupSummary {
-    let flag = description.map { ["--description", $0] } ?? []
-    return try decode(GroupSummary.self, sbd.sb(["group", "add", "--json", name] + flag))
+    try sbd.appAddGroup(name, description: description)
   }
 
   /// The contexts after the first `count` that hold the group's notice.
@@ -31,15 +32,16 @@ import Testing
   /// The environment of a command that Claude runs inside a new session outside every group.
   func claude(_ sbd: Instance) throws -> [String: String] { inside(try sbd.new(name: "writer").id) }
 
-  /// One change to a group's context, made by the user unless it says otherwise.
+  /// One change to a group's context, made by the user unless it says otherwise. The user adds links and
+  /// descriptions from the app, and removes and clears them from a terminal.
   enum Change: String, CaseIterable, CustomTestStringConvertible {
     case note, claudeNote, linkAdd, linkRm, describe, clearDescription
 
     /// Makes the change. `setUp` runs before the member launches, so the launch has heard it.
     func setUp(_ sbd: Instance) throws {
       switch self {
-      case .linkRm: try sbd.sb("group", "link", "add", "Flags", GroupContextNoticeTests.rfc)
-      case .clearDescription: try sbd.sb("group", "describe", "Flags", "Ship the flag cache.")
+      case .linkRm: try sbd.appAddLink("Flags", GroupContextNoticeTests.rfc)
+      case .clearDescription: try sbd.appDescribe("Flags", "Ship the flag cache.")
       default: break
       }
     }
@@ -48,11 +50,11 @@ import Testing
       switch self {
       case .note: try sbd.sb("group", "note", "Flags", "Ask Ana before the rollout.")
       case .claudeNote: try sbd.sb(["group", "note", "Flags", "Ask Ana before the rollout."], env: try t.claude(sbd))
-      case .linkAdd: try sbd.sb("group", "link", "add", "Flags", GroupContextNoticeTests.rfc, "--title", "RFC")
+      case .linkAdd: try sbd.appAddLink("Flags", GroupContextNoticeTests.rfc, title: "RFC")
       case .linkRm:
         let id = try #require(try t.shared.list(sbd).groups.first { $0.id == g.id }?.links?.first?.id)
         try sbd.sb("group", "link", "rm", "Flags", id)
-      case .describe: try sbd.sb("group", "describe", "Flags", "Ship the flag cache.")
+      case .describe: try sbd.appDescribe("Flags", "Ship the flag cache.")
       case .clearDescription: try sbd.sb("group", "describe", "Flags", "--clear")
       }
     }
@@ -62,7 +64,7 @@ import Testing
 
   @Test(arguments: Change.allCases)
   func aChangeIsHeardOnceAtTheNextPrompt(change: Change) throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     try change.setUp(sbd)
     let s = try member(sbd, g)
@@ -79,7 +81,7 @@ import Testing
   }
 
   @Test func theNoticeIsOneLineThatNamesTheGroupAndHoldsNoNoteBody() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     let before = contexts(sbd, s).count
@@ -95,13 +97,13 @@ import Testing
   }
 
   @Test func twoChangesBeforeAPromptAreHeardAsOneLine() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     let before = contexts(sbd, s).count
 
     try sbd.sb("group", "note", "Flags", "Ask Ana before the rollout.")
-    try sbd.sb("group", "link", "add", "Flags", Self.rfc)
+    try sbd.appAddLink("Flags", Self.rfc)
     try prompt(sbd, s, "next")
 
     let heard = notices(sbd, s, g, after: before)
@@ -111,7 +113,7 @@ import Testing
   }
 
   @Test func aChangeAfterTheMemberHeardTheLastOneIsHeardAgain() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     try sbd.sb("group", "note", "Flags", "First.")
@@ -125,7 +127,7 @@ import Testing
   }
 
   @Test func everyMemberHearsTheChangeOnce() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let a = try member(sbd, g, name: "alpha")
     let b = try member(sbd, g, name: "bravo")
@@ -142,7 +144,7 @@ import Testing
 
   /// A member that has not had a prompt since the change still hears it once another member has.
   @Test func oneMemberHearingTheChangeLeavesItUnheardForTheOthers() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let a = try member(sbd, g, name: "alpha")
     let b = try member(sbd, g, name: "bravo")
@@ -159,7 +161,7 @@ import Testing
   /// The group's id is part of the context, so a running session that joins the group, from no group or from
   /// another one, hears the line once.
   @Test(arguments: [false, true]) func aRunningSessionMovedIntoTheGroupHearsItOnce(fromAnotherGroup: Bool) throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try fromAnotherGroup ? member(sbd, addGroup(sbd, "Billing")) : sbd.idleSession(name: "loose")
     let before = contexts(sbd, s).count
@@ -175,7 +177,7 @@ import Testing
 
   /// sbd keeps what each member heard across a restart, from a snapshot or from a replay.
   @Test(arguments: [false, true]) func aChangeBeforeARestartIsHeardOnceAfterIt(snapshot: Bool) throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     let before = contexts(sbd, s).count
@@ -190,7 +192,7 @@ import Testing
   // MARK: Who hears nothing
 
   @Test func aSessionOutsideTheGroupHearsNothing() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let flags = try addGroup(sbd, "Flags")
     let billing = try addGroup(sbd, "Billing")
     let loose = try sbd.idleSession(name: "loose")
@@ -198,7 +200,7 @@ import Testing
     let (beforeLoose, beforeOther) = (contexts(sbd, loose).count, contexts(sbd, other).count)
 
     try sbd.sb("group", "note", "Flags", "Ask Ana before the rollout.")
-    try sbd.sb("group", "link", "add", "Flags", Self.rfc)
+    try sbd.appAddLink("Flags", Self.rfc)
     try prompt(sbd, loose, "next")
     try prompt(sbd, other, "next")
 
@@ -212,7 +214,7 @@ import Testing
 
   /// A Claude-written description never goes into the system prompt, so writing one changes nothing a member reads.
   @Test func aClaudeDescriptionOnAGroupWithoutOneIsNotHeard() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     let env = try claude(sbd)
@@ -226,7 +228,7 @@ import Testing
 
   /// Claude's text replaces the user's, so the user-written description that the block held is gone.
   @Test func aClaudeDescriptionThatReplacesTheUsersIsHeard() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "The user's text.")
     let s = try member(sbd, g)
     let env = try claude(sbd)
@@ -241,7 +243,7 @@ import Testing
   }
 
   @Test func anArtifactIsNotAChangeToTheGroupsContext() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     let other = try member(sbd, g, name: "bravo")
@@ -256,10 +258,10 @@ import Testing
   // MARK: A launch counts as hearing
 
   @Test func aMemberThatLaunchesAfterTheChangeDoesNotHearIt() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     try sbd.sb("group", "note", "Flags", "Ask Ana before the rollout.")
-    try sbd.sb("group", "link", "add", "Flags", Self.rfc)
+    try sbd.appAddLink("Flags", Self.rfc)
 
     let s = try member(sbd, g)
     try prompt(sbd, s, "next")
@@ -271,7 +273,7 @@ import Testing
   /// resumed conversation's block carries only the number of notes, so the member hears the change once after the
   /// resume.
   @Test(arguments: [false, true]) func aChangeBeforeAResumeIsHeardOnceAfterIt(changeWhileStopped: Bool) throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     let before = contexts(sbd, s).count
@@ -288,7 +290,7 @@ import Testing
   }
 
   @Test func aChangeAfterARelaunchIsHeard() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     try sbd.stopClaude(s.id)

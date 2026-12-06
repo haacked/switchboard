@@ -9,8 +9,15 @@ public struct CommandResult: Sendable {
   /// the program's output stayed open more than a second past the timeout. A
   /// program that handles SIGTERM can then exit with any status. A child of
   /// the program can keep the output open, and `stdout` and `stderr` then
-  /// hold only what arrived before `runCommand` stopped reading.
+  /// hold only what arrived before `runCommand` stopped reading. A program
+  /// that SIGKILL did not end either has the status `unfinished`. A caller
+  /// that needs the whole output treats a timed-out result as a failure,
+  /// whatever its status.
   public var timedOut: Bool
+
+  /// The status of a program that still ran when `runCommand` stopped waiting for it, as a shell reports a program
+  /// that SIGKILL ended. It is above 1, because some callers read exit status 1 as an answer.
+  public static let unfinished: Int32 = 128 + SIGKILL
 
   public init(status: Int32, stdout: String, stderr: String, timedOut: Bool = false) {
     self.status = status
@@ -43,12 +50,27 @@ extension CommandResult {
 }
 
 /// Runs a program and waits for it. `env` replaces the environment when set.
-/// With `timeout`, the program gets SIGTERM after that many seconds. An
-/// argument or environment value with a NUL throws.
+/// With `timeout`, the program gets SIGTERM after that many seconds, and
+/// SIGKILL `killGrace` seconds later. A program in uninterruptible sleep, as
+/// git can be while it reads a slow disk, dies only when its system call
+/// returns. `runCommand` therefore stops waiting `killGrace` seconds after
+/// SIGKILL, returns `CommandResult.unfinished`, and leaves the program to
+/// exit on its own. An argument or environment value with a NUL throws.
 @discardableResult
 public func runCommand(
   _ executable: String, _ args: [String], env: [String: String]? = nil, input: Data? = nil, timeout: Double? = nil,
   cwd: String? = nil
+) throws -> CommandResult {
+  try runCommand(executable, args, env: env, input: input, timeout: timeout, cwd: cwd) { kill($0, $1) }
+}
+
+/// The seconds that `runCommand` waits after each signal of a timeout.
+let killGrace: Double = 1
+
+/// `runCommand` with the function that sends the timeout's signals, which a test replaces.
+func runCommand(
+  _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?, cwd: String?,
+  signal: @escaping @Sendable (pid_t, Int32) -> Void
 ) throws -> CommandResult {
   // Process raises an Objective-C exception for a NUL. Swift can't catch it, so it would end the program.
   try refuseNul(executable: executable, arguments: args, env: env)
@@ -63,17 +85,22 @@ public func runCommand(
   p.standardError = err
   let stdin = input.map { _ in Pipe() }
   p.standardInput = stdin ?? FileHandle.nullDevice
+  let exit = ExitWait()
+  // Set before `run`, so a program that exits at once still signals.
+  p.terminationHandler = { _ in exit.exited() }
   try p.run()
+  let pid = p.processIdentifier
   let deadline = timeout.map { DispatchTime.now() + $0 }
   let timedOut = OSAllocatedUnfairLock(initialState: false)
-  let kill = DispatchWorkItem {
-    if p.isRunning {
-      timedOut.withLock { $0 = true }
-      p.terminate()
-    }
+  let escalate = DispatchWorkItem {
+    guard !exit.wait(until: .now()) else { return }
+    timedOut.withLock { $0 = true }
+    signal(pid, SIGTERM)
+    guard !exit.wait(until: .now() + killGrace) else { return }
+    signal(pid, SIGKILL)
   }
-  defer { kill.cancel() }
-  if let deadline { DispatchQueue(label: "runCommand.timeout").asyncAfter(deadline: deadline, execute: kill) }
+  defer { escalate.cancel() }
+  if let deadline { DispatchQueue(label: "runCommand.timeout").asyncAfter(deadline: deadline, execute: escalate) }
   if let stdin, let input {
     // A program can exit before it reads all of its input. F_SETNOSIGPIPE makes the write fail with EPIPE instead of
     // raising SIGPIPE. `write(contentsOf:)` throws that error, where `write(_:)` raises an Objective-C exception.
@@ -86,7 +113,16 @@ public func runCommand(
   let group = DispatchGroup()
   let outData = Drain(out, label: "runCommand.stdout", group)
   let errData = Drain(err, label: "runCommand.stderr", group)
-  p.waitUntilExit()
+  guard exit.wait(until: deadline.map { $0 + 3 * killGrace } ?? .distantFuture) else {
+    // `terminationStatus` raises an exception that Swift can't catch while the program runs.
+    exit.keep(p)
+    timedOut.withLock { $0 = true }
+    outData.stop()
+    errData.stop()
+    return CommandResult(
+      status: CommandResult.unfinished, stdout: String(decoding: outData.bytes, as: UTF8.self),
+      stderr: String(decoding: errData.bytes, as: UTF8.self), timedOut: true)
+  }
   if let deadline {
     // A child that outlives the program can keep the pipes open for as long as it runs.
     if group.wait(timeout: max(deadline, .now()) + 1) == .timedOut {
@@ -100,6 +136,35 @@ public func runCommand(
   return CommandResult(
     status: p.terminationStatus, stdout: String(decoding: outData.bytes, as: UTF8.self),
     stderr: String(decoding: errData.bytes, as: UTF8.self), timedOut: timedOut.withLock { $0 })
+}
+
+/// The exit of a program that `runCommand` started. It keeps the `Process` of a program that `runCommand` stopped
+/// waiting for until the program exits.
+private final class ExitWait: @unchecked Sendable {
+  private let done = DispatchGroup()
+  private let lock = NSLock()
+  private var finished = false
+  private var kept: Process?
+
+  init() { done.enter() }
+
+  func exited() {
+    lock.withLock {
+      finished = true
+      kept = nil
+    }
+    done.leave()
+  }
+
+  /// Whether the program exited by `deadline`.
+  func wait(until deadline: DispatchTime) -> Bool {
+    done.wait(timeout: deadline) == .success
+  }
+
+  /// Keeps `process` until the program exits, unless it already did.
+  func keep(_ process: Process) {
+    lock.withLock { if !finished { kept = process } }
+  }
 }
 
 /// Reads a pipe to its end on a queue of its own. A global queue gets no thread while a caller waits in

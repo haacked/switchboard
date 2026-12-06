@@ -74,6 +74,61 @@ import Testing
     }
   }
 
+  // MARK: ListStep.successor
+
+  /// The Inbox item that an action moves to, from the order the user saw at the click and the ids still listed.
+  @Suite struct InboxSuccessor {
+    typealias Case = (item: String, order: [String], remaining: [String], expected: String?)
+
+    @Test(arguments: [
+      Named<Case>("itemStillListedInTheMiddleGivesTheNextItem", ("b", ["a", "b", "c"], ["a", "b", "c"], "c")),
+      Named<Case>("itemAlreadyGoneGivesTheItemThatFollowedIt", ("b", ["a", "b", "c"], ["a", "c"], "c")),
+      Named<Case>("nextItemAlsoGoneSkipsToTheOneAfter", ("b", ["a", "b", "c", "d"], ["a", "d"], "d")),
+      Named<Case>("everyLaterItemGoneWrapsToTheFirstRemaining", ("b", ["a", "b", "c"], ["a"], "a")),
+      Named<Case>("lastItemWrapsToTheFirst", ("c", ["a", "b", "c"], ["a", "b", "c"], "a")),
+      Named<Case>("lastItemGoneWrapsToTheFirst", ("c", ["a", "b", "c"], ["a", "b"], "a")),
+      Named<Case>("theWrapStartsAtTheTopNotAtTheNearestEarlierItem", ("d", ["a", "b", "c", "d"], ["b", "c"], "b")),
+      Named<Case>("onlyItemStillListedGivesNil", ("a", ["a"], ["a"], nil)),
+      Named<Case>("onlyItemGoneGivesNil", ("a", ["a"], [], nil)),
+      Named<Case>("emptyRemainingGivesNil", ("b", ["a", "b", "c"], [], nil)),
+      Named<Case>("aNewItemIsTakenWhenNothingFromTheOrderRemains", ("b", ["a", "b", "c"], ["b", "x"], "x")),
+      Named<Case>("aNewItemIsTakenWhenEverythingElseLeft", ("b", ["a", "b", "c"], ["x"], "x")),
+      Named<Case>("anItemFromTheOrderWinsOverANewItemAfterTheWrap", ("b", ["a", "b"], ["a", "b", "x"], "a")),
+      Named<Case>("theFirstNewItemInRemainingIsTaken", ("b", ["a", "b"], ["b", "y", "x"], "y")),
+      Named<Case>("theOrderAtTheClickDecidesNotTheRemainingOrder", ("b", ["a", "b", "c"], ["c", "a"], "c")),
+      Named<Case>("anItemNotInTheOrderGivesTheFirstRemaining", ("x", ["a", "b", "c"], ["a", "b", "c"], "a")),
+      Named<Case>("anItemNotInTheOrderSkipsTheGoneOnes", ("x", ["a", "b", "c"], ["b", "c"], "b")),
+      Named<Case>("anItemNotInTheOrderNeverGivesItself", ("x", ["a", "b"], ["x"], nil)),
+      Named<Case>("anEmptyOrderGivesANewItemButNeverTheItem", ("x", [], ["x", "y"], "y")),
+    ])
+    func successor(_ c: Named<Case>) {
+      let (item, order, remaining, expected) = c.value
+
+      #expect(ListStep.successor(of: item, in: order, remaining: remaining) == expected)
+    }
+
+    /// With nothing gone, `successor` gives what a one-step `ListStep.step` with a wrap gives.
+    @Test(arguments: 2...4)
+    func withNothingGoneTheSuccessorIsTheWrappingStep(count: Int) {
+      let order = (0..<count).map { "i\($0)" }
+
+      for item in order {
+        #expect(
+          ListStep.successor(of: item, in: order, remaining: order)
+            == ListStep.step(order, from: item, by: 1, wrap: true), "from \(item)")
+      }
+    }
+
+    @Test(arguments: 1...4)
+    func theSuccessorIsNeverTheItemItself(count: Int) {
+      let order = (0..<count).map { "i\($0)" }
+
+      for item in order {
+        #expect(ListStep.successor(of: item, in: order, remaining: order + ["new"]) != item, "from \(item)")
+      }
+    }
+  }
+
   // MARK: BoardGrid
 
   @Suite struct BoardGridMoves {

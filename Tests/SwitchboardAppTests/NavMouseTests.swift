@@ -37,29 +37,31 @@ import Testing
       NavMouse.direction(type: input.type, buttonNumber: input.buttonNumber, deltaX: input.deltaX) == input.expected)
   }
 
-  /// A press with no window, which matches the test process's missing Switchboard window.
-  private func sideButtonPress(_ button: Int) throws -> NSEvent { try #require(ShellSelfTest.otherMouseDown(button)) }
+  #if DEBUG
+    /// A press with no window, which matches the test process's missing Switchboard window.
+    private func sideButtonPress(_ button: Int) throws -> NSEvent { try #require(ShellSelfTest.otherMouseDown(button)) }
 
-  @Test func aSideButtonDoesNothingWhileASheetShows() throws {
-    let model = appliedModel(["a", "b"].map { needsItem($0) })
-    model.selection = "a"
-    model.selection = "b"
-    model.openNewSession()
+    @Test func aSideButtonDoesNothingWhileASheetShows() throws {
+      let model = appliedModel(["a", "b"].map { needsItem($0) })
+      model.selection = "a"
+      model.selection = "b"
+      model.openNewSession()
 
-    #expect(!NavMouse.handle(try sideButtonPress(3), model))
-    #expect(model.selection == "b")
+      #expect(!NavMouse.handle(try sideButtonPress(3), model))
+      #expect(model.selection == "b")
 
-    model.newSession = nil
+      model.newSession = nil
 
-    #expect(NavMouse.handle(try sideButtonPress(3), model))
-    #expect(model.selection == "a")
-  }
+      #expect(NavMouse.handle(try sideButtonPress(3), model))
+      #expect(model.selection == "a")
+    }
 
-  /// The terminal under the pointer must never get a side button, even when there is nowhere to go.
-  @Test func aSideButtonWithNowhereToGoIsStillUsed() throws {
-    let model = appliedModel([needsItem("a")])
-    #expect(!model.canGoForward)
+    /// The terminal under the pointer must never get a side button, even when there is nowhere to go.
+    @Test func aSideButtonWithNowhereToGoIsStillUsed() throws {
+      let model = appliedModel([needsItem("a")])
+      #expect(!model.canGoForward)
 
-    #expect(NavMouse.handle(try sideButtonPress(4), model))
-  }
+      #expect(NavMouse.handle(try sideButtonPress(4), model))
+    }
+  #endif
 }

@@ -265,13 +265,13 @@ import Testing
   }
 
   @Test func aMessageFromSbdLeavesAConversationUntitledAndTheUsersFirstPromptNamesIt() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     _ = try addGroup(sbd, "Flags")
     _ = try chat(sbd, "Flags")
     let c = try newChat(sbd, "Flags")
     try sbd.waitFor(c.id, "the stub") { $0.live }
 
-    _ = try descriptions.describe(sbd, "Flags", "Ship the cache.")
+    _ = try sbd.appDescribe("Flags", "Ship the cache.")
 
     try sbd.waitFor(c.id, "the reply to the description notice", timeout: 30) {
       $0.lastReply?.hasPrefix("Done: Switchboard: the user changed") == true
@@ -342,26 +342,26 @@ import Testing
   // MARK: The group's description (Decision 7)
 
   @Test func describeTellsEveryLiveConversation() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     _ = try addGroup(sbd, "Flags")
     let first = try newChat(sbd, "Flags", name: "first")
     let second = try newChat(sbd, "Flags", name: "second")
     for c in [first, second] { try sbd.waitFor(c.id, "the stub") { $0.live } }
 
-    _ = try descriptions.describe(sbd, "Flags", "Ship the cache first.")
+    _ = try sbd.appDescribe("Flags", "Ship the cache first.")
 
     try descriptions.waitForMessage(sbd, first, holding: "Ship the cache first.")
     try descriptions.waitForMessage(sbd, second, holding: "Ship the cache first.")
   }
 
   @Test func describeSendsNothingToAConversationThatIsDone() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     _ = try addGroup(sbd, "Flags")
     let done = try idleChat(sbd, "Flags", name: "done")
     let live = try idleChat(sbd, "Flags", name: "live")
     try sbd.sb("done", done.id)
 
-    _ = try descriptions.describe(sbd, "Flags", "Ship the cache first.")
+    _ = try sbd.appDescribe("Flags", "Ship the cache first.")
 
     try descriptions.waitForMessage(sbd, live, holding: "Ship the cache first.")
     #expect(try !sent(sbd, done.id).contains { $0.contains("Ship the cache first.") })

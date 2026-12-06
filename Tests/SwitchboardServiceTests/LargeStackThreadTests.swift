@@ -17,13 +17,13 @@ private func stackSize(ofThreadStartedBy start: (@escaping @Sendable () -> Void)
   return try #require(measured.withLock { $0 })
 }
 
-@Suite struct ServerThreadTests {
-  @Test func aConnectionThreadHasTheConnectionStackSize() throws {
+@Suite struct LargeStackThreadTests {
+  @Test func aLargeStackThreadHasTheLargeStackSize() throws {
     let detached = try stackSize(ofThreadStartedBy: { body in Thread.detachNewThread(body) })
 
-    let connection = try stackSize(ofThreadStartedBy: Server.startConnectionThread)
+    let large = try stackSize(ofThreadStartedBy: LargeStackThread.start)
 
-    #expect(connection >= Server.connectionStackSize, "the thread has \(connection / 1024) KB of stack")
-    #expect(connection > detached, "connection \(connection / 1024) KB, detached \(detached / 1024) KB")
+    #expect(large >= LargeStackThread.stackSize, "the thread has \(large / 1024) KB of stack")
+    #expect(large > detached, "large \(large / 1024) KB, detached \(detached / 1024) KB")
   }
 }

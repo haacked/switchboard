@@ -194,9 +194,10 @@ extension Service {
       let message = args["message"]?.string.flatMap { $0.isEmpty ? nil : $0 }
       switch args["behavior"]?.string {
       case "allow" where card.kind == .permission:
-        if extra == .autoMode { data["permission_mode"] = .string(PermissionMode.auto) }
+        let allow = card.allow(extra, autoMode: entries[id]?.session.autoMode == true)
+        if let mode = allow.mode { data["permission_mode"] = .string(mode) }
         if extra == .always { data["always"] = true }
-        reply = (.allow(updatedInput: nil, permissions: extra.map(card.permissions) ?? []), .yes)
+        reply = (allow.decision, .yes)
       case "allow":
         throw APIError("card \(card.id) is a question. Answer it")
       case "deny":

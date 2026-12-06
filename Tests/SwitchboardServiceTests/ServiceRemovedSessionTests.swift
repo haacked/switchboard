@@ -178,14 +178,16 @@ extension Service {
     try withService { service, _ in
       service.queue.sync { service.removedNames["sgcctv"] = "zsh-startup-for-switchboard" }
 
-      #expect(service.cleanupBlocker("sgcctv", pr: Self.pr) == "zsh-startup-for-switchboard (sgcctv) is gone")
+      let blocker = try service.cleanupBlocker("sgcctv", pr: Self.pr)
+      #expect(blocker == "zsh-startup-for-switchboard (sgcctv) is gone")
     }
   }
 
   /// No name exists for an id that sbd never recorded as removed, so the id stays bare.
   @Test func theCleanupBlockerOfAnUnknownIdKeepsTheBareId() throws {
     try withService { service, _ in
-      #expect(service.cleanupBlocker("sgcctv", pr: Self.pr) == "sgcctv is gone")
+      let blocker = try service.cleanupBlocker("sgcctv", pr: Self.pr)
+      #expect(blocker == "sgcctv is gone")
     }
   }
 

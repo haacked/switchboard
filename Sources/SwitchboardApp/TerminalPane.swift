@@ -30,6 +30,10 @@ struct TerminalPane: NSViewRepresentable {
     let padded = PaddedTerminalView(frame: .zero)
     let view = padded.terminal
     view.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    // The font search can take half a second. The terminal gets the fallback once the search ends.
+    Task { @MainActor [weak view] in
+      if let fallback = await TerminalGlyphFallback.loadInstalled() { view?.glyphFallbackProvider = fallback }
+    }
     view.optionAsMetaKey = true
     view.processDelegate = context.coordinator
     let env = ProcessInfo.processInfo.environment

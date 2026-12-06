@@ -101,7 +101,7 @@ final class Instance {
   init(
     idleStopSeconds: Int = 600, testClock: Bool = true, shell: String = "/bin/sh", accounts: [String] = [],
     codexAccounts: [String] = [], inheriting: Inherited = .scratch, config extra: [String: JSON] = [:],
-    startingSbd: Bool = true
+    startingSbd: Bool = true, besideApp: Bool = false
   ) throws {
     Blocking.requireSlot()
     _ = Instance.watcher
@@ -163,6 +163,7 @@ final class Instance {
     FileManager.default.createFile(atPath: home.log, contents: nil)
     client = Client(home: home)
     try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
+    if besideApp { sbdFolder = try AppBeside.folder() }
     if startingSbd { try startSbd() }
   }
 
@@ -187,9 +188,13 @@ final class Instance {
   /// Extra environment for the sbd that `startSbd` starts.
   var sbdEnvironment: [String: String] = [:]
 
+  /// The folder of the sbd that `startSbd` starts. sbd trusts the `Switchboard` in this folder as the app. With
+  /// `besideApp`, it is `AppBeside`'s folder, so `appCall` sends as the app.
+  var sbdFolder = Instance.bin
+
   func startSbd() throws {
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: "\(Instance.bin)/sbd")
+    p.executableURL = URL(fileURLWithPath: "\(sbdFolder)/sbd")
     // reap finds sbd by the home in its arguments.
     p.arguments = ["--home", home.path]
     var env = ProcessInfo.processInfo.environment

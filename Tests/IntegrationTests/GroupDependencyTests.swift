@@ -24,10 +24,10 @@ private func stack(_ github: FakeGitHub) {
 extension GroupTests {
   /// An sbd whose GitHub stacks #122896 on #122953. The fake must live as
   /// long as the test, because the poller asks it.
-  func stackedInstance() throws -> (FakeGitHub, Instance) {
+  func stackedInstance(besideApp: Bool = false) throws -> (FakeGitHub, Instance) {
     let github = try FakeGitHub()
     stack(github)
-    return (github, try Instance.withGitHub(github))
+    return (github, try Instance.withGitHub(github, besideApp: besideApp))
   }
 
   func accept(_ sbd: Instance, _ id: String) throws -> GroupSummary {
@@ -55,8 +55,9 @@ extension GroupTests {
   /// Flags holds base and lead, both placed by hand. Docs holds only top,
   /// which took Docs from its parent lead before lead moved to Flags. Flags
   /// has more sessions placed by hand, so it survives a merge that moves top.
-  func linkedGroups() throws -> Linked {
-    let (github, sbd) = try stackedInstance()
+  /// With `besideApp`, `appCall` sends as the app.
+  func linkedGroups(besideApp: Bool = false) throws -> Linked {
+    let (github, sbd) = try stackedInstance(besideApp: besideApp)
     let lead = try sbd.new(name: "lead")
     let docs = try addGroup(sbd, "Docs", lead.id)
     let top = try sbd.session(in: posthog, branch: dependentBranch, folder: "top", parent: lead.id)

@@ -45,13 +45,18 @@ extension Attention {
   /// that `idleRules` reads them. The Board reads the same list and skips each hold without a line, which keeps the
   /// Board's own order: a wait, a dependency that holds the PR, a background job, then the PR.
   public static func holds(
-    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?,
+    requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> [Hold] {
-    holds(kind: session.kind, waits: session.waits ?? [], facts, now: now, stateOf: stateOf)
+    holds(kind: session.kind, waits: session.waits ?? [], facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
   }
 
+  /// The busy hold of a running job or subagent goes ahead of a PR rule that only sends, unless the reply asks a
+  /// question or a request of the user's covers the rule, for `requestedMs` after the turn ended. `leadByReply`
+  /// then puts an unanswered ask ahead of the holds that it leads.
   static func holds(
-    kind: SessionKind, waits: [Wait], _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?
+    kind: SessionKind, waits: [Wait], _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?,
+    requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> [Hold] {
     var out: [Hold] = []
     let reply = classify(facts.lastReply ?? "")
@@ -68,12 +73,13 @@ extension Attention {
     }
     if let v = finishedWithoutPR(kind: kind, facts, now: now) { out.append(Hold(kind: .finished, verdict: v)) }
     if let v = blockedPR(facts, stateOf: stateOf) { out.append(Hold(kind: .dependency, verdict: v)) }
-    var replyLeads = false
-    if let v = openPR(facts) {
-      let pr = Hold(kind: .pr, verdict: v)
-      replyLeads = onlySends(v) && reply != .other && !facts.promptSinceReply
-      if replyLeads { out.append(replyHold(reply, beside: pr)) }
-      out.append(pr)
+    if var v = openPR(facts) {
+      if onlySends(v), !reply.isQuestion || facts.promptSinceReply,
+        let busy = busyHold(beside: &v, facts, now: now, requestedMs: requestedMs)
+      {
+        out.append(busy)
+      }
+      out.append(Hold(kind: .pr, verdict: v))
     }
     if let v = awaitingReview(facts) { out.append(Hold(kind: .review, verdict: v)) }
     if let d = facts.dependencies.first(where: \.holds) {
@@ -99,8 +105,31 @@ extension Attention {
       }
     }
     if let v = unreviewedPR(facts) { out.append(Hold(kind: .review, verdict: v)) }
-    if reply != .other, !replyLeads { out.append(Hold(kind: reply.holdKind, verdict: replyVerdict(reply))) }
+    leadByReply(reply, &out, facts)
     return out
+  }
+
+  /// Puts the reply's hold ahead of the first hold that an unanswered ask leads, with every hold that it leads in its
+  /// `also`. A question leads a Waiting wait and an `openPR` verdict that is Waiting or only sends. An offer leads
+  /// only a rule that only sends. A reply that leads nothing goes last.
+  private static func leadByReply(_ reply: ReplyKind, _ out: inout [Hold], _ facts: SessionFacts) {
+    guard reply != .other else { return }
+    func leads(_ hold: Hold) -> Bool {
+      guard !facts.promptSinceReply, let v = hold.verdict else { return false }
+      switch hold.kind {
+      case .wait: return reply.isQuestion && v.state == .waiting
+      case .pr: return onlySends(v) || (reply.isQuestion && v.state == .waiting)
+      default: return false
+      }
+    }
+    guard let first = out.firstIndex(where: leads) else {
+      out.append(Hold(kind: reply.holdKind, verdict: replyVerdict(reply)))
+      return
+    }
+    // A Waiting hold that the reply doesn't lead, such as a stack base whose turn runs, keeps the holds after it
+    // behind it.
+    let led = out[first...].prefix { leads($0) || $0.verdict?.state != .waiting }.filter(leads)
+    out.insert(replyHold(reply, beside: led), at: first)
   }
 
   /// Whether the rule's only buttons send the session a message, so the session's own ask comes first.
@@ -108,14 +137,48 @@ extension Attention {
     !verdict.options.isEmpty && verdict.options.allSatisfy { $0.action == .send }
   }
 
-  /// The reply's hold when it leads `rule`. Its state is the more urgent of the two, so an offer beside a failed run
-  /// stays in Needs you and auto-continue doesn't answer it.
-  private static func replyHold(_ reply: ReplyKind, beside rule: Hold) -> Hold {
+  /// The reply's hold when it leads `holds`. Its state is the most urgent of them, so an offer beside a failed run
+  /// stays in Needs you and auto-continue doesn't answer it. Its kinds leave out each Waiting hold, so an
+  /// acknowledgment of the item doesn't cover that hold once it needs the user, such as running checks that fail.
+  private static func replyHold(_ reply: ReplyKind, beside holds: [Hold]) -> Hold {
     var v = replyVerdict(reply)
-    if rule.verdict?.state == .needsYou { v.state = .needsYou }
-    v.also = rule.verdict.map { [$0] } ?? []
-    v.holdKinds = [reply.holdKind, rule.kind]
+    if holds.contains(where: { $0.verdict?.state == .needsYou }) { v.state = .needsYou }
+    v.also = holds.compactMap(\.verdict)
+    v.holdKinds = [reply.holdKind] + holds.filter { $0.verdict?.state != .waiting }.map(\.kind)
     return Hold(kind: reply.holdKind, verdict: v)
+  }
+
+  /// The Waiting hold of a background job or a subagent that runs beside `rule`, until `requestedMs` after the
+  /// turn ended. A session whose turn end sbd didn't record gets none, so the rule leads. While the work runs past
+  /// that limit, or while a request of the user's covers the rule, the rule leads with `busyHold` set to `.ended`.
+  /// Once the request's hold runs out, the rule's reason ends with the request's "time to recheck" note. The hold
+  /// has no Board line, because the job's own hold gives it.
+  private static func busyHold(beside rule: inout Verdict, _ facts: SessionFacts, now: Int64, requestedMs: Int64)
+    -> Hold?
+  {
+    guard let ended = facts.lastTurnEnd else { return nil }
+    let kind: Hold.Kind
+    let work: String
+    if facts.jobsRunning(now: now) {
+      kind = .job
+      work =
+        facts.jobs > 0
+        ? "\(facts.jobs) background job\(facts.jobs == 1 ? "" : "s") running"
+        : "claude has yet to report its background job"
+    } else if facts.subagentsRunning(now: now) {
+      kind = .subagent
+      work = "\(facts.subagents.count) subagent\(facts.subagents.count == 1 ? "" : "s") running"
+    } else {
+      return nil
+    }
+    guard now < ended + requestedMs, facts.request?.covers(rule, facts) != true else {
+      rule.busyHold = .ended
+      return nil
+    }
+    var v = Verdict(state: .waiting, reason: oneLine("\(rule.reason); \(work)", max: 200))
+    v.holdKinds = [kind, .pr]
+    v.busyHold = .holds
+    return Hold(kind: kind, verdict: v)
   }
 
   /// The background job hold. The Inbox shows it while a job runs or claude may still report one, unless the reply

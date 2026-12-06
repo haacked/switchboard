@@ -16,6 +16,7 @@ func auditSummary(_ f: SessionFacts, session s: Session = session(), now: Int64 
   if !f.dependencies.isEmpty { out.dependencies = f.dependencies }
   if verdict.acknowledged { out.acknowledged = true }
   if verdict.requested { out.requested = true }
+  if verdict.busyHold == .ended { out.busyHoldEnded = true }
   if f.userPromptSinceReply == true { out.replyAnswered = true }
   if f.jobs > 0 { out.backgroundJobs = f.jobs }
   if f.subagentsRunning(now: now) { out.subagents = f.subagents.count }

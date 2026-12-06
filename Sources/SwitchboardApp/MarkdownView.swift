@@ -45,6 +45,16 @@ struct MarkdownView: View {
     init(_ rows: [Row]) { self.rows = rows }
   }
 
+  /// The `source` of the quote that opens `text`, or nil when another block opens it.
+  static func firstQuoteSource(_ text: String) -> String? {
+    // Most summaries open with no quote. The check skips their parse.
+    // The check reads scalars, because a combining mark after `>` joins it into one Swift character.
+    guard text.unicodeScalars.first(where: { !$0.properties.isWhitespace && $0 != "\u{FEFF}" }) == ">",
+      case .quote(_, _, let source)? = rows(text).first?.block, !source.isEmpty
+    else { return nil }
+    return source
+  }
+
   private static func rows(_ text: String) -> [Row] {
     if let parsed = cache.object(forKey: text as NSString) { return parsed.rows }
     let rows = rows(splitting: MarkdownBlock.parse(text))
@@ -92,19 +102,8 @@ private struct MarkdownBlocksView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
-    case .quote(let blocks, let alert):
-      HStack(spacing: 8) {
-        QuoteBar(color: alert?.color)
-        if let alert {
-          VStack(alignment: .leading, spacing: 8) {
-            Label(alert.title, systemImage: alert.icon).fontWeight(.semibold).foregroundStyle(alert.color)
-            MarkdownBlocksView(blocks: blocks)
-          }
-        } else {
-          MarkdownBlocksView(blocks: blocks).foregroundStyle(.secondary)
-        }
-      }
-      .fixedSize(horizontal: false, vertical: true)
+    case .quote(let blocks, let alert, let source):
+      MarkdownQuoteView(blocks: blocks, alert: alert, source: source)
     case .table(let header, let alignments, let rows):
       ScrollView(.horizontal) {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
@@ -168,6 +167,42 @@ private struct MarkdownBlocksView: View {
         .frame(maxWidth: .infinity, alignment: Alignment(horizontal: align.horizontal, vertical: .top))
     }
   }
+}
+
+/// A quote beside its bar. With `markdownQuoteCopy` set, a quote that has a `source` shows a copy button at its
+/// top right. The button sits beside the text, so it covers none of it.
+private struct MarkdownQuoteView: View {
+  let blocks: [MarkdownBlock]
+  let alert: MarkdownBlock.AlertKind?
+  let source: String
+  @Environment(\.markdownQuoteCopy) private var copies
+
+  var body: some View {
+    let copyable = copies && !source.isEmpty
+    HStack(spacing: 8) {
+      QuoteBar(color: alert?.color)
+      Group {
+        if let alert {
+          VStack(alignment: .leading, spacing: 8) {
+            Label(alert.title, systemImage: alert.icon).fontWeight(.semibold).foregroundStyle(alert.color)
+            MarkdownBlocksView(blocks: blocks)
+          }
+        } else {
+          MarkdownBlocksView(blocks: blocks).foregroundStyle(.secondary)
+        }
+      }
+      .frame(maxWidth: copyable ? .infinity : nil, alignment: .leading)
+      if copyable {
+        DraftCopyButton.quote(source).frame(maxHeight: .infinity, alignment: .top)
+      }
+    }
+    .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+extension EnvironmentValues {
+  /// Whether a Markdown quote shows a button that copies its `source`.
+  @Entry var markdownQuoteCopy = false
 }
 
 /// A `<details>` element: its summary, and its blocks under a disclosure.

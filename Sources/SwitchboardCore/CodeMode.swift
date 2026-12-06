@@ -32,10 +32,13 @@ public enum CodeModeRefusal: String, Codable, Sendable {
 
   /// Whether sbd reads the dead Claude pane of the session's last launch for a refusal: a resume whose claude exited
   /// before SessionStart, within `windowMs`, in a session that no pause holds. `checked` is the last launch whose pane
-  /// sbd read. The caller checks that claude is stopped.
-  public static func shouldRead(_ facts: SessionFacts, session: Session, checked: Int64?, now: Int64) -> Bool {
+  /// sbd read. The caller checks that claude is stopped. A launch that is about to replace the pane passes
+  /// `window: false`, because it resumes the session anyway.
+  public static func shouldRead(
+    _ facts: SessionFacts, session: Session, checked: Int64?, now: Int64, window: Bool = true
+  ) -> Bool {
     guard let launch = facts.lastLaunch, facts.lastResumeTrigger != nil, !facts.startedSinceLaunch else { return false }
-    return now - launch < windowMs && checked != launch && facts.codeModeRefusedLaunch != launch
+    return (!window || now - launch < windowMs) && checked != launch && facts.codeModeRefusedLaunch != launch
       && Pause.blocker(session) == nil
   }
 

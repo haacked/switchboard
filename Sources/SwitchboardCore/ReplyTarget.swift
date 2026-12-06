@@ -55,7 +55,11 @@ public struct ReplyTarget: Codable, Equatable, Sendable {
 
   /// Whether the target is on `pr`. GitHub ignores the repo's case.
   public func matches(_ pr: PullRequest) -> Bool {
-    Dependencies.sameRepo(repo, pr.repo) && self.pr == pr.number
+    matches(repo: pr.repo, pr: pr.number)
+  }
+
+  public func matches(repo: String, pr: Int) -> Bool {
+    Dependencies.sameRepo(self.repo, repo) && self.pr == pr
   }
 
   /// The `gh api` path that reads the comment.

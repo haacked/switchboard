@@ -14,7 +14,7 @@ extension Service {
     let e = entries[id]!
     if on {
       guard e.session.kind == .work else { throw APIError("only a work session can be highlighted") }
-      if Attention.evaluate(e.session, e.facts, now: nowMs(), stateOf: lastState).state == .done {
+      if evaluate(e.session, e.facts, now: nowMs()).state == .done {
         throw APIError("\(e.session.name) is done")
       }
     }

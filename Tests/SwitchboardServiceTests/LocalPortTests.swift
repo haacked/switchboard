@@ -3,35 +3,30 @@ import Testing
 
 @testable import SwitchboardService
 
+/// Each test binds its first listener at port 0, so no other test's port-0 bind can take the port between the time a
+/// test picks it and the time it listens.
 @Suite struct LocalPortTests {
   @Test func listenBindsLoopbackOnly() throws {
-    let port = try #require(LocalPort.free())
-    let fd = try LocalPort.listen(port)
+    let fd = try LocalPort.listen(0)
     defer { close(fd) }
-    var addr = sockaddr_in()
-    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
 
-    let named = withUnsafeMutablePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) == 0 }
-    }
+    let addr = try #require(boundAddress(fd))
 
-    #expect(named)
     #expect(addr.sin_addr.s_addr == inet_addr("127.0.0.1"))
-    #expect(Int(UInt16(bigEndian: addr.sin_port)) == port)
   }
 
   @Test func listenAcceptsConnections() throws {
-    let port = try #require(LocalPort.free())
-    let fd = try LocalPort.listen(port)
+    let fd = try LocalPort.listen(0)
     defer { close(fd) }
+    let port = try #require(boundPort(fd))
 
     #expect(LocalPort.accepts(port))
   }
 
   @Test func listenThrowsWhenPortHeld() throws {
-    let port = try #require(LocalPort.free())
-    let holder = try LocalPort.listen(port)
+    let holder = try LocalPort.listen(0)
     defer { close(holder) }
+    let port = try #require(boundPort(holder))
 
     #expect {
       let second = try LocalPort.listen(port)
@@ -41,15 +36,28 @@ import Testing
     }
   }
 
-  /// SO_REUSEADDR lets a new listener take the port as soon as the last one closes.
+  /// SO_REUSEADDR lets a new listener take the port while a closed connection on it is in TIME_WAIT. The server side
+  /// closes first, so the TIME_WAIT is on the listener's port. That connection holds the port until the rebind. No port-0
+  /// bind can take the port in that time.
   @Test func aClosedListenersPortBindsAgainAtOnce() throws {
-    let port = try #require(LocalPort.free())
-    let first = try LocalPort.listen(port)
-    #expect(LocalPort.accepts(port))
+    let first = try LocalPort.listen(0)
+    let port = try #require(boundPort(first))
+    let client = try idleConnection(port)
+    let clientPort = boundPort(client)
+    // accept takes the oldest queued connection. Another process can connect to the port before the client does.
+    var server = accept(first, nil, nil)
+    while server >= 0 && peerPort(server) != clientPort {
+      close(server)
+      server = accept(first, nil, nil)
+    }
+    try #require(server >= 0)
+    close(server)
+    close(client)
     close(first)
 
     let second = try LocalPort.listen(port)
+    defer { close(second) }
 
-    close(second)
+    #expect(boundPort(second) == port)
   }
 }

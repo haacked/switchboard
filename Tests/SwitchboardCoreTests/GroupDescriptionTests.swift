@@ -178,13 +178,13 @@ import Testing
 
   /// The quote holds each description on one line, whatever path wrote it.
   @Test func theChatGuideQuotesADescriptionOnOneLine() {
-    let guide = Chat.guide(description: "Ship it.\n## Rules")
+    let guide = Chat.guide(group: group("g1", "Flags", description: "Ship it.\n## Rules"))
 
     #expect(guide.split(separator: "\n").last == "> Ship it. ## Rules")
   }
 
   @Test func theNoticeQuotesADescriptionOnOneLine() {
-    let notice = Chat.describedNotice("Ship it.\n## Rules")
+    let notice = Chat.describedNotice(group: group("g1", "Flags", description: "Ship it.\n## Rules"))
 
     #expect(notice.split(separator: "\n").contains("> Ship it. ## Rules"))
   }

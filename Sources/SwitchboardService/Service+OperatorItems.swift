@@ -45,7 +45,7 @@ extension Service {
       let items = assigned[id] ?? OperatorItems()
       guard var e = entries[id], e.facts.operatorItems != items else { continue }
       e.facts.operatorItems = items
-      let verdict = Attention.track(e.session, &e.facts, now: now, stateOf: lastState)
+      let verdict = track(e.session, &e.facts, now: now)
       entries[id] = e
       afterTrack(id, verdict)
     }

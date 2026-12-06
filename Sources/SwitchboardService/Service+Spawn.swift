@@ -34,7 +34,7 @@ extension Service {
       let repos = host.map { config.hosts[$0]?.repos ?? [:] } ?? config.repos
       (checkout, named) = try site.scoped("the checkout of \(spawn.repository)") { scope in
         let found = try spawnCheckout(spawn.repository, repos: repos, at: scope.site)
-        if branchOrFolderTaken(found.path, spawn.branch, at: scope.site) {
+        if try branchOrFolderTaken(found.path, spawn.branch, at: scope.site) {
           throw APIError("branch \(spawn.branch) or its worktree folder exists for \(found.path). Name a new branch")
         }
         return found

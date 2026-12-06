@@ -42,7 +42,7 @@ public enum Prompt: String, CaseIterable, Sendable {
     case .skillClassifier, .mergeBrief, .planBrief, .quickAsk, .topupPick, .operatorReplyGate, .sessionNamer:
       return [:]
     case .triageSummarizer:
-      return Self.triageLimits
+      return Self.triageLimits.merging(["triageSummarizerMaxDrafts": String(TriageSummarizer.maxDrafts)]) { $1 }
     case .operatorCIFailure:
       return ["ciFailureMaxMessage": String(OperatorJudge.CIFailure.maxMessage)]
     case .planUpdates:
@@ -55,6 +55,8 @@ public enum Prompt: String, CaseIterable, Sendable {
       return Self.triageLimits.merging([
         "pendingDecisionDetailLength": String(PendingDecision.detailLength),
         "triageDraftsReplyToLength": String(TriageDrafts.replyToLength),
+        "triageDraftsMaxDrafts": String(TriageDrafts.maxDrafts),
+        "reviewCallsMaxCalls": String(MergeDetails.maxThreadDetails),
       ]) { $1 }
     }
   }
@@ -72,7 +74,6 @@ public enum Prompt: String, CaseIterable, Sendable {
       "pendingDecisionContextLength": String(PendingDecision.contextLength),
       "pendingDecisionMinOptions": String(PendingDecision.minOptions),
       "pendingDecisionMaxOptions": String(PendingDecision.maxOptions),
-      "triageDraftsMaxDrafts": String(TriageDrafts.maxDrafts),
     ]
   }
 }

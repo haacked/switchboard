@@ -57,6 +57,9 @@ protocol SessionSite: AnyObject {
   func userHome() throws -> String
   /// The git program at the site.
   func git() throws -> String
+  /// The longest that `GitLimit.read` waits for git through this site, when it is shorter than
+  /// `Config.gitTimeoutSeconds`.
+  var gitSeconds: Double? { get }
   /// Where `sb new --branch` makes worktrees at the site, with `~` resolved there.
   func worktreeRoot() throws -> String
   /// A session's launcher folder at the site.
@@ -94,6 +97,8 @@ struct SiteScope {
 }
 
 extension SessionSite {
+  var gitSeconds: Double? { nil }
+
   /// A scope whose site is a `CheckedSite` of one `confirmed` call. Its `require` checks nothing before the
   /// call ends.
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T {
@@ -289,11 +294,15 @@ final class UnlistedSite: SessionSite {
 final class CheckedSite: SessionSite {
   private let base: any SessionSite
   let machine: any Machine
+  private let ownGitSeconds: Double?
 
-  init(_ base: any SessionSite, machine: any Machine) {
+  init(_ base: any SessionSite, machine: any Machine, gitSeconds: Double? = nil) {
     self.base = base
     self.machine = machine
+    ownGitSeconds = gitSeconds
   }
+
+  var gitSeconds: Double? { ownGitSeconds ?? base.gitSeconds }
 
   var hostName: String? { base.hostName }
   func terminals() throws -> TerminalHost { try base.terminals() }

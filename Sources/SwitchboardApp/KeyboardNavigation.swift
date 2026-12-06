@@ -58,6 +58,16 @@ enum ListStep {
     let next = wrap ? ((i + step) % n + n) % n : min(max(i + step, 0), n - 1)
     return ids[next]
   }
+
+  /// The item to show after the user acts on `item`. `order` is the list when they acted, and `remaining` is the
+  /// list now. It is the first id after `item` in `order` that is still in `remaining`, going around the end, else
+  /// the first id that arrived after the action. An `item` not in `order` acts as a place before the first id.
+  /// It is never `item` itself, and it is nil when nothing else remains.
+  static func successor(of item: String, in order: [String], remaining: [String]) -> String? {
+    let rotated = order.firstIndex(of: item).map { Array(order[($0 + 1)...] + order[..<$0]) } ?? order
+    let live = Set(remaining)
+    return rotated.first(where: live.contains) ?? remaining.first { $0 != item && !order.contains($0) }
+  }
 }
 
 /// The Board's open cards as `lanes[lane][column]`, each cell a stack of card ids from top to bottom.

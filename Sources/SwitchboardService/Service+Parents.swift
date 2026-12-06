@@ -21,7 +21,7 @@ extension Service {
     let isDocket = e.session.docket != nil
     // Until its first prompt, a child waits for the prompt that started it. A docket row never gets a prompt.
     if !isDocket, facts.prompts == 0, facts.lastReply == nil { return (.fresh, "") }
-    let verdict = Attention.evaluate(e.session, facts, now: now, stateOf: lastState)
+    let verdict = evaluate(e.session, facts, now: now)
     let needs = isDocket && verdict.state == .needsYou ? verdict.reason : nil
     return (ChildMark(state: verdict.state, pr: facts.pr?.number, needs: needs), verdict.reason)
   }

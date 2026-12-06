@@ -190,6 +190,53 @@ private func chatSummary(
     #expect(f.prompts == 0)
   }
 
+  /// A pause holds an unread launch prompt of sbd's with a second `sent` event. claude reads the prompt once, so the
+  /// user's later prompt with the same text counts as the user's.
+  @Test func aHeldResendOfAnSbdMessageIsRememberedOnce() {
+    let message = "Yes, go ahead."
+    let f = facts([
+      stopReply(1),
+      event("sent", 2, ["text": .string(message), "delivery": "resumed", "by": "sbd"]),
+      event("sent", 3, ["text": .string(message), "delivery": "queued", "by": "sbd", "held": true, "resends": 2]),
+      event("UserPromptSubmit", 4, ["prompt": .string(message)]),
+      event("UserPromptSubmit", 5, ["prompt": .string(message)]),
+    ])
+
+    #expect(f.prompts == 1)
+  }
+
+  /// A launch that enters plan mode from auto mode puts `/plan ` before sbd's message, and Claude Code's
+  /// UserPromptSubmit carries the whole line.
+  @Test func anSbdMessageThatALaunchSentWithPlanStillCountsAsSbds() {
+    let message = "Switchboard: the wait on CI ended. CI passed."
+    let f = facts([
+      stopReply(1),
+      event("sent", 2, ["text": .string(message), "delivery": "resumed", "by": "sbd"]),
+      event("UserPromptSubmit", 3, ["prompt": .string("/plan " + message)]),
+    ])
+
+    #expect(f.lastMessageAt == 1)
+    #expect(f.prompts == 0)
+  }
+
+  @Test func anSbdMessageThatStartsWithPlanCountsAsSbds() {
+    let message = "/plan Review the cache"
+    let f = facts([
+      stopReply(1),
+      event("sent", 2, ["text": .string(message), "delivery": "resumed", "by": "sbd"]),
+      event("UserPromptSubmit", 3, ["prompt": .string(message)]),
+    ])
+
+    #expect(f.lastMessageAt == 1)
+    #expect(f.prompts == 0)
+  }
+
+  @Test func aUsersPlanPromptThatMatchesNoSbdMessageCountsAsTheUsers() {
+    let f = facts([stopReply(1), event("UserPromptSubmit", 3, ["prompt": "/plan Fix the cache"])])
+
+    #expect(f.lastMessageAt == 3)
+  }
+
   // MARK: chat-read
 
   @Test func noReadEventLeavesTheReadCountUnknown() {

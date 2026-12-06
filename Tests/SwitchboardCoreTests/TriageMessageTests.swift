@@ -598,7 +598,8 @@ private func panelItem() throws -> TriageItem {
   }
 
   @Test func anItemFromAnOlderSbdWithAMessageButNoReviewHasNoReview() throws {
-    var json = try JSON(encoding: try panelItem())
+    let item = try panelItem()
+    var json = try JSON(encoding: item)
     guard case .object(var top) = json, case .object(var message)? = top["message"] else {
       Issue.record("the item did not encode a message object")
       return
@@ -610,7 +611,7 @@ private func panelItem() throws -> TriageItem {
     let decoded = try JSONCoding.convert(json, to: TriageItem.self)
 
     #expect(decoded.review == nil)
-    #expect(decoded.options.map(\.action) == [.merge, .dismiss])
+    #expect(decoded.options == item.options)
   }
 
   @Test func anItemFromAnOlderSbdWithoutAMessageHasNoReview() throws {

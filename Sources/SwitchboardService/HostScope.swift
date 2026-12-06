@@ -91,7 +91,9 @@ enum HostScope {
     for op in ["rm", "cleanup", "rm-done", "manager-end"] { refused[op] = stops }
     for op in [
       "send-group", "send-pending", "group-ls", "group-add", "group-rm", "group-move", "group-note", "group-describe",
-      "group-link-add", "group-link-rm", "group-account", "group-suggest", "manager", "manager-ls", "manager-hint",
+      "group-describe-approve", "group-link-add", "group-link-approve", "group-link-rm", "group-account",
+      "group-suggest", "manager",
+      "manager-ls", "manager-hint",
       "manager-mcp", "manager-skills", "chat", "chat-log", "chat-ls",
       "parent",
     ] {
@@ -112,7 +114,7 @@ enum HostScope {
       "rm-cancel", "rm-keep", "rm-retry",
       "removal-notices", "removal-notice-dismiss",
       "host-disconnect", "live", "live-next", "auto-mode", "open-shell", "auto-remove", "autocontinue", "snapshots",
-      "poll", "sources",
+      "poll", "poll-health", "sources",
       "repos",
       "repo-add",
       "clock",

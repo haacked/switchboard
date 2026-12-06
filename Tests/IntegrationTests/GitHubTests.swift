@@ -9,7 +9,8 @@ extension Instance {
   /// asks `github` for event subscriptions, which it refuses with 403 unless
   /// the test sets `eventsEnabled`. `extra` adds other config keys.
   static func withGitHub(
-    _ github: FakeGitHub, pollSeconds: Double = 0, events: String = "shadow", config extra: [String: JSON] = [:]
+    _ github: FakeGitHub, pollSeconds: Double = 0, events: String = "shadow", config extra: [String: JSON] = [:],
+    besideApp: Bool = false
   ) throws -> Instance {
     let config: [String: JSON] = [
       "github": [
@@ -17,7 +18,7 @@ extension Instance {
         "pollSeconds": .number(pollSeconds), "events": ["mode": .string(events)],
       ]
     ]
-    return try Instance(config: config.merging(extra) { $1 })
+    return try Instance(config: config.merging(extra) { $1 }, besideApp: besideApp)
   }
 
   /// The sessions' Claude config folder, which sbd inherits.

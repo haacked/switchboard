@@ -42,6 +42,16 @@ public enum UnixSocket {
     return Int(pid)
   }
 
+  /// The audit token of the process that connected the socket, as the kernel recorded it at connect.
+  public static func peerToken(_ fd: Int32) -> audit_token_t? {
+    var token = audit_token_t()
+    var length = socklen_t(MemoryLayout<audit_token_t>.size)
+    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
+      length == socklen_t(MemoryLayout<audit_token_t>.size)
+    else { return nil }
+    return token
+  }
+
   /// Sets the read and write timeout, and makes a write to a closed peer
   /// fail with EPIPE instead of raising SIGPIPE.
   public static func configure(_ fd: Int32, timeout: TimeInterval) {

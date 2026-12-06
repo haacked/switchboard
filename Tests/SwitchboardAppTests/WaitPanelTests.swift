@@ -539,7 +539,7 @@ private func threadStatus(replies: Int? = 2, error: String? = nil) throws -> Sla
   @Test func clearWaitSendsClearWaitWithTheSessionAndTheWait() async throws {
     let (model, sent) = recordingModel()
 
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await sent.wait(for: "clear-wait")
 
     let request = try #require(sent.value.first { $0.op == "clear-wait" })
@@ -628,9 +628,9 @@ private func threadStatus(replies: Int? = 2, error: String? = nil) throws -> Sla
   @Test func aSecondClearWaitBeforeTheAnswerSendsNothing() async {
     let (model, release, requests) = heldModel()
 
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await settle { requests.value == 1 }
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     try? await Task.sleep(nanoseconds: 100_000_000)
     let sentBeforeTheAnswer = requests.value
     release.signal()
@@ -643,9 +643,9 @@ private func threadStatus(replies: Int? = 2, error: String? = nil) throws -> Sla
   @Test func clearWaitCanBeClickedAgainAfterSbdAnswers() async {
     let (model, sent) = recordingModel()
 
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await settle { model.clearingWaits.isEmpty && sent.ops.count == 1 }
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await settle { sent.ops.count == 2 }
 
     #expect(sent.ops == ["clear-wait", "clear-wait"])
@@ -654,7 +654,7 @@ private func threadStatus(replies: Int? = 2, error: String? = nil) throws -> Sla
   @Test func aRefusedClearWaitShowsInTheSessionsWaitRefusal() async {
     let (model, _) = recordingModel(refuse: { op, _ in op == "clear-wait" ? "s1 has no wait w1" : nil })
 
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await settle { model.waitErrors["s1"] != nil }
 
     #expect(model.waitErrors["s1"]?.contains("s1 has no wait w1") == true)
@@ -664,7 +664,7 @@ private func threadStatus(replies: Int? = 2, error: String? = nil) throws -> Sla
   @Test func aRefusedClearWaitLeavesTheErrorBannerAlone() async {
     let (model, _) = recordingModel(refuse: { op, _ in op == "clear-wait" ? "s1 has no wait w1" : nil })
 
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await settle { model.waitErrors["s1"] != nil }
 
     #expect(model.actionError == nil)
@@ -674,7 +674,7 @@ private func threadStatus(replies: Int? = 2, error: String? = nil) throws -> Sla
     let (model, sent) = recordingModel()
     model.waitErrors["s1"] = "s1 has no wait w1"
 
-    model.clearWait("s1", wait: "w1")
+    model.clearWait("s1", wait: "w1", item: "s1")
     await sent.wait(for: "clear-wait")
     await settle { model.waitErrors["s1"] == nil }
 

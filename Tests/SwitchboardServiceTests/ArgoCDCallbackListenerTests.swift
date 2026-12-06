@@ -21,23 +21,6 @@ private func listen(seconds: Double = 10) throws -> (ArgoCDCallbackListener, Int
   return (listener, port)
 }
 
-/// A connection to the port that sends nothing. The caller closes it.
-private func idleConnection(_ port: Int) throws -> Int32 {
-  let fd = socket(AF_INET, SOCK_STREAM, 0)
-  var addr = sockaddr_in()
-  addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-  addr.sin_family = sa_family_t(AF_INET)
-  addr.sin_port = in_port_t(UInt16(port)).bigEndian
-  addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-  let connected = withUnsafePointer(to: &addr) {
-    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-      connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-    }
-  }
-  guard fd >= 0, connected else { throw APIError("can't connect to 127.0.0.1:\(port)") }
-  return fd
-}
-
 /// Whether a new listener can bind the port within the seconds.
 private func portFrees(_ port: Int, within seconds: Double) -> Bool {
   let deadline = Date().addingTimeInterval(seconds)
@@ -178,9 +161,9 @@ extension ArgoCDAuthTests {
     }
 
     @Test func aHeldPortThrowsThePortInUseMessage() throws {
-      let port = try #require(LocalPort.free())
-      let holder = try LocalPort.listen(port)
+      let holder = try LocalPort.listen(0)
       defer { close(holder) }
+      let port = try #require(boundPort(holder))
 
       #expect {
         _ = try ArgoCDCallbackListener(port: port, expectedState: state, deadline: Date().addingTimeInterval(5))

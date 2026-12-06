@@ -87,7 +87,7 @@ final class RemoteShell: @unchecked Sendable {
       stderrEnded.signal()
     }
     do {
-      try send(Data(RemoteShellProtocol.bootScript(token: token).utf8), until: nil)
+      _ = try send(Data(RemoteShellProtocol.bootScript(token: token).utf8), until: nil, thenFor: nil)
     } catch let failure as Broken {
       end(failure.reason)
     }
@@ -101,13 +101,14 @@ final class RemoteShell: @unchecked Sendable {
   /// What the shell answered in the handshake, or nil before the handshake.
   var ready: RemoteShellProtocol.Ready? { state.withLock { handshake } }
 
-  /// Runs one command. Only one runs at a time. The `deadline` seconds count from the call, so they
-  /// include the wait for an earlier command. It throws when the shell is closed, when it has not
-  /// answered the handshake, when `RemoteShellProtocol.request` refuses the command, and when the
-  /// deadline passes before the command is sent. Those throws send nothing and leave the shell as
-  /// it was. It also throws when the shell closes before the whole answer arrives, when the answer
-  /// breaks the framing, and when the deadline passes after the command was sent. Each of those
-  /// throws also closes the shell.
+  /// Runs one command. Only one runs at a time. The `deadline` seconds count from the call until the first
+  /// byte of the command is written, so they include the wait for an earlier command. From that first write,
+  /// the rest of the write and the answer get `deadline` seconds of their own. It throws when the shell is
+  /// closed, when it has not answered the handshake, when `RemoteShellProtocol.request` refuses the command,
+  /// and when the deadline counted from the call passes before the first byte is written. Those throws send
+  /// nothing and leave the shell as it was. It also throws when the shell closes before the whole answer
+  /// arrives, when the answer breaks the framing, and when the deadline counted from the first write passes
+  /// before the whole command is written or the whole answer arrives. Each of those throws also closes the shell.
   func run(_ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?) throws
     -> RemoteResult
   {
@@ -122,14 +123,16 @@ final class RemoteShell: @unchecked Sendable {
           seq: seq + 1, argv: argv, env: env, input: input, timeout: timeout)
         seq += 1
         state.withLock { awaitingAnswer = true }
+        let answerLimit: Date?
         do {
-          try send(request, until: limit)
+          answerLimit = try send(request, until: limit, thenFor: deadline)
         } catch let unsent as APIError {
           seq -= 1
           state.withLock { awaitingAnswer = false }
           throw unsent
         }
-        let line = try take(until: limit) { unread in
+        let missed = "the host did not answer command \(seq) (\(argv[0])) before the deadline"
+        let line = try take(until: answerLimit, missed: missed) { unread in
           if let newline = unread.prefix(RemoteShellProtocol.maxLineBytes + 1).firstIndex(of: UInt8(ascii: "\n")) {
             return newline - unread.startIndex + 1
           }
@@ -142,8 +145,12 @@ final class RemoteShell: @unchecked Sendable {
         } catch {
           throw Broken(reason: "\(error)")
         }
-        let stdout = try take(until: limit) { $0.count >= header.stdoutBytes ? header.stdoutBytes : nil }
-        let stderr = try take(until: limit) { $0.count >= header.stderrBytes ? header.stderrBytes : nil }
+        let stdout = try take(until: answerLimit, missed: missed) {
+          $0.count >= header.stdoutBytes ? header.stdoutBytes : nil
+        }
+        let stderr = try take(until: answerLimit, missed: missed) {
+          $0.count >= header.stderrBytes ? header.stderrBytes : nil
+        }
         state.withLock { awaitingAnswer = false }
         return RemoteResult(status: header.status, stdout: stdout, stderr: stderr)
       }
@@ -253,8 +260,9 @@ final class RemoteShell: @unchecked Sendable {
     if let failure { end(failure) }
   }
 
-  /// Waits until `length` says how many bytes at the front of the unread stdout to take.
-  private func take(until limit: Date?, _ length: (Data) throws -> Int?) throws -> Data {
+  /// Waits until `length` says how many bytes at the front of the unread stdout to take. When `limit` passes
+  /// first, it throws `Broken` with `missed` as the reason.
+  private func take(until limit: Date?, missed: String, _ length: (Data) throws -> Int?) throws -> Data {
     state.lock()
     defer { state.unlock() }
     while true {
@@ -269,15 +277,18 @@ final class RemoteShell: @unchecked Sendable {
         state.wait()
         continue
       }
-      if Date() >= limit { throw Broken(reason: "the host did not answer before the deadline") }
+      if Date() >= limit { throw Broken(reason: missed) }
       _ = state.wait(until: limit)
     }
   }
 
-  /// Writes `data` to the shell. When the deadline passes before the first byte is written, it throws `notSent`
-  /// and leaves the shell open. When the deadline passes after part of `data` was written, it throws `Broken`.
-  private func send(_ data: Data, until limit: Date?) throws {
+  /// Writes `data` to the shell. When `limit` passes before the first byte is written, it throws `notSent` and
+  /// leaves the shell open. The first write that takes a byte replaces `limit` with `seconds` from that write.
+  /// When the new limit passes before the rest of `data` is written, it throws `Broken`. It returns the limit in
+  /// force when the write ends.
+  private func send(_ data: Data, until limit: Date?, thenFor seconds: Double?) throws -> Date? {
     let descriptor = writer
+    var limit = limit
     var sent = 0
     while sent < data.count {
       if let limit, Date() >= limit {
@@ -290,6 +301,7 @@ final class RemoteShell: @unchecked Sendable {
         return (count, errno)
       }
       if count >= 0 {
+        if sent == 0, count > 0 { limit = seconds.map { Date().addingTimeInterval($0) } }
         sent += count
       } else if code == EAGAIN {
         var waiting = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
@@ -300,5 +312,6 @@ final class RemoteShell: @unchecked Sendable {
         throw Broken(reason: "could not write to the host: \(String(cString: strerror(code)))")
       }
     }
+    return limit
   }
 }

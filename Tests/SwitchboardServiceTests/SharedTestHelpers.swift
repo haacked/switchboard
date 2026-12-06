@@ -8,6 +8,48 @@ extension CustomTestStringConvertible where Self: RawRepresentable, Self.RawValu
   var testDescription: String { rawValue }
 }
 
+/// The IPv4 address that `getsockname` or `getpeername` reads for the socket.
+private func address(
+  _ fd: Int32, _ read: (Int32, UnsafeMutablePointer<sockaddr>, UnsafeMutablePointer<socklen_t>) -> Int32
+) -> sockaddr_in? {
+  var addr = sockaddr_in()
+  var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+  let named = withUnsafeMutablePointer(to: &addr) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { read(fd, $0, &length) == 0 }
+  }
+  return named ? addr : nil
+}
+
+/// The address that an IPv4 socket is bound to.
+func boundAddress(_ fd: Int32) -> sockaddr_in? { address(fd, getsockname) }
+
+/// The port that an IPv4 socket is bound to.
+func boundPort(_ fd: Int32) -> Int? { boundAddress(fd).map { Int(UInt16(bigEndian: $0.sin_port)) } }
+
+/// The port of the remote end of a connected IPv4 socket.
+func peerPort(_ fd: Int32) -> Int? { address(fd, getpeername).map { Int(UInt16(bigEndian: $0.sin_port)) } }
+
+/// A connection to the port that sends nothing. The caller closes it.
+func idleConnection(_ port: Int) throws -> Int32 {
+  let fd = socket(AF_INET, SOCK_STREAM, 0)
+  guard fd >= 0 else { throw APIError("can't open a socket: \(String(cString: strerror(errno)))") }
+  var addr = sockaddr_in()
+  addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+  addr.sin_family = sa_family_t(AF_INET)
+  addr.sin_port = in_port_t(UInt16(port)).bigEndian
+  addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+  let connected = withUnsafePointer(to: &addr) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+    }
+  }
+  guard connected else {
+    close(fd)
+    throw APIError("can't connect to 127.0.0.1:\(port)")
+  }
+  return fd
+}
+
 /// One case of a parameterized test, described by the name of the test it stands for.
 struct Named<Value: Sendable>: Sendable, CustomTestStringConvertible {
   let testDescription: String
@@ -89,4 +131,22 @@ func gitShell(_ script: String, in folder: String) -> Process {
     "GIT_COMMITTER_EMAIL": "t@example.com",
   ]
   return p
+}
+
+extension Service {
+  /// Handles `request` on a new thread with `LargeStackThread.stackSize` of stack and waits for the answer. sbd's
+  /// `Server` handles each request on its connection's thread the same way. A test's own thread has 512 KB of stack.
+  /// A debug build of a request that starts a session on a host needs more.
+  func handleOnLargeStack(_ request: Request, origin: RequestOrigin = .mac) -> Response {
+    nonisolated(unsafe) let service = self
+    return LargeStackThread.run { service.handle(request, origin: origin) }
+  }
+}
+
+/// Runs `body` on a new thread with `LargeStackThread.stackSize` of stack and waits for it. A test wraps a direct call
+/// of an op such as `spawn` in it. `body` must record no issue, because Swift Testing does not see an issue that
+/// another thread records.
+func onLargeStack<T: Sendable>(_ body: @escaping () throws -> T) throws -> T {
+  nonisolated(unsafe) let body = body
+  return try LargeStackThread.run { Result(catching: body) }.get()
 }

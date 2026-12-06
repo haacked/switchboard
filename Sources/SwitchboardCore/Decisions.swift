@@ -465,6 +465,11 @@ public enum DecisionsDelivery: String, Codable, Sendable {
   }
 }
 
+/// Whether `key` names the option labelled `label` as `optionIndex` reads a label: trimmed, and without regard to case.
+func optionKey(_ key: String, names label: String) -> Bool {
+  label.caseInsensitiveCompare(key.trimmingCharacters(in: .whitespaces)) == .orderedSame
+}
+
 /// The index of the option that `key` names: a 1-based number, or a label
 /// without regard to case.
 func optionIndex(_ key: String, labels: [String]) throws -> Int {
@@ -475,7 +480,7 @@ func optionIndex(_ key: String, labels: [String]) throws -> Int {
     }
     return n - 1
   }
-  let matches = labels.indices.filter { labels[$0].caseInsensitiveCompare(key) == .orderedSame }
+  let matches = labels.indices.filter { optionKey(key, names: labels[$0]) }
   guard matches.count == 1 else {
     throw APIError(
       matches.isEmpty

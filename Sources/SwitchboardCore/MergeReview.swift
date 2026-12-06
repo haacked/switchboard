@@ -38,7 +38,7 @@ public struct MergeReview: Codable, Equatable, Sendable {
   }
 
   /// An open review thread that the panel shows, with the numbers of the
-  /// item's drafts that answer it.
+  /// item's drafts that answer it and the session's call on it.
   public struct Thread: Codable, Equatable, Sendable {
     public var rootId: Int64?
     public var url: String
@@ -50,6 +50,7 @@ public struct MergeReview: Codable, Equatable, Sendable {
     public var excerpt: String
     public var replied: Bool
     public var drafts: [Int]
+    public var call: ReviewCall.Verdict?
 
     init(_ detail: MergeDetails.ThreadDetail) {
       rootId = detail.rootId
@@ -251,11 +252,131 @@ public struct MergeReview: Codable, Equatable, Sendable {
       guard let root = t.shown[i].rootId else { continue }
       t.shown[i].drafts = drafts.filter { draft in
         guard draft.replyTo != nil, let target = draft.post.target else { return false }
-        return target.target.kind == .reviewComment && Dependencies.sameRepo(target.target.repo, repo)
-          && target.target.pr == number && target.root == root
+        return target.target.kind == .reviewComment && target.target.matches(repo: repo, pr: number)
+          && target.root == root
       }.map(\.number)
     }
     threads = t
+  }
+
+  /// Sets the call of each shown thread whose root id a call on the PR `repo`#`number` names. A later call on the
+  /// same comment replaces an earlier one. The method ignores a call that matches no shown thread.
+  mutating func attach(calls: [ReviewCall], repo: String, number: Int) {
+    guard var t = threads else { return }
+    let verdicts = Dictionary(
+      calls.filter { $0.target.matches(repo: repo, pr: number) }.map { ($0.id, $0.verdict) },
+      uniquingKeysWith: { _, last in last })
+    for i in t.shown.indices {
+      t.shown[i].call = t.shown[i].rootId.flatMap { verdicts[$0] }
+    }
+    threads = t
+  }
+
+  /// The shown threads that the review comment flow covers: each has a root id below `JSON.idLimit`, no reply from
+  /// the user, and no draft. The checkboxes, both review thread options, and both messages use this one set. A root
+  /// id at or above the limit may read back from event JSON as another thread's id. `ReviewCall.parse` refuses a
+  /// call on it.
+  public var covered: [Thread] {
+    (threads?.shown ?? []).filter {
+      $0.rootId.map { $0 < JSON.idLimit } == true && !$0.replied && $0.drafts.isEmpty
+    }
+  }
+
+  public var coveredIDs: Set<Int64> { Set(covered.compactMap(\.rootId)) }
+
+  /// Whether the PR has open threads that the panel doesn't show, or threads that one read didn't cover.
+  public var moreOpen: Bool {
+    guard let t = threads else { return false }
+    return t.open > t.shown.count || t.read < t.total
+  }
+
+  /// The root ids of the covered threads whose call is legit, which the panel checks at first.
+  public var defaultPicks: Set<Int64> {
+    Set(covered.filter { $0.call?.legit == true }.compactMap(\.rootId))
+  }
+
+  /// The message that asks the session to judge each covered thread and change nothing. It names each thread by
+  /// URL and author only. Anyone who can comment on the PR wrote the thread's text. Anyone who can push to the PR
+  /// named its files. The message reaches the session as the user's words. The session reads the text with gh, where
+  /// it arrives as tool output.
+  public func evaluateMessage(pr: PRSummary) -> String {
+    message([
+      "Evaluate the open review threads on \(pr.repo)#\(pr.number) (\(pr.url)). Read each thread below with `gh api`, "
+        + "and read the code that it points at. Change nothing.",
+      threadList(covered),
+      moreOpenNote,
+      "Then run `sb summary set` with a \"reviewCalls\" entry for each thread above: "
+        + "{\"thread\": \"<the thread's URL as given here>\", \"legit\": true or false, \"reason\": \"<one line>\"}. "
+        + "\"legit\" is true when the comment names a real problem that the PR should fix. "
+        + "`sb summary help` describes the format.",
+    ])
+  }
+
+  /// The message that asks the session to fix the covered threads whose root ids `fix` names and to change nothing
+  /// for the other covered threads, then to draft a reply to each. It names threads as `evaluateMessage` does.
+  /// Throws when nothing is covered, and when `fix` names a thread that is not covered.
+  public func addressMessage(pr: PRSummary, fix: Set<Int64>) throws -> String {
+    let covered = self.covered
+    guard !covered.isEmpty else {
+      throw APIError("no review thread is left to address: each shown thread has a reply or a draft")
+    }
+    let unknown = fix.subtracting(coveredIDs)
+    guard unknown.isEmpty else {
+      let ids = unknown.sorted().map(String.init).joined(separator: ", ")
+      throw APIError("the threads \(ids) are not open review threads without a reply or a draft. Look again")
+    }
+    let fixed = covered.filter { $0.rootId.map(fix.contains) == true }
+    let declined = covered.filter { $0.rootId.map(fix.contains) != true }
+    return message([
+      "Address the open review threads on \(pr.repo)#\(pr.number) (\(pr.url)). Read each thread below with `gh api`.",
+      fixed.isEmpty
+        ? nil
+        : "Fix these threads: change the code, test it, commit, and push.\n" + threadList(fixed),
+      declined.isEmpty
+        ? nil
+        : "Change no code for these threads, and draft a reply that says why not.\n" + threadList(declined),
+      moreOpenNote,
+      "Then run `sb summary set` with one entry in \"drafts\" for each thread above, with \"replyTo\" set to the "
+        + "thread's URL exactly as given here. A reply to a fixed thread says what changed and names the commit. "
+        + "A reply to another thread says why the code stays as it is. Give the same \"reviewCalls\" again, one per "
+        + "thread, because the new card replaces the one that held them.",
+    ])
+  }
+
+  /// The parts, then what the session must not do, as paragraphs.
+  private func message(_ parts: [String?]) -> String {
+    (parts.compactMap { $0 } + [
+      "Don't post replies, don't resolve threads, and don't run address-pr-reviews or any other skill that posts "
+        + "or resolves. The user posts each reply from the Inbox. A resolved thread leaves the panel, so its draft "
+        + "would have no thread to attach to.",
+      "Don't merge the PR.",
+      "End your turn after `sb summary set`, and don't set a wait. A wait resumes you with a new prompt, which "
+        + "drops your card before the user sees it.",
+    ]).joined(separator: "\n\n")
+  }
+
+  /// One line per thread: its URL and author. sbd cuts the author to one line.
+  private func threadList(_ threads: [Thread]) -> String {
+    threads.map { thread in
+      "- \(thread.url) (by \(Self.byline(oneLine(thread.author, max: 80), bot: thread.bot)))"
+    }.joined(separator: "\n")
+  }
+
+  private static func byline(_ author: String, bot: Bool?) -> String {
+    author + (bot == true ? " (bot)" : "")
+  }
+
+  /// A read that didn't cover every thread says nothing of the unread threads, which may all be resolved.
+  private var moreOpenNote: String? {
+    guard let t = threads else { return nil }
+    if t.open > t.shown.count {
+      return "The PR has more open review threads than the Inbox shows. Leave the others alone in this round."
+    }
+    if t.read < t.total {
+      return "sbd hasn't read all of the PR's review threads, so the PR may have open threads that the Inbox "
+        + "doesn't show. Leave them alone in this round."
+    }
+    return nil
   }
 
   private static let notRead = "sbd hasn't read the review details yet."
@@ -291,7 +412,7 @@ public struct MergeReview: Codable, Equatable, Sendable {
     let lines = approvals.map { a in
       let notes = a.noteCount == 0 ? "" : ", \(a.noteCount) inline \(a.noteCount == 1 ? "comment" : "comments")"
       let body = a.body.map { ": " + oneLine($0, max: 200) } ?? ""
-      return "\(a.author)\(a.bot == true ? " (bot)" : ""), \(a.place)\(notes)\(body)"
+      return "\(Self.byline(a.author, bot: a.bot)), \(a.place)\(notes)\(body)"
     }
     return (approvalNote.map { [$0] } ?? []) + lines
   }
@@ -304,17 +425,23 @@ public struct MergeReview: Codable, Equatable, Sendable {
   }
 
   /// Why the threads row can't list every open thread: sbd hasn't read the
-  /// details, or the PR has more threads than one read covers. nil otherwise.
+  /// details, the PR has more threads than one read covers, or more open
+  /// threads than the row shows. nil otherwise. A read without the threads'
+  /// comments shows no thread. The row then adds no note.
   public var threadsNote: String? {
     guard let t = threads else { return Self.notRead }
-    return t.read < t.total ? "The PR has \(t.total) review threads, and sbd read \(t.read)." : nil
+    guard moreOpen else { return nil }
+    if t.read < t.total { return "The PR has \(t.total) review threads, and sbd read \(t.read)." }
+    guard !t.shown.isEmpty else { return nil }
+    return "The PR has \(t.open) open review threads, and the Inbox shows the first \(t.shown.count)."
   }
 
   private var threadsDetails: [String] {
     (threadsNote.map { [$0] } ?? [])
       + (threads?.shown ?? []).map { thread in
-        let author = thread.author + (thread.bot == true ? " (bot)" : "")
-        return "\(thread.place), \(author), \(thread.replyLabel): \(thread.excerpt)"
+        let author = Self.byline(thread.author, bot: thread.bot)
+        let call = thread.call.map { ", \($0.label.lowercased()): \($0.reason)" } ?? ""
+        return "\(thread.place), \(author), \(thread.replyLabel)\(call): \(thread.excerpt)"
       }
   }
 

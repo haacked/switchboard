@@ -69,7 +69,8 @@ struct SSHMachine: Machine {
     }
     return CommandResult(
       status: r.status, stdout: String(decoding: r.stdout, as: UTF8.self),
-      stderr: String(decoding: r.stderr, as: UTF8.self))
+      stderr: String(decoding: r.stderr, as: UTF8.self),
+      timedOut: timeout != nil && Self.signalStatuses.contains(r.status))
   }
 
   private func unanswered(_ what: String) {

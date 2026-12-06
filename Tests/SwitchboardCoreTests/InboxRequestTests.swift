@@ -200,6 +200,17 @@ extension InboxRequestTests {
       #expect(f.request == nil)
     }
 
+    @Test func aLaunchPromptThatEntersPlanModeIsTheMessage() {
+      #expect(InboxRequest.isPrompt("/plan Fix the cache", of: "Fix the cache"))
+      #expect(InboxRequest.isPrompt("/plan Fix the cache [Image #1]", of: "Fix the cache"))
+      #expect(!InboxRequest.isPrompt("/plan Fix the cache", of: "Fix it"))
+    }
+
+    @Test func aMessageThatStartsWithPlanIsItsOwnPrompt() {
+      #expect(InboxRequest.isPrompt("/plan Fix the cache", of: "/plan Fix the cache"))
+      #expect(InboxRequest.isPrompt("/plan Fix the cache [Image #1]", of: "/plan Fix the cache"))
+    }
+
     @Test func imageOnlyPromptKeepsAnImageOnlyRequest() {
       #expect(InboxRequest.isPrompt("[Image #1] [Image #2]", of: ""))
       #expect(!InboxRequest.isPrompt("go ahead", of: ""))
@@ -268,7 +279,8 @@ extension InboxRequestTests {
     ])
     func heldUnderEachRuleThatOffersASend(_ pr: PullRequest) throws {
       let start = try before(pr, running: 1)
-      let rule = evaluate(start, at: requestAt)
+      // The running job leads the rule until the user's request covers it.
+      let rule = try #require(Attention.openPR(facts(start)))
       try #require(rule.state == .needsYou)
       let events = start + [requestEvent(reason: rule.reason)] + requestTurn()
 
@@ -404,7 +416,9 @@ extension InboxRequestTests {
 
       let v = evaluate(events, at: resultStop + 1)
 
-      #expect(v == Verdict(state: .needsYou, reason: conflictReason))
+      // The running job holds the rule as it does without a request.
+      #expect(v == unrequested(events, at: resultStop + 1))
+      #expect(v.reason.hasPrefix(conflictReason))
       #expect(!v.requested)
     }
 
@@ -415,7 +429,8 @@ extension InboxRequestTests {
 
       let v = evaluate(events, at: resultStop + 1)
 
-      #expect(v == Verdict(state: .needsYou, reason: "merge release in; #42 conflicts with release"))
+      #expect(v == unrequested(events, at: resultStop + 1))
+      #expect(v.reason.hasPrefix("merge release in; #42 conflicts with release"))
       #expect(!v.requested)
     }
 
@@ -487,7 +502,8 @@ extension InboxRequestTests {
 
       let v = evaluate(events, at: requestStop + 2)
 
-      #expect(v == Verdict(state: .needsYou, reason: conflictReason))
+      #expect(v == unrequested(events, at: requestStop + 2))
+      #expect(v.reason.hasPrefix(conflictReason))
       #expect(!v.requested)
     }
   }
@@ -533,7 +549,8 @@ extension InboxRequestTests {
 
       let v = evaluate(events, at: requestStop + readMs + 60_000)
 
-      #expect(v == Verdict(state: .needsYou, reason: conflictReason))
+      #expect(v == unrequested(events, at: requestStop + readMs + 60_000))
+      #expect(v.reason.hasPrefix(conflictReason))
       #expect(!v.requested)
     }
 
@@ -714,7 +731,8 @@ extension InboxRequestTests {
       let events =
         try Self.offered(running: 1) + [requestEvent(reason: "some other reason")] + requestTurn(reply: Self.offer)
 
-      let v = evaluate(events, at: requestStop + readMs + 60_000)
+      // Until then, the running job leads.
+      let v = evaluate(events, at: requestStop + RecheckSettings().requestedMs)
 
       #expect(v.source == .reply)
       #expect(v.also.map(\.reason) == [conflictReason])

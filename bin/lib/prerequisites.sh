@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Defines check_prerequisites, which bin/install and bin/update run before they
 # build or quit the app. It fails and lists the install command for each tool
-# that Switchboard needs and can't find. It warns when claude is missing or gh
-# is signed out, because sessions need both but the install doesn't.
+# that Switchboard needs and can't find. It also fails when gh is signed out,
+# because sbd then can't read any PR. It warns when claude is missing, because
+# sessions need it but the install doesn't.
 
 # Prints the config.json setting at key path $1, or $2 when config.json doesn't
 # set it. sbd reads the same keys and expands a leading ~ the same way.
@@ -14,7 +15,9 @@ switchboard_setting() {
 
 check_prerequisites() {
   # bin/update runs the check, then runs bin/install, which would run it again.
-  [ -z "${SB_PREREQUISITES_CHECKED:-}" ] || return 0
+  # An older check set SB_PREREQUISITES_CHECKED without the sign-in check, so the
+  # marker has another name.
+  [ -z "${SB_PREREQUISITES_PASSED:-}" ] || return 0
   # The check searches only where sbd searches: launchd's PATH, which holds
   # only the system folders, plus the folders that findExecutable adds.
   # SB_TOOL_FOLDERS lets a test replace the added folders.
@@ -30,8 +33,15 @@ check_prerequisites() {
     printf '  %s\n' "${missing[@]}" >&2
     return 1
   fi
+  # sbd runs gh auth token for its GitHub token and refuses a blank one. gh
+  # auth status would also fail for another signed-out account or host. It also
+  # needs the network. sbd runs under launchd, which passes none of this shell's
+  # variables, so the check runs gh with only HOME and PATH.
+  # The token goes through a pipe, so bash -x never prints it.
+  if ! (set -o pipefail && env -i HOME="$HOME" PATH="$PATH" "$gh" auth token 2>/dev/null | grep '[^[:space:]]' >/dev/null); then
+    echo "gh is not signed in, so Switchboard can't follow pull requests. Run $gh auth login." >&2
+    return 1
+  fi
   command -v "$claude" >/dev/null || echo "Warning: can't find $claude. Switchboard's sessions run it." >&2
-  "$gh" auth status >/dev/null 2>&1 ||
-    echo "Warning: gh is not signed in. Run gh auth login so Switchboard can follow pull requests." >&2
-  export SB_PREREQUISITES_CHECKED=1
+  export SB_PREREQUISITES_PASSED=1
 }

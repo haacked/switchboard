@@ -28,16 +28,6 @@ public final class Server {
     self.fd = try UnixSocket.listen(path: path)
   }
 
-  /// A debug build of a request such as a poll that clears a PR's conflict has used more than the 512 KB that a
-  /// secondary thread gets by default.
-  static let connectionStackSize = 8 << 20
-
-  static func startConnectionThread(_ body: @escaping @Sendable () -> Void) {
-    let thread = Thread(block: body)
-    thread.stackSize = connectionStackSize
-    thread.start()
-  }
-
   public func run() {
     let starts = lock.withLock { () -> Bool in
       guard !stopped else { return false }
@@ -57,7 +47,7 @@ public final class Server {
           if errno != EINTR { logLine("accept: \(UnixSocket.errnoText())") }
           continue
         }
-        Server.startConnectionThread { [self] in serve(client) }
+        LargeStackThread.start { [self] in serve(client) }
       }
     }
   }
@@ -83,7 +73,7 @@ public final class Server {
   private func serve(_ client: Int32) {
     defer { close(client) }
     if case .remote = origin { Server.limitSends(client, seconds: service.hostSendTimeoutSeconds) }
-    let caller = Caller.client(pid: UnixSocket.peerPid(client))
+    let caller = Caller.client(pid: UnixSocket.peerPid(client), auditToken: UnixSocket.peerToken(client))
     var reader = UnixSocket.LineReader(fd: client, maxLineBytes: maxLineBytes)
     while let line = try? reader.next() {
       if line.isEmpty { continue }

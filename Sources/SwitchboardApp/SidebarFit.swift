@@ -9,12 +9,15 @@ import SwiftUI
 /// - A toggle in the narrow list case stops the rule from hiding the sidebar until the window is at least
 ///   `collapseBelow` wide again. A view switch does not end it.
 ///
-/// AppKit saves the sidebar's collapsed state when the app quits. At the next launch, SwiftUI passes the restored state
-/// to the setter before the first measurement. The caller keeps `autoHidden` across launches. A restored hidden sidebar
-/// therefore stays the rule's when the rule hid it, and stays the user's when the user hid it.
+/// At launch, SwiftUI passes the sidebar state that AppKit restored to the setter before the first measurement. That state
+/// can be older than the last run's last change, for example when the app was killed. The caller keeps `userHidden`
+/// across launches with `save(to:)`, at launch and at each change. A run in which only the rule hides the sidebar never
+/// changes `userHidden`. In that run, the launch write replaces a stale record from an earlier run. A restored hidden
+/// sidebar stays hidden only when the user hid it as the last run ended. Any other restored hide is the rule's. The
+/// sidebar then shows again when the narrow list case does not hold.
 struct SidebarFit: Equatable {
-  /// The defaults key under which the caller keeps `autoHidden` across launches.
-  static let autoHiddenKey = "sidebarAutoHidden"
+  /// The defaults key under which `save(to:)` keeps `userHidden` across launches.
+  static let userHiddenKey = "sidebarUserHidden"
 
   /// A detail this wide shows the Inbox detail's header without truncating it.
   static var detailComfortWidth: CGFloat { 620 }
@@ -35,15 +38,28 @@ struct SidebarFit: Equatable {
   private var userOverride = false
   /// True after the first `update` with a measured width.
   private var measured = false
-  /// True when the rule had hidden the sidebar as the last run ended.
-  private let ruleHidLastRun: Bool
+  /// True when the user had hidden the sidebar as the last run ended.
+  private let userHidLastRun: Bool
 
-  init(ruleHidLastRun: Bool = false) {
-    self.ruleHidLastRun = ruleHidLastRun
+  init(userHidLastRun: Bool = false) {
+    self.userHidLastRun = userHidLastRun
+  }
+
+  /// Reads the record that `save(to:)` wrote in the last run.
+  init(restoringFrom defaults: UserDefaults) {
+    self.init(userHidLastRun: defaults.bool(forKey: Self.userHiddenKey))
+  }
+
+  /// Records `userHidden` for the next launch.
+  func save(to defaults: UserDefaults) {
+    defaults.set(userHidden, forKey: Self.userHiddenKey)
   }
 
   /// `.all`, `.doubleColumn`, and `.automatic` all show a two-column split's sidebar.
   var showsSidebar: Bool { visibility != .detailOnly }
+
+  /// True while the sidebar is hidden and the rule did not hide it.
+  var userHidden: Bool { !showsSidebar && !autoHidden }
 
   /// Applies the rule to a window `windowWidth` points wide. A width of 0 means that the window has not been measured
   /// yet. It changes nothing.
@@ -70,7 +86,7 @@ struct SidebarFit: Equatable {
     visibility = value
     guard measured else {
       // The first update then shows a sidebar that the rule hid once the narrow list case does not hold.
-      autoHidden = value == .detailOnly && ruleHidLastRun
+      autoHidden = value == .detailOnly && !userHidLastRun
       narrowList = autoHidden
       return
     }

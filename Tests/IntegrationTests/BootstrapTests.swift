@@ -19,13 +19,14 @@ private class StubMachine {
     repos = try Repos()
     try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(atPath: stubs, withIntermediateDirectories: true)
-    for tool in tools { try stub(tool) }
+    for tool in tools { try stub(tool, tool == "gh" ? "echo token" : "exit 0") }
   }
 
   func stub(_ name: String, _ body: String = "exit 0") throws { try writeScript("\(stubs)/\(name)", body) }
 }
 
-private func writeScript(_ path: String, _ body: String) throws {
+/// Writes an executable bash script with `body` at `path`, and creates its folder.
+func writeScript(_ path: String, _ body: String) throws {
   try FileManager.default.createDirectory(
     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
   try "#!/bin/bash\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
@@ -208,21 +209,78 @@ private final class NewMachine: StubMachine {
     #expect(r.stderr.contains("brew install gh"), "\(r.stderr)")
   }
 
-  @Test func aMissingClaudeAndASignedOutGhOnlyWarn() throws {
-    let machine = try StubMachine(tools: ["tmux"])
-    try machine.stub("gh", "exit 1")
-
-    let r = try check(machine)
+  @Test func aMissingClaudeOnlyWarns() throws {
+    let r = try check(try StubMachine(tools: ["tmux", "gh"]))
 
     #expect(r.status == 0, "\(r.stderr)")
     #expect(r.stderr.contains("can't find claude"), "\(r.stderr)")
+  }
+
+  /// sbd reads every PR with the token from gh auth token, so a gh without one is refused.
+  @Test func aSignedOutGhIsRefused() throws {
+    let machine = try StubMachine(tools: ["tmux", "claude"])
+    try machine.stub("gh", #"[ "$1 $2" = "auth token" ] && exit 1; echo token"#)
+
+    let r = try check(machine, "check_prerequisites || echo \"refused passed=${SB_PREREQUISITES_PASSED:-}\"")
+
+    #expect(r.stdout.contains("refused passed=\n"), "\(r.stdout)")
+    #expect(r.stderr.contains("gh auth login"), "\(r.stderr)")
+  }
+
+  /// sbd trims the token and refuses a blank one.
+  @Test(arguments: ["exit 0", #"printf ' \t\n'"#]) func aGhThatPrintsNoTokenIsRefused(gh: String) throws {
+    let machine = try StubMachine(tools: ["tmux", "claude"])
+    try machine.stub("gh", gh)
+
+    let r = try check(machine)
+
+    #expect(r.status == 1)
+    #expect(r.stderr.contains("gh auth login"), "\(r.stderr)")
+  }
+
+  @Test func bashTracingDoesNotPrintTheToken() throws {
+    let machine = try StubMachine(tools: ["tmux", "claude"])
+    try machine.stub("gh", "echo secret-token-value")
+
+    let r = try check(machine, "set -x\ncheck_prerequisites")
+
+    #expect(r.status == 0, "\(r.stderr)")
+    #expect(r.stderr.contains("auth token"), "the trace runs: \(r.stderr)")
+    #expect(!r.stderr.contains("secret-token-value"), "\(r.stderr)")
+  }
+
+  /// The bin/update that an update starts from can be older than this check. Its check set SB_PREREQUISITES_CHECKED
+  /// without the sign-in check, and the new bin/install still checks the sign-in.
+  @Test func theMarkerOfAnOlderCheckDoesNotSkipTheSignInCheck() throws {
+    let machine = try StubMachine(tools: ["tmux", "claude"])
+    try machine.stub("gh", "exit 1")
+    var env = machine.env
+    env["SB_PREREQUISITES_CHECKED"] = "1"
+
+    let r = try check(machine, env: env)
+
+    #expect(r.status == 1)
+    #expect(r.stderr.contains("gh auth login"), "\(r.stderr)")
+  }
+
+  /// sbd runs under launchd, whose environment lacks a token or a gh login that only this shell sets.
+  @Test(arguments: ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"])
+  func aGhLoginThatOnlyThisShellsEnvironmentGivesIsRefused(variable: String) throws {
+    let machine = try StubMachine(tools: ["tmux", "claude"])
+    try machine.stub("gh", #"[ -n "$\#(variable)" ] && echo token"#)
+    var env = machine.env
+    env[variable] = "from-this-shell"
+
+    let r = try check(machine, env: env)
+
+    #expect(r.status == 1)
     #expect(r.stderr.contains("gh auth login"), "\(r.stderr)")
   }
 
   @Test func aToolOutsidePathInTheFoldersSbdSearchesPasses() throws {
     let machine = try StubMachine(tools: ["claude"])
     try writeScript("\(machine.fallback)/tmux", "exit 0")
-    try writeScript("\(machine.fallback)/gh", "exit 0")
+    try writeScript("\(machine.fallback)/gh", "echo token")
 
     let r = try check(machine)
 
@@ -248,7 +306,7 @@ private final class NewMachine: StubMachine {
   /// sbd runs the tools that config.json names, so a tool there passes even when PATH doesn't have it.
   @Test func theToolsThatConfigJsonNamesPass() throws {
     let machine = try StubMachine(tools: [])
-    for tool in Self.tools { try writeScript("\(machine.home)/tools/\(tool)", "exit 0") }
+    for tool in Self.tools { try writeScript("\(machine.home)/tools/\(tool)", tool == "gh" ? "echo token" : "exit 0") }
     try writeConfig(
       machine,
       #"{"tmux": "~/tools/tmux", "github": {"gh": "\#(machine.home)/tools/gh"}, "claude": "~/tools/claude"}"#)
@@ -272,7 +330,7 @@ private final class NewMachine: StubMachine {
   /// bin/update runs the check and then runs bin/install, which checks in a child process.
   @Test func aChildProcessSkipsTheCheckAfterItPasses() throws {
     let machine = try StubMachine(tools: ["tmux", "claude"])
-    try machine.stub("gh", "echo gh >>\"$HOME/gh-calls\"")
+    try machine.stub("gh", "echo gh >>\"$HOME/gh-calls\"; echo token")
     let child = "bash -c \(shellQuote("source \(shellQuote(Self.helper)); check_prerequisites"))"
 
     let r = try check(machine, "check_prerequisites\n\(child)")
@@ -285,14 +343,24 @@ private final class NewMachine: StubMachine {
   /// The swift stub fails loudly, so bin/install fails with the wrong message if it skips the check. The osascript
   /// stub records each call, so bin/update fails the test if it asks about or quits the app before the check.
   @Test(arguments: ["bin/install", "bin/update"]) func aScriptChecksBeforeItBuildsOrQuitsTheApp(script: String) throws {
-    let machine = try StubMachine(tools: ["gh", "claude"])
+    try expectRefusedBeforeBuildOrQuit(
+      try StubMachine(tools: ["gh", "claude"]), script: script, says: "brew install tmux")
+  }
+
+  @Test(arguments: ["bin/install", "bin/update"]) func aScriptRefusesASignedOutGh(script: String) throws {
+    let machine = try StubMachine(tools: ["tmux", "claude"])
+    try machine.stub("gh", "exit 1")
+    try expectRefusedBeforeBuildOrQuit(machine, script: script, says: "gh auth login")
+  }
+
+  private func expectRefusedBeforeBuildOrQuit(_ machine: StubMachine, script: String, says: String) throws {
     try machine.stub("swift", "echo 'swift ran' >&2; exit 99")
     try machine.stub("osascript", "echo osascript >>\"$HOME/osascript-calls\"; echo false")
 
     let r = try runCommand(Instance.root.appendingPathComponent(script).path, [], env: machine.env, timeout: 30)
 
     #expect(r.status == 1)
-    #expect(r.stderr.contains("brew install tmux"), "\(r.stderr)")
+    #expect(r.stderr.contains(says), "\(r.stderr)")
     #expect(!r.stderr.contains("swift ran"), "\(r.stderr)")
     #expect(!FileManager.default.fileExists(atPath: "\(machine.home)/osascript-calls"))
   }

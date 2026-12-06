@@ -562,6 +562,59 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     }
   }
 
+  /// A command that gets the shell before its deadline has its answer deadline counted from the send. It answers
+  /// after its deadline counted from the call. The shell stays open.
+  @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
+  func aCommandQueuedBehindALongOneCountsItsAnswerDeadlineFromTheSendAndLeavesTheShellOpen(program: String) throws {
+    try withRemoteShellTempFolder { folder in
+      let t = try TestShell.start(program)
+      defer { t.shell.close() }
+      let started = "\(folder)/long-started"
+      let release = "\(folder)/long-release"
+      let lock = NSLock()
+      var long: Result<RemoteResult, any Error>?
+      var short: Result<RemoteResult, any Error>?
+      var callStart = Date.distantPast
+      var shortReturned = Date.distantPast
+      let longFinished = DispatchSemaphore(value: 0)
+      let shortCalling = DispatchSemaphore(value: 0)
+      let shortFinished = DispatchSemaphore(value: 0)
+      Thread.detachNewThread {
+        let r = Result {
+          try t.run(
+            [
+              "/bin/sh", "-c", #": >"$1"; while [ ! -e "$2" ]; do sleep 0.05; done; echo long"#, "sb", started, release,
+            ],
+            timeout: 20, deadline: 30)
+        }
+        lock.withLock { long = r }
+        longFinished.signal()
+      }
+      try #require(waitUntil(seconds: 20) { FileManager.default.fileExists(atPath: started) })
+      Thread.detachNewThread {
+        lock.withLock { callStart = Date() }
+        shortCalling.signal()
+        let r = Result { try t.run(["/bin/sh", "-c", "sleep 4.5; echo short"], timeout: 20, deadline: 8) }
+        lock.withLock {
+          short = r
+          shortReturned = Date()
+        }
+        shortFinished.signal()
+      }
+      shortCalling.wait()
+      Thread.sleep(until: lock.withLock { callStart }.addingTimeInterval(4.5))
+      try #require(FileManager.default.createFile(atPath: release, contents: nil))
+
+      #expect(longFinished.wait(timeout: .now() + 30) == .success)
+      #expect(shortFinished.wait(timeout: .now() + 30) == .success)
+      #expect(try lock.withLock { short }?.get().stdout == Data("short\n".utf8))
+      #expect(lock.withLock { shortReturned.timeIntervalSince(callStart) } > 8)
+      #expect(try lock.withLock { long }?.get().stdout == Data("long\n".utf8))
+      #expect(t.events.closes.isEmpty, "\(t.events.closes)")
+      #expect(try t.text(["/bin/echo", "next"]) == "next\n")
+    }
+  }
+
   /// A command whose deadline has passed when it gets the shell is not sent, so the shell stays open.
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
   func aCommandWhoseDeadlineHasPassedWhenItGetsTheShellFailsUnsentAndLeavesTheShellOpen(program: String) throws {

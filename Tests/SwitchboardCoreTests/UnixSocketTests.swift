@@ -62,6 +62,39 @@ func acceptOne(_ listener: Int32, within seconds: Int32 = 10) throws -> Int32 {
     }
   }
 
+  /// The kernel records the same audit token for the connecting process that the process reads for its own task.
+  @Test(.timeLimit(.minutes(1))) func peerTokenOfAConnectionFromThisProcessIsThisTasksToken() throws {
+    var own = audit_token_t()
+    var count = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<natural_t>.size)
+    let rc = withUnsafeMutablePointer(to: &own) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+      }
+    }
+    try #require(rc == KERN_SUCCESS)
+    try withListener { listener, path in
+      let client = try UnixSocket.connect(path: path, timeout: 5)
+      defer { close(client) }
+      let server = try acceptOne(listener)
+      defer { close(server) }
+
+      let token = try #require(UnixSocket.peerToken(server))
+      #expect(withUnsafeBytes(of: token) { Array($0) } == withUnsafeBytes(of: own) { Array($0) })
+    }
+  }
+
+  @Test func peerTokenOfAPipeIsNil() throws {
+    var fds: [Int32] = [0, 0]
+    try #require(pipe(&fds) == 0)
+    defer { fds.forEach { close($0) } }
+
+    #expect(UnixSocket.peerToken(fds[0]) == nil)
+  }
+
+  @Test func peerTokenOfAClosedDescriptorIsNil() {
+    #expect(UnixSocket.peerToken(-1) == nil)
+  }
+
   @Test func peerPidOfAPipeIsNil() throws {
     var fds: [Int32] = [0, 0]
     try #require(pipe(&fds) == 0)

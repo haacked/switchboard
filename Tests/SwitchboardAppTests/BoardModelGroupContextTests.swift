@@ -3,7 +3,7 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// Accepting a description that Claude wrote, and adding a link to a group.
+/// Editing a description that Claude wrote, and adding a link to a group.
 @MainActor
 @Suite struct BoardModelGroupContext {
   func model(description: String? = nil, by: Author? = nil) -> (BoardModel, SentRequests) {
@@ -24,37 +24,9 @@ import Testing
     return sent.value.filter { $0.op != "probe" }
   }
 
-  // MARK: Accept
+  // MARK: Editing Claude's description
 
-  @Test func acceptSavesTheSameTextAsYoursAndShowsItBeforeSbdAnswers() async {
-    let (model, sent) = model(description: "Ship the cache.", by: .claude)
-
-    model.acceptGroupDescription("g1")
-
-    #expect(model.groups[0].description == "Ship the cache.")
-    #expect(model.groups[0].descriptionBy == .you)
-    let got = await requests(model, sent)
-    #expect(got.map(\.op) == ["group-describe"])
-    #expect(got.first?.args == ["group": "g1", "text": "Ship the cache.", "by": "you"])
-  }
-
-  @Test(arguments: [nil, Author.you]) func acceptSendsNothingForADescriptionYouWrote(_ by: Author?) async {
-    let (model, sent) = model(description: "Ship the cache.", by: by)
-
-    model.acceptGroupDescription("g1")
-
-    #expect(await requests(model, sent).isEmpty)
-  }
-
-  @Test func acceptSendsNothingWithoutADescription() async {
-    let (model, sent) = model()
-
-    model.acceptGroupDescription("g1")
-
-    #expect(await requests(model, sent).isEmpty)
-  }
-
-  /// The description field saves when it loses focus. Opening it and leaving the text as it was must not accept
+  /// The description field saves when it loses focus. Opening it and leaving the text as it was must not approve
   /// Claude's text.
   @Test func anUnchangedEditKeepsClaudeAsTheAuthor() async {
     let (model, sent) = model(description: "Ship the cache.", by: .claude)
@@ -70,7 +42,7 @@ import Testing
 
     model.describeGroup("g1", "Ship the flag cache.", opened: "Ship the cache.")
 
-    #expect(model.groups[0].descriptionBy == nil)
+    #expect(model.groups[0].descriptionBy == .you)
     let got = await requests(model, sent)
     #expect(got.first?.args == ["group": "g1", "text": "Ship the flag cache.", "by": "you"])
   }

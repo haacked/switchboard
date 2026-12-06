@@ -21,7 +21,7 @@ extension Service {
     let (id, pr, dismissed) = try queue.sync { () -> (String, PullRequest, JSON?) in
       let id = try sessionByPR(args)
       let e = entries[id]!
-      let verdict = Attention.evaluate(e.session, e.facts, now: nowMs(), stateOf: lastState)
+      let verdict = evaluate(e.session, e.facts, now: nowMs())
       guard verdict.options.contains(where: { $0.action == .requestReview }), let pr = e.facts.pr else {
         throw APIError("\(e.session.name) isn't ready for a review request: \(verdict.reason)")
       }

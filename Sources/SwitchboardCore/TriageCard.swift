@@ -21,10 +21,11 @@ public enum TriageCard {
 
   /// Options may name only the `actions`. An option without an action sends
   /// its message. A nil `kind` takes the kind from the options. The summary
-  /// keeps its first `lines` lines.
+  /// keeps its first `lines` lines. `pr` is the session's PR as the writer of
+  /// the card may see it. The card keeps only the review calls on `pr`.
   public static func clean(
     _ raw: JSON, actions: [TriageAction] = TriageAction.writable, kind: TriageKind? = nil,
-    lines maxLines: Int = summaryLines, now: Int64 = 0
+    lines maxLines: Int = summaryLines, now: Int64 = 0, pr: PullRequest? = nil
   ) throws -> Cleaned {
     guard raw.object != nil else { throw APIError("the summary is a JSON object") }
     let lines = (raw["summary"]?.string ?? "").split(whereSeparator: \.isNewline)
@@ -58,19 +59,21 @@ public enum TriageCard {
       }
     }
     let drafts = TriageDrafts.read(raw["drafts"], &dropped)
+    let reviewCalls = ReviewCall.read(raw["reviewCalls"], pr: pr, &dropped)
     let card = TriageSummary(
       title: nonEmptyLine(raw["title"], max: Triage.titleLength) ?? oneLine(first, max: Triage.titleLength),
       kind: kind ?? (decisions.formList ? .decision : self.kind(for: options)),
       summary: lines.prefix(maxLines).joined(separator: "\n"), options: options, callouts: callouts,
-      multiSelect: multiSelect, decisions: decisions, drafts: drafts)
+      multiSelect: multiSelect, decisions: decisions, drafts: drafts, reviewCalls: reviewCalls)
     return Cleaned(card: card, dropped: dropped)
   }
 
   /// The first `max` elements of `list` that `parse` reads. Each element that
-  /// fails or doesn't fit adds a line to `dropped`.
+  /// fails or doesn't fit adds a line to `dropped`. A `list` that is present, not null, and not an array adds one line.
   static func keep<T>(
     _ list: JSON?, _ name: String, max: Int, _ dropped: inout [String], _ parse: (JSON) throws -> T
   ) -> [T] {
+    if let list, list != .null, list.array == nil { dropped.append("\(name)s: it is not a list") }
     var kept: [T] = []
     for (i, value) in (list?.array ?? []).enumerated() {
       do {
@@ -79,11 +82,14 @@ public enum TriageCard {
         dropped.append(droppedLine(name, label: value["label"]?.string, index: i, error))
       }
     }
-    if kept.count > max {
-      dropped.append("\(name)s after the first \(max)")
-      kept = Array(kept.prefix(max))
-    }
-    return kept
+    return cap(kept, name, max: max, &dropped)
+  }
+
+  /// The first `max` of `kept`. A cut adds a line to `dropped`.
+  static func cap<T>(_ kept: [T], _ name: String, max: Int, _ dropped: inout [String]) -> [T] {
+    guard kept.count > max else { return kept }
+    dropped.append("\(name)s after the first \(max)")
+    return Array(kept.prefix(max))
   }
 
   /// The line in `dropped` for the element at `index`, named by its label when it has one.
@@ -102,7 +108,7 @@ public enum TriageCard {
   }
 
   static func option(_ raw: JSON, actions: [TriageAction], now: Int64) throws -> TriageOption {
-    guard let label = nonEmptyLine(raw["label"], max: labelLength) else { throw APIError("it has no label") }
+    let label = try label(raw["label"])
     guard let name = (raw["action"] ?? .string(TriageAction.send.rawValue)).string else {
       throw APIError("its action is not text")
     }
@@ -136,6 +142,16 @@ public enum TriageCard {
     return option
   }
 
+  /// An option's label. `sb choose` names an option by its label, so a label that names a review thread option
+  /// would run the card's option in place of the one that Switchboard adds.
+  static func label(_ raw: JSON?, missing: String = "it has no label") throws -> String {
+    guard let label = nonEmptyLine(raw, max: labelLength) else { throw APIError(missing) }
+    if Triage.namesReviewThreadOption(label) {
+      throw APIError("\"\(label)\" is the label of an option that Switchboard adds to review threads")
+    }
+    return label
+  }
+
   /// The refusal of a wait option that arms an action. The session or the model writes the option's label, which
   /// need not name the action. `choose` sets the wait from inside sbd, so sbd can't check who arms it.
   public static func armsAction(_ action: WaitAction.Kind) -> APIError {
@@ -156,7 +172,7 @@ public enum TriageCard {
     let context = String(
       (raw["context"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(D.contextLength))
     let options = try (raw["options"]?.array ?? []).map { raw -> D.Option in
-      guard let label = nonEmptyLine(raw["label"], max: labelLength) else { throw APIError("an option has no label") }
+      let label = try label(raw["label"], missing: "an option has no label")
       return D.Option(
         label: label, detail: nonEmptyLine(raw["detail"], max: D.detailLength),
         recommended: raw["recommended"]?.bool ?? false)

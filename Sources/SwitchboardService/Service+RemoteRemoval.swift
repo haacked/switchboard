@@ -289,7 +289,7 @@ extension Service {
       let common = try? gitOutput(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
     else { return nil }
     // `--get-regexp` exits 1 when no key matches.
-    let listed = try site.machine.run(site.git(), ["-C", dir, "config", "--get-regexp", GitHubPoller.branchKeyConfig])
+    let listed = try runGit(dir, ["config", "--get-regexp", GitHubPoller.branchKeyConfig], at: site)
     guard listed.status == 0 || listed.status == 1 else { return nil }
     let key = GitHub.branchKey(
       branch: branch, config: GitHub.gitConfig(listed.stdout), gitlabHosts: config.gitlab.hostSet
@@ -300,17 +300,5 @@ extension Service {
       identity.branch == pr.head, key.gitlabHost == pr.gitlabHost
     else { return nil }
     return pr
-  }
-
-  /// Whether git at the site answers that the branch does not exist. On a host, any status but git's yes or no
-  /// throws, so a check that got no answer never reads as gone.
-  func branchIsGone(_ repo: String, _ branch: String, at site: any SessionSite) throws -> Bool {
-    guard site.hostName != nil else { return !branchExists(repo, branch, at: site) }
-    let r = try site.machine.run(site.git(), ["-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"])
-    switch r.status {
-    case 0: return false
-    case 1: return true
-    default: throw APIError("git can't tell whether \(branch) exists: exit status \(r.status)")
-    }
   }
 }

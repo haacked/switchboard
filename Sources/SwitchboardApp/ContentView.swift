@@ -60,7 +60,7 @@ struct ContentView: View {
   static func viewLabel(_ name: String, _ count: Int) -> String { count > 0 ? "\(name) \(count)" : name }
 
   @EnvironmentObject var model: BoardModel
-  @State private var sidebar = SidebarFit(ruleHidLastRun: UserDefaults.standard.bool(forKey: SidebarFit.autoHiddenKey))
+  @State private var sidebar = SidebarFit(restoringFrom: .standard)
   @State private var windowWidth: CGFloat = 0
 
   private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
@@ -103,6 +103,10 @@ struct ContentView: View {
         if let error = model.actionError {
           WarningBanner(error) { Button("Dismiss") { model.actionError = nil } }
         }
+        // A stall's elapsed time grows with the clock alone, while `pollHealth` stays the same.
+        TimelineView(.everyMinute) { _ in
+          VStack(spacing: 0) { ForEach(model.pollHealth.lines(), id: \.self) { WarningBanner($0) } }
+        }
         switch column {
         case .multiSelection: MultiSelectionView()
         case .followup(let s, let f): FollowupView(session: s, followup: f).id(s.id)
@@ -136,7 +140,7 @@ struct ContentView: View {
       fitSidebar()
     }
     .onChange(of: model.showsListDetail) { fitSidebar() }
-    .onChange(of: sidebar.autoHidden) { UserDefaults.standard.set($1, forKey: SidebarFit.autoHiddenKey) }
+    .onChange(of: sidebar.userHidden, initial: true) { sidebar.save(to: .standard) }
     .confirmationDialog(
       deleteConfirmation?.title ?? "Delete this session?", isPresented: model.isPresent(\.confirmingDelete),
       presenting: deleteConfirmation
@@ -863,6 +867,12 @@ private struct LaneHeader: View {
         Text(count == 1 ? "1 session" : "\(count) sessions")
           .font(.caption).foregroundStyle(.secondary)
         if let group {
+          let pending = group.pendingApprovals
+          if pending > 0 {
+            Text(pending == 1 ? "1 change to approve" : "\(pending) changes to approve")
+              .font(.caption).foregroundStyle(.orange)
+              .help("Approve each change at the description, under Links, or under Artifacts")
+          }
           GroupAccountMenu(group: group)
           GroupChatButton(group: group)
           Button("Delete") { model.requestDeleteGroup(group) }

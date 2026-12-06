@@ -19,17 +19,18 @@ struct PaneStop {
 public enum Caller: Sendable {
   /// sbd itself, or a test that calls `handle` directly.
   case inProcess
-  /// A client on sbd's socket, with the pid that the kernel recorded at connect, or nil when sbd couldn't read it.
-  case client(pid: Int?)
+  /// A client on sbd's socket, with the pid and the audit token that the kernel recorded at connect. Each is nil when
+  /// sbd couldn't read it.
+  case client(pid: Int?, auditToken: audit_token_t? = nil)
 
   /// The client's pid, or nil for `.inProcess` or a pid that sbd couldn't read.
-  var pid: Int? { if case .client(let pid) = self { pid } else { nil } }
+  var pid: Int? { if case .client(let pid, _) = self { pid } else { nil } }
 
   /// The client's pid and each of its parents, read live, or nil for `.inProcess`. A client
   /// whose pid sbd can't read throws, because sbd then can't show that the client runs
   /// outside the session that `command` would stop.
   func ancestry(command: String) throws -> Set<Int>? {
-    guard case .client(let pid) = self else { return nil }
+    guard case .client(let pid, _) = self else { return nil }
     guard let pid, let ancestry = Processes.ancestors(of: pid) else {
       throw APIError("sbd can't tell which process sent `\(command)`. Run it from a terminal outside the session.")
     }

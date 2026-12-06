@@ -3,20 +3,32 @@ import SwitchboardCore
 import Testing
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct EntryPointTests {
-  /// A launchctl stand-in that records its calls, prints `stderr`,
-  /// and exits with `status` on bootstrap and 0 otherwise. With `startingSbdAfter`, bootstrap also starts sbd on
+  /// A launchctl stand-in that records its calls and prints `stderr`. Bootstrap exits with `status`, and
+  /// commands other than print and bootstrap exit 0. With `startingSbdAfter`, bootstrap also starts sbd on
   /// the home in `dir` after that many seconds, as launchd starts an sbd that loads its sessions before it answers.
+  /// Its first `loadedFor` prints of sbd's label exit with `loadedExit`, and later ones report the service gone.
+  /// A print of another label always reports it gone. Like launchd, bootstrap fails with error 5 until a print of
+  /// sbd's label has reported the service gone.
   private func fakeLaunchctl(
-    in dir: String, status: Int = 0, stderr: String = "", startingSbdAfter delay: Int? = nil
+    in dir: String, status: Int = 0, stderr: String = "", startingSbdAfter delay: Int? = nil, loadedFor: Int = 0,
+    loadedExit: Int = 0
   ) throws -> String {
     let path = "\(dir)/launchctl"
     let start = delay.map {
       "(sleep \($0); exec \(shellQuote("\(Instance.bin)/sbd")) --home \(shellQuote(dir))) </dev/null >>\(shellQuote("\(dir)/sbd.log")) 2>&1 &\n"
     }
+    let prints = shellQuote("\(dir)/launchctl.prints")
+    let gone = shellQuote("\(dir)/launchctl.gone")
     let script =
       "#!/bin/sh\necho \"$@\" >>\"\(dir)/launchctl.log\"\n"
       + (stderr.isEmpty ? "" : "echo \(shellQuote(stderr)) >&2\n")
-      + "case \"$1\" in bootstrap) \(start ?? "")exit \(status);; *) exit 0;; esac\n"
+      + "n=$(cat \(prints) 2>/dev/null || echo 0)\n"
+      + "case \"$1\" in\n"
+      + "print) [ \"$2\" = gui/\(getuid())/com.haacked.switchboard.sbd ] || exit 113\n"
+      + "  echo $((n + 1)) >\(prints); [ \"$n\" -lt \(loadedFor) ] && exit \(loadedExit); touch \(gone); exit 113;;\n"
+      + "bootstrap) [ -e \(gone) ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }\n"
+      + "  \(start ?? "")exit \(status);;\n"
+      + "*) exit 0;;\nesac\n"
     try script.write(toFile: path, atomically: true, encoding: .utf8)
     chmod(path, 0o755)
     return path
@@ -64,6 +76,64 @@ import Testing
     #expect(r.status == 1)
     #expect(r.stderr.contains("launchctl bootstrap failed"))
     #expect(r.stderr.contains("Bootstrap failed: 5: Input/output error"))
+  }
+
+  /// bootout returns before the old sbd exits. launchd keeps the service loaded until the process exits.
+  @Test func serviceInstallWaitsForTheOldSbdToUnload() throws {
+    let sbd = try Instance()
+    let fakeHome = sbd.home.path
+    let launchctl = try fakeLaunchctl(in: fakeHome, loadedFor: 3)
+    let r = try sbd.run(
+      ["service", "install"], env: ["SB_LAUNCH_AGENTS": "\(fakeHome)/Library/LaunchAgents", "SB_LAUNCHCTL": launchctl])
+    #expect(r.status == 0, "\(r.stderr)")
+    let log = try String(contentsOfFile: "\(fakeHome)/launchctl.log", encoding: .utf8)
+    let commands = log.split(separator: "\n").map { $0.split(separator: " ").first.map(String.init) ?? "" }
+    #expect(commands == ["bootout", "print", "print", "print", "print", "bootstrap"], "\(log)")
+  }
+
+  @Test func serviceInstallKeepsWaitingWhenPrintFailsForAnotherReason() throws {
+    let sbd = try Instance()
+    let fakeHome = sbd.home.path
+    let launchctl = try fakeLaunchctl(in: fakeHome, loadedFor: 3, loadedExit: 1)
+    let r = try sbd.run(
+      ["service", "install"], env: ["SB_LAUNCH_AGENTS": "\(fakeHome)/Library/LaunchAgents", "SB_LAUNCHCTL": launchctl])
+    #expect(r.status == 0, "\(r.stderr)")
+    let log = try String(contentsOfFile: "\(fakeHome)/launchctl.log", encoding: .utf8)
+    #expect(log.split(separator: "\n").filter { $0.hasPrefix("print ") }.count == 4, "\(log)")
+  }
+
+  @Test func serviceInstallKeepsWaitingWhenPrintCannotRun() throws {
+    let sbd = try Instance()
+    let fakeHome = sbd.home.path
+    let started = Date()
+    let r = try sbd.run(
+      ["service", "install"],
+      env: [
+        "SB_LAUNCH_AGENTS": "\(fakeHome)/Library/LaunchAgents", "SB_LAUNCHCTL": "\(fakeHome)/no-launchctl",
+        "SB_SERVICE_STOP_WAIT": "1",
+      ])
+    let elapsed = Date().timeIntervalSince(started)
+    #expect(r.status == 1, "\(r.stdout)")
+    #expect(r.stderr.contains("can't run \(fakeHome)/no-launchctl"), "\(r.stderr)")
+    #expect(elapsed >= 1 && elapsed < 20, "\(elapsed)")
+  }
+
+  @Test func serviceInstallStopsWaitingForAnOldSbdThatStaysLoaded() throws {
+    let sbd = try Instance()
+    let fakeHome = sbd.home.path
+    let launchctl = try fakeLaunchctl(in: fakeHome, loadedFor: 1_000_000)
+    let started = Date()
+    let r = try sbd.run(
+      ["service", "install"],
+      env: [
+        "SB_LAUNCH_AGENTS": "\(fakeHome)/Library/LaunchAgents", "SB_LAUNCHCTL": launchctl, "SB_SERVICE_STOP_WAIT": "1",
+      ])
+    #expect(r.status == 1, "\(r.stdout)")
+    #expect(r.stderr.contains("launchctl bootstrap failed: Bootstrap failed: 5: Input/output error"), "\(r.stderr)")
+    let elapsed = Date().timeIntervalSince(started)
+    #expect(elapsed >= 1 && elapsed < 20, "\(elapsed)")
+    let log = try String(contentsOfFile: "\(fakeHome)/launchctl.log", encoding: .utf8)
+    #expect(log.split(separator: "\n").filter { $0.hasPrefix("print ") }.count > 1, "\(log)")
   }
 
   /// The first start after an update replays every event before sbd opens its socket. That can take longer

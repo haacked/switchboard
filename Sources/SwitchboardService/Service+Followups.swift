@@ -151,7 +151,7 @@ extension Service {
       guard branch != config.branchPrefix else {
         throw APIError("can't make a branch name from \"\(session.name)\". Pass --branch")
       }
-      guard !branchExists(repo, branch, at: mac) else {
+      guard try !branchExists(repo, branch, at: mac) else {
         throw APIError("branch \(branch) exists in \(repo). Pass --branch to use it or to name another")
       }
     }

@@ -2,7 +2,9 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
-  func groupRequest(_ op: String, _ args: JSON) throws -> JSON {
+  /// Runs a group request. `fromApp` is `isApp`'s answer for the request's client. A description or link that a
+  /// client other than the app writes waits for the user's approval in the app.
+  func groupRequest(_ op: String, _ args: JSON, fromApp: Bool) throws -> JSON {
     switch op {
     case "group-ls":
       return try JSON(encoding: groupList())
@@ -15,7 +17,7 @@ extension Service {
       let description = try SessionGroup.cleanDescription(args["description"]?.string)
       let by = try Author(parsing: args["by"]?.string)
       try refuseUngroupable(ids)
-      let id = try createGroup(name, description: description, by: by, notes: notes).id
+      let id = try createGroup(name, description: description, by: by, approved: fromApp, notes: notes).id
       try place(ids, in: id)
       return try JSON(encoding: groupSummary(id))
     case "group-rm":
@@ -37,12 +39,25 @@ extension Service {
         group.notes.append(try groupNote(args["text"]?.string, args, after: group.notes))
       }
     case "group-describe":
+      let by = try Author(parsing: args["by"]?.string)
       return try updateGroup(args) { group in
+        // A clear is allowed from anywhere, because it removes text.
         let clear = args["clear"]?.bool == true
         guard clear || args["text"]?.string != nil else { throw APIError("project describe needs text, or clear") }
         group.describe(
-          clear ? nil : try SessionGroup.cleanDescription(args["text"]?.string),
-          by: try Author(parsing: args["by"]?.string))
+          clear ? nil : try SessionGroup.cleanDescription(args["text"]?.string), by: by, approved: fromApp)
+      }
+    case "group-describe-approve":
+      guard fromApp else {
+        throw APIError("a project description can be approved only from the Switchboard app, where the user sees it")
+      }
+      return try updateGroup(args, exactId: true) { group in
+        // The approval binds to the text that the app showed.
+        guard let text = group.description, args["text"]?.string?.hasSameBytes(as: text) == true else {
+          throw APIError(
+            "the description of \(group.name) changed since the app showed it. Look at it again, then approve it")
+        }
+        group.describe(text, by: .you, approved: true)
       }
     case "group-link-add":
       let by = try Author(parsing: args["by"]?.string)
@@ -52,7 +67,7 @@ extension Service {
           guard ArtifactLink.normalized(url) != nil else {
             throw APIError(
               "Claude can add only a claude.ai artifact link to a project, and a command that runs inside a session "
-                + "counts as Claude's. Ask the user to run sb project link add from a terminal outside the sessions")
+                + "counts as Claude's. Ask the user to add the link in the Switchboard app")
           }
           // A link's title reaches other sessions as text. Claude's link therefore has its URL as its title.
           guard args["title"]?.string == nil else {
@@ -60,18 +75,33 @@ extension Service {
           }
         }
         let title = try ExternalLink.cleanTitle(args["title"]?.string, url: url)
-        guard group.addLink(ExternalLink(id: shortId("l"), title: title, url: url, by: LinkAuthor(by), t: nowMs()))
-        else {
-          throw APIError("\(group.name) already has a link to \(url)")
+        let link = ExternalLink(
+          id: shortId("l"), title: title, url: url, by: LinkAuthor(by), t: nowMs(), approved: fromApp)
+        guard group.addLink(link) else { throw APIError("\(group.name) already has a link to \(url)") }
+      }
+    case "group-link-approve":
+      guard fromApp else {
+        throw APIError("a project link can be approved only from the Switchboard app, where the user sees it")
+      }
+      return try updateGroup(args, exactId: true) { group in
+        let id = args["link"]?.string ?? ""
+        let (index, link) = try group.link(id: id)
+        guard link.by == .you else {
+          throw APIError("\(id) is Claude's link to an artifact. Only a link that the user added can be approved")
         }
+        // The approval binds to the URL and title that the app showed.
+        guard args["url"]?.string?.hasSameBytes(as: link.url) == true,
+          args["title"]?.string?.hasSameBytes(as: link.title) == true
+        else {
+          throw APIError("the link \(id) changed since the app showed it. Look at it again, then approve it")
+        }
+        group.links?[index].approved = true
       }
     case "group-link-rm":
       let by = try Author(parsing: args["by"]?.string)
       return try updateGroup(args) { group in
         let linkId = args["link"]?.string ?? ""
-        guard let link = group.links?.first(where: { $0.id == linkId }) else {
-          throw APIError("\(group.name) has no link \(linkId)")
-        }
+        let link = try group.link(id: linkId).link
         guard by == .you || link.by == .claude else {
           throw APIError(
             "Only you can remove a link you added, and a command that runs inside a session counts as Claude's. "
@@ -166,35 +196,42 @@ extension Service {
   }
 
   /// Refuses a name that another group has. A name then finds one group.
-  private func createGroup(_ name: String, description: String? = nil, by: Author? = nil, notes: [Note] = []) throws
-    -> SessionGroup
-  {
+  private func createGroup(
+    _ name: String, description: String? = nil, by: Author? = nil, approved: Bool? = nil, notes: [Note] = []
+  ) throws -> SessionGroup {
     if groups.values.contains(where: { $0.name == name }) { throw APIError("a project named \(name) exists") }
     // A removed group's chat keeps the group's id, so a new group never takes that id.
     let taken = Set(groups.keys).union(entries.values.compactMap(\.session.chat))
     let group = SessionGroup(
-      id: shortId("g", taken: taken), name: name, description: description, descriptionBy: by, notes: notes,
-      created: nowMs())
+      id: shortId("g", taken: taken), name: name, description: description, descriptionBy: by,
+      descriptionApproved: approved, notes: notes, created: nowMs())
     try saveGroup(group)
     return group
   }
 
-  /// A changed description also rewrites the group chat's guide and tells the
-  /// chat. A failure there is logged, because the group is already saved and a
-  /// merge still has to move its plans and delete the absorbed group.
+  /// A change to the description that `GroupContext.userDescription` returns also rewrites the group chat's guide
+  /// and tells the chat. A change to a description that it doesn't trust tells the chat nothing. A change of author
+  /// alone can change what it returns. A failure there is logged, because the group is already saved and a merge
+  /// still has to move its plans and delete the absorbed group.
   private func saveGroup(_ group: SessionGroup) throws {
-    let described = groups[group.id].map { $0.description != group.description } ?? false
+    let described =
+      groups[group.id].map { GroupContext.userDescription($0) != GroupContext.userDescription(group) } ?? false
     try store.save(group: group)
     groups[group.id] = group
     guard described else { return }
-    logFailure("groups: can't update the chat of \(group.id) with its description") { try groupDescribed(group.id) }
+    logFailure("groups: can't update the chat of \(group.id) with its description") {
+      try groupDescribed(group)
+    }
   }
 
-  /// Applies `change` to the request's group, saves the group, and answers with its summary. A throw from `change`
-  /// saves nothing.
-  private func updateGroup(_ args: JSON, _ change: (inout SessionGroup) throws -> Void) throws -> JSON {
-    let id = try lookupGroup(args)
-    var group = groups[id]!
+  /// Applies `change` to the request's group, saves the group as `saveGroup` does, and answers with its summary. A
+  /// throw from `change` saves nothing. With `exactId`, the request must name the group by its id. An approval
+  /// names the group that the app showed, and a name or a prefix could find another group once that one is gone.
+  private func updateGroup(_ args: JSON, exactId: Bool = false, _ change: (inout SessionGroup) throws -> Void)
+    throws -> JSON
+  {
+    let id = exactId ? args["group"]?.string ?? "" : try lookupGroup(args)
+    guard var group = groups[id] else { throw APIError("no project \(id)") }
     try change(&group)
     try saveGroup(group)
     return try JSON(encoding: groupSummary(id))
@@ -368,7 +405,7 @@ extension Service {
   func groupSuggestions() throws -> [GroupSuggestion] {
     let now = nowMs()
     let candidates = entries.values.filter { groupable($0.session) }.map { e in
-      let state = Attention.evaluate(e.session, e.facts, now: now, stateOf: lastState).state
+      let state = evaluate(e.session, e.facts, now: now).state
       return GroupSuggestions.Candidate(
         id: e.session.id, branch: e.branch, prTitle: e.facts.pr?.title, group: e.session.group,
         placedByHand: e.session.placedByHand ?? false, repo: e.facts.pr?.repo, pr: e.facts.pr?.number,

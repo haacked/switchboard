@@ -120,7 +120,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
   @Test(.timeLimit(.minutes(2)), arguments: ["o/n", "O/N", "n"])
   func aSpawnWithAHostStartsInAWorktreeOfTheCheckoutThatTheHostsReposName(repository: String) throws {
     try withSpawnBench { service, facts, layout in
-      let s = try service.spawn(spawnArgs(repository, "b1", ["host": "mini"]))
+      let s = try onLargeStack { try service.spawn(spawnArgs(repository, "b1", ["host": "mini"])) }
 
       #expect(s.host == "mini")
       #expect(s.repo.map(real) == real(layout.boxN))
@@ -137,7 +137,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     try withSpawnBench { service, facts, layout in
       try makeCheckout("\(facts.home)/tilderepo", "t/tilde")
 
-      let s = try service.spawn(spawnArgs("t/tilde", "b1", ["host": "mini"]))
+      let s = try onLargeStack { try service.spawn(spawnArgs("t/tilde", "b1", ["host": "mini"])) }
 
       #expect(s.host == "mini")
       #expect(s.repo.map(real) == real("\(facts.home)/tilderepo"))
@@ -148,7 +148,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
   func aSpawnWithAHostRefusesABareNameThatMatchesSeveralOfTheHostsRepos() throws {
     try withSpawnBench { service, _, layout in
       do {
-        _ = try service.spawn(spawnArgs("widgets", "b1", ["host": "mini"]))
+        _ = try onLargeStack { try service.spawn(spawnArgs("widgets", "b1", ["host": "mini"])) }
         Issue.record("spawn picked one of two repositories named widgets")
       } catch {
         #expect("\(error)".contains("acme/widgets"), "\(error)")
@@ -164,7 +164,9 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
   @Test(.timeLimit(.minutes(2)), arguments: ["nothere", "x/nothere", "rootonly", "y/rootonly"])
   func aSpawnWithAHostRefusesARepositoryThatOnlyThisMacKnows(repository: String) throws {
     try withSpawnBench { service, _, layout in
-      #expect(throws: (any Error).self) { try service.spawn(spawnArgs(repository, "b1", ["host": "mini"])) }
+      #expect(throws: (any Error).self) {
+        try onLargeStack { try service.spawn(spawnArgs(repository, "b1", ["host": "mini"])) }
+      }
 
       #expect(ids(service).isEmpty)
       #expect(layout.macWorktrees().isEmpty, "\(layout.macWorktrees())")
@@ -179,7 +181,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
       try FileManager.default.createDirectory(atPath: "\(facts.home)/pathrepo/sub", withIntermediateDirectories: true)
       let repository = path.replacingOccurrences(of: "<home>", with: facts.home)
 
-      let s = try service.spawn(spawnArgs(repository, "b1", ["host": "mini"]))
+      let s = try onLargeStack { try service.spawn(spawnArgs(repository, "b1", ["host": "mini"])) }
 
       #expect(s.host == "mini")
       #expect(s.repo.map(real) == real("\(facts.home)/pathrepo"))
@@ -195,7 +197,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
       _ = try run("git branch taken", in: layout.boxN)
 
       do {
-        _ = try service.spawn(spawnArgs("o/n", "taken", ["host": "mini"]))
+        _ = try onLargeStack { try service.spawn(spawnArgs("o/n", "taken", ["host": "mini"])) }
         Issue.record("spawn started a session on a branch that the host's checkout has")
       } catch {
         #expect("\(error)".contains("branch taken"), "\(error)")
@@ -229,7 +231,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
         }
 
       do {
-        _ = try service.spawn(spawnArgs("o/n", "b1", extra.merging(["host": "mini"]) { $1 }))
+        _ = try onLargeStack { try service.spawn(spawnArgs("o/n", "b1", extra.merging(["host": "mini"]) { $1 })) }
         Issue.record("spawn with a host took \(shape)")
       } catch {
         #expect(!(error is HostUnread), "\(error)")
@@ -251,7 +253,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     try withSpawnBench { service, facts, layout in
       try addParentOnMini(service, facts)
 
-      let s = try service.spawn(spawnArgs("o/n", "b1", ["parent": "box"]))
+      let s = try onLargeStack { try service.spawn(spawnArgs("o/n", "b1", ["parent": "box"])) }
 
       #expect(s.host == "mini")
       #expect(s.parent == "box")
@@ -266,7 +268,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     try withSpawnBench { service, facts, layout in
       try addParentOnMini(service, facts)
 
-      let s = try service.spawn(spawnArgs("o/n", "b1", ["parent": "box", "host": "local"]))
+      let s = try onLargeStack { try service.spawn(spawnArgs("o/n", "b1", ["parent": "box", "host": "local"])) }
 
       #expect(s.host == nil)
       #expect(s.parent == "box")
@@ -283,7 +285,9 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
       try addParentOnMini(service, facts)
 
       do {
-        _ = try service.spawn(spawnArgs("o/n", "b1", ["parent": "box", "account": .string(layout.account)]))
+        _ = try onLargeStack {
+          try service.spawn(spawnArgs("o/n", "b1", ["parent": "box", "account": .string(layout.account)]))
+        }
         Issue.record("spawn took an account for a session on mini")
       } catch {
         #expect("\(error)".contains("takes no account"), "\(error)")
@@ -300,7 +304,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     try withSpawnBench { service, facts, _ in
       try addParentOnMini(service, facts)
 
-      let s = try service.spawn(spawnArgs("o/n", "f1", ["parent": "box", "followup": true]))
+      let s = try onLargeStack { try service.spawn(spawnArgs("o/n", "f1", ["parent": "box", "followup": true])) }
 
       #expect(s.host == nil)
       #expect(service.queue.sync { service.entries[s.id]?.session.host } == nil)
@@ -312,7 +316,7 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
   @Test(.timeLimit(.minutes(2)))
   func aSpawnWhoseParentSbdDoesNotHoldNeverStartsOnAHost() throws {
     try withSpawnBench { service, _, _ in
-      let s = try? service.spawn(spawnArgs("o/n", "b1", ["parent": "gone"]))
+      let s = try? onLargeStack { try service.spawn(spawnArgs("o/n", "b1", ["parent": "gone"])) }
 
       #expect(s.map { $0.host == nil } ?? true, "\(String(describing: s))")
     }
@@ -327,7 +331,9 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
       try addParentOnMini(service, facts)
 
       do {
-        _ = try service.newSession(NewSession(path: layout.macN, branch: "b9", prompt: "hello", parent: "box"))
+        _ = try onLargeStack {
+          try service.newSession(NewSession(path: layout.macN, branch: "b9", prompt: "hello", parent: "box"))
+        }
         Issue.record("new started a session with a parent on mini and no host")
       } catch {
         #expect(
@@ -346,7 +352,9 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     try withSpawnBench { service, facts, layout in
       try addParentOnMini(service, facts)
 
-      let s = try service.newSession(NewSession(path: layout.macN, prompt: "hello", parent: parent, host: "local"))
+      let s = try onLargeStack {
+        try service.newSession(NewSession(path: layout.macN, prompt: "hello", parent: parent, host: "local"))
+      }
 
       #expect(s.host == nil)
       #expect(real(s.cwd) == real(layout.macN))
@@ -364,8 +372,8 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
       try makeCheckout("\(facts.home)/pathrepo", "p/pathrepo")
       try addParentOnMini(service, facts)
 
-      let named = try service.spawn(spawnArgs(repository, "p1", ["host": "mini"]))
-      let inherited = try service.spawn(spawnArgs(repository, "p2", ["parent": "box"]))
+      let named = try onLargeStack { try service.spawn(spawnArgs(repository, "p1", ["host": "mini"])) }
+      let inherited = try onLargeStack { try service.spawn(spawnArgs(repository, "p2", ["parent": "box"])) }
 
       #expect(named.host == "mini")
       #expect(inherited.host == named.host)

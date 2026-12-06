@@ -84,6 +84,7 @@ sb audit                     # the sessions whose state, Inbox item, last reply,
 sb audit --fresh             # the same after reading every PR, with each transcript's last reply compared
 sb choose <session> 1        # click an option, by number or label
 sb choose <session> 3 --text "Use v2"   # a reply option sends the text
+sb choose <session> "Address review comments" --threads 123,456   # fix those review threads and draft a decline for the rest
 sb decide <session>          # the item's decisions, with your answers so far
 sb decide <session> 2 to-do  # answer decision 2 with an option, by number or label
 sb decide <session> 3 --skip # or --text "..." for a typed answer

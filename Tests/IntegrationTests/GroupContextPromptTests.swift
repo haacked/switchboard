@@ -4,7 +4,8 @@ import Testing
 
 /// The group block in a work session's `--append-system-prompt`. A work session in a group launches with its
 /// group's name, the description only when the user wrote it, each link's title and URL, the number of notes and
-/// artifacts, and `Read them with: sb project show <id>`. Note bodies and Claude-written text never go in.
+/// artifacts, and `Read them with: sb project show <id>`. Note bodies and Claude-written text never go in. Each sbd runs
+/// beside the app. The user's descriptions and links come from the app, because one from a terminal waits for approval.
 @Suite(.blocking(timeLimit: .seconds(120))) struct GroupContextPromptTests {
   let conversations = ManagerConversationsTests()
 
@@ -15,9 +16,11 @@ import Testing
   /// The text that tells a session how to read its group.
   static func readLine(_ g: GroupSummary) -> String { "Read them with: sb project show \(g.id)" }
 
+  /// Adds the project from the app, or with `sb` in `env` when `env` is set, as Claude's command.
   func addGroup(_ sbd: Instance, _ name: String, description: String? = nil, env: [String: String] = [:]) throws
     -> GroupSummary
   {
+    if env.isEmpty { return try sbd.appAddGroup(name, description: description) }
     let flag = description.map { ["--description", $0] } ?? []
     return try decode(GroupSummary.self, sbd.sb(["group", "add", "--json", name] + flag, env: env))
   }
@@ -52,7 +55,7 @@ import Testing
   // MARK: The block
 
   @Test func aWorkSessionInAGroupWithoutADescriptionLaunchesWithTheGroupsNameAndHowToReadIt() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flag Evaluations")
 
     let s = try member(sbd, g)
@@ -63,7 +66,7 @@ import Testing
   }
 
   @Test func aUserDescriptionGoesInQuotedAsData() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "Ship the flag cache before the RFC deadline.")
 
     let s = try member(sbd, g)
@@ -76,7 +79,7 @@ import Testing
 
   /// Claude-written text stays out of every argument, not only out of the block.
   @Test(arguments: [false, true]) func aClaudeDescriptionIsLeftOut(describedLater: Bool) throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let env = try claude(sbd)
     let claudeText = "Claude says the cache ships Friday."
     let g = try describedLater ? addGroup(sbd, "Flags") : addGroup(sbd, "Flags", description: claudeText, env: env)
@@ -91,20 +94,20 @@ import Testing
 
   /// The user accepts a Claude description by saving the same text as theirs. The next launch has it.
   @Test func aClaudeDescriptionThatTheUserAcceptsGoesInAtTheNextLaunch() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let text = "Ship the flag cache."
     let g = try addGroup(sbd, "Flags", description: text, env: try claude(sbd))
     let s = try member(sbd, g)
     try #require(!(try appended(sbd, s.id).contains(text)))
 
-    try sbd.sb("group", "describe", "Flags", text)
+    try sbd.appDescribe(g.id, text)
     try relaunch(sbd, s)
 
     #expect(try appended(sbd, s.id).contains("> \(text)"))
   }
 
   @Test func aUserDescriptionThatClaudeReplacesLeavesAtTheNextLaunch() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "The user's text.")
     let s = try member(sbd, g)
     try #require(try appended(sbd, s.id).contains("The user's text."))
@@ -118,10 +121,10 @@ import Testing
   }
 
   @Test func eachLinkGoesInWithItsTitleAndURL() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
-    try sbd.sb("group", "link", "add", "Flags", Self.rfc, "--title", "Flag evaluations RFC")
-    try sbd.sb("group", "link", "add", "Flags", Self.doc, "--title", "Cache design")
+    try sbd.appAddLink(g.id, Self.rfc, title: "Flag evaluations RFC")
+    try sbd.appAddLink(g.id, Self.doc, title: "Cache design")
 
     let s = try member(sbd, g)
 
@@ -131,7 +134,7 @@ import Testing
   }
 
   @Test func noteBodiesNeverGoInAndTheirNumberDoes() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     try sbd.sb("group", "note", "Flags", "Ask Ana before the rollout.")
     try sbd.sb(["group", "note", "Flags", "Staging is flaky on Fridays."], env: try claude(sbd))
@@ -144,7 +147,7 @@ import Testing
   }
 
   @Test func theNumberOfArtifactsGoesInAndTheirTitlesDoNot() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
     try sbd.postArtifactHook(s.id)
@@ -160,12 +163,12 @@ import Testing
 
   /// A resume builds the block again, so it has what changed since the first launch.
   @Test func aResumeHasTheGroupsCurrentLinksAndDescription() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let s = try member(sbd, g)
 
-    try sbd.sb("group", "link", "add", "Flags", Self.rfc, "--title", "Flag evaluations RFC")
-    try sbd.sb("group", "describe", "Flags", "Ship the flag cache.")
+    try sbd.appAddLink(g.id, Self.rfc, title: "Flag evaluations RFC")
+    try sbd.appDescribe(g.id, "Ship the flag cache.")
     try relaunch(sbd, s)
 
     let text = try appended(sbd, s.id)
@@ -175,7 +178,7 @@ import Testing
   }
 
   @Test func theTriagePromptStaysAlongsideTheBlock() throws {
-    let sbd = try Instance(config: ["triage": ["systemPrompt": .string(Self.triagePrompt)]])
+    let sbd = try Instance(config: ["triage": ["systemPrompt": .string(Self.triagePrompt)]], besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "Ship the flag cache.")
 
     let s = try member(sbd, g)
@@ -186,7 +189,7 @@ import Testing
   }
 
   @Test func aSessionMovedIntoAGroupGetsTheBlockAtItsNextLaunch() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let s = try sbd.idleSession(name: "alpha")
     try #require(try appended(sbd, s.id).isEmpty)
     let g = try addGroup(sbd, "Flags")
@@ -198,7 +201,7 @@ import Testing
   }
 
   @Test func aSessionTakenOutOfItsGroupLosesTheBlockAtItsNextLaunch() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "Ship the flag cache.")
     let s = try member(sbd, g)
     try #require(try appended(sbd, s.id).contains(Self.readLine(g)))
@@ -215,7 +218,7 @@ import Testing
   // MARK: Sessions that get no block
 
   @Test func anUngroupedWorkSessionGetsNoBlock() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     _ = try addGroup(sbd, "Flags", description: "Ship the flag cache.")
 
     let s = try sbd.idleSession(name: "loose")
@@ -224,10 +227,10 @@ import Testing
   }
 
   @Test func aMemberGetsOnlyItsOwnGroupsBlock() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let flags = try addGroup(sbd, "Flags", description: "Ship the flag cache.")
     let billing = try addGroup(sbd, "Billing", description: "Retry failed payments.")
-    try sbd.sb("group", "link", "add", "Billing", Self.doc)
+    try sbd.appAddLink(billing.id, Self.doc)
 
     let s = try member(sbd, flags)
 
@@ -240,9 +243,9 @@ import Testing
 
   /// A chat manages a group and keeps its description in its CLAUDE.md. Only a work session gets the block.
   @Test func theGroupsChatGetsNoBlock() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "Ship the flag cache.")
-    try sbd.sb("group", "link", "add", "Flags", Self.rfc)
+    try sbd.appAddLink(g.id, Self.rfc)
     let id = try #require(try decode(JSON.self, sbd.sb("chat", "Flags", "--send", "hello", "--json"))["id"]?.string)
     try sbd.waitFor(id, "the chat's reply", timeout: 30) { $0.lastReply == "Done: hello" }
 

@@ -72,15 +72,32 @@ import Testing
   func expectLaunches(
     _ sbd: Instance, _ s: SessionSummary, _ expected: [String?], sourceLocation: SourceLocation = #_sourceLocation
   ) throws {
+    try expectLaunches(sbd, s, passed: expected, recorded: expected, sourceLocation: sourceLocation)
+  }
+
+  /// Checks that the launches passed `passed`, one mode each, and that their events recorded `recorded`. A launch
+  /// that enters plan mode from auto mode passes auto and records plan.
+  func expectLaunches(
+    _ sbd: Instance, _ s: SessionSummary, passed: [String?], recorded: [String?],
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) throws {
     let modes = try launchModes(sbd, s)
-    #expect(modes.passed == expected, sourceLocation: sourceLocation)
-    #expect(modes.recorded == expected, sourceLocation: sourceLocation)
+    #expect(modes.passed == passed, sourceLocation: sourceLocation)
+    #expect(modes.recorded == recorded, sourceLocation: sourceLocation)
     #expect(launchLines(sbd, s).allSatisfy { modesPassed($0).count <= 1 }, sourceLocation: sourceLocation)
+    #expect(launchLines(sbd, s).allSatisfy { !$0.contains("/plan /plan") }, sourceLocation: sourceLocation)
+  }
+
+  /// The prompt that each launch event recorded, in order.
+  func launchPrompts(_ sbd: Instance, _ s: SessionSummary) throws -> [String?] {
+    try sbd.events(s.id).filter { $0.kind == "started" || $0.kind == "resumed" }.map { $0.data["prompt"]?.string }
   }
 
   // MARK: The first launch
 
-  @Test func newWithPlanModeStartsClaudeInPlanMode() throws {
+  /// In Code Mode, Claude Code keeps its auto mode classifier on in plan mode only when plan mode starts from auto
+  /// mode. So a session in auto mode launches in auto mode and enters plan mode with /plan.
+  @Test func newWithPlanModeStartsClaudeInAutoModeAndEntersPlanMode() throws {
     let sbd = try instance()
 
     let s = try new(sbd, "--plan-mode")
@@ -88,8 +105,41 @@ import Testing
     try firstReply(sbd, s.id)
     let line = try #require(launchLines(sbd, s).first)
     #expect(line.hasPrefix("--session-id \(s.claudeSessionId)"), "\(line)")
-    #expect(line.hasSuffix("--permission-mode plan -- hello"), "\(line)")
+    #expect(line.hasSuffix("--permission-mode auto -- /plan hello"), "\(line)")
     #expect(try sbd.get(s.id).permissionMode == "plan")
+    try expectLaunches(sbd, s, passed: ["auto"], recorded: ["plan"])
+  }
+
+  /// The UI and the turn tracking show the user's prompt, not the /plan that the launch adds.
+  @Test func theLaunchEventRecordsThePromptWithoutPlan() throws {
+    let sbd = try instance()
+
+    let s = try new(sbd, "--plan-mode")
+
+    try firstReply(sbd, s.id)
+    #expect(try launchPrompts(sbd, s) == ["hello"])
+  }
+
+  /// The launcher that the Claude pane sources carries the auto mode and the /plan prompt.
+  @Test func theLauncherPassesAutoModeAndThePlanPrompt() throws {
+    let sbd = try instance()
+
+    let s = try new(sbd, "--plan-mode")
+
+    try firstReply(sbd, s.id)
+    let launcher = try String(contentsOfFile: "\(sbd.home.sessionFolder(s.id))/claude.sh", encoding: .utf8)
+    #expect(launcher.contains("'--permission-mode' 'auto'"), "\(launcher)")
+    #expect(launcher.contains("'/plan hello'"), "\(launcher)")
+  }
+
+  /// A command after /plan would reach the model as text, so a slash prompt keeps --permission-mode plan.
+  @Test func newWithPlanModeAndASlashPromptStartsClaudeInPlanMode() throws {
+    let sbd = try instance()
+
+    let s = try new(sbd, "--plan-mode", prompt: "/review now")
+
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: /review now" }
+    #expect(launchLines(sbd, s).first?.hasSuffix("--permission-mode plan -- /review now") == true)
     try expectLaunches(sbd, s, ["plan"])
   }
 
@@ -114,9 +164,10 @@ import Testing
     let line = try resume(sbd, s)
 
     #expect(line.hasPrefix("--resume \(s.claudeSessionId)"), "\(line)")
-    #expect(line.hasSuffix("--permission-mode plan -- again"), "\(line)")
+    #expect(line.hasSuffix("--permission-mode auto -- /plan again"), "\(line)")
     #expect(try sbd.get(s.id).permissionMode == "plan")
-    try expectLaunches(sbd, s, ["plan", "plan"])
+    try expectLaunches(sbd, s, passed: ["auto", "auto"], recorded: ["plan", "plan"])
+    #expect(try launchPrompts(sbd, s) == ["hello", "again"])
   }
 
   /// The resume reads the mode that sbd replays from the event log and the planMode that it loads from the session.
@@ -133,9 +184,9 @@ import Testing
     try sbd.waitFor(s.id, "the resumed turn") { $0.lastReply == "Done: again" }
     let line = try #require(launchLines(sbd, s).last)
     #expect(line.hasPrefix("--resume \(s.claudeSessionId)"), "\(line)")
-    #expect(line.hasSuffix("--permission-mode plan -- again"), "\(line)")
+    #expect(line.hasSuffix("--permission-mode auto -- /plan again"), "\(line)")
     #expect(try sbd.get(s.id).permissionMode == "plan")
-    try expectLaunches(sbd, s, ["plan", "plan"])
+    try expectLaunches(sbd, s, passed: ["auto", "auto"], recorded: ["plan", "plan"])
   }
 
   /// Claude wrote no transcript before its first prompt, so the relaunch is a first launch.
@@ -151,9 +202,10 @@ import Testing
     try sbd.waitFor(s.id, "the first turn's reply") { $0.lastReply == "Done: begin" }
     let line = try #require(launchLines(sbd, s).last)
     #expect(line.hasPrefix("--session-id \(s.claudeSessionId)"), "\(line)")
-    #expect(line.hasSuffix("--permission-mode plan -- begin"), "\(line)")
+    #expect(line.hasSuffix("--permission-mode auto -- /plan begin"), "\(line)")
     #expect(try sbd.get(s.id).permissionMode == "plan")
-    try expectLaunches(sbd, s, ["plan", "plan"])
+    // The first launch had no prompt, and a bare /plan starts no turn, so it passed plan.
+    try expectLaunches(sbd, s, passed: ["plan", "auto"], recorded: ["plan", "plan"])
   }
 
   /// A queued start launches claude without the prompt and delivers the prompt as a message.
@@ -188,7 +240,7 @@ import Testing
     #expect(line.hasPrefix("--resume \(s.claudeSessionId)"), "\(line)")
     #expect(line.hasSuffix("--permission-mode auto -- again"), "\(line)")
     #expect(try sbd.get(s.id).permissionMode == "auto")
-    try expectLaunches(sbd, s, ["plan", "auto"])
+    try expectLaunches(sbd, s, passed: ["auto", "auto"], recorded: ["plan", "auto"])
   }
 
   /// Under --no-auto, no resume after leaving plan mode passes a mode. Each
@@ -225,7 +277,7 @@ import Testing
     try sbd.waitFor(s.id, "the resumed turn") { $0.lastReply == "Done: again" }
     let line = try #require(launchLines(sbd, s).last)
     #expect(line.hasSuffix("--permission-mode auto -- again"), "\(line)")
-    try expectLaunches(sbd, s, ["plan", "auto"])
+    try expectLaunches(sbd, s, passed: ["auto", "auto"], recorded: ["plan", "auto"])
   }
 
   /// Only a session created with --plan-mode keeps plan mode across a resume.
@@ -244,19 +296,19 @@ import Testing
 
   // MARK: sb spawn and the MCP spawn tool
 
-  @Test func spawnWithPlanModeStartsClaudeInPlanMode() throws {
+  @Test func spawnWithPlanModeEntersPlanModeFromAutoMode() throws {
     let repos = try Repos()
     let sbd = try spawnInstance(repos)
 
     let s = try spawn(sbd, branch: "b1", "--plan-mode")
 
     try firstReply(sbd, s.id)
-    #expect(launchLines(sbd, s).first?.hasSuffix("--permission-mode plan -- hello") == true)
+    #expect(launchLines(sbd, s).first?.hasSuffix("--permission-mode auto -- /plan hello") == true)
     #expect(try sbd.get(s.id).permissionMode == "plan")
-    try expectLaunches(sbd, s, ["plan"])
+    try expectLaunches(sbd, s, passed: ["auto"], recorded: ["plan"])
   }
 
-  @Test func aStartedFollowupSpawnedWithPlanModeStartsClaudeInPlanMode() throws {
+  @Test func aStartedFollowupSpawnedWithPlanModeEntersPlanModeFromAutoMode() throws {
     let repos = try Repos()
     let sbd = try spawnInstance(repos)
     let f = try spawn(sbd, branch: "b1", "--plan-mode", "--followup")
@@ -265,12 +317,13 @@ import Testing
 
     try firstReply(sbd, f.id)
     let line = try #require(launchLines(sbd, f).first)
-    #expect(line.contains("--permission-mode plan"), "\(line)")
+    #expect(line.contains("--permission-mode auto"), "\(line)")
+    #expect(line.contains("/plan "), "\(line)")
     #expect(try sbd.get(f.id).permissionMode == "plan")
-    try expectLaunches(sbd, f, ["plan"])
+    try expectLaunches(sbd, f, passed: ["auto"], recorded: ["plan"])
   }
 
-  @Test func theMCPSpawnToolWithPlanModeStartsClaudeInPlanMode() throws {
+  @Test func theMCPSpawnToolWithPlanModeEntersPlanModeFromAutoMode() throws {
     let sbd = try instance()
     let mcp = try MCPClient(sbd)
     var args = try spawnArgs(sbd, "kid")
@@ -279,9 +332,9 @@ import Testing
     let s = try mcp.call("spawn", args).decode(SessionSummary.self)
 
     try firstReply(sbd, s.id)
-    #expect(launchLines(sbd, s).first?.hasSuffix("--permission-mode plan -- hello") == true)
+    #expect(launchLines(sbd, s).first?.hasSuffix("--permission-mode auto -- /plan hello") == true)
     #expect(try sbd.get(s.id).permissionMode == "plan")
-    try expectLaunches(sbd, s, ["plan"])
+    try expectLaunches(sbd, s, passed: ["auto"], recorded: ["plan"])
   }
 
   // MARK: --plan names a plan document

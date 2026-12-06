@@ -213,7 +213,12 @@ extension Instance {
     try sbd.sb("send", s.id, "background 100 free")
     try sbd.waitFor(s.id, "the turn that starts the job") { $0.lastReply == "Started a job of 100 s." }
     try sbd.advanceClock(1)
+    // The running job holds the conflict back until `recheckSeconds.requested` after the turn ended.
+    #expect(try sbd.get(s.id).reason == "\(Self.conflict); 1 background job running")
+    #expect(try sbd.get(s.id).busyHoldEnded == nil)
+    try sbd.advanceClock(RecheckSettings().requestedMs)
     #expect(try sbd.get(s.id).reason == Self.conflict)
+    #expect(try sbd.get(s.id).busyHoldEnded == true)
 
     try chooseMerge(sbd, s)
     try sbd.advanceClock(Self.readMs + Self.minuteMs)
@@ -314,6 +319,8 @@ extension Instance {
     let s = try conflictingSession(github, sbd)
     try sbd.sb("send", s.id, "background 100 free")
     try sbd.waitFor(s.id, "the turn that starts the job") { $0.lastReply == "Started a job of 100 s." }
+    // The running job holds the conflict's item back until `recheckSeconds.requested` after the turn ended.
+    try sbd.advanceClock(RecheckSettings().requestedMs)
     try chooseMerge(sbd, s)
     try sbd.advanceClock(1)
     #expect(try sbd.listed(s.id)["state"]?.string == "waiting")

@@ -143,21 +143,23 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(view.shortcut.menuTitles.contains("Show \(view.title)"))
   }
 
-  /// `bin/test-gui shell` compares an exact string built from these stored characters in this order.
-  @MainActor
-  @Test func theNavKeysKeepTheOrderAndCharactersThatTheShellCheckExpects() {
-    #expect(
-      ShellSelfTest.navKeys == [
-        .nextSession, .previousSession, .focusList, .focusTerminal, .back, .forward, .showRecentPlaces,
-        .searchSessions,
-      ])
-    #expect(String(ShellSelfTest.navKeys.map { $0.keys[0].key.character }) == "}{lt[]yk")
-  }
+  #if DEBUG
+    /// `bin/test-gui shell` compares an exact string built from these stored characters in this order.
+    @MainActor
+    @Test func theNavKeysKeepTheOrderAndCharactersThatTheShellCheckExpects() {
+      #expect(
+        ShellSelfTest.navKeys == [
+          .nextSession, .previousSession, .focusList, .focusTerminal, .back, .forward, .showRecentPlaces,
+          .searchSessions,
+        ])
+      #expect(String(ShellSelfTest.navKeys.map { $0.keys[0].key.character }) == "}{lt[]yk")
+    }
 
-  @MainActor
-  @Test func everyNavKeyIsAMenuEntry() {
-    #expect(ShellSelfTest.navKeys.allSatisfy { $0.kind == .menu })
-  }
+    @MainActor
+    @Test func everyNavKeyIsAMenuEntry() {
+      #expect(ShellSelfTest.navKeys.allSatisfy { $0.kind == .menu })
+    }
+  #endif
 }
 
 // MARK: - The list's shape

@@ -9,6 +9,10 @@ public struct SessionGroup: Codable, Equatable, Sendable, Identifiable {
   public var description: String?
   /// Who wrote the description. Nil reads as `you`, which covers every description that an older sbd stored.
   public var descriptionBy: Author?
+  /// False while the description waits for the user's approval in the app. Nil in a group without a description and
+  /// in a description that an older sbd stored. A nil approval reads as approved, so the description reaches prompts
+  /// unless Claude wrote it.
+  public var descriptionApproved: Bool?
   public var notes: [Note]
   /// Milliseconds since the epoch.
   public var created: Int64
@@ -26,8 +30,9 @@ public struct SessionGroup: Codable, Equatable, Sendable, Identifiable {
   public static let descriptionLimit = 280
 
   public init(
-    id: String, name: String, description: String? = nil, descriptionBy: Author? = nil, notes: [Note] = [],
-    created: Int64, account: String? = nil, links: [ExternalLink]? = nil
+    id: String, name: String, description: String? = nil, descriptionBy: Author? = nil,
+    descriptionApproved: Bool? = nil, notes: [Note] = [], created: Int64, account: String? = nil,
+    links: [ExternalLink]? = nil
   ) {
     self.id = id
     self.name = name
@@ -35,13 +40,15 @@ public struct SessionGroup: Codable, Equatable, Sendable, Identifiable {
     self.created = created
     self.account = account
     self.links = links
-    describe(description, by: descriptionBy)
+    describe(description, by: descriptionBy, approved: descriptionApproved)
   }
 
-  /// Sets the description and its author together. A nil description has no author.
-  public mutating func describe(_ text: String?, by author: Author?) {
+  /// Sets the description, its author, and its approval together. A nil description has neither an author nor an
+  /// approval.
+  public mutating func describe(_ text: String?, by author: Author?, approved: Bool?) {
     description = text
     descriptionBy = text == nil ? nil : author
+    descriptionApproved = text == nil ? nil : approved
   }
 
   /// Adds `link` after the group's links, under a new id when the group already uses its id. It adds nothing and
@@ -56,6 +63,14 @@ public struct SessionGroup: Codable, Equatable, Sendable, Identifiable {
     all.append(link)
     links = all
     return true
+  }
+
+  /// The link with the id and its index in `links`. It throws when the group has no such link.
+  public func link(id: String) throws -> (index: Int, link: ExternalLink) {
+    guard let links, let index = links.firstIndex(where: { $0.id == id }) else {
+      throw APIError("\(name) has no link \(id)")
+    }
+    return (index, links[index])
   }
 
   /// Removes the link with the id. It returns false when the group has no such link.
@@ -102,8 +117,11 @@ public struct SessionGroup: Codable, Equatable, Sendable, Identifiable {
   /// `other`'s becomes a note at `now` by its author, so no text is lost.
   /// This group keeps its account and never takes `other`'s. It adds
   /// `other`'s kept artifact rows after its own, and `other`'s links after
-  /// its own, leaving out each link that `addLink` refuses. A link of yours
-  /// replaces Claude's link to the same artifact, so the merge keeps your title.
+  /// its own, leaving out each link that `addLink` refuses. A link that
+  /// `GroupContext` trusts replaces Claude's link to the same artifact, so the
+  /// merge keeps your title. It also approves this group's waiting link with the
+  /// same URL and title, so the merge keeps the approval. The description and
+  /// each other link keep their approval.
   public func absorbing(_ other: SessionGroup, now: Int64) -> SessionGroup {
     var kept = keeping(other.keptArtifacts ?? [])
     for var note in other.notes {
@@ -111,18 +129,23 @@ public struct SessionGroup: Codable, Equatable, Sendable, Identifiable {
       kept.notes.append(note)
     }
     for link in other.links ?? [] {
-      guard !kept.addLink(link), link.by == .you,
-        let claudes = kept.links?.first(where: { $0.by == .claude && $0.target == link.target })
-      else { continue }
-      _ = kept.removeLink(id: claudes.id)
-      kept.addLink(link)
+      guard !kept.addLink(link), GroupContext.trusts(link) else { continue }
+      if let waiting = kept.links?.firstIndex(where: {
+        $0.waitsForApproval && $0.url.hasSameBytes(as: link.url) && $0.title.hasSameBytes(as: link.title)
+      }) {
+        kept.links?[waiting].approved = true
+      } else if let claudes = kept.links?.first(where: { $0.by == .claude && $0.target == link.target }) {
+        _ = kept.removeLink(id: claudes.id)
+        kept.addLink(link)
+      }
     }
     if kept.description == nil {
       if let theirs = other.description {
-        kept.describe(theirs, by: other.descriptionBy)
+        kept.describe(theirs, by: other.descriptionBy, approved: other.descriptionApproved)
       } else {
         // Sessions can choose both group names.
-        kept.describe(try? Self.cleanDescription("Merged from \(name) and \(other.name)"), by: .claude)
+        kept.describe(
+          try? Self.cleanDescription("Merged from \(name) and \(other.name)"), by: .claude, approved: nil)
       }
     } else if let theirs = other.description, theirs != kept.description {
       kept.notes.append(
@@ -141,6 +164,7 @@ public struct GroupSummary: Codable, Equatable, Sendable, Identifiable {
   public var name: String
   public var description: String?
   public var descriptionBy: Author?
+  public var descriptionApproved: Bool?
   public var notes: [Note]
   public var created: Int64
   public var account: String?
@@ -157,11 +181,35 @@ public struct GroupSummary: Codable, Equatable, Sendable, Identifiable {
     name = group.name
     description = group.description
     descriptionBy = group.descriptionBy
+    descriptionApproved = group.descriptionApproved
     links = group.links
     notes = group.notes
     created = group.created
     account = group.account
     self.sessions = sessions
+  }
+
+  /// Whether the app offers Approve for the description: `GroupContext` doesn't trust it, because Claude wrote it
+  /// or it waits for the user's approval.
+  public var descriptionNeedsApproval: Bool {
+    description != nil && !GroupContext.trustsDescription(by: descriptionBy, approved: descriptionApproved)
+  }
+
+  /// Whether the description is the user's text from outside the app and waits for the user's approval there. A
+  /// description that Claude wrote never reaches prompts, so it does not count as waiting.
+  public var descriptionWaitsForApproval: Bool { descriptionNeedsApproval && descriptionBy != .claude }
+
+  /// Sets the description, its author, and its approval together, as `SessionGroup.describe` does. A nil
+  /// description has neither an author nor an approval.
+  public mutating func describe(_ text: String?, by author: Author?, approved: Bool?) {
+    description = text
+    descriptionBy = text == nil ? nil : author
+    descriptionApproved = text == nil ? nil : approved
+  }
+
+  /// How many of the group's changes wait for the user's approval: the description and each link.
+  public var pendingApprovals: Int {
+    (descriptionWaitsForApproval ? 1 : 0) + (links ?? []).count(where: \.waitsForApproval)
   }
 }
 
@@ -501,4 +549,11 @@ public enum BoardRows {
   public static func group(of session: SessionSummary, known: Set<String>) -> String? {
     session.group.flatMap { known.contains($0) ? $0 : nil }
   }
+}
+
+extension String {
+  /// Whether the two strings have the same UTF-8 bytes. Swift's `==` treats canonically equivalent strings as equal,
+  /// such as "é" and "e" followed by a combining accent. A URL built from them names a different page, so an
+  /// approval compares bytes.
+  public func hasSameBytes(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }
 }

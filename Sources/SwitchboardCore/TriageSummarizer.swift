@@ -10,6 +10,9 @@ public enum TriageSummarizer: HeadlessPrompt {
   static let maxDecisions = 10
   /// A summary that lists decisions has a line before them and up to two lines of context after them.
   static let summaryLines = maxDecisions + 3
+  /// The summarizer's schema keeps its own cap, below `TriageDrafts.maxDrafts`. A change to
+  /// `TriageDrafts.maxDrafts` does not change how many drafts the model may return.
+  static let maxDrafts = 5
 
   public static var system: String { Prompts.text(.triageSummarizer) }
 
@@ -44,7 +47,7 @@ public enum TriageSummarizer: HeadlessPrompt {
       ],
       "drafts": [
         "type": "array",
-        "maxItems": .number(Double(TriageDrafts.maxDrafts)),
+        "maxItems": .number(Double(maxDrafts)),
         "items": [
           "type": "object",
           "properties": ["label": ["type": "string"], "text": ["type": "string"]],
@@ -114,7 +117,7 @@ public enum TriageSummarizer: HeadlessPrompt {
     let kind = TriageKind(rawValue: payload["kind"]?.string ?? "") ?? .info
     var card = try TriageCard.clean(payload, actions: actions, kind: kind, lines: summaryLines).card
     // The reply can quote PR comments, so a target that the model names could come from quoted text.
-    card.drafts = TriageDrafts.verbatim(card.drafts, in: shown(reply)).kept
+    card.drafts = TriageDrafts.verbatim(Array(card.drafts.prefix(maxDrafts)), in: shown(reply)).kept
     return card
   }
 

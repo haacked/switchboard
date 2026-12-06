@@ -120,14 +120,15 @@ extension NewSession {
   /// A branch name for a worktree that the user didn't name: `prefix` and the
   /// slug of `name`, or "session" when the slug is empty. A name for which
   /// `exists` is true gets a random suffix, redrawn until `exists` is false.
+  /// An error from `exists` ends the search.
   public static func freeAutoBranch(
-    prefix: String, name: String?, exists: (String) -> Bool,
+    prefix: String, name: String?, exists: (String) throws -> Bool,
     suffix: () -> String = randomSuffix
-  ) -> String {
+  ) rethrows -> String {
     let slug = Followup.slug(name ?? "", max: 40)
     let stem = prefix + (slug.isEmpty ? "session" : slug)
     var branch = stem
-    while exists(branch) { branch = "\(stem)-\(suffix())" }
+    while try exists(branch) { branch = "\(stem)-\(suffix())" }
     return branch
   }
 }

@@ -41,6 +41,13 @@ struct LinkRows {
 
     var title: String { LinkRows.title(link) }
 
+    /// Whether the row offers Approve: the group's own link waits for the user's approval. A member's link never
+    /// reaches session prompts, so it has nothing to approve.
+    var waitsForApproval: Bool {
+      guard case .group = owner else { return false }
+      return link.waitsForApproval
+    }
+
     /// The title for VoiceOver. It names the owner, because two rows of the group's list can share a title.
     var spokenTitle: String { ownerName.map { "\(title) from \($0)" } ?? title }
 
@@ -93,11 +100,18 @@ struct LinkRows {
   }
 
   /// The caption starts with the owner's name when there is one, and ends with a Slack thread's status when sbd sent
-  /// one.
+  /// one, or with a note that the row waits for the user's approval.
   private static func row(_ link: ExternalLink, owner: Owner, ownerName: String? = nil, now: Int64) -> Row {
     let caption = [link.caption(now: now), link.status?.line(now: now)].compactMap { $0 }.joined(separator: " · ")
-    return Row(
+    var row = Row(
       link: link, owner: owner, ownerName: ownerName, caption: ownerName.map { "\($0) · \(caption)" } ?? caption)
+    row.caption = Self.caption(row.caption, waiting: row.waitsForApproval)
+    return row
+  }
+
+  /// The caption with a note at its end when its row waits for the user's approval.
+  static func caption(_ caption: String, waiting: Bool) -> String {
+    waiting ? "\(caption) · waits for your approval" : caption
   }
 
   private static func sorted(_ rows: [Row]) -> [Row] {

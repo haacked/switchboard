@@ -505,7 +505,7 @@ extension Service {
         lastSbdMerge: nil, approval: wait.actionStatus?.approval)
     }
     let deleting = beingDeletedRefusal(subject) != nil
-    let verdict = deleting ? nil : Attention.evaluate(e.session, e.facts, now: nowMs(), stateOf: lastState)
+    let verdict = deleting ? nil : evaluate(e.session, e.facts, now: nowMs())
     var earlier: [(number: Int, head: String)] = []
     var last: MergeGuard.SbdMerge?
     if let repo = e.facts.pr?.repo {

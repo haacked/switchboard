@@ -4,7 +4,8 @@ import SwitchboardCore
 /// A group's description under its name on the Board. Clicking the text turns
 /// it into a field. Return or a click elsewhere saves, and Escape cancels. A
 /// group without a description shows a quiet prompt to add one. A description
-/// that Claude wrote says so and offers Accept.
+/// that Claude wrote, or one that waits for the user's approval, says so and
+/// offers Approve.
 struct GroupDescriptionView: View {
   @EnvironmentObject var model: BoardModel
   let group: GroupSummary
@@ -37,7 +38,7 @@ struct GroupDescriptionView: View {
     } else {
       VStack(alignment: .leading, spacing: 2) {
         descriptionButton
-        if group.descriptionBy == .claude, group.description != nil { claudeWrote }
+        if let note = Self.note(for: group), let shown = group.description { approval(note, shown: shown) }
       }
     }
   }
@@ -48,10 +49,9 @@ struct GroupDescriptionView: View {
       opened = group.description
       editing = true
     } label: {
-      InlineText(plain: group.description ?? "Add a description", links: false)
+      descriptionText
         .font(.caption)
         .foregroundStyle(group.description == nil ? .tertiary : .secondary)
-        .lineLimit(2)
         .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -63,17 +63,33 @@ struct GroupDescriptionView: View {
     .accessibilityIdentifier("group-description-\(group.id)")
   }
 
-  /// Marks a description that Claude wrote. Accept makes it the user's. An edit that changes the text makes it the
-  /// user's too, but a click that leaves the text as it was does not.
-  private var claudeWrote: some View {
+  /// A description that Approve would accept shows its whole raw text, because Approve puts all of it into session
+  /// prompts. Another description shows two lines with its Markdown links as their labels.
+  @ViewBuilder private var descriptionText: some View {
+    if Self.note(for: group) != nil, let text = group.description {
+      Text(verbatim: text)
+    } else {
+      InlineText(plain: group.description ?? "Add a description", links: false).lineLimit(2)
+    }
+  }
+
+  /// Why the description needs Approve, or nil when it reaches session prompts as it is.
+  static func note(for group: GroupSummary) -> String? {
+    guard group.descriptionNeedsApproval else { return nil }
+    return group.descriptionBy == .claude ? "Written by Claude" : "Waits for your approval"
+  }
+
+  /// Approve makes the description the user's and approved. An edit that changes the text does so too, but a click
+  /// that leaves the text as it was does not.
+  private func approval(_ note: String, shown: String) -> some View {
     HStack(spacing: 4) {
-      Text("Written by Claude").foregroundStyle(.secondary)
-      Button("Accept") { model.acceptGroupDescription(group.id) }
+      Text(note).foregroundStyle(.secondary)
+      Button("Approve") { model.approveGroupDescription(group.id, shown: shown) }
         .buttonStyle(.link)
-        .help("Mark this description as yours")
-        .accessibilityLabel("Accept the description of \(group.name)")
-        .accessibilityIdentifier("group-description-accept-\(group.id)")
-        .clickAnchor("group-description-accept-\(group.id)")
+        .help("Let this project's sessions see this description as yours")
+        .accessibilityLabel("Approve the description of \(group.name)")
+        .accessibilityIdentifier("group-description-approve-\(group.id)")
+        .clickAnchor("group-description-approve-\(group.id)")
     }
     .font(.caption2)
     .lineLimit(1)

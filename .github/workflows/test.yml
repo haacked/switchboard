@@ -126,6 +126,10 @@ jobs:
     runs-on: macos-26
     # The build alone takes up to 17 minutes on a loaded runner.
     timeout-minutes: 60
+    # A test process that crashes prints the backtrace of its crash. Without
+    # this, Swift prints one only when stdout is a terminal.
+    env:
+      SWIFT_BACKTRACE: enable=yes
     strategy:
       fail-fast: false
       matrix:
@@ -155,6 +159,14 @@ jobs:
       # higher value would count as 2, because the width never exceeds one less
       # than the CPU count.
       - run: bin/test --shards 4 --part "${{ matrix.part }}/$SB_CI_PARTS"
+      # macOS writes a crash report for each process that crashes, such as a
+      # test process that dies of SIGBUS.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-reports-${{ matrix.part }}
+          path: ~/Library/Logs/DiagnosticReports/*.ips
+          if-no-files-found: ignore
 
   # bin/test-gui drives the real app, so it needs a logged-in session with a
   # display. GitHub's macOS runners log in a user. The job leaves out the

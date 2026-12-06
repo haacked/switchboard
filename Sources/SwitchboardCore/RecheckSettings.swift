@@ -79,7 +79,8 @@ public struct RecheckSettings: Codable, Equatable, Sendable {
   /// How long an acknowledgment holds a session in Waiting.
   public var acknowledgedMs: Int64 { ms(Self.acknowledged) }
 
-  /// How long a request that the user sent from the Inbox can hold a session in Waiting.
+  /// How long a request that the user sent from the Inbox can hold a session in Waiting. It also limits how long a
+  /// running background job or subagent keeps a PR rule out of the Inbox after the turn ends.
   public var requestedMs: Int64 { ms(Self.requested) }
 
   private func ms(_ key: String) -> Int64 { Int64(seconds[key] ?? 0) * 1000 }

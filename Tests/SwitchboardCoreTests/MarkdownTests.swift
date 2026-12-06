@@ -11,8 +11,8 @@ private func item(_ text: MarkdownText, _ more: MarkdownBlock...) -> MarkdownBlo
 
 private func text(_ runs: Run...) -> MarkdownText { MarkdownText(runs) }
 
-private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock]) -> MarkdownBlock {
-  .quote(blocks, alert: kind)
+private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], source: String) -> MarkdownBlock {
+  .quote(blocks, alert: kind, source: source)
 }
 
 @Suite struct MarkdownTests {
@@ -142,10 +142,12 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock]) -
     let md = "> intro\n>\n> - one\n> - two\n>\n> ```\n>     code\n> ```\n>> inner\n>> > innermost"
     #expect(
       MarkdownBlock.parse(md) == [
-        .quote([
-          .paragraph("intro"), .list(number: nil, items: [item("one"), item("two")]),
-          .code(language: nil, text: "    code"), .quote([.paragraph("inner"), .quote([.paragraph("innermost")])]),
-        ])
+        .quote(
+          [
+            .paragraph("intro"), .list(number: nil, items: [item("one"), item("two")]),
+            .code(language: nil, text: "    code"),
+            .quote([.paragraph("inner"), .quote([.paragraph("innermost")], source: "")], source: ""),
+          ], source: "intro\n\n- one\n- two\n\n```\n    code\n```\n> inner\n> > innermost")
       ])
   }
 
@@ -153,7 +155,7 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock]) -
     for kind in MarkdownBlock.AlertKind.allCases {
       #expect(
         MarkdownBlock.parse("> [!\(kind.rawValue.uppercased())]\n> Body text.") == [
-          alert(kind, [.paragraph("Body text.")])
+          alert(kind, [.paragraph("Body text.")], source: "[!\(kind.rawValue.uppercased())]\nBody text.")
         ])
     }
     #expect(MarkdownBlock.AlertKind.allCases.map(\.title) == ["Note", "Tip", "Important", "Warning", "Caution"])
@@ -162,12 +164,16 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock]) -
   @Test func theIssuesWarningIsAnAlert() {
     #expect(
       MarkdownBlock.parse("> [!WARNING]\n> AI draft — James has not edited this yet.\n\nAt 100% of the ramp.") == [
-        alert(.warning, [.paragraph("AI draft — James has not edited this yet.")]), .paragraph("At 100% of the ramp."),
+        alert(
+          .warning, [.paragraph("AI draft — James has not edited this yet.")],
+          source: "[!WARNING]\nAI draft — James has not edited this yet."),
+        .paragraph("At 100% of the ramp."),
       ])
   }
 
   @Test func anAlertMarkerIgnoresCaseAndKeepsTheBlocksAfterIt() {
-    #expect(MarkdownBlock.parse("> [!note]\n> lower") == [alert(.note, [.paragraph("lower")])])
+    #expect(
+      MarkdownBlock.parse("> [!note]\n> lower") == [alert(.note, [.paragraph("lower")], source: "[!note]\nlower")])
     #expect(
       MarkdownBlock.parse("> [!TIP]\n> **Bold** start\n>\n> - one\n> - two\n>\n> ```swift\n> let x = 1\n> ```") == [
         alert(
@@ -176,50 +182,73 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock]) -
             .paragraph(text(Run("Bold", .strong), Run(" start"))),
             .list(number: nil, items: [item("one"), item("two")]),
             .code(language: "swift", text: "let x = 1"),
-          ])
+          ], source: "[!TIP]\n**Bold** start\n\n- one\n- two\n\n```swift\nlet x = 1\n```")
       ])
     #expect(
       MarkdownBlock.parse("> [!IMPORTANT]\n>\n> After a blank line.") == [
-        alert(.important, [.paragraph("After a blank line.")])
+        alert(.important, [.paragraph("After a blank line.")], source: "[!IMPORTANT]\n\nAfter a blank line.")
       ])
     #expect(
-      MarkdownBlock.parse("> [!CAUTION]\r\n> One.\r\n> Two.") == [alert(.caution, [.paragraph("One.\nTwo.")])])
+      MarkdownBlock.parse("> [!CAUTION]\r\n> One.\r\n> Two.") == [
+        alert(.caution, [.paragraph("One.\nTwo.")], source: "[!CAUTION]\nOne.\nTwo.")
+      ])
   }
 
   @Test func aQuoteThatGitHubWouldNotReadAsAnAlertStaysAQuote() {
     // Text on the marker's line, no text after the marker, an unknown kind, or a styled marker.
-    #expect(MarkdownBlock.parse("> [!NOTE] same line") == [.quote([.paragraph("[!NOTE] same line")])])
+    #expect(
+      MarkdownBlock.parse("> [!NOTE] same line") == [
+        .quote([.paragraph("[!NOTE] same line")], source: "[!NOTE] same line")
+      ])
     #expect(
       MarkdownBlock.parse("> [!NOTE] **bold**\n> text") == [
-        .quote([.paragraph(text(Run("[!NOTE] "), Run("bold", .strong), Run("\ntext")))])
+        .quote(
+          [.paragraph(text(Run("[!NOTE] "), Run("bold", .strong), Run("\ntext")))], source: "[!NOTE] **bold**\ntext")
       ])
     #expect(
       MarkdownBlock.parse("> [!NOTE] [link](https://x.example)\n> text") == [
-        .quote([.paragraph(text(Run("[!NOTE] "), Run("link", link: "https://x.example"), Run("\ntext")))])
+        .quote(
+          [.paragraph(text(Run("[!NOTE] "), Run("link", link: "https://x.example"), Run("\ntext")))],
+          source: "[!NOTE] [link](https://x.example)\ntext")
       ])
     #expect(
       MarkdownBlock.parse("> [!NOTE] `code`\n> text") == [
-        .quote([.paragraph(text(Run("[!NOTE] "), Run("code", .code), Run("\ntext")))])
+        .quote([.paragraph(text(Run("[!NOTE] "), Run("code", .code), Run("\ntext")))], source: "[!NOTE] `code`\ntext")
       ])
     // HTML after the marker on its line stays a quote, even when the HTML draws a line break.
     for html in ["<br>", "<br/>", "<div>", "<p>", "<b>x</b>", "<span>x</span>"] {
       let blocks = MarkdownBlock.parse("> [!NOTE]\(html)Body\n> more")
       #expect(blocks.count == 1, "\(html)")
-      if case .quote(_, let alert) = blocks.first { #expect(alert == nil, "\(html)") } else { Issue.record("\(html)") }
+      if case .quote(_, let alert, _) = blocks.first {
+        #expect(alert == nil, "\(html)")
+      } else {
+        Issue.record("\(html)")
+      }
     }
     // A hard line break after the marker ends its line, as a soft one does.
-    #expect(MarkdownBlock.parse("> [!NOTE]  \n> Body") == [alert(.note, [.paragraph("Body")])])
-    #expect(MarkdownBlock.parse("> [!NOTE]\\\n> Body") == [alert(.note, [.paragraph("Body")])])
-    #expect(MarkdownBlock.parse("> [!NOTE]") == [.quote([.paragraph("[!NOTE]")])])
-    #expect(MarkdownBlock.parse("> [!DANGER]\n> text") == [.quote([.paragraph("[!DANGER]\ntext")])])
     #expect(
-      MarkdownBlock.parse("> `[!NOTE]`\n> text") == [.quote([.paragraph(text(Run("[!NOTE]", .code), Run("\ntext")))])])
+      MarkdownBlock.parse("> [!NOTE]  \n> Body") == [alert(.note, [.paragraph("Body")], source: "[!NOTE]  \nBody")])
+    #expect(
+      MarkdownBlock.parse("> [!NOTE]\\\n> Body") == [alert(.note, [.paragraph("Body")], source: "[!NOTE]\\\nBody")])
+    #expect(MarkdownBlock.parse("> [!NOTE]") == [.quote([.paragraph("[!NOTE]")], source: "[!NOTE]")])
+    #expect(
+      MarkdownBlock.parse("> [!DANGER]\n> text") == [.quote([.paragraph("[!DANGER]\ntext")], source: "[!DANGER]\ntext")]
+    )
+    #expect(
+      MarkdownBlock.parse("> `[!NOTE]`\n> text") == [
+        .quote([.paragraph(text(Run("[!NOTE]", .code), Run("\ntext")))], source: "`[!NOTE]`\ntext")
+      ])
     // GitHub reads an alert only at the top level, not inside a list or another quote.
     #expect(
       MarkdownBlock.parse("- > [!NOTE]\n  > text") == [
-        .list(number: nil, items: [.init(checked: nil, blocks: [.quote([.paragraph("[!NOTE]\ntext")])])])
+        .list(
+          number: nil,
+          items: [.init(checked: nil, blocks: [.quote([.paragraph("[!NOTE]\ntext")], source: "[!NOTE]\ntext")])])
       ])
-    #expect(MarkdownBlock.parse("> > [!NOTE]\n> > text") == [.quote([.quote([.paragraph("[!NOTE]\ntext")])])])
+    #expect(
+      MarkdownBlock.parse("> > [!NOTE]\n> > text") == [
+        .quote([.quote([.paragraph("[!NOTE]\ntext")], source: "")], source: "> [!NOTE]\n> text")
+      ])
   }
 
   @Test func anAlertsTextCountsAsTheQuotesDoes() {
@@ -407,7 +436,7 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock]) -
       1
         + (blocks.map { block -> Int in
           switch block {
-          case .quote(let inner, _), .details(_, _, let inner): depth(inner)
+          case .quote(let inner, _, _), .details(_, _, let inner): depth(inner)
           case .list(_, let items): items.map { depth($0.blocks) }.max() ?? 0
           default: 0
           }

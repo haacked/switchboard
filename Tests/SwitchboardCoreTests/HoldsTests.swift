@@ -269,3 +269,346 @@ private func onlySends(_ v: Verdict) -> Bool {
     #expect(v.holdKinds == nil)
   }
 }
+
+// MARK: A running job or subagent ahead of a rule that only sends
+
+/// The turn of `prFacts` ends at t = 1, so the hold of a job lasts until `busyEnd`.
+private let busyEnd = 1 + RecheckSettings().requestedMs
+
+private func jobEvent(_ t: Int64) -> Event { event("job", t, ["count": 1]) }
+
+private func subagentEvent(_ t: Int64) -> Event { event("SubagentStart", t, ["agent_id": "a1"]) }
+
+private let conflictingPR = samplePR(mergeable: .conflicting)
+
+@Suite struct HoldsBusyLeads {
+  @Test(arguments: sendOnlyPRs)
+  func aRunningJobLeadsARuleThatOnlySends(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+
+    let v = Attention.evaluate(session(), try prFacts(pr, then: [jobEvent(3)]), now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+    #expect(v.holdKinds == [.job, .pr])
+  }
+
+  @Test(arguments: sendOnlyPRs)
+  func theRuleLeadsAgainOnceTheHoldEnds(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+    let f = try prFacts(pr, then: [jobEvent(3)])
+
+    #expect(Attention.evaluate(session(), f, now: busyEnd - 1).state == .waiting)
+    let v = Attention.evaluate(session(), f, now: busyEnd)
+    #expect(v == rule)
+    #expect(v.busyHold == .ended)
+  }
+
+  @Test func aRunningSubagentLeadsARuleThatOnlySends() throws {
+    let f = try prFacts(conflictingPR, then: [subagentEvent(3)])
+
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "merge main in; #42 conflicts with main; 1 subagent running"))
+    #expect(v.holdKinds == [.subagent, .pr])
+  }
+
+  @Test func theHoldEndsAtTheConfiguredTime() throws {
+    let f = try prFacts(conflictingPR, then: [subagentEvent(3)])
+
+    #expect(Attention.evaluate(session(), f, now: 60_000, requestedMs: 60_000).state == .waiting)
+    #expect(Attention.evaluate(session(), f, now: 60_001, requestedMs: 60_000).state == .needsYou)
+  }
+
+  @Test func anOfferWaitsBesideARunningJobAndLeadsOnceTheHoldEnds() throws {
+    let rule = try ruleVerdict(conflictingPR)
+    let f = try prFacts(conflictingPR, reply: offerReply, then: [jobEvent(3)])
+
+    #expect(Attention.evaluate(session(), f, now: 10).state == .waiting)
+    let v = Attention.evaluate(session(), f, now: busyEnd)
+    #expect(v.source == .reply)
+    #expect(v.state == .needsYou)
+    #expect(v.also == [rule])
+  }
+
+  @Test func aQuestionLeadsARunningJob() throws {
+    let f = try prFacts(conflictingPR, reply: proseQuestion, then: [jobEvent(3)])
+
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    #expect(v.source == .reply)
+    #expect(v.state == .needsYou)
+    #expect(v.holdKinds == [.question, .pr])
+  }
+
+  /// A prompt answered the question, and the turn that it started ended without a Stop.
+  @Test func anAnsweredQuestionWaitsBesideARunningJob() throws {
+    let rule = try ruleVerdict(conflictingPR)
+    let f = try prFacts(
+      conflictingPR, reply: proseQuestion,
+      then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": "Yes"]), event("idle", 5)])
+    try #require(!f.turnRunning)
+    try #require(f.promptSinceReply)
+
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+  }
+
+  /// A Stop hook continued the turn, and the turn ended again at its last Stop.
+  @Test func theLastStopStartsTheHold() throws {
+    let rule = try ruleVerdict(conflictingPR)
+    let f = try prFacts(conflictingPR, then: [jobEvent(3), event("Stop", 70_000, ["last_assistant_message": "Done."])])
+
+    let v = Attention.evaluate(session(), f, now: busyEnd)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+    #expect(Attention.evaluate(session(), f, now: 70_000 + RecheckSettings().requestedMs).busyHold == .ended)
+  }
+
+  @Test func aSubagentsStopDoesNotMoveTheEndOfTheHold() throws {
+    let subagentStop = event("Stop", 70_000, ["agent_id": "a1", "last_assistant_message": "Done."])
+    let f = try prFacts(conflictingPR, then: [jobEvent(3), subagentStop])
+
+    #expect(f.lastTurnEnd == 1)
+  }
+
+  /// Claude Code reports the idle prompt 60 s after a Stop. The turn ended at the Stop.
+  @Test func theIdlePromptDoesNotMoveTheEndOfTheHold() throws {
+    let idle = event("Notification", 60_001, ["notification_type": "idle_prompt"])
+    let f = try prFacts(conflictingPR, then: [jobEvent(3), idle])
+
+    #expect(f.lastTurnEnd == 1)
+    #expect(Attention.evaluate(session(), f, now: busyEnd).state == .needsYou)
+  }
+
+  @Test func aSessionWithoutATurnEndGivesTheRuleTheLead() throws {
+    var f = SessionFacts()
+    f.prompts = 1
+    f.lastReply = "Pushed."
+    f.pr = conflictingPR
+    f.jobs = 1
+
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    #expect(v == (try ruleVerdict(conflictingPR)))
+    #expect(v.busyHold == nil)
+  }
+
+  /// A request on the rule decides, and after its time limit the rule comes back with the request's note, though the
+  /// job still runs.
+  @Test func aRequestOnTheRuleDecidesInPlaceOfTheJob() throws {
+    var f = try prFacts(conflictingPR, then: [jobEvent(3)])
+    let request = InboxRequest(try ruleVerdict(conflictingPR), f, message: "Merge main.", until: 50, readMs: 0)
+    f.apply(event(InboxRequest.event, 4, try JSON(encoding: request).object ?? [:]))
+
+    #expect(Attention.evaluate(session(), f, now: 20).requested)
+    let v = Attention.evaluate(session(), f, now: 60)
+    #expect(!v.requested)
+    #expect(v.reason.hasSuffix("time to recheck)"))
+    #expect(v.busyHold == .ended)
+  }
+
+  @Test(arguments: otherPRs)
+  func aRuleWithAButtonThatDoesNotSendKeepsItsPlaceBesideAJob(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+
+    #expect(Attention.evaluate(session(), try prFacts(pr, then: [jobEvent(3)]), now: 10) == rule)
+  }
+
+  /// The busy hold has no Board line, so the Board's order stays: a dependency, the job, then the PR.
+  @Test func theBoardKeepsItsLine() throws {
+    let stacked = Dependency(via: .stack, repo: "acme/widgets", number: 41, state: .open)
+    let f = try prFacts(conflictingPR, then: [jobEvent(3), dependenciesEvent(4, [stacked])])
+
+    let holds = Attention.holds(session(), f, now: 10, stateOf: { _ in nil })
+
+    #expect(holds.first?.kind == .job)
+    #expect(holds.first?.line == nil)
+    #expect(BoardColumn.waitingOn(holds)?.line == holds.first { $0.kind == .dependency }?.line)
+  }
+
+  @Test func theAuditFindsNoBusySendBeforeOrAfterTheHoldEnds() throws {
+    let f = try prFacts(conflictingPR, then: [jobEvent(3)])
+
+    #expect(auditChecks(f, now: 10).isEmpty)
+    // The Board's holder beside the job's line is D6, which Stage 4 fixes.
+    #expect(!auditChecks(f, now: busyEnd).contains(.sendWhileBusy))
+  }
+}
+
+// MARK: A question ahead of a wait and of a PR that waits
+
+private func dateWait() -> Session {
+  var s = session()
+  s.waits = [Wait(id: "w1", kind: .date, until: 100 * Attention.dayMs, note: "check the recalc", created: 0)]
+  return s
+}
+
+private func asked(_ reply: String) -> SessionFacts {
+  facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, reply)])
+}
+
+private func inMergeQueue() -> PullRequest {
+  var pr = approvedPR(checks: "SUCCESS")
+  pr.inMergeQueue = true
+  return pr
+}
+
+/// An approved PR in the merge queue, and one whose checks run.
+private let waitingPRs: [PullRequest] = [inMergeQueue(), approvedPR(checks: "PENDING")]
+
+@Suite struct HoldsQuestionLeadsWaits {
+  @Test func aQuestionLeadsAnOpenWait() throws {
+    let s = dateWait()
+    let wait = Attention.evaluate(s, asked("Pushed."), now: 10)
+    try #require(wait.state == .waiting)
+
+    let v = Attention.evaluate(s, asked(proseQuestion), now: 10)
+
+    #expect(v.source == .reply)
+    #expect(v.state == .needsYou)
+    #expect(v.also == [wait])
+    // A Waiting hold's kind stays out, so an acknowledgment doesn't cover it once it needs you.
+    #expect(v.holdKinds == [.question])
+  }
+
+  /// A stack base whose turn runs keeps the conflict behind it, so the question doesn't offer the conflict's button.
+  @Test func aQuestionAheadOfAWaitLeavesAConflictBehindItsWorkingBase() throws {
+    let base = Dependency(via: .stack, repo: "acme/widgets", number: 41, state: .open, session: "base")
+    let f = try prFacts(conflictingPR, reply: proseQuestion, then: [dependenciesEvent(3, [base])])
+
+    let v = Attention.evaluate(dateWait(), f, now: 10, stateOf: { $0 == "base" ? .working : nil })
+
+    #expect(v.source == .reply)
+    #expect(v.also.count == 1)
+    #expect(v.also.allSatisfy { $0.options.isEmpty })
+  }
+
+  /// A closed base needs the user, so the failed checks after it still join the question and its acknowledgment.
+  @Test func aQuestionAheadOfAWaitKeepsFailedChecksPastAClosedBase() throws {
+    let base = Dependency(via: .stack, repo: "acme/widgets", number: 41, state: .closed)
+    let f = try prFacts(approvedPR(checks: "FAILURE"), reply: proseQuestion, then: [dependenciesEvent(3, [base])])
+
+    let v = Attention.evaluate(dateWait(), f, now: 10)
+
+    #expect(v.source == .reply)
+    #expect(v.holdKinds == [.question, .pr])
+  }
+
+  /// The wait adds its callout and leaves the ask's lone option as the main one.
+  @Test func aWaitBesideTheQuestionKeepsItsMainOption() throws {
+    let confirmed: JSON = ["label": "Deployment confirmed", "message": "It's deployed.", "recommended": false]
+    var f = asked(proseQuestion)
+    f.apply(triageEvent(1, options: [confirmed]))
+
+    let item = try #require(Triage.item(f, Attention.evaluate(dateWait(), f, now: 10), kind: .work))
+
+    #expect(item.callouts.count == 1)
+    #expect(item.primary?.label == "Deployment confirmed")
+    #expect(!item.besideAsk)
+  }
+
+  @Test func theQuestionIsTheFirstHold() {
+    let kinds = Attention.holds(dateWait(), asked(proseQuestion), now: 10, stateOf: { _ in nil }).map(\.kind)
+
+    #expect(kinds == [.question, .wait])
+  }
+
+  @Test func anOfferWaitsBehindAnOpenWait() {
+    let s = dateWait()
+
+    let v = Attention.evaluate(s, asked(offerReply), now: 10)
+
+    #expect(v.state == .waiting)
+    #expect(v.source == .rule)
+  }
+
+  @Test func aQuestionThatAPromptAnsweredWaitsBehindAnOpenWait() {
+    let f = facts([
+      event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, proseQuestion),
+      event("UserPromptSubmit", 2, ["prompt": "Postgres"]), event("idle", 3),
+    ])
+
+    #expect(Attention.evaluate(dateWait(), f, now: 10).state == .waiting)
+  }
+
+  /// An overdue wait already needs you, and its item lists the overdue waits.
+  @Test func anOverdueWaitKeepsTheLead() {
+    var s = session()
+    var wait = Wait(id: "w1", kind: .ci, note: "CI on #42", created: 0)
+    wait.recheck = 5
+    s.waits = [wait]
+
+    let v = Attention.evaluate(s, asked(proseQuestion), now: 10)
+
+    #expect(v.state == .needsYou)
+    #expect(v.overdueWaits == ["w1"])
+  }
+
+  @Test(arguments: waitingPRs)
+  func aQuestionLeadsAPRThatWaits(_ pr: PullRequest) throws {
+    let rule = try #require(Attention.openPR(try prFacts(pr)))
+    try #require(rule.state == .waiting, "\(rule.state): \(rule.reason)")
+
+    let v = Attention.evaluate(session(), try prFacts(pr, reply: proseQuestion), now: 10)
+
+    #expect(v.source == .reply)
+    #expect(v.state == .needsYou)
+    #expect(v.also == [rule])
+  }
+
+  @Test(arguments: waitingPRs)
+  func anOfferWaitsBehindAPRThatWaits(_ pr: PullRequest) throws {
+    let rule = Attention.evaluate(session(), try prFacts(pr), now: 10)
+
+    #expect(Attention.evaluate(session(), try prFacts(pr, reply: offerReply), now: 10) == rule)
+  }
+
+  @Test func aQuestionLeadsAWaitAndAPRThatOnlySends() throws {
+    let f = try prFacts(conflictingPR, reply: proseQuestion)
+
+    let v = Attention.evaluate(dateWait(), f, now: 10)
+
+    #expect(v.holdKinds == [.question, .pr])
+    #expect(v.also.count == 2)
+    #expect(v.also.last == (try ruleVerdict(conflictingPR)))
+  }
+
+  /// The acknowledgment leaves out the running checks, so their failure brings the item back.
+  @Test func anAcknowledgedQuestionComesBackWhenTheChecksThatItWaitedOnFail() throws {
+    var f = try prFacts(approvedPR(checks: "PENDING"), reply: proseQuestion)
+    let seen = Attention.evaluate(session(), f, now: 10)
+    try #require(seen.state == .needsYou)
+    f.apply(event("ack", 11, try JSON(encoding: Acknowledgment(seen, f)).object ?? [:]))
+    try #require(auditSummary(f, now: 12).acknowledged == true)
+
+    f.apply(try prEvent(13, approvedPR(checks: "FAILURE")))
+
+    #expect(auditSummary(f, now: 14).acknowledged != true)
+  }
+
+  @Test func anAcknowledgedQuestionComesBackWhenTheWaitGoesOverdue() throws {
+    var s = session()
+    var wait = Wait(id: "w1", kind: .ci, note: "CI on #42", created: 0)
+    wait.recheck = 100
+    s.waits = [wait]
+    var f = asked(proseQuestion)
+    let seen = Attention.evaluate(s, f, now: 10)
+    try #require(seen.state == .needsYou)
+    f.apply(event("ack", 11, try JSON(encoding: Acknowledgment(seen, f)).object ?? [:]))
+    try #require(auditSummary(f, session: s, now: 12).acknowledged == true)
+
+    #expect(auditSummary(f, session: s, now: 100).acknowledged != true)
+  }
+
+  @Test func theItemLeadsWithTheQuestionAndShowsTheWait() throws {
+    let s = dateWait()
+    let f = asked(proseQuestion)
+    let v = Attention.evaluate(s, f, now: 10)
+
+    let item = try #require(Triage.item(f, v, kind: s.kind))
+
+    #expect(item.source != .rule)
+    #expect(item.callouts.first?.kind == .info)
+  }
+}
