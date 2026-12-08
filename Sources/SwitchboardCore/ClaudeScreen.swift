@@ -225,7 +225,7 @@ public enum ClaudeScreen {
   /// label, as a branched session's does. `isRule` accepts no label, because
   /// the dialog and card matchers use it to find where a dialog starts.
   static func isBoxRule(_ line: String) -> Bool {
-    line.range(of: "^(─{10,}|─+ .+ ─+)$", options: .regularExpression) != nil
+    line.range(of: "^(─+ .+ ─+|(\\S[^─]* )?─{10,}( [^─]*\\S)?)$", options: .regularExpression) != nil
   }
 
   static func isDashedRule(_ line: String) -> Bool { line.range(of: "^╌{10,}$", options: .regularExpression) != nil }

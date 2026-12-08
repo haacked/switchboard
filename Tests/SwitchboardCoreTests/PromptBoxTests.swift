@@ -70,10 +70,14 @@ private func link(_ text: String, bel: Bool) -> String {
     #expect(ClaudeScreen.promptIsEmpty(try redrawnBox("\(esc)[39m❯\(nbsp)          ", ruleEnd: label)))
   }
 
-  @Test func aBoxBetweenRulesLabeledOnTheLeftIsEmpty() throws {
+  @Test(arguments: [
+    "── fix-cache " + String(repeating: "─", count: 60),
+    "fix-cache " + String(repeating: "─", count: 60),
+    String(repeating: "─", count: 60) + " fix-cache",
+  ])
+  func aBoxBetweenLabeledRulesIsEmpty(_ rule: String) throws {
     var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
     let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
-    let rule = "── fix-cache " + String(repeating: "─", count: 60)
     lines[box - 1] = rule
     lines[box + 1] = rule
 
