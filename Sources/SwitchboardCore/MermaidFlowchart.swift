@@ -81,10 +81,10 @@ public struct MermaidFlowchart: Equatable, Sendable {
     var parser = Parser()
     var header = true
     for line in source.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
-      guard line.utf8.count <= maxLineLength else { return nil }
       let line = line.trimmingCharacters(in: .whitespaces)
       if line.isEmpty || line.hasPrefix("%%") { continue }
-      for statement in statements(line) {
+      guard let found = statements(line) else { return nil }
+      for statement in found {
         if header {
           guard let direction = direction(header: String(statement)) else { return nil }
           parser.direction = direction
@@ -92,7 +92,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
         } else if !parser.read(statement) {
           return nil
         }
-        if parser.nodes.count > maxNodes || parser.edges.count > maxEdges { return nil }
+        if parser.nodes.count > maxNodes { return nil }
       }
     }
     return parser.finish()
@@ -101,10 +101,9 @@ public struct MermaidFlowchart: Equatable, Sendable {
   /// Whether each statement of `line` reads on its own as a flowchart statement, such as an edge or a
   /// `classDef`.
   static func isStatement(_ line: some StringProtocol) -> Bool {
-    guard line.utf8.count <= maxLineLength else { return false }
     var parser = Parser()
-    let found = statements(line.trimmingCharacters(in: .whitespaces))
-    return !found.isEmpty && found.allSatisfy { parser.read($0) }
+    guard let found = statements(line.trimmingCharacters(in: .whitespaces)), !found.isEmpty else { return false }
+    return found.allSatisfy { parser.read($0) }
   }
 
   /// Whether `line` starts with a `flowchart` or `graph` header, the first statement of a flowchart. The
@@ -129,8 +128,10 @@ public struct MermaidFlowchart: Equatable, Sendable {
     }
   }
 
-  /// The statements of a line, which `;` separates outside brackets, quotes, edge labels, and entities.
-  private static func statements(_ line: String) -> [Substring] {
+  /// The statements of a line, which `;` separates outside brackets, quotes, edge labels, and entities. Nil
+  /// when the line is longer than `maxLineLength`.
+  private static func statements(_ line: String) -> [Substring]? {
+    guard line.utf8.count <= maxLineLength else { return nil }
     let line = line.replacingOccurrences(of: entity, with: "$1\u{0}", options: .regularExpression)
     var found: [Substring] = []
     var depth = 0
@@ -223,6 +224,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
         if rest.isEmpty { return true }
         guard var edge = MermaidFlowchart.link(&rest) else { return false }
         MermaidFlowchart.skipBlanks(&rest)
+        // The cap applies before the loop, because one wide `&` statement can name millions of edges.
         guard let right = group(&rest), edges.count + left.count * right.count <= MermaidFlowchart.maxEdges
         else { return false }
         for from in left {

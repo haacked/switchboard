@@ -21,11 +21,8 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
 
 @MainActor
 @Suite struct TerminalDiagramOverlayTests {
-  /// Counts the pane's transcript reads.
-  private final class Loads { var count = 0 }
-
   private func pane(
-    sources: [String], rows: [String] = mermaidRows, loads: Loads = Loads()
+    sources: [String], rows: [String] = mermaidRows, loads: Counter = Counter()
   ) async throws -> (PaddedTerminalView, [NSView]) {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
@@ -33,7 +30,7 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
     window.contentView = view
     view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     view.showBlockOverlays { done in
-      loads.count += 1
+      loads.increment()
       done(BlockSources(messages: sources))
     }
     let terminal = view.terminal
@@ -84,17 +81,17 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
   }
 
   @Test func readsTheTranscriptOnlyWhileARowStartsAFlowchart() async throws {
-    let withChart = Loads()
+    let withChart = Counter()
     let (chartView, _) = try await pane(sources: ["```mermaid\n\(diagram)\n```"], loads: withChart)
     chartView.showBlockOverlays(nil)
-    let withoutChart = Loads()
+    let withoutChart = Counter()
     let (plainView, covers) = try await pane(
       sources: ["```text\nls -la\n```"], rows: ["", "⏺ text", "  ls -la", "", "  After."], loads: withoutChart)
     defer { plainView.showBlockOverlays(nil) }
 
-    #expect(withChart.count > 0)
+    #expect(withChart.value > 0)
     #expect(covers.isEmpty)
-    #expect(withoutChart.count == 0)
+    #expect(withoutChart.value == 0)
   }
 
   @Test func stoppingRemovesTheCovers() async throws {
