@@ -228,15 +228,21 @@ final class PaddedTerminalView: NSView {
   }
 
   private(set) var copyOverlay: TerminalCopyOverlay?
+  private var screen: TerminalScreen?
 
   /// Starts the copy button over quotes and code blocks with `loadBlockSources`, or stops it when that is nil. A
   /// running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
   func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
-      if copyOverlay == nil { copyOverlay = TerminalCopyOverlay(host: self, loadBlockSources: loadBlockSources) }
+      guard screen == nil else { return }
+      let screen = TerminalScreen(host: self, loadBlockSources: loadBlockSources)
+      self.screen = screen
+      copyOverlay = TerminalCopyOverlay(host: self, screen: screen)
     } else {
       copyOverlay?.stop()
       copyOverlay = nil
+      screen?.stop()
+      screen = nil
     }
   }
 
@@ -254,7 +260,7 @@ final class PaddedTerminalView: NSView {
 
   override func resizeSubviews(withOldSize oldSize: NSSize) {
     placeTerminal()
-    copyOverlay?.scheduleRefresh()
+    screen?.scheduleRefresh()
   }
 
   private func placeTerminal() {

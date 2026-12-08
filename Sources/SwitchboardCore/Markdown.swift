@@ -214,8 +214,7 @@ public enum MarkdownBlock: Equatable, Sendable {
       }
       return .list(number: number, items: items)
     case "code_block":
-      let info = string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
-      return .code(language: info, text: codeText(node))
+      return .code(language: fenceLanguage(node), text: codeText(node))
     case "block_quote":
       let blocks = blocks(of: node, depth: depth + 1, lines: lines)
       let source = quoteSource(node, lines: lines) ?? ""
@@ -344,6 +343,10 @@ public enum MarkdownBlock: Equatable, Sendable {
     }
   }
   private static func literal(_ node: Node) -> String { string(cmark_node_get_literal(node)) }
+  /// The first word of a fenced code block's info string.
+  fileprivate static func fenceLanguage(_ node: Node) -> String? {
+    string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
+  }
   /// A code block's text without the newline that cmark-gfm keeps after its last line.
   private static func codeText(_ node: Node) -> String {
     var text = literal(node)
@@ -364,7 +367,7 @@ extension MarkdownBlock {
       for node in children(parent) {
         switch kind(node) {
         case "code_block":
-          found.append(SourceBlock(kind: .code, text: codeText(node)))
+          found.append(SourceBlock(kind: .code, text: codeText(node), language: fenceLanguage(node)))
         case "block_quote":
           if let text = quoteSource(node, lines: lines) { found.append(SourceBlock(kind: .quote, text: text)) }
         default:

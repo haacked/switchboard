@@ -6,6 +6,8 @@ public struct SourceBlock: Equatable, Sendable {
   public var kind: Kind
   /// What the copy button copies: a quote's Markdown without one level of `>`, or a code block's content.
   public var text: String
+  /// A code block's fence language, such as `swift`, or nil.
+  public var language: String? = nil
 }
 
 /// A block quote or code block that Claude Code drew on the terminal screen.
@@ -14,6 +16,10 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
   public var copyText: String
+  /// A code block's fence language, or nil.
+  public var language: String? = nil
+  /// True when the top or bottom edge of the screen cuts a code block, so its rows show only part of it.
+  public var cut = false
 }
 
 /// The quotes and code blocks of a session's recent assistant messages, with the keys that matching compares.
@@ -22,6 +28,7 @@ public struct BlockSources: Equatable, Sendable {
   struct Keyed: Equatable, Sendable {
     var text: String
     var key: String
+    var language: String? = nil
   }
   var quotes: [Keyed]
   var codes: [Keyed]
@@ -35,7 +42,7 @@ public struct BlockSources: Equatable, Sendable {
       case .quote: quotes.append(Keyed(text: block.text, key: TerminalBlocks.quoteKey(block.text)))
       case .code:
         let key = ClaudeScreen.squeezed(block.text)
-        if !key.isEmpty { codes.append(Keyed(text: block.text, key: key)) }
+        if !key.isEmpty { codes.append(Keyed(text: block.text, key: key, language: block.language)) }
       }
     }
     self.quotes = quotes
@@ -76,7 +83,10 @@ public enum TerminalBlocks {
     var start = 0
     while start < rows.count {
       if let match = matchCode(at: start, keys: keys, taken: taken, codes: sources.codes) {
-        found.append(TerminalBlock(kind: .code, rows: match.rows, copyText: match.text))
+        found.append(
+          TerminalBlock(
+            kind: .code, rows: match.rows, copyText: match.code.text, language: match.code.language,
+            cut: !match.whole))
         start = match.rows.upperBound + 1
       } else {
         start += 1
@@ -175,12 +185,12 @@ public enum TerminalBlocks {
   /// shows the block's start.
   private static func matchCode(
     at start: Int, keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
-  ) -> (rows: ClosedRange<Int>, text: String)? {
+  ) -> (rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)? {
     guard !taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
     let last = keys.count - 1
     func endsBlock(_ row: Int) -> Bool { !keys[row].isEmpty && (row == last || keys[row + 1].isEmpty) }
 
-    var candidates: [(rows: ClosedRange<Int>, text: String, whole: Bool)] = []
+    var candidates: [(rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)] = []
     for code in codes {
       var shown = ""
       for row in start...last {
@@ -190,14 +200,14 @@ public enum TerminalBlocks {
         let prefix = code.key.hasPrefix(shown)
         if !prefix, start != 0 || shown.utf8.count > code.key.utf8.count { break }
         if shown == code.key, endsBlock(row) {
-          candidates.append((start...row, code.text, true))
+          candidates.append((start...row, code, true))
           break
         }
         if start == 0, shown.count >= minimumPartial, code.key.hasSuffix(shown), endsBlock(row) {
-          candidates.append((start...row, code.text, false))
+          candidates.append((start...row, code, false))
         }
         if row == last, prefix, shown.count >= minimumPartial {
-          candidates.append((start...row, code.text, false))
+          candidates.append((start...row, code, false))
         }
       }
     }
@@ -206,6 +216,6 @@ public enum TerminalBlocks {
     guard let best = (wholes.isEmpty ? candidates : wholes).max(by: { $0.rows.count < $1.rows.count }) else {
       return nil
     }
-    return (best.rows, best.text)
+    return best
   }
 }
