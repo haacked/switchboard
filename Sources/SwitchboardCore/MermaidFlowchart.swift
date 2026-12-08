@@ -107,21 +107,28 @@ public struct MermaidFlowchart: Equatable, Sendable {
     return parser.finish()
   }
 
-  /// Whether `line` starts as a flowchart statement starts: with a statement's keyword, or with a node ID that
-  /// ends the line or comes before a shape, a class, a link, `&`, or `;`. The statement may be outside the
-  /// subset. A line of prose starts with a word that comes before another word or before punctuation.
+  /// Whether `line` starts as a flowchart statement starts: with `;`, with a statement's keyword, or with a node
+  /// ID that ends the line, touches a shape or a class, or comes before a link, `&`, or `;`. The statement may be
+  /// outside the subset. A line of prose starts with a word that comes before another word or before
+  /// punctuation. A word and a space before `[` start a Markdown link, because a shape touches its node's ID.
   static func startsStatement(_ line: some StringProtocol) -> Bool {
     var rest = line.trimmingCharacters(in: .whitespaces)[...]
+    // Mermaid skips the empty statement before a `;`.
+    if rest.first == ";" { return true }
     let id = identifier(rest)
     guard !id.isEmpty else { return false }
     if id == "classDef" || id == "class" || unsupportedKeywords.contains(String(id)) { return true }
     rest = rest.dropFirst(id.count)
+    if touchesID.contains(where: { rest.hasPrefix($0) }) { return true }
     skipBlanks(&rest)
-    return rest.isEmpty || afterNode.contains { rest.hasPrefix($0) }
+    return rest.isEmpty || (try? afterNode.prefixMatch(in: rest)) != nil
   }
 
-  /// What Mermaid reads after a node's ID: a shape, a class, a link, `&`, or `;`.
-  private static let afterNode = ["[", "(", "{", ">", "@{", ":::", "-", "=", "<", "~", "&", ";"]
+  /// What touches a node's ID: a shape or a class.
+  private static let touchesID = ["[", "(", "{", ">", "@{", ":::"]
+
+  /// What Mermaid reads after a node: the start of a link of any style, `&`, or `;`.
+  private static let afterNode = try! Regex(#"[xo<]?(--|==|-?\.+-)|~~~|&|;"#)
 
   /// The keywords of the statements that the subset leaves out.
   private static let unsupportedKeywords: Set = [
@@ -285,6 +292,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
       let id = MermaidFlowchart.identifier(rest)
       guard !id.isEmpty else { return nil }
       rest = rest.dropFirst(id.count)
+      // Mermaid reads a `.` here as part of the ID. An ID of the subset has none.
+      if rest.first == "." { return nil }
       var shaped: (label: String, shape: Shape)?
       if MermaidFlowchart.unsupportedOpeners.contains(where: { rest.hasPrefix($0) }) { return nil }
       if let opener = MermaidFlowchart.openers.first(where: { rest.hasPrefix($0.open) }) {
@@ -297,6 +306,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
         guard let name = try? MermaidFlowchart.className.prefixMatch(in: rest.dropFirst(3)) else { return nil }
         nodeClasses.append(String(rest[name.range]))
         rest = rest[name.range.upperBound...]
+        if rest.first == "." { return nil }
       }
       let key = String(id)
       let found: Int

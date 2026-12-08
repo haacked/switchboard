@@ -116,38 +116,83 @@ public struct MermaidLayout: Equatable, Sendable {
       for (e, route) in zip(edges, made) { routes[e] = route }
     }
     // Inside its own slot, an edge stays within its node's extent across the slot, so it clears the slot's other
-    // nodes and the node's own loops. `bend` gives the point on the slot's side where an edge turns toward
-    // `next`, for an edge that would leave that extent before it leaves the slot.
-    func bend(_ node: Int, toward next: (across: CGFloat, along: CGFloat)?) -> [CGPoint] {
-      guard let next else { return [] }
+    // nodes and the node's own loops. An `End` is where one end of an edge crosses the side of its node's slot.
+    struct End {
+      var node: Int
+      var side: CGFloat
+      /// Where the straight line from the node's center to the edge's next point crosses the side.
+      var across: CGFloat
+      /// `across`, moved into the node's extent.
+      var kept: CGFloat
+      var spread = false
+    }
+    func extent(_ node: Int) -> (center: CGFloat, half: CGFloat) {
+      (graph.items[node].across - loopRoom[node].across / 2, flow(sizes[node]).across / 2)
+    }
+    func end(_ node: Int, toward next: (across: CGFloat, along: CGFloat)) -> End {
       let item = graph.items[node]
-      let half = flow(sizes[node]).across / 2
-      let center = item.across - loopRoom[node].across / 2
+      let (center, half) = extent(node)
       let side = item.along + (next.along > item.along ? item.depth : -item.depth) / 2
       let across = center + (next.across - center) * (side - item.along) / (next.along - item.along)
-      let kept = min(max(across, center - half), center + half)
-      return kept == across ? [] : [point(kept, side)]
+      return End(node: node, side: side, across: across, kept: min(max(across, center - half), center + half))
     }
+    var paths = Array(repeating: [(across: CGFloat, along: CGFloat)](), count: chart.edges.count)
+    // The key is an edge and 0 for its source's end or 1 for its target's end.
+    var ends: [[Int]: End] = [:]
     for (e, edge) in chart.edges.enumerated() {
       guard let chain = chains[e] else { continue }
-      let source = nodes[edge.from]
-      let target = nodes[edge.to]
       let forward = graph.items[edge.to].along > graph.items[edge.from].along
       // The edge crosses each slot between its ends at one place across the slot, from the slot's near side to
       // its far side. A line to the slot's center alone would cut the corner of a deep node beside it.
-      let path = chain.dropFirst().dropLast().flatMap { item -> [(across: CGFloat, along: CGFloat)] in
+      paths[e] = chain.dropFirst().dropLast().flatMap { item -> [(across: CGFloat, along: CGFloat)] in
         let placed = graph.items[item]
         let half = (forward ? placed.depth : -placed.depth) / 2
         guard half != 0 else { return [(placed.across, placed.along)] }
         return [(placed.across, placed.along - half), (placed.across, placed.along + half)]
       }
-      let inner =
-        bend(edge.from, toward: path.first) + path.map { point($0.across, $0.along) }
-        + bend(edge.to, toward: path.last)
+      if let next = paths[e].first { ends[[e, 0]] = end(edge.from, toward: next) }
+      if let next = paths[e].last { ends[[e, 1]] = end(edge.to, toward: next) }
+    }
+    // Two ends that the extent keeps at one place would share the line from there to the node. An arrowhead
+    // on that line would belong to both edges. All the ends on that side of the node then take places spread
+    // evenly over the extent, in the order of their lines.
+    let sides = Dictionary(grouping: ends.keys) { key -> [Int] in
+      let end = ends[key]!
+      return [end.node, end.side > graph.items[end.node].along ? 1 : 0]
+    }
+    for keys in sides.values where Set(keys.map { ends[$0]!.kept }).count < keys.count {
+      let (center, half) = extent(ends[keys[0]]!.node)
+      let ordered = keys.sorted { (ends[$0]!.across, $0[0]) < (ends[$1]!.across, $1[0]) }
+      for (i, key) in ordered.enumerated() {
+        ends[key]!.kept = center - half + 2 * half * CGFloat(i + 1) / CGFloat(keys.count + 1)
+        ends[key]!.spread = true
+      }
+    }
+    // The point on the slot's side where an end turns toward its node, for an end that is not on the straight
+    // line.
+    func bend(_ end: End?) -> [CGPoint] {
+      guard let end, end.spread || end.kept != end.across else { return [] }
+      return [point(end.kept, end.side)]
+    }
+    // A spread end runs straight along the chart's direction to the node. The spread ends meet the node apart.
+    func aim(_ end: End?, else other: CGPoint) -> CGPoint {
+      guard let end, end.spread else { return other }
+      let item = graph.items[end.node]
+      let half = flow(sizes[end.node]).along / 2
+      return point(end.kept, item.along + (end.side > item.along ? half : -half))
+    }
+    for (e, edge) in chart.edges.enumerated() {
+      guard let chain = chains[e] else { continue }
+      let source = nodes[edge.from]
+      let target = nodes[edge.to]
+      let (from, to) = (ends[[e, 0]], ends[[e, 1]])
+      let inner = bend(from) + paths[e].map { point($0.across, $0.along) } + bend(to)
       let first = Self.border(
-        of: source, shape: chart.nodes[edge.from].shape, toward: inner.first ?? CGPoint(x: target.midX, y: target.midY))
+        of: source, shape: chart.nodes[edge.from].shape,
+        toward: aim(from, else: inner.first ?? CGPoint(x: target.midX, y: target.midY)))
       let last = Self.border(
-        of: target, shape: chart.nodes[edge.to].shape, toward: inner.last ?? CGPoint(x: source.midX, y: source.midY))
+        of: target, shape: chart.nodes[edge.to].shape,
+        toward: aim(to, else: inner.last ?? CGPoint(x: source.midX, y: source.midY)))
       // A bend on the node's border adds a segment with no length, which gives an arrowhead no direction.
       let apart = inner.filter { p in [first, last].allSatisfy { hypot(p.x - $0.x, p.y - $0.y) > 0.5 } }
       let label = labelSizes[e].flatMap { size in
@@ -244,8 +289,9 @@ public struct MermaidLayout: Equatable, Sendable {
   /// The edges from a node to itself, one for each of `labels`. In a `vertical` chart, which runs down or up,
   /// each edge leaves the right side of the node's shape and comes back to it. Each runs further out than the
   /// one before it and meets the node further from its middle, so no two of them cross. The labels sit past
-  /// the last edge, one below another. In a chart that runs left or right, the edges leave the bottom side, and
-  /// the labels sit side by side below them.
+  /// the last edge, one below another. The edges with a label run outside the edges without one, so the edge
+  /// nearest the labels has one of them. In a chart that runs left or right, the edges leave the bottom side,
+  /// and the labels sit side by side below them.
   static func loops(around frame: CGRect, shape: MermaidFlowchart.Shape, labels: [CGSize?], vertical: Bool)
     -> [Route]
   {
@@ -258,9 +304,11 @@ public struct MermaidLayout: Equatable, Sendable {
     let count = CGFloat(labels.count)
     let labelX = center.x + half.x + loopReach * count + labelPadding
     var labelY = center.y - sizes.map(\.y).reduce(0, +) / 2
-    return labels.indices.map { k in
-      let out = center.x + half.x + loopReach * CGFloat(k + 1)
-      let spread = half.y * CGFloat(k + 1) / (count + 1)
+    let order = labels.indices.filter { labels[$0] == nil } + labels.indices.filter { labels[$0] != nil }
+    var routes = Array(repeating: Route(points: [], label: nil), count: labels.count)
+    for (place, k) in order.enumerated() {
+      let out = center.x + half.x + loopReach * CGFloat(place + 1)
+      let spread = half.y * CGFloat(place + 1) / (count + 1)
       func onBorder(_ y: CGFloat) -> CGPoint {
         turn(border(of: frame, shape: shape, toward: turn(CGPoint(x: out, y: y))))
       }
@@ -268,8 +316,9 @@ public struct MermaidLayout: Equatable, Sendable {
       let points = [start, CGPoint(x: out, y: start.y), CGPoint(x: out, y: end.y), end].map(turn)
       let label = labels[k].map { CGRect(origin: turn(CGPoint(x: labelX, y: labelY)), size: $0) }
       labelY += sizes[k].y
-      return Route(points: points, label: label)
+      routes[k] = Route(points: points, label: label)
     }
+    return routes
   }
 
   /// Each node's rank: the length of the longest path to it from a node with no incoming edge. The edges that

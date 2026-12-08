@@ -75,7 +75,7 @@ private let markdown = """
             func greet(name: String) -> String {
                 return "Hello, \\(name)! This is a deliberately long line so that it has to wrap in a narrow terminal window somewhere."
             }
-            """, language: "swift", cut: true),
+            """, language: "swift"),
         TerminalBlock(
           kind: .quote, rows: 9...12,
           copyText: """

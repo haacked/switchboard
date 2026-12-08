@@ -457,6 +457,43 @@ private func isFinite(_ point: CGPoint) -> Bool { point.x.isFinite && point.y.is
   }
 
   @Test(arguments: ["TD", "BT", "LR", "RL"])
+  func aLabelOnOneOfTwoSelfLoopsSitsNearestItsOwnLoop(direction: String) throws {
+    let first = try Placed("flowchart \(direction)\n  A -.->|retry| A\n  A ==> A").layout.edges
+    let second = try Placed("flowchart \(direction)\n  A -.-> A\n  A ==>|retry| A").layout.edges
+    func gap(_ route: MermaidLayout.Route, to label: CGRect) -> CGFloat {
+      route.points.map { hypot($0.x - label.midX, $0.y - label.midY) }.min() ?? .infinity
+    }
+
+    let label = try #require(first[0].label)
+    #expect(gap(first[0], to: label) < gap(first[1], to: label))
+    let moved = try #require(second[1].label)
+    #expect(gap(second[1], to: moved) < gap(second[0], to: moved))
+    #expect(first[0].points != second[0].points)
+  }
+
+  @Test(arguments: ["TD", "BT", "LR", "RL"])
+  func edgesThatEnterOneSideOfANodeEndApart(direction: String) throws {
+    let placed = try Placed(
+      """
+      flowchart \(direction)
+        A --> T
+        B --- T
+        C & D & E --> T
+        E --> X[Notify the background worker that the job is ready]
+      """)
+    let into = placed.edges.filter { $0.to == "T" }.map(\.route.points)
+
+    try #require(into.count == 5)
+    for (i, a) in into.enumerated() {
+      for b in into[(i + 1)...] {
+        let (p, q) = (try #require(a.last), try #require(b.last))
+        #expect(hypot(p.x - q.x, p.y - q.y) > 2, "\(a) and \(b)")
+        #expect(!segments(a).contains { s in segments(b).contains { $0 == s } }, "\(a) and \(b)")
+      }
+    }
+  }
+
+  @Test(arguments: ["TD", "BT", "LR", "RL"])
   func aSelfLoopAndItsLabelStayOffTheNodesOtherEdges(direction: String) throws {
     let placed = try Placed("flowchart \(direction)\n  A -->|retry| A\n  A --> B\n  C --> A\n  A --> D")
     let loop = try #require(placed.layout.edges.first)

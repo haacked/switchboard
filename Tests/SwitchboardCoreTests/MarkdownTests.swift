@@ -548,6 +548,7 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
     "mermaid\nflowchart LR\nA --> B\n\nB[/lean/] --> C",
     "mermaid\nflowchart LR\nA --> B\n\nB@{ shape: rect }",
     "mermaid\nflowchart LR\nA --> B\n\nB & C --> D",
+    "mermaid\nflowchart LR\nA --> B\n\n; B --> C",
   ])
   func aBareMermaidDiagramThatABlankLineSplitsIsNotDrawnInPart(markdown: String) {
     #expect(!MarkdownBlock.parse(markdown).contains { if case .code = $0 { true } else { false } })
@@ -563,6 +564,15 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
 
     #expect(MarkdownBlock.parse(markdown) == blocks)
     #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.text) == ["flowchart LR\nA --> B", "flowchart TD\nC --> D"])
+  }
+
+  @Test func aParagraphThatStartsWithAWordAndALinkAfterABareMermaidDiagramLeavesItACodeBlock() {
+    let markdown = "mermaid\nflowchart LR\nA --> B\n\nSee [the docs](https://example.com) for details."
+    let blocks = MarkdownBlock.parse(markdown)
+
+    #expect(blocks.count == 2)
+    #expect(blocks.first == .code(language: "mermaid", text: "flowchart LR\nA --> B"))
+    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.language) == ["mermaid"])
   }
 
   @Test func aCommentAndProseAfterABareMermaidDiagramLeaveItACodeBlock() {

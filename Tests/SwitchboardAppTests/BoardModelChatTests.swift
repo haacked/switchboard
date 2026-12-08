@@ -90,6 +90,25 @@ import Testing
       sent.args == ["session": "w", "role": "assistant", "limit": .number(Double(BoardModel.blockSourceMessageCount))])
   }
 
+  /// sbd answers `chat-log` with no messages for a transcript that it cannot read.
+  @Test func loadBlockSourcesGivesNilForAnAnswerWithNoMessages() async throws {
+    let model = offlineModel()
+    let message = try JSONCoding.convert([ChatMessage(role: .assistant, text: "```sh\nls\n```", t: 100)], to: JSON.self)
+    for (answer, expected) in [(JSON.array([]), 0), (message, 1)] {
+      let (answered, found) = (Counter(), Counter())
+      model.send = { _, _ in answer }
+
+      model.loadBlockSources("w") { sources in
+        if sources != nil { found.increment() }
+        answered.increment()
+      }
+      await settle { answered.value > 0 }
+
+      #expect(answered.value == 1)
+      #expect(found.value == expected)
+    }
+  }
+
   @Test func loadChatLogAsksForAManagerConversationsLog() async {
     let sent = await firstRequest { $0.loadChatLog("m") }
 

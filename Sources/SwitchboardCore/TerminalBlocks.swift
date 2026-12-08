@@ -18,8 +18,8 @@ public struct TerminalBlock: Equatable, Sendable {
   public var copyText: String
   /// A code block's fence language, or nil.
   public var language: String? = nil
-  /// True when the rows show only part of what Claude Code drew for a code block: the top or bottom edge of
-  /// the screen cuts it, or the rows lack the row that shows its language.
+  /// True when the rows may show only part of a code block, or may show another block. `matchCode` gives the
+  /// cases.
   public var cut = false
 }
 
@@ -202,8 +202,10 @@ public enum TerminalBlocks {
   /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
   /// above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the top of
   /// the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
-  /// shows the block's start. A block with a language is whole only under a row that shows that language and
-  /// nothing else. Without that row, another block with the same code may be the one that the rows show.
+  /// shows the block's start. Claude Code 2.1.339 draws a block's language on a row above its code. The code of
+  /// a block with a language, without that row, is whole only when a row above it is not blank. With only blank
+  /// rows above the code, the top of the screen may cut the block. Rows that show all of two blocks with
+  /// different languages are not whole, because either block may be the one that Claude Code drew.
   private static func matchCode(
     at start: Int, rows: [String], keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
   ) -> (rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)? {
@@ -211,9 +213,8 @@ public enum TerminalBlocks {
     let last = keys.count - 1
     func endsBlock(_ row: Int) -> Bool { !keys[row].isEmpty && (row == last || keys[row + 1].isEmpty) }
 
-    // A candidate's rank is 2 for a whole block, 1 for all of a block's code without its language row, and 0
-    // for a part of a block.
-    var candidates: [(rows: ClosedRange<Int>, code: BlockSources.Keyed, rank: Int)] = []
+    // `all` is false for a part of a block that an edge of the screen cuts.
+    var candidates: [(rows: ClosedRange<Int>, code: BlockSources.Keyed, all: Bool)] = []
     let firstRow = rows[start].trimmingCharacters(in: .whitespaces)
     for code in codes {
       if code.hasLanguageRow, firstRow != code.language { continue }
@@ -225,21 +226,25 @@ public enum TerminalBlocks {
         let prefix = code.key.hasPrefix(shown)
         if !prefix, start != 0 || shown.utf8.count > code.key.utf8.count { break }
         if shown == code.key, endsBlock(row) {
-          candidates.append((start...row, code, code.language == nil || code.hasLanguageRow ? 2 : 1))
+          candidates.append((start...row, code, true))
           break
         }
         if start == 0, shown.count >= minimumPartial, code.key.hasSuffix(shown), endsBlock(row) {
-          candidates.append((start...row, code, 0))
+          candidates.append((start...row, code, false))
         }
         if row == last, prefix, shown.count >= minimumPartial {
-          candidates.append((start...row, code, 0))
+          candidates.append((start...row, code, false))
         }
       }
     }
-    // Among candidates of one rank, a longer block that starts with a shorter block's text is the one the rows
-    // show.
-    return candidates.max { ($0.rank, $0.rows.count) < ($1.rank, $1.rows.count) }.map {
-      ($0.rows, $0.code, $0.rank == 2)
+    // A longer block that starts with a shorter block's text is the one the rows show.
+    let complete = candidates.filter(\.all)
+    guard let best = (complete.isEmpty ? candidates : complete).max(by: { $0.rows.count < $1.rows.count }) else {
+      return nil
     }
+    let showsItsTop =
+      best.code.language == nil || best.code.hasLanguageRow || keys[..<start].contains { !$0.isEmpty }
+    let hasOneLanguage = complete.allSatisfy { $0.rows != best.rows || $0.code.language == best.code.language }
+    return (best.rows, best.code, best.all && showsItsTop && hasOneLanguage)
   }
 }

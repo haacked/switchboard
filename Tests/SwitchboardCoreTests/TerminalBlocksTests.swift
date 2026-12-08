@@ -185,7 +185,7 @@ private let exampleRows =
   @Test func findReturnsEveryBlockOfTheExampleScreenInRowOrder() {
     #expect(
       TerminalBlocks.find(rows: exampleRows, messages: [exampleMarkdown]) == [
-        .code(2...5, greetCode, language: "swift", cut: true),
+        .code(2...5, greetCode, language: "swift"),
         .quote(9...12, exampleQuote),
         .code(14...15, plainCode),
       ])
@@ -235,9 +235,7 @@ private let exampleRows =
   @Test func codeMatchesAcrossHardWrappedRows() {
     let rows = (["\(Screen.dot) Here is code:", ""] + greetRows + ["", "  Done."]).map(Screen.padded)
     #expect(
-      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [
-        .code(2...5, greetCode, language: "swift", cut: true)
-      ])
+      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(2...5, greetCode, language: "swift")])
   }
 
   @Test func codeNestedInAListMatches() {
@@ -711,9 +709,10 @@ private let exampleRows =
     let message = "```sh\n./build.sh\n```\n\n```\nsh ./build.sh\n```"
     let rows = ["\(Screen.dot) sh", "  ./build.sh", "", "  sh ./build.sh", "", "  Done."]
 
+    // Rows 0 and 1 show all of either block. They are cut.
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message]) == [
-        .code(0...1, "./build.sh", language: "sh"), .code(3...3, "sh ./build.sh"),
+        .code(0...1, "./build.sh", language: "sh", cut: true), .code(3...3, "sh ./build.sh"),
       ])
     #expect(
       TerminalBlocks.find(rows: ["", "  sh ./build.sh", "", "  Done."], messages: [message]) == [
@@ -756,7 +755,61 @@ private let exampleRows =
 
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message]) == [
-        .code(0...1, "./build.sh", language: "sh"), .code(3...4, "s h\n./build.sh"),
+        .code(0...1, "./build.sh", language: "sh", cut: true), .code(3...4, "s h\n./build.sh"),
+      ])
+  }
+
+  /// Claude Code 2.1.322 drew no language row.
+  @Test func aLabeledBlockWithoutItsLanguageRowIsWholeUnderARowOfText() {
+    let source = "flowchart LR\n  A --> B"
+    let rows = ["  Before.", ""] + Screen.code(source) + ["", "  After."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: ["Before.\n\n```mermaid\n\(source)\n```\n\nAfter."]) == [
+        .code(2...3, source, language: "mermaid")
+      ])
+  }
+
+  @Test func aLabeledBlockWithoutItsLanguageRowIsCutUnderOnlyBlankRows() {
+    let source = "flowchart LR\n  A --> B"
+    let rows = ["", ""] + Screen.code(source) + ["", "  After."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: ["```mermaid\n\(source)\n```"]) == [
+        .code(2...3, source, language: "mermaid", cut: true)
+      ])
+  }
+
+  @Test func rowsThatShowAllOfTwoBlocksWithDifferentLanguagesAreCut() {
+    let source = "flowchart LR\n  A --> B"
+    let rows = ["  Before.", ""] + Screen.code(source) + ["", "  After."]
+    let message = "```mermaid\n\(source)\n```\n\n```text\n\(source)\n```"
+
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.cut) == [true])
+  }
+
+  @Test func aLineOfCodeThatNamesALanguageDoesNotMakeTheBlockBelowItWhole() {
+    let source = "flowchart LR\nA --> B"
+    let literal = "```text\n\nmermaid\n\(source)\n```"
+    let diagram = "```mermaid\n\(source)\n```"
+    // The `text` block's first line is blank. The screen starts on that line.
+    let rows = ["", "  mermaid"] + Screen.code(source) + ["", "  After."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [literal + "\n\n" + diagram]) == [
+        .code(1...3, "\nmermaid\n\(source)", language: "text", cut: true)
+      ])
+    #expect(TerminalBlocks.find(rows: rows, messages: [diagram + "\n\n" + literal]).map(\.cut) == [true])
+  }
+
+  @Test func aLongerBlockWinsOverAShorterBlockThatStartsItWithoutItsLanguageRow() {
+    let message = "```\necho ready\n```\n\n```sh\n\necho ready\n\necho done\n```"
+    // The `sh` block's first line is blank. The screen starts on that line.
+    let rows = ["", "  echo ready", "", "  echo done", "", "  Done."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(1...3, "\necho ready\n\necho done", language: "sh", cut: true)
       ])
   }
 }

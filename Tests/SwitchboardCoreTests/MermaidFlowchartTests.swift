@@ -264,12 +264,17 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
   @Test(arguments: [
     "classDef y fill:#f00", "class A,B hot", "subgraph one", "end", "style A fill:red", "A", "A --> B", "A[x]",
     "A:::hot", "A & B --> C", "A --o B", "A[/lean/]", "A@{ shape: rect }", "A; B", "  B -- go --> C",
+    "; B --> C", "B o--o C", "B x== C", "B .-> C", "B<-->C", "B ~~~ C", "B -.-> C", "B==>C", "v1.-rc1 --> release",
   ])
   func aLineThatStartsAsAStatementStartsDoes(line: String) {
     #expect(Chart.startsStatement(line))
   }
 
-  @Test(arguments: ["That is all.", "Done.", "Note: see above", "", "- item", "A, B and C", "2 nodes", "# Title"])
+  @Test(arguments: [
+    "That is all.", "Done.", "Note: see above", "", "- item", "A, B and C", "2 nodes", "# Title",
+    "See [the docs](https://example.com) for details.", "See (the docs) for details.", "Total = 5", "Step - do this",
+    "Less < more", "About ~5 nodes",
+  ])
   func aLineOfProseDoesNotStartAStatement(line: String) {
     #expect(!Chart.startsStatement(line))
   }
@@ -485,6 +490,10 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
     "Editor -- --> CH",
     "Editor -- say \"hi\" --> CH",
     "Editor -- \"a\" b --> CH",
+    "v1.-rc1 --> PG",
+    "Editor --> v1.-rc1",
+    "Editor:::y.-CH",
+    "Editor.->CH",
     "MD[ \"`**Required**`\" ]",
     "Q[say \"hi\"]",
     "classDef bad FILL:red",

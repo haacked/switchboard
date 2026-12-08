@@ -81,6 +81,15 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
     #expect(view.subviews.firstIndex(of: button)! > view.subviews.firstIndex(of: cover)!)
   }
 
+  /// Claude Code 2.1.322 drew no language row.
+  @Test func coversAMermaidBlockThatHasNoLanguageRowBetweenRowsOfText() async throws {
+    let screen = ["  Before.", ""] + diagram.split(separator: "\n").map { "  \($0)" } + ["", "  After."]
+    let (view, covers) = try await pane(sources: ["```mermaid\n\(diagram)\n```"], rows: screen)
+    defer { view.showBlockOverlays(nil) }
+
+    #expect(covers.count == 1)
+  }
+
   @Test func aBlockThatIsNotADiagramKeepsItsText() async throws {
     let screen = [""] + block("mermaid") + [""] + block("text") + ["", "  After."]
     let sources = ["```mermaid\n\(diagram)\n```\n\n```text\n\(diagram)\n```"]
