@@ -79,4 +79,16 @@ import Testing
     #expect(await MarkdownImageLoader.load(URL(fileURLWithPath: fifo)) == nil)
     #expect(await MarkdownImageLoader.load(folder.appendingPathComponent("missing.png")) == nil)
   }
+
+  @MainActor @Test func aDiagramSpeaksEachEdgeWithItsLabelThenEachNodeWithoutEdges() throws {
+    let diagram = try #require(
+      MermaidDiagram.make(language: "Mermaid", source: "flowchart LR\n  A -->|go| B[b<br>c]\n  C"))
+
+    #expect(diagram.spokenDescription == "Flowchart. A to b c, go. C")
+  }
+
+  @MainActor @Test func onlyAMermaidCodeBlockMakesADiagram() {
+    #expect(MermaidDiagram.make(language: "text", source: "flowchart LR\n  A --> B") == nil)
+    #expect(MermaidDiagram.make(language: nil, source: "flowchart LR\n  A --> B") == nil)
+  }
 }

@@ -700,6 +700,7 @@ private let exampleRows =
   @Test func onlyARowThatStartsAFlowchartMayHoldOne() {
     #expect(TerminalBlocks.mayHoldFlowchart(["", "  flowchart LR", "  A --> B"]))
     #expect(TerminalBlocks.mayHoldFlowchart(["\(Screen.dot) graph TD;"]))
+    #expect(TerminalBlocks.mayHoldFlowchart(["  graph TD; A-->B; B-->C"]))
     #expect(TerminalBlocks.mayHoldFlowchart([Screen.withMarker("  flowchart TD")]))
     #expect(!TerminalBlocks.mayHoldFlowchart(["  The flowchart LR shows", "  graphs", "  flowcharts LR"]))
   }

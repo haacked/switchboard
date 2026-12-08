@@ -147,7 +147,7 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
 
   @Test(arguments: [
     ("[", "]", Chart.Shape.rectangle), ("(", ")", .rounded), ("([", "])", .stadium), ("[(", ")]", .cylinder),
-    ("{", "}", .diamond), ("((", "))", .circle),
+    ("{", "}", .diamond), ("((", "))", .circle), ("[[", "]]", .subroutine), ("{{", "}}", .hexagon),
   ])
   func eachShapeReadsItsLabelWithoutItsDelimiters(open: String, close: String, shape: Chart.Shape) throws {
     let asSource = try #require(leftToRight("  A\(open)x\(close) --> B"))
@@ -211,6 +211,7 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
 
   @Test(arguments: [
     ("-->", Chart.Line.solid, true), ("---", .solid, false), ("-.->", .dotted, true), ("==>", .thick, true),
+    ("===", .thick, false), ("-.-", .dotted, false),
   ])
   func eachLinkReadsItsLineAndArrow(link: String, line: Chart.Line, arrow: Bool) throws {
     let plain = try #require(leftToRight("  A \(link) B"))
@@ -231,6 +232,14 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
 
     #expect(leftToRight("  A -->|refused, busy| B") == text)
     #expect(text.edges.first?.label == "refused, busy")
+    #expect(leftToRight("  A == go ==> B") == leftToRight("  A ==>|go| B"))
+    #expect(leftToRight("  A -. go .-> B") == leftToRight("  A -.->|go| B"))
+  }
+
+  @Test func anArrowAtBothEndsReadsBothArrows() throws {
+    let edge = try #require(leftToRight("  A <--> B")?.edges.first)
+
+    #expect(edge.arrowAtStart && edge.arrowAtEnd)
   }
 
   @Test(arguments: [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("#quot;", "\"")])
@@ -246,6 +255,32 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
     let chart = try #require(leftToRight("  A --> B\n  A --> B"))
 
     #expect(chart.edges.count == 2)
+  }
+
+  @Test func aGroupLinksEachPairAndAChainLinksEachStep() throws {
+    let group = try #require(leftToRight("  A & B --> C & D"))
+    let chain = try #require(leftToRight("  A --> B --> C"))
+
+    #expect(ends(group) == [["A", "C"], ["A", "D"], ["B", "C"], ["B", "D"]])
+    #expect(ends(chain) == [["A", "B"], ["B", "C"]])
+  }
+
+  @Test func statementsSplitBySemicolonsReadAsSeparateLines() {
+    #expect(leftToRight("  A --> B; B --> C") == leftToRight("  A --> B\n  B --> C"))
+    #expect(Chart.parse("graph TD; A --> B") == Chart.parse("graph TD\n  A --> B"))
+  }
+
+  @Test func aLaterMentionWithAShapeReplacesTheShapeAndLabel() throws {
+    let chart = try #require(leftToRight("  A --> B\n  A{Decide} --> C"))
+
+    #expect(node(chart, "A")?.shape == .diamond)
+    #expect(node(chart, "A")?.label == "Decide")
+  }
+
+  @Test func theDefaultClassStylesEveryNode() throws {
+    let chart = try #require(leftToRight("  A --> B\n  classDef default fill:#000"))
+
+    for id in ["A", "B"] { #expect(node(chart, id)?.style.fill == rgb(0, 0, 0), "\(id)") }
   }
 
   // MARK: - classes
@@ -414,5 +449,24 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
 
     #expect(Chart.parse(source) == nil)
     #expect(Date().timeIntervalSince(start) < 5)
+  }
+
+  @Test func oneGroupStatementAtTheEdgeCapReadsAndOnePastItFallsBack() {
+    func statement(_ left: Int, _ right: Int) -> String {
+      func group(_ count: Int) -> String { Array(repeating: "a", count: count).joined(separator: " & ") }
+      return "flowchart LR\n  " + group(left) + " --> " + group(right)
+    }
+    let right = Chart.maxEdges / 10
+
+    #expect(Chart.parse(statement(10, right))?.edges.count == 10 * right)
+    #expect(Chart.parse(statement(11, right)) == nil)
+  }
+
+  @Test(arguments: [String(repeating: ".", count: 8_000) + " B", String(repeating: " ", count: 2_000) + "B"])
+  func oneLongUnclosedLinkFallsBackQuickly(tail: String) {
+    let start = Date()
+
+    #expect(Chart.parse("flowchart LR\n  A --" + tail) == nil)
+    #expect(Date().timeIntervalSince(start) < 1)
   }
 }

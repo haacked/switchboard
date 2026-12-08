@@ -229,7 +229,7 @@ final class PaddedTerminalView: NSView {
 
   private(set) var copyOverlay: TerminalCopyOverlay?
   private(set) var diagramOverlay: TerminalDiagramOverlay?
-  private var screen: TerminalScreen?
+  private(set) var screen: TerminalScreen?
 
   /// Starts the copy button over quotes and code blocks, and the diagrams over Mermaid code blocks, with
   /// `loadBlockSources`. Stops both when it is nil. Running overlays keep the loader they started with, because

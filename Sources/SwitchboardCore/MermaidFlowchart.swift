@@ -73,12 +73,15 @@ public struct MermaidFlowchart: Equatable, Sendable {
   /// A chart with more nodes or edges than these is not drawn. The layout runs while SwiftUI draws the view.
   static let maxNodes = 100
   static let maxEdges = 200
+  /// A longer line is not drawn. The edge regex takes time that grows faster than the line's length.
+  static let maxLineLength = 1_000
 
   /// The flowchart that `source` describes, or nil when `source` holds anything outside the subset.
   public static func parse(_ source: String) -> MermaidFlowchart? {
     var parser = Parser()
     var header = true
     for line in source.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
+      guard line.utf8.count <= maxLineLength else { return nil }
       let line = line.trimmingCharacters(in: .whitespaces)
       if line.isEmpty || line.hasPrefix("%%") { continue }
       for statement in statements(line) {
@@ -95,10 +98,20 @@ public struct MermaidFlowchart: Equatable, Sendable {
     return parser.finish()
   }
 
-  /// Whether `line` is a `flowchart` or `graph` header, the first line of a flowchart.
+  /// Whether each statement of `line` reads on its own as a flowchart statement, such as an edge or a
+  /// `classDef`.
+  static func isStatement(_ line: some StringProtocol) -> Bool {
+    guard line.utf8.count <= maxLineLength else { return false }
+    var parser = Parser()
+    let found = statements(line.trimmingCharacters(in: .whitespaces))
+    return !found.isEmpty && found.allSatisfy { parser.read($0) }
+  }
+
+  /// Whether `line` starts with a `flowchart` or `graph` header, the first statement of a flowchart. The
+  /// header may share its line with other statements after a `;`, as `parse` reads it.
   public static func isHeader(_ line: some StringProtocol) -> Bool {
-    let line = line.trimmingCharacters(in: .whitespaces)
-    return direction(header: line.hasSuffix(";") ? String(line.dropLast()) : line) != nil
+    let first = line.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+    return direction(header: first.trimmingCharacters(in: .whitespaces)) != nil
   }
 
   /// The direction that a `flowchart` or `graph` header names. A header with no direction draws top down.
@@ -143,7 +156,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
 
   /// An entity that `text` decodes, without its `;`. The pattern skips a numeric code such as `#35;`, because
   /// it reads the same as a color such as `#000;` at the end of a `classDef`.
-  private static let entity = #"([&#](amp|lt|gt|quot|apos|#39));"#
+  private static let entity = "([&#](" + entities.map(\.0).joined(separator: "|") + "));"
 
   private struct Parser {
     var direction = Direction.topDown
@@ -210,7 +223,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
         if rest.isEmpty { return true }
         guard var edge = MermaidFlowchart.link(&rest) else { return false }
         MermaidFlowchart.skipBlanks(&rest)
-        guard let right = group(&rest) else { return false }
+        guard let right = group(&rest), edges.count + left.count * right.count <= MermaidFlowchart.maxEdges
+        else { return false }
         for from in left {
           for to in right {
             (edge.from, edge.to) = (from, to)
@@ -242,12 +256,11 @@ public struct MermaidFlowchart: Equatable, Sendable {
       guard !id.isEmpty else { return nil }
       rest = rest.dropFirst(id.count)
       var shaped: (label: String, shape: Shape)?
+      if MermaidFlowchart.unsupportedOpeners.contains(where: { rest.hasPrefix($0) }) { return nil }
       if let opener = MermaidFlowchart.openers.first(where: { rest.hasPrefix($0.open) }) {
         rest = rest.dropFirst(opener.open.count)
         guard let label = MermaidFlowchart.label(&rest, closer: opener.close) else { return nil }
         shaped = (label, opener.shape)
-      } else if let first = rest.first, "[({>".contains(first) {
-        return nil
       }
       var nodeClasses: [String] = []
       if rest.hasPrefix(":::") {
@@ -291,16 +304,17 @@ public struct MermaidFlowchart: Equatable, Sendable {
     }
   }
 
-  /// Longer openers come first, so `[(` wins over `[`. `[/` and `[\\` open shapes the subset leaves out.
+  /// Longer openers come first, so `[(` wins over `[`.
   private static let openers: [(open: String, close: String, shape: Shape)] = [
     ("[(", ")]", .cylinder), ("([", "])", .stadium), ("[[", "]]", .subroutine), ("((", "))", .circle),
-    ("{{", "}}", .hexagon), ("[/", "", .rectangle), ("[\\", "", .rectangle), ("[", "]", .rectangle),
-    ("(", ")", .rounded), ("{", "}", .diamond),
+    ("{{", "}}", .hexagon), ("[", "]", .rectangle), ("(", ")", .rounded), ("{", "}", .diamond),
   ]
+
+  /// The openers of the shapes the subset leaves out: `>asym]`, `[/lean/]`, `[\lean\]`, and the trapezoids.
+  private static let unsupportedOpeners = [">", "[/", "[\\"]
 
   /// Reads a node label up to `closer`. A label in double quotes may hold the closer.
   private static func label(_ rest: inout Substring, closer: String) -> String? {
-    guard !closer.isEmpty else { return nil }
     var raw: Substring
     if rest.first == "\"" {
       guard let end = rest.dropFirst().firstIndex(of: "\"") else { return nil }
@@ -323,8 +337,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
   /// `A -->|label| B` or `A --> B`.
   private static let pipeLink = try! Regex(#"(<)?"# + arrow + #"(?:[ \t]*\|([^|]*)\|)?"#)
   /// `A -- label --> B`. The opener is `--`, `==`, or `-.`, and the closer is an arrow without its start.
-  private static let textLink = try! Regex(
-    #"(<)?(--|==|-\.)[ \t]*(.+?)[ \t]*(-{2,}>|-{3,}|={2,}>|={3,}|\.+->|\.+-)"#)
+  /// `text` trims the label, so the pattern has no blank runs around it to backtrack through.
+  private static let textLink = try! Regex(#"(<)?(--|==|-\.)(.+?)(-{2,}>|-{3,}|={2,}>|={3,}|\.+->|\.+-)"#)
 
   /// The edge that `rest` starts with, from node 0 to node 0. The caller sets its ends.
   private static func link(_ rest: inout Substring) -> Edge? {

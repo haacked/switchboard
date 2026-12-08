@@ -26,7 +26,7 @@ final class TerminalScreen {
   /// wakes the main actor, so a burst of output costs one refresh.
   private let outputPending = OSAllocatedUnfairLock(initialState: false)
 
-  private(set) var rows: [String] = []
+  private var rows: [String] = []
   /// The blocks on `rows`. Empty while no watcher needs the transcript's blocks for these rows.
   private(set) var blocks: [TerminalBlock] = []
   /// Whether `blocks` holds the blocks of the current rows and sources.

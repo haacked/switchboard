@@ -392,12 +392,18 @@ extension MarkdownBlock {
 
   /// The diagram of a top-level paragraph whose first line is `mermaid` and whose second line is a flowchart
   /// header, as text copied from Claude Code's drawing of a Mermaid code block shows it. The lines lose their
-  /// common indent. Nil for any other paragraph.
+  /// common indent. Nil for any other paragraph. Nil also when the next non-blank line reads as a flowchart
+  /// statement. A blank line ends the paragraph but not the diagram, and a partial diagram misleads.
   fileprivate static func bareMermaid(_ node: Node, lines: [Substring]) -> String? {
     guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT else { return nil }
     let first = Int(cmark_node_get_start_line(node)) - 1
     let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
     guard first >= 0, first < last, MermaidFlowchart.isHeader(lines[first + 1]) else { return nil }
+    if let next = lines[(last + 1)...].first(where: { !$0.allSatisfy(\.isWhitespace) }),
+      MermaidFlowchart.isStatement(next)
+    {
+      return nil
+    }
     let column = Int(cmark_node_get_start_column(node)) - 1
     let head = String(decoding: lines[first].utf8.dropFirst(max(column, 0)), as: UTF8.self)
     guard head.trimmingCharacters(in: .whitespaces) == "mermaid" else { return nil }

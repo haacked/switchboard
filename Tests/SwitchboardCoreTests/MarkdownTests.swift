@@ -535,6 +535,15 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
     #expect(MermaidFlowchart.parse(text) == MermaidFlowchart.parse("flowchart LR\n  A --> B"))
   }
 
+  @Test(arguments: [
+    "mermaid\nflowchart LR\n  A --> B\n\n  B --> C",
+    "mermaid\nflowchart LR\n  A[a]:::y --> B\n\nclassDef y fill:#f9bd2b",
+  ])
+  func aBareMermaidDiagramThatABlankLineSplitsIsNotDrawnInPart(markdown: String) {
+    #expect(!MarkdownBlock.parse(markdown).contains { if case .code = $0 { true } else { false } })
+    #expect(MarkdownBlock.sourceBlocks(in: markdown).allSatisfy { $0.language != MermaidFlowchart.language })
+  }
+
   @Test func aBareMermaidDiagramThatWillNotRenderIsStillAMermaidCodeBlock() {
     let diagram = "flowchart LR\n  subgraph one\n    A --> B\n  end"
 

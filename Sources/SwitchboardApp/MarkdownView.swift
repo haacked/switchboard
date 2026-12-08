@@ -98,8 +98,12 @@ private struct MarkdownBlocksView: View {
       .padding(.leading, 6)
     case .code(let language, let text):
       if let diagram = MermaidDiagram.make(language: language, source: text) {
-        ScrollView(.horizontal) { MermaidDiagramView(diagram: diagram) }
-          .frame(maxWidth: .infinity, alignment: .leading)
+        // The diagram has no text to select, so the button is the only way to copy its source.
+        HStack(alignment: .top, spacing: 8) {
+          ScrollView(.horizontal) { MermaidDiagramView(diagram: diagram) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+          DraftCopyButton.diagram(text)
+        }
       } else {
         codeBlock(text)
       }
