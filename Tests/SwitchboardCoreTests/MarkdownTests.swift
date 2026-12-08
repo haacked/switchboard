@@ -477,4 +477,104 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
     #expect(blocks.count == 2_500)
     #expect(Date().timeIntervalSince(start) < 5)
   }
+
+  // MARK: - bare mermaid
+
+  @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
+  func aBareMermaidLineBeforeAFlowchartIsAMermaidCodeBlock(diagram: String) {
+    #expect(MarkdownBlock.parse("mermaid\n" + diagram) == [.code(language: "mermaid", text: diagram)])
+  }
+
+  @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
+  func aBareMermaidDiagramParsesAsTheFencedOneDoes(diagram: String) {
+    #expect(MarkdownBlock.parse("mermaid\n" + diagram) == MarkdownBlock.parse("```mermaid\n" + diagram + "\n```"))
+  }
+
+  @Test func aBareMermaidDiagramKeepsTheTextAroundIt() {
+    let md = "Here is the flow:\n\nmermaid\n\(MermaidFixtures.storage)\n\nThat is all."
+
+    #expect(
+      MarkdownBlock.parse(md) == [
+        .paragraph("Here is the flow:"), .code(language: "mermaid", text: MermaidFixtures.storage),
+        .paragraph("That is all."),
+      ])
+  }
+
+  @Test func aBareMermaidDiagramReadsItsSourceLinesNotItsInlines() {
+    let diagram = "flowchart LR\n  A[a *b* _c_ `d`<br/>e] --> B[x \\* y &amp; z]\n    B --> C"
+
+    #expect(MarkdownBlock.parse("mermaid\n" + diagram) == [.code(language: "mermaid", text: diagram)])
+  }
+
+  @Test func aBareMermaidLineIgnoresTheSpacesAroundIt() {
+    #expect(
+      MarkdownBlock.parse("  mermaid  \nflowchart LR\n  A --> B") == [
+        .code(language: "mermaid", text: "flowchart LR\n  A --> B")
+      ])
+  }
+
+  @Test func aGraphHeaderAlsoStartsABareMermaidDiagram() {
+    #expect(
+      MarkdownBlock.parse("mermaid\ngraph TD\n  A --> B") == [.code(language: "mermaid", text: "graph TD\n  A --> B")])
+  }
+
+  @Test func aBareMermaidDiagramWithWindowsLineEndingsReadsAsWithLF() {
+    let lf = "mermaid\n" + MermaidFixtures.removal
+
+    #expect(MarkdownBlock.parse(lf.replacingOccurrences(of: "\n", with: "\r\n")) == MarkdownBlock.parse(lf))
+  }
+
+  @Test func anIndentedFlowchartHeaderStillStartsABareMermaidDiagram() {
+    let blocks = MarkdownBlock.parse("mermaid\n  flowchart LR\n  A --> B")
+
+    guard blocks.count == 1, case .code(let language, let text)? = blocks.first else {
+      Issue.record("\(blocks)")
+      return
+    }
+    #expect(language == "mermaid")
+    #expect(MermaidFlowchart.parse(text) == MermaidFlowchart.parse("flowchart LR\n  A --> B"))
+  }
+
+  @Test func aBareMermaidDiagramThatWillNotRenderIsStillAMermaidCodeBlock() {
+    let diagram = "flowchart LR\n  subgraph one\n    A --> B\n  end"
+
+    #expect(MarkdownBlock.parse("mermaid\n" + diagram) == [.code(language: "mermaid", text: diagram)])
+  }
+
+  @Test(arguments: [
+    ("mermaid", [MarkdownBlock.paragraph("mermaid")]),
+    ("mermaid\n\nflowchart LR\n  A --> B", [.paragraph("mermaid"), .paragraph("flowchart LR\nA --> B")]),
+    ("Diagram:\nmermaid\nflowchart LR\n  A --> B", [.paragraph("Diagram:\nmermaid\nflowchart LR\nA --> B")]),
+    ("mermaid diagram:\nflowchart LR\n  A --> B", [.paragraph("mermaid diagram:\nflowchart LR\nA --> B")]),
+    ("Mermaid\nflowchart LR\n  A --> B", [.paragraph("Mermaid\nflowchart LR\nA --> B")]),
+    ("mermaid\nsequenceDiagram\n  Alice->>Bob: hi", [.paragraph("mermaid\nsequenceDiagram\nAlice->>Bob: hi")]),
+    ("mermaid\ngraphs are nice\nand so on", [.paragraph("mermaid\ngraphs are nice\nand so on")]),
+    ("mermaid\nflowcharts help", [.paragraph("mermaid\nflowcharts help")]),
+  ])
+  func aParagraphWithoutAMermaidLineThenAFlowchartHeaderStaysAParagraph(
+    markdown: String, expected: [MarkdownBlock]
+  ) {
+    #expect(MarkdownBlock.parse(markdown) == expected)
+  }
+
+  @Test func aMermaidParagraphInsideAListStaysAParagraph() {
+    #expect(
+      MarkdownBlock.parse("- mermaid\n  flowchart LR\n  A --> B") == [
+        .list(number: nil, items: [item("mermaid\nflowchart LR\nA --> B")])
+      ])
+  }
+
+  @Test func aMermaidParagraphInsideAQuoteStaysAParagraph() {
+    #expect(
+      MarkdownBlock.parse("> mermaid\n> flowchart LR\n>   A --> B") == [
+        .quote([.paragraph("mermaid\nflowchart LR\nA --> B")], source: "mermaid\nflowchart LR\n  A --> B")
+      ])
+  }
+
+  @Test func aMermaidParagraphInsideAQuoteWithLazyLinesStaysAParagraph() {
+    #expect(
+      MarkdownBlock.parse("> mermaid\nflowchart LR\n  A --> B") == [
+        .quote([.paragraph("mermaid\nflowchart LR\nA --> B")], source: "mermaid\nflowchart LR\nA --> B")
+      ])
+  }
 }

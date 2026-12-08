@@ -2,8 +2,12 @@ import AppKit
 import SwitchboardCore
 import os
 
+/// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it.
+typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) -> Void) -> Void
+
 /// Reads the visible rows of a Claude terminal and finds the block quotes and code blocks on them, for the
-/// views that draw over those blocks. It reads the screen only while a watcher is registered.
+/// views that draw over those blocks. It reads the screen after output while a watcher is registered. It finds
+/// the blocks, which reads the transcript, only while a watcher needs them for the rows on the screen.
 @MainActor
 final class TerminalScreen {
   static let refreshDelay: Duration = .milliseconds(100)
@@ -23,7 +27,10 @@ final class TerminalScreen {
   private let outputPending = OSAllocatedUnfairLock(initialState: false)
 
   private(set) var rows: [String] = []
+  /// The blocks on `rows`. Empty while no watcher needs the transcript's blocks for these rows.
   private(set) var blocks: [TerminalBlock] = []
+  /// Whether `blocks` holds the blocks of the current rows and sources.
+  private var matched = false
   private var sources = BlockSources(messages: [])
   private var refreshPending = false
   private var fetching = false
@@ -49,12 +56,13 @@ final class TerminalScreen {
       }
     }
     watchers[ObjectIdentifier(owner)] = Watcher(needsSources: needsSources, changed: changed)
-    if needsSources(rows) { fetchIfStale() }
+    matched = false
     refresh()
   }
 
   func unwatch(_ owner: AnyObject) {
     watchers[ObjectIdentifier(owner)] = nil
+    matched = false
     if watchers.isEmpty { host.terminal.setProcessOutputHandler(nil) }
   }
 
@@ -92,9 +100,9 @@ final class TerminalScreen {
     let screen = terminal.visibleRowsText(0..<terminal.terminalDimensions.rows)
     if screen != rows {
       rows = screen
-      rematch()
-      if needsSources { fetchIfStale() }
+      matched = false
     }
+    if !matched { rematch(fetch: true) }
     notify()
   }
 
@@ -104,7 +112,17 @@ final class TerminalScreen {
     for watcher in watchers.values { watcher.changed() }
   }
 
-  private func rematch() { blocks = TerminalBlocks.find(rows: rows, sources: sources) }
+  /// Finds the blocks only for rows that a watcher needs them for, and with `fetch` asks for the transcript too.
+  /// Matching every redraw of a streaming reply against the transcript would cost more than reading the screen.
+  private func rematch(fetch: Bool) {
+    if needsSources {
+      if fetch { fetchIfStale() }
+      blocks = TerminalBlocks.find(rows: rows, sources: sources)
+    } else {
+      blocks = []
+    }
+    matched = true
+  }
 
   /// Reads the transcript at most once per `fetchInterval`. A request inside the interval runs when the interval
   /// ends, and a request during a read runs one interval after that read. The transcript gets a reply's last
@@ -132,7 +150,7 @@ final class TerminalScreen {
       lastFetch = ContinuousClock.now
       if sources != self.sources {
         self.sources = sources
-        rematch()
+        rematch(fetch: false)
         notify()
       }
       if fetchRequested {

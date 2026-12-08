@@ -42,7 +42,13 @@ public struct BlockSources: Equatable, Sendable {
       case .quote: quotes.append(Keyed(text: block.text, key: TerminalBlocks.quoteKey(block.text)))
       case .code:
         let key = ClaudeScreen.squeezed(block.text)
-        if !key.isEmpty { codes.append(Keyed(text: block.text, key: key, language: block.language)) }
+        guard !key.isEmpty else { continue }
+        codes.append(Keyed(text: block.text, key: key, language: block.language))
+        // Claude Code 2.1.339 draws a fenced block's language on a row of its own above the code, and that row
+        // belongs to the block.
+        if let language = block.language {
+          codes.append(Keyed(text: block.text, key: ClaudeScreen.squeezed(language) + key, language: language))
+        }
       }
     }
     self.quotes = quotes
@@ -93,6 +99,15 @@ public enum TerminalBlocks {
       }
     }
     return found.sorted { $0.rows.lowerBound < $1.rows.lowerBound }
+  }
+
+  /// Whether a row of the screen starts a flowchart. A caller reads the transcript only for such a screen.
+  public static func mayHoldFlowchart(_ rows: [String]) -> Bool {
+    screenRows(rows).contains { row in
+      // Most rows fail on their first letter, before `isHeader` builds strings.
+      let start = row.drop { $0 == " " }
+      return (start.first == "f" || start.first == "g") && MermaidFlowchart.isHeader(start)
+    }
   }
 
   /// The copy text of a screen quote with no transcript match. `rows` are the quote's rows as the screen shows them.

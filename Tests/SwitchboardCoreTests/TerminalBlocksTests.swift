@@ -24,6 +24,18 @@ private enum Screen {
     row + String(repeating: " ", count: max(1, width - marker.count - row.count)) + marker
   }
 
+  /// A code block's rows: a 2-column margin, with each line wider than the pane wrapped onto more rows.
+  static func code(_ text: String) -> [String] {
+    text.split(separator: "\n", omittingEmptySubsequences: false).flatMap { line -> [String] in
+      var rest = Substring(line)
+      var rows: [String] = []
+      repeat {
+        rows.append("  " + rest.prefix(width - 2))
+        rest = rest.dropFirst(width - 2)
+      } while !rest.isEmpty
+      return rows
+    }
+  }
 }
 
 extension TerminalBlock {
@@ -31,8 +43,10 @@ extension TerminalBlock {
     TerminalBlock(kind: .quote, rows: rows, copyText: copyText)
   }
 
-  fileprivate static func code(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
-    TerminalBlock(kind: .code, rows: rows, copyText: copyText)
+  fileprivate static func code(
+    _ rows: ClosedRange<Int>, _ copyText: String, language: String? = nil, cut: Bool = false
+  ) -> TerminalBlock {
+    TerminalBlock(kind: .code, rows: rows, copyText: copyText, language: language, cut: cut)
   }
 }
 
@@ -111,7 +125,7 @@ private let exampleRows =
   @Test func sourceBlocksReturnsCodeAndQuotesInOrder() {
     #expect(
       MarkdownBlock.sourceBlocks(in: exampleMarkdown) == [
-        SourceBlock(kind: .code, text: greetCode),
+        SourceBlock(kind: .code, text: greetCode, language: "swift"),
         SourceBlock(kind: .quote, text: exampleQuote),
         SourceBlock(kind: .code, text: plainCode),
       ])
@@ -124,7 +138,7 @@ private let exampleRows =
 
   @Test func sourceBlocksFindsCodeNestedInAList() {
     let md = "1. Run:\n\n   ```sh\n   ls -la\n   echo hi\n   ```\n2. Done."
-    #expect(MarkdownBlock.sourceBlocks(in: md) == [SourceBlock(kind: .code, text: "ls -la\necho hi")])
+    #expect(MarkdownBlock.sourceBlocks(in: md) == [SourceBlock(kind: .code, text: "ls -la\necho hi", language: "sh")])
   }
 
   @Test func sourceBlocksFindsAnIndentedQuoteInAList() {
@@ -171,7 +185,7 @@ private let exampleRows =
   @Test func findReturnsEveryBlockOfTheExampleScreenInRowOrder() {
     #expect(
       TerminalBlocks.find(rows: exampleRows, messages: [exampleMarkdown]) == [
-        .code(2...5, greetCode),
+        .code(2...5, greetCode, language: "swift"),
         .quote(9...12, exampleQuote),
         .code(14...15, plainCode),
       ])
@@ -220,7 +234,8 @@ private let exampleRows =
 
   @Test func codeMatchesAcrossHardWrappedRows() {
     let rows = (["\(Screen.dot) Here is code:", ""] + greetRows + ["", "  Done."]).map(Screen.padded)
-    #expect(TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(2...5, greetCode)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(2...5, greetCode, language: "swift")])
   }
 
   @Test func codeNestedInAListMatches() {
@@ -296,12 +311,18 @@ private let exampleRows =
 
   @Test func codeCutByTheTopMatchesItsSuffix() {
     let rows = [greetRows[2], greetRows[3], "", "  And a quote:"]
-    #expect(TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(0...1, greetCode)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [
+        .code(0...1, greetCode, language: "swift", cut: true)
+      ])
   }
 
   @Test func codeCutByTheBottomMatchesItsPrefix() {
     let rows = ["\(Screen.dot) Here is code:", "", greetRows[0], greetRows[1]]
-    #expect(TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(2...3, greetCode)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [
+        .code(2...3, greetCode, language: "swift", cut: true)
+      ])
   }
 
   @Test func codePrefixAtTheTopDoesNotMatch() {
@@ -323,7 +344,7 @@ private let exampleRows =
     let rows12 = ["  abcdefghijkl", "", "  Next."]
     #expect(
       TerminalBlocks.find(rows: rows12, messages: ["```\nstart()\nabcdefghijkl\n```"]) == [
-        .code(0...0, "start()\nabcdefghijkl")
+        .code(0...0, "start()\nabcdefghijkl", cut: true)
       ])
     let rows11 = ["  abcdefghijk", "", "  Next."]
     #expect(TerminalBlocks.find(rows: rows11, messages: ["```\nstart()\nabcdefghijk\n```"]) == [])
@@ -339,7 +360,7 @@ private let exampleRows =
     let rows12 = ["\(Screen.dot) Text.", "", "  abcdefghijkl"]
     #expect(
       TerminalBlocks.find(rows: rows12, messages: ["```\nabcdefghijkl\nend()\n```"]) == [
-        .code(2...2, "abcdefghijkl\nend()")
+        .code(2...2, "abcdefghijkl\nend()", cut: true)
       ])
     let rows11 = ["\(Screen.dot) Text.", "", "  abcdefghijk"]
     #expect(TerminalBlocks.find(rows: rows11, messages: ["```\nabcdefghijk\nend()\n```"]) == [])
@@ -393,7 +414,10 @@ private let exampleRows =
 
   @Test func tmuxMarkerOnRowZeroDoesNotBreakACodeMatch() {
     let rows = [Screen.withMarker(greetRows[2]), greetRows[3], "", "  And a quote:"]
-    #expect(TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(0...1, greetCode)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [
+        .code(0...1, greetCode, language: "swift", cut: true)
+      ])
   }
 
   @Test func tmuxMarkerOnRowZeroDoesNotBreakAQuoteMatch() {
@@ -504,5 +528,179 @@ private let exampleRows =
     #expect(
       TerminalBlocks.screenQuoteText([Screen.quote("The low was"), Screen.quote("-5 degrees.")])
         == "The low was -5 degrees.")
+  }
+
+  // MARK: - sourceBlocks: fence languages
+
+  @Test(arguments: [
+    ("```swift\nlet x = 1\n```", "swift" as String?),
+    ("```swift title=x\nlet x = 1\n```", "swift"),
+    ("~~~mermaid\nflowchart LR\n  A --> B\n~~~", "mermaid"),
+    ("```\nlet x = 1\n```", nil),
+    ("text\n\n    indented code", nil),
+  ])
+  func sourceBlocksCarryTheFenceLanguage(markdown: String, language: String?) {
+    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.language) == [language])
+  }
+
+  @Test func aQuoteSourceBlockHasNoLanguage() {
+    #expect(MarkdownBlock.sourceBlocks(in: "> ```swift\n> x\n> ```").map(\.language) == [nil])
+  }
+
+  // MARK: - sourceBlocks: bare mermaid
+
+  @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
+  func sourceBlocksReadABareMermaidDiagramAsMermaidCode(diagram: String) {
+    #expect(
+      MarkdownBlock.sourceBlocks(in: "mermaid\n" + diagram) == [
+        SourceBlock(kind: .code, text: diagram, language: "mermaid")
+      ])
+  }
+
+  private static let mixedCodeBlocks: [String] = [
+    "mermaid\n" + MermaidFixtures.storage,
+    "mermaid\n" + MermaidFixtures.removal,
+    "```mermaid\n" + MermaidFixtures.storage + "\n```",
+    "```mermaid title=x\nflowchart LR\n  A --> B\n```",
+    ("mermaid\n" + MermaidFixtures.removal).replacingOccurrences(of: "\n", with: "\r\n"),
+    "  mermaid  \nflowchart LR\n  A --> B",
+    "mermaid\n  flowchart LR\n  A --> B",
+    "Intro:\n\nmermaid\nflowchart LR\n  A --> B\n\nOutro.",
+    "mermaid\nflowchart LR\n  subgraph one\n  end",
+    "mermaid\n" + MermaidFixtures.storage + "\n\n```mermaid\n" + MermaidFixtures.removal + "\n```",
+    "```swift\nlet x = 1\n```",
+  ]
+
+  @Test(arguments: mixedCodeBlocks)
+  func parseAndSourceBlocksAgreeOnEachCodeBlock(markdown: String) {
+    let parsed = MarkdownBlock.parse(markdown).compactMap { block -> [String?]? in
+      if case .code(let language, let text) = block { [language, text] } else { nil }
+    }
+    let sources = MarkdownBlock.sourceBlocks(in: markdown).filter { $0.kind == .code }.map { [$0.language, $0.text] }
+
+    #expect(!parsed.isEmpty)
+    #expect(parsed == sources)
+  }
+
+  @Test(arguments: [
+    "mermaid",
+    "mermaid\n\nflowchart LR\n  A --> B",
+    "Diagram:\nmermaid\nflowchart LR\n  A --> B",
+    "Mermaid\nflowchart LR\n  A --> B",
+    "mermaid\nsequenceDiagram\n  Alice->>Bob: hi",
+    "mermaid\ngraphs are nice",
+    "- mermaid\n  flowchart LR\n  A --> B",
+    "> mermaid\n> flowchart LR\n>   A --> B",
+    "> mermaid\nflowchart LR\n  A --> B",
+  ])
+  func sourceBlocksFindNoCodeWithoutATopLevelMermaidParagraph(markdown: String) {
+    #expect(!MarkdownBlock.sourceBlocks(in: markdown).contains { $0.kind == .code })
+  }
+
+  // MARK: - find: mermaid blocks
+
+  @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
+  func aWholeMermaidBlockOnTheScreenCarriesItsLanguage(diagram: String) {
+    let drawn = Screen.code(diagram)
+    let rows = ["\(Screen.dot) Here is the flow:", ""] + drawn + ["", "  That is all."]
+    let message = "Here is the flow:\n\n```mermaid\n\(diagram)\n```\n\nThat is all."
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(2...(1 + drawn.count), diagram, language: "mermaid")
+      ])
+  }
+
+  @Test func theRemovalDiagramWrapsOnANinetyColumnPane() {
+    #expect(Screen.code(MermaidFixtures.removal).count > MermaidFixtures.removal.split(separator: "\n").count)
+  }
+
+  @Test func aMermaidBlockCutByTheBottomIsCut() {
+    let rows = ["\(Screen.dot) Flow:", ""] + Screen.code(MermaidFixtures.removal).prefix(4)
+    let message = "Flow:\n\n```mermaid\n\(MermaidFixtures.removal)\n```"
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(2...5, MermaidFixtures.removal, language: "mermaid", cut: true)
+      ])
+  }
+
+  @Test func aMermaidBlockCutByTheTopIsCut() {
+    let rows = Array(Screen.code(MermaidFixtures.removal).suffix(3)) + ["", "  Done."]
+    let message = "Flow:\n\n```mermaid\n\(MermaidFixtures.removal)\n```\n\nDone."
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(0...2, MermaidFixtures.removal, language: "mermaid", cut: true)
+      ])
+  }
+
+  /// The rows that Claude Code 2.1.339 drew in a 100-column tmux pane for a fenced Mermaid block, as
+  /// `tmux capture-pane` printed them without colors. Claude Code draws the fence's language on its own dim row.
+  private static let fencedRows = [
+    "",
+    "\(Screen.dot) mermaid",
+    "  flowchart LR",
+    "    Editor[Cohort editor<br/>people list]:::y --> CH[(ClickHouse)]:::g",
+    "    Insights[Insights & queries]:::y --> CH",
+    "    classDef y fill:#f9bd2b,stroke:#f9bd2b,color:#000;",
+    "",
+    "✻ Crunched for 1s · done 11:27 AM",
+  ]
+
+  private static let fencedDiagram = """
+    flowchart LR
+      Editor[Cohort editor<br/>people list]:::y --> CH[(ClickHouse)]:::g
+      Insights[Insights & queries]:::y --> CH
+      classDef y fill:#f9bd2b,stroke:#f9bd2b,color:#000;
+    """
+
+  @Test func aCodeBlockUnderItsLanguageRowTakesThatRow() {
+    let message = "```mermaid\n\(Self.fencedDiagram)\n```"
+
+    #expect(
+      TerminalBlocks.find(rows: Self.fencedRows, messages: [message]) == [
+        .code(1...5, Self.fencedDiagram, language: "mermaid")
+      ])
+  }
+
+  @Test func aRowAboveTheCodeThatNamesAnotherLanguageMatchesNothing() {
+    var rows = Self.fencedRows
+    rows[1] = "\(Screen.dot) swift"
+    let message = "```mermaid\n\(Self.fencedDiagram)\n```"
+
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]).isEmpty)
+  }
+
+  /// Claude Code 2.1.339 drew a paragraph of a `mermaid` line and a diagram the same way, but without the dim
+  /// style on `mermaid`.
+  @Test func aBareMermaidParagraphMatchesWithItsMermaidRow() {
+    let rows = [
+      "",
+      "\(Screen.dot) mermaid",
+      "  flowchart TD",
+      "    A[Click Remove]:::y --> B{ClickHouse delete}",
+      "    B -- refused, busy --> R[503: try again<br/>nothing changed]:::b",
+      "    classDef b fill:#1d4aff,stroke:#1d4aff,color:#fff",
+      "",
+    ]
+    let diagram = """
+      flowchart TD
+        A[Click Remove]:::y --> B{ClickHouse delete}
+        B -- refused, busy --> R[503: try again<br/>nothing changed]:::b
+        classDef b fill:#1d4aff,stroke:#1d4aff,color:#fff
+      """
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: ["mermaid\n\(diagram)"]) == [
+        .code(1...5, diagram, language: "mermaid")
+      ])
+  }
+
+  @Test func onlyARowThatStartsAFlowchartMayHoldOne() {
+    #expect(TerminalBlocks.mayHoldFlowchart(["", "  flowchart LR", "  A --> B"]))
+    #expect(TerminalBlocks.mayHoldFlowchart(["\(Screen.dot) graph TD;"]))
+    #expect(TerminalBlocks.mayHoldFlowchart([Screen.withMarker("  flowchart TD")]))
+    #expect(!TerminalBlocks.mayHoldFlowchart(["  The flowchart LR shows", "  graphs", "  flowcharts LR"]))
   }
 }

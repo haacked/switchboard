@@ -52,11 +52,11 @@ struct TerminalPane: NSViewRepresentable {
     view.acceptsDrops = acceptsDrops
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
-    view.showCopyButtons(loadBlockSources)
+    view.showBlockOverlays(loadBlockSources)
   }
 
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
-    view.showCopyButtons(nil)
+    view.showBlockOverlays(nil)
     view.stopWakeMonitor()
     view.terminal.terminate()
   }
@@ -228,22 +228,32 @@ final class PaddedTerminalView: NSView {
   }
 
   private(set) var copyOverlay: TerminalCopyOverlay?
+  private(set) var diagramOverlay: TerminalDiagramOverlay?
   private var screen: TerminalScreen?
 
-  /// Starts the copy button over quotes and code blocks with `loadBlockSources`, or stops it when that is nil. A
-  /// running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
-  func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
+  /// Starts the copy button over quotes and code blocks, and the diagrams over Mermaid code blocks, with
+  /// `loadBlockSources`. Stops both when it is nil. Running overlays keep the loader they started with, because
+  /// SwiftUI passes a new closure on every update.
+  func showBlockOverlays(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
       guard screen == nil else { return }
       let screen = TerminalScreen(host: self, loadBlockSources: loadBlockSources)
       self.screen = screen
+      diagramOverlay = TerminalDiagramOverlay(host: self, screen: screen)
       copyOverlay = TerminalCopyOverlay(host: self, screen: screen)
     } else {
       copyOverlay?.stop()
       copyOverlay = nil
+      diagramOverlay?.stop()
+      diagramOverlay = nil
       screen?.stop()
       screen = nil
     }
+  }
+
+  /// Adds a view over the terminal and under the copy button.
+  func addCover(_ view: NSView) {
+    addSubview(view, positioned: .above, relativeTo: holder)
   }
 
   private func focusIfAsked() {

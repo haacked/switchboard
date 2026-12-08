@@ -96,12 +96,13 @@ private struct MarkdownBlocksView: View {
         }
       }
       .padding(.leading, 6)
-    case .code(_, let text):
-      ScrollView(.horizontal) {
-        Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
+    case .code(let language, let text):
+      if let diagram = MermaidDiagram.make(language: language, source: text) {
+        ScrollView(.horizontal) { MermaidDiagramView(diagram: diagram) }
+          .frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        codeBlock(text)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
     case .quote(let blocks, let alert, let source):
       MarkdownQuoteView(blocks: blocks, alert: alert, source: source)
     case .table(let header, let alignments, let rows):
@@ -142,6 +143,14 @@ private struct MarkdownBlocksView: View {
       .font(.callout)
       .foregroundStyle(.secondary)
     }
+  }
+
+  private static func codeBlock(_ text: String) -> some View {
+    ScrollView(.horizontal) {
+      Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
   }
 
   private static let headingFonts: [Font] = [

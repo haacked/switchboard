@@ -2,9 +2,6 @@ import AppKit
 import SwiftTerm
 import SwitchboardCore
 
-/// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it.
-typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) -> Void) -> Void
-
 /// Shows a copy button at the top right of the block quote or code block under the pointer in a Claude terminal.
 /// It owns the padded view's tracking area, so the terminal's own mouse events do not reach it.
 @MainActor

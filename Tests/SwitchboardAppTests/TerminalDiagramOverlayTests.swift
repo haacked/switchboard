@@ -1,0 +1,73 @@
+import AppKit
+import SwiftTerm
+import Testing
+
+@testable import SwitchboardApp
+@testable import SwitchboardCore
+
+private let diagram = """
+  flowchart LR
+    Editor[Cohort editor<br/>people list]:::y --> CH[(ClickHouse)]:::g
+    classDef y fill:#f9bd2b,stroke:#f9bd2b,color:#000;
+  """
+
+/// A message's first rows as Claude Code 2.1.339 draws a fenced Mermaid block, from row 1 down.
+private let rows = ["", "⏺ mermaid"] + diagram.split(separator: "\n").map { "  \($0)" } + ["", "  After."]
+
+@MainActor
+@Suite struct TerminalDiagramOverlayTests {
+  private func pane(sources: [String]) async throws -> (PaddedTerminalView, [NSView]) {
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+    let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+    window.contentView = view
+    view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    view.showBlockOverlays { done in done(BlockSources(messages: sources)) }
+    let terminal = view.terminal
+    let rowCount = terminal.terminalDimensions.rows
+    terminal.feed(text: rows.joined(separator: "\r\n"))
+    for _ in 0..<200 where !terminal.visibleRowsText(0..<rowCount).contains(where: { $0.contains("After.") }) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    // Only output from the pane's process calls the output handler. A feed does not call it, so a resize reads
+    // the screen instead.
+    view.resizeSubviews(withOldSize: view.bounds.size)
+    for _ in 0..<300 where !view.subviews.contains(where: { $0 is TerminalDiagramCover }) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    return (view, view.subviews.filter { $0 is TerminalDiagramCover })
+  }
+
+  @Test func coversAMermaidBlockAndItsLanguageRowUnderTheCopyButton() async throws {
+    let (view, covers) = try await pane(sources: ["```mermaid\n\(diagram)\n```"])
+    defer { view.showBlockOverlays(nil) }
+    let cover = try #require(covers.first)
+    let terminal = view.terminal
+    let cellHeight = terminal.getOptimalFrameSize().height / CGFloat(terminal.terminalDimensions.rows)
+    let top = terminal.convert(NSPoint(x: 0, y: terminal.bounds.height - 1 * cellHeight), to: view).y
+    let bottom = terminal.convert(NSPoint(x: 0, y: terminal.bounds.height - 5 * cellHeight), to: view).y
+
+    #expect(covers.count == 1)
+    #expect(abs(cover.frame.maxY - top) < 0.5)
+    #expect(abs(cover.frame.minY - bottom) < 0.5)
+    let button = try #require(view.copyOverlay?.button)
+    #expect(view.subviews.firstIndex(of: button)! > view.subviews.firstIndex(of: cover)!)
+  }
+
+  @Test func aBlockThatIsNotADiagramKeepsItsText() async throws {
+    let (view, covers) = try await pane(sources: ["```text\n\(diagram)\n```"])
+    defer { view.showBlockOverlays(nil) }
+
+    #expect(covers.isEmpty)
+  }
+
+  @Test func stoppingRemovesTheCovers() async throws {
+    let (view, covers) = try await pane(sources: ["```mermaid\n\(diagram)\n```"])
+    try #require(!covers.isEmpty)
+
+    view.showBlockOverlays(nil)
+
+    #expect(!view.subviews.contains { $0 is TerminalDiagramCover })
+  }
+
+}

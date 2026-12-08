@@ -200,6 +200,7 @@ public enum MarkdownBlock: Equatable, Sendable {
   }
 
   private static func block(_ node: Node, depth: Int, lines: [Substring]) -> MarkdownBlock? {
+    if let code = code(node, lines: lines) { return .code(language: code.language, text: code.text) }
     switch kind(node) {
     case "paragraph":
       return textBlock(inlines(node))
@@ -213,8 +214,6 @@ public enum MarkdownBlock: Equatable, Sendable {
           blocks: blocks(of: item, depth: depth + 1, lines: lines))
       }
       return .list(number: number, items: items)
-    case "code_block":
-      return .code(language: fenceLanguage(node), text: codeText(node))
     case "block_quote":
       let blocks = blocks(of: node, depth: depth + 1, lines: lines)
       let source = quoteSource(node, lines: lines) ?? ""
@@ -365,9 +364,11 @@ extension MarkdownBlock {
     func walk(_ parent: Node, depth: Int) {
       guard depth <= maxDepth else { return }
       for node in children(parent) {
+        if let code = code(node, lines: lines) {
+          found.append(SourceBlock(kind: .code, text: code.text, language: code.language))
+          continue
+        }
         switch kind(node) {
-        case "code_block":
-          found.append(SourceBlock(kind: .code, text: codeText(node), language: fenceLanguage(node)))
         case "block_quote":
           if let text = quoteSource(node, lines: lines) { found.append(SourceBlock(kind: .quote, text: text)) }
         default:
@@ -377,6 +378,33 @@ extension MarkdownBlock {
     }
     withDocument(markdown, options: CMARK_OPT_SOURCEPOS) { walk($0, depth: 0) }
     return found
+  }
+
+  /// The language and text of a code block, or of a paragraph that holds a bare Mermaid diagram. `parse` and
+  /// `sourceBlocks` both read code through this, so the Inbox and the terminal agree on what is code.
+  fileprivate static func code(_ node: Node, lines: [Substring]) -> (language: String?, text: String)? {
+    switch kind(node) {
+    case "code_block": return (fenceLanguage(node), codeText(node))
+    case "paragraph": return bareMermaid(node, lines: lines).map { (MermaidFlowchart.language, $0) }
+    default: return nil
+    }
+  }
+
+  /// The diagram of a top-level paragraph whose first line is `mermaid` and whose second line is a flowchart
+  /// header, as text copied from Claude Code's drawing of a Mermaid code block shows it. The lines lose their
+  /// common indent. Nil for any other paragraph.
+  fileprivate static func bareMermaid(_ node: Node, lines: [Substring]) -> String? {
+    guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT else { return nil }
+    let first = Int(cmark_node_get_start_line(node)) - 1
+    let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
+    guard first >= 0, first < last, MermaidFlowchart.isHeader(lines[first + 1]) else { return nil }
+    let column = Int(cmark_node_get_start_column(node)) - 1
+    let head = String(decoding: lines[first].utf8.dropFirst(max(column, 0)), as: UTF8.self)
+    guard head.trimmingCharacters(in: .whitespaces) == "mermaid" else { return nil }
+    let body = lines[(first + 1)...last]
+    let indent =
+      body.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
+    return body.map { $0.dropFirst(min(indent, $0.count)) }.joined(separator: "\n")
   }
 
   /// The lines of `markdown`, in the order cmark-gfm numbers them from 1.
