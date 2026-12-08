@@ -221,6 +221,9 @@ public enum ClaudeScreen {
 
   static func isRule(_ line: String) -> Bool { line.range(of: "^─{10,}$", options: .regularExpression) != nil }
 
+  /// Whether the line is a rule of the prompt box. Such a rule can carry a
+  /// label, as a branched session's does. `isRule` accepts no label, because
+  /// the dialog and card matchers use it to find where a dialog starts.
   static func isBoxRule(_ line: String) -> Bool {
     line.range(of: "^(─{10,}|─+ .+ ─+)$", options: .regularExpression) != nil
   }
