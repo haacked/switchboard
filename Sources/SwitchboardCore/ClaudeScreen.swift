@@ -145,19 +145,21 @@ public enum ClaudeScreen {
   /// Whether Claude Code's prompt box holds no typed text, read from a
   /// screen that `capture-pane -e -J` captured with its colors. The box is
   /// the lines from a line that starts with ❯ and a no-break space down to
-  /// the next rule, below the last rule that such a line follows. Either
-  /// rule can carry a label, as a branched session's "Branched session
-  /// (Branch)" does. A past prompt and a menu item put a plain space after
-  /// their ❯. Claude Code draws its placeholder and its prompt suggestion
-  /// dim (SGR 2), so dim text does not count as typed. A draft can start on
-  /// a later line of the box. Without a box, as while a dialog or a menu
-  /// shows, the answer is false.
+  /// the next full-width rule. The line above the box is its top rule, which
+  /// can carry a label, as a branched session's "Branched session (Branch)"
+  /// does. A past prompt and a menu item put a plain space after their ❯.
+  /// Claude Code draws its placeholder and its prompt suggestion dim (SGR 2),
+  /// so dim text does not count as typed. A draft can start on a later line
+  /// of the box. Without a box, as while a dialog or a menu shows, the
+  /// answer is false.
   public static func promptIsEmpty(_ coloredScreen: String) -> Bool {
     let lines = styledLines(coloredScreen)
     let plain = lines.map { String($0.map(\.char)) }
     guard
-      let top = plain.indices.dropLast().last(where: { plain[$0 + 1].hasPrefix("❯\u{A0}") && isBoxRule(plain[$0]) }),
-      let bottom = plain[(top + 1)...].firstIndex(where: isBoxRule)
+      let top = plain.indices.dropLast().last(where: {
+        plain[$0 + 1].hasPrefix("❯\u{A0}") && isLabeledRule(plain[$0])
+      }),
+      let bottom = plain[(top + 1)...].firstIndex(where: isRule)
     else { return false }
     let box = lines[(top + 1)..<bottom].joined().dropFirst()
     return box.allSatisfy { $0.dim || $0.char.isWhitespace }
@@ -221,12 +223,11 @@ public enum ClaudeScreen {
 
   static func isRule(_ line: String) -> Bool { line.range(of: "^─{10,}$", options: .regularExpression) != nil }
 
-  /// Whether the line is a rule of the prompt box. Such a rule can carry a
-  /// label, as a branched session's does. `isRule` accepts no label, because
-  /// the dialog and card matchers use it to find where a dialog starts.
-  static func isBoxRule(_ line: String) -> Bool {
-    line.range(of: "^(─+ .+ ─+|(\\S[^─]* )?─{10,}( [^─]*\\S)?)$", options: .regularExpression) != nil
-  }
+  /// Whether the line starts or ends with a rule character, as a rule with a
+  /// label of any length at any position does. The bottom rule of the prompt
+  /// box uses `isRule` instead, because a draft line can end in rule
+  /// characters too.
+  static func isLabeledRule(_ line: String) -> Bool { line.first == "─" || line.last == "─" }
 
   static func isDashedRule(_ line: String) -> Bool { line.range(of: "^╌{10,}$", options: .regularExpression) != nil }
 }

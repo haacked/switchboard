@@ -74,12 +74,13 @@ private func link(_ text: String, bel: Bool) -> String {
     "── fix-cache " + String(repeating: "─", count: 60),
     "fix-cache " + String(repeating: "─", count: 60),
     String(repeating: "─", count: 60) + " fix-cache",
+    "release-candidate-verification " + String(repeating: "─", count: 9),
+    "release─qa " + String(repeating: "─", count: 40),
   ])
-  func aBoxBetweenLabeledRulesIsEmpty(_ rule: String) throws {
+  func aBoxUnderARuleLabeledAnywhereIsEmpty(_ rule: String) throws {
     var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
     let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
     lines[box - 1] = rule
-    lines[box + 1] = rule
 
     #expect(ClaudeScreen.promptIsEmpty(lines.joined(separator: "\n")))
   }
@@ -145,6 +146,10 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
   func aDraftUnderALabeledRuleIsNotEmpty(_ label: String) throws {
     #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)half a thought", ruleEnd: label)))
   }
+
+  @Test func aDraftThatEndsInRuleCharactersIsNotEmpty() throws {
+    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)draft " + String(repeating: "─", count: 32))))
+  }
 }
 
 /// Without a box that shows no typed character, the guard answers not empty.
@@ -194,7 +199,7 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
   @Test func aLabelWithoutARuleIsNotEmpty() throws {
     var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
     let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
-    lines[box - 1] = "Branched session (Branch) ─"
+    lines[box - 1] = "Branched session (Branch)"
 
     #expect(!ClaudeScreen.promptIsEmpty(lines.joined(separator: "\n")))
   }
