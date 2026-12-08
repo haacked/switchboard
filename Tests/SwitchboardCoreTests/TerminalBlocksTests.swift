@@ -185,7 +185,7 @@ private let exampleRows =
   @Test func findReturnsEveryBlockOfTheExampleScreenInRowOrder() {
     #expect(
       TerminalBlocks.find(rows: exampleRows, messages: [exampleMarkdown]) == [
-        .code(2...5, greetCode, language: "swift"),
+        .code(2...5, greetCode, language: "swift", cut: true),
         .quote(9...12, exampleQuote),
         .code(14...15, plainCode),
       ])
@@ -235,7 +235,9 @@ private let exampleRows =
   @Test func codeMatchesAcrossHardWrappedRows() {
     let rows = (["\(Screen.dot) Here is code:", ""] + greetRows + ["", "  Done."]).map(Screen.padded)
     #expect(
-      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [.code(2...5, greetCode, language: "swift")])
+      TerminalBlocks.find(rows: rows, messages: [exampleMarkdown]) == [
+        .code(2...5, greetCode, language: "swift", cut: true)
+      ])
   }
 
   @Test func codeNestedInAListMatches() {
@@ -601,7 +603,7 @@ private let exampleRows =
 
   @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
   func aWholeMermaidBlockOnTheScreenCarriesItsLanguage(diagram: String) {
-    let drawn = Screen.code(diagram)
+    let drawn = ["  mermaid"] + Screen.code(diagram)
     let rows = ["\(Screen.dot) Here is the flow:", ""] + drawn + ["", "  That is all."]
     let message = "Here is the flow:\n\n```mermaid\n\(diagram)\n```\n\nThat is all."
 
@@ -727,5 +729,34 @@ private let exampleRows =
     #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.cut) == [true])
     #expect(
       TerminalBlocks.find(rows: ["  text"] + rows, messages: [message]) == [.code(0...2, source, language: "text")])
+  }
+
+  @Test func aLabeledBlockWithoutItsLanguageRowIsCutWhereverItStarts() {
+    let source = "flowchart LR\n  A --> B"
+    // The `text` block's first line is blank, so a screen that starts on that line shows the code under a blank row.
+    let message = "```mermaid\n\(source)\n```\n\n```text\n\n\(source)\n```"
+    let rows = [""] + Screen.code(source) + ["", "  Done."]
+
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.cut) == [true])
+  }
+
+  @Test func allOfABlocksCodeWinsOverTheEndOfALongerBlock() {
+    let message = "```sh\necho setup\necho finished!\n```\n\n```sh\necho finished!\n```"
+    let rows = ["  echo finished!", "", "  Done."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(0...0, "echo finished!", language: "sh", cut: true)
+      ])
+  }
+
+  @Test func aRowWithSpacesInsideItIsNotALanguageRow() {
+    let message = "```sh\n./build.sh\n```\n\n```\ns h\n./build.sh\n```"
+    let rows = ["\(Screen.dot) sh", "  ./build.sh", "", "  s h", "  ./build.sh", "", "  Done."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(0...1, "./build.sh", language: "sh"), .code(3...4, "s h\n./build.sh"),
+      ])
   }
 }

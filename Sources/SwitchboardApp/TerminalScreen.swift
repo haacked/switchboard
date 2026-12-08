@@ -2,8 +2,9 @@ import AppKit
 import SwitchboardCore
 import os
 
-/// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it.
-typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) -> Void) -> Void
+/// Reads the blocks of the session's recent assistant messages off the main thread and calls back on it. The
+/// callback gets nil when the read failed.
+typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources?) -> Void) -> Void
 
 /// Reads the visible rows of a Claude terminal and finds the block quotes and code blocks on them, for the
 /// views that draw over those blocks. It reads the screen after output while a watcher is registered. It finds
@@ -152,7 +153,8 @@ final class TerminalScreen {
       guard let self else { return }
       fetching = false
       lastFetch = ContinuousClock.now
-      if sources != self.sources {
+      // A failed read keeps the blocks of the last read that worked.
+      if let sources, sources != self.sources {
         self.sources = sources
         rematch(fetch: false)
         notify()

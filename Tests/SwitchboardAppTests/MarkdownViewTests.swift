@@ -117,6 +117,12 @@ import Testing
     #expect(CGRect(x: 0, y: 0, width: 40, height: 6).insetBy(dx: -0.01, dy: -0.01).contains(bounds))
   }
 
+  @MainActor @Test func anArrowheadOnASegmentShorterThanItselfKeepsItsSizeAndDirection() {
+    let head = MermaidDiagramView.arrowhead(at: CGPoint(x: 10, y: 0), from: CGPoint(x: 7, y: 0), length: 8)
+
+    #expect(head.boundingRect.insetBy(dx: -0.01, dy: -0.01).contains(CGRect(x: 2, y: -4.4, width: 8, height: 8.8)))
+  }
+
   @MainActor @Test func onlyAMermaidCodeBlockMakesADiagram() {
     #expect(MermaidDiagram.make(language: "text", source: "flowchart LR\n  A --> B") == nil)
     #expect(MermaidDiagram.make(language: nil, source: "flowchart LR\n  A --> B") == nil)

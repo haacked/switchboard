@@ -236,6 +236,44 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
     #expect(leftToRight("  A -. go .-> B") == leftToRight("  A -.->|go| B"))
   }
 
+  @Test(arguments: [
+    (#"A -- "run --force" --> B"#, "A -->|run --force| B"), (#"A == "a == b" ==> B"#, "A ==>|a == b| B"),
+    (#"A -. "x .- y" .-> B"#, "A -.->|x .- y| B"), (#"A --"quoted"--> B"#, "A -->|quoted| B"),
+    ("A -- re-try --> B", "A -->|re-try| B"), ("A -- o text --> B", "A -->|o text| B"),
+    ("A -- x --> B", "A -->|x| B"), ("A--text-->B", "A -->|text| B"), ("A -- text --- B", "A ---|text| B"),
+    ("A <-- text --> B", "A <-->|text| B"), ("A -. text -.-> B", "A -.->|text| B"),
+  ])
+  func aLabelBeforeTheArrowReadsAsTheSameLabelInPipes(text: String, piped: String) throws {
+    let chart = try #require(leftToRight(text))
+
+    #expect(chart == leftToRight(piped))
+    #expect(chart.edges.first?.label != nil)
+  }
+
+  @Test func aNodeWhoseIDStartsWithAnEndMarkNeedsASpaceAfterTheLink() throws {
+    #expect(ends(try #require(leftToRight("A --- oB --> C"))) == [["A", "oB"], ["oB", "C"]])
+    #expect(leftToRight("A---oB --> C") == nil)
+  }
+
+  @Test func aClassDefinitionReadsItsPropertyNamesInAnyCase() throws {
+    let chart = try #require(leftToRight("  A:::k\n  classDef k FILL:#f00,Stroke:#00f"))
+
+    #expect(node(chart, "A")?.style == Chart.Style(fill: rgb(255, 0, 0), stroke: rgb(0, 0, 255)))
+  }
+
+  @Test(arguments: [
+    "classDef y fill:#f00", "class A,B hot", "subgraph one", "end", "style A fill:red", "A", "A --> B", "A[x]",
+    "A:::hot", "A & B --> C", "A --o B", "A[/lean/]", "A@{ shape: rect }", "A; B", "  B -- go --> C",
+  ])
+  func aLineThatStartsAsAStatementStartsDoes(line: String) {
+    #expect(Chart.startsStatement(line))
+  }
+
+  @Test(arguments: ["That is all.", "Done.", "Note: see above", "", "- item", "A, B and C", "2 nodes", "# Title"])
+  func aLineOfProseDoesNotStartAStatement(line: String) {
+    #expect(!Chart.startsStatement(line))
+  }
+
   @Test func anArrowAtBothEndsReadsBothArrows() throws {
     let edge = try #require(leftToRight("  A <--> B")?.edges.first)
 
@@ -437,6 +475,23 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
     "MD(\"`*x*`\") --> CH",
     "Editor -- \"`**x**`\" --> CH",
     "Editor -->|\"`**x**`\"| CH",
+    "Editor---oCH-->PG",
+    "Editor---xCH",
+    "Editor===oCH",
+    "Editor-.-oCH",
+    "Editor -- box--> CH",
+    "Editor -- a -- b --> CH",
+    "Editor -- run --force --> CH",
+    "Editor -- --> CH",
+    "Editor -- say \"hi\" --> CH",
+    "Editor -- \"a\" b --> CH",
+    "MD[ \"`**Required**`\" ]",
+    "Q[say \"hi\"]",
+    "classDef bad FILL:red",
+    "classDef bad Stroke:blue",
+    "classDef bad fill:",
+    "classDef bad fill:#+12345",
+    "classDef bad color:#-fff",
   ])
   func anUnsupportedStatementMakesTheWholeChartFallBack(statement: String) throws {
     try #require(Chart.parse(MermaidFixtures.storage) != nil)

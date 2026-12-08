@@ -21,9 +21,10 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
 
 @MainActor
 @Suite struct TerminalDiagramOverlayTests {
-  /// `sources` gives the assistant messages for each transcript read, which `loads` has counted.
+  /// `sources` gives the assistant messages for each transcript read, which `loads` has counted, or nil for a
+  /// read that fails.
   private func pane(
-    rows: [String] = mermaidRows, loads: Counter = Counter(), sources: @escaping @MainActor (Int) -> [String]
+    rows: [String] = mermaidRows, loads: Counter = Counter(), sources: @escaping @MainActor (Int) -> [String]?
   ) async throws -> (PaddedTerminalView, [NSView]) {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
@@ -32,7 +33,7 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
     view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     view.showBlockOverlays { done in
       loads.increment()
-      done(BlockSources(messages: sources(loads.value)))
+      done(sources(loads.value).map(BlockSources.init(messages:)))
     }
     let terminal = view.terminal
     let rowCount = terminal.terminalDimensions.rows
@@ -128,6 +129,19 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
 
     #expect(covers(in: view).count == 1)
     #expect(loads.value >= 2)
+  }
+
+  @Test func aTranscriptReadThatFailsKeepsTheCover() async throws {
+    let loads = Counter()
+    let (view, shown) = try await pane(loads: loads) { read in read == 1 ? ["```mermaid\n\(diagram)\n```"] : nil }
+    defer { view.showBlockOverlays(nil) }
+    try #require(!shown.isEmpty)
+
+    try await wait(seconds: 3 * Double(TerminalScreen.fetchInterval.components.seconds)) { loads.value >= 2 }
+    try await Task.sleep(for: TerminalScreen.refreshDelay * 3)
+
+    #expect(loads.value >= 2)
+    #expect(covers(in: view).count == 1)
   }
 
   @Test func aSettledScreenStopsReadingTheTranscript() async throws {

@@ -18,7 +18,8 @@ public struct TerminalBlock: Equatable, Sendable {
   public var copyText: String
   /// A code block's fence language, or nil.
   public var language: String? = nil
-  /// True when the top or bottom edge of the screen cuts a code block, so its rows show only part of it.
+  /// True when the rows show only part of what Claude Code drew for a code block: the top or bottom edge of
+  /// the screen cuts it, or the rows lack the row that shows its language.
   public var cut = false
 }
 
@@ -29,8 +30,8 @@ public struct BlockSources: Equatable, Sendable {
     var text: String
     var key: String
     var language: String? = nil
-    /// The key of the language row that `key` starts with, or nil when `key` holds only the code.
-    var languageRow: String? = nil
+    /// Whether `key` starts with the row that shows `language`.
+    var hasLanguageRow = false
   }
   var quotes: [Keyed]
   var codes: [Keyed]
@@ -49,8 +50,9 @@ public struct BlockSources: Equatable, Sendable {
         // Claude Code 2.1.339 draws a fenced block's language on a row of its own above the code, and that row
         // belongs to the block.
         if let language = block.language {
-          let row = ClaudeScreen.squeezed(language)
-          codes.append(Keyed(text: block.text, key: row + key, language: language, languageRow: row))
+          codes.append(
+            Keyed(
+              text: block.text, key: ClaudeScreen.squeezed(language) + key, language: language, hasLanguageRow: true))
         }
       }
     }
@@ -91,7 +93,7 @@ public enum TerminalBlocks {
     let keys = rows.map(ClaudeScreen.squeezed)
     var start = 0
     while start < rows.count {
-      if let match = matchCode(at: start, keys: keys, taken: taken, codes: sources.codes) {
+      if let match = matchCode(at: start, rows: rows, keys: keys, taken: taken, codes: sources.codes) {
         found.append(
           TerminalBlock(
             kind: .code, rows: match.rows, copyText: match.code.text, language: match.code.language,
@@ -200,20 +202,21 @@ public enum TerminalBlocks {
   /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
   /// above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the top of
   /// the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
-  /// shows the block's start. A block with a language that starts at row 0 without its language row is also cut,
-  /// because that row may be above the screen, where it would name another block with the same code.
+  /// shows the block's start. A block with a language is whole only under a row that shows that language and
+  /// nothing else. Without that row, another block with the same code may be the one that the rows show.
   private static func matchCode(
-    at start: Int, keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
+    at start: Int, rows: [String], keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
   ) -> (rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)? {
     guard !taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
     let last = keys.count - 1
     func endsBlock(_ row: Int) -> Bool { !keys[row].isEmpty && (row == last || keys[row + 1].isEmpty) }
 
-    var candidates: [(rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)] = []
+    // A candidate's rank is 2 for a whole block, 1 for all of a block's code without its language row, and 0
+    // for a part of a block.
+    var candidates: [(rows: ClosedRange<Int>, code: BlockSources.Keyed, rank: Int)] = []
+    let firstRow = rows[start].trimmingCharacters(in: .whitespaces)
     for code in codes {
-      // The language has a row of its own. A first row that holds more is the code of another block.
-      if let languageRow = code.languageRow, keys[start] != languageRow { continue }
-      let missesLanguageRow = start == 0 && code.language != nil && code.languageRow == nil
+      if code.hasLanguageRow, firstRow != code.language { continue }
       var shown = ""
       for row in start...last {
         if taken[row] { break }
@@ -222,22 +225,21 @@ public enum TerminalBlocks {
         let prefix = code.key.hasPrefix(shown)
         if !prefix, start != 0 || shown.utf8.count > code.key.utf8.count { break }
         if shown == code.key, endsBlock(row) {
-          candidates.append((start...row, code, !missesLanguageRow))
+          candidates.append((start...row, code, code.language == nil || code.hasLanguageRow ? 2 : 1))
           break
         }
         if start == 0, shown.count >= minimumPartial, code.key.hasSuffix(shown), endsBlock(row) {
-          candidates.append((start...row, code, false))
+          candidates.append((start...row, code, 0))
         }
         if row == last, prefix, shown.count >= minimumPartial {
-          candidates.append((start...row, code, false))
+          candidates.append((start...row, code, 0))
         }
       }
     }
-    // A longer block that starts with a shorter block's text is the one the rows show.
-    let wholes = candidates.filter(\.whole)
-    guard let best = (wholes.isEmpty ? candidates : wholes).max(by: { $0.rows.count < $1.rows.count }) else {
-      return nil
+    // Among candidates of one rank, a longer block that starts with a shorter block's text is the one the rows
+    // show.
+    return candidates.max { ($0.rank, $0.rows.count) < ($1.rank, $1.rows.count) }.map {
+      ($0.rows, $0.code, $0.rank == 2)
     }
-    return best
   }
 }

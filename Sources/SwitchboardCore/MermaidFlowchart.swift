@@ -107,12 +107,30 @@ public struct MermaidFlowchart: Equatable, Sendable {
     return parser.finish()
   }
 
-  /// Whether each statement of `line` reads on its own as a flowchart statement, such as an edge or a
-  /// `classDef`.
-  static func isStatement(_ line: some StringProtocol) -> Bool {
-    var parser = Parser()
-    guard let found = statements(line.trimmingCharacters(in: .whitespaces)), !found.isEmpty else { return false }
-    return found.allSatisfy { parser.read($0) }
+  /// Whether `line` starts as a flowchart statement starts: with a statement's keyword, or with a node ID that
+  /// ends the line or comes before a shape, a class, a link, `&`, or `;`. The statement may be outside the
+  /// subset. A line of prose starts with a word that comes before another word or before punctuation.
+  static func startsStatement(_ line: some StringProtocol) -> Bool {
+    var rest = line.trimmingCharacters(in: .whitespaces)[...]
+    let id = identifier(rest)
+    guard !id.isEmpty else { return false }
+    if id == "classDef" || id == "class" || unsupportedKeywords.contains(String(id)) { return true }
+    rest = rest.dropFirst(id.count)
+    skipBlanks(&rest)
+    return rest.isEmpty || afterNode.contains { rest.hasPrefix($0) }
+  }
+
+  /// What Mermaid reads after a node's ID: a shape, a class, a link, `&`, or `;`.
+  private static let afterNode = ["[", "(", "{", ">", "@{", ":::", "-", "=", "<", "~", "&", ";"]
+
+  /// The keywords of the statements that the subset leaves out.
+  private static let unsupportedKeywords: Set = [
+    "subgraph", "end", "style", "linkStyle", "click", "direction", "call", "href",
+  ]
+
+  /// The node ID that `rest` starts with, which may be empty.
+  private static func identifier(_ rest: Substring) -> Substring {
+    rest.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
   }
 
   /// Whether `line` starts with a `flowchart` or `graph` header, the first statement of a flowchart. The
@@ -185,10 +203,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
       case "class":
         guard words.count == 2 else { return false }
         return assign(words[1])
-      case "subgraph", "end", "style", "linkStyle", "click", "direction", "call", "href":
-        return false
       default:
-        return chain(statement)
+        return !MermaidFlowchart.unsupportedKeywords.contains(String(words.first ?? "")) && chain(statement)
       }
     }
 
@@ -200,9 +216,10 @@ public struct MermaidFlowchart: Equatable, Sendable {
       guard parts.count == 2 else { return false }
       var style = Style()
       for property in parts[1].split(separator: ",") {
-        let pair = property.split(separator: ":", maxSplits: 1)
+        let pair = property.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         guard pair.count == 2 else { continue }
-        let name = pair[0].trimmingCharacters(in: .whitespaces)
+        // CSS property names ignore case.
+        let name = pair[0].trimmingCharacters(in: .whitespaces).lowercased()
         guard ["fill", "stroke", "color"].contains(name) else { continue }
         guard let color = MermaidFlowchart.color(pair[1].trimmingCharacters(in: .whitespaces)) else { return false }
         switch name {
@@ -265,7 +282,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
     /// A node's ID, then its shape and label, then `:::class`. A later mention that gives a shape replaces the
     /// earlier shape and label, as Mermaid does.
     mutating func node(_ rest: inout Substring) -> Int? {
-      let id = rest.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+      let id = MermaidFlowchart.identifier(rest)
       guard !id.isEmpty else { return nil }
       rest = rest.dropFirst(id.count)
       var shaped: (label: String, shape: Shape)?
@@ -333,7 +350,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
     return label.count >= 4 && label.hasPrefix("\"`") && label.hasSuffix("`\"")
   }
 
-  /// Reads a node label up to `closer`. A label in double quotes may hold the closer. Nil for a Markdown string.
+  /// Reads a node label up to `closer`. A label in double quotes may hold the closer. Nil for a Markdown string,
+  /// and for a quote in a label that does not start with one, which Mermaid does not read.
   private static func label(_ rest: inout Substring, closer: String) -> String? {
     var raw: Substring
     if rest.first == "\"" {
@@ -342,7 +360,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
       rest = rest[rest.index(after: end)...]
       guard rest.hasPrefix(closer) else { return nil }
     } else {
-      guard let end = rest.range(of: closer) else { return nil }
+      guard let end = rest.range(of: closer), !rest[..<end.lowerBound].contains("\"") else { return nil }
       raw = rest[..<end.lowerBound]
       rest = rest[end.lowerBound...]
     }
@@ -352,50 +370,77 @@ public struct MermaidFlowchart: Equatable, Sendable {
 
   private static func skipBlanks(_ rest: inout Substring) { rest = rest.drop { $0 == " " || $0 == "\t" } }
 
-  // The arrow forms: `-->`, `---`, `==>`, `===`, `-.->`, `-.-`, each with an optional `<` at the start. Mermaid
-  // reads a longer form, such as `---->`, as a longer edge. The layout draws no such edge, so the pattern leaves
-  // the longer forms out.
-  private static let arrow = #"(-->|---|==>|===|-\.->|-\.-)"#
-  /// `A -->|label| B` or `A --> B`.
-  private static let pipeLink = try! Regex(#"(<)?"# + arrow + #"(?:[ \t]*\|([^|]*)\|)?"#)
-  /// `A -- label --> B`. The opener is `--`, `==`, or `-.`, and the closer is an arrow without its start.
-  /// `text` trims the label, so the pattern has no blank runs around it to backtrack through.
-  private static let textLink = try! Regex(#"(<)?(--|==|-\.)(.+?)(-->|---|==>|===|\.->|\.-)"#)
+  private typealias LinkStyle = (
+    line: Line, token: Regex<AnyRegexOutput>, body: String, plainEnd: String?, opener: String, stop: String
+  )
 
-  /// Whether Mermaid reads the text between a text link's opener and closer as a label. Mermaid reads `--o` and
-  /// `--x` as links with a circle or a cross, a label that holds the opener's characters as another link, and a
-  /// closer with more characters as a longer edge. The subset draws none of them.
-  private static func isLinkText(_ raw: Substring, opener: Substring) -> Bool {
-    let dotted = opener == "-."
-    if !dotted, raw.first == "o" || raw.first == "x" { return false }
-    return raw.last != opener.last && !raw.contains(dotted ? ".-" : opener) && !isMarkdownString(raw)
+  /// How Mermaid's lexer reads the links of each line style. `token` matches a link of any length with any mark
+  /// at its ends, and captures the mark at its start, its body, and the mark at its end. The subset draws the
+  /// link whose body is `body`, with an arrowhead or no mark at each end, where `plainEnd` ends a link with no
+  /// mark. Mermaid reads a longer body, such as `---->`, as a longer edge, and `o` or `x` as a circle or a cross.
+  /// `opener` starts a link whose label comes before its arrow, as in `A -- label --> B`. The lexer reads no label
+  /// text across `stop`.
+  private static let linkStyles: [LinkStyle] = [
+    (.solid, try! Regex(#"([xo<])?(--+)([-xo>])"#), "--", "-", "--", "--"),
+    (.thick, try! Regex(#"([xo<])?(==+)([=xo>])"#), "==", "=", "==", "=="),
+    (.dotted, try! Regex(#"([xo<])?-?(\.+-)([xo>])?"#), ".-", nil, "-.", ".-"),
+  ]
+
+  /// The label of `A -->|label| B`, after the arrow.
+  private static let pipeLabel = try! Regex(#"[ \t]*\|([^|]*)\|"#)
+
+  /// Whether the link that `style.token` matched has an arrowhead at each end, or nil for a link outside the
+  /// subset.
+  private static func arrows(_ match: Regex<AnyRegexOutput>.Match, _ style: LinkStyle) -> (start: Bool, end: Bool)? {
+    let (start, end) = (match.output[1].substring, match.output[3].substring)
+    guard match.output[2].substring.map(String.init) == style.body, start == nil || start == "<",
+      end == ">" || end.map(String.init) == style.plainEnd
+    else { return nil }
+    return (start != nil, end == ">")
   }
 
   /// The edge that `rest` starts with, from node 0 to node 0. The caller sets its ends. Nil for a link outside
-  /// the subset.
+  /// the subset. Mermaid's lexer reads a whole link token before it reads an opener, so `A --o B` is a link with
+  /// a circle and not a label that starts with `o`.
   private static func link(_ rest: inout Substring) -> Edge? {
-    if let match = try? pipeLink.prefixMatch(in: rest) {
-      let token = match.output[2].substring ?? ""
-      if let label = match.output[3].substring, isMarkdownString(label) { return nil }
-      rest = rest[match.range.upperBound...]
+    for style in linkStyles {
+      if let match = try? style.token.prefixMatch(in: rest) {
+        guard let arrows = arrows(match, style) else { return nil }
+        rest = rest[match.range.upperBound...]
+        var label: String?
+        if let piped = try? pipeLabel.prefixMatch(in: rest) {
+          let raw = piped.output[1].substring ?? ""
+          if isMarkdownString(raw) { return nil }
+          rest = rest[piped.range.upperBound...]
+          label = text(raw)
+        }
+        return Edge(
+          from: 0, to: 0, label: label.flatMap { $0.isEmpty ? nil : $0 }, line: style.line,
+          arrowAtStart: arrows.start, arrowAtEnd: arrows.end)
+      }
+      var after = rest
+      let arrowAtStart = after.first == "<"
+      if arrowAtStart { after = after.dropFirst() }
+      guard after.hasPrefix(style.opener) else { continue }
+      after = after.dropFirst(style.opener.count)
+      skipBlanks(&after)
+      // A label in double quotes may hold any text, and it is the whole label.
+      let quoteEnd = after.first == "\"" ? after.dropFirst().firstIndex(of: "\"") : nil
+      let unquoted = after[(quoteEnd.map(after.index(after:)) ?? after.startIndex)...]
+      guard let closer = try? style.token.firstMatch(in: unquoted), let arrows = arrows(closer, style), !arrows.start
+      else { return nil }
+      let raw = after[..<closer.range.lowerBound]
+      let plain = unquoted[..<closer.range.lowerBound]
+      guard !plain.contains("\""), !plain.contains(style.stop), quoteEnd == nil || plain.allSatisfy(\.isWhitespace),
+        !isMarkdownString(raw)
+      else { return nil }
+      let label = text(raw)
+      guard !label.isEmpty else { return nil }
+      rest = rest[closer.range.upperBound...]
       return Edge(
-        from: 0, to: 0, label: match.output[3].substring.map(text).flatMap { $0.isEmpty ? nil : $0 },
-        line: line(token), arrowAtStart: match.output[1].substring != nil, arrowAtEnd: token.hasSuffix(">"))
-    }
-    if let match = try? textLink.prefixMatch(in: rest) {
-      let open = match.output[2].substring ?? ""
-      let close = match.output[4].substring ?? ""
-      guard isLinkText(match.output[3].substring ?? "", opener: open) else { return nil }
-      rest = rest[match.range.upperBound...]
-      return Edge(
-        from: 0, to: 0, label: match.output[3].substring.map(text), line: line(open + close),
-        arrowAtStart: match.output[1].substring != nil, arrowAtEnd: close.hasSuffix(">"))
+        from: 0, to: 0, label: label, line: style.line, arrowAtStart: arrowAtStart, arrowAtEnd: arrows.end)
     }
     return nil
-  }
-
-  private static func line(_ token: some StringProtocol) -> Line {
-    token.contains("=") ? .thick : token.contains(".") ? .dotted : .solid
   }
 
   /// A label's text: without enclosing quotes, with `<br>` as a line break, and with HTML entities and
@@ -421,7 +466,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
     guard text.hasPrefix("#") else { return nil }
     var hex = String(text.dropFirst())
     if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
-    guard hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
+    // `UInt32` also reads a sign.
+    guard hex.count == 6, hex.allSatisfy(\.isHexDigit), let value = UInt32(hex, radix: 16) else { return nil }
     return Color(hex: value)
   }
 }

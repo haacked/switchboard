@@ -441,6 +441,63 @@ private func isFinite(_ point: CGPoint) -> Bool { point.x.isFinite && point.y.is
   }
 
   @Test(arguments: ["TD", "BT", "LR", "RL"])
+  func twoSelfLoopsOnOneNodeKeepTheirOwnRoutesAndLabels(direction: String) throws {
+    let placed = try Placed("flowchart \(direction)\n  A -->|retry| A\n  A -->|abort| A\n  A --> B")
+    let (retry, abort) = (placed.layout.edges[0], placed.layout.edges[1])
+    let labels = [try #require(retry.label), try #require(abort.label)]
+
+    #expect(!overlap(labels[0], labels[1]))
+    #expect(!segments(retry.points).contains { a in segments(abort.points).contains { cross(a, $0) } })
+    #expect(Set(retry.points.map { "\($0)" }).isDisjoint(with: abort.points.map { "\($0)" }))
+    for label in labels {
+      #expect(!overlap(label, try placed.frame("A")))
+      #expect(!overlap(label, try placed.frame("B")))
+      #expect(placed.bounds.insetBy(dx: -0.5, dy: -0.5).contains(label))
+    }
+  }
+
+  @Test(arguments: ["TD", "BT", "LR", "RL"])
+  func aSelfLoopAndItsLabelStayOffTheNodesOtherEdges(direction: String) throws {
+    let placed = try Placed("flowchart \(direction)\n  A -->|retry| A\n  A --> B\n  C --> A\n  A --> D")
+    let loop = try #require(placed.layout.edges.first)
+    let label = try #require(loop.label)
+
+    for edge in placed.layout.edges.dropFirst() {
+      #expect(!passesThrough(edge.points, label), "\(edge.points) and \(label)")
+      #expect(!segments(edge.points).contains { a in segments(loop.points).contains { cross(a, $0) } })
+    }
+  }
+
+  @Test(arguments: ["TD", "BT", "LR", "RL"])
+  func anEdgeStaysClearOfTheOtherNodesOnItsOwnRanks(direction: String) throws {
+    let large = (0..<6).map { _ in String(repeating: "W", count: 40) }.joined(separator: "<br>")
+    let placed = try Placed(
+      "flowchart \(direction)\n  A\n  B[\(large)]\n  C\n  A --> D\n  C -->|later<br>later| D\n  D --> E[\(large)]\n  F --> G"
+    )
+    let b = try placed.frame("B").insetBy(dx: 0.5, dy: 0.5)
+
+    for edge in placed.edges {
+      let inside = segments(edge.route.points).contains { p, q in
+        (0...200).contains {
+          b.contains(CGPoint(x: p.x + (q.x - p.x) * CGFloat($0) / 200, y: p.y + (q.y - p.y) * CGFloat($0) / 200))
+        }
+      }
+      #expect(!inside, "\(edge.from) to \(edge.to): \(edge.route.points) in \(b)")
+      for (p, q) in segments(edge.route.points) { #expect(hypot(q.x - p.x, q.y - p.y) > 0.5) }
+    }
+  }
+
+  @Test func anArrowAtTheCornerOfARoundedNodeEndsOnTheCornersArc() {
+    let frame = CGRect(x: 0, y: 0, width: 80, height: 34)
+    let radius = MermaidLayout.roundedCorner
+    let corner = MermaidLayout.border(of: frame, shape: .rounded, toward: CGPoint(x: 440, y: 187))
+    let side = MermaidLayout.border(of: frame, shape: .rounded, toward: CGPoint(x: 440, y: 17))
+
+    #expect(abs(hypot(corner.x - (frame.maxX - radius), corner.y - (frame.maxY - radius)) - radius) < 0.01)
+    #expect(side == CGPoint(x: 80, y: 17))
+  }
+
+  @Test(arguments: ["TD", "BT", "LR", "RL"])
   func anEdgeThatSkipsARankStaysClearOfALargeNodeOnThatRank(direction: String) throws {
     let large = (0..<8).map { _ in String(repeating: "W", count: 90) }.joined(separator: "<br>")
     let placed = try Placed("flowchart \(direction)\n  A --> B[\(large)]\n  B --> C\n  A -->|skip| C")

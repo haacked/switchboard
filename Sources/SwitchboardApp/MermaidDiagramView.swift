@@ -169,10 +169,13 @@ struct MermaidDiagramView: View {
     return path
   }
 
-  private static func arrowhead(at tip: CGPoint, from other: CGPoint, length: CGFloat) -> Path {
-    let base = pull(tip, toward: other, by: length)
-    let dx = (tip.x - base.x) / length
-    let dy = (tip.y - base.y) / length
+  /// An arrowhead of `length` that points from `other` to `tip`. The two may be closer than `length`.
+  static func arrowhead(at tip: CGPoint, from other: CGPoint, length: CGFloat) -> Path {
+    let gap = distance(other, tip)
+    guard gap > 0 else { return Path() }
+    let dx = (tip.x - other.x) / gap
+    let dy = (tip.y - other.y) / gap
+    let base = CGPoint(x: tip.x - dx * length, y: tip.y - dy * length)
     let half = length * 0.55
     return polygon([
       tip, CGPoint(x: base.x - dy * half, y: base.y + dx * half), CGPoint(x: base.x + dy * half, y: base.y - dx * half),
@@ -198,7 +201,7 @@ struct MermaidDiagramView: View {
   static func outline(_ shape: MermaidFlowchart.Shape, in r: CGRect) -> (fill: Path, stroke: Path) {
     switch shape {
     case .rectangle: return same(Path(r))
-    case .rounded: return same(Path(roundedRect: r, cornerRadius: 6))
+    case .rounded: return same(Path(roundedRect: r, cornerRadius: MermaidLayout.roundedCorner))
     case .stadium: return same(Path(roundedRect: r, cornerRadius: r.height / 2))
     case .circle: return same(Path(ellipseIn: r))
     case .subroutine:
