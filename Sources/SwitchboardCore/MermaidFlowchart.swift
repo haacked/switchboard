@@ -42,6 +42,13 @@ public struct MermaidFlowchart: Equatable, Sendable {
       self.stroke = stroke
       self.text = text
     }
+
+    /// Takes each color that `other` sets.
+    mutating func apply(_ other: Style) {
+      fill = other.fill ?? fill
+      stroke = other.stroke ?? stroke
+      text = other.text ?? text
+    }
   }
 
   public struct Node: Equatable, Sendable {
@@ -82,6 +89,8 @@ public struct MermaidFlowchart: Equatable, Sendable {
     var header = true
     for line in source.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
       let line = line.trimmingCharacters(in: .whitespaces)
+      // A `%%{` line is a directive, which can change how Mermaid draws the chart.
+      if line.hasPrefix("%%{") { return nil }
       if line.isEmpty || line.hasPrefix("%%") { continue }
       guard let found = statements(line) else { return nil }
       for statement in found {
@@ -183,8 +192,9 @@ public struct MermaidFlowchart: Equatable, Sendable {
       }
     }
 
-    /// `classDef a,b fill:#fff,stroke:#000,color:#000`. A property it does not draw, or a color it cannot read,
-    /// leaves the theme's color.
+    /// `classDef a,b fill:#fff,stroke:#000,color:#000`. A later definition of a class adds to the earlier one,
+    /// as Mermaid does. A property other than these three changes nothing. False for a color it cannot read,
+    /// because the theme's color in its place would hide a difference that the source draws.
     mutating func classDef(_ rest: Substring) -> Bool {
       let parts = rest.split(maxSplits: 1, whereSeparator: \.isWhitespace)
       guard parts.count == 2 else { return false }
@@ -192,15 +202,16 @@ public struct MermaidFlowchart: Equatable, Sendable {
       for property in parts[1].split(separator: ",") {
         let pair = property.split(separator: ":", maxSplits: 1)
         guard pair.count == 2 else { continue }
-        let color = MermaidFlowchart.color(pair[1].trimmingCharacters(in: .whitespaces))
-        switch pair[0].trimmingCharacters(in: .whitespaces) {
+        let name = pair[0].trimmingCharacters(in: .whitespaces)
+        guard ["fill", "stroke", "color"].contains(name) else { continue }
+        guard let color = MermaidFlowchart.color(pair[1].trimmingCharacters(in: .whitespaces)) else { return false }
+        switch name {
         case "fill": style.fill = color
         case "stroke": style.stroke = color
-        case "color": style.text = color
-        default: break
+        default: style.text = color
         }
       }
-      for name in parts[0].split(separator: ",") { classDefs[String(name)] = style }
+      for name in parts[0].split(separator: ",") { classDefs[String(name), default: Style()].apply(style) }
       return true
     }
 
@@ -266,10 +277,9 @@ public struct MermaidFlowchart: Equatable, Sendable {
       }
       var nodeClasses: [String] = []
       if rest.hasPrefix(":::") {
-        let name = rest.dropFirst(3).prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
-        guard !name.isEmpty else { return nil }
-        nodeClasses.append(String(name))
-        rest = rest.dropFirst(3 + name.count)
+        guard let name = try? MermaidFlowchart.className.prefixMatch(in: rest.dropFirst(3)) else { return nil }
+        nodeClasses.append(String(rest[name.range]))
+        rest = rest[name.range.upperBound...]
       }
       let key = String(id)
       let found: Int
@@ -296,10 +306,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
       var styled = nodes
       for i in styled.indices {
         for name in ["default"] + classes[i] {
-          guard let style = classDefs[name] else { continue }
-          styled[i].style.fill = style.fill ?? styled[i].style.fill
-          styled[i].style.stroke = style.stroke ?? styled[i].style.stroke
-          styled[i].style.text = style.text ?? styled[i].style.text
+          if let style = classDefs[name] { styled[i].style.apply(style) }
         }
       }
       return MermaidFlowchart(direction: direction, nodes: styled, edges: edges)
@@ -315,11 +322,22 @@ public struct MermaidFlowchart: Equatable, Sendable {
   /// The openers of the shapes the subset leaves out: `>asym]`, `[/lean/]`, `[\lean\]`, and the trapezoids.
   private static let unsupportedOpeners = [">", "[/", "[\\"]
 
-  /// Reads a node label up to `closer`. A label in double quotes may hold the closer.
+  /// A class name after `:::`. A hyphen belongs to the name only between two of its other characters, so the
+  /// name ends where a link such as `---` starts.
+  private static let className = try! Regex(#"\w+(?:-\w+)*"#)
+
+  /// Whether a label is one of Mermaid's Markdown strings, a quoted label inside backticks. Mermaid formats
+  /// such a label, and the subset draws plain text.
+  private static func isMarkdownString(_ label: some StringProtocol) -> Bool {
+    let label = label.trimmingCharacters(in: .whitespaces)
+    return label.count >= 4 && label.hasPrefix("\"`") && label.hasSuffix("`\"")
+  }
+
+  /// Reads a node label up to `closer`. A label in double quotes may hold the closer. Nil for a Markdown string.
   private static func label(_ rest: inout Substring, closer: String) -> String? {
     var raw: Substring
     if rest.first == "\"" {
-      guard let end = rest.dropFirst().firstIndex(of: "\"") else { return nil }
+      guard let end = rest.dropFirst().firstIndex(of: "\""), !isMarkdownString(rest[...end]) else { return nil }
       raw = rest[rest.index(after: rest.startIndex)..<end]
       rest = rest[rest.index(after: end)...]
       guard rest.hasPrefix(closer) else { return nil }
@@ -334,18 +352,31 @@ public struct MermaidFlowchart: Equatable, Sendable {
 
   private static func skipBlanks(_ rest: inout Substring) { rest = rest.drop { $0 == " " || $0 == "\t" } }
 
-  // The arrow forms: `-->`, `---`, `==>`, `===`, `-.->`, `-.-`, each with an optional `<` at the start.
-  private static let arrow = #"(-{2,}>|-{3,}|={2,}>|={3,}|-\.+->|-\.+-)"#
+  // The arrow forms: `-->`, `---`, `==>`, `===`, `-.->`, `-.-`, each with an optional `<` at the start. Mermaid
+  // reads a longer form, such as `---->`, as a longer edge. The layout draws no such edge, so the pattern leaves
+  // the longer forms out.
+  private static let arrow = #"(-->|---|==>|===|-\.->|-\.-)"#
   /// `A -->|label| B` or `A --> B`.
   private static let pipeLink = try! Regex(#"(<)?"# + arrow + #"(?:[ \t]*\|([^|]*)\|)?"#)
   /// `A -- label --> B`. The opener is `--`, `==`, or `-.`, and the closer is an arrow without its start.
   /// `text` trims the label, so the pattern has no blank runs around it to backtrack through.
-  private static let textLink = try! Regex(#"(<)?(--|==|-\.)(.+?)(-{2,}>|-{3,}|={2,}>|={3,}|\.+->|\.+-)"#)
+  private static let textLink = try! Regex(#"(<)?(--|==|-\.)(.+?)(-->|---|==>|===|\.->|\.-)"#)
 
-  /// The edge that `rest` starts with, from node 0 to node 0. The caller sets its ends.
+  /// Whether Mermaid reads the text between a text link's opener and closer as a label. Mermaid reads `--o` and
+  /// `--x` as links with a circle or a cross, a label that holds the opener's characters as another link, and a
+  /// closer with more characters as a longer edge. The subset draws none of them.
+  private static func isLinkText(_ raw: Substring, opener: Substring) -> Bool {
+    let dotted = opener == "-."
+    if !dotted, raw.first == "o" || raw.first == "x" { return false }
+    return raw.last != opener.last && !raw.contains(dotted ? ".-" : opener) && !isMarkdownString(raw)
+  }
+
+  /// The edge that `rest` starts with, from node 0 to node 0. The caller sets its ends. Nil for a link outside
+  /// the subset.
   private static func link(_ rest: inout Substring) -> Edge? {
     if let match = try? pipeLink.prefixMatch(in: rest) {
       let token = match.output[2].substring ?? ""
+      if let label = match.output[3].substring, isMarkdownString(label) { return nil }
       rest = rest[match.range.upperBound...]
       return Edge(
         from: 0, to: 0, label: match.output[3].substring.map(text).flatMap { $0.isEmpty ? nil : $0 },
@@ -354,6 +385,7 @@ public struct MermaidFlowchart: Equatable, Sendable {
     if let match = try? textLink.prefixMatch(in: rest) {
       let open = match.output[2].substring ?? ""
       let close = match.output[4].substring ?? ""
+      guard isLinkText(match.output[3].substring ?? "", opener: open) else { return nil }
       rest = rest[match.range.upperBound...]
       return Edge(
         from: 0, to: 0, label: match.output[3].substring.map(text), line: line(open + close),

@@ -392,17 +392,24 @@ extension MarkdownBlock {
 
   /// The diagram of a top-level paragraph whose first line is `mermaid` and whose second line is a flowchart
   /// header, as text copied from Claude Code's drawing of a Mermaid code block shows it. The lines lose their
-  /// common indent. Nil for any other paragraph. Nil also when the next non-blank line reads as a flowchart
-  /// statement. A blank line ends the paragraph but not the diagram, and a partial diagram misleads.
+  /// common indent. Nil for any other paragraph. Nil also when the next line that is neither blank nor a `%%`
+  /// comment reads as a flowchart statement, unless that line starts another bare diagram. A blank line ends
+  /// the paragraph but not the diagram. A partial diagram misleads.
   fileprivate static func bareMermaid(_ node: Node, lines: [Substring]) -> String? {
     guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT else { return nil }
     let first = Int(cmark_node_get_start_line(node)) - 1
     let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
     guard first >= 0, first < last, MermaidFlowchart.isHeader(lines[first + 1]) else { return nil }
-    if let next = lines[(last + 1)...].first(where: { !$0.allSatisfy(\.isWhitespace) }),
-      MermaidFlowchart.isStatement(next)
-    {
-      return nil
+    let rest = lines[(last + 1)...]
+    if let next = rest.firstIndex(where: {
+      let line = $0.trimmingCharacters(in: .whitespaces)
+      return !line.isEmpty && !line.hasPrefix("%%")
+    }), MermaidFlowchart.isStatement(rest[next]) {
+      // `mermaid` also reads as a node, so the header after it tells the next diagram's marker from a node.
+      let marksADiagram =
+        rest[next].trimmingCharacters(in: .whitespaces) == MermaidFlowchart.language
+        && rest.indices.contains(next + 1) && MermaidFlowchart.isHeader(rest[next + 1])
+      if !marksADiagram { return nil }
     }
     let column = Int(cmark_node_get_start_column(node)) - 1
     let head = String(decoding: lines[first].utf8.dropFirst(max(column, 0)), as: UTF8.self)

@@ -410,6 +410,33 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
     "Dbl(((double))) --> CH",
     "accTitle: A title",
     "Editor@{ shape: rect }",
+    "Editor --o CH --> PG",
+    "Editor --x CH --> PG",
+    "Editor --okay--> PG",
+    "Editor ==o CH ==> PG",
+    "Editor -- text --o CH --> PG",
+    "Editor -- text --x CH --> PG",
+    "Editor == text ==o CH ==> PG",
+    "classDef bad fill:red",
+    "classDef bad stroke:rgb(1,2,3)",
+    "classDef bad color:#ff00",
+    "classDef bad fill:#f00,color:white",
+    "Editor ---> CH",
+    "Editor ----> CH",
+    "Editor ---- CH",
+    "Editor ===> CH",
+    "Editor ==== CH",
+    "Editor -..-> CH",
+    "Editor -..- CH",
+    "Editor -- far ---> CH",
+    "Editor == far ===> CH",
+    "Editor -. far ..-> CH",
+    #"%%{init: {"theme":"dark"}}%%"#,
+    "%%{ init: { 'flowchart': { 'curve': 'linear' } } }%%",
+    "MD[\"`**Required**`\"]",
+    "MD(\"`*x*`\") --> CH",
+    "Editor -- \"`**x**`\" --> CH",
+    "Editor -->|\"`**x**`\"| CH",
   ])
   func anUnsupportedStatementMakesTheWholeChartFallBack(statement: String) throws {
     try #require(Chart.parse(MermaidFixtures.storage) != nil)
@@ -468,5 +495,45 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
 
     #expect(Chart.parse("flowchart LR\n  A --" + tail) == nil)
     #expect(Date().timeIntervalSince(start) < 1)
+  }
+
+  // MARK: - syntax next to the subset
+
+  @Test(arguments: ["---", "-->", "-.->", "==>", " --- "])
+  func aClassSuffixEndsWhereALinkStarts(link: String) throws {
+    let chart = try #require(leftToRight("  A:::hot\(link)B\n  classDef hot fill:#f00"))
+
+    #expect(ends(chart) == [["A", "B"]])
+    #expect(node(chart, "A")?.style.fill == rgb(255, 0, 0))
+  }
+
+  @Test func aClassNameMayHoldAHyphen() throws {
+    let chart = try #require(leftToRight("  A:::my-class-->B\n  classDef my-class fill:#f00"))
+
+    #expect(ends(chart) == [["A", "B"]])
+    #expect(node(chart, "A")?.style.fill == rgb(255, 0, 0))
+  }
+
+  @Test func aDirectiveBeforeTheHeaderMakesTheChartFallBack() {
+    #expect(Chart.parse("%%{init: {\"theme\":\"dark\"}}%%\nflowchart LR\n  A --> B") == nil)
+    #expect(Chart.parse("%% a comment\nflowchart LR\n  A --> B") != nil)
+  }
+
+  @Test func aLaterClassDefinitionAddsToAnEarlierOne() throws {
+    let chart = try #require(leftToRight("  A:::k\n  classDef k fill:#f00\n  classDef k stroke:#00f"))
+
+    #expect(node(chart, "A")?.style == Chart.Style(fill: rgb(255, 0, 0), stroke: rgb(0, 0, 255)))
+  }
+
+  @Test func aLaterClassDefinitionReplacesAColorItSetsAgain() throws {
+    let chart = try #require(leftToRight("  A:::k\n  classDef k fill:#f00,stroke:#0f0\n  classDef k fill:#00f"))
+
+    #expect(node(chart, "A")?.style == Chart.Style(fill: rgb(0, 0, 255), stroke: rgb(0, 255, 0)))
+  }
+
+  @Test func aClassDefinitionMayHoldPropertiesThatAreNotColors() throws {
+    let chart = try #require(leftToRight("  A:::k\n  classDef k fill:#f00,stroke-width:2px,font-weight:bold"))
+
+    #expect(node(chart, "A")?.style == Chart.Style(fill: rgb(255, 0, 0)))
   }
 }

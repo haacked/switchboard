@@ -29,6 +29,8 @@ public struct BlockSources: Equatable, Sendable {
     var text: String
     var key: String
     var language: String? = nil
+    /// The key of the language row that `key` starts with, or nil when `key` holds only the code.
+    var languageRow: String? = nil
   }
   var quotes: [Keyed]
   var codes: [Keyed]
@@ -47,7 +49,8 @@ public struct BlockSources: Equatable, Sendable {
         // Claude Code 2.1.339 draws a fenced block's language on a row of its own above the code, and that row
         // belongs to the block.
         if let language = block.language {
-          codes.append(Keyed(text: block.text, key: ClaudeScreen.squeezed(language) + key, language: language))
+          let row = ClaudeScreen.squeezed(language)
+          codes.append(Keyed(text: block.text, key: row + key, language: language, languageRow: row))
         }
       }
     }
@@ -197,7 +200,8 @@ public enum TerminalBlocks {
   /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
   /// above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the top of
   /// the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
-  /// shows the block's start.
+  /// shows the block's start. A block with a language that starts at row 0 without its language row is also cut,
+  /// because that row may be above the screen, where it would name another block with the same code.
   private static func matchCode(
     at start: Int, keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
   ) -> (rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)? {
@@ -207,6 +211,9 @@ public enum TerminalBlocks {
 
     var candidates: [(rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)] = []
     for code in codes {
+      // The language has a row of its own. A first row that holds more is the code of another block.
+      if let languageRow = code.languageRow, keys[start] != languageRow { continue }
+      let missesLanguageRow = start == 0 && code.language != nil && code.languageRow == nil
       var shown = ""
       for row in start...last {
         if taken[row] { break }
@@ -215,7 +222,7 @@ public enum TerminalBlocks {
         let prefix = code.key.hasPrefix(shown)
         if !prefix, start != 0 || shown.utf8.count > code.key.utf8.count { break }
         if shown == code.key, endsBlock(row) {
-          candidates.append((start...row, code, true))
+          candidates.append((start...row, code, !missesLanguageRow))
           break
         }
         if start == 0, shown.count >= minimumPartial, code.key.hasSuffix(shown), endsBlock(row) {

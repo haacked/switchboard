@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import SwitchboardCore
 import Testing
 
@@ -85,6 +86,35 @@ import Testing
       MermaidDiagram.make(language: "Mermaid", source: "flowchart LR\n  A -->|go| B[b<br>c]\n  C"))
 
     #expect(diagram.spokenDescription == "Flowchart. A to b c, go. C")
+  }
+
+  @MainActor
+  @Test(arguments: [
+    ("A --> B", "A to B"), ("A <--- B", "B to A"), ("A <--> B", "A to and from B"), ("A --- B", "A linked with B"),
+    ("A <-- no --- B", "B to A, no"), ("A -.-> B", "A to B"), ("A <==> B", "A to and from B"),
+  ])
+  func aDiagramSpeaksEachEdgeInTheDirectionOfItsArrow(edge: String, spoken: String) throws {
+    let diagram = try #require(MermaidDiagram.make(language: "mermaid", source: "flowchart LR\n  \(edge)"))
+
+    #expect(diagram.spokenDescription == "Flowchart. \(spoken)")
+  }
+
+  @MainActor @Test func anEdgesLineBendsAtEachPointOfItsRoute() {
+    let corner = CGPoint(x: 100, y: 0)
+    let line = MermaidDiagramView.line(through: [.zero, corner, CGPoint(x: 100, y: 100)])
+    let drawn = line.strokedPath(StrokeStyle(lineWidth: 2))
+
+    #expect(drawn.contains(CGPoint(x: 98, y: 2)))
+    #expect(drawn.contains(CGPoint(x: 50, y: 0)) && drawn.contains(CGPoint(x: 100, y: 50)))
+    #expect(!drawn.contains(CGPoint(x: 87.5, y: 12.5)))
+    #expect(!drawn.contains(corner))
+  }
+
+  @MainActor @Test func anEdgesLineThroughShortSegmentsStaysBetweenItsPoints() {
+    let points = [CGPoint.zero, CGPoint(x: 4, y: 0), CGPoint(x: 4, y: 6), CGPoint(x: 40, y: 6)]
+    let bounds = MermaidDiagramView.line(through: points).boundingRect
+
+    #expect(CGRect(x: 0, y: 0, width: 40, height: 6).insetBy(dx: -0.01, dy: -0.01).contains(bounds))
   }
 
   @MainActor @Test func onlyAMermaidCodeBlockMakesADiagram() {

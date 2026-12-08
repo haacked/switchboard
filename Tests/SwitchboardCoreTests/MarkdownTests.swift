@@ -538,10 +538,29 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
   @Test(arguments: [
     "mermaid\nflowchart LR\n  A --> B\n\n  B --> C",
     "mermaid\nflowchart LR\n  A[a]:::y --> B\n\nclassDef y fill:#f9bd2b",
+    "mermaid\nflowchart LR\nA --> B\n\n%% next stage\nB --> C",
+    "mermaid\nflowchart LR\nA --> B\n\n%% one\n\n  %% two\n\nB --> C",
   ])
   func aBareMermaidDiagramThatABlankLineSplitsIsNotDrawnInPart(markdown: String) {
     #expect(!MarkdownBlock.parse(markdown).contains { if case .code = $0 { true } else { false } })
     #expect(MarkdownBlock.sourceBlocks(in: markdown).allSatisfy { $0.language != MermaidFlowchart.language })
+  }
+
+  @Test func twoBareMermaidDiagramsInARowAreTwoCodeBlocks() {
+    let markdown = "mermaid\nflowchart LR\nA --> B\n\nmermaid\nflowchart TD\nC --> D"
+    let blocks: [MarkdownBlock] = [
+      .code(language: "mermaid", text: "flowchart LR\nA --> B"),
+      .code(language: "mermaid", text: "flowchart TD\nC --> D"),
+    ]
+
+    #expect(MarkdownBlock.parse(markdown) == blocks)
+    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.text) == ["flowchart LR\nA --> B", "flowchart TD\nC --> D"])
+  }
+
+  @Test func aCommentAndProseAfterABareMermaidDiagramLeaveItACodeBlock() {
+    let markdown = "mermaid\nflowchart LR\nA --> B\n\n%% done\n\nThat is all."
+
+    #expect(MarkdownBlock.parse(markdown).first == .code(language: "mermaid", text: "flowchart LR\nA --> B"))
   }
 
   @Test func aBareMermaidDiagramThatWillNotRenderIsStillAMermaidCodeBlock() {

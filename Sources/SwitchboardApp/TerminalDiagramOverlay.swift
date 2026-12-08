@@ -11,22 +11,55 @@ final class TerminalDiagramOverlay {
   private unowned let host: PaddedTerminalView
   private let screen: TerminalScreen
   private var covers: [TerminalDiagramCover] = []
+  private var monitor: Any?
+  /// Whether the last press of the mouse button was in the pane and off every cover.
+  private var pressedTerminal = false
+  private var dragging = false
 
   init(host: PaddedTerminalView, screen: TerminalScreen) {
     self.host = host
     self.screen = screen
     screen.watch(self, needsSources: TerminalBlocks.mayHoldFlowchart) { [weak self] in self?.place() }
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+      [weak self] event in
+      self?.mouse(event)
+      return event
+    }
   }
 
   func stop() {
+    if let monitor { NSEvent.removeMonitor(monitor) }
+    monitor = nil
     screen.unwatch(self)
     for cover in covers { cover.removeFromSuperview() }
     covers = []
   }
 
+  /// A drag that starts on the terminal selects text, in tmux or in SwiftTerm. A cover would hide the
+  /// selection. tmux does not report its selection, so the covers come back when the drag ends.
+  func mouse(_ event: NSEvent) {
+    guard event.window === host.window else { return }
+    switch event.type {
+    case .leftMouseDown:
+      let point = host.convert(event.locationInWindow, from: nil)
+      // A press on a cover shows its diagram at full size and selects nothing.
+      pressedTerminal = host.bounds.contains(point) && !covers.contains { $0.frame.contains(point) }
+    case .leftMouseDragged where pressedTerminal && !dragging:
+      dragging = true
+      show([])
+    case .leftMouseUp:
+      pressedTerminal = false
+      guard dragging else { return }
+      dragging = false
+      screen.scheduleRefresh()
+    default:
+      break
+    }
+  }
+
   private func place() {
     let terminal = host.terminal
-    guard !terminal.selectionActive, let cellHeight = screen.cellHeight else { return show([]) }
+    guard !dragging, !terminal.selectionActive, let cellHeight = screen.cellHeight else { return show([]) }
     let height = terminal.bounds.height
     let shown = screen.blocks.compactMap { block -> (TerminalBlock, NSRect)? in
       guard block.kind == .code, !block.cut,
@@ -61,7 +94,7 @@ final class TerminalDiagramCover: NSView {
   private let hosting = NSHostingView(rootView: AnyView(EmptyView()))
   private var diagram: MermaidDiagram?
   /// The source and background the cover draws, so a refresh that changes neither skips the redraw.
-  private var drawn: (source: String, background: NSColor)?
+  private(set) var drawn: (source: String, background: NSColor)?
 
   init(terminal: NSView) {
     self.terminal = terminal

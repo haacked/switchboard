@@ -239,6 +239,7 @@ final class PaddedTerminalView: NSView {
       guard screen == nil else { return }
       let screen = TerminalScreen(host: self, loadBlockSources: loadBlockSources)
       self.screen = screen
+      terminal.viewChanged = { [weak screen] in screen?.scheduleRefresh() }
       diagramOverlay = TerminalDiagramOverlay(host: self, screen: screen)
       copyOverlay = TerminalCopyOverlay(host: self, screen: screen)
     } else {
@@ -246,6 +247,7 @@ final class PaddedTerminalView: NSView {
       copyOverlay = nil
       diagramOverlay?.stop()
       diagramOverlay = nil
+      terminal.viewChanged = {}
       screen?.stop()
       screen = nil
     }
@@ -288,6 +290,8 @@ final class PaddedTerminalView: NSView {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     applyBackground()
+    // A diagram's cover takes the terminal's background, which changes without output.
+    screen?.scheduleRefresh()
   }
 
   // AppKit does not guarantee that the terminal sees an appearance change before this view does, so this

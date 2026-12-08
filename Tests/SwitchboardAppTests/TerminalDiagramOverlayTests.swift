@@ -21,8 +21,9 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
 
 @MainActor
 @Suite struct TerminalDiagramOverlayTests {
+  /// `sources` gives the assistant messages for each transcript read, which `loads` has counted.
   private func pane(
-    sources: [String], rows: [String] = mermaidRows, loads: Counter = Counter()
+    rows: [String] = mermaidRows, loads: Counter = Counter(), sources: @escaping @MainActor (Int) -> [String]
   ) async throws -> (PaddedTerminalView, [NSView]) {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
@@ -31,7 +32,7 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
     view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     view.showBlockOverlays { done in
       loads.increment()
-      done(BlockSources(messages: sources))
+      done(BlockSources(messages: sources(loads.value)))
     }
     let terminal = view.terminal
     let rowCount = terminal.terminalDimensions.rows
@@ -46,6 +47,21 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
       try await Task.sleep(for: .milliseconds(10))
     }
     return (view, view.subviews.filter { $0 is TerminalDiagramCover })
+  }
+
+  private func pane(
+    sources: [String], rows: [String] = mermaidRows, loads: Counter = Counter()
+  ) async throws -> (PaddedTerminalView, [NSView]) {
+    try await pane(rows: rows, loads: loads) { _ in sources }
+  }
+
+  private func covers(in view: PaddedTerminalView) -> [TerminalDiagramCover] {
+    view.subviews.compactMap { $0 as? TerminalDiagramCover }
+  }
+
+  /// Waits until `done` holds, for at most `seconds`.
+  private func wait(seconds: Double = 3, until done: () -> Bool) async throws {
+    for _ in 0..<Int(seconds * 100) where !done() { try await Task.sleep(for: .milliseconds(10)) }
   }
 
   @Test func coversAMermaidBlockAndItsLanguageRowUnderTheCopyButton() async throws {
@@ -103,4 +119,109 @@ private let mermaidRows = [""] + block("mermaid") + ["", "  After."]
     #expect(!view.subviews.contains { $0 is TerminalDiagramCover })
   }
 
+  @Test func aTranscriptThatGetsTheBlockAfterTheScreenSettlesStillCoversIt() async throws {
+    let loads = Counter()
+    let (view, _) = try await pane(loads: loads) { read in read == 1 ? [] : ["```mermaid\n\(diagram)\n```"] }
+    defer { view.showBlockOverlays(nil) }
+
+    try await wait(seconds: 3 * Double(TerminalScreen.fetchInterval.components.seconds)) { !covers(in: view).isEmpty }
+
+    #expect(covers(in: view).count == 1)
+    #expect(loads.value >= 2)
+  }
+
+  @Test func aSettledScreenStopsReadingTheTranscript() async throws {
+    let loads = Counter()
+    let (view, _) = try await pane(sources: [], loads: loads)
+    defer { view.showBlockOverlays(nil) }
+
+    // `pane` has waited for a cover, so a read past the last allowed one would start inside this wait.
+    try await Task.sleep(for: TerminalScreen.fetchInterval * TerminalScreen.readsPerScreen)
+
+    #expect(loads.value == TerminalScreen.readsPerScreen)
+  }
+
+  @Test func selectingAllUncoversTheBlockAndClearingTheSelectionCoversItAgain() async throws {
+    let (view, shown) = try await pane(sources: ["```mermaid\n\(diagram)\n```"])
+    defer { view.showBlockOverlays(nil) }
+    try #require(!shown.isEmpty)
+
+    view.terminal.selectAll(nil)
+    try await wait { covers(in: view).isEmpty }
+    #expect(covers(in: view).isEmpty)
+
+    view.terminal.selectNone()
+    try await wait { !covers(in: view).isEmpty }
+    #expect(covers(in: view).count == 1)
+  }
+
+  private func mouse(_ type: NSEvent.EventType, at point: NSPoint, in view: PaddedTerminalView) throws -> NSEvent {
+    // The pane's window is gone once `pane` returns, so the event names no window, as the pane then has none.
+    try #require(
+      NSEvent.mouseEvent(
+        with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+        windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+  }
+
+  @Test func aDragThatStartsOnTheTerminalUncoversTheBlockUntilItEnds() async throws {
+    let (view, shown) = try await pane(sources: ["```mermaid\n\(diagram)\n```"])
+    defer { view.showBlockOverlays(nil) }
+    let cover = try #require(shown.first)
+    let overlay = try #require(view.diagramOverlay)
+    let below = NSPoint(x: cover.frame.midX, y: cover.frame.minY - 30)
+
+    overlay.mouse(try mouse(.leftMouseDown, at: below, in: view))
+    overlay.mouse(try mouse(.leftMouseDragged, at: NSPoint(x: cover.frame.midX, y: cover.frame.midY), in: view))
+    #expect(covers(in: view).isEmpty)
+    // tmux redraws the rows as the selection grows, and each redraw reads the screen.
+    view.resizeSubviews(withOldSize: view.bounds.size)
+    try await Task.sleep(for: TerminalScreen.refreshDelay * 3)
+    #expect(covers(in: view).isEmpty)
+
+    overlay.mouse(try mouse(.leftMouseUp, at: below, in: view))
+    try await wait { !covers(in: view).isEmpty }
+    #expect(covers(in: view).count == 1)
+  }
+
+  @Test func aDragThatStartsOnACoverLeavesItInPlace() async throws {
+    let (view, shown) = try await pane(sources: ["```mermaid\n\(diagram)\n```"])
+    defer { view.showBlockOverlays(nil) }
+    let cover = try #require(shown.first)
+    let overlay = try #require(view.diagramOverlay)
+    let onCover = NSPoint(x: cover.frame.midX, y: cover.frame.midY)
+
+    overlay.mouse(try mouse(.leftMouseDown, at: onCover, in: view))
+    overlay.mouse(try mouse(.leftMouseDragged, at: NSPoint(x: onCover.x + 3, y: onCover.y), in: view))
+
+    #expect(covers(in: view).count == 1)
+  }
+
+  @Test func scrollingTheTerminalsOwnBufferMovesTheCoverOffWithTheBlock() async throws {
+    let filler = (0..<60).map { "  line \($0)" }
+    let (view, shown) = try await pane(sources: ["```mermaid\n\(diagram)\n```"], rows: filler + mermaidRows)
+    defer { view.showBlockOverlays(nil) }
+    try #require(!shown.isEmpty)
+    let terminal = view.terminal
+
+    terminal.scrollUp(lines: terminal.terminalDimensions.rows)
+    try await wait { covers(in: view).isEmpty }
+
+    #expect(!terminal.visibleRowsText(0..<terminal.terminalDimensions.rows).contains { $0.contains("flowchart") })
+    #expect(covers(in: view).isEmpty)
+  }
+
+  @Test func anAppearanceChangeGivesTheCoverTheTerminalsNewBackground() async throws {
+    let (view, shown) = try await pane(sources: ["```mermaid\n\(diagram)\n```"])
+    defer { view.showBlockOverlays(nil) }
+    let cover = try #require(shown.first as? TerminalDiagramCover)
+    let before = try #require(cover.drawn?.background)
+    let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    let other = try #require(NSAppearance(named: dark ? .aqua : .darkAqua))
+
+    view.appearance = other
+    try await wait { cover.drawn?.background != before }
+
+    #expect(cover.drawn?.background == TerminalTheme(appearance: other).background)
+    #expect(cover.drawn?.background == view.terminal.nativeBackgroundColor)
+  }
 }

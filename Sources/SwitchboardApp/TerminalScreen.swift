@@ -12,6 +12,9 @@ typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) ->
 final class TerminalScreen {
   static let refreshDelay: Duration = .milliseconds(100)
   static let fetchInterval: Duration = .seconds(2)
+  /// How many times the tracker reads the transcript for one screen of rows. Claude Code can write a reply to
+  /// the transcript after it draws the reply. A screen that stays the same sends no output to ask again.
+  static let readsPerScreen = 3
 
   private struct Watcher {
     /// Whether these rows need the transcript's blocks. The transcript read costs more than the screen read.
@@ -34,7 +37,8 @@ final class TerminalScreen {
   private var sources = BlockSources(messages: [])
   private var refreshPending = false
   private var fetching = false
-  private var fetchRequested = false
+  /// The transcript reads that the rows on the screen may still start.
+  private var readsLeft = 0
   private var pendingFetch: Task<Void, Never>?
   private var lastFetch: ContinuousClock.Instant?
 
@@ -57,6 +61,7 @@ final class TerminalScreen {
     }
     watchers[ObjectIdentifier(owner)] = Watcher(needsSources: needsSources, changed: changed)
     matched = false
+    readsLeft = Self.readsPerScreen
     refresh()
   }
 
@@ -101,6 +106,7 @@ final class TerminalScreen {
     if screen != rows {
       rows = screen
       matched = false
+      readsLeft = Self.readsPerScreen
     }
     if !matched { rematch(fetch: true) }
     notify()
@@ -125,14 +131,11 @@ final class TerminalScreen {
   }
 
   /// Reads the transcript at most once per `fetchInterval`. A request inside the interval runs when the interval
-  /// ends, and a request during a read runs one interval after that read. The transcript gets a reply's last
-  /// lines as the screen settles. No later screen change would ask for them.
+  /// ends. Each read asks for the next one until the rows on the screen have had `readsPerScreen` reads, because
+  /// the transcript can get a reply's last lines after the screen settles. No later screen change would ask for
+  /// them.
   private func fetchIfStale() {
-    if fetching {
-      fetchRequested = true
-      return
-    }
-    guard pendingFetch == nil else { return }
+    guard !fetching, pendingFetch == nil else { return }
     let wait = lastFetch.map { Self.fetchInterval - (ContinuousClock.now - $0) } ?? .zero
     if wait > .zero {
       pendingFetch = Task { @MainActor [weak self] in
@@ -144,6 +147,7 @@ final class TerminalScreen {
       return
     }
     fetching = true
+    readsLeft -= 1
     loadBlockSources { [weak self] sources in
       guard let self else { return }
       fetching = false
@@ -153,10 +157,7 @@ final class TerminalScreen {
         rematch(fetch: false)
         notify()
       }
-      if fetchRequested {
-        fetchRequested = false
-        fetchIfStale()
-      }
+      if readsLeft > 0 { fetchIfStale() }
     }
   }
 }

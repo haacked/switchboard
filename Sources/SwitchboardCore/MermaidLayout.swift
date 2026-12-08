@@ -8,8 +8,9 @@ import Foundation
 /// neighbors' order, which keeps edge crossings few.
 public struct MermaidLayout: Equatable, Sendable {
   public struct Route: Equatable, Sendable {
-    /// From the source node's border to the target node's border. A curve drawn through these points stays
-    /// clear of other nodes.
+    /// From the source node's border to the target node's border. The line through these points crosses each
+    /// rank that the edge skips straight along the chart's direction, clear of that rank's nodes, and bends
+    /// only between ranks.
     public var points: [CGPoint]
     /// The frame of the edge's label, with its padding, or nil for an edge with no label.
     public var label: CGRect?
@@ -30,6 +31,11 @@ public struct MermaidLayout: Equatable, Sendable {
   static let margin: CGFloat = 8
   /// The vertical radius of a cylinder's elliptical top and bottom.
   public static let cylinderCap: CGFloat = 7
+  /// How far a self-loop runs out from the frame of its node.
+  static let loopReach: CGFloat = 20
+
+  /// How far a hexagon's top and bottom sides stop short of each end of a frame of this size.
+  public static func hexagonInset(_ size: CGSize) -> CGFloat { min(size.height / 2, size.width / 4) }
 
   /// `measure` gives the size of a label's text, whose lines `\n` separates.
   public init(_ chart: MermaidFlowchart, measure: (String) -> CGSize) {
@@ -46,8 +52,21 @@ public struct MermaidLayout: Equatable, Sendable {
       vertical ? (size.width, size.height) : (size.height, size.width)
     }
 
+    // A self-loop and its label sit to the right of their node. The node's item is wider by that room, and the
+    // node takes the left of the item, so no other node takes that room.
+    var loopRoom = Array(repeating: CGSize.zero, count: chart.nodes.count)
+    for (e, edge) in chart.edges.enumerated() where edge.from == edge.to {
+      let label = labelSizes[e]
+      let width = Self.loopReach + (label.map { Self.labelPadding + $0.width } ?? 0)
+      loopRoom[edge.from].width = max(loopRoom[edge.from].width, width)
+      loopRoom[edge.from].height = max(loopRoom[edge.from].height, label?.height ?? 0)
+    }
+
     var graph = LayeredGraph(nodeCount: chart.nodes.count)
-    for (i, size) in sizes.enumerated() { graph.items[i].size = flow(size) }
+    for (i, size) in sizes.enumerated() {
+      graph.items[i].size = flow(
+        CGSize(width: size.width + loopRoom[i].width, height: max(size.height, loopRoom[i].height)))
+    }
     let ranks = Self.ranks(chart)
     for (i, rank) in ranks.enumerated() { graph.items[i].slot = 2 * rank }
     var chains: [[Int]?] = []
@@ -80,19 +99,32 @@ public struct MermaidLayout: Equatable, Sendable {
       return CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height)
     }
 
-    var nodes = sizes.enumerated().map { frame($0.offset, size: $0.element) }
+    var nodes = sizes.enumerated().map {
+      frame($0.offset, size: $0.element).offsetBy(dx: -loopRoom[$0.offset].width / 2, dy: 0)
+    }
     var routes: [Route] = []
     for (e, edge) in chart.edges.enumerated() {
       guard let chain = chains[e] else {
-        routes.append(Self.loop(around: nodes[edge.from], label: labelSizes[e]))
+        routes.append(
+          Self.loop(around: nodes[edge.from], shape: chart.nodes[edge.from].shape, label: labelSizes[e]))
         continue
       }
-      var points = chain.map(center)
       let source = nodes[edge.from]
       let target = nodes[edge.to]
-      points[0] = Self.border(of: source, shape: chart.nodes[edge.from].shape, toward: points[1])
-      points[points.count - 1] = Self.border(
-        of: target, shape: chart.nodes[edge.to].shape, toward: points[points.count - 2])
+      let forward = graph.items[edge.to].along > graph.items[edge.from].along
+      // The edge crosses each slot between its ends at one place across the slot, from the slot's near side to
+      // its far side. A line to the slot's center alone would cut the corner of a deep node beside it.
+      let inner = chain.dropFirst().dropLast().flatMap { item -> [CGPoint] in
+        let placed = graph.items[item]
+        let half = (forward ? placed.depth : -placed.depth) / 2
+        guard half != 0 else { return [point(placed.across, placed.along)] }
+        return [point(placed.across, placed.along - half), point(placed.across, placed.along + half)]
+      }
+      let first = Self.border(
+        of: source, shape: chart.nodes[edge.from].shape, toward: inner.first ?? CGPoint(x: target.midX, y: target.midY))
+      let last = Self.border(
+        of: target, shape: chart.nodes[edge.to].shape, toward: inner.last ?? CGPoint(x: source.midX, y: source.midY))
+      let points = [first] + inner + [last]
       let label = labelSizes[e].flatMap { size in
         chain.first { graph.items[$0].isLabel }.map { frame($0, size: size) }
       }
@@ -141,7 +173,7 @@ public struct MermaidLayout: Equatable, Sendable {
     let dy = point.y - c.y
     guard dx != 0 || dy != 0 else { return c }
     let (a, b) = (frame.width / 2, frame.height / 2)
-    let t: CGFloat
+    var t: CGFloat
     switch shape {
     case .diamond:
       t = 1 / (abs(dx) / a + abs(dy) / b)
@@ -152,20 +184,43 @@ public struct MermaidLayout: Equatable, Sendable {
     }
     // A point inside the node keeps the segment at the center.
     guard t < 1 else { return c }
+    if shape == .stadium || shape == .hexagon || shape == .cylinder {
+      // These outlines lie inside the frame, so the search runs from the center to the frame's border.
+      var inside: CGFloat = 0
+      for _ in 0..<24 {
+        let middle = (inside + t) / 2
+        if holds(shape, a, b, abs(middle * dx), abs(middle * dy)) { inside = middle } else { t = middle }
+      }
+    }
     return CGPoint(x: c.x + t * dx, y: c.y + t * dy)
   }
 
-  /// An edge from a node to itself, which leaves the node's right side and comes back to it.
-  static func loop(around frame: CGRect, label: CGSize?) -> Route {
-    let top = frame.midY - frame.height / 4
-    let bottom = frame.midY + frame.height / 4
-    let out = frame.maxX + 20
-    let points = [
-      CGPoint(x: frame.maxX, y: top), CGPoint(x: out, y: top), CGPoint(x: out, y: bottom),
-      CGPoint(x: frame.maxX, y: bottom),
-    ]
+  /// Whether a stadium, hexagon, or cylinder with half width `a` and half height `b` holds the point `x` right
+  /// of its center and `y` below it. The point lies inside the shape's frame.
+  private static func holds(_ shape: MermaidFlowchart.Shape, _ a: CGFloat, _ b: CGFloat, _ x: CGFloat, _ y: CGFloat)
+    -> Bool
+  {
+    switch shape {
+    case .stadium:
+      return x <= a - b || hypot(x - (a - b), y) <= b
+    case .hexagon:
+      return x + hexagonInset(CGSize(width: 2 * a, height: 2 * b)) * y / b <= a
+    case .cylinder:
+      let side = b - cylinderCap
+      return y <= side || pow(x / a, 2) + pow((y - side) / cylinderCap, 2) <= 1
+    default:
+      return true
+    }
+  }
+
+  /// An edge from a node to itself, which leaves the right side of the node's shape and comes back to it.
+  static func loop(around frame: CGRect, shape: MermaidFlowchart.Shape, label: CGSize?) -> Route {
+    let out = frame.maxX + loopReach
+    let start = border(of: frame, shape: shape, toward: CGPoint(x: out, y: frame.midY - frame.height / 4))
+    let end = border(of: frame, shape: shape, toward: CGPoint(x: out, y: frame.midY + frame.height / 4))
+    let points = [start, CGPoint(x: out, y: start.y), CGPoint(x: out, y: end.y), end]
     let labelFrame = label.map {
-      CGRect(x: out + 4, y: frame.midY - $0.height / 2, width: $0.width, height: $0.height)
+      CGRect(x: out + labelPadding, y: frame.midY - $0.height / 2, width: $0.width, height: $0.height)
     }
     return Route(points: points, label: labelFrame)
   }
@@ -232,6 +287,8 @@ struct LayeredGraph {
     var isLabel = false
     var across: CGFloat = 0
     var along: CGFloat = 0
+    /// The depth of the item's slot, which is the depth of the slot's deepest item.
+    var depth: CGFloat = 0
   }
 
   var items: [Item]
@@ -387,7 +444,10 @@ struct LayeredGraph {
     for (s, layer) in layers.enumerated() {
       let depth = layer.map { items[$0].size.along }.max() ?? 0
       if s > 0 { cursor += MermaidLayout.rankGap }
-      for i in layer { items[i].along = cursor + depth / 2 }
+      for i in layer {
+        items[i].along = cursor + depth / 2
+        items[i].depth = depth
+      }
       cursor += depth
     }
   }

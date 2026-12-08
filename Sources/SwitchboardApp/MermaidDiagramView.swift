@@ -6,7 +6,7 @@ import SwitchboardCore
 struct MermaidDiagram {
   let chart: MermaidFlowchart
   let layout: MermaidLayout
-  /// The diagram as text for VoiceOver: each edge as "source to target", with its label.
+  /// The diagram as text for VoiceOver: each edge in the direction of its arrow, with its label.
   let spokenDescription: String
 
   init(chart: MermaidFlowchart, layout: MermaidLayout) {
@@ -15,7 +15,15 @@ struct MermaidDiagram {
     func name(_ node: Int) -> String { chart.nodes[node].label.replacingOccurrences(of: "\n", with: " ") }
     let edges = chart.edges.map { edge in
       let label = edge.label.map { ", \($0.replacingOccurrences(of: "\n", with: " "))" } ?? ""
-      return "\(name(edge.from)) to \(name(edge.to))\(label)"
+      let (from, to) = (name(edge.from), name(edge.to))
+      let ends =
+        switch (edge.arrowAtStart, edge.arrowAtEnd) {
+        case (false, true): "\(from) to \(to)"
+        case (true, false): "\(to) to \(from)"
+        case (true, true): "\(from) to and from \(to)"
+        case (false, false): "\(from) linked with \(to)"
+        }
+      return ends + label
     }
     let linked = Set(chart.edges.flatMap { [$0.from, $0.to] })
     let alone = chart.nodes.indices.filter { !linked.contains($0) }.map(name)
@@ -133,18 +141,7 @@ struct MermaidDiagramView: View {
       points[points.count - 1] = Self.pull(route[route.count - 1], toward: route[route.count - 2], by: head)
     }
     if edge.arrowAtStart { points[0] = Self.pull(route[0], toward: route[1], by: head) }
-    var path = Path()
-    path.move(to: points[0])
-    if points.count == 2 {
-      path.addLine(to: points[1])
-    } else {
-      // A curve through the midpoints of the segments, with each inner point as a control point.
-      path.addLine(to: Self.middle(points[0], points[1]))
-      for i in 1..<(points.count - 1) {
-        let to = i == points.count - 2 ? points[i + 1] : Self.middle(points[i], points[i + 1])
-        path.addQuadCurve(to: to, control: points[i])
-      }
-    }
+    let path = Self.line(through: points)
     let width: CGFloat = edge.line == .thick ? 3 : 1.4
     let dash: [CGFloat] = edge.line == .dotted ? [4, 3] : []
     context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .butt, dash: dash))
@@ -155,6 +152,21 @@ struct MermaidDiagramView: View {
     if edge.arrowAtStart {
       context.fill(Self.arrowhead(at: route[0], from: route[1], length: head), with: .color(color))
     }
+  }
+
+  /// The line through `points` with each corner rounded. A corner's curve starts and ends within 8 points of
+  /// the corner and within half of each segment, so the line leaves the route only beside a corner. The layout
+  /// keeps the route clear of nodes. A looser curve would cut across them.
+  static func line(through points: [CGPoint]) -> Path {
+    var path = Path()
+    path.move(to: points[0])
+    for i in points.indices.dropFirst().dropLast() {
+      let reach = min(8, distance(points[i - 1], points[i]) / 2, distance(points[i], points[i + 1]) / 2)
+      path.addLine(to: pull(points[i], toward: points[i - 1], by: reach))
+      path.addQuadCurve(to: pull(points[i], toward: points[i + 1], by: reach), control: points[i])
+    }
+    path.addLine(to: points[points.count - 1])
+    return path
   }
 
   private static func arrowhead(at tip: CGPoint, from other: CGPoint, length: CGFloat) -> Path {
@@ -170,12 +182,12 @@ struct MermaidDiagramView: View {
   private static func pull(_ point: CGPoint, toward other: CGPoint, by distance: CGFloat) -> CGPoint {
     let dx = other.x - point.x
     let dy = other.y - point.y
-    let length = (dx * dx + dy * dy).squareRoot()
+    let length = Self.distance(point, other)
     guard length > distance else { return point }
     return CGPoint(x: point.x + dx / length * distance, y: point.y + dy / length * distance)
   }
 
-  private static func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+  private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(b.x - a.x, b.y - a.y) }
 
   static func color(_ color: MermaidFlowchart.Color) -> Color {
     Color(.sRGB, red: color.red, green: color.green, blue: color.blue)
@@ -203,7 +215,7 @@ struct MermaidDiagramView: View {
           CGPoint(x: r.minX, y: r.midY),
         ]))
     case .hexagon:
-      let inset = min(r.height / 2, r.width / 4)
+      let inset = MermaidLayout.hexagonInset(r.size)
       return same(
         polygon([
           CGPoint(x: r.minX + inset, y: r.minY), CGPoint(x: r.maxX - inset, y: r.minY), CGPoint(x: r.maxX, y: r.midY),

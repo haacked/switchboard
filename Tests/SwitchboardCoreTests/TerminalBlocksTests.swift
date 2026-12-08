@@ -704,4 +704,28 @@ private let exampleRows =
     #expect(TerminalBlocks.mayHoldFlowchart([Screen.withMarker("  flowchart TD")]))
     #expect(!TerminalBlocks.mayHoldFlowchart(["  The flowchart LR shows", "  graphs", "  flowcharts LR"]))
   }
+
+  @Test func aLanguageRowDoesNotJoinTheCodeBelowIt() {
+    let message = "```sh\n./build.sh\n```\n\n```\nsh ./build.sh\n```"
+    let rows = ["\(Screen.dot) sh", "  ./build.sh", "", "  sh ./build.sh", "", "  Done."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message]) == [
+        .code(0...1, "./build.sh", language: "sh"), .code(3...3, "sh ./build.sh"),
+      ])
+    #expect(
+      TerminalBlocks.find(rows: ["", "  sh ./build.sh", "", "  Done."], messages: [message]) == [
+        .code(1...1, "sh ./build.sh")
+      ])
+  }
+
+  @Test func aLabeledBlockAtTheTopOfTheScreenWithoutItsLanguageRowIsCut() {
+    let source = "flowchart LR\n  A --> B"
+    let message = "```mermaid\n\(source)\n```\n\n```text\n\(source)\n```"
+    let rows = Screen.code(source) + ["", "  Done."]
+
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.cut) == [true])
+    #expect(
+      TerminalBlocks.find(rows: ["  text"] + rows, messages: [message]) == [.code(0...2, source, language: "text")])
+  }
 }

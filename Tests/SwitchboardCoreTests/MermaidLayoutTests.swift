@@ -109,7 +109,21 @@ private func isOnBorder(_ point: CGPoint, of frame: CGRect, shape: Chart.Shape) 
     let outer = pow(dx / outerX, 2) + pow(dy / outerY, 2)
     let inner = pow(dx / innerX, 2) + pow(dy / innerY, 2)
     return outer <= 1 && inner >= 1
-  case .rectangle, .rounded, .stadium, .subroutine, .cylinder, .hexagon:
+  case .stadium:
+    let (a, r) = (frame.width / 2, frame.height / 2)
+    return abs(dx <= a - r ? dy - r : hypot(dx - (a - r), dy) - r) <= tolerance
+  case .hexagon:
+    let (a, b) = (frame.width / 2, frame.height / 2)
+    let inset = min(b, a / 2)
+    let slope = abs(dx + inset * dy / b - a) / (1 + pow(inset / b, 2)).squareRoot()
+    return dy <= b + tolerance && min(abs(dy - b), slope) <= tolerance && dx + inset * dy / b <= a + tolerance
+  case .cylinder:
+    let (a, b, cap) = (frame.width / 2, frame.height / 2, MermaidLayout.cylinderCap)
+    if dy <= b - cap { return abs(dx - a) <= tolerance }
+    // The distance from the rim's ellipse, measured along the vertical.
+    let rim = b - cap + cap * max(0, 1 - pow(dx / a, 2)).squareRoot()
+    return dx <= a + tolerance && abs(dy - rim) <= tolerance
+  case .rectangle, .rounded, .subroutine:
     return dx <= outerX && dy <= outerY && (dx >= innerX || dy >= innerY)
   }
 }
@@ -382,5 +396,56 @@ private func isFinite(_ point: CGPoint) -> Bool { point.x.isFinite && point.y.is
 
     for (a, b) in zip(narrow.nodes, wide.nodes) { #expect(b.frame.width > a.frame.width, "\(a.id)") }
     #expect(wide.layout.size.width > narrow.layout.size.width)
+  }
+
+  // MARK: - outlines, loops, and bypasses
+
+  @Test(arguments: ["([Out])", "[(Out)]", "{{Out}}", "((Out))", "{Out}"])
+  func anArrowFromTheSideEndsOnTheOutlineOfTheShape(node: String) throws {
+    let placed = try Placed("flowchart LR\n  A --> Z\(node)\n  B --> Z\n  C --> Z\n  D --> Z\n  E --> Z")
+    let z = try placed.frame("Z")
+
+    for edge in placed.edges {
+      let tip = try #require(edge.route.points.last)
+      #expect(isOnBorder(tip, of: z, shape: try placed.shape("Z")), "\(edge.from) at \(tip) in \(z)")
+    }
+  }
+
+  @Test(arguments: ["A", "A([Loop])", "A[(Loop)]", "A{{Loop}}", "A((Loop))", "A{Loop}"])
+  func aSelfLoopStartsAndEndsOnTheOutlineOfTheShape(node: String) throws {
+    let placed = try Placed("flowchart TD\n  \(node) --> A")
+    let loop = try #require(placed.layout.edges.first)
+    let a = try placed.frame("A")
+
+    #expect(isOnBorder(try #require(loop.points.first), of: a, shape: try placed.shape("A")))
+    #expect(isOnBorder(try #require(loop.points.last), of: a, shape: try placed.shape("A")))
+  }
+
+  @Test(arguments: [
+    "flowchart TD\n  A -->|retry| A\n  B", "flowchart BT\n  A -->|retry| A\n  B",
+    "flowchart LR\n  A -->|retry| A\n  A --> B", "flowchart RL\n  A -->|retry| A\n  B --> A",
+    "flowchart LR\n  A -->|a much longer retry label| A\n  A --> B", "flowchart TD\n  A --> A\n  B",
+    "flowchart TD\n  A -->|one<br>two<br>three<br>four| A\n  A --> B",
+  ])
+  func aSelfLoopAndItsLabelStayClearOfTheOtherNodes(source: String) throws {
+    let placed = try Placed(source)
+    let loop = try #require(placed.layout.edges.first)
+    let b = try placed.frame("B")
+
+    if let label = loop.label {
+      #expect(!overlap(label, b), "\(label) and \(b)")
+      #expect(!overlap(label, try placed.frame("A")))
+      #expect(placed.bounds.insetBy(dx: -0.5, dy: -0.5).contains(label))
+    }
+    #expect(!passesThrough(loop.points, b))
+  }
+
+  @Test(arguments: ["TD", "BT", "LR", "RL"])
+  func anEdgeThatSkipsARankStaysClearOfALargeNodeOnThatRank(direction: String) throws {
+    let large = (0..<8).map { _ in String(repeating: "W", count: 90) }.joined(separator: "<br>")
+    let placed = try Placed("flowchart \(direction)\n  A --> B[\(large)]\n  B --> C\n  A -->|skip| C")
+    let skip = try #require(placed.edges.last)
+
+    #expect(!passesThrough(skip.route.points, try placed.frame("B")))
   }
 }
