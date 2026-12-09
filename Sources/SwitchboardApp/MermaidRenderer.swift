@@ -22,6 +22,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   }
 
   private static let maxResults = 64
+  /// The largest diagram area in points, about 64 MB of bitmap at twice the scale.
+  private static let maxArea = 4_000_000.0
 
   private let script: URL?
   private let timeout: Duration
@@ -133,8 +135,9 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     } catch {
       return Rendered(image: nil, lasts: false)
     }
-    // A larger diagram would need a snapshot bitmap of hundreds of megabytes, so it shows its source instead.
-    guard let size = size as? [Double], size.count == 2, size.allSatisfy({ $0 > 0 && $0 <= 8192 }) else {
+    // The snapshot bitmap of a larger diagram would take hundreds of megabytes, so it shows its source instead.
+    guard let size = size as? [Double], size.count == 2, size.allSatisfy({ $0 > 0 }), size[0] * size[1] <= Self.maxArea
+    else {
       return Rendered(image: nil)
     }
     web.frame = NSRect(x: 0, y: 0, width: size[0], height: size[1])
