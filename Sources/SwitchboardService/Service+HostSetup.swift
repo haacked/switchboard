@@ -38,7 +38,15 @@ extension Service {
     } catch {
       login = HostCheck("coder-login", .fail, "\(clause(error)). Check Tailscale and `hogli devbox:setup`")
     }
-    return [tool("hogli", config.hogli), tool("coder", config.coder), login]
+    var hogli = tool("hogli", config.hogli)
+    if let path = findExecutable(config.hogli) {
+      do {
+        _ = try BoxTools.manifestFolder(of: path, environment: ProcessInfo.processInfo.environment)
+      } catch {
+        hogli = HostCheck("hogli", .fail, clause(error))
+      }
+    }
+    return [hogli, tool("coder", config.coder), login]
   }
 
   /// The box's state from a fresh `coder list`. A box that is stopped or starting is fine, because sbd starts it
@@ -94,7 +102,7 @@ extension Service {
       run.tmux = clause(error)
     }
     do {
-      try site.prepare()
+      try site.prepare(again: true)
     } catch {
       run.setup = clause(error)
     }
@@ -191,7 +199,10 @@ extension Service {
       checks.append(HostCheck("shim", .ok, "the shim, the hook settings, and the sb wrapper match this sbd's"))
     case .differs:
       checks.append(
-        HostCheck("shim", .fail, "the shim, the hook settings, or the sb wrapper differ from this sbd's. \(setUp)"))
+        HostCheck(
+          "shim", .fail,
+          "the shim, the hook settings, or the sb wrapper differ from this sbd's, or the shim or the wrapper is not "
+            + "executable. \(setUp)"))
     case .unknown:
       let why = run?.setup ?? site.setupError
       checks.append(
@@ -245,8 +256,8 @@ private struct HostProbe {
   var python: String?
   /// The connection sets CLAUDE_CODE_OAUTH_TOKEN to a value that is not empty. The value never leaves the host.
   var token: Bool
-  /// Whether the shim, the settings, and the wrapper match this sbd's. `unknown` when setup has not run on this
-  /// connection, so sbd can't say what they should hold.
+  /// Whether the shim, the settings, and the wrapper match this sbd's, and the shim and the wrapper are executable.
+  /// `unknown` when setup has not run on this connection, so sbd can't say what they should hold.
   var shim: Shim
   var signingKeyCheck: HostCheck
 
@@ -267,7 +278,8 @@ private struct HostProbe {
       s=
       if [ -n "$2" ]; then
         s=differs
-        if same "$2/bin/sb-shim" "$3" && same "$2/claude-settings.json" "$4" && same "$2/bin/sb" "$5"; then
+        if same "$2/bin/sb-shim" "$3" && same "$2/claude-settings.json" "$4" && same "$2/bin/sb" "$5" \
+          && [ -x "$2/bin/sb-shim" ] && [ -x "$2/bin/sb" ]; then
         s=current
       fi
       fi

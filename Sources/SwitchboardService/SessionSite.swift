@@ -45,6 +45,8 @@ extension SessionSite {
 protocol SessionSite: AnyObject {
   /// nil for this Mac.
   var hostName: String? { get }
+  /// The key of the remote site, or nil for this Mac.
+  var siteKey: SiteKey? { get }
   /// Runs commands and reads files at the site. A remote site's machine gives every `run` a timeout.
   var machine: any Machine { get }
   /// The site's tmux server. A remote site throws `HostUnread` until its link is connected and set up.
@@ -98,6 +100,7 @@ struct SiteScope {
 
 extension SessionSite {
   var gitSeconds: Double? { nil }
+  var siteKey: SiteKey? { hostName.map(SiteKey.host) }
 
   /// A scope whose site is a `CheckedSite` of one `confirmed` call. Its `require` checks nothing before the
   /// call ends.
@@ -106,15 +109,18 @@ extension SessionSite {
   }
 }
 
-/// A path at one site. A host can hold the same path as this Mac, so what sbd remembers about a path belongs
-/// to the path and its site.
+/// A path at one site. A host can hold the same path as this Mac, and each box of a perSession host holds the same
+/// paths as the others, so what sbd remembers about a path belongs to the path and its site.
 struct SitePath: Hashable {
   /// nil for this Mac.
-  var host: String?
+  var site: SiteKey?
   var path: String
 
+  /// The name of the site's host in config.json, or nil for this Mac.
+  var host: String? { site?.host }
+
   init(_ path: String, at site: any SessionSite) {
-    self.host = site.hostName
+    self.site = site.siteKey
     self.path = path
   }
 }
@@ -305,6 +311,7 @@ final class CheckedSite: SessionSite {
   var gitSeconds: Double? { ownGitSeconds ?? base.gitSeconds }
 
   var hostName: String? { base.hostName }
+  var siteKey: SiteKey? { base.siteKey }
   func terminals() throws -> TerminalHost { try base.terminals() }
   func sbFolder() throws -> String { try base.sbFolder() }
   func userHome() throws -> String { try base.userHome() }

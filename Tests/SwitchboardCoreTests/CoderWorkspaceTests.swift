@@ -166,6 +166,17 @@ private let goodElement =
     #expect(workspace.agents.isEmpty)
   }
 
+  /// Coder writes null for a list that it has no items for.
+  @Test func parsesNullResourcesAndNullAgentsAsNoAgents() throws {
+    let text =
+      #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": null}}]"#
+    let agents =
+      #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": [{"name": "dev", "agents": null}]}}]"#
+
+    #expect(try CoderWorkspace.parse(Data(text.utf8)).first?.agents.isEmpty == true)
+    #expect(try CoderWorkspace.parse(Data(agents.utf8)).first?.agents.isEmpty == true)
+  }
+
   @Test(arguments: [
     BrokenList(label: "an object", text: #"{"workspaces": []}"#),
     BrokenList(label: "a string", text: #""devbox-tester""#),
@@ -216,6 +227,26 @@ private let goodElement =
       label: "a missing owner",
       text:
         #"[{"id": "w-1", "name": "b", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": []}}]"#
+    ),
+    BrokenList(
+      label: "resources that are a string",
+      text:
+        #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": "none"}}]"#
+    ),
+    BrokenList(
+      label: "a resource that is not an object",
+      text:
+        #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": ["dev"]}}]"#
+    ),
+    BrokenList(
+      label: "agents that are a string",
+      text:
+        #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": [{"name": "dev", "agents": "main"}]}}]"#
+    ),
+    BrokenList(
+      label: "agents that are an object",
+      text:
+        #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": [{"name": "dev", "agents": {"id": "ag-1"}}]}}]"#
     ),
     BrokenList(
       label: "a name that is a number",

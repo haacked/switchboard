@@ -795,4 +795,64 @@ private let notRunning = [
     #expect(sbd.sshStubMasters().isEmpty, "\(sbd.sshStubMasters())")
     #expect(sbd.hogliLog() == [defaultStart])
   }
+
+  // MARK: Review fixes
+
+  /// A box that Coder is starting runs no hogli, so the ask of `sb new` stays until the box runs and the link opens.
+  @Test func newOnABoxThatCoderListsAsStartingConnectsOnceItRuns() throws {
+    let sbd = try Instance.remoteHogli(box: Instance.coderWorkspace("starting", build: 2))
+    try sbd.makeBoxFolder()
+
+    let refused = try sbd.run("new", "~/sb-box-repo", "--host", host)
+    #expect(refused.status == 1, "\(text(refused))")
+    #expect(refused.stderr.contains(newRefusal), "\(refused.stderr)")
+    for _ in 0..<2 { try sbd.advanceClock(31_000) }
+    try sbd.setCoderWorkspace(workspace, Instance.coderWorkspace("running", build: 2))
+    // sbd's tick runs only when the test moves the clock, so each check moves it a second to run the next tick.
+    try sbd.waitFor("the link to connect once the box runs", timeout: 30) {
+      try sbd.advanceClock(1_000)
+      return try sbd.hostLink() == .connected
+    }
+
+    #expect(sbd.hogliLog().isEmpty)
+  }
+
+  /// `sb host ls` reads `coder list` again once its last read is older than 30 s, though nothing wants the box.
+  @Test func hostLsRereadsAStaleCoderList() throws {
+    let sbd = try Instance.remoteHogli()
+    try waitForBox(sbd, "running")
+
+    try sbd.setCoderWorkspace(workspace, Instance.coderWorkspace("stopped", build: 2))
+    try sbd.advanceClock(31_000)
+
+    #expect(try hostRow(sbd)["box"] == "stopped")
+    #expect(sbd.sshStubMasters().isEmpty)
+  }
+
+  /// An open queues its start while the link is down, because sbd can't read claude's state. A claude that the
+  /// reconcile then finds running gives up that place, so it never counts as both live and queued and stops no other
+  /// session to make room.
+  @Test func aQueuedOpenWhoseClaudeRunsStopsNoOtherSession() throws {
+    let sbd = try Instance.remoteHogli(host: ["liveCap": 2])
+    let a = try sbd.startOnHost("a", host: host, prompt: "slow 90")
+    try sbd.waitFor(a.id, "a's slow tool", timeout: 30) { $0.state == .working }
+    let c = try sbd.startOnHost("c", host: host, prompt: "hello")
+    try sbd.waitFor(c.id, "c's reply", timeout: 30) { $0.lastReply == "Done: hello" && $0.claudePid != nil }
+    let pid = try #require(try sbd.get(c.id).claudePid)
+
+    try sbd.dropLinkAndRefuse("ssh: connect to host \(destination) port 22: Connection refused", host: host)
+    try sbd.waitForHost(host, "the link to drop") { $0.link != .connected }
+    let opened = try sbd.run("open", a.id)
+    let queuedOpen = try sbd.events(a.id, kind: "start-queued")
+    try sbd.restoreLink(host)
+    try sbd.waitFor(a.id, "a's claude after the reconnect", timeout: 60) { $0.claudePid != nil }
+    for _ in 0..<3 { try sbd.advanceClock(11_000) }
+
+    #expect(opened.status == 0, "\(text(opened))")
+    #expect(queuedOpen.count == 1, "\(queuedOpen)")
+    #expect(try sbd.capStops(c.id).isEmpty)
+    #expect(try sbd.get(c.id).claudePid == pid)
+    let queued = (try sbd.liveStatus()["hosts"]?.array ?? []).flatMap { $0["queued"]?.array ?? [] }
+    #expect(queued.isEmpty, "\(queued)")
+  }
 }

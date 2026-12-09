@@ -157,6 +157,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   static let killGraceSeconds = 2.0
 
   var hostName: String? { name }
+  var siteKey: SiteKey? { key }
   let key: SiteKey
   let machine: any Machine
   let link: HostLink
@@ -172,9 +173,10 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     var terminals: TerminalHost
   }
 
-  /// Guards `ready` and `failed`.
+  /// Guards `ready`, `failed`, and `recordedId`.
   private let lock = NSLock()
   private var ready: Ready?
+  private var recordedId: String?
   /// Why setup failed, and the connection it failed on.
   private var failed: (epoch: Int, text: String)?
   private var listenerFailure: String?
@@ -259,13 +261,14 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
   }
 
-  /// Runs setup on the current connection unless it already ran. One caller runs it at a time. A failed setup
-  /// leaves the link connected, and the next call runs setup again.
+  /// Runs setup on the current connection unless it already ran, or with `again` even when it ran, so the files
+  /// that setup writes on the host are written again. One caller runs it at a time. A failed setup leaves the link
+  /// connected, and the next call runs setup again.
   @discardableResult
-  func prepare() throws -> BoxFacts {
+  func prepare(again: Bool = false) throws -> BoxFacts {
     try setup.withLock {
       let status = try requireConnected()
-      if let ready = lock.withLock({ ready }), ready.facts.epoch == status.connection { return ready.facts }
+      if !again, let ready = lock.withLock({ ready }), ready.facts.epoch == status.connection { return ready.facts }
       do {
         let facts = try runSetup(epoch: status.connection)
         let after = link.status
@@ -284,6 +287,32 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
         }
         throw error
       }
+    }
+  }
+
+  /// Whether sbd's tmux server on the host has no client, read through the link without setup: the host has no tmux,
+  /// `~/.sb/tmux.sock` is not a socket, or tmux finds no server on it or lists no client. It throws when the host's
+  /// answer can't tell.
+  func showsNoTmuxClient() throws -> Bool {
+    let script =
+      "set -f\n" + Self.findTool + #"""
+        t=$(find_tool "${1:-tmux}")
+        [ -n "$t" ] || exit 0
+        s=$HOME/.sb/tmux.sock
+        [ -S "$s" ] || exit 0
+        if out=$("$t" -S "$s" list-clients -F x 2>&1); then
+          [ -z "$out" ] && exit 0
+          exit 1
+        fi
+        case $out in *"no server running"* | *"Connection refused"* | *"No such file or directory"*) exit 0 ;; esac
+        exit 2
+        """#
+    let r = try link.machine.run(
+      "/bin/sh", ["-c", script, "sb", config.tmux ?? ""], env: nil, input: nil, timeout: Self.commandSeconds)
+    switch r.status {
+    case 0: return true
+    case 1: return false
+    default: throw unread("the read of tmux clients exited with status \(r.status): \(r.problem)")
     }
   }
 
@@ -334,11 +363,27 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   /// Whether the link may start an ssh attempt. An ssh site always may. A hogli site may only while a read of
   /// `coder list` from the last `CoderList.freshMs` shows its box running, because an ssh connection to a stopped
-  /// box would start it.
+  /// box would start it. A per-session box's site also needs the read to list the id that sbd recorded for the box.
   var mayConnect: Bool {
     guard config.kind == .hogli else { return true }
-    guard let coderList, let workspace = config.workspace else { return false }
-    return coderList.showsRunning(workspace, now: nowMs())
+    guard let coderList, let workspace = config.workspace,
+      let listed = coderList.freshWorkspace(workspace, now: nowMs()), listed.status == "running"
+    else { return false }
+    return isOwn(listed)
+  }
+
+  /// For a per-session box, the id of the workspace that sbd created for the session, or nil before sbd recorded one.
+  var boxId: String? {
+    get { lock.withLock { recordedId } }
+    set { lock.withLock { recordedId = newValue } }
+  }
+
+  /// Whether `listed` is the workspace of this site's box. A shared host's box is its workspace by name. A
+  /// per-session box is only the workspace with the id that sbd recorded, so a workspace that took the name later is
+  /// never reached or started.
+  func isOwn(_ listed: CoderWorkspace) -> Bool {
+    guard case .box = key else { return true }
+    return boxId.map { $0 == listed.id } ?? false
   }
 
   /// Polls the link. An unreachable link starts its next attempt only when `mayConnect` allows it. An attempt in

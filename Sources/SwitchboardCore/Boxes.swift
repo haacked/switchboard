@@ -17,8 +17,10 @@ public struct CoderWorkspace: Equatable, Sendable {
 
   /// The workspaces of `coder list -o json`, in its order. It throws for output that is not an array, and for any
   /// element without a string `id`, `name`, and `owner_name`, or without a `latest_build` object that holds a
-  /// whole `build_number` and a string `status` and `transition`. One bad element refuses the whole list, so sbd
-  /// never acts on a part of it.
+  /// whole `build_number` and a string `status` and `transition`. It also throws when `resources`, a resource, or
+  /// its `agents` has another type than an array, an object, and an array, because sbd reads the agents to tell
+  /// whether a box ran. Each may be absent or null. One bad element refuses the whole list, so sbd never acts on a
+  /// part of it.
   public static func parse(_ data: Data) throws -> [CoderWorkspace] {
     guard let list = JSON.parse(String(decoding: data, as: UTF8.self))?.array else {
       throw APIError("coder list printed something other than a JSON array")
@@ -31,14 +33,27 @@ public struct CoderWorkspace: Equatable, Sendable {
         return read
       }
       let build = try field(element["latest_build"], \.object, "latest_build object")
-      let resources = build["resources"]?.array ?? []
+      func list(_ value: JSON?, _ name: String) throws -> [JSON] {
+        guard let value, value != .null else { return [] }
+        guard let items = value.array else {
+          throw APIError("coder list's workspace \(index + 1) has a \(name) that is not a list")
+        }
+        return items
+      }
+      var agents: [JSON] = []
+      for resource in try list(build["resources"], "latest_build.resources") {
+        guard resource.object != nil else {
+          throw APIError("coder list's workspace \(index + 1) has a resource that is not an object")
+        }
+        agents += try list(resource["agents"], "resource's agents")
+      }
       return CoderWorkspace(
         name: try field(element["name"], \.string, "name"), id: try field(element["id"], \.string, "id"),
         owner: try field(element["owner_name"], \.string, "owner_name"),
         status: try field(build["status"], \.string, "latest_build.status"),
         transition: try field(build["transition"], \.string, "latest_build.transition"),
         buildNumber: try field(build["build_number"], \.int, "whole latest_build.build_number"),
-        agents: resources.flatMap { $0["agents"]?.array ?? [] })
+        agents: agents)
     }
   }
 
@@ -54,29 +69,28 @@ public enum HogliStart {
   /// Whether the text is the refusal that `argv` throws.
   public static func refuses(_ text: String) -> Bool { text.hasSuffix(", \(refusalEnd)") }
 
-  /// The argv that starts `workspace`, owned by `owner`, or creates it with `create`. A name that ends in `-eu`
-  /// is in eu-central-1, and any other in us-east-1. The default box `devbox-<owner>[-eu]` starts as `@<owner>`, and
-  /// `devbox-<owner>-<label>[-eu]` as its label. It throws for any other name, and for a label that hogli would
-  /// not take.
+  /// The argv that starts `workspace`, owned by `owner`, or creates it with `create`. The default box
+  /// `devbox-<owner>` starts as `@<owner>` in us-east-1, and `devbox-<owner>-eu` as `@<owner>` in eu-central-1.
+  /// `devbox-<owner>-<label>` starts as its label, in eu-central-1 when the rest ends in `-eu` and in us-east-1
+  /// otherwise. It compares the whole name with the default names first, because an owner's name can end in `-eu`.
+  /// It throws for any other name, and for a label that hogli would not take.
   public static func argv(workspace: String, owner: String, create: Bool) throws -> [String] {
     let refusal = APIError("\(workspace) is not one of \(owner)'s hogli devboxes, \(refusalEnd)")
     guard isName(owner) else { throw refusal }
     let base = "devbox-\(owner)"
-    var name = workspace
+    var target = "@\(owner)"
     var region = "us-east-1"
-    if name.hasSuffix("-eu") {
-      name.removeLast(3)
+    if workspace == base + "-eu" {
       region = "eu-central-1"
-    }
-    let target: String
-    if name == base {
-      target = "@\(owner)"
-    } else if name.hasPrefix(base + "-") {
-      let label = String(name.dropFirst(base.count + 1))
+    } else if workspace != base {
+      guard workspace.hasPrefix(base + "-") else { throw refusal }
+      var label = String(workspace.dropFirst(base.count + 1))
+      if label.hasSuffix("-eu") {
+        label.removeLast(3)
+        region = "eu-central-1"
+      }
       guard isLabel(label) else { throw refusal }
       target = label
-    } else {
-      throw refusal
     }
     return ["devbox:start", target] + (create ? ["--no-start-app"] : []) + ["--region", region]
   }
@@ -205,22 +219,22 @@ public enum BoxLabel {
 /// The devbox that a perSession host made for one session. A session that an older sbd stored has none.
 public struct BoxRecord: Codable, Equatable, Sendable {
   public var workspace: String
-  /// Coder's id of the workspace. sbd sets it only when `coder list` lacked the workspace's name before sbd created
-  /// it, so a record without one means that sbd did not create a workspace for the session.
+  /// Coder's id of the workspace. sbd sets it only when hogli's output shows that its run created the workspace and
+  /// the `coder list` read before that run listed no workspace with the id. A record without one means that sbd
+  /// can't show that it created a workspace for the session.
   public var id: String?
   /// True once sbd read the workspace running with an agent. Such a box may hold work.
   public var ran: Bool
-  /// The failed creations of the box, which `BoxStartSchedule` reads.
+  /// The failed attempts to create the box, and once the box is ready, its failed starts. `BoxStartSchedule` reads
+  /// them.
   public var failures: Int
   public var firstFailureAt: Int64?
-  /// When the creation's next attempt runs, or nil while none waits. A restart keeps it.
+  /// When the next attempt or start runs, or nil while none waits. A restart keeps it.
   public var retryAt: Int64?
-  /// When sbd deleted the workspace.
-  public var deletedAt: Int64?
 
   public init(
     workspace: String, id: String? = nil, ran: Bool = false, failures: Int = 0, firstFailureAt: Int64? = nil,
-    retryAt: Int64? = nil, deletedAt: Int64? = nil
+    retryAt: Int64? = nil
   ) {
     self.workspace = workspace
     self.id = id
@@ -228,38 +242,22 @@ public struct BoxRecord: Codable, Equatable, Sendable {
     self.failures = failures
     self.firstFailureAt = firstFailureAt
     self.retryAt = retryAt
-    self.deletedAt = deletedAt
   }
 }
 
-/// The rule for deleting a per-session workspace that failed at its creation, without the checks that show a box
-/// holds no work. Coder lists no earlier builds, so only a failed build 1 shows that no build succeeded.
-public enum FailedBoxDelete {
-  /// Why sbd may not delete the record's workspace, or nil when it may. It also returns nil when `listed` lacks the
-  /// workspace, which is then already gone. `listed` is a fresh read of `coder list` that exited 0 and parsed. sbd
-  /// may delete only when no hogli run for the box is in flight and the workspace is listed under the record's name
-  /// with the record's id, at build 1, failed on a start, with no agent, and sbd never read it running.
-  public static func refusal(record: BoxRecord, listed: [CoderWorkspace], hogliRunning: Bool) -> String? {
-    let name = record.workspace
-    if hogliRunning { return "hogli runs for \(name)" }
-    if let id = record.id, let other = listed.first(where: { $0.id == id && $0.name != name }) {
-      return "coder list shows the id of \(name) on \(other.name)"
-    }
-    guard let workspace = listed.first(where: { $0.name == name }) else { return nil }
-    guard let id = record.id else { return "sbd didn't create \(name) for this session" }
-    if workspace.id != id { return "coder list shows \(name) with an id other than the one sbd recorded" }
-    if record.ran { return "sbd saw \(name) run" }
-    if workspace.buildNumber != 1 { return "coder list shows \(name) at build \(workspace.buildNumber)" }
-    if workspace.status != "failed" { return "coder list shows \(name) as \(workspace.status)" }
-    if workspace.transition != "start" { return "the last build of \(name) was a \(workspace.transition)" }
-    if !workspace.agents.isEmpty { return "coder list shows an agent on \(name)" }
-    return nil
+/// The lines about a per-session workspace that sbd keeps. `coder delete` takes a name and no id, so a delete could
+/// reach another workspace that took the name after sbd's check. sbd never deletes a box.
+public enum KeptBox {
+  /// The Needs you line of a session whose box creation stopped and left `workspace`. `reason` is a sentence. The
+  /// commands come first, so a cut line keeps them.
+  public static func line(_ workspace: String, session: String, because reason: String) -> String {
+    "sbd kept \(workspace). Run `sb rm \(session)` to remove the session, and \(CoderWorkspace.deleteCommand(workspace)) "
+      + "once the box holds nothing you need. \(reason)"
   }
 
-  /// The line of a workspace that sbd kept because `refusal` says it can't show that the workspace never ran.
-  public static func kept(_ workspace: String, because refusal: String) -> String {
-    "\(refusal). sbd can't show that \(workspace) never ran, so it kept it. Check it and delete it with "
-      + CoderWorkspace.deleteCommand(workspace)
+  /// The line of `sb rm`, which removes the session and keeps its box.
+  public static func removed(_ workspace: String) -> String {
+    "Kept \(workspace). Delete it with \(CoderWorkspace.deleteCommand(workspace)) once you no longer need it."
   }
 }
 

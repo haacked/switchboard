@@ -20,7 +20,7 @@
 311 IntegrationTests.PauseTests
 310 IntegrationTests.PerSessionBoxTests
 300 IntegrationTests.HogliBoxTests
-300 IntegrationTests.FailedBoxDeleteTests
+300 IntegrationTests.FailedBoxCreationTests
 290 IntegrationTests.GroupMessageTests
 272 IntegrationTests.MCPPauseToolTestsInAScope
 266 IntegrationTests.ScheduleTests

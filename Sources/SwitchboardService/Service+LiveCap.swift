@@ -118,6 +118,14 @@ extension Service {
   /// and stops the idle sessions that make room for the rest. The tick calls
   /// it after it reads the processes.
   func runQueuedStarts(now: Int64) {
+    // An open queues its start while sbd can't read claude's state. A claude that the read then finds running needs
+    // no start, so its queued start gives up its place before the plan counts it.
+    for (id, e) in entries where e.queuedSince != nil {
+      if case .running = claudeState(id) {
+        entries[id]?.queuedSince = nil
+        entries[id]?.queuedTrigger = nil
+      }
+    }
     let hosts = Set(entries.values.filter { $0.queuedSince != nil }.map(\.session.host))
     for host in hosts.sorted(by: { ($0 ?? "") < ($1 ?? "") }) {
       let plan = livePlan(onHost: host, now: now)
@@ -224,7 +232,7 @@ extension Service {
   /// start before it records anything. A paused session only records the view.
   /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
   /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
-  /// `autoStart` says.
+  /// `autoStart` says, and starts a box creation that stopped again.
   func openSession(_ id: String) throws {
     let paused = entries[id].flatMap { Pause.blocker($0.session) } != nil
     let stopped = claudeState(id) == .stopped && !paused
@@ -237,7 +245,10 @@ extension Service {
     guard stopped || held else { return }
     entries[id]?.jumpedAt = now
     if held {
-      if let key = entries[id]?.session.siteKey, case .box = key { userAsksForBox(key) }
+      if let key = entries[id]?.session.siteKey, case .box = key {
+        userAsksForBox(key)
+        restartBoxCreation(id)
+      }
       queueStart(id, trigger: .open)
     } else {
       try launch(id, prompt: nil, trigger: .open)

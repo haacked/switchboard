@@ -12,8 +12,6 @@ public struct BoxTools: Sendable {
   var whoami: @Sendable () throws -> String = { throw BoxTools.refusal }
   /// `coder users show me -o json`: the user name of Coder's login.
   var me: @Sendable () throws -> String = { throw BoxTools.refusal }
-  /// `coder delete <workspace> --yes`. It throws what coder printed when the delete fails.
-  var delete: @Sendable (String) throws -> Void = { _ in throw BoxTools.refusal }
 
   private static let refusal = APIError("this process runs no coder or hogli")
 
@@ -34,7 +32,11 @@ public struct BoxTools: Sendable {
         let r = try coderRun(["list", "-o", "json"], "coder list", HostTimeouts.coderSeconds)
         return try CoderWorkspace.parse(Data(r.stdout.utf8))
       },
-      start: { argv in try runCommand(try find(hogli, "hogli"), argv, timeout: HostTimeouts.boxStartSeconds) },
+      start: { argv in
+        let path = try find(hogli, "hogli")
+        let folder = try manifestFolder(of: path, environment: ProcessInfo.processInfo.environment)
+        return try runCommand(path, argv, timeout: HostTimeouts.boxStartSeconds, cwd: folder)
+      },
       whoami: {
         oneLine(try coderRun(["whoami"], "coder whoami", HostTimeouts.coderSeconds).stdout, max: 200)
       },
@@ -44,10 +46,26 @@ public struct BoxTools: Sendable {
           throw APIError("coder users show me printed no username")
         }
         return name
-      },
-      delete: { workspace in
-        _ = try coderRun(["delete", workspace, "--yes"], "coder delete \(workspace)", HostTimeouts.coderDeleteSeconds)
       })
+  }
+
+  /// The folder that holds `hogli.yaml` above the hogli executable at `path`, which sbd runs hogli in. hogli finds
+  /// `devbox:start` in that manifest by walking up from its working folder, and sbd's own working folder is outside
+  /// any checkout. The walk starts at the executable's real path, so a link on PATH finds its checkout. It returns
+  /// nil when `HOGLI_MANIFEST` names the manifest, and throws when no folder above the executable holds one.
+  static func manifestFolder(of path: String, environment: [String: String]) throws -> String? {
+    if environment["HOGLI_MANIFEST"]?.isEmpty == false { return nil }
+    var folder = URL(fileURLWithPath: path).resolvingSymlinksInPath().deletingLastPathComponent()
+    while true {
+      if FileManager.default.fileExists(atPath: folder.appendingPathComponent("hogli.yaml").path) { return folder.path }
+      let parent = folder.deletingLastPathComponent()
+      if parent.path == folder.path {
+        throw APIError(
+          "no folder above \(path) holds hogli.yaml, so hogli can't find devbox:start. Set hogli in config.json to "
+            + "bin/hogli of your PostHog checkout")
+      }
+      folder = parent
+    }
   }
 
   private static func find(_ command: String, _ name: String) throws -> String {
@@ -92,10 +110,10 @@ final class CoderList: @unchecked Sendable {
     return read.workspace(workspace)?.status ?? "absent"
   }
 
-  /// Whether a fresh read shows the workspace running.
-  func showsRunning(_ workspace: String, now: Int64) -> Bool {
-    guard let read, now - read.at < Self.freshMs else { return false }
-    return read.workspace(workspace)?.status == "running"
+  /// The workspace as a fresh read lists it, or nil when the read is not fresh or lacks it.
+  func freshWorkspace(_ workspace: String, now: Int64) -> CoderWorkspace? {
+    guard let read, now - read.at < Self.freshMs else { return nil }
+    return read.workspace(workspace)
   }
 
   /// Takes the one background read. It returns false while another runs. `release` ends it.

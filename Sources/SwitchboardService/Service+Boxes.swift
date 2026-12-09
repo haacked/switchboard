@@ -1,7 +1,8 @@
 import Foundation
 import SwitchboardCore
 
-/// A hogli site's starts of its box. It lives in memory, so a restart of sbd starts a new hour of retries.
+/// A hogli site's starts of its box. A shared host's lives in memory, so a restart of sbd starts a new hour of
+/// retries. A per-session box's schedule is also saved in its box record, and `resumeBoxSessions` reads it back.
 struct BoxStart {
   /// hogli runs for the box.
   var running = false
@@ -102,7 +103,10 @@ extension Service {
   func superviseBox(_ key: SiteKey, _ site: RemoteSite, now: Int64) -> BoxFact? {
     guard let workspace = site.config.workspace, !creationOwns(key) else { return nil }
     var start = siteStates[key]?.boxStart ?? BoxStart()
-    defer { siteStates[key, default: SiteState()].boxStart = start }
+    defer {
+      siteStates[key, default: SiteState()].boxStart = start
+      saveBoxSchedule(key, start)
+    }
     let state = site.link.status.state
     let up = state == .connected || state == .connecting
     if up || coderList.status(of: workspace) == "running" { start.resetSchedule() }
@@ -113,9 +117,12 @@ extension Service {
     let waiting = waiting(at: key)
     guard start.asked != nil || !waiting.isEmpty else { return nil }
     let starts = start.asked != nil || waiting.contains(where: startsBox)
-    let fact = boxFact(key, site, workspace, &start, starts: starts, now: now)
-    // A work ask lasts through the start that it began, so the start's end opens the link.
-    if start.asked == .work, !start.running { start.asked = nil }
+    let fact = boxFact(key, site, workspace, &start, starts: starts, now: now)  // A work ask lasts while the box starts, waits to retry, or reads running in a read too old to connect on, so the
+    // link opens once a fresh read shows the box running. A request that sbd refused while the box started tells the
+    // user to run it again once the link connects.
+    let waits =
+      fact.map { $0.state == .starting || $0.state == .retrying } ?? (coderList.status(of: workspace) == "running")
+    if start.asked == .work, !start.running, !waits { start.asked = nil }
     if let fact {
       for e in waiting.sorted(by: { $0.session.id < $1.session.id }) where e.facts.box?.value != fact {
         record(e.session.id, "box", fact.data)
@@ -134,6 +141,10 @@ extension Service {
     }
     if start.running { return fact(.starting) }
     guard let status = coderList.status(of: workspace) else { return nil }
+    if let listed = coderList.read?.workspace(workspace), !site.isOwn(listed) {
+      start.asked = nil
+      return fact(.failed, error: Self.otherWorkspace(workspace))
+    }
     switch status {
     case "running":
       // A stale read waits for the next one, because the box may have stopped since.
@@ -154,7 +165,7 @@ extension Service {
       start.running = true
       start.retryAt = nil
       DispatchQueue.global().async { [self] in
-        let outcome = runBoxStart(workspace)
+        let outcome = runBoxStart(site, workspace)
         queue.async { [self] in finishBoxStart(key, site, outcome) }
       }
       return fact(.starting)
@@ -180,10 +191,17 @@ extension Service {
     case refused(String)
   }
 
+  /// The error of a per-session box whose name `coder list` shows with another id than the one sbd recorded.
+  static func otherWorkspace(_ workspace: String) -> String {
+    "coder list shows \(workspace) with an id other than the one sbd recorded, so sbd neither starts it nor connects to it"
+  }
+
   /// Reads `coder list`, runs hogli when the box is one that it starts, and reads `coder list` again. Only the
-  /// last read shows that the box runs, never hogli's exit status alone. It runs off the state queue.
-  private func runBoxStart(_ workspace: String) -> BoxStartOutcome {
+  /// last read shows that the box runs, never hogli's exit status alone. It refuses a per-session box's workspace
+  /// whose id is not the one that sbd recorded. It runs off the state queue.
+  private func runBoxStart(_ site: RemoteSite, _ workspace: String) -> BoxStartOutcome {
     guard let listed = readCoderList().workspace(workspace) else { return .skipped }
+    guard site.isOwn(listed) else { return .refused(Self.otherWorkspace(workspace)) }
     if listed.status == "running" { return .running }
     guard CoderList.startable.contains(listed.status) else { return .skipped }
     let argv: [String]
@@ -293,6 +311,21 @@ extension Service {
     }
   }
 
+  /// Saves a per-session box's start schedule in its session's record when it changed, so a restart of sbd keeps the
+  /// retry time and the hour of retries. It runs on the state queue.
+  private func saveBoxSchedule(_ key: SiteKey, _ start: BoxStart) {
+    guard case .box(_, let id) = key, let box = entries[id]?.session.box?.value,
+      (box.failures, box.firstFailureAt, box.retryAt) != (start.failures, start.firstFailureAt, start.retryAt)
+    else { return }
+    logFailure("can't save the box record of \(id)") {
+      try updateBox(id) {
+        $0.failures = start.failures
+        $0.firstFailureAt = start.firstFailureAt
+        $0.retryAt = start.retryAt
+      }
+    }
+  }
+
   /// Resets the site's retry schedule and asks for the link as the user, which starts a stopped box whatever
   /// `autoStart` says. It runs on the state queue.
   func userAsksForBox(_ key: SiteKey) {
@@ -363,6 +396,7 @@ extension Service {
       }
       siteStates[key, default: SiteState()].uses = (siteStates[key]?.uses ?? 1) - 1
       siteStates[key, default: SiteState()].activeAt = nowMs()
+      if siteStates[key]?.uses == 0, siteStates[key]?.forgotten == true { unregisterBoxSite(key) }
     }
   }
 
@@ -373,8 +407,9 @@ extension Service {
       guard let connection = idleConnection(key, site, now: now) else { continue }
       siteStates[key, default: SiteState()].idleRead = true
       DispatchQueue.global().async { [self] in
-        // Before setup runs on the connection, sbd has no tmux server on the box, so a failed read shows no work.
-        // After it ran, a failed read leaves a client unknown, and a later tick reads again.
+        // After setup ran on the connection, a failed read leaves a client unknown, and a later tick reads again.
+        // Before it ran, sbd's tmux server and its clients can still run from an earlier connection, so only the
+        // host's answer that the server has no client shows no work.
         let read: Snapshot?
         let unread: Bool
         do {
@@ -382,7 +417,7 @@ extension Service {
           unread = false
         } catch {
           read = nil
-          unread = site.facts != nil
+          unread = site.facts != nil || (try? site.showsNoTmuxClient()) != true
         }
         queue.async { [self] in
           siteStates[key]?.idleRead = false
@@ -412,7 +447,9 @@ extension Service {
       siteStates[key, default: SiteState()].activeAt = max(siteStates[key]?.activeAt ?? read.taken, read.taken)
     }
     let since = max(status.since, siteStates[key]?.activeAt ?? status.since)
-    return now - since >= Int64(site.config.linkIdleSeconds) * 1000 ? status.connection : nil
+    // A linkIdleSeconds too large for milliseconds in an Int64 never passes.
+    let limit = Int64(site.config.linkIdleSeconds).multipliedReportingOverflow(by: 1000)
+    return !limit.overflow && now - since >= limit.partialValue ? status.connection : nil
   }
 
   private func siteIsInUse(_ key: SiteKey) -> Bool {

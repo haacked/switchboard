@@ -408,4 +408,51 @@ private let closedLine = "host \(host): closed the idle link"
 
     #expect(openWhileTheReadFails)
   }
+
+  /// A linkIdleSeconds too large for milliseconds never passes, and sbd keeps running.
+  @Test func aLinkIdleSecondsTooLargeForMillisecondsNeverCloses() throws {
+    let sbd = try Instance.remoteHogli(host: ["linkIdleSeconds": .number(1e17)])
+    _ = try sbd.stoppedSession()
+
+    for _ in 0..<3 { try sbd.advanceClock(61_000) }
+
+    #expect(try staysConnected(sbd))
+    #expect(try sbd.run("ls").status == 0)
+  }
+
+  /// Setup that fails on a new connection leaves the site without facts, but sbd's tmux server and its client can
+  /// run from the earlier connection. Only the host's answer that the server has no client lets the link close.
+  @Test func itStaysOpenWhileATmuxClientIsAttachedAndSetupFailed() throws {
+    let sbd = try Instance.remoteHogli(host: idleHost)
+    let id = try sbd.stoppedSession().id
+    let attached = try attachToTheBox(sbd, id)
+    let sessions = "\(sbd.boxSB)/sessions"
+    defer {
+      if attached.client.isRunning {
+        attached.client.terminate()
+        attached.client.waitUntilExit()
+      }
+    }
+    try sbd.waitFor("the client in tmux list-clients") { try boxClients(sbd) == 1 }
+
+    // Setup refuses to run when .sb/sessions is a link.
+    try FileManager.default.moveItem(atPath: sessions, toPath: "\(sessions)-real")
+    try FileManager.default.createSymbolicLink(atPath: sessions, withDestinationPath: "\(sessions)-real")
+    try sbd.dropLink(host)
+    try sbd.waitForHost(host, "the link to drop") { $0.link != .connected }
+    _ = try sbd.run(["host", "connect", host], timeout: 60)
+    try sbd.waitForLink(host, .connected)
+    try sbd.waitFor("setup to fail on the new connection", timeout: 30) {
+      try sbd.run(["host", "doctor", host, "--json"], timeout: 60).stdout.contains(
+        "setup has not run on this connection")
+    }
+    try passIdleTime(sbd)
+    let openWhileAttached = try staysConnected(sbd)
+    attached.client.terminate()
+    attached.client.waitUntilExit()
+    try sbd.waitFor("the client to leave tmux list-clients") { try boxClients(sbd) == 0 }
+    try passIdleTimeToTheClose(sbd)
+
+    #expect(openWhileAttached)
+  }
 }

@@ -1400,9 +1400,9 @@ case "rm":
   ]
   addResolveFlags(a, to: &args)
   // sbd answers the removal of a self-driving session after PostHog answers its attach and release, each up to 30 s.
-  // For a session whose box failed at its creation, sbd answers after `coder list` and `coder delete` finish.
+  // For a session on a per-session box, sbd answers after `coder list` finishes.
   let t = HostTimeouts.self
-  let result = call("rm", args, timeout: max(180, t.coderSeconds + t.coderDeleteSeconds + t.slackSeconds))
+  let result = call("rm", args, timeout: max(180, t.coderSeconds + t.slackSeconds))
   if a.json {
     printJSON(result)
   } else {

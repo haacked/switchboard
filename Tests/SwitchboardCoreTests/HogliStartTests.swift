@@ -45,6 +45,14 @@ private let started: [HogliCase] = [
   HogliCase(
     workspace: "devbox-phil-h-api", owner: "phil-h", create: false, argv: ["devbox:start", "api", "--region", us]),
   HogliCase(
+    workspace: "devbox-qa-eu", owner: "qa-eu", create: false, argv: ["devbox:start", "@qa-eu", "--region", us]),
+  HogliCase(
+    workspace: "devbox-qa-eu-eu", owner: "qa-eu", create: false, argv: ["devbox:start", "@qa-eu", "--region", eu]),
+  HogliCase(
+    workspace: "devbox-qa-eu-api", owner: "qa-eu", create: false, argv: ["devbox:start", "api", "--region", us]),
+  HogliCase(
+    workspace: "devbox-qa-eu-api-eu", owner: "qa-eu", create: false, argv: ["devbox:start", "api", "--region", eu]),
+  HogliCase(
     workspace: "devbox-tester-feat-x", owner: "tester", create: true,
     argv: ["devbox:start", "feat-x", "--no-start-app", "--region", us]),
   HogliCase(

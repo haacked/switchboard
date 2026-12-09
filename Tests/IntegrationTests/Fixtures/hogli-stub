@@ -29,7 +29,9 @@ A create also makes the box's own home, $SB_HOME/ssh-stub/homes/<workspace>,
 which ssh-stub then uses as HOME for coder.<workspace>. The home gets the
 .claude link that the tests' prepareBox makes. When
 $SB_HOME/coder-stub/posthog-origin exists, it names a repo that the create
-clones into the home's posthog folder, as a devbox comes with ~/posthog.
+clones into the home's posthog folder, as a devbox comes with ~/posthog. The
+clone also gets the remote github for github.com/PostHog/posthog, which it
+never fetches, so the checkout has a remote for the repo that it stands for.
 
 For an existing workspace, --start-app or --no-start-app exits 1 with hogli's
 text. A running workspace is left as it is. A starting, stopping, or deleting
@@ -40,6 +42,9 @@ missing workspace is created at build 1 with a new id, in the same steps.
 Fault files in $SB_HOME/coder-stub:
   begin.gate   while it is a FIFO, the run reads one line from it right after it
                logs its arguments, before it reads or writes the state
+  begin.error  after begin.gate, the run prints its text and exits 1 without
+               reading or writing the state, as hogli does when it can't
+               reach Coder, so the run leaves no workspace
   start.gate   while it is a FIFO, the run reads one line from it after it marks
                the workspace starting
   start.error  the run prints its text, leaves the workspace failed with no
@@ -195,11 +200,19 @@ def make_box_home(name):
             ["git", "clone", "-q", origin.strip(), checkout],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
         )
+        subprocess.run(
+            ["git", "-C", checkout, "remote", "add", "github", "https://github.com/PostHog/posthog.git"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
 
 
 argv = sys.argv[1:]
 append_log(argv)
 wait_at("begin.gate")
+begin_error = fault("begin.error")
+if begin_error is not None:
+    sys.stdout.write(begin_error)
+    sys.exit(1)
 if not argv or argv[0] != "devbox:start":
     sys.stderr.write(f"hogli-stub: unsupported: {' '.join(argv)}\n")
     sys.exit(2)

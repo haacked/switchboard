@@ -52,7 +52,7 @@ sb pause <session> --reason "waiting on Slack" --until <slack thread link> --rem
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
 sb resume <session>          # starts it again with the pause's message, then the messages that waited
 sb rm <session>              # stops claude and forgets the session; the folder and transcript stay
-sb rm <session>              # on a perSession host, keeps a ready box and prints the coder delete that removes it; deletes a box whose creation failed when sbd can show that it never ran, and otherwise keeps it and prints the coder delete
+sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
 sb rm <session> --worktree   # also deletes its worktree
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session

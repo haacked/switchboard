@@ -799,6 +799,13 @@ public final class Service {
           try sessionsToStopForMove(request.args)
         }
       }
+    case "hosts":
+      // The tick reads `coder list` only while something wants a box, so `sb host ls` reads a stale list itself.
+      if config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared }),
+        !coderList.isFresh(now: nowMs())
+      {
+        readCoderList()
+      }
     case "stop":
       let id = try stopAndWait(request, origin: origin, reason: "asked") { [try lookup(request.args)] }[0]
       let fresh = buildSnapshot()
@@ -3412,7 +3419,7 @@ public final class Service {
     if let pr = facts.pr, var stack = github?.stack(of: pr.id) {
       for i in stack.entries.indices {
         let entry = stack.entries[i]
-        let owner = prOwner(besides: id, onHost: s.host) {
+        let owner = prOwner(besides: id) {
           $0.number == entry.number && Dependencies.sameRepo($0.repo, entry.repo)
         }
         stack.entries[i].session = owner
@@ -3429,7 +3436,7 @@ public final class Service {
       let details = Triage.details(for: out)
       out.triage?.details = details
       if let callout = Triage.branchCallout(for: out) { out.triage?.callouts.append(callout) }
-      checkPRs(&out, of: id, host: s.host, for: origin)
+      checkPRs(&out, of: id, for: origin)
     }
     if shown.decisionsSent { out.decisionsSent = true }
     out.decisionsDelivery = facts.decisionsDelivery

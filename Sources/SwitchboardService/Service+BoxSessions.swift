@@ -4,10 +4,8 @@ import SwitchboardCore
 /// Where the creation of one per-session box stands. It lives in memory. `load` rebuilds it for each box session
 /// whose claude never started, and the box record keeps the time of the next attempt.
 struct BoxCreation {
-  /// The creation job runs, or a removal runs the failed-creation delete.
+  /// The creation job runs, or a removal reads `coder list` for the box.
   var running = false
-  /// hogli runs for the box.
-  var hogli = false
   /// The creation stopped, and the session needs the user.
   var ended = false
   /// When the box's link, setup, or checkout first failed after the box ran.
@@ -38,6 +36,9 @@ extension Service {
     }
     if args.worktree == true {
       throw APIError("a session on \(name) runs in its own box's checkout, not in a worktree")
+    }
+    if args.base?.isEmpty == false {
+      throw APIError("a session on \(name) starts a new branch at its box's HEAD, so it takes no --base")
     }
     guard host.repos.values.contains(args.path) else {
       let folders = Set(host.repos.values).sorted().joined(separator: ", ")
@@ -77,13 +78,12 @@ extension Service {
     }
   }
 
-  /// The refusal of `rm --worktree`, `rm --done --worktree`, and `cleanup` for a session whose box is ready, or nil
-  /// for any other session. sbd can't yet show that a box holds no work that a delete would lose, so it never deletes
-  /// a box that ran (#637). A box whose creation hasn't finished goes through `removeUnfinishedBox`, which keeps the
-  /// failed-creation delete. It runs on the state queue.
+  /// The refusal of `rm --worktree`, `rm --done --worktree`, and `cleanup` for a session on a per-session box, or nil
+  /// for any other session. sbd can't show that a box holds no work that a delete would lose (#637), and `coder
+  /// delete` takes a name that another workspace can take after sbd's check, so it never deletes a box, even one
+  /// whose creation failed. It runs on the state queue.
   func boxDeleteRefusal(_ id: String) -> APIError? {
-    guard let session = entries[id]?.session, let box = session.box, box.deletedAt == nil, boxCreations[id] == nil
-    else { return nil }
+    guard let session = entries[id]?.session, let box = session.box else { return nil }
     let workspace = box.workspace
     return APIError(
       "sbd doesn't delete per-session boxes, so it kept \(session.mention) and its box \(workspace). Run `sb rm \(id)` "
@@ -136,34 +136,40 @@ extension Service {
 
   // MARK: The box's site
 
-  /// Adds the site of the session's box to the registry, with the host's config and the box's workspace, and
-  /// returns it. It returns nil for a session without a box, with a box that sbd deleted, or whose host config.json
-  /// no longer lists with the perSession layout. With `listening`, it starts the site's listener, which
+  /// Adds the site of the session's box to the registry, with the host's config, the box's workspace, and the id that
+  /// sbd recorded for it, and returns it. It returns nil for a session without a box, or whose host config.json no
+  /// longer lists with the perSession layout. With `listening`, it starts the site's listener, which
   /// `HostServer.start` starts for the sites that `load` adds. It runs on the state queue.
   @discardableResult
   func registerBoxSite(_ session: Session, listening: Bool) -> RemoteSite? {
-    guard let key = session.siteKey, case .box = key, let box = session.box, box.deletedAt == nil,
+    guard let key = session.siteKey, case .box = key, let box = session.box,
       var host = config.hosts[key.host], host.layout == .perSession
     else { return nil }
     host.workspace = box.workspace
     let site = sites.add(key: key, config: host, destination: "coder.\(box.workspace)")
+    site.boxId = box.id
     if listening { HostServer.serve(service: self, key: key, site: site) }
     return site
   }
 
   /// Ends the creation of a forgotten session's box and removes the box's site, with all that sbd keeps for the
-  /// site and the site's rows in the host-event tables. The box stays. It runs on the state queue.
+  /// site and the site's rows in the host-event tables. A request or a job that still uses the site keeps it until
+  /// `endSiteUse`, so a removal can still remove the session's files on the box through it. The box stays. It runs
+  /// on the state queue.
   func forgetBox(_ session: Session) {
     boxCreations[session.id] = nil
     guard session.box != nil, let key = session.siteKey else { return }
-    unregisterBoxSite(key)
+    if (siteStates[key]?.uses ?? 0) > 0 {
+      siteStates[key]?.forgotten = true
+    } else {
+      unregisterBoxSite(key)
+    }
     logFailure("can't forget the host events of \(key.folder)") { try store.forgetHostSite(key.folder) }
   }
 
   /// Removes the site of a box from the registry, with all that sbd keeps for the site. It keeps the site's rows in
-  /// the host-event tables. A creation that gives up keeps its session. A restart that registers that session's site
-  /// again needs the rows to skip the spool's lines that sbd recorded. It runs on the state queue.
-  private func unregisterBoxSite(_ key: SiteKey) {
+  /// the host-event tables. It runs on the state queue.
+  func unregisterBoxSite(_ key: SiteKey) {
     sites.remove(key)
     siteStates[key] = nil
     rmdir("\(home.hostsFolder)/\(key.folder)")
@@ -185,19 +191,44 @@ extension Service {
       ? "the creation of \(box.workspace) stopped. `sb get \(id)` says why" : "sbd is creating \(box.workspace)"
   }
 
-  /// Registers the site of each session's box that sbd did not delete, and resumes each creation that had not
-  /// finished. A retry keeps the time that the record holds, and a creation that stopped stays stopped. `load`
-  /// calls it.
+  /// Registers the site of each session's box, and resumes each creation that had not finished. A retry keeps the
+  /// time that the record holds, and a creation that stopped stays stopped. A ready box gets back the start schedule
+  /// that its record holds, and a start that gave up stays given up. `load` calls it.
   func resumeBoxSessions() {
-    for e in entries.values where e.session.box != nil {
+    for e in entries.values {
+      guard let box = e.session.box?.value else { continue }
       registerBoxSite(e.session, listening: false)
+      let fact = e.facts.box?.value
+      if e.session.started, let key = e.session.siteKey {
+        var start = BoxStart()
+        start.failures = box.failures
+        start.firstFailureAt = box.firstFailureAt
+        start.retryAt = box.retryAt
+        start.error = fact?.error
+        start.gaveUp = fact?.state == .failed
+        siteStates[key, default: SiteState()].boxStart = start
+      }
       guard !e.session.started else { continue }
-      let ended = e.facts.box?.value.state == .failed
+      let ended = fact?.state == .failed
       boxCreations[e.session.id] = BoxCreation(ended: ended)
       // The queued start lives in memory, so it is queued again here.
       if !ended {
         entries[e.session.id]?.queuedSince = e.session.created
         entries[e.session.id]?.queuedTrigger = .create
+      }
+    }
+  }
+
+  /// Starts the creation of the session's box again after it stopped, with a new hour of retries. `sb open` calls
+  /// it, so the user can try again after fixing what stopped it. It runs on the state queue.
+  func restartBoxCreation(_ id: String) {
+    guard boxCreations[id]?.ended == true, boxCreations[id]?.running == false else { return }
+    boxCreations[id] = BoxCreation()
+    logFailure("can't save the box record of \(id)") {
+      try updateBox(id) {
+        $0.failures = 0
+        $0.firstFailureAt = nil
+        $0.retryAt = nil
       }
     }
   }
@@ -265,22 +296,19 @@ extension Service {
     }
   }
 
-  /// Creates the session's box with hogli. The first attempt reads `coder list` and keeps a workspace that the read
-  /// lists. Each later attempt deletes the workspace that the last one left through `deleteFailedBox`, so the box
-  /// starts again from build 1. The record takes the workspace's id only when hogli's output shows that this run
-  /// created the workspace, so sbd never deletes a workspace that someone else created after its read. Without that
-  /// line, a listed workspace is kept. It returns nil once `coder list` shows the box running with an agent, and the
-  /// attempt's end otherwise. It runs off the state queue.
+  /// Creates the session's box with hogli. Each attempt first reads `coder list` and keeps a workspace that the read
+  /// lists, because sbd never takes over or deletes a box. The record takes the workspace's id only when hogli's
+  /// output shows that this run created the workspace and the read before the run listed no workspace with that id,
+  /// so a workspace that existed before and took the name is never taken for the box. A failed run that left the
+  /// workspace keeps it, and one that left none tries again. It returns nil once `coder list` shows the box running
+  /// with an agent, and the attempt's end otherwise. It runs off the state queue.
   private func createBox(_ id: String, _ box: BoxRecord) -> BoxCreationOutcome? {
     let workspace = box.workspace
-    if box.id == nil, box.failures == 0 {
-      let read = readCoderList()
-      guard let listed = read.workspaces else { return .failed(read.error ?? "coder list failed") }
-      if let refusal = FailedBoxDelete.refusal(record: box, listed: listed, hogliRunning: false) {
-        return .kept(FailedBoxDelete.kept(workspace, because: refusal))
-      }
-    } else if case .kept(let line) = deleteFailedBox(id) {
-      return .kept(line)
+    func kept(_ reason: String) -> BoxCreationOutcome { .kept(KeptBox.line(workspace, session: id, because: reason)) }
+    let before = readCoderList()
+    guard let earlier = before.workspaces else { return .failed(before.error ?? "coder list failed") }
+    if earlier.contains(where: { $0.name == workspace }) {
+      return kept("sbd can't show that it created \(workspace) for this session.")
     }
     let argv: [String]
     do {
@@ -288,42 +316,38 @@ extension Service {
     } catch {
       return .failed(oneLine("\(error)", max: 200))
     }
-    queue.sync { boxCreations[id]?.hogli = true }
     let run = Result { try boxTools.start(argv) }
-    queue.sync { boxCreations[id]?.hogli = false }
     // Only coder list shows that the box runs, never hogli's exit status alone.
     let after = readCoderList()
-    let created = (try? run.get()).map { HogliStart.created(workspace, output: $0.stdout) } ?? false
-    if !created, let listed = after.workspaces,
-      let refusal = FailedBoxDelete.refusal(record: box, listed: listed, hogliRunning: false)
-    {
-      return .kept(FailedBoxDelete.kept(workspace, because: refusal))
+    let failure: String
+    switch run {
+    case .failure(let error): failure = oneLine("\(error)", max: 200)
+    case .success(let r): failure = Self.hogliFailure(r, workspace, after: after)
     }
-    var ran = false
-    if created, let listed = after.workspace(workspace) {
-      ran = listed.status == "running" && !listed.agents.isEmpty
-      queue.sync {
-        guard entries[id] != nil else { return }
-        logFailure("can't save the box record of \(id)") {
-          try updateBox(id) {
-            $0.id = listed.id
-            $0.ran = ran
-          }
+    guard let listed = after.workspace(workspace) else { return .failed(failure) }
+    let created = (try? run.get()).map { HogliStart.created(workspace, output: $0.stdout) } ?? false
+    guard created, !earlier.contains(where: { $0.id == listed.id }) else {
+      return kept("sbd can't show that hogli created the \(workspace) that coder list shows.")
+    }
+    let ran = listed.status == "running" && !listed.agents.isEmpty
+    queue.sync {
+      guard entries[id] != nil else { return }
+      logFailure("can't save the box record of \(id)") {
+        try updateBox(id) {
+          $0.id = listed.id
+          $0.ran = ran
         }
       }
+      if let key = entries[id]?.session.siteKey { sites.site(key)?.boxId = listed.id }
     }
-    if ran { return nil }
-    switch run {
-    case .failure(let error):
-      return .failed(oneLine("\(error)", max: 200))
-    case .success(let r):
-      return .failed(Self.hogliFailure(r, workspace, after: after))
-    }
+    return ran ? nil : kept("Its creation failed: \(failure)")
   }
 
-  /// Opens the box's link and sets the box up, fetches, and checks out the session's branch in its folder: the local
-  /// branch when it exists, else `origin/<branch>`, else a new branch at the box's HEAD. It then saves the folder's
-  /// path, ends the creation, makes the shell pane, and runs the queued starts. Each step can run again after a
+  /// Opens the box's link and sets the box up, checks that the folder has a remote on github.com for each repository
+  /// that the host's `repos` give the folder, and checks out the session's branch there: the local branch when it
+  /// exists, else the branch that origin holds, else a new branch at the box's HEAD. It asks origin for the branch
+  /// itself, because a clone's fetch refspec can leave out other branches. It then saves the folder's path, ends the
+  /// creation and its schedule, makes the shell pane, and runs the queued starts. Each step can run again after a
   /// failure. It runs off the state queue.
   private func prepareBox(_ id: String, _ site: RemoteSite) throws {
     try awaitRemoteSite(site)
@@ -331,6 +355,12 @@ extension Service {
       throw APIError("sbd has no session \(id) with a branch")
     }
     let cwd = try site.expand(session.cwd)
+    // `sb spawn` keeps only the folder of its repository, so each repository that names the folder must be there.
+    let repositories = (config.hosts[site.key.host]?.repos ?? [:]).filter { $0.value == session.cwd }.keys.sorted()
+    for repository in repositories where !hasRemote(cwd, for: repository, at: site) {
+      throw APIError(
+        "\(cwd) on \(site.config.workspace ?? site.key.host) has no remote on github.com for \(repository)")
+    }
     let gitPath = try site.git()
     try site.confirmed("the checkout of \(branch)") { machine in
       func git(_ args: [String]) throws -> CommandResult {
@@ -343,17 +373,50 @@ extension Service {
       let switched: CommandResult
       if try git(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"]).status == 0 {
         switched = try git(["switch", branch])
-      } else if try git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(branch)"]).status == 0 {
-        switched = try git(["switch", "--track", "origin/\(branch)"])
       } else {
-        switched = try git(["switch", "-c", branch])
+        // ls-remote exits 2 when origin has no such branch.
+        let remote = try git(["ls-remote", "--exit-code", "--heads", "origin", "refs/heads/\(branch)"])
+        switch remote.status {
+        case 0:
+          let tracking = "refs/remotes/origin/\(branch)"
+          let fetched = try git(["fetch", "origin", "+refs/heads/\(branch):\(tracking)"])
+          guard fetched.status == 0 else { throw APIError("git fetch origin \(branch) in \(cwd): \(fetched.problem)") }
+          // `switch --track` refuses a remote ref that no fetch refspec maps, so sbd sets the upstream that it would set.
+          switched = try git(["switch", "--no-track", "-c", branch, tracking])
+          if switched.status == 0 {
+            for (key, value) in [("remote", "origin"), ("merge", "refs/heads/\(branch)")] {
+              let set = try git(["config", "branch.\(branch).\(key)", value])
+              guard set.status == 0 else {
+                throw APIError("git config branch.\(branch).\(key) in \(cwd): \(set.problem)")
+              }
+            }
+          }
+        case 2:
+          switched = try git(["switch", "-c", branch])
+        default:
+          throw APIError("git ls-remote origin \(branch) in \(cwd): \(remote.problem)")
+        }
       }
       guard switched.status == 0 else { throw APIError("git switch \(branch) in \(cwd): \(switched.problem)") }
     }
     try queue.sync {
       guard entries[id] != nil else { return }
-      try update(id) { $0.cwd = cwd }
+      try update(id) {
+        $0.cwd = cwd
+        // The schedule of the box's later starts begins without the creation's failures.
+        if var box = $0.box?.value {
+          box.failures = 0
+          box.firstFailureAt = nil
+          box.retryAt = nil
+          $0.box = Box(box)
+        }
+      }
       boxCreations[id] = nil
+      // An attempt records `box starting`, and only `link_up` clears it. A reconcile that ran before this attempt
+      // recorded none.
+      if entries[id]?.facts.box != nil, siteStates[site.key]?.reconciledOn == site.link.status.connection {
+        record(id, "link_up", ["host": .string(site.key.host)])
+      }
       if entries[id]?.session.shellClosed != true {
         logFailure("can't open the shell pane of \(id)") {
           try site.terminals().create(paneName(id, .shell), cwd: cwd, env: newPaneEnv(id))
@@ -364,8 +427,8 @@ extension Service {
   }
 
   /// Ends an attempt on the state queue. A failed creation counts in the record and retries on the schedule of
-  /// `BoxStartSchedule`. When the schedule gives up, the failed-creation delete runs and the session needs the user.
-  /// A kept workspace stops the creation. A box that ran and failed a later step tries that step again.
+  /// `BoxStartSchedule`. When the schedule gives up, the session needs the user. A kept workspace stops the creation.
+  /// A box that ran and failed a later step tries that step again.
   private func finishBoxCreation(_ id: String, _ outcome: BoxCreationOutcome) {
     guard var creation = boxCreations[id], let box = entries[id]?.session.box else { return }
     creation.running = false
@@ -421,26 +484,24 @@ extension Service {
     boxCreations[id] = creation
   }
 
-  /// Runs the failed-creation delete off the state queue, then stops the creation and records the failure. A
-  /// workspace that the delete kept stays registered, and the line says why. It runs on the state queue.
+  /// Reads `coder list` off the state queue, then stops the creation and records the failure. A workspace that the
+  /// last attempt left stays, and the line says how to remove it. It runs on the state queue.
   private func giveUpBoxCreation(_ id: String, _ workspace: String, error: String) {
     DispatchQueue.global().async { [self] in
-      let removal = deleteFailedBox(id)
+      let read = readCoderList()
       queue.async { [self] in
         guard var ending = boxCreations[id] else { return }
         ending.running = false
         endBoxCreation(id, &ending)
         boxCreations[id] = ending
-        func recordFailed(_ line: String) {
-          record(id, "box", BoxFact(workspace: workspace, state: .failed, error: line).data)
+        var line = error
+        if read.workspaces == nil {
+          let why = read.error ?? "coder list failed"
+          line = KeptBox.line(workspace, session: id, because: "sbd can't tell whether \(workspace) exists: \(why).")
+        } else if read.workspace(workspace) != nil {
+          line = KeptBox.line(workspace, session: id, because: "Its creation failed: \(error)")
         }
-        if case .kept(let line) = removal {
-          recordFailed(line)
-        } else {
-          logFailure("can't save the box record of \(id)") { try updateBox(id) { $0.deletedAt = nowMs() } }
-          if let key = entries[id]?.session.siteKey { unregisterBoxSite(key) }
-          recordFailed(error)
-        }
+        record(id, "box", BoxFact(workspace: workspace, state: .failed, error: line).data)
       }
     }
   }
@@ -451,79 +512,36 @@ extension Service {
     if let key = entries[id]?.session.siteKey { sites.site(key)?.link.disconnect() }
   }
 
-  // MARK: The failed-creation delete
-
-  /// What `deleteFailedBox` did with the workspace.
-  enum FailedBoxRemoval {
-    case deleted
-    /// `coder list` no longer lists the workspace.
-    case gone
-    /// sbd kept the workspace, with the line for the user.
-    case kept(String)
-  }
-
-  /// Deletes the workspace that a failed creation of the session's box left, when `FailedBoxDelete` allows it on a
-  /// fresh `coder list`. A list that fails or can't be read keeps the workspace. Once the workspace is gone, it
-  /// clears the record's id. The retry, the give-up, and `rm` all call it. It runs off the state queue.
-  func deleteFailedBox(_ id: String) -> FailedBoxRemoval {
-    let held = queue.sync { entries[id]?.session.box.map { (box: $0.value, hogli: boxCreations[id]?.hogli == true) } }
-    guard let box = held?.box else { return .gone }
-    let workspace = box.workspace
-    let read = readCoderList()
-    guard let listed = read.workspaces else {
-      return .kept(FailedBoxDelete.kept(workspace, because: read.error ?? "coder list failed"))
-    }
-    if let refusal = FailedBoxDelete.refusal(record: box, listed: listed, hogliRunning: held?.hogli == true) {
-      return .kept(FailedBoxDelete.kept(workspace, because: refusal))
-    }
-    var removal = FailedBoxRemoval.gone
-    if read.workspace(workspace) != nil {
-      do {
-        try boxTools.delete(workspace)
-      } catch {
-        return .kept(FailedBoxDelete.kept(workspace, because: oneLine("\(error)", max: 300)))
-      }
-      logLine("\(id): deleted \(workspace), whose creation failed")
-      removal = .deleted
-    }
-    queue.sync {
-      guard entries[id]?.session.box?.id != nil else { return }
-      logFailure("can't save the box record of \(id)") { try updateBox(id) { $0.id = nil } }
-    }
-    return removal
-  }
+  // MARK: Removal
 
   /// What `removeBox` leaves to `removeAtSite`.
   enum BoxRemoval {
-    /// `removeUnfinishedBox` removed the session, and released these files.
+    /// sbd removed the session without its box's site, and released these files.
     case removed(ReleasedFiles)
     /// The removal goes on at the session's site. `kept` is the line that says that sbd kept the box, or nil when the
-    /// session has no box or sbd deleted it.
+    /// session has no box.
     case continues(kept: String?)
   }
 
-  /// The box's part of `removeAtSite`. A box whose creation has not finished goes through `removeUnfinishedBox`,
-  /// and a removal of the worktree refuses a ready box as `boxDeleteRefusal` says. It runs off the state queue.
+  /// The box's part of `removeAtSite`. A removal of the worktree refuses every box session as `boxDeleteRefusal`
+  /// says. A box whose creation has not finished goes through `removeUnfinishedBox`, and a ready box that Coder no
+  /// longer has through `removeGoneBox`. It runs off the state queue.
   func removeBox(
     _ entry: RemovalSubject, resolving: Set<String>, for runner: RemovalRunner, worktree: Bool
   ) throws -> BoxRemoval {
     guard let box = entry.session.box else { return .continues(kept: nil) }
-    if let released = try removeUnfinishedBox(entry, resolving: resolving, for: runner, worktree: worktree) {
-      return .removed(released)
-    }
     if worktree, let refusal = queue.sync(execute: { boxDeleteRefusal(entry.session.id) }) { throw refusal }
-    guard box.deletedAt == nil else { return .continues(kept: nil) }
-    let workspace = box.workspace
-    return .continues(
-      kept: "Kept \(workspace). Delete it with \(CoderWorkspace.deleteCommand(workspace)) once you no longer need it.")
+    if let released = try removeUnfinishedBox(entry, resolving: resolving, for: runner) { return .removed(released) }
+    if let released = try removeGoneBox(entry, resolving: resolving, for: runner) { return .removed(released) }
+    return .continues(kept: KeptBox.removed(box.workspace))
   }
 
   /// `rm` and the removal job for a session whose box creation has not finished, as the plan's D14 says. It refuses
-  /// while the creation job runs. Otherwise it runs `deleteFailedBox` and forgets the session, which deletes nothing
-  /// on a box. A removal of the worktree refuses when the delete keeps the workspace, because it asked for the box's
-  /// files to go. It returns nil for a session whose box is ready. It runs off the state queue.
+  /// while the creation job runs. Otherwise it forgets the session, which deletes nothing on a box, and says that it
+  /// kept the workspace unless a fresh `coder list` lists none. It returns nil for a session whose box is ready. It
+  /// runs off the state queue.
   func removeUnfinishedBox(
-    _ entry: RemovalSubject, resolving: Set<String>, for runner: RemovalRunner, worktree: Bool
+    _ entry: RemovalSubject, resolving: Set<String>, for runner: RemovalRunner
   ) throws -> ReleasedFiles? {
     let session = entry.session
     let id = session.id
@@ -537,15 +555,12 @@ extension Service {
     var forgotten = false
     defer { if !forgotten { queue.sync { boxCreations[id]?.running = false } } }
     var released = ReleasedFiles(worktree: false)
-    // A workspace that sbd deleted when the creation gave up needs no second delete.
-    switch session.box?.deletedAt != nil ? .gone : deleteFailedBox(id) {
-    case .kept(let line):
-      if worktree { throw APIError(line) }
-      released.box = line
-    case .deleted:
-      released.box = "Deleted \(workspace), whose creation failed."
-    case .gone:
-      break
+    let read = readCoderList()
+    if read.workspaces == nil {
+      let why = read.error ?? "coder list failed"
+      released.box = "sbd can't tell whether \(workspace) exists: \(why). \(KeptBox.removed(workspace))"
+    } else if read.workspace(workspace) != nil {
+      released.box = KeptBox.removed(workspace)
     }
     try queue.sync {
       guard entries[id]?.session.cwd == session.cwd, entries[id]?.session.started == false else {
@@ -555,6 +570,32 @@ extension Service {
       try detachPlans { $0.session == id }
     }
     forgotten = true
+    return released
+  }
+
+  /// `rm` of a session whose ready box Coder no longer has. A fresh `coder list` that lists no workspace with the id
+  /// that sbd recorded shows that no claude, pane, or file of the session is left on a box, so sbd forgets the session
+  /// without reaching the box. It returns nil, and the removal goes on at the box's site, while the box's link is
+  /// connected, when the list fails, and when it lists the id under any name. It runs off the state queue.
+  func removeGoneBox(
+    _ entry: RemovalSubject, resolving: Set<String>, for runner: RemovalRunner
+  ) throws -> ReleasedFiles? {
+    let session = entry.session
+    guard let box = session.box, let recorded = box.id, let key = session.siteKey,
+      sites.site(key)?.link.status.state != .connected,
+      let listed = readCoderList().workspaces, !listed.contains(where: { $0.id == recorded })
+    else { return nil }
+    try queue.sync {
+      guard entries[session.id]?.session.cwd == session.cwd, !starting.contains(session.id),
+        !merging.contains(session.id)
+      else {
+        throw APIError("\(session.mention) changed while it was being removed")
+      }
+      try forgetSession(session.id, resolving: removalResolving(session.id, resolving, for: runner))
+      try detachPlans { $0.session == session.id }
+    }
+    var released = ReleasedFiles(worktree: false)
+    released.box = "coder list no longer lists \(box.workspace), so sbd removed the session without reaching its box."
     return released
   }
 }

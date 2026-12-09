@@ -193,6 +193,40 @@ private func settle(_ service: Service) {
     }
   }
 
+  /// Two boxes of one perSession host each have their own folders, so a checkout or a repository that sbd read on
+  /// one box never answers for the same path on the other.
+  @Test(.timeLimit(.minutes(1)))
+  func twoBoxesOfOneHostKeyTheirPathsApart() throws {
+    try withBoxSessions { service in
+      let paths = try service.queue.sync { () -> [SitePath] in
+        try ["b1", "b2", "p1"].map { id in
+          let session = try #require(service.entries[id]?.session)
+          if session.box != nil { _ = service.registerBoxSite(session, listening: false) }
+          return SitePath("/srv/repo", at: service.site(for: session))
+        }
+      }
+
+      #expect(Set(paths).count == 3, "\(paths)")
+    }
+  }
+
+  /// A PR belongs to the session on the same site that first tracked it. Two boxes of one host are two sites.
+  @Test(.timeLimit(.minutes(1)))
+  func aPROwnerIsNeverASessionOnAnotherBoxOfTheHost() throws {
+    try withBoxSessions { service in
+      let pr = PullRequest(id: "PR_1", number: 1, url: "https://github.com/o/r/pull/1", repo: "o/r")
+      let owners = service.queue.sync { () -> [String?] in
+        var m2 = session("m2", host: "mini")
+        m2.cwd = "/srv/other"
+        service.entries["m2"] = Service.Entry(session: m2)
+        for id in ["b1", "b2", "m1", "m2"] { service.entries[id]?.facts.pr = pr }
+        return [service.prOwner(besides: "b2") { $0.id == "PR_1" }, service.prOwner(besides: "m2") { $0.id == "PR_1" }]
+      }
+
+      #expect(owners == [nil, "m1"], "\(owners)")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aHookFromABoxForItsOwnSessionIsRecorded() throws {
     try withBoxSessions { service in

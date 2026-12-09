@@ -8,6 +8,9 @@ struct SiteState {
   var boxStart = BoxStart()
   /// The requests and jobs that use the site now. A hogli site's link stays open while any does.
   var uses: Int?
+  /// sbd forgot the session of this box's site while a request or a job used the site. The last `endSiteUse`
+  /// removes the site.
+  var forgotten = false
   /// When the site was last in use, as `closeIdleLinks` counts use.
   var activeAt: Int64?
   /// A hogli site's idle link waits for a fresh read of its panes before it closes.
@@ -253,8 +256,7 @@ extension Service {
   /// host has a started session. Both run off the state queue, one at a time per host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
-    // A box that sbd deleted has no site, and its session's box event says why.
-    for e in entries.values where e.session.box?.deletedAt == nil {
+    for e in entries.values {
       if let key = e.session.siteKey { atSites[key, default: []].append(e) }
     }
     let known = sites.all

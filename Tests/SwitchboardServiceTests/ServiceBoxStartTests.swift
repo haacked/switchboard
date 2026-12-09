@@ -54,3 +54,49 @@ private final class Runs: @unchecked Sendable {
     }
   }
 }
+
+/// sbd runs hogli in the folder of its manifest, because hogli finds `devbox:start` by walking up from its working
+/// folder and launchd starts sbd in /.
+@Suite struct BoxToolsManifestTests {
+  private func checkout() throws -> (root: URL, hogli: String) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hogli-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
+    try "".write(to: root.appendingPathComponent("hogli.yaml"), atomically: true, encoding: .utf8)
+    let hogli = root.appendingPathComponent("bin/hogli").path
+    FileManager.default.createFile(atPath: hogli, contents: Data("#!/bin/sh\n".utf8))
+    return (root, hogli)
+  }
+
+  @Test func itFindsTheManifestAboveTheExecutable() throws {
+    let (root, hogli) = try checkout()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    #expect(
+      try BoxTools.manifestFolder(of: hogli, environment: [:]).map(real)
+        == real(root.path))
+  }
+
+  @Test func itFollowsALinkToTheCheckout() throws {
+    let (root, hogli) = try checkout()
+    let links = FileManager.default.temporaryDirectory.appendingPathComponent("links-\(UUID().uuidString)")
+    defer {
+      try? FileManager.default.removeItem(at: root)
+      try? FileManager.default.removeItem(at: links)
+    }
+    try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+    let link = links.appendingPathComponent("hogli").path
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: hogli)
+
+    #expect(try BoxTools.manifestFolder(of: link, environment: [:]).map(real) == real(root.path))
+  }
+
+  @Test func hogliManifestNeedsNoFolder() throws {
+    #expect(try BoxTools.manifestFolder(of: "/usr/bin/true", environment: ["HOGLI_MANIFEST": "/x/hogli.yaml"]) == nil)
+  }
+
+  @Test func anExecutableOutsideACheckoutThrows() {
+    #expect(throws: (any Error).self) { try BoxTools.manifestFolder(of: "/usr/bin/true", environment: [:]) }
+  }
+
+  private func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+}

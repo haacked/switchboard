@@ -269,8 +269,6 @@ public struct HostCheck: Codable, Equatable, Sendable {
 public enum HostTimeouts {
   /// `coder list`, `coder whoami`, and `coder users show me`.
   public static let coderSeconds = 30.0
-  /// `coder delete` waits for the workspace's delete build.
-  public static let coderDeleteSeconds = 600.0
   /// hogli waits up to 960 s for a started box's agent.
   public static let boxStartSeconds = 1200.0
   /// Each of the two scripts of the automatic setup on the host.

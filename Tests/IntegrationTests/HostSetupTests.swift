@@ -384,4 +384,53 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
     #expect(printed.status == 0, "\(text(printed))")
     #expect(printed.stdout.split(separator: "\n").map(fields).contains { $0.prefix(2) == ["fail", "signing-key"] })
   }
+
+  /// Setup writes the files again on a connection where it already ran, so it repairs a file that changed.
+  @Test func setupRewritesAChangedSettingsFileOnTheSameConnection() throws {
+    let sbd = try healthyBox()
+    _ = try sbd.stoppedSession()
+    let settings = try String(contentsOfFile: sbd.boxSettings, encoding: .utf8)
+    let masters = sbd.sshStubMasters().count
+
+    try "{}".write(toFile: sbd.boxSettings, atomically: true, encoding: .utf8)
+    let doctor = try checks(sbd, "doctor")
+    let setup = try checks(sbd, "setup")
+
+    #expect(check(doctor.checks, "shim")?.result == "fail", "\(doctor.checks)")
+    #expect(setup.status == 0, "\(setup.checks)")
+    #expect(check(setup.checks, "shim")?.result == "ok", "\(setup.checks)")
+    #expect(try String(contentsOfFile: sbd.boxSettings, encoding: .utf8) == settings)
+    #expect(sbd.sshStubMasters().count == masters)
+  }
+
+  /// A wrapper that is not executable can't run, so doctor reports it.
+  @Test func doctorFailsAWrapperThatIsNotExecutable() throws {
+    let sbd = try healthyBox()
+    _ = try sbd.stoppedSession()
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: "\(sbd.boxSB)/bin/sb")
+    let doctor = try checks(sbd, "doctor")
+
+    let shim = try #require(check(doctor.checks, "shim"), "\(doctor.checks)")
+    #expect(doctor.status == 1)
+    #expect(shim.result == "fail")
+    #expect(shim.detail.contains("not executable"), "\(shim.detail)")
+  }
+
+  /// hogli finds `devbox:start` in the hogli.yaml of its checkout, so a hogli outside any checkout fails the check.
+  @Test func doctorFailsAHogliOutsideACheckout() throws {
+    let sbd = try healthyBox(startingSbd: false)
+    let outside = "\(sbd.home.path)/no-checkout/hogli"
+    try FileManager.default.createDirectory(
+      atPath: "\(sbd.home.path)/no-checkout", withIntermediateDirectories: true)
+    try FileManager.default.copyItem(atPath: Instance.hogliStub, toPath: outside)
+    try sbd.set("hogli", to: .string(outside))
+    try sbd.startSbd()
+
+    let doctor = try checks(sbd, "doctor")
+
+    let hogli = try #require(check(doctor.checks, "hogli"), "\(doctor.checks)")
+    #expect(hogli.result == "fail")
+    #expect(hogli.detail.contains("holds hogli.yaml"), "\(hogli.detail)")
+  }
 }
