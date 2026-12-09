@@ -119,11 +119,10 @@ enum SessionHeaderLine {
       items.append(item)
     }
     if let issues = s.issues, !issues.isEmpty {
-      let prRepo = s.pr?.repo
       items.append(
         Item(
-          kind: .issue, text: IssueBadge.label(for: issues, prRepo: prRepo),
-          help: IssueBadge.tooltip(for: issues, prRepo: prRepo)))
+          kind: .issue, text: IssueBadge.label(for: issues, prRepo: s.pr?.repo, prHost: s.pr?.gitlabHost),
+          help: IssueBadge.tooltip(for: issues, prRepo: s.pr?.repo, prHost: s.pr?.gitlabHost)))
     }
     if let branch = s.branch {
       items.append(Item(kind: .branch, text: branch, help: "Folder: \(s.cwd)"))

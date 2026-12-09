@@ -43,7 +43,8 @@ struct HoverCardContent: Equatable {
     ]
     let head = [
       Self.joined([repo, branch]),
-      issues.count > 1 ? "Issues " + issues.map { $0.label(from: s.pr?.repo) }.joined(separator: ", ") : nil,
+      issues.count > 1
+        ? "Issues " + issues.map { $0.label(from: s.pr?.repo, prHost: s.pr?.gitlabHost) }.joined(separator: ", ") : nil,
     ].compactMap { $0 }
     details =
       head + [Self.joined(meta), Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])].compactMap { $0 }

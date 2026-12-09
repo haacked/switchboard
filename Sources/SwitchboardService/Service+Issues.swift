@@ -9,9 +9,14 @@ extension Service {
     case "issues":
       return try JSON(encoding: issueList())
     case "issues-source-add":
-      // `sources` adds several in one write. A refusal of any one adds none of them.
+      // `sources` adds several in one write. A refusal of any one adds none of them. A host on the request itself
+      // refuses them all.
+      let refusal = APIError("sbd can't add a GitLab source yet")
+      guard try Self.issueHost(args) == nil else { throw refusal }
       let sources = try (args["sources"]?.array ?? [args]).map {
-        try IssueSource.parse($0["source"]?.string ?? "", label: $0["label"]?.string, person: $0["person"]?.string)
+        guard try Self.issueHost($0) == nil else { throw refusal }
+        return try IssueSource.parse(
+          $0["source"]?.string ?? "", label: $0["label"]?.string, person: $0["person"]?.string)
       }
       try updateIssueSettings { settings in
         for source in sources {
@@ -79,12 +84,13 @@ extension Service {
 
   /// The cached issues with their buckets. It runs on the state queue.
   func issueList() -> IssueList {
-    let inbox = IssueInbox(viewer: issueCache.viewer, team: issueSettings.team)
+    let inbox = issueCache.inbox(team: issueSettings.team)
     let sessions = summaries().filter { !$0.waitsToStart }
     let issues = inbox.list(
       issueCache.issues, sessions: sessions, marks: issueCache.marks, dismissed: issueCache.dismissed)
     return IssueList(
-      viewer: issueCache.viewer, issues: issues, sources: issueSettings.sources, team: issueSettings.team,
+      viewer: issueCache.viewer, gitlabViewers: issueCache.gitlabViewers, issues: issues,
+      sources: issueSettings.sources, team: issueSettings.team,
       presets: issueSettings.allPresets, defaultPreset: issueSettings.defaultPreset,
       branchPrefix: config.branchPrefix, polledAt: issueCache.polledAt,
       error: issueCache.error, sourceErrors: issueCache.sourceErrors,
@@ -120,25 +126,38 @@ extension Service {
     }
   }
 
-  /// The source that `args` names: by its name and filters when it has a label or a person, else by a name that
-  /// only one source has.
+  /// The source that `args` names on its forge: by its name and filters when it has a label or a person, else by a
+  /// name that only one source on that forge has. A request without a `host` names a GitHub source.
   private func issueSource(_ args: JSON) throws -> IssueSource {
     let name = args["source"]?.string ?? ""
     let label = args["label"]?.string
     let person = args["person"]?.string
+    let host = try Self.issueHost(args)
+    let onForge = { (source: IssueSource) in source.host.map(GitLab.hostKey) == host.map(GitLab.hostKey) }
     if label != nil || person != nil {
-      let key = IssueSource(name: name, label: label, person: person).key
-      guard let source = issueSettings.sources.first(where: { $0.key == key }) else {
+      // A key starts with a GitLab source's host, which a request without a host can put in its name.
+      let key = IssueSource(name: name, label: label, person: person, host: host).key
+      guard let source = issueSettings.sources.first(where: { $0.key == key && onForge($0) }) else {
         throw APIError("no source \(key)")
       }
       return source
     }
-    let named = issueSettings.sources.filter { $0.name.lowercased() == name.lowercased() }
+    let named = issueSettings.sources.filter { $0.name.lowercased() == name.lowercased() && onForge($0) }
     guard named.count == 1 else {
       throw APIError(
         named.isEmpty ? "no source \(name)" : "\(name) names \(named.count) sources. Pass --label or --person")
     }
     return named[0]
+  }
+
+  /// The GitLab host that a source request names, or nil when `host` is missing or null. It refuses a host that
+  /// `GitLab.validHost` rejects, because `GitLab.hostKey` could read it as another, valid host.
+  private static func issueHost(_ args: JSON) throws -> String? {
+    guard let value = args["host"], value != .null else { return nil }
+    guard let host = value.string, GitLab.validHost(host) else {
+      throw APIError("can't read \(value) as a GitLab host")
+    }
+    return host
   }
 
   /// Changes config.json's `issues` with one read and one write, then keeps the result as `issueSettings`. It starts
@@ -167,8 +186,9 @@ extension Service {
   private func cachedIssue(_ text: String) throws -> InboxIssue {
     let ref = try IssueRef.parse(text)
     guard let repo = ref.repo else { throw APIError("name the issue as owner/name#N or by its URL") }
-    guard let issue = issueCache.issues.first(where: { $0.id == InboxIssue.id(repo, ref.number) }) else {
-      throw APIError("\(repo)#\(ref.number) isn't among the open issues from the sources. sb poll --all reads them")
+    guard let issue = issueCache.issues.first(where: { $0.id == InboxIssue.id(repo, ref.number, host: ref.host) })
+    else {
+      throw APIError("\(text) isn't among the open issues from the sources. sb poll --all reads them")
     }
     return issue
   }
@@ -179,7 +199,7 @@ extension Service {
   private func startIssue(_ args: JSON) throws -> SessionSummary {
     let (issue, presets, startPreset, trusted) = try queue.sync {
       let issue = try cachedIssue(args["issue"]?.string ?? "")
-      let inbox = IssueInbox(viewer: issueCache.viewer, team: issueSettings.team)
+      let inbox = issueCache.inbox(team: issueSettings.team)
       return (issue, issueSettings.allPresets, issueSettings.startPreset, inbox.trusts(issue))
     }
     let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) } ?? startPreset
@@ -193,6 +213,7 @@ extension Service {
   func startIssueSession(
     _ issue: InboxIssue, prompt: String, group: String?, path: String?, manualMode: Bool
   ) throws -> SessionSummary {
+    guard issue.host == nil else { throw APIError(Issues.gitlabStartRefusal) }
     let branch = issue.branch(prefix: config.branchPrefix)
     let repo = try worktreeCheckout(of: issue.repo, path: path, branch: branch)
     return try newSession(

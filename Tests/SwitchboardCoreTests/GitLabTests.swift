@@ -90,6 +90,41 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
     #expect(GitLab.page(host: "gitlab.com", project: "acme/team/widgets", number: 12) == url)
   }
 
+  @Test func anIssuePageIsNotAMergeRequestAndRoundTrips() {
+    let url = "https://gitlab.com/acme/team/widgets/-/issues/12"
+    #expect(GitLab.issue(url) == GitLab.Ref(host: "gitlab.com", project: "acme/team/widgets", number: 12))
+    #expect(GitLab.ref(url) == nil)
+    #expect(!GitLab.isMR(url))
+    #expect(GitLab.issuePage(host: "gitlab.com", project: "acme/team/widgets", number: 12) == url)
+  }
+
+  /// GitLab redirects an issue's page to `/-/work_items/N`, which is the URL the browser shows.
+  @Test func aWorkItemPageIsTheIssueOfTheSameNumber() {
+    let url = "https://gitlab.com/acme/team/widgets/-/work_items/12"
+    #expect(GitLab.issue(url) == GitLab.Ref(host: "gitlab.com", project: "acme/team/widgets", number: 12))
+    #expect(GitLab.ref(url) == nil)
+  }
+
+  /// `groups` is the routing prefix of a group's pages. A group's epic is a work item under it. A GitLab installed
+  /// under a relative URL root puts that root before `groups`.
+  @Test(arguments: [
+    "https://gitlab.com/groups/gitlab-org/-/work_items/16344",
+    "https://gitlab.com/groups/gitlab-org/plan/-/work_items/5",
+    "https://gitlab.com/Groups/gitlab-org/-/issues/7",
+    "https://gitlab.example/gitlab/groups/acme/-/work_items/7",
+    "https://gitlab.example/gitlab/groups/acme/plan/-/work_items/7",
+    "https://gitlab.example/apps/gitlab/Groups/acme/-/issues/7",
+  ])
+  func aGroupPageIsNotAProjectIssue(_ url: String) {
+    #expect(GitLab.issue(url) == nil)
+    #expect(IssueRef(parsing: url) == nil)
+  }
+
+  @Test func aProjectNamedGroupsIsAProject() {
+    let url = "https://gitlab.com/acme/groups/-/issues/3"
+    #expect(GitLab.issue(url) == GitLab.Ref(host: "gitlab.com", project: "acme/groups", number: 3))
+  }
+
   @Test func aPageKeepsTheServersPort() {
     let url = "https://gitlab.example.com:8443/acme/widgets/-/merge_requests/4"
     let ref = GitLab.ref(url)

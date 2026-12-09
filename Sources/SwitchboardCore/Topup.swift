@@ -332,7 +332,8 @@ public struct TopupCandidates: Equatable, Sendable {
     for session in sessions {
       let repository = session.repository ?? repo
       cover(repository, Issues.branchNumber(session.branch, prNumber: session.prNumber))
-      for ref in [session.issue].compactMap({ $0 }) + (session.closesIssues ?? []) {
+      // A GitLab issue is not the GitHub issue of the same path and number.
+      for ref in [session.issue].compactMap({ $0 }) + (session.closesIssues ?? []) where ref.host == nil {
         cover(ref.repo ?? repository, ref.number)
       }
     }
@@ -342,7 +343,8 @@ public struct TopupCandidates: Equatable, Sendable {
     }
 
     var result = TopupCandidates(candidates: [], skips: [])
-    for issue in issues where Dependencies.sameRepo(issue.repo, repo) && !covered.contains(issue.id) {
+    for issue in issues
+    where issue.host == nil && Dependencies.sameRepo(issue.repo, repo) && !covered.contains(issue.id) {
       if let reason = distrust(issue, viewer: viewer, team: team) {
         result.skips.append(Schedule.Gate.Skip(ref: Candidate.issue(issue).ref, reason: reason))
       } else {

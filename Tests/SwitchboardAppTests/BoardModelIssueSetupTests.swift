@@ -126,6 +126,15 @@ private func grace() async { try? await Task.sleep(nanoseconds: 300_000_000) }
     #expect(model.suggestedIssueSources.isEmpty)
   }
 
+  @Test func aGitLabSourceDoesNotHideTheGitHubRepoOfTheSamePath() {
+    let model = model(
+      known: [known("acme/ledger")],
+      sources: [IssueSource(name: "acme/ledger", host: "gitlab.com")])
+
+    #expect(model.offeredIssueRepos == ["acme/ledger"])
+    #expect(model.suggestedIssueSources == ["acme", "acme/ledger"])
+  }
+
   // MARK: - Adding sources
 
   @Test func addsEverySourceWithTheSharedFiltersInOneRequest() async {
@@ -176,6 +185,16 @@ private func grace() async { try? await Task.sleep(nanoseconds: 300_000_000) }
     #expect(sent.op == "issues-settings")
     #expect(sent.args["backlog"] == .array(backlog.map(JSON.string)))
     #expect(sent.args["labels"] == .array(["team/billing"]))
+  }
+
+  /// A GitLab source goes with its host, so sbd removes it and not the GitHub source with the same name.
+  @Test func removeSendsAGitLabSourcesHost() async {
+    let sent = await firstRequest { model in
+      model.removeIssueSource(IssueSource(name: "acme/ledger", label: "bug", host: "gitlab.com")) { _ in }
+    }
+
+    #expect(sent.op == "issues-source-rm")
+    #expect(sent.args == ["source": "acme/ledger", "label": "bug", "host": "gitlab.com"])
   }
 
   /// Settings ▸ Issues is its own window, so a refusal reaches the pane and not the main window's banner.

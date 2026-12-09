@@ -85,6 +85,18 @@ struct GateRepositoryTests {
     }
   }
 
+  /// A GitLab issue link names a project on another forge, so it doesn't put the session in a GitHub gate's repository.
+  @Test(.timeLimit(.minutes(1)), arguments: [(nil, "acme/widgets"), ("gitlab.com", nil)] as [(String?, String?)])
+  func onlyAGitHubIssueLinkPutsTheSessionInTheGatesRepository(_ host: String?, _ expected: String?) throws {
+    try withService { service, home in
+      var s = try session(.noOrigin, in: home.path)
+      s.issue = IssueRef(repo: Self.gate.repo, number: 3, host: host)
+      let row = try settledRow(service, Service.Entry(session: s))
+
+      #expect(row.repository == expected, "\(row)")
+    }
+  }
+
   /// A start that waits behind the live cap has no first prompt yet, so it reads Needs you. It counts only while a
   /// message waits for it, so a later due time doesn't start another session for the same slot. A queued start with
   /// nothing to do doesn't count, because counting it could close the gate on a group that is short.

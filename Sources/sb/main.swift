@@ -365,10 +365,10 @@ let usage = """
                                   Switchboard app removes a link you added or
                                   hides one that Switchboard found
     rename <session> <name>
-    issue <session> <ref>|--clear set the GitHub issue that the session's tile
-                                  shows: 123, #123, owner/name#123, or an issue
-                                  URL. It replaces the issue that sbd finds in
-                                  the PR body or the branch name
+    issue <session> <ref>|--clear set the issue that the session's tile shows:
+                                  123, #123, owner/name#123, or a GitHub or
+                                  GitLab issue URL. It replaces the issue that
+                                  sbd finds in the PR body or the branch name
     parent <session> [<parent> | --clear]
                                   show the session's parent, move it to another
                                   parent, or unlink it with --clear. The parent
@@ -967,7 +967,8 @@ func printSession(_ s: SessionSummary) {
   if let earlier = s.earlierPRs { print("  earlier PRs: " + earlier.map { "#\($0)" }.joined(separator: ", ")) }
   for issue in s.issues ?? [] {
     print(
-      "  issue:   \(issue.label(from: s.pr?.repo)) (\(issue.via.title))\(issue.url.map { "  \($0)" } ?? "")".printable)
+      "  issue:   \(issue.label(from: s.pr?.repo, prHost: s.pr?.gitlabHost)) (\(issue.via.title))\(issue.url.map { "  \($0)" } ?? "")"
+        .printable)
   }
   if let b = s.board {
     let back = b.back.map { "; \($0.text)" } ?? ""

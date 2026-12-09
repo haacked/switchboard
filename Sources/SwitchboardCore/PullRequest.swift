@@ -509,6 +509,8 @@ public struct PRSummary: Codable, Equatable, Sendable {
   public var number: Int
   public var url: String
   public var repo: String
+  /// The GitLab host of a merge request, read from `url`, or nil for a GitHub pull request.
+  public var gitlabHost: String? { GitLab.ref(url)?.host }
   public var title: String
   public var state: PRState
   public var status: PRStatus

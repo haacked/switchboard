@@ -21,6 +21,12 @@ private let posthog = "PostHog/posthog"
       #expect(IssueBadge.label(for: [bodyIssue(9, "PostHog/charts")], prRepo: posthog) == "PostHog/charts#9")
     }
 
+    @Test func aGitLabIssueBesideAGitHubPRShowsItsHost() {
+      let gitlab = SessionIssue(repo: posthog, number: 174, via: .set, host: "gitlab.com")
+      #expect(IssueBadge.label(for: [gitlab], prRepo: posthog) == "gitlab.com/PostHog/posthog#174")
+      #expect(IssueBadge.label(for: [gitlab], prRepo: posthog, prHost: "gitlab.com") == "#174")
+    }
+
     @Test(arguments: ["posthog/posthog", "POSTHOG/POSTHOG", "PostHog/PostHog"])
     func firstIssueInThePRsRepoMatchesWithoutRegardToCase(_ prRepo: String) {
       #expect(IssueBadge.label(for: [bodyIssue(174)], prRepo: prRepo) == "#174")

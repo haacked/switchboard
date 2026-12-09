@@ -261,7 +261,9 @@ private struct IssueDetail: View {
         if issue.body.isEmpty {
           Text("No description").foregroundStyle(.secondary).padding(12)
         } else {
-          MarkdownView(text: issue.body).padding(12).environment(\.referenceRepo, issue.repo)
+          MarkdownView(text: issue.body).padding(12)
+            // A bare #N in a GitLab issue names a GitLab issue, which InlineText can't link yet.
+            .environment(\.referenceRepo, issue.host == nil ? issue.repo : nil)
         }
       }
     }

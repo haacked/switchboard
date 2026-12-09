@@ -43,6 +43,15 @@ private let backlogRows = [
   row("acme/ledger-web", 9, .mine, updated: "2026-11-07T10:00:00Z", labels: ["backlog"], backlog: true),
 ]
 
+/// GitLab's acme/ledger issue 11, written by `author`.
+private func gitlabRow(author: String) -> ListedIssue {
+  ListedIssue(
+    issue: InboxIssue(
+      repo: "acme/ledger", number: 11, title: "Issue 11", url: "https://gitlab.com/acme/ledger/-/issues/11",
+      author: author, createdAt: "2026-11-01T10:00:00Z", updatedAt: "2026-11-10T10:00:00Z", host: "gitlab.com"),
+    bucket: .other)
+}
+
 /// `rows` with the backlog rows at both ends, so the model can't rely on sbd's backlog-last order.
 private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
 
@@ -92,6 +101,18 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     model.issuesByRepo = true
     #expect(
       model.issueSections.map(\.id) == ["repo:acme/ledger", "repo:acme/ledger-web", "repo:robin-k/dotkit", "workedOn"])
+  }
+
+  @Test func groupByRepoKeepsTheSamePathOnAnotherForgeInItsOwnSection() {
+    let model = model()
+    model.issueList = list(rows + [gitlabRow(author: "rkim")])
+    model.issueScope = .all
+    model.issuesByRepo = true
+
+    let sections = model.issueSections
+    #expect(sections.first { $0.id == "repo:gitlab.com/acme/ledger" }?.issues.map(\.issue.number) == [11])
+    #expect(sections.first { $0.id == "repo:acme/ledger" }?.issues.map(\.issue.number).contains(11) == false)
+    #expect(sections.first { $0.id == "repo:gitlab.com/acme/ledger" }?.title == "gitlab.com/acme/ledger")
   }
 
   @Test func collapsedSectionsLeaveTheMoveOrder() {
@@ -396,6 +417,35 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     model.editIssuePrompt(issue, preset: IssuePreset(name: "go", prompt: "/go --yolo {url}"))
 
     #expect(model.newSession?.manualMode == manual)
+  }
+
+  /// The list's GitLab login decides trust for a GitLab issue, as the viewer does for a GitHub one.
+  @Test(arguments: [("rkim", true), ("robin-k", false)])
+  func theListsGitLabLoginDecidesTrustForAGitLabIssue(author: String, trusted: Bool) {
+    let model = model()
+    var gitlabList = list(rows)
+    gitlabList.gitlabViewers = ["gitlab.com": "rkim"]
+    model.issueList = gitlabList
+
+    #expect(model.trustsIssue(gitlabRow(author: author)) == trusted)
+  }
+
+  /// A session on a GitLab issue would start in the GitHub checkout of the same path, so each way to start one
+  /// refuses it on the row.
+  @Test(arguments: ["start", "clone", "edit", "followup"])
+  func aGitLabIssueRefusesToStart(_ action: String) {
+    let model = model()
+    let row = gitlabRow(author: "rkim")
+    switch action {
+    case "start": model.startIssue(row, preset: IssuePreset(name: "go", prompt: ""))
+    case "clone": model.cloneAndStart(row)
+    case "edit": model.editIssuePrompt(row, preset: IssuePreset(name: "go", prompt: "/go --yolo {url}"))
+    default: model.followUpIssue(row)
+    }
+
+    #expect(model.issueErrors[row.id] == Issues.gitlabStartRefusal)
+    #expect(model.startingIssues.isEmpty)
+    #expect(model.newSession == nil)
   }
 
   @Test(arguments: [("robin-k", false), ("zed-q", true), (nil, true)] as [(String?, Bool)])

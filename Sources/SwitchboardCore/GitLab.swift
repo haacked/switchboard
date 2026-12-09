@@ -94,14 +94,32 @@ public enum GitLab {
   /// end in a further path such as `/diffs`, a query, or a fragment. The
   /// project path may hold subgroups. A host is accepted from the URL, so a
   /// self-hosted page doesn't need to be listed in `gitlab.hosts`.
-  public static func ref(_ text: String) -> Ref? {
+  public static func ref(_ text: String) -> Ref? { pageRef(text, kind: "merge_requests") }
+
+  /// Reads an `http` or `https` issue page the same way `ref(_:)` reads a merge request, with `/-/issues/N`
+  /// instead of `/-/merge_requests/N`. GitLab redirects an issue's page to `/-/work_items/N`, which names the same
+  /// issue. nil for a host or a project that `Issues.url` can't write back, and for a project path with a percent
+  /// escape, because `%2F` decodes to the slash of another project's path. nil for a path with `groups` before its
+  /// last part, because GitLab serves group pages such as an epic's `/groups/<group>/-/work_items/N` there, and an
+  /// installation under a relative URL root puts that root first. This also refuses a subgroup named `groups`.
+  public static func issue(_ text: String) -> Ref? {
+    guard let ref = pageRef(text, kind: "issues") ?? pageRef(text, kind: "work_items"), validHost(ref.host),
+      validPath(ref.project), !ref.project.lowercased().split(separator: "/").dropLast().contains("groups"),
+      let path = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines))?.path(percentEncoded: true),
+      path.hasPrefix("/\(ref.project)/-/")
+    else { return nil }
+    return ref
+  }
+
+  /// A GitLab project page under `/-/<kind>/<number>`, such as an issue or a merge request.
+  private static func pageRef(_ text: String, kind: String) -> Ref? {
     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
       let host = url.host?.lowercased(), !host.isEmpty
     else { return nil }
     let hostAndPort = url.port.flatMap { $0 == 443 ? nil : $0 }.map { "\(host):\($0)" } ?? host
     let parts = url.path.split(separator: "/").map(String.init)
-    guard let marker = parts.firstIndex(of: "-"), marker + 2 < parts.count, parts[marker + 1] == "merge_requests",
+    guard let marker = parts.firstIndex(of: "-"), marker + 2 < parts.count, parts[marker + 1] == kind,
       let number = Int(parts[marker + 2]), number > 0, String(number) == parts[marker + 2]
     else { return nil }
     let project = parts[..<marker]
@@ -111,7 +129,38 @@ public enum GitLab {
 
   /// The merge request's page, which is also the id the poller stores.
   public static func page(host: String, project: String, number: Int) -> String {
-    "https://\(host)/\(project)/-/merge_requests/\(number)"
+    pageURL(host: host, project: project, kind: "merge_requests", number: number)
+  }
+
+  /// The issue's page.
+  public static func issuePage(host: String, project: String, number: Int) -> String {
+    pageURL(host: host, project: project, kind: "issues", number: number)
+  }
+
+  /// The page that `pageRef(_:kind:)` reads back.
+  private static func pageURL(host: String, project: String, kind: String, number: Int) -> String {
+    "https://\(host)/\(project)/-/\(kind)/\(number)"
+  }
+
+  /// Whether `path` is a group or project path of at least `minParts` parts, such as `group/sub/name`, in the
+  /// characters that GitLab allows.
+  public static func validPath(_ path: String, minParts: Int = 2) -> Bool {
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    return parts.count >= minParts
+      && parts.allSatisfy { part in
+        !part.isEmpty && part != "." && part != ".."
+          && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_.-".contains($0)) }
+      }
+  }
+
+  /// Whether `host` is a hostname, with an optional port from 1 to 65535, that a page URL can hold.
+  public static func validHost(_ host: String) -> Bool {
+    let parts = host.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count <= 2, let name = parts.first, !name.isEmpty,
+      name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-".contains($0)) })
+    else { return false }
+    guard parts.count == 2 else { return true }
+    return parts[1].allSatisfy { $0.isASCII && $0.isNumber } && Int(parts[1]).map { (1...65535).contains($0) } == true
   }
 
   /// `projects/<id>` on the API, or `projects/<id>/merge_requests/<number>` when `number` is set.

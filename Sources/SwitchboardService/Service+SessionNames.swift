@@ -24,7 +24,7 @@ extension Service {
     let branch = worktree ? nil : session.branch
     nameJobs.addOperation { [self] in
       let repository = githubRepository(cwd, at: site)
-      let issue = issue.map { "\($0.repo ?? repository ?? "")#\($0.number)" }
+      let issue = SessionNamer.issue(issue, repository: repository)
       let input = SessionNamer.input(prompt: prompt, repository: repository, branch: branch, issue: issue)
       let call = headlessCall(
         .sessionName, session: id, arguments: SessionNamer.arguments(model: settings.model), input: input, env: env,
