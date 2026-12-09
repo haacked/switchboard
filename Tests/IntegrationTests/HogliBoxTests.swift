@@ -595,6 +595,28 @@ private let notRunning = [
     #expect(sbd.sshStubMasters().count == mastersWhileStarting + 1)
   }
 
+  /// A failed read of `coder list` says nothing about the box, so the ask of `sb new` on a box that Coder lists as
+  /// starting lasts over it, and the link opens once a read shows the box running.
+  @Test func aFailedReadKeepsTheAskOfNewOnAStartingBox() throws {
+    let sbd = try Instance.remoteHogli(box: Instance.coderWorkspace("starting", build: 2))
+    try sbd.makeBoxFolder()
+
+    let refused = try sbd.run("new", "~/sb-box-repo", "--host", host)
+    let lists = sbd.coderLog().filter { $0.first == "list" }.count
+    try sbd.setBoxTool("list.error", "error: query workspaces: dial tcp: i/o timeout\n")
+    try sbd.advanceClock(31_000)
+    try sbd.waitFor("a failed read of coder list") { sbd.coderLog().filter { $0.first == "list" }.count > lists }
+    try waitForBox(sbd, "unread")
+    try sbd.clearBoxTool("list.error")
+    try sbd.setCoderWorkspace(workspace, Instance.coderWorkspace("running", build: 2))
+    try sbd.advanceClock(31_000)
+    try sbd.waitForLink(host, .connected)
+
+    #expect(refused.status == 1)
+    #expect(refused.stderr.contains(newRefusal), "\(refused.stderr)")
+    #expect(sbd.hogliLog().isEmpty)
+  }
+
   // MARK: What starts the box
 
   /// A claude that ran when the box stopped asks for nothing, so the session says why it can't go on and the box

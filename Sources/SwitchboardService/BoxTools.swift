@@ -33,7 +33,8 @@ public struct BoxTools: Sendable {
         return try CoderWorkspace.parse(Data(r.stdout.utf8))
       },
       start: { argv in
-        let path = try find(hogli, "hogli")
+        // PostHog's bin/hogli finds its checkout from the path that runs it, so a link on PATH runs its target.
+        let path = URL(fileURLWithPath: try find(hogli, "hogli")).resolvingSymlinksInPath().path
         let folder = try manifestFolder(of: path, environment: ProcessInfo.processInfo.environment)
         return try runCommand(path, argv, timeout: HostTimeouts.boxStartSeconds, cwd: folder)
       },
@@ -52,9 +53,17 @@ public struct BoxTools: Sendable {
   /// The folder that holds `hogli.yaml` above the hogli executable at `path`, which sbd runs hogli in. hogli finds
   /// `devbox:start` in that manifest by walking up from its working folder, and sbd's own working folder is outside
   /// any checkout. The walk starts at the executable's real path, so a link on PATH finds its checkout. It returns
-  /// nil when `HOGLI_MANIFEST` names the manifest, and throws when no folder above the executable holds one.
+  /// nil when `HOGLI_MANIFEST` names a file, which hogli then reads. It throws when `HOGLI_MANIFEST` names no file,
+  /// which hogli refuses, and when no folder above the executable holds a manifest.
   static func manifestFolder(of path: String, environment: [String: String]) throws -> String? {
-    if environment["HOGLI_MANIFEST"]?.isEmpty == false { return nil }
+    if let manifest = environment["HOGLI_MANIFEST"], !manifest.isEmpty {
+      // hogli reads a relative path from its working folder, which is sbd's when hogli runs without a folder.
+      var isFolder: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: manifest, isDirectory: &isFolder), !isFolder.boolValue else {
+        throw APIError("HOGLI_MANIFEST names \(manifest), which is not a file, so hogli can't find devbox:start")
+      }
+      return nil
+    }
     var folder = URL(fileURLWithPath: path).resolvingSymlinksInPath().deletingLastPathComponent()
     while true {
       if FileManager.default.fileExists(atPath: folder.appendingPathComponent("hogli.yaml").path) { return folder.path }
@@ -82,11 +91,16 @@ final class CoderList: @unchecked Sendable {
     var workspaces: [CoderWorkspace]?
     /// Why the read failed, when it did.
     var error: String?
+    /// When the read ended, or nil before it ended.
+    var ended: Int64?
 
     func workspace(_ name: String) -> CoderWorkspace? { workspaces?.first { $0.name == name } }
   }
 
   static let freshMs: Int64 = 30_000
+  /// How long after a read ends a per-session box's link may connect on it. ssh reaches the box by its name, and
+  /// another workspace can take the name after the read.
+  static let boxConnectMs: Int64 = 5_000
   /// The statuses of a box that hogli starts.
   static let startable: Set<String> = ["stopped", "failed", "canceled"]
 
@@ -101,7 +115,11 @@ final class CoderList: @unchecked Sendable {
     lock.withLock { if read.at >= last?.at ?? .min { last = read } }
   }
 
-  func isFresh(now: Int64) -> Bool { read.map { now - $0.at < Self.freshMs } ?? false }
+  /// Whether the read is fresh: `freshMs` from its start, or with `forBox` `boxConnectMs` from its end.
+  func isFresh(now: Int64, forBox: Bool = false) -> Bool {
+    guard let read else { return false }
+    return forBox ? now - (read.ended ?? read.at) < Self.boxConnectMs : now - read.at < Self.freshMs
+  }
 
   /// The workspace's status as `HostStatus.box` shows it, or nil before the first read.
   func status(of workspace: String) -> String? {
@@ -110,10 +128,10 @@ final class CoderList: @unchecked Sendable {
     return read.workspace(workspace)?.status ?? "absent"
   }
 
-  /// The workspace as a fresh read lists it, or nil when the read is not fresh or lacks it.
-  func freshWorkspace(_ workspace: String, now: Int64) -> CoderWorkspace? {
-    guard let read, now - read.at < Self.freshMs else { return nil }
-    return read.workspace(workspace)
+  /// The workspace as a fresh read lists it, or nil when the read is not fresh, as `isFresh` says, or lacks it.
+  func freshWorkspace(_ workspace: String, now: Int64, forBox: Bool = false) -> CoderWorkspace? {
+    guard isFresh(now: now, forBox: forBox) else { return nil }
+    return read?.workspace(workspace)
   }
 
   /// Takes the one background read. It returns false while another runs. `release` ends it.

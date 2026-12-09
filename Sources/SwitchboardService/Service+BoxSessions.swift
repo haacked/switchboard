@@ -193,11 +193,13 @@ extension Service {
 
   /// Registers the site of each session's box, and resumes each creation that had not finished. A retry keeps the
   /// time that the record holds, and a creation that stopped stays stopped. A ready box gets back the start schedule
-  /// that its record holds, and a start that gave up stays given up. `load` calls it.
+  /// that its record holds, and a start that gave up stays given up. Each session on a hogli site whose box was
+  /// starting or waited to retry gets back the start that it queued. `load` calls it.
   func resumeBoxSessions() {
     for e in entries.values {
+      if e.session.box != nil { registerBoxSite(e.session, listening: false) }
+      requeueHeldStart(e)
       guard let box = e.session.box?.value else { continue }
-      registerBoxSite(e.session, listening: false)
       let fact = e.facts.box?.value
       if e.session.started, let key = e.session.siteKey {
         var start = BoxStart()
@@ -206,6 +208,8 @@ extension Service {
         start.retryAt = box.retryAt
         start.error = fact?.error
         start.gaveUp = fact?.state == .failed
+        // `sb open` asks as the user for a per-session box.
+        if entries[e.session.id]?.queuedSince != nil { start.asked = .user }
         siteStates[key, default: SiteState()].boxStart = start
       }
       guard !e.session.started else { continue }
@@ -217,6 +221,18 @@ extension Service {
         entries[e.session.id]?.queuedTrigger = .create
       }
     }
+  }
+
+  /// Queues the start of a started session again when its hogli box was starting or waited to retry while no message
+  /// was pending and no claude was on record. Only a queued start, such as an open's, starts the box for such a
+  /// session, and the queue lives in memory. It runs on the state queue.
+  private func requeueHeldStart(_ e: Entry) {
+    guard e.session.started, e.queuedSince == nil, e.pending.isEmpty, !mayRunClaude(e),
+      let state = e.facts.box?.value.state, state == .starting || state == .retrying,
+      e.session.siteKey.flatMap(sites.site)?.config.kind == .hogli
+    else { return }
+    entries[e.session.id]?.queuedSince = nowMs()
+    entries[e.session.id]?.queuedTrigger = .open
   }
 
   /// Starts the creation of the session's box again after it stopped, with a new hour of retries. `sb open` calls
@@ -286,7 +302,7 @@ extension Service {
       return .unprepared("\(home.config) lists no host \(key.host) with the perSession layout")
     }
     return withSiteUse(site) {
-      if !box.ran, let stopped = createBox(id, box.value) { return stopped }
+      if let stopped = box.ran ? startRanBox(id, site) : createBox(id, box.value) { return stopped }
       do {
         try prepareBox(id, site)
         return .ready
@@ -343,61 +359,57 @@ extension Service {
     return ran ? nil : kept("Its creation failed: \(failure)")
   }
 
-  /// Opens the box's link and sets the box up, checks that the folder has a remote on github.com for each repository
-  /// that the host's `repos` give the folder, and checks out the session's branch there: the local branch when it
-  /// exists, else the branch that origin holds, else a new branch at the box's HEAD. It asks origin for the branch
-  /// itself, because a clone's fetch refspec can leave out other branches. It then saves the folder's path, ends the
-  /// creation and its schedule, makes the shell pane, and runs the queued starts. Each step can run again after a
-  /// failure. It runs off the state queue.
+  /// Opens the box's link and sets the box up, checks that origin is on github.com for each repository that the
+  /// host's `repos` give the folder, and checks out the session's branch there: the local branch when it exists,
+  /// else the branch that origin holds, else a new branch at the box's HEAD. A branch that origin holds tracks it. It
+  /// asks origin for the branch itself, and adds the branch to origin's fetch refspec when the clone's refspec leaves
+  /// it out, because git tracks only a branch that a refspec maps. It then saves the folder's path, ends the creation
+  /// and its schedule, makes the shell pane, and runs the queued starts. Each step can run again after a failure, and
+  /// a branch that an earlier attempt switched to still gets its upstream. It runs off the state queue.
   private func prepareBox(_ id: String, _ site: RemoteSite) throws {
     try awaitRemoteSite(site)
     guard let session = queue.sync(execute: { entries[id]?.session }), let branch = session.branch else {
       throw APIError("sbd has no session \(id) with a branch")
     }
     let cwd = try site.expand(session.cwd)
-    // `sb spawn` keeps only the folder of its repository, so each repository that names the folder must be there.
-    let repositories = (config.hosts[site.key.host]?.repos ?? [:]).filter { $0.value == session.cwd }.keys.sorted()
-    for repository in repositories where !hasRemote(cwd, for: repository, at: site) {
-      throw APIError(
-        "\(cwd) on \(site.config.workspace ?? site.key.host) has no remote on github.com for \(repository)")
-    }
+    try requireOrigin(of: session.cwd, at: cwd, on: site)
     let gitPath = try site.git()
     try site.confirmed("the checkout of \(branch)") { machine in
       func git(_ args: [String]) throws -> CommandResult {
         try machine.run(gitPath, ["-C", cwd] + args, env: nil, input: nil, timeout: TimedMachine.worktreeChangeSeconds)
       }
-      let fetch = try git(["fetch", "origin"])
-      guard fetch.status == 0 else { throw APIError("git fetch origin in \(cwd): \(fetch.problem)") }
-      let current = try git(["branch", "--show-current"])
-      guard current.stdout.trimmingCharacters(in: .whitespacesAndNewlines) != branch else { return }
-      let switched: CommandResult
-      if try git(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"]).status == 0 {
-        switched = try git(["switch", branch])
-      } else {
-        // ls-remote exits 2 when origin has no such branch.
-        let remote = try git(["ls-remote", "--exit-code", "--heads", "origin", "refs/heads/\(branch)"])
-        switch remote.status {
-        case 0:
-          let tracking = "refs/remotes/origin/\(branch)"
-          let fetched = try git(["fetch", "origin", "+refs/heads/\(branch):\(tracking)"])
-          guard fetched.status == 0 else { throw APIError("git fetch origin \(branch) in \(cwd): \(fetched.problem)") }
-          // `switch --track` refuses a remote ref that no fetch refspec maps, so sbd sets the upstream that it would set.
-          switched = try git(["switch", "--no-track", "-c", branch, tracking])
-          if switched.status == 0 {
-            for (key, value) in [("remote", "origin"), ("merge", "refs/heads/\(branch)")] {
-              let set = try git(["config", "branch.\(branch).\(key)", value])
-              guard set.status == 0 else {
-                throw APIError("git config branch.\(branch).\(key) in \(cwd): \(set.problem)")
-              }
-            }
-          }
-        case 2:
-          switched = try git(["switch", "-c", branch])
-        default:
-          throw APIError("git ls-remote origin \(branch) in \(cwd): \(remote.problem)")
+      func run(_ args: [String]) throws {
+        let r = try git(args)
+        guard r.status == 0 else { throw APIError("git \(args.joined(separator: " ")) in \(cwd): \(r.problem)") }
+      }
+      try run(["fetch", "origin"])
+      // ls-remote exits 2 when origin has no such branch.
+      let remote = try git(["ls-remote", "--exit-code", "--heads", "origin", "refs/heads/\(branch)"])
+      guard remote.status == 0 || remote.status == 2 else {
+        throw APIError("git ls-remote origin \(branch) in \(cwd): \(remote.problem)")
+      }
+      let onOrigin = remote.status == 0
+      let tracking = "refs/remotes/origin/\(branch)"
+      if onOrigin, try git(["rev-parse", "--verify", "--quiet", tracking]).status != 0 {
+        try run(["remote", "set-branches", "--add", "origin", branch])
+        try run(["fetch", "origin"])
+      }
+      let current = try git(["branch", "--show-current"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+      if current != branch {
+        if try git(["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"]).status == 0 {
+          try run(["switch", branch])
+        } else if onOrigin {
+          try run(["switch", "--no-track", "-c", branch, tracking])
+        } else {
+          try run(["switch", "-c", branch])
         }
       }
-      guard switched.status == 0 else { throw APIError("git switch \(branch) in \(cwd): \(switched.problem)") }
+      // git writes the upstream after the switch, so an attempt can end between the two.
+      if onOrigin,
+        try git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "\(branch)@{upstream}"]).status != 0
+      {
+        try run(["branch", "--set-upstream-to=\(tracking)", branch])
+      }
     }
     try queue.sync {
       guard entries[id] != nil else { return }
@@ -423,6 +435,38 @@ extension Service {
         }
       }
       runQueuedStarts(now: nowMs())
+    }
+  }
+
+  /// Checks that origin of the checkout at `cwd`, the folder `folder` as typed, is on github.com for each repository
+  /// that the host's `repos` give the folder, because the checkout fetches the branch from origin. `sb spawn` keeps
+  /// only the folder of its repository, so it refuses a folder that the `repos` no longer name. It runs off the state
+  /// queue.
+  private func requireOrigin(of folder: String, at cwd: String, on site: RemoteSite) throws {
+    let host = site.key.host
+    let repositories = (config.hosts[host]?.repos ?? [:]).filter { $0.value == folder }.keys.sorted()
+    guard !repositories.isEmpty else {
+      throw APIError(
+        "the repos of \(host) in \(home.config) no longer name \(folder), so sbd can't tell which repository the "
+          + "checkout must hold")
+    }
+    let origin = (try? gitOutput(cwd, ["config", "--get", "remote.origin.url"], at: site))
+      .flatMap(Followup.repository(remote:))?.lowercased()
+    for repository in repositories where origin != repository.lowercased() {
+      throw APIError("\(cwd) on \(site.config.workspace ?? host) has no origin on github.com for \(repository)")
+    }
+  }
+
+  /// Starts the box of a creation that saw it run when Coder lists it as stopped since, so the link, setup, and
+  /// checkout can run again. It returns nil when the box runs or reads in a state that hogli doesn't start, and the
+  /// attempt's end otherwise. A refusal ends the creation. Its line gives no delete command for the workspace, because
+  /// sbd can't show that the workspace with the box's name is the session's. It runs off the state queue.
+  private func startRanBox(_ id: String, _ site: RemoteSite) -> BoxCreationOutcome? {
+    guard let workspace = site.config.workspace else { return nil }
+    switch runBoxStart(site, workspace) {
+    case .running, .skipped: return nil
+    case .failed(let error): return .failed(error)
+    case .refused(let error): return .kept("Run `sb rm \(id)` to remove the session. \(error).")
     }
   }
 
@@ -538,8 +582,8 @@ extension Service {
 
   /// `rm` and the removal job for a session whose box creation has not finished, as the plan's D14 says. It refuses
   /// while the creation job runs. Otherwise it forgets the session, which deletes nothing on a box, and says that it
-  /// kept the workspace unless a fresh `coder list` lists none. It returns nil for a session whose box is ready. It
-  /// runs off the state queue.
+  /// kept the workspace unless a fresh `coder list` lists none. The job stores that line as a removal notice. It
+  /// returns nil for a session whose box is ready. It runs off the state queue.
   func removeUnfinishedBox(
     _ entry: RemovalSubject, resolving: Set<String>, for runner: RemovalRunner
   ) throws -> ReleasedFiles? {
@@ -559,14 +603,20 @@ extension Service {
     if read.workspaces == nil {
       let why = read.error ?? "coder list failed"
       released.box = "sbd can't tell whether \(workspace) exists: \(why). \(KeptBox.removed(workspace))"
-    } else if read.workspace(workspace) != nil {
-      released.box = KeptBox.removed(workspace)
+    } else if let listed = read.workspace(workspace) {
+      // A workspace with another id is not one that sbd can show it created, so the line gives no delete command.
+      let other = session.box?.id.map { $0 != listed.id } ?? false
+      released.box =
+        other
+        ? "coder list shows \(workspace) with an id other than the one sbd recorded, so sbd removed the session and "
+          + "left that workspace alone." : KeptBox.removed(workspace)
     }
     try queue.sync {
       guard entries[id]?.session.cwd == session.cwd, entries[id]?.session.started == false else {
         throw APIError("\(session.mention) changed while it was being removed")
       }
       try forgetSession(id, resolving: removalResolving(id, resolving, for: runner))
+      storeRemovalNotice(session, runner == .job ? released.box : nil)
       try detachPlans { $0.session == id }
     }
     forgotten = true
@@ -575,16 +625,20 @@ extension Service {
 
   /// `rm` of a session whose ready box Coder no longer has. A fresh `coder list` that lists no workspace with the id
   /// that sbd recorded shows that no claude, pane, or file of the session is left on a box, so sbd forgets the session
-  /// without reaching the box. It returns nil, and the removal goes on at the box's site, while the box's link is
-  /// connected, when the list fails, and when it lists the id under any name. It runs off the state queue.
+  /// without reaching the box. `coder list` lists only the workspaces of Coder's login, so the login must be the user
+  /// whose name the box's workspace holds. It returns nil, and the removal goes on at the box's site, while the box's
+  /// link is connected, when the login is another user or can't be read, when the list fails, and when it lists the
+  /// id under any name. The job stores the line as a removal notice. It runs off the state queue.
   func removeGoneBox(
     _ entry: RemovalSubject, resolving: Set<String>, for runner: RemovalRunner
   ) throws -> ReleasedFiles? {
     let session = entry.session
     guard let box = session.box, let recorded = box.id, let key = session.siteKey,
-      sites.site(key)?.link.status.state != .connected,
+      sites.site(key)?.link.status.state != .connected, loginNamesBox(session),
       let listed = readCoderList().workspaces, !listed.contains(where: { $0.id == recorded })
     else { return nil }
+    var released = ReleasedFiles(worktree: false)
+    released.box = "coder list no longer lists \(box.workspace), so sbd removed the session without reaching its box."
     try queue.sync {
       guard entries[session.id]?.session.cwd == session.cwd, !starting.contains(session.id),
         !merging.contains(session.id)
@@ -592,10 +646,19 @@ extension Service {
         throw APIError("\(session.mention) changed while it was being removed")
       }
       try forgetSession(session.id, resolving: removalResolving(session.id, resolving, for: runner))
+      storeRemovalNotice(session, runner == .job ? released.box : nil)
       try detachPlans { $0.session == session.id }
     }
-    var released = ReleasedFiles(worktree: false)
-    released.box = "coder list no longer lists \(box.workspace), so sbd removed the session without reaching its box."
     return released
+  }
+
+  /// Whether the user of Coder's login, read now, is the owner whose name the session's box workspace holds, for the
+  /// host's region. It runs off the state queue.
+  private func loginNamesBox(_ session: Session) -> Bool {
+    guard let box = session.box, let branch = session.branch, let host = session.host, let me = try? boxTools.me()
+    else { return false }
+    let region = config.hosts[host]?.region ?? "us-east-1"
+    guard let label = try? BoxLabel.derive(branch: branch, owner: me, region: region) else { return false }
+    return BoxLabel.workspace(label: label, owner: me, region: region) == box.workspace
   }
 }

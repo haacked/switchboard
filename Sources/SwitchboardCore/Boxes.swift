@@ -17,10 +17,10 @@ public struct CoderWorkspace: Equatable, Sendable {
 
   /// The workspaces of `coder list -o json`, in its order. It throws for output that is not an array, and for any
   /// element without a string `id`, `name`, and `owner_name`, or without a `latest_build` object that holds a
-  /// whole `build_number` and a string `status` and `transition`. It also throws when `resources`, a resource, or
-  /// its `agents` has another type than an array, an object, and an array, because sbd reads the agents to tell
-  /// whether a box ran. Each may be absent or null. One bad element refuses the whole list, so sbd never acts on a
-  /// part of it.
+  /// whole `build_number` and a string `status` and `transition`. It also throws when `resources`, a resource, its
+  /// `agents`, or an agent has another type than an array, an object, an array, and an object, because sbd reads the
+  /// agents to tell whether a box ran. `resources` and `agents` may be absent or null. One bad element refuses the
+  /// whole list, so sbd never acts on a part of it.
   public static func parse(_ data: Data) throws -> [CoderWorkspace] {
     guard let list = JSON.parse(String(decoding: data, as: UTF8.self))?.array else {
       throw APIError("coder list printed something other than a JSON array")
@@ -45,7 +45,11 @@ public struct CoderWorkspace: Equatable, Sendable {
         guard resource.object != nil else {
           throw APIError("coder list's workspace \(index + 1) has a resource that is not an object")
         }
-        agents += try list(resource["agents"], "resource's agents")
+        let listed = try list(resource["agents"], "resource's agents")
+        guard listed.allSatisfy({ $0.object != nil }) else {
+          throw APIError("coder list's workspace \(index + 1) has an agent that is not an object")
+        }
+        agents += listed
       }
       return CoderWorkspace(
         name: try field(element["name"], \.string, "name"), id: try field(element["id"], \.string, "id"),

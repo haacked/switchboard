@@ -455,4 +455,38 @@ private let closedLine = "host \(host): closed the idle link"
 
     #expect(openWhileAttached)
   }
+
+  /// A host whose configured tmux is missing can still run sbd's tmux server and its client, so the missing program
+  /// shows no lack of clients. A tmux socket that no server listens on does.
+  @Test func itStaysOpenWhileATmuxClientIsAttachedAndTheConfiguredTmuxIsMissing() throws {
+    let sbd = try Instance.remoteHogli(host: idleHost)
+    let id = try sbd.stoppedSession().id
+    let attached = try attachToTheBox(sbd, id)
+    defer {
+      if attached.client.isRunning {
+        attached.client.terminate()
+        attached.client.waitUntilExit()
+      }
+    }
+    try sbd.waitFor("the client in tmux list-clients") { try boxClients(sbd) == 1 }
+
+    sbd.stopSbd()
+    var hosts = try #require(sbd.config()["hosts"]?.object)
+    var devbox = try #require(hosts[host]?.object)
+    devbox["tmux"] = .string("\(sbd.home.path)/no-such-tmux")
+    hosts[host] = .object(devbox)
+    try sbd.set("hosts", to: .object(hosts))
+    try sbd.startSbd()
+    _ = try sbd.run(["host", "connect", host], timeout: 60)
+    try sbd.waitForLink(host, .connected)
+    try passIdleTime(sbd)
+    let openWhileAttached = try staysConnected(sbd)
+    attached.client.terminate()
+    attached.client.waitUntilExit()
+    _ = try sbd.boxTmux("kill-server")
+    try sbd.waitFor("the box's tmux server to end") { try boxClients(sbd) == 0 }
+    try passIdleTimeToTheClose(sbd)
+
+    #expect(openWhileAttached)
+  }
 }

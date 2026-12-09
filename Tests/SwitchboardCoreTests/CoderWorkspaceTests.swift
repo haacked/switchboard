@@ -249,6 +249,16 @@ private let goodElement =
         #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": [{"name": "dev", "agents": {"id": "ag-1"}}]}}]"#
     ),
     BrokenList(
+      label: "an agent that is null",
+      text:
+        #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": [{"name": "dev", "agents": [null]}]}}]"#
+    ),
+    BrokenList(
+      label: "an agent that is a number",
+      text:
+        #"[{"id": "w-1", "name": "b", "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": [{"name": "dev", "agents": [5]}]}}]"#
+    ),
+    BrokenList(
       label: "a name that is a number",
       text:
         #"[{"id": "w-1", "name": 5, "owner_name": "tester", "latest_build": {"build_number": 1, "transition": "start", "status": "running", "job": {"status": "succeeded"}, "resources": []}}]"#

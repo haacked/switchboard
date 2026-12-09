@@ -96,6 +96,17 @@ final class HostLink: @unchecked Sendable {
   /// `local` on this Mac. The forward lasts as long as the connection. It throws ssh's text when the master
   /// or the host refuses, and for a path that holds a colon, which ssh reads as the end of the path.
   func forward(remote: String, local: String) throws {
+    try control("forward", remote: remote, local: local, what: "the socket forward to \(config.name)")
+  }
+
+  /// Asks the current connection's ssh master to end the forward that `forward` began. It throws ssh's text when the
+  /// master holds no such forward.
+  func cancelForward(remote: String, local: String) throws {
+    try control("cancel", remote: remote, local: local, what: "the cancel of the socket forward to \(config.name)")
+  }
+
+  /// Runs `ssh -O <command> -R <remote>:<local>` against the current connection's master.
+  private func control(_ command: String, remote: String, local: String, what: String) throws {
     guard let path = resolvedControlPath else {
       throw APIError("\(config.name) is not connected, so sbd can't forward its socket")
     }
@@ -104,9 +115,9 @@ final class HostLink: @unchecked Sendable {
     }
     let r = try runCommand(
       ssh,
-      ["-T", "-O", "forward", "-R", "\(remote):\(local)", "-o", Self.controlPathOption(path), "--", destination],
+      ["-T", "-O", command, "-R", "\(remote):\(local)", "-o", Self.controlPathOption(path), "--", destination],
       env: environment, timeout: HostTimeouts.sshHelperSeconds)
-    guard r.status == 0 else { throw Self.failure("the socket forward to \(config.name)", r) }
+    guard r.status == 0 else { throw Self.failure(what, r) }
   }
 
   /// The open shell. It throws unless the link is `connected`.

@@ -30,8 +30,10 @@ which ssh-stub then uses as HOME for coder.<workspace>. The home gets the
 .claude link that the tests' prepareBox makes. When
 $SB_HOME/coder-stub/posthog-origin exists, it names a repo that the create
 clones into the home's posthog folder, as a devbox comes with ~/posthog. The
-clone also gets the remote github for github.com/PostHog/posthog, which it
-never fetches, so the checkout has a remote for the repo that it stands for.
+clone's origin is https://github.com/PostHog/posthog.git, as on a devbox, and
+the clone's config rewrites that URL to the repo, so git reaches the repo.
+`git remote -v` prints the rewritten URL, so the clone also gets the remote
+github for git@github.com:PostHog/posthog.git, which it never fetches.
 
 For an existing workspace, --start-app or --no-start-app exits 1 with hogli's
 text. A running workspace is left as it is. A starting, stopping, or deleting
@@ -79,6 +81,7 @@ state_path = os.path.join(folder, "state.json")
 LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 REGIONS = {"us-east-1": "", "eu-central-1": "eu"}
 PENDING = {"starting", "stopping", "deleting"}
+POSTHOG_URL = "https://github.com/PostHog/posthog.git"
 CHANGE_PARAMETER_HINT = "To change it on an existing devbox, edit the devbox's parameters in the Coder dashboard."
 
 
@@ -200,10 +203,15 @@ def make_box_home(name):
             ["git", "clone", "-q", origin.strip(), checkout],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
         )
-        subprocess.run(
-            ["git", "-C", checkout, "remote", "add", "github", "https://github.com/PostHog/posthog.git"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-        )
+        for args in (
+            ["remote", "set-url", "origin", POSTHOG_URL],
+            ["config", f"url.{origin.strip()}.insteadOf", POSTHOG_URL],
+            ["remote", "add", "github", "git@github.com:PostHog/posthog.git"],
+        ):
+            subprocess.run(
+                ["git", "-C", checkout] + args,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
 
 
 argv = sys.argv[1:]

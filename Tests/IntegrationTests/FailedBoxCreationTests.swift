@@ -80,6 +80,20 @@ private func keptLine(_ id: String, _ reason: String) -> String {
     #expect(sbd.hogliLog() == [Instance.createArgv])
   }
 
+  /// The removal job of `sb rm --done` keeps the line that `sb rm` prints, so the user learns that the workspace
+  /// stayed.
+  @Test func rmDoneOfAFailedCreationPrintsTheKeptLine() throws {
+    let sbd = try Instance.remoteBoxes()
+    let s = try failedCreation(sbd)
+    try sbd.sb("done", s.id)
+
+    let r = try sbd.run(["rm", "--done", "--yes"], timeout: 120)
+
+    #expect(r.stdout.contains(removedLine), "\(text(r))")
+    #expect(try sbd.client.sessions().isEmpty)
+    expectKept(sbd, id: nil)
+  }
+
   /// `rm --worktree` of a box session would delete the box, which sbd never does, so it refuses and keeps the
   /// session. The bulk removal of `sb rm --done --worktree` keeps the flag for a box session and refuses alike.
   @Test(arguments: [false, true])

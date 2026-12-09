@@ -173,10 +173,12 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     var terminals: TerminalHost
   }
 
-  /// Guards `ready`, `failed`, and `recordedId`.
+  /// Guards `ready`, `failed`, `recordedId`, and `forwardedOn`.
   private let lock = NSLock()
   private var ready: Ready?
   private var recordedId: String?
+  /// The connection whose master holds the socket forward that setup asked for.
+  private var forwardedOn: Int?
   /// Why setup failed, and the connection it failed on.
   private var failed: (epoch: Int, text: String)?
   private var listenerFailure: String?
@@ -290,16 +292,25 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
   }
 
-  /// Whether sbd's tmux server on the host has no client, read through the link without setup: the host has no tmux,
-  /// `~/.sb/tmux.sock` is not a socket, or tmux finds no server on it or lists no client. It throws when the host's
-  /// answer can't tell.
+  /// Whether sbd's tmux server on the host has no client, read through the link without setup: `~/.sb/tmux.sock` is
+  /// not a socket, tmux finds no server on it or lists no client, or, when the host's tmux is missing, the socket
+  /// refuses a connection. It throws when the host's answer can't tell.
   func showsNoTmuxClient() throws -> Bool {
     let script =
       "set -f\n" + Self.findTool + #"""
         t=$(find_tool "${1:-tmux}")
-        [ -n "$t" ] || exit 0
         s=$HOME/.sb/tmux.sock
         [ -S "$s" ] || exit 0
+        if [ -z "$t" ]; then
+          p=$(find_tool python3)
+          [ -n "$p" ] || exit 2
+          "$p" -c 'import socket, sys
+        s = socket.socket(socket.AF_UNIX)
+        try: s.connect(sys.argv[1])
+        except (ConnectionRefusedError, FileNotFoundError): sys.exit(0)
+        sys.exit(1)' "$s" && exit 0
+          exit 2
+        fi
         if out=$("$t" -S "$s" list-clients -F x 2>&1); then
           [ -z "$out" ] && exit 0
           exit 1
@@ -361,15 +372,22 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     if mayConnect { link.connect() }
   }
 
-  /// Whether the link may start an ssh attempt. An ssh site always may. A hogli site may only while a read of
-  /// `coder list` from the last `CoderList.freshMs` shows its box running, because an ssh connection to a stopped
-  /// box would start it. A per-session box's site also needs the read to list the id that sbd recorded for the box.
+  /// Whether the link may start an ssh attempt. An ssh site always may. A hogli site may only while a fresh read of
+  /// `coder list` shows its box running, because an ssh connection to a stopped box would start it. A per-session
+  /// box's site also needs the read to list the id that sbd recorded for the box, and the read to have ended in the
+  /// last `CoderList.boxConnectMs`.
   var mayConnect: Bool {
     guard config.kind == .hogli else { return true }
     guard let coderList, let workspace = config.workspace,
-      let listed = coderList.freshWorkspace(workspace, now: nowMs()), listed.status == "running"
+      let listed = coderList.freshWorkspace(workspace, now: nowMs(), forBox: isBox), listed.status == "running"
     else { return false }
     return isOwn(listed)
+  }
+
+  /// Whether the site is a per-session box's.
+  var isBox: Bool {
+    guard case .box = key else { return false }
+    return true
   }
 
   /// For a per-session box, the id of the workspace that sbd created for the session, or nil before sbd recorded one.
@@ -489,9 +507,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
     """#
 
-  /// Writes the shim, the hook settings, and the `sb` wrapper when their text differs, then removes a socket file
-  /// that an earlier forward left at `sbd.sock`. `$1` is the box's folder, `$2` the shim, `$3` the settings, and
-  /// `$4` the wrapper. It exits 1, and writes nothing, when the box's folder or its `bin` is a link or not a
+  /// Writes the shim, the hook settings, and the `sb` wrapper when their text differs and sets their modes, then
+  /// removes a socket file that an earlier forward left at `sbd.sock`. `$1` is the box's folder, `$2` the shim, `$3`
+  /// the settings, and `$4` the wrapper. It exits 1, and writes nothing, when the box's folder or its `bin` is a link or not a
   /// folder. It exits 4, and removes nothing, when `sbd.sock` exists and is not a socket.
   static let hookScript = #"""
     for d in "$1" "$1/bin"; do
@@ -502,7 +520,10 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     done
     umask 077
     put() {
-      if [ -f "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1"; printf x)" = "${2}x" ]; then return 0; fi
+      if [ -f "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1"; printf x)" = "${2}x" ]; then
+        chmod "$3" "$1"
+        return
+      fi
       rm -f "$1.new" && printf %s "$2" >"$1.new" && chmod "$3" "$1.new" && mv -f "$1.new" "$1"
     }
     put "$1/bin/sb-shim" "$2" 700 || exit 1
@@ -518,9 +539,16 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   /// Writes the shim, the hook settings, and the `sb` wrapper on the host, then forwards the host's `~/.sb/sbd.sock` to the
   /// host's socket on this Mac. The forward can't start with the master, because its path needs the host's
-  /// home.
+  /// home. ssh's mux answers a forward that the master already holds without binding the socket again, and the
+  /// script removes the socket file, so setup on a connection that holds the forward cancels it first.
   private func setUpHooks(_ facts: BoxFacts) throws {
     if let listenerProblem { throw APIError(listenerProblem) }
+    let remote = BoxShim.socketPath(for: facts)
+    let local = home.hostSocket(key)
+    if lock.withLock({ forwardedOn == facts.epoch }) {
+      try link.cancelForward(remote: remote, local: local)
+      lock.withLock { forwardedOn = nil }
+    }
     let r: CommandResult
     do {
       r = try machine.run(
@@ -534,7 +562,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       throw unread("setup got no answer: \(error)")
     }
     guard r.status == 0 else { throw APIError("setup on \(name) failed: \(r.problem)") }
-    try link.forward(remote: BoxShim.socketPath(for: facts), local: home.hostSocket(key))
+    try link.forward(remote: remote, local: local)
+    lock.withLock { forwardedOn = facts.epoch }
   }
 
   private func runSetup(epoch: Int) throws -> BoxFacts {

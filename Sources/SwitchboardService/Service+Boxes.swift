@@ -55,7 +55,8 @@ extension Service {
 
   /// Reads `coder list` in the background when sbd holds no read, or when the last one is `CoderList.freshMs` old
   /// and a hogli site wants its box: a session waits on it, a request asked for it, its link is not disconnected, or
-  /// hogli runs for it. Then it decides each hogli site's box. The tick calls it.
+  /// hogli runs for it. It also reads when a per-session box that the last read shows running waits for its link and
+  /// that read is too old for the link to connect on. Then it decides each hogli site's box. The tick calls it.
   func superviseBoxes(now: Int64) {
     let boxes = hogliSites
     guard !boxes.isEmpty else { return }
@@ -66,7 +67,17 @@ extension Service {
           || site.link.status.state != .disconnected
           || isWaitedOn(key)
       }
-    if coderList.read == nil || stale { refreshCoderList() }
+    let boxWaits =
+      !coderList.isFresh(now: now, forBox: true)
+      && boxes.contains { key, site in
+        guard site.isBox, let workspace = site.config.workspace,
+          coderList.read?.workspace(workspace)?.status == "running"
+        else { return false }
+        let state = site.link.status.state
+        return state != .connected && state != .connecting
+          && (siteStates[key]?.boxStart.asked != nil || isWaitedOn(key))
+      }
+    if coderList.read == nil || stale || boxWaits { refreshCoderList() }
     for (key, site) in boxes { superviseBox(key, site, now: now) }
   }
 
@@ -91,6 +102,7 @@ extension Service {
     } catch {
       read.error = oneLine("\(error)", max: 300)
     }
+    read.ended = nowMs()
     coderList.keep(read)
     return read
   }
@@ -107,9 +119,16 @@ extension Service {
       siteStates[key, default: SiteState()].boxStart = start
       saveBoxSchedule(key, start)
     }
-    let state = site.link.status.state
+    let listed = coderList.read?.workspace(workspace)
+    var state = site.link.status.state
+    // ssh reached a per-session box by its name. A read that lists the name with another id can't show that the
+    // connection reached the box that sbd created, so the link closes.
+    if state == .connected || state == .connecting, let listed, !site.isOwn(listed) {
+      site.link.disconnect()
+      state = .disconnected
+    }
     let up = state == .connected || state == .connecting
-    if up || coderList.status(of: workspace) == "running" { start.resetSchedule() }
+    if up || (listed.map { $0.status == "running" && site.isOwn($0) } ?? false) { start.resetSchedule() }
     if up {
       start.asked = nil
       return nil
@@ -117,11 +136,13 @@ extension Service {
     let waiting = waiting(at: key)
     guard start.asked != nil || !waiting.isEmpty else { return nil }
     let starts = start.asked != nil || waiting.contains(where: startsBox)
-    let fact = boxFact(key, site, workspace, &start, starts: starts, now: now)  // A work ask lasts while the box starts, waits to retry, or reads running in a read too old to connect on, so the
-    // link opens once a fresh read shows the box running. A request that sbd refused while the box started tells the
-    // user to run it again once the link connects.
+    let fact = boxFact(key, site, workspace, &start, starts: starts, now: now)
+    // A work ask lasts while the box starts or waits to retry, while it reads running in a read too old to connect
+    // on, and while no read can say what it does, so the link opens once a fresh read shows the box running. A
+    // request that sbd refused while the box started tells the user to run it again once the link connects.
+    let status = coderList.status(of: workspace)
     let waits =
-      fact.map { $0.state == .starting || $0.state == .retrying } ?? (coderList.status(of: workspace) == "running")
+      fact.map { $0.state == .starting || $0.state == .retrying } ?? [nil, "running", "unread"].contains(status)
     if start.asked == .work, !start.running, !waits { start.asked = nil }
     if let fact {
       for e in waiting.sorted(by: { $0.session.id < $1.session.id }) where e.facts.box?.value != fact {
@@ -143,7 +164,8 @@ extension Service {
     guard let status = coderList.status(of: workspace) else { return nil }
     if let listed = coderList.read?.workspace(workspace), !site.isOwn(listed) {
       start.asked = nil
-      return fact(.failed, error: Self.otherWorkspace(workspace))
+      let replaced = Self.replacedWorkspace(workspace)
+      return fact(.failed, error: start.error == replaced ? replaced : Self.otherWorkspace(workspace))
     }
     switch status {
     case "running":
@@ -196,10 +218,18 @@ extension Service {
     "coder list shows \(workspace) with an id other than the one sbd recorded, so sbd neither starts it nor connects to it"
   }
 
+  /// The error of a per-session box whose start made hogli create a new workspace with the box's name.
+  static func replacedWorkspace(_ workspace: String) -> String {
+    "hogli created a new \(workspace), because Coder no longer listed the box that sbd recorded. sbd neither starts "
+      + "it nor connects to it. Delete it with \(CoderWorkspace.deleteCommand(workspace)) once you no longer need it"
+  }
+
   /// Reads `coder list`, runs hogli when the box is one that it starts, and reads `coder list` again. Only the
   /// last read shows that the box runs, never hogli's exit status alone. It refuses a per-session box's workspace
-  /// whose id is not the one that sbd recorded. It runs off the state queue.
-  private func runBoxStart(_ site: RemoteSite, _ workspace: String) -> BoxStartOutcome {
+  /// whose id is not the one that sbd recorded, before hogli and after it. hogli creates a workspace that its own read
+  /// of Coder lacks, so a box that went between sbd's read and hogli's leaves a new workspace. It runs off the state
+  /// queue.
+  func runBoxStart(_ site: RemoteSite, _ workspace: String) -> BoxStartOutcome {
     guard let listed = readCoderList().workspace(workspace) else { return .skipped }
     guard site.isOwn(listed) else { return .refused(Self.otherWorkspace(workspace)) }
     if listed.status == "running" { return .running }
@@ -217,6 +247,10 @@ extension Service {
       return .failed(oneLine("\(error)", max: 200))
     }
     let after = readCoderList()
+    if let listed = after.workspace(workspace), !site.isOwn(listed) {
+      let created = HogliStart.created(workspace, output: ran.stdout)
+      return .refused(created ? Self.replacedWorkspace(workspace) : Self.otherWorkspace(workspace))
+    }
     if ran.status == 0, !ran.timedOut, after.workspace(workspace)?.status == "running" { return .running }
     return .failed(Self.hogliFailure(ran, workspace, after: after))
   }
@@ -268,7 +302,7 @@ extension Service {
   func boxHold(_ site: RemoteSite, starts: Bool) throws -> BoxFact? {
     guard site.config.kind == .hogli, let workspace = site.config.workspace, site.link.status.state != .connected
     else { return nil }
-    if !coderList.isFresh(now: nowMs()) { readCoderList() }
+    if !coderList.isFresh(now: nowMs(), forBox: site.isBox) { readCoderList() }
     let fact = queue.sync { () -> BoxFact? in
       guard starts else {
         var start = siteStates[site.key]?.boxStart ?? BoxStart()

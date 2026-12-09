@@ -91,7 +91,42 @@ private final class Runs: @unchecked Sendable {
   }
 
   @Test func hogliManifestNeedsNoFolder() throws {
-    #expect(try BoxTools.manifestFolder(of: "/usr/bin/true", environment: ["HOGLI_MANIFEST": "/x/hogli.yaml"]) == nil)
+    let (root, _) = try checkout()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manifest = root.appendingPathComponent("hogli.yaml").path
+
+    #expect(try BoxTools.manifestFolder(of: "/usr/bin/true", environment: ["HOGLI_MANIFEST": manifest]) == nil)
+  }
+
+  /// hogli refuses a `HOGLI_MANIFEST` that names no file, so the check refuses it too.
+  @Test(arguments: ["/no-such-folder/hogli.yaml", "/usr/bin"])
+  func aHogliManifestThatIsNoFileThrows(manifest: String) {
+    #expect(throws: (any Error).self) {
+      try BoxTools.manifestFolder(of: "/usr/bin/true", environment: ["HOGLI_MANIFEST": manifest])
+    }
+  }
+
+  /// PostHog's bin/hogli finds its checkout from the path that it was run by, so sbd runs the link's target.
+  @Test(.timeLimit(.minutes(1)))
+  func hogliRunsAtTheRealPathOfALink() throws {
+    let (root, hogli) = try checkout()
+    let links = FileManager.default.temporaryDirectory.appendingPathComponent("links-\(UUID().uuidString)")
+    defer {
+      try? FileManager.default.removeItem(at: root)
+      try? FileManager.default.removeItem(at: links)
+    }
+    try "#!/bin/bash\nprintf %s \"${BASH_SOURCE[0]}\"\n".write(toFile: hogli, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hogli)
+    try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+    let link = links.appendingPathComponent("hogli").path
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: hogli)
+    var config = Config()
+    config.hogli = link
+
+    let ran = try BoxTools.real(config).start(["devbox:start"])
+
+    #expect(ran.status == 0, "\(ran.stderr)")
+    #expect(ran.stdout == real(hogli), "\(ran.stdout)")
   }
 
   @Test func anExecutableOutsideACheckoutThrows() {

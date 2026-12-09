@@ -40,6 +40,19 @@ private let regions: [(String?, String, [String])] = [
     return id
   }
 
+  /// The full name of the upstream of the checkout's branch, or nil when git can't resolve one.
+  private func upstream(_ sbd: Instance, _ checkout: String) -> String? {
+    try? sbd.git(checkout, "rev-parse", "--symbolic-full-name", "@{upstream}")
+  }
+
+  /// Runs `sb spawn` for `repository` on the host with the branch `tester/kid`, and returns the session's id.
+  private func spawnKid(_ sbd: Instance, _ repository: String) throws -> String {
+    let r = try sbd.run(
+      ["spawn", "--host", host, "--repo", repository, "--branch", "tester/kid", "--prompt", "hello", "--json"],
+      timeout: 30)
+    return try sbd.id(of: try #require(JSON.parse(r.stdout), "\(text(r))"))
+  }
+
   /// Leaves the box stopped under its own id, as Coder's autostop does once its link closed. The clock then moves
   /// past the 30 s that sbd keeps a read of `coder list`.
   private func stopTheSessionsBox(_ sbd: Instance) throws {
@@ -126,6 +139,32 @@ private let regions: [(String?, String, [String])] = [
     #expect(
       try sbd.git(checkout, "config", "branch.\(Instance.existingBranch).merge")
         == "refs/heads/\(Instance.existingBranch)")
+    #expect(upstream(sbd, checkout) == "refs/remotes/origin/\(Instance.existingBranch)")
+  }
+
+  /// The branch switches before git writes its upstream. An attempt that switched and failed to write the upstream
+  /// leaves the branch current, and the retry still sets the upstream.
+  @Test func aCheckoutRetrySetsTheUpstreamThatAFailedAttemptLeftOut() throws {
+    let sbd = try Instance.remoteBoxes()
+    let name = "devbox-tester-existing"
+    try sbd.holdBoxTool("start")
+    let id = try sbd.newBoxSession(Instance.existingBranch)
+    let checkout = sbd.perSessionCheckout(name)
+    try sbd.waitFor("hogli's clone", timeout: 30) { sbd.coderStatus(name) == "starting" }
+
+    // git writes no config while the lock exists.
+    let lock = "\(checkout)/.git/config.lock"
+    #expect(FileManager.default.createFile(atPath: lock, contents: Data()))
+    try sbd.openBoxGate("start")
+    let retry = try sbd.waitForBoxEvent(id, "retrying")
+    let switched = try sbd.git(checkout, "branch", "--show-current")
+    try FileManager.default.removeItem(atPath: lock)
+    try sbd.advanceClock(Instance.minute + 1_000)
+    try sbd.waitFor(id, "the reply once the checkout runs", timeout: 60) { $0.lastReply == "Done: hello" }
+
+    #expect(switched == Instance.existingBranch, "\(retry)")
+    #expect(try sbd.git(checkout, "branch", "--show-current") == Instance.existingBranch)
+    #expect(upstream(sbd, checkout) == "refs/remotes/origin/\(Instance.existingBranch)")
   }
 
   @Test func itCreatesANewBranchAtTheBoxHead() throws {
@@ -534,6 +573,216 @@ private let regions: [(String?, String, [String])] = [
     #expect(sbd.autostarts().isEmpty, "\(sbd.autostarts())")
   }
 
+  // MARK: The checkout's repository
+
+  /// The checkout fetches the branch from origin, so origin must be the repository. A push URL for it doesn't count.
+  @Test func aSpawnWhoseOriginOnlyPushesToTheRepositoryStartsNoClaude() throws {
+    let sbd = try Instance.remoteBoxes(host: ["repos": ["PostHog/other": .string(Instance.posthogFolder)]])
+    let kid = "devbox-tester-kid"
+    try sbd.holdBoxTool("start")
+    let id = try spawnKid(sbd, "PostHog/other")
+    try sbd.waitFor("hogli's clone", timeout: 30) { sbd.coderStatus(kid) == "starting" }
+
+    try sbd.git(
+      sbd.perSessionCheckout(kid), "remote", "set-url", "--push", "origin", "https://github.com/PostHog/other.git")
+    try sbd.openBoxGate("start")
+    let retry = try sbd.waitForBoxEvent(id, "retrying")
+    try sbd.advanceClock(2 * Instance.minute)
+
+    #expect(retry.data["error"]?.string?.contains("has no origin on github.com for PostHog/other") == true, "\(retry)")
+    #expect(sbd.stubCalls(in: sbd.perSessionSB(kid)).isEmpty)
+    #expect(try sbd.get(id).claudePid == nil)
+  }
+
+  /// sbd keeps only the folder of a spawn's repository. When the host's repos name no repository for that folder
+  /// any more, the checkout can't show which repository it must hold, so it refuses.
+  @Test func aCheckoutWhoseFolderTheReposNoLongerNameStartsNoClaude() throws {
+    let sbd = try Instance.remoteBoxes(host: ["repos": ["PostHog/other": .string(Instance.posthogFolder)]])
+    let kid = "devbox-tester-kid"
+    let id = try spawnKid(sbd, "PostHog/other")
+    _ = try sbd.waitForBoxEvent(id, "retrying")
+
+    sbd.stopSbd()
+    try sbd.set("hosts", to: [host: Instance.perSessionHost(["repos": ["PostHog/other": "~/other"]])])
+    try sbd.startSbd()
+    try sbd.advanceClock(2 * Instance.minute)
+    let retry = try sbd.waitForBoxEvent(id, "retrying", 2)
+    try sbd.advanceClock(2 * Instance.minute)
+
+    #expect(retry.data["error"]?.string?.contains("no longer name ~/posthog") == true, "\(retry)")
+    #expect(sbd.stubCalls(in: sbd.perSessionSB(kid)).isEmpty)
+    #expect(try sbd.get(id).claudePid == nil)
+  }
+
+  // MARK: The box's id
+
+  /// A box's link connects only on a read of `coder list` from the last few seconds, so a workspace that took the
+  /// box's name after an older read is never reached.
+  @Test func aBoxLinkConnectsOnlyOnAFreshRead() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try idleClosedBoxSession(sbd)
+    let masters = sbd.sshStubMasters().count
+    let other = "other-\(UUID().uuidString.lowercased())"
+
+    try sbd.setCoderWorkspace(Instance.boxWorkspace, Instance.coderWorkspace("running", build: 1, id: other))
+    try sbd.advanceClock(10_000)
+    try sbd.sb("send", id, "again")
+    let failed = try sbd.waitForBoxEvent(id, "failed")
+
+    #expect(failed.data["error"]?.string?.contains("with an id other than the one sbd recorded") == true, "\(failed)")
+    #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
+  }
+
+  /// A read that lists the box's name with another id while the box's link is up closes the link, because sbd can't
+  /// show that the connection reached the box that it created.
+  @Test func aReadThatListsAnotherIdClosesTheBoxLink() throws {
+    let sbd = try Instance.remoteBoxes()
+    let id = try sbd.readyBoxSession()
+    let other = "other-\(UUID().uuidString.lowercased())"
+
+    try sbd.setCoderWorkspace(Instance.boxWorkspace, Instance.coderWorkspace("running", build: 1, id: other))
+    try sbd.advanceClock(31_000)
+    try sbd.waitFor(id, "the box's link to close", timeout: 30) { $0.link == .disconnected }
+    let failed = try sbd.waitForBoxEvent(id, "failed")
+    let masters = sbd.sshStubMasters().count
+    for _ in 0..<3 { try sbd.advanceClock(31_000) }
+
+    #expect(failed.data["error"]?.string?.contains("with an id other than the one sbd recorded") == true, "\(failed)")
+    #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
+  }
+
+  /// hogli creates a workspace that Coder no longer lists. A start of a ready box whose workspace went before hogli
+  /// read Coder leaves a new workspace, which sbd neither starts nor connects to, and the line says how to delete it.
+  @Test func aStartThatCreatedANewWorkspaceSaysSoAndConnectsNothing() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try idleClosedBoxSession(sbd)
+    try stopTheSessionsBox(sbd)
+    let recorded = sbd.coderId(Instance.boxWorkspace)
+    let masters = sbd.sshStubMasters().count
+    try sbd.holdBoxTool("begin")
+
+    try sbd.sb("send", id, "again")
+    try sbd.waitForHogliRuns(2)
+    try sbd.setCoderWorkspace(Instance.boxWorkspace, nil)
+    try sbd.openBoxGate("begin")
+    let failed = try sbd.waitForBoxEvent(id, "failed")
+    for _ in 0..<3 { try sbd.advanceClock(31_000) }
+
+    let error = failed.data["error"]?.string ?? ""
+    #expect(error.contains("hogli created a new \(Instance.boxWorkspace)"), "\(failed)")
+    #expect(error.contains("`coder delete \(Instance.boxWorkspace) --yes`"), "\(failed)")
+    #expect(sbd.coderId(Instance.boxWorkspace) != recorded)
+    #expect(sbd.hogliLog().count == 2, "\(sbd.hogliLog())")
+    #expect(sbd.sshStubMasters().count == masters, "\(sbd.sshStubMasters().dropFirst(masters))")
+  }
+
+  /// `coder list` lists only the workspaces of Coder's login, so a list after the login changed says nothing about
+  /// the box, and `rm` keeps the session.
+  @Test func rmAfterTheCoderLoginChangedKeepsTheSession() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try idleClosedBoxSession(sbd)
+    try sbd.setCoderWorkspace(
+      Instance.boxWorkspace,
+      Instance.coderWorkspace("running", id: sbd.coderId(Instance.boxWorkspace), owner: Instance.coderUser))
+    var state = sbd.coderState().object ?? [:]
+    state["user"] = "other"
+    try sbd.setCoderState(.object(state))
+    try sbd.advanceClock(31_000)
+
+    let r = try sbd.run("rm", id)
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(!r.stdout.contains("coder list no longer lists"), "\(text(r))")
+    #expect(try sbd.client.sessions().map(\.id) == [id])
+  }
+
+  // MARK: Opens
+
+  /// The open behind a saved retry lives in memory. A restart queues it again from the retry, so the retry runs and
+  /// the session starts.
+  @Test func aRestartKeepsTheOpenBehindASavedRetry() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try idleClosedBoxSession(sbd)
+    try stopTheSessionsBox(sbd)
+    try sbd.setBoxTool("start.error", Instance.capacityOutput)
+
+    _ = try sbd.run("open", id)
+    try sbd.waitForHogliRuns(2)
+    _ = try sbd.waitFor(
+      "the record's retryAt", fetch: { try sbd.storedSession(id)["box"]?["retryAt"] },
+      until: { $0 != .null })
+    sbd.stopSbd()
+    try sbd.clearBoxTool("start.error")
+    try sbd.startSbd()
+    for _ in 0..<3 { try sbd.advanceClock(31_000) }
+    let runsBeforeTheRetry = sbd.hogliLog().count
+    try sbd.advanceClock(5 * Instance.minute)
+    try sbd.waitFor(id, "the session's claude once the box runs", timeout: 60) {
+      $0.link == .connected && $0.claudePid != nil
+    }
+
+    #expect(runsBeforeTheRetry == 2, "\(sbd.hogliLog())")
+    #expect(sbd.hogliLog().count == 3, "\(sbd.hogliLog())")
+  }
+
+  /// An open after the creation stopped on a failed checkout starts the box that stopped since, then checks out the
+  /// branch.
+  @Test func openAfterAFailedCheckoutStartsTheBoxThatStoppedSince() throws {
+    let sbd = try Instance.remoteBoxes(config: Instance.shortHostWait)
+    try sbd.holdBoxTool("start")
+    let id = try sbd.newBoxSession()
+    let checkout = sbd.perSessionCheckout(Instance.boxWorkspace)
+    try sbd.waitFor("hogli's clone", timeout: 30) { sbd.coderStatus(Instance.boxWorkspace) == "starting" }
+    try sbd.git(checkout, "config", "remote.origin.uploadpack", "\(sbd.home.path)/no-such-upload-pack")
+    try sbd.openBoxGate("start")
+    _ = try sbd.waitForBoxEvent(id, "retrying")
+    try sbd.advanceClock(61 * Instance.minute)
+    _ = try sbd.waitForBoxEvent(id, "failed")
+
+    try stopTheSessionsBox(sbd)
+    try sbd.git(checkout, "config", "--unset", "remote.origin.uploadpack")
+    let opened = try sbd.run("open", id)
+    try sbd.waitForHogliRuns(2)
+    try sbd.openBoxGate("start")
+    try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
+
+    #expect(opened.status == 0, "\(text(opened))")
+    #expect(sbd.hogliLog().count == 2, "\(sbd.hogliLog())")
+    #expect(sbd.coderStatus(Instance.boxWorkspace) == "running")
+  }
+
+  /// An open after the creation stopped refuses a workspace that took the box's name, and neither its Needs you line
+  /// nor `sb rm` gives a delete command for it, because sbd can't show that it is the session's box.
+  @Test func openAfterAFailedCheckoutRefusesAWorkspaceWithAnotherId() throws {
+    let sbd = try Instance.remoteBoxes(config: Instance.shortHostWait)
+    try sbd.holdBoxTool("start")
+    let id = try sbd.newBoxSession()
+    let checkout = sbd.perSessionCheckout(Instance.boxWorkspace)
+    try sbd.waitFor("hogli's clone", timeout: 30) { sbd.coderStatus(Instance.boxWorkspace) == "starting" }
+    try sbd.git(checkout, "config", "remote.origin.uploadpack", "\(sbd.home.path)/no-such-upload-pack")
+    try sbd.openBoxGate("start")
+    _ = try sbd.waitForBoxEvent(id, "retrying")
+    try sbd.advanceClock(61 * Instance.minute)
+    _ = try sbd.waitForBoxEvent(id, "failed")
+    let other = "other-\(UUID().uuidString.lowercased())"
+    try sbd.setCoderWorkspace(Instance.boxWorkspace, Instance.coderWorkspace("stopped", build: 1, id: other))
+    try sbd.advanceClock(31_000)
+
+    let opened = try sbd.run("open", id)
+    let refused = try sbd.waitForBoxEvent(id, "failed", 2)
+    let removed = try sbd.run("rm", id)
+
+    #expect(opened.status == 0, "\(text(opened))")
+    let line = refused.data["error"]?.string ?? ""
+    #expect(line.contains("with an id other than the one sbd recorded"), "\(refused)")
+    #expect(line.contains("sb rm \(id)"), "\(refused)")
+    #expect(!line.contains("coder delete"), "\(refused)")
+    #expect(sbd.hogliLog().count == 1, "\(sbd.hogliLog())")
+    #expect(removed.status == 0, "\(text(removed))")
+    #expect(removed.stdout.contains("left that workspace alone"), "\(text(removed))")
+    #expect(!removed.stdout.contains("coder delete"), "\(text(removed))")
+  }
+
   // MARK: Removal
 
   /// A perSession host has no `sb host connect`, so the refusal names the open that starts the box.
@@ -631,7 +880,7 @@ private let regions: [(String?, String, [String])] = [
     let retry = try sbd.waitForBoxEvent(id, "retrying")
     try sbd.advanceClock(2 * Instance.minute)
 
-    #expect(retry.data["error"]?.string?.contains("has no remote on github.com for PostHog/other") == true, "\(retry)")
+    #expect(retry.data["error"]?.string?.contains("has no origin on github.com for PostHog/other") == true, "\(retry)")
     #expect(sbd.stubCalls(in: sbd.perSessionSB(kid)).isEmpty)
     #expect(try sbd.get(id).claudePid == nil)
   }
@@ -645,10 +894,10 @@ private let regions: [(String?, String, [String])] = [
     let checkout = sbd.perSessionCheckout(Instance.boxWorkspace)
     try sbd.waitFor("hogli's clone", timeout: 30) { sbd.coderStatus(Instance.boxWorkspace) == "starting" }
 
-    try sbd.git(checkout, "remote", "set-url", "origin", "\(sbd.home.path)/no-such-origin.git")
+    try sbd.git(checkout, "config", "remote.origin.uploadpack", "\(sbd.home.path)/no-such-upload-pack")
     try sbd.openBoxGate("start")
     let retry = try sbd.waitForBoxEvent(id, "retrying")
-    try sbd.git(checkout, "remote", "set-url", "origin", sbd.posthogOrigin)
+    try sbd.git(checkout, "config", "--unset", "remote.origin.uploadpack")
     try sbd.advanceClock(Instance.minute + 1_000)
     try sbd.waitFor(id, "the reply once the checkout runs", timeout: 60) { $0.lastReply == "Done: hello" }
     let kinds = try sbd.events(id).map(\.kind)
@@ -722,6 +971,38 @@ private let regions: [(String?, String, [String])] = [
     #expect(try sbd.client.sessions().isEmpty)
     #expect(sbd.sshStubMasters().count == masters)
     #expect(sbd.hogliLog().count == 1)
+  }
+
+  /// The removal job of `sb rm --done` keeps the line that `sb rm` prints for a ready box that Coder no longer
+  /// lists.
+  @Test func rmDoneOfAReadyBoxThatCoderNoLongerListsPrintsTheLine() throws {
+    let sbd = try Instance.remoteBoxes(host: idleHost)
+    let id = try idleClosedBoxSession(sbd)
+    try sbd.setCoderWorkspace(Instance.boxWorkspace, nil)
+    try sbd.advanceClock(31_000)
+    try sbd.sb("done", id)
+
+    let r = try sbd.run(["rm", "--done", "--yes"], timeout: 120)
+
+    #expect(r.stdout.contains("coder list no longer lists \(Instance.boxWorkspace)"), "\(text(r))")
+    #expect(try sbd.client.sessions().isEmpty)
+  }
+
+  /// The removal job of `sb rm --done` keeps the line that says that sbd kept the box of a session whose host
+  /// config.json no longer lists.
+  @Test func rmDoneOfABoxOnAnUnlistedHostPrintsTheKeptLine() throws {
+    let sbd = try Instance.remoteBoxes()
+    let id = try sbd.readyBoxSession()
+    try sbd.stop(id)
+    sbd.stopSbd()
+    try sbd.set("hosts", to: [:])
+    try sbd.startSbd()
+    try sbd.sb("done", id)
+
+    let r = try sbd.run(["rm", "--done", "--yes"], timeout: 120)
+
+    #expect(r.stdout.contains(keptLine), "\(text(r))")
+    #expect(try sbd.client.sessions().isEmpty)
   }
 
   /// The removal uses the box's site to remove the session's launcher folder, so the site outlives the forget.

@@ -403,6 +403,35 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
     #expect(sbd.sshStubMasters().count == masters)
   }
 
+  /// ssh's mux answers a forward that the master already holds and binds nothing. Setup on a connection where it
+  /// already ran removes the socket file, so it cancels the forward first, and the box's `sb` still reaches sbd.
+  @Test func setupAgainOnTheSameConnectionKeepsTheSocketForward() throws {
+    let sbd = try healthyBox()
+    _ = try sbd.stoppedSession()
+    let masters = sbd.sshStubMasters().count
+
+    let setup = try checks(sbd, "setup")
+    let listed = try sbd.boxSb(["ls"])
+
+    #expect(setup.status == 0, "\(setup.checks)")
+    #expect(sbd.sshStubMasters().count == masters)
+    #expect(listed.status == 0, "\(text(listed))")
+  }
+
+  /// Doctor fails a wrapper that is not executable and tells the user to run setup, so setup makes it executable.
+  @Test func setupMakesAWrapperThatIsNotExecutableExecutable() throws {
+    let sbd = try healthyBox()
+    _ = try sbd.stoppedSession()
+    let wrapper = "\(sbd.boxSB)/bin/sb"
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: wrapper)
+    let setup = try checks(sbd, "setup")
+
+    #expect(setup.status == 0, "\(setup.checks)")
+    #expect(check(setup.checks, "shim")?.result == "ok", "\(setup.checks)")
+    #expect(FileManager.default.isExecutableFile(atPath: wrapper))
+  }
+
   /// A wrapper that is not executable can't run, so doctor reports it.
   @Test func doctorFailsAWrapperThatIsNotExecutable() throws {
     let sbd = try healthyBox()

@@ -203,10 +203,11 @@ extension RemoteSite {
 extension Service {
   /// Removes a session whose host config.json no longer lists. sbd can't reach that host, so it contacts nothing
   /// and runs nothing for the session. It forgets a session whose claude stopped on record and refuses one whose
-  /// claude may still run there, and it refuses a removal of the worktree.
+  /// claude may still run there, and it refuses a removal of the worktree. It stores `notice` as a removal notice
+  /// in the step that forgets the session.
   func removeFromUnlistedHost(
     _ session: Session, resolving: Set<String>, for runner: RemovalRunner, worktree: Bool, mayRunClaude: Bool,
-    site: any SessionSite
+    notice: String?, site: any SessionSite
   ) throws -> JSON {
     let host = session.host ?? "its host"
     if worktree { try site.requireReady() }
@@ -225,6 +226,7 @@ extension Service {
         throw APIError("\(session.mention)'s claude may still run on \(host), so sbd can't remove it.")
       }
       try forgetSession(session.id, resolving: removalResolving(session.id, resolving, for: runner))
+      storeRemovalNotice(session, notice)
       try detachPlans { $0.session == session.id }
     }
     return [

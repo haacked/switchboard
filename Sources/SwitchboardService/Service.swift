@@ -2511,7 +2511,7 @@ public final class Service {
     if site is UnlistedSite {
       _ = try removeFromUnlistedHost(
         entry.session, resolving: resolving, for: runner, worktree: worktree, mayRunClaude: entry.mayRunClaude,
-        site: site)
+        notice: runner == .job ? keptBox : nil, site: site)
       return ReleasedFiles(worktree: false, box: keptBox)
     }
     return try withSiteUse(site) {
@@ -2770,17 +2770,22 @@ public final class Service {
       } catch let error where !removed.isEmpty {
         throw APIError("\(kept): \(error)\(stayed)")
       }
-      if let notice {
-        logLine(notice)
-        logFailure("can't record the removal notice for \(session.id)") {
-          try store.addRemovalNotice(session: session.id, name: session.name, message: notice)
-        }
-      }
+      storeRemovalNotice(session, notice)
       terminals?.kill(paneName(session.id, .claude))
       terminals?.kill(paneName(session.id, .shell))
       try detachPlans { $0.session == session.id }
     }
     removeSessionFolder(session.id, at: site)
+  }
+
+  /// Stores `notice` as a removal notice of the session, and logs it. A removal calls it in the state-queue step that
+  /// forgets the session, so a client that sees the session gone can read the notice. It runs on the state queue.
+  func storeRemovalNotice(_ session: Session, _ notice: String?) {
+    guard let notice else { return }
+    logLine(notice)
+    logFailure("can't record the removal notice for \(session.id)") {
+      try store.addRemovalNotice(session: session.id, name: session.name, message: notice)
+    }
   }
 
   /// The checks that `rm` makes before it stops anything. Returns the repo
