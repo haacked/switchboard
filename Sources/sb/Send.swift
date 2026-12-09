@@ -23,11 +23,9 @@ func sendCommand(_ a: Args) {
   args.merge(fromArg) { $1 }
   if runHere {
     refuseInsideAgent(
-      "sb send --run-here runs a work skill in a Manager conversation for you, so it doesn't run inside Claude Code. Ask the user to run it in their own terminal."
+      "sb send --run-here runs a work skill in a Manager conversation for you, so it doesn't run inside Claude Code."
     )
     args["runHere"] = true
-    // sbd refuses `runHere` with `from`, so a process in a session can't run a work skill without CLAUDECODE.
-    if let session = ProcessInfo.processInfo.environment["SB_SESSION_ID"] { args["from"] = .string(session) }
   }
   if !paths.isEmpty {
     var total = 0

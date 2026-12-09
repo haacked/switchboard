@@ -605,6 +605,8 @@ private func refusal(_ body: () throws -> Void) -> String? {
   /// refusal, which names `sb stop`. No request reaches `remove`.
   private func withBusyConversation(_ body: (Service) throws -> Void) throws {
     try withSessions { service in
+      let folder = try service.trustTestProcessAsTheApp()
+      defer { folder.remove() }
       service.queue.sync { service.entries[conversation]?.facts.turnRunning = true }
       try body(service)
     }
@@ -619,11 +621,16 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
   }
 
+  /// Runs `manager-end` as `route` runs it: `attributed` first.
   private func end(_ service: Service, caller: Caller, _ extra: [String: JSON] = [:]) -> String? {
-    refusal { _ = try service.managerEnd(conversationArgs(extra), caller: caller) }
+    refusal {
+      let args = try service.attributedArgs("manager-end", conversationArgs(extra), caller: caller)
+      _ = try service.managerEnd(args, caller: caller)
+    }
   }
 
-  private var me: Caller { .client(pid: Int(getpid())) }
+  /// The app, as the test process connects.
+  private var me: Caller { testProcessAsApp }
   private var myPid: Int { Int(getpid()) }
 
   /// The target's own pane and another session's pane both count.
@@ -670,7 +677,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
       let error = end(service, caller: me)
 
       let text = try #require(error)
-      #expect(text.contains("tmux server"), Comment(rawValue: text))
+      #expect(text.contains("only you can end"), Comment(rawValue: text))
       #expect(service.queue.sync { service.entries[conversation] } != nil)
     }
   }
@@ -702,19 +709,28 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
   }
 
-  /// `Int32.max` passes `Processes.isValidPid` and names no process.
+  /// sbd can't show that such a caller runs outside every session, so it refuses the app's token and asks for a
+  /// retry. `Int32.max` passes `Processes.isValidPid` and names no process.
   @Test(arguments: [nil, 0, Int(Int32.max)] as [Int?]) func aCallerWhosePidCantBeReadIsRefused(_ pid: Int?) throws {
     try withBusyConversation { service in
-      let error = end(service, caller: .client(pid: pid))
+      let error = end(service, caller: .client(pid: pid, auditToken: try ownAuditToken()))
 
-      let text = try #require(error)
-      #expect(text.contains("can't tell"), Comment(rawValue: text))
-      #expect(text.contains("`sb manager end`"), Comment(rawValue: text))
+      #expect(error == Service.unreadPlaceRefusal, "\(error ?? "nil")")
     }
   }
 
-  /// sb sends `caller` from SB_SESSION_ID. An in-process caller has no ancestry, so only the `caller` check can
-  /// refuse.
+  /// A terminal outside every pane may be a session's process that left its pane, so only the app ends one.
+  @Test func aTerminalOutsideEveryPaneIsRefused() throws {
+    try withBusyConversation { service in
+      let error = end(service, caller: .client(pid: Int(getpid())))
+
+      let text = try #require(error)
+      #expect(text.contains("only you can end"), Comment(rawValue: text))
+      #expect(service.queue.sync { service.entries[conversation] } != nil)
+    }
+  }
+
+  /// sb sends `caller` from SB_SESSION_ID. A request that names a caller is never the user's, even in-process.
   @Test(arguments: [conversation, other, work, theOperator]) func aRequestThatNamesACallerIsRefused(_ id: String)
     throws
   {
@@ -726,7 +742,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
   }
 
-  @Test func aCallerOutsideEveryPaneGetsPastTheChecks() throws {
+  @Test func theAppOutsideEveryPaneGetsPastTheChecks() throws {
     try withBusyConversation { service in
       setPanes(
         service, of: work, claude: PaneRow(pid: unrelatedPane, dead: false, clients: 0),
@@ -792,7 +808,8 @@ private func refusal(_ body: () throws -> Void) -> String? {
     ResolveShape(label: "a bool resolve", args: ["resolve": .bool(true)], says: "resolve is a list of note ids"),
   ]
 
-  /// `manager-end` forwards `resolve` and `by` to `rm`, so the two refuse each shape with the same message.
+  /// `manager-end` forwards `resolve` and `by` to `rm`, so the two refuse each shape with the same message. A
+  /// shape whose `by` is not the user's stops at `manager-end`'s own check first.
   @Test(arguments: refusedResolves)
   func managerEndRefusesEachResolveShapeAsRmDoes(_ shape: ResolveShape) throws {
     try withOpenTodos { service in
@@ -800,7 +817,8 @@ private func refusal(_ body: () throws -> Void) -> String? {
       let viaEnd = end(service, caller: .inProcess, shape.args)
 
       let text = try #require(viaRm)
-      #expect(viaEnd == text)
+      let byUser = Service.isUser(.object(shape.args))
+      #expect(viaEnd == (byUser ? text : "only you can end a conversation, from the Switchboard app"))
       if let says = shape.says {
         #expect(text.contains(says), Comment(rawValue: text))
       }

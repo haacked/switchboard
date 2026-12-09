@@ -1,0 +1,103 @@
+import Foundation
+import SwitchboardCore
+
+/// Who sbd found sent a request. Only `app` and `sbd` act for the user. A request's own fields can take away what
+/// its sender may do, but they never add to it.
+enum Sender: Equatable {
+  /// sbd's own code, or a test that calls `handle` directly.
+  case sbd
+  /// The Switchboard app beside sbd.
+  case app
+  /// A client on this Mac that runs below the panes or the tracked runs of exactly this session.
+  case session(String)
+  /// A client on this host's socket.
+  case host(String)
+  /// Any other client: a terminal, a process that left its session's process tree, a program in sbd's tmux server
+  /// outside every pane, or a client whose parents sbd can't read up to launchd. A session's process can reach each
+  /// of these places, so sbd can't tell it from the user's terminal.
+  case unverified
+}
+
+extension Service {
+  /// The ops that read no sender field and that the app and the sessions send often. `sender` gives a client's
+  /// request of one of them `.unverified` without reading the client's processes.
+  static let unplacedOps: Set<String> = [
+    "hook", "ping", "ls", "get", "events", "screen", "terminals", "chat-log", "triage", "item-context", "reply",
+    "hosts",
+    "snapshots", "activity", "usage", "poll-health", "live", "group-ls", "accounts", "repos",
+    "followup-ls", "group-suggest", "plan-proposals", "issues", "selfdriving", "removal-notices", "removed-ls",
+  ]
+
+  static let unreadPlaceRefusal =
+    "sbd couldn't read the app's parent processes or tmux's panes, so it can't confirm that the app sent this, and it did nothing. Try again"
+
+  /// The ops whose `from` names the session that sends the request.
+  static let senderFromOps: Set<String> = [
+    "send", "send-group", "chat", "manager", "operator", "operator-chat", "pause", "resume",
+  ]
+
+  /// Who sent the request. A client on this Mac is `.app` only when sbd read its pid and audit token at connect,
+  /// the token still names a live process whose executable resolves to the same file as `appCode.appPath`, and its
+  /// parents reach launchd outside every session pane, tracked run, and sbd's tmux server. A client that connects
+  /// and then execs the app fails, because the token from its connect names the program that connected. A client
+  /// below exactly one session is that session while its token names a live process. A request of an op in `unplacedOps` is `.unverified`. It throws
+  /// when the client runs the app but sbd can't read its parents up to launchd or tmux's panes, so a request from the
+  /// app never runs as Claude's. `ancestors` reads a pid's parents. It runs off the state queue, because it takes a
+  /// snapshot.
+  func sender(
+    of op: String, origin: RequestOrigin, caller: Caller,
+    ancestors: (Int) -> Set<Int>? = Processes.ancestors(of:)
+  ) throws -> Sender {
+    if case .remote(let key) = origin { return .host(key.host) }
+    guard case .client(let pid, let token) = caller else { return .sbd }
+    if Self.unplacedOps.contains(op) { return .unverified }
+    // A walk that stops before launchd (pid 1) read only part of the chain.
+    guard let ancestry = pid.flatMap(ancestors), ancestry.contains(1), let fresh = buildSnapshot() else {
+      if let token, runsApp(token) { throw APIError(Self.unreadPlaceRefusal) }
+      return .unverified
+    }
+    let place = queue.sync {
+      install(fresh)
+      return callerPlace(ancestry)
+    }
+    if place.inside.count == 1 {
+      // The pid's parents name a session only while the token from the connect still names the live process. A
+      // connection that a process passed on outlives it, and the OS can give its pid to a process in a session.
+      guard let token, appCode.isLive(token) else { return .unverified }
+      return .session(place.inside[0])
+    }
+    guard place.inside.isEmpty, !place.inServer, let token, runsApp(token) else { return .unverified }
+    return .app
+  }
+
+  /// The request with the sender fields that `sender` supports. A request from the app or sbd stays as it is. Every
+  /// other request gets `by: claude` and `insideClaude`, so no request field makes it the user's. A session's
+  /// request gets the session as its `caller`, and as its `from` for an op in `senderFromOps`. It refuses a
+  /// request that names another session in either. An unverified request loses both, because sbd can't tell which
+  /// session, if any, sent it. A host's request keeps them, because `HostScope.authorize` resolved them among the
+  /// host's sessions. It runs off the state queue.
+  func attributed(_ request: Request, by sender: Sender) throws -> Request {
+    if sender == .sbd || sender == .app { return request }
+    var args = request.args.object ?? [:]
+    args["by"] = .string(Author.claude.rawValue)
+    args["insideClaude"] = true
+    let keys = Self.senderFromOps.contains(request.op) ? ["caller", "from"] : ["caller"]
+    switch sender {
+    case .session(let id):
+      try queue.sync {
+        for key in keys {
+          if let claim = args[key], claim != .null, (try? lookup(["session": claim])) != id {
+            throw APIError(
+              "the request names \(claim.string ?? claim.text) as its \(key), but it runs inside \(mention(id))")
+          }
+          args[key] = .string(id)
+        }
+      }
+    case .unverified:
+      for key in keys { args[key] = nil }
+    case .host, .sbd, .app:
+      break
+    }
+    return Request(op: request.op, args: .object(args))
+  }
+}

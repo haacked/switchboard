@@ -101,12 +101,13 @@ import Testing
     #expect(Set(events).count == events.count, "\(events)")
   }
 
-  /// Each hook runs this build's `sb hook`.
+  /// Each hook runs the `sb hook` beside the sbd that the test started, which is this build's.
   @Test func everyHookRunsThisBuildsSbHook() throws {
     let launch = try firstLaunch()
+    let sb = "\(try SbAsApp.folder())/sb"
 
     for hook in launch.words.hooks {
-      #expect(hook.command.contains("\(Instance.bin)/sb"), "\(hook.event): \(hook.command)")
+      #expect(hook.command.contains(sb), "\(hook.event): \(hook.command)")
       #expect(hook.command.split(separator: " ").contains("hook"), "\(hook.event): \(hook.command)")
     }
   }

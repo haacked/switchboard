@@ -72,12 +72,10 @@ import Testing
     return try #require(answer.waits.last?.id)
   }
 
-  /// The id of a date wait that the user set on the conversation from a terminal.
-  func typedWait(_ sbd: Instance, _ c: SessionSummary, env: [String: String] = [:], until: String = "1h") throws
-    -> String
-  {
+  /// The id of a date wait that the user set on the conversation from the app, as a default `Instance` runs `sb`.
+  func typedWait(_ sbd: Instance, _ c: SessionSummary, until: String = "1h") throws -> String {
     let answer = try decode(
-      SessionSummary.self, sbd.sb(["wait", "--json", c.id, "--kind", "date", "--until", until], env: env))
+      SessionSummary.self, sbd.sb(["wait", "--json", c.id, "--kind", "date", "--until", until]))
     try #require(answer.id == c.id)
     return try #require(answer.waits.last?.id)
   }
@@ -168,11 +166,10 @@ import Testing
     #expect(try !listed(sbd).contains(c.id))
   }
 
-  @Test(arguments: OperatorHandoffTests.Typed.allCases)
-  func aWaitThatTheUserTypedRefusesTheEnd(_ how: OperatorHandoffTests.Typed) throws {
+  @Test func aWaitThatTheAppSetRefusesTheEnd() throws {
     let sbd = try Instance()
     let c = try conversation(sbd)
-    let wait = try typedWait(sbd, c, env: how == .shellPane ? ["SB_SESSION_ID": c.id] : [:])
+    let wait = try typedWait(sbd, c)
     let before = try sbd.get(c.id)
 
     let refused = try refusedEnd(sbd, c)

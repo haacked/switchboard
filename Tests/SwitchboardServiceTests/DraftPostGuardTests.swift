@@ -76,6 +76,8 @@ private func withSessions(_ body: (Service, Home) throws -> Void) throws {
   let config: JSON = ["claude": "/usr/bin/false", "github": ["gh": .string(gh), "pollSeconds": 0]]
   try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
   let service = try Service(home: home, sbPath: "/usr/bin/true")
+  let app = try service.trustTestProcessAsTheApp()
+  defer { app.remove() }
   let facts = try readyFacts(now: Int64(Date().timeIntervalSince1970 * 1000))
   let (first, second) = try outsidePids()
   try service.queue.sync {
@@ -101,14 +103,11 @@ private func postRequest(text: String = draftText) -> Request {
     args: ["session": .string(session), "ref": .string(cardRef), "draft": 1, "text": .string(text)])
 }
 
-/// The refusal that sbd sends a caller that runs below a pane of session `id`.
-private func refusal(_ id: String) -> String {
-  "`sb draft post` runs inside \(id). Posting needs your click, so run it from a terminal outside the sessions."
-}
+/// The refusal that sbd sends every caller but the app and sbd's own code.
+private let refusal = "only you can post a reply, from the Switchboard app"
 
-/// The refusal that sbd sends a caller that runs below its tmux server and outside every pane.
-private let serverRefusal =
-  "`sb draft post` runs in sbd's tmux server, where the sessions run. Posting needs your click, so run it from a terminal outside the sessions."
+/// The app as the test process connects.
+private var app: Caller { testProcessAsApp }
 
 /// The gh calls that `fakeGh` logged.
 private func ghCalls(_ home: Home) -> [String] {
@@ -124,9 +123,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   #expect(ghCalls(home).isEmpty, "\(ghCalls(home))")
 }
 
-/// sbd refuses `draft-post` from a socket client whose ancestry overlaps
-/// the live Claude or shell pane of any session, or whose ancestry it can't
-/// read. A refusal records nothing and runs no gh.
+/// sbd takes `draft-post` only from the app or its own code. A refusal records nothing and runs no gh.
 @Suite(.timeLimit(.minutes(1))) struct DraftPostGuardTests {
   @Test func theDraftIsReadyBeforeAnyPost() throws {
     try withSessions { service, _ in
@@ -145,10 +142,10 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
     try withSessions { service, home in
       service.queue.sync { service.mac.snapshot.panes[service.paneName(owner, pane)] = live(Int(getppid())) }
 
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handle(postRequest(), caller: app)
 
       #expect(response.ok == false)
-      #expect(response.error == refusal(owner), "\(String(describing: response.error))")
+      #expect(response.error == refusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
     }
   }
@@ -158,9 +155,9 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
     try withSessions { service, home in
       service.queue.sync { service.mac.snapshot.panes[service.paneName(session, .shell)] = live(Int(getpid())) }
 
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handle(postRequest(), caller: app)
 
-      #expect(response.error == refusal(session), "\(String(describing: response.error))")
+      #expect(response.error == refusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
     }
   }
@@ -177,10 +174,10 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
           pid: outside, dead: false, clients: 0, server: Int(getppid()))
       }
 
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handle(postRequest(), caller: app)
 
       #expect(response.ok == false)
-      #expect(response.error == serverRefusal, "\(String(describing: response.error))")
+      #expect(response.error == refusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
     }
   }
@@ -193,7 +190,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
         for name in service.mac.snapshot.panes.keys { service.mac.snapshot.panes[name]?.server = outside }
       }
 
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handle(postRequest(), caller: app)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")
@@ -215,16 +212,24 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   }
 
   /// sbd can't show that such a caller runs outside every session, so it
-  /// refuses. `Int32.max` passes `Processes.isValidPid` and names no process.
+  /// refuses the app's token and asks for a retry. `Int32.max` passes
+  /// `Processes.isValidPid` and names no process.
   @Test(arguments: [nil, 0, Int(Int32.max)] as [Int?])
   func aCallerWhosePidCantBeReadIsRefused(_ pid: Int?) throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(), caller: .client(pid: pid))
+      let response = service.handle(postRequest(), caller: .client(pid: pid, auditToken: try ownAuditToken()))
 
-      #expect(response.ok == false)
-      let error = response.error ?? ""
-      #expect(error.contains("can't tell"), "\(error)")
-      #expect(error.contains("`sb draft post`"), "\(error)")
+      #expect(response.error == Service.unreadPlaceRefusal, "\(String(describing: response.error))")
+      try expectNothingDone(service, home)
+    }
+  }
+
+  /// Issue 661: a terminal outside every pane may be a session's process that left its pane.
+  @Test func aTerminalOutsideEverySessionIsRefused() throws {
+    try withSessions { service, home in
+      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+
+      #expect(response.error == refusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
     }
   }
@@ -237,16 +242,16 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
           pid: Int(getppid()), dead: true, clients: 0)
       }
 
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handle(postRequest(), caller: app)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")
     }
   }
 
-  @Test func aCallerOutsideEverySessionPosts() throws {
+  @Test func theAppOutsideEverySessionPosts() throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handle(postRequest(), caller: app)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")

@@ -407,7 +407,7 @@ public struct MCPToolServer: Sendable {
     }
     guard let caller else {
       throw APIError(
-        "send_to_project works only in a session that Switchboard started. Ask the user to run sb send --project <project> <text> in their own terminal."
+        "send_to_project works only in a session that Switchboard started."
       )
     }
     let request: [String: JSON] = [

@@ -311,7 +311,7 @@ import Testing
     let r = try sbd.run(["link", "add", "--json", s.id, Self.rfc], env: ["CLAUDECODE": "1"])
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("SB_SESSION_ID"), "\(r.stderr)")
+    #expect(r.stderr.contains("only from inside its own session"), "\(r.stderr)")
     #expect(try sbd.sessionLinks(s.id) == nil)
   }
 
@@ -337,7 +337,6 @@ import Testing
 
     #expect(r.status != 0)
     #expect(r.stderr.contains("Only you can remove a link you added"), "\(r.stderr)")
-    #expect(r.stderr.contains("sb link rm"), "\(r.stderr)")
     #expect(try links(sbd, s.id) == before)
   }
 
@@ -402,7 +401,7 @@ import Testing
     let claudes = try linkId(sbd, s.id, Self.rfc)
     let before = try links(sbd, s.id)
     let shapes: [(label: String, caller: JSON?, refusal: String?)] = [
-      ("no caller", nil, "SB_SESSION_ID"),
+      ("no caller", nil, "only from inside its own session"),
       ("a null caller", JSON.null, nil),
       ("another session's id", JSON.string(other.id), "only on its own session"),
       ("another session's name", JSON.string("other"), "only on its own session"),

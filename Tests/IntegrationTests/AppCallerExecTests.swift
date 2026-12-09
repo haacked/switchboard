@@ -6,8 +6,6 @@ import Testing
 /// `Switchboard` beside sbd. sbd must still refuse it, because the audit token that the kernel recorded at connect
 /// names the program that connected, not the app.
 @Suite(.blocking(timeLimit: .seconds(120))) struct AppCallerExecTests {
-  static let url = "https://example.com/rfcs/flag-evaluations"
-
   /// Connects, forks, and execs the app in the parent. The child keeps the connection and waits until the exec
   /// closes the pipe's write end, which is close-on-exec. So sbd reads the request only after the client's pid runs
   /// the app. The child then writes the parent's command, as ps shows it, and sbd's reply to `out`.
@@ -40,22 +38,25 @@ import Testing
     os.execv(app, [app])
     """
 
-  @Test func aClientThatExecsTheAppAfterItConnectsCanNotApproveALink() throws {
+  @Test func aClientThatExecsTheAppAfterItConnectsCanNotApproveADescription() throws {
     let app = "\(Instance.bin)/Switchboard"
     try #require(FileManager.default.isExecutableFile(atPath: app), "no app beside sbd at \(app)")
     let python = try #require(Instance.python)
-    let sbd = try Instance()
+    // This sbd runs beside the real app, which stays up until the quit file appears.
+    let sbd = try Instance(startingSbd: false)
+    sbd.sbdFolder = Instance.bin
+    try sbd.startSbd()
     let g = try addGroup(sbd, "Flags")
-    let added = try decode(
-      GroupSummary.self, sbd.sb(["group", "link", "add", "--json", "Flags", Self.url, "--title", "RFC"]))
-    let link = try #require(added.links?.first { $0.url == Self.url })
+    // sb outside the app is Claude's, so the description waits for the user's approval.
+    try sbd.sb("group", "describe", g.id, "Ship the flag cache.")
     let script = "\(sbd.home.path)/exec-approve.py"
     try Self.helper.write(toFile: script, atomically: true, encoding: .utf8)
     // A launch that sets SB_QUIT_FILE keeps its windows hidden, and the app quits once the file exists. The file
     // appears only after sbd answers, so the client's pid runs the app while sbd checks the request.
     let quit = "\(sbd.home.path)/quit"
     let out = "\(sbd.home.path)/exec-approve.out"
-    let line = Instance.requestLine("group-link-approve", Instance.approveArgs(g.id, link))
+    let line = Instance.requestLine(
+      "group-describe-approve", ["group": .string(g.id), "text": "Ship the flag cache."])
     let p = Process()
     p.executableURL = URL(fileURLWithPath: python)
     p.arguments = [script, sbd.home.socket, app, line, out]
@@ -84,6 +85,6 @@ import Testing
     #expect(p.isRunning, "the app quit before the test read sbd's answer")
     #expect(reply["ok"]?.bool == false, "\(reply)")
     #expect(reply["error"]?.string?.contains(Instance.appOnlyRefusal) == true, "\(reply)")
-    #expect(try sbd.linkEntry(g.id, link.id)["approved"]?.bool != true)
+    #expect(try sbd.descriptionApproved(g.id) != true)
   }
 }

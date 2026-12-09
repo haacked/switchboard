@@ -7,8 +7,11 @@ protocol ManagerSkillSuite {}
 
 extension ManagerSkillSuite {
   /// A sbd with one account A, which new sessions use, so a test can write A's skills before any session starts.
-  func instance(config extra: [String: JSON] = [:], idleStopSeconds: Int = 600) throws -> Instance {
-    let sbd = try Instance(idleStopSeconds: idleStopSeconds, accounts: ["A"], inheriting: .unset, config: extra)
+  func instance(config extra: [String: JSON] = [:], idleStopSeconds: Int = 600, besideApp: Bool = false) throws
+    -> Instance
+  {
+    let sbd = try Instance(
+      idleStopSeconds: idleStopSeconds, accounts: ["A"], inheriting: .unset, config: extra, besideApp: besideApp)
     try sbd.sb("account", "use", "A")
     return sbd
   }

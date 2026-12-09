@@ -30,7 +30,7 @@ private func link(_ text: String, bel: Bool) -> String {
 }
 
 @Suite struct PromptBoxEmpty {
-  @Test(arguments: ["prompt-placeholder", "prompt-empty", "prompt-suggestion"])
+  @Test(arguments: ["prompt-placeholder", "prompt-empty", "prompt-suggestion", "prompt-branched"])
   func aBoxWithNoTypedTextIsEmpty(_ fixture: String) throws {
     #expect(ClaudeScreen.promptIsEmpty(try screenFixture(fixture)))
   }
@@ -64,7 +64,30 @@ private func link(_ text: String, bel: Bool) -> String {
   @Test func aCursorSequenceInsideDimTextIsEmpty() throws {
     #expect(ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)\(dim)Try\(esc)[3G this\(esc)[K")))
   }
+
+  @Test(arguments: labels)
+  func aBoxUnderALabeledRuleIsEmpty(_ label: String) throws {
+    #expect(ClaudeScreen.promptIsEmpty(try redrawnBox("\(esc)[39m❯\(nbsp)          ", ruleEnd: label)))
+  }
+
+  @Test(arguments: [
+    "── fix-cache " + String(repeating: "─", count: 60),
+    "fix-cache " + String(repeating: "─", count: 60),
+    String(repeating: "─", count: 60) + " fix-cache",
+    "release-candidate-verification " + String(repeating: "─", count: 9),
+    "release─qa " + String(repeating: "─", count: 40),
+  ])
+  func aBoxUnderARuleLabeledAnywhereIsEmpty(_ rule: String) throws {
+    var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
+    let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
+    lines[box - 1] = rule
+
+    #expect(ClaudeScreen.promptIsEmpty(lines.joined(separator: "\n")))
+  }
 }
+
+/// Labels at the end of the rule above the prompt box: a branched session's, and a session name.
+private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
 
 @Suite struct PromptBoxHoldsADraft {
   @Test(arguments: ["prompt-typed", "prompt-multiline"])
@@ -118,6 +141,15 @@ private func link(_ text: String, bel: Bool) -> String {
   @Test func aDraftOnTheThirdBoxLineIsNotEmpty() throws {
     #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(["❯\(nbsp)", "  ", "  third line"])))
   }
+
+  @Test(arguments: labels)
+  func aDraftUnderALabeledRuleIsNotEmpty(_ label: String) throws {
+    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)half a thought", ruleEnd: label)))
+  }
+
+  @Test func aDraftThatEndsInRuleCharactersIsNotEmpty() throws {
+    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)draft " + String(repeating: "─", count: 32))))
+  }
 }
 
 /// Without a box that shows no typed character, the guard answers not empty.
@@ -158,6 +190,19 @@ private func link(_ text: String, bel: Bool) -> String {
   func aMenuBetweenRulesIsNotEmpty(_ rows: [String]) throws {
     #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(rows)))
   }
+
+  @Test(arguments: labels)
+  func aMenuUnderALabeledRuleIsNotEmpty(_ label: String) throws {
+    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(["❯ 1. Yes", "  2. No"], ruleEnd: label)))
+  }
+
+  @Test func aLabelWithoutARuleIsNotEmpty() throws {
+    var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
+    let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
+    lines[box - 1] = "Branched session (Branch)"
+
+    #expect(!ClaudeScreen.promptIsEmpty(lines.joined(separator: "\n")))
+  }
 }
 
 /// `styledLines` must drop every escape sequence and keep every printed
@@ -172,7 +217,9 @@ private func link(_ text: String, bel: Bool) -> String {
     ClaudeScreen.styledLines(screen).map { String($0.map(\.char)) }.joined(separator: "\n")
   }
 
-  @Test(arguments: ["prompt-placeholder", "prompt-empty", "prompt-typed", "prompt-multiline", "prompt-suggestion"])
+  @Test(arguments: [
+    "prompt-placeholder", "prompt-empty", "prompt-typed", "prompt-multiline", "prompt-suggestion", "prompt-branched",
+  ])
   func aColoredFixtureReadsAsItsTextWithoutEscapes(_ fixture: String) throws {
     let screen = try screenFixture(fixture)
 

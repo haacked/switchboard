@@ -661,6 +661,11 @@ extension Service {
       return .judgment(question: "the wait names no session to remove")
     }
     let subject = target.id
+    // Only a session arms a wait action, and only you end a conversation.
+    if queue.sync(execute: { entries[subject]?.session.kind.isUserConversation == true }) {
+      return .judgment(
+        question: "\(target.name) is a conversation, and \(Self.conversationEndRefusal), so sbd did not remove it")
+    }
     let input = queue.sync { removalGuardInput(subject, name: target.name, worktree: worktree) }
     switch RemovalGuard.check(input) {
     case .gone:

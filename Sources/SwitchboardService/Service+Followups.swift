@@ -32,9 +32,11 @@ extension Service {
     }
     let now = nowMs()
     let trigger = try makeTrigger(on: args["on"]?.string, after: args["after"]?.string, repository, now: now)
-    let followup = Followup(
+    var followup = Followup(
       prompt: prompt, repository: repository, sourceBranch: sourceBranch,
       link: args["link"]?.string ?? Followup.firstLink(prompt), trigger: trigger)
+    let author = Self.promptAuthor(args)
+    if author.by == .claude { (followup.by, followup.from) = (.claude, author.from) }
     return try queue.sync {
       try insertFollowup(
         followup, title: args["title"]?.string, branch: args["branch"]?.string, model: args["model"]?.string,
@@ -172,7 +174,9 @@ extension Service {
         applyOpenShellSetting(to: &s)
       }
       record(session.id, "followup-started", ["cwd": .string(folder.cwd), "branch": .string(branch)])
-      try launch(session.id, prompt: session.followup?.prompt, trigger: .followup)
+      try launch(
+        session.id, prompt: session.followup?.prompt, by: session.followup?.by ?? .you, from: session.followup?.from,
+        trigger: .followup)
       return summary(session.id)
     }
   }

@@ -339,35 +339,33 @@ private func blocks(_ decision: ManagerSkillGate.Decision) -> Bool {
   // MARK: Reasons
 
   @Test func thePromptReasonIsTheTextOfD17() {
-    let reason = ManagerSkillGate.promptReason(skill: "go", session: "swb_ab12c")
+    let reason = ManagerSkillGate.promptReason(skill: "go")
 
     #expect(
       reason
         == "Switchboard blocked /go in this Manager conversation. /go is a work skill, and a Manager rereads "
         + "everything it loads on every later turn. Start a session for it instead: run sb spawn --repo "
-        + "<owner/name> --branch <branch> --prompt \"/go …\". To run it here once, run sb send swb_ab12c "
-        + "--run-here \"/go …\" in a terminal outside Switchboard. Switchboard's Shell pane can't run it. sb manager "
-        + "skills lists the labels.")
+        + "<owner/name> --branch <branch> --prompt \"/go …\". sb manager skills lists the labels.")
   }
 
   @Test func thePromptReasonNamesSbSpawnWithTheSkillAsThePrompt() {
-    let reason = ManagerSkillGate.promptReason(skill: "go", session: "swb_ab12c")
+    let reason = ManagerSkillGate.promptReason(skill: "go")
 
     #expect(reason.contains("sb spawn --repo "), "\(reason)")
     #expect(reason.contains("--prompt \"/go …\""), "\(reason)")
   }
 
-  @Test(arguments: ["swb_ab12c", "swb_op001", "c"])
-  func thePromptReasonNamesSbSendRunHereToTheSession(_ session: String) {
-    let reason = ManagerSkillGate.promptReason(skill: "go", session: session)
+  /// Only the app sends `--run-here`, and the app has no control for it, so the reason doesn't offer it.
+  @Test func thePromptReasonOffersNoRunHere() {
+    let reason = ManagerSkillGate.promptReason(skill: "go")
 
-    #expect(reason.contains("sb send \(session) --run-here \"/go …\""), "\(reason)")
+    #expect(!reason.contains("--run-here"), "\(reason)")
   }
 
   /// The app has no Message Claude field, so the reason names no control of the app.
   @Test(arguments: ["Message Claude", "⇧⌘E", "Spawn a session with this", "Run here anyway"])
   func thePromptReasonNamesNoAppControl(_ control: String) {
-    let reason = ManagerSkillGate.promptReason(skill: "go", session: "swb_ab12c")
+    let reason = ManagerSkillGate.promptReason(skill: "go")
 
     #expect(!reason.contains(control), "\(reason)")
   }
@@ -384,11 +382,10 @@ private func blocks(_ decision: ManagerSkillGate.Decision) -> Bool {
   }
 
   @Test func bothReasonsNameThePluginSkillThatTheyRefuse() {
-    let prompt = ManagerSkillGate.promptReason(skill: "p:s", session: "swb_op001")
+    let prompt = ManagerSkillGate.promptReason(skill: "p:s")
     let tool = ManagerSkillGate.toolReason(skill: "p:s")
 
     #expect(prompt.hasPrefix("Switchboard blocked /p:s in this Manager conversation. /p:s is a work skill"))
-    #expect(prompt.contains("sb send swb_op001 --run-here \"/p:s …\""))
     #expect(prompt.contains("--prompt \"/p:s …\""))
     #expect(tool.hasPrefix("Switchboard denied the p:s skill."))
     #expect(tool.contains("--prompt \"/p:s <args>\""))
@@ -398,7 +395,7 @@ private func blocks(_ decision: ManagerSkillGate.Decision) -> Bool {
   @Test func neitherReasonHoldsTheClassifiersReason() {
     let haiku = goWork.labels.values.first!.reason
 
-    #expect(!ManagerSkillGate.promptReason(skill: "go", session: "c").contains(haiku))
+    #expect(!ManagerSkillGate.promptReason(skill: "go").contains(haiku))
     #expect(!ManagerSkillGate.toolReason(skill: "go").contains(haiku))
   }
 }

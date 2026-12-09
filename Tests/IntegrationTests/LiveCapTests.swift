@@ -282,6 +282,41 @@ extension Instance {
     #expect(sent.data["by"]?.string == (insideClaude ? "claude" : "you"))
   }
 
+  /// A new session's first prompt that queues past the cap records who wrote it. sbd places a pane's `sb new` as
+  /// its session even with CLAUDECODE and SB_SESSION_ID unset, so the prompt is that session's.
+  @Test func aQueuedFirstPromptFromAPaneRecordsItsSession() throws {
+    let sbd = try Instance(config: ["liveCap": 1], besideApp: true)
+    let s = try sbd.new(name: "s")
+    try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }
+    let sb = shellQuote("\(Instance.bin)/sb")
+    try sbd.writeScript(
+      "new", "env -u CLAUDECODE -u SB_SESSION_ID \(sb) new \(shellQuote(sbd.work)) --name c --prompt hello --json")
+
+    try sbd.appCall("send", ["session": .string(s.id), "text": "run new"])
+    let r = try sbd.scriptResult("new")
+
+    let c = try decode(SessionSummary.self, r.stdout)
+    try waitForQueued(sbd, c.id, cap: 1)
+    let sent = try #require(try sbd.events(c.id).last { $0.kind == "sent" })
+    #expect(sent.data["text"]?.string == "hello")
+    #expect(sent.data["by"]?.string == "claude", "\(sent.data.text)")
+    #expect(sent.data["from"]?.string == s.id, "\(sent.data.text)")
+  }
+
+  /// A terminal can't show which session, if any, it runs for, so its first prompt is Claude's with no session.
+  @Test func aQueuedFirstPromptFromATerminalIsClaudesWithNoSession() throws {
+    let sbd = try Instance(config: ["liveCap": 1], besideApp: true)
+    _ = try busySession(sbd, name: "b")
+
+    let c = try decode(
+      SessionSummary.self, sbd.sb(["new", sbd.work, "--name", "c", "--prompt", "hello", "--json"]))
+
+    try waitForQueued(sbd, c.id, cap: 1)
+    let sent = try #require(try sbd.events(c.id).last { $0.kind == "sent" })
+    #expect(sent.data["by"]?.string == "claude", "\(sent.data.text)")
+    #expect(sent.data["from"] == nil, "\(sent.data.text)")
+  }
+
   // MARK: A slot frees
 
   @Test func aQueuedStartRunsWhenAProcessStops() throws {

@@ -4,7 +4,7 @@ import Testing
 
 /// A session that may not add a script itself proposes it, which opens a `script` card
 /// on the proposing session and stores nothing. The schedule exists only after the user allows the card from outside
-/// every session: the app's `answer` or `choose`, or `sb allow` in a terminal. Allow stores exactly the values that
+/// every session: the app's `answer` or `choose`, or `sb allow` that the app runs. Allow stores exactly the values that
 /// the card holds. Deny, expiry after a day, and a stale edit close the card and store nothing.
 ///
 /// A command that the test runner starts runs outside every pane, so it stands for the user and for the app. A
@@ -74,7 +74,7 @@ import Testing
     return try #require(JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"))
   }
 
-  /// Who decides: `sb allow` or `sb deny` in a terminal, or the app's `answer` request.
+  /// Who decides: `sb allow` or `sb deny` that the app runs, or the app's `answer` request.
   enum Decider: CaseIterable { case cli, app }
 
   func decide(_ sbd: Instance, _ how: Decider, _ session: String, _ card: Int64, allow: Bool) throws {
@@ -428,8 +428,8 @@ import Testing
     #expect(try scriptCards(sbd, worker.id).isEmpty)
   }
 
-  /// The guard's parity: an approval stores what a terminal's add stores for the same values, except who wrote it.
-  @Test func theApprovedScheduleEqualsTheOneATerminalAddStoresForTheSameValues() throws {
+  /// The guard's parity: an approval stores what the app's add stores for the same values, except who wrote it.
+  @Test func theApprovedScheduleEqualsTheOneTheAppAddStoresForTheSameValues() throws {
     let sbd = try Instance()
     let worker = try sbd.idleSession(name: "worker")
     let a = try sbd.idleSession(name: "a")
@@ -437,12 +437,12 @@ import Testing
     let card = try propose(sbd, of: worker, for: a, "git fetch --prune", every: "2h", timeout: "5m")
 
     try decide(sbd, .app, worker.id, card, allow: true)
-    let fromTerminal = try scripts.addScript(sbd, b.id, "git fetch --prune", every: "2h", timeout: "5m")
+    let fromApp = try scripts.addScript(sbd, b.id, "git fetch --prune", every: "2h", timeout: "5m")
 
     let approved = try #require(try storedScripts(sbd, a.id).first)
-    #expect(comparable(approved) == comparable(fromTerminal))
+    #expect(comparable(approved) == comparable(fromApp))
     #expect(approved.by == .claude)
-    #expect(fromTerminal.by == .you)
+    #expect(fromApp.by == .you)
   }
 
   @Test func anApprovedScriptRunsAsAScriptSchedule() throws {
@@ -502,16 +502,17 @@ import Testing
     #expect(try status(sbd, card)["decision"]?.string == "denied")
   }
 
-  /// A deny stores nothing, so it follows the other cards' rules wherever it comes from.
-  @Test func aDenyFromInsideTheProposersPaneClosesTheCard() throws {
+  /// Only the app answers a card, so the proposer's own deny is refused and the card stays open.
+  @Test func aDenyFromInsideTheProposersPaneIsRefused() throws {
     let sbd = try Instance()
     let worker = try sbd.idleSession(name: "worker")
     let card = try propose(sbd, of: worker)
 
     let r = try unsetInPane(sbd, of: worker, ["deny", worker.id, "--card", String(card)], name: "deny-inside")
 
-    #expect(r.status == 0, Comment(rawValue: r.stderr))
-    #expect(try scriptCards(sbd, worker.id).isEmpty)
+    #expect(r.status != 0, Comment(rawValue: r.stdout))
+    #expect(r.stderr.contains("only you can answer a card"), Comment(rawValue: r.stderr))
+    #expect(try scriptCards(sbd, worker.id).map(\.id) == [card])
     #expect(try sbd.get(worker.id).schedules == nil)
   }
 

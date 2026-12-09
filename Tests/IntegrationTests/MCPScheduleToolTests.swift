@@ -682,15 +682,21 @@ import Testing
     ]
   }
 
-  /// The test runner starts this server outside every pane, with no SB_SESSION_ID, so it counts as the user.
+  /// Calls `add_schedule` from the MCP server in a Manager conversation's pane, the one place outside the app
+  /// that may add a top-up.
+  func addFromAConversation(_ sbd: Instance, _ arguments: [String: JSON]) throws -> ToolResult {
+    let waits = WaitActionTests()
+    return try waits.toolInPane(sbd, of: try waits.conversation(sbd), "add_schedule", arguments, name: "topup")
+  }
+
+  /// A Manager conversation's unscoped server may add a top-up.
   @Test func anUnscopedAddScheduleTakesATopup() throws {
     let sbd = try Instance()
     let s = try scope(sbd)
     let op = try OperatorTests().openOperator(sbd)
-    let mcp = try MCPClient(sbd)
 
-    let result = try mcp.call(
-      "add_schedule",
+    let result = try addFromAConversation(
+      sbd,
       ["session": .string(op.id), "every": "1h", "prompt": "tick the queue", "topup": topup(s.group.name, target: 3)])
 
     #expect(!result.isError, Comment(rawValue: result.text))
@@ -710,10 +716,9 @@ import Testing
     let sbd = try Instance()
     let s = try scope(sbd)
     let op = try OperatorTests().openOperator(sbd)
-    let mcp = try MCPClient(sbd)
 
-    let result = try mcp.call(
-      "add_schedule", ["session": .string(op.id), "every": "1h", "topup": topup(s.group.id, target: 2)])
+    let result = try addFromAConversation(
+      sbd, ["session": .string(op.id), "every": "1h", "topup": topup(s.group.id, target: 2)])
 
     #expect(!result.isError, Comment(rawValue: result.text))
     let row = try result.decode(ScheduleRow.self)
@@ -731,11 +736,10 @@ import Testing
     let sbd = try Instance()
     let s = try scope(sbd)
     let op = try OperatorTests().openOperator(sbd)
-    let mcp = try MCPClient(sbd)
     let bad = JSON.object((topup(s.group.id).object ?? [:]).merging(change) { $1 })
 
-    let result = try mcp.call(
-      "add_schedule", ["session": .string(op.id), "every": "1h", "prompt": "tick", "topup": bad])
+    let result = try addFromAConversation(
+      sbd, ["session": .string(op.id), "every": "1h", "prompt": "tick", "topup": bad])
 
     #expect(result.isError, Comment(rawValue: result.text))
     #expect(result.text.contains(mentions), Comment(rawValue: result.text))
@@ -900,7 +904,7 @@ import Testing
   /// A server outside every pane that claims a work session is refused, and opens no proposal card either.
   /// IntegrationTests/ScriptProposalTests covers the call from inside a work session's pane, which proposes.
   @Test func addScheduleWithAScriptFromAWorkSessionStillStoresNothing() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let s = try sbd.new()
     let mcp = try MCPClient(sbd, env: inside(s.id))
 

@@ -210,23 +210,18 @@ extension Service {
   /// leading and trailing blank lines, as the user's reply to the draft's
   /// target. Only a `ready` or `failed` draft on the item that the caller
   /// saw posts, and only while its target is on the session's current PR.
-  /// sbd refuses a caller that runs below any session's pane or below its
-  /// tmux server, or whose ancestry it can't read, because only the user's
-  /// click may post. It refuses a text with a NUL, which gh can't take. It
-  /// stores `draft_posting` before gh runs, so a crash during the POST leaves
-  /// a record that the restart turns into `unknown`.
-  func postDraft(_ args: JSON, caller: Caller) throws -> JSON {
-    let command = "sb draft post"
+  /// Only the user's click may post, so sbd refuses a request that the user
+  /// didn't send, as `isUser` decides. It refuses a text with a NUL, which gh
+  /// can't take. It stores `draft_posting` before gh runs, so a crash during
+  /// the POST leaves a record that the restart turns into `unknown`.
+  func postDraft(_ args: JSON) throws -> JSON {
+    try requireUser(args, "only you can post a reply, from the Switchboard app")
     guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
     guard let ref = args["ref"]?.string else { throw APIError("name the item that you looked at by its ref") }
     guard let raw = args["text"]?.string else { throw APIError("give the reply's text") }
-    let ancestry = try caller.ancestry(command: command)
     let text = TriageDrafts.trimBlankLines(raw)
-    let fresh = buildSnapshot()
     let (id, flight, attempt) = try queue.sync { () -> (String, String, PostAttempt) in
       let id = try lookup(args)
-      install(fresh)
-      if let refusal = postCallerRefusal(ancestry, command: command) { throw refusal }
       let e = entries[id]!
       let name = e.session.name
       guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
@@ -287,18 +282,6 @@ extension Service {
         throw APIError(DraftReplies.unknownLine(error: error, session: id, number: attempt.number))
       }
     }
-  }
-
-  /// The refusal for a caller that runs below any session's pane or below
-  /// sbd's tmux server, or nil. It runs on the state queue, after `install`
-  /// of a fresh snapshot.
-  private func postCallerRefusal(_ ancestry: Set<Int>?, command: String) -> APIError? {
-    guard let ancestry else { return nil }
-    let advice = "Posting needs your click, so run it from a terminal outside the sessions."
-    let place = callerPlace(ancestry)
-    if let inside = place.inside.first { return APIError("`\(command)` runs inside \(inside). \(advice)") }
-    if place.inServer { return APIError("`\(command)` runs in sbd's tmux server, where the sessions run. \(advice)") }
-    return nil
   }
 
   /// The target of a draft that may post, or the refusal that says why it may not.

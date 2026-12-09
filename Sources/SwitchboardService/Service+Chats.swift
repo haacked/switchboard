@@ -8,7 +8,8 @@ extension Service {
   /// `text` to that chat of the group, or without text opens it. With neither, it does the same for the group's
   /// most recent chat, and starts one named `Chat.name(group:)` when the group has none. The answer is the chat's
   /// summary, with `delivery` when it took text. `author` is who wrote `text` that goes to a chat that exists, as
-  /// `openOrSend` takes it.
+  /// `openOrSend` takes it. Without `author`, the request's `from` and `insideClaude` say who wrote it. Only the user
+  /// starts a chat with a first prompt.
   func chatRequest(_ args: JSON, by author: MessageAuthor? = nil) -> Response {
     do {
       let group = try queue.sync {
@@ -21,19 +22,20 @@ extension Service {
       let ref = args["session"]?.string.flatMap { $0.isEmpty ? nil : $0 }
       if isNew, ref != nil { throw APIError("pass session or new, not both") }
       if !isNew, let id = try queue.sync(execute: { try groupChat(ref, of: group) }) {
-        return try openOrSend(id, text, by: author)
+        return try openOrSend(id, text, sender: args, by: author)
       }
       awaitMCPServers()
       // Another request can create the chat or remove the group while this one
       // waits off the queue, so the checks run again on it.
       let (id, created, queued) = try queue.sync { () -> (String, SessionSummary?, Bool) in
         if !isNew, let id = mostRecentChat(of: group) { return (id, nil, false) }
+        if text != nil, author == nil { try requireUser(args, Self.firstPromptRefusal) }
         guard let groupName = groups[group]?.name else { throw APIError("project \(group) was removed") }
         let name = isNew ? args["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } : Chat.name(group: groupName)
         let chat = try createConversation(chat: group, name: name, prompt: text, mcp: nil)
         return (chat.id, chat, entries[chat.id]?.queuedSince != nil)
       }
-      guard let created else { return try openOrSend(id, text, by: author) }
+      guard let created else { return try openOrSend(id, text, sender: args, by: author) }
       return try createdAnswer(created, text: text, queued: queued)
     } catch {
       return .failure("\(error)")

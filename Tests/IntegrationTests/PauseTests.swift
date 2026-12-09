@@ -754,6 +754,27 @@ extension Instance {
     #expect(prompts.last == "the task", "\(prompts)")
   }
 
+  /// A new session's first prompt has no `sent` event. When a Claude Code wrote it, the pause holds it with Claude as
+  /// its author and the asking session as its sender.
+  @Test func aHeldFirstPromptKeepsItsAuthor() throws {
+    let sbd = try Instance()
+    let sender = try sbd.new(name: "sender")
+    sbd.hold("hold-start")
+    let s = try sbd.client.call(
+      "new", ["path": .string(sbd.work), "prompt": "the task", "insideClaude": true, "caller": .string(sender.id)],
+      as: SessionSummary.self)
+    try sbd.waitFor(s.id, "the held claude") { $0.claudePid != nil }
+
+    try sbd.pauseJSON(s.id)
+    try sbd.release("hold-start")
+    try sbd.waitForPausedExit(s.id)
+
+    let held = try #require(try sbd.events(s.id).last { $0.kind == "sent" && $0.data["held"]?.bool == true })
+    #expect(held.data["text"]?.string == "the task")
+    #expect(held.data["by"]?.string == "claude", "\(held.data.text)")
+    #expect(held.data["from"]?.string == sender.id, "\(held.data.text)")
+  }
+
   /// A claude that waits before SessionStart and takes 10 s to exit after SIGTERM, through the stub's
   /// `hold-start` and `start-linger` gates. It returns the claude's pid.
   private func slowExitingClaudeBeforeStart(_ sbd: Instance, _ s: SessionSummary) throws -> Int {

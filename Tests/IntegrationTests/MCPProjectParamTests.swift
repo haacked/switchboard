@@ -171,10 +171,9 @@ import Testing
     let sbd = try Instance()
     let s = try scope(sbd)
     let op = try OperatorTests().openOperator(sbd)
-    let mcp = try MCPClient(sbd)
 
-    let row = try mcp.call(
-      "add_schedule", ["session": .string(op.id), "every": "1h", "prompt": "tick", "topup": topup(flags(s, .idPrefix))]
+    let row = try MCPScheduleToolTests().addFromAConversation(
+      sbd, ["session": .string(op.id), "every": "1h", "prompt": "tick", "topup": topup(flags(s, .idPrefix))]
     ).decode(ScheduleRow.self)
 
     #expect(row.schedule.gate?.group == s.group.id)

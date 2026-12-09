@@ -24,9 +24,11 @@ extension Service {
       guard row.notStarted, let item = row.item else {
         throw APIError("row \(row.label) reads \(row.status ?? "no status"), not Not started")
       }
-      let followup = Followup(
+      var followup = Followup(
         prompt: item, repository: sharedRepository(plan) ?? plan.source.repo, link: plan.source.link,
         planRow: Followup.PlanRowRef(source: plan.source, item: item))
+      let author = Self.promptAuthor(args)
+      if author.by == .claude { (followup.by, followup.from) = (.claude, author.from) }
       return try insertFollowup(followup, parent: plan.session, group: plan.group)
     }
   }

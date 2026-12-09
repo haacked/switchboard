@@ -22,7 +22,7 @@ import Testing
   // MARK: Helpers
 
   /// Adds a script through `sb schedule <session> --every <every> [--timeout <timeout>] --script <command> --json`
-  /// from a terminal outside Switchboard.
+  /// from the app, which a default `Instance` runs `sb` as.
   @discardableResult
   func addScript(
     _ sbd: Instance, _ session: String, _ command: String, every: String = "30m", timeout: String? = nil
@@ -134,7 +134,7 @@ import Testing
 
   // MARK: Run and record
 
-  @Test func aScriptFromATerminalRunsOnItsIntervalAndRecordsItsExitAndLastLine() throws {
+  @Test func aScriptFromTheAppRunsOnItsIntervalAndRecordsItsExitAndLastLine() throws {
     let sbd = try Instance()
     let s = try sbd.idleSession()
     let made = try addScript(sbd, s.id, "echo hi", every: "1m")
@@ -503,7 +503,7 @@ import Testing
 
   // MARK: Who may add or change a script (Risk 1)
 
-  @Test func aScriptsCommandAndTimeoutEditFromATerminalIsStored() throws {
+  @Test func aScriptsCommandAndTimeoutEditFromTheAppIsStored() throws {
     let sbd = try Instance()
     let s = try sbd.idleSession()
     let made = try addScript(sbd, s.id, "echo hi")
@@ -597,8 +597,8 @@ import Testing
     #expect(r.status != 0, Comment(rawValue: r.stdout))
     #expect(try sbd.get(kid.id).schedules == nil)
     #expect(try sbd.get(op.id).schedules == nil)
-    // A command from a terminal is stored, so the refusal came from who sent it.
-    #expect(try addScript(sbd, kid.id, "echo from the terminal").runner == .script)
+    // The app's add is stored, so the refusal came from who sent it.
+    #expect(try addScript(sbd, kid.id, "echo from the app").runner == .script)
   }
 
   @Test func theOperatorsMCPServerCannotAddAScript() throws {
@@ -612,10 +612,8 @@ import Testing
 
     #expect(result.isError, Comment(rawValue: result.text))
     #expect(try sbd.get(kid.id).schedules == nil)
-    // A call from a server outside every pane is the user's, so the refusal came from who sent it.
-    let user = try MCPClient(sbd).call(
-      "add_schedule", ["session": .string(kid.id), "every": "30m", "script": "echo from the terminal"])
-    #expect(try user.decode(ScheduleRow.self).schedule.runner == .script)
+    // The app's add is stored, so the refusal came from who sent it.
+    #expect(try addScript(sbd, kid.id, "echo from the app").runner == .script)
   }
 
   @Test func aManagerConversationsMCPServerAddsAScript() throws {

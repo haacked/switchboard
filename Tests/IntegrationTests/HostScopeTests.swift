@@ -455,7 +455,7 @@ private let otherDestination = "haacked@other.local"
     add("done", ["session": l], scope)
     add("done", ["session": .string(b.local.name)], scope)
     add("ack", ["session": s])
-    add("answer", ["session": l, "behavior": "allow"], scope)
+    add("answer", ["session": l, "behavior": "allow"], "only you can answer a card")
     add("rename", ["session": l, "name": text], scope)
     add("rename", ["session": o, "name": text], scope)
     add("note", ["session": l, "text": text], scope)

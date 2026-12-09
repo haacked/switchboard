@@ -81,7 +81,7 @@ func printConversations(_ result: JSON) {
 /// `scope`. Only the user ends a conversation, so it refuses inside Claude Code, and sbd refuses a session caller.
 func endConversation(_ a: Args, _ ref: String, scope: [String: JSON] = [:], command: String) {
   refuseInsideAgent(
-    "only the user ends a conversation, so \(command) doesn't run inside Claude Code. Run it from a terminal")
+    "only the user ends a conversation, so \(command) doesn't run inside Claude Code. End it from the Switchboard app")
   var args = callerArg.merging(scope) { $1 }
   args["session"] = .string(ref)
   args["drop"] = .array((a.allValues["--drop"] ?? []).map(JSON.string))

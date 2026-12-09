@@ -10,7 +10,7 @@ Each session is the real `claude` CLI in its own folder or git worktree, under y
 
 ### The Inbox: answer sessions without opening a terminal
 
-Every session that needs you gets one item in the Inbox. A permission prompt shows as a card with Allow and Deny. A question from Claude shows its options. When Claude's reply asks you to make several decisions, the Inbox lists them with the answer Claude recommends, and you send all your answers as one message. Before you answer one, you can ask the session about it in the decision's step, or with `sb decide <session> --ask <n> "<question>"`. Its reply shows under that decision while the session keeps its place in the Inbox, and the session gets your question with a request to answer in text only (see [Decision lists](docs/inbox.md#decision-lists)). ⌘J moves to the next item.
+Every session that needs you gets one item in the Inbox. A permission prompt shows as a card with Allow and Deny. A question from Claude shows its options. When Claude's reply asks you to make several decisions, the Inbox lists them with the answer Claude recommends, and you send all your answers as one message. Before you answer one, you can ask the session about it in the decision's step. Its reply shows under that decision while the session keeps its place in the Inbox, and the session gets your question with a request to answer in text only (see [Decision lists](docs/inbox.md#decision-lists)). ⌘J moves to the next item.
 
 ![A permission card in the Inbox, with the Bash command Claude wants to run and buttons to allow or deny it](docs/images/inbox-permission.png)
 
@@ -26,7 +26,7 @@ See [Sessions](docs/sessions.md#the-board).
 
 ### Project chats and the Manager
 
-Put related sessions in a project, and the project gets a chat: a Claude session that starts, follows, and messages only that project's sessions. The Manager is a conversation that does the same across every session. Both work through `sb`, so they can start sessions, set waits, and report back. A project chat and the Manager can each hold several conversations. The sidebar lists the Manager's, and a column beside a project chat lists the project's, where you start, switch between, rename, and delete them. `sb chat <project> --new`, `--ls`, `--session`, and `--end` do the same for a project chat from a terminal, and `sb rename` renames a conversation.
+Put related sessions in a project, and the project gets a chat: a Claude session that starts, follows, and messages only that project's sessions. The Manager is a conversation that does the same across every session. Both work through `sb`, so they can start sessions, set waits, and report back. A project chat and the Manager can each hold several conversations. The sidebar lists the Manager's, and a column beside a project chat lists the project's, where you start, switch between, rename, and delete them. `sb chat <project> --new`, `--ls`, and `--session` do the same for a project chat from a terminal, and `sb rename` renames a conversation. Only the app deletes a conversation.
 
 ![A project chat for the Payments project: Claude reports the state of each session in the project and links to them](docs/images/group-chat.png)
 
@@ -117,7 +117,7 @@ sb note <session> --todo "Tell Alex the fix shipped"
 sb rm <session> --worktree   # removes the session and its worktree
 ```
 
-Everything in the app also works from `sb`, and every command takes `--json`. See [The sb command](docs/cli.md).
+Most of what the app does also works from `sb`, and every command takes `--json`. A request that answers for you, such as `allow` or `merge`, works only from the app. See [The sb command](docs/cli.md).
 
 ## Documentation
 

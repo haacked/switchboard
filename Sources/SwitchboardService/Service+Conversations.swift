@@ -6,15 +6,11 @@ import SwitchboardCore
 extension Service {
   /// The `chat-read` request, which marks the replies of the chat that
   /// `group` or `session` names read, up to `replies`, or all of them without
-  /// it. It refuses a request that names a `caller`, because a session could
-  /// otherwise hide a chat's replies from the user. `sb` sends `caller` from
-  /// `SB_SESSION_ID`, so a session that unsets it is not refused, as with
-  /// `ack`. It records nothing when no new reply would be read.
+  /// it. Only the user reads a chat's replies, as `isUser` decides, because a
+  /// session could otherwise hide a chat's replies from the user. It records
+  /// nothing when no new reply would be read.
   func chatReadRequest(_ args: JSON) throws -> JSON {
-    if let caller = args["caller"]?.string {
-      let name = entries[caller]?.session.name ?? caller
-      throw APIError("\(name) can't mark a chat read. Only the user reads a chat's replies")
-    }
+    try requireUser(args, "only you can mark a chat read, from the Switchboard app")
     let id = try chatTarget(args, op: ChatActivity.readEvent)
     let e = entries[id]!
     var asked = e.facts.replies

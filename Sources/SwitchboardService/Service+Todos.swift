@@ -50,11 +50,11 @@ extension Service {
   func resolveArgument(_ args: JSON) throws -> Set<String> {
     guard let value = args["resolve"], value != .null else { return [] }
     guard let ids = value.strings else { throw APIError("resolve is a list of note ids") }
-    if !ids.isEmpty { try refuseClaudeResolving(args) }
+    if !ids.isEmpty { try requireUser(args, Self.resolveRefusal) }
     return Set(ids)
   }
 
-  func refuseClaudeResolving(_ args: JSON) throws { try requireUser(args, "Only you can resolve a to-do.") }
+  static let resolveRefusal = "Only you can resolve a to-do."
 
   /// Throws unless `resolving` names exactly the session's open to-dos.
   /// Returns the `resolved_todos` rows that a delete that resolves them
@@ -137,7 +137,7 @@ extension Service {
 
   /// Resolves an open to-do as the user, and records it in `resolved_todos`.
   func resolveNote(_ id: String, _ args: JSON) throws {
-    try refuseClaudeResolving(args)
+    try requireUser(args, Self.resolveRefusal)
     guard var session = entries[id]?.session else { throw APIError("no session \(id)") }
     let noteId = args["note"]?.string ?? ""
     guard let index = session.notes?.firstIndex(where: { $0.id == noteId }), let note = session.notes?[index],

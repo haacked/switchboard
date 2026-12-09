@@ -40,6 +40,31 @@ import Testing
     #expect(PaneRow.parse("a\n")["a"] != nil)
   }
 
+  /// A program in a pane can open a second window in the pane's tmux session. The row keeps the first pane's pid
+  /// and lists every live pane.
+  @Test func coversEveryPaneOfATmuxSession() {
+    let rows = PaneRow.parse("s9azgg-shell\t5601\t0\t0\ns9azgg-shell\t7777\t0\t0\ns9azgg-shell\t8888\t1\t0\n")
+    #expect(rows["s9azgg-shell"]?.pid == 5601)
+    #expect(rows["s9azgg-shell"]?.dead == false)
+    #expect(rows["s9azgg-shell"]?.livePids == [5601, 7777])
+  }
+
+  /// A tmux session is dead only when every pane in it exited, so sbd never closes a shell whose second window
+  /// still runs.
+  @Test(arguments: ["s\t\t1\t0\ns\t7777\t0\t0\n", "s\t7777\t0\t0\ns\t\t1\t0\n"])
+  func aTmuxSessionWithALivePaneIsNotDead(_ output: String) {
+    let row = PaneRow.parse(output)["s"]
+    #expect(row?.dead == false)
+    #expect(row?.pid == 7777)
+    #expect(row?.livePids == [7777])
+  }
+
+  @Test func aTmuxSessionWhosePanesAllExitedIsDead() {
+    let row = PaneRow.parse("s\t\t1\t0\ns\t\t1\t0\n")["s"]
+    #expect(row?.dead == true)
+    #expect(row?.livePids == [])
+  }
+
   @Test func skipsABlankLine() {
     #expect(PaneRow.parse("\n\t\t\t\n").isEmpty)
     #expect(PaneRow.parse("").isEmpty)

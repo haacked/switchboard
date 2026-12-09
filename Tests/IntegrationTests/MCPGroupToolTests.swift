@@ -262,7 +262,9 @@ import Testing
     let result = try mcp.call("send_to_project", ["project": "Flags", "text": "Rebase on main."])
 
     #expect(result.isError)
-    if caller == .unset { #expect(result.text.contains("sb send --project <project>"), "\(result.text)") }
+    if caller == .unset {
+      #expect(result.text.contains("works only in a session that Switchboard started"), "\(result.text)")
+    }
     #expect(try sbd.cards().isEmpty)
     #expect(try sent(sbd, a.id).isEmpty)
   }

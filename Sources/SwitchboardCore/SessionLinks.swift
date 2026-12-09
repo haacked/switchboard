@@ -148,7 +148,7 @@ extension Session {
     let page = ExternalLink.pageKey(url)
     let hidden = hiddenLinks ?? []
     if by == .claude, hidden.contains(where: { ExternalLink.pageKey($0) == page }) {
-      throw APIError("The user hid a link to this page. Ask the user to run sb link add")
+      throw APIError("The user hid a link to this page, so Claude can't add it back")
     }
     // The check above finds every listed link, so a found link with this URL is hidden.
     if let back = found.first(where: { $0.target == link.target }) {
@@ -169,7 +169,7 @@ extension Session {
     let added = addedLinks ?? []
     if let link = added.first(where: { $0.id == id }) {
       guard by == .you || link.by == .claude else {
-        throw APIError("Only you can remove a link you added. Ask the user to run sb link rm")
+        throw APIError("Only you can remove a link you added, from the side panel in the Switchboard app")
       }
       let rest = added.filter { $0.id != id }
       addedLinks = rest.isEmpty ? nil : rest

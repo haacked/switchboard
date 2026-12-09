@@ -7,10 +7,14 @@ extension Service {
   /// runs `gh pr edit --add-reviewer` and records the attempt. A failed
   /// request records gh's error and fails. With `dismiss`, it acknowledges
   /// the card, as `ack` does. `session` names the session, or `pr`
-  /// and an optional `repository` name it by its open PR.
+  /// and an optional `repository` name it by its open PR. Only the user
+  /// requests a review or dismisses the card, as `isUser` decides. Anyone may list the suggestions.
   func reviewRequest(_ args: JSON) throws -> JSON {
     let dismiss = args["dismiss"]?.bool == true
     let reviewers = args["reviewers"]?.array.map { $0.compactMap(\.string) }
+    if dismiss || reviewers != nil {
+      try requireUser(args, "only you can request a review or dismiss the review card, from the Switchboard app")
+    }
     if let reviewers {
       if dismiss { throw APIError("review takes reviewers or dismiss, not both") }
       if reviewers.isEmpty { throw APIError("name at least one reviewer") }

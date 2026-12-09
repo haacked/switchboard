@@ -160,14 +160,17 @@ import Testing
     #expect(try sbd.cards().count == 1)
   }
 
-  @Test func choosingAllowInASessionsShellPaneAnswersTheCard() throws {
-    let sbd = try Instance()
+  /// A shell pane's variables don't make a terminal the app. sbd refuses its Allow, because only the app answers a
+  /// card.
+  @Test func choosingAllowWithAShellPanesVariablesOutsideTheAppIsRefused() throws {
+    let sbd = try Instance(besideApp: true)
     let s = try carded(sbd)
 
     let r = try sbd.run(["choose", s.id, "allow"], env: Shell.shellPane.env(session: s.id, home: sbd.home.path))
 
-    #expect(r.status == 0, "\(r.stderr)")
-    try sbd.waitFor("the card to close") { try sbd.cards().isEmpty }
+    #expect(r.status != 0)
+    #expect(r.stderr.contains(Self.chooseRefusal), "\(r.stderr)")
+    #expect(try sbd.cards().count == 1)
   }
 
   // MARK: Authors

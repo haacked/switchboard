@@ -106,7 +106,7 @@ extension Service {
 
   /// Who stores a script schedule or changes a script's command or timeout.
   enum ScriptAuthority: Equatable {
-    /// The user, from a terminal outside every session.
+    /// The user, from the Switchboard app.
     case user
     /// sbd's own code.
     case sbd
@@ -123,52 +123,26 @@ extension Service {
   /// The start of sbd's refusal for a caller that may neither store a script nor propose one.
   static let scriptRefusal = "only you or a Manager conversation can add a script schedule"
 
-  /// Who sent a request that would store a script or change a script's command or timeout. `.inProcess` is sbd. A
-  /// client's ancestry decides the rest, as the other `scriptAuthority` says. It runs on the state queue, after
-  /// `install` of a fresh snapshot.
+  /// Who sent a request that would store a script or change a script's command or timeout, from the sender fields
+  /// that `attributed` set. `.inProcess` is sbd. The user is the app, when the request has no `group` scope. A
+  /// session's request names the session in `caller`: a Manager conversation without a group scope stores, the
+  /// Operator is refused, and any other session proposes. A host and a client that sbd placed in no session are
+  /// refused. It runs on the state queue.
   func scriptAuthority(_ args: JSON, origin: RequestOrigin, caller: Caller) throws -> ScriptAuthority {
-    try scriptAuthority(args, origin: origin, ancestry: caller.ancestry(command: "sb schedule --script"))
-  }
-
-  /// Who sent a request from a client with `ancestry`, which must reach launchd, because a walk that stopped early
-  /// may have missed a pane. A request from a host is refused before `ancestry` is read, and nil ancestry is sbd's
-  /// own code. A client below no session's pane or run and outside sbd's tmux server is the user, when
-  /// the request claims no `caller` and has no `group` scope. A client below exactly one session is that session,
-  /// when the request claims no other `caller`: a Manager conversation without a group scope stores, the Operator is
-  /// refused, and any other session proposes. Every other shape is refused. It runs on the state queue, after
-  /// `install` of a fresh snapshot.
-  func scriptAuthority(
-    _ args: JSON, origin: RequestOrigin, ancestry readAncestry: @autoclosure () throws -> Set<Int>?
-  ) throws -> ScriptAuthority {
     guard case .mac = origin else {
       throw APIError("a script schedule can't come from a host, because sbd runs it on this Mac")
     }
-    guard let ancestry = try readAncestry() else { return .sbd }
-    guard ancestry.contains(1) else {
-      throw APIError(
-        "sbd can't follow the process that sent the request up to launchd, so it can't tell whether the request comes from a session. Run it again"
-      )
-    }
-    let claimed = args["caller"]?.string
-    let place = callerPlace(ancestry)
-    guard place.inside.count <= 1 else {
-      throw APIError(
-        "\(Self.scriptRefusal), and the request runs inside \(place.inside.map { mention($0) }.joined(separator: " and "))"
-      )
-    }
-    guard let inside = place.inside.first else {
-      if place.inServer {
-        throw APIError("\(Self.scriptRefusal), and the request runs in sbd's tmux server, where the sessions run")
-      }
-      if let claimed { throw APIError("\(Self.scriptRefusal), and the request names \(claimed) but runs outside it") }
+    guard case .client = caller else { return .sbd }
+    if Self.isUser(args) {
       if args["group"] != nil { throw APIError("\(Self.scriptRefusal), and the request comes from a project chat") }
       return .user
     }
-    if let claimed, claimed != inside {
-      throw APIError("\(Self.scriptRefusal), and the request names \(claimed) but runs inside \(mention(inside))")
+    guard let inside = args["caller"]?.string else {
+      throw APIError(
+        "\(Self.scriptRefusal), and sbd can't tell which session sent the request. Add it from the Switchboard app")
     }
     guard let kind = entries[inside]?.session.kind else {
-      throw APIError("\(Self.scriptRefusal), and the request runs inside \(inside), which sbd no longer has")
+      throw APIError("\(Self.scriptRefusal), and the request comes from \(inside), which sbd no longer has")
     }
     if kind == .operator {
       throw APIError("\(Manager.operatorName) can't add a script schedule or change a script's command or timeout")
@@ -179,7 +153,7 @@ extension Service {
   /// Refuses a request that adds a headless schedule to a Manager conversation or the Operator, or changes such a
   /// schedule's prompt, account, or model, unless a Manager conversation, the Operator, or the user sent it. The run
   /// gets the coordinator's switchboard MCP server and its permission mode, so it can arm actions unattended. It runs
-  /// on the state queue, after `install` of a fresh snapshot.
+  /// on the state queue.
   private func checkHeadlessCaller(_ id: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws {
     guard entries[id]?.session.kind.mayArmActions == true else { return }
     try checkActionCaller(
@@ -232,13 +206,6 @@ extension Service {
     try changeSchedule(id, schedule.id) { $0 = schedule }
     record(id, pausing ? "schedule-paused" : "schedule-resumed", ["schedule": try JSON(encoding: schedule)])
     return try JSON(encoding: scheduleRow(id, schedule))
-  }
-
-  /// True when the schedule that `args` names has a gate, or runs headless or as a script, so its edit can run a
-  /// caller check. It runs on the state queue.
-  func editChecksCaller(_ args: JSON) -> Bool {
-    guard let schedule = (try? ownedSchedule(args))?.schedule else { return false }
-    return schedule.gate != nil || schedule.isDetached
   }
 
   /// Changes the interval, the prompt or command, the timeout, a headless schedule's account or model, or several.

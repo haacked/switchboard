@@ -2,39 +2,53 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// A description written anywhere but the app waits for the user's approval. sbd stores it with
-/// `descriptionApproved: false`, whatever its `by` says, and `sb` says so. The app's own writes, its Approve of a
-/// waiting description included, store `descriptionApproved: true`. A clear is allowed from anywhere, because it
-/// removes text.
+/// A description from the app is approved. A description from any other client is Claude's: sbd stores it with
+/// `by: claude` and `descriptionApproved: false`, whatever the request says, and it waits for the user's approval in
+/// the app. The app's Approve makes the text the user's and approved. A user's description that waits exists only in
+/// a store that an older sbd wrote, and `sb` marks it. A clear is allowed from anywhere, because it removes text.
 extension GroupDescriptionAuthorTests {
-  /// Part of what `sb project describe` and `sb project add --description` print for a change that waits, and of
-  /// the mark that `sb project ls` and `sb project show` put on a waiting description or link.
+  /// Part of the mark that `sb project ls` and `sb project show` put on a user's description or link that waits for
+  /// approval.
   static let waitsMark = "waits for approval"
 
-  // MARK: Writes from outside the app wait
+  /// A project with a user's description that waits for approval, as an older sbd stored a terminal's description.
+  /// No client can store one in this sbd, so the app adds the project and the store then marks its description. It
+  /// needs an instance made with `besideApp: true`. It restarts sbd, so a test calls it before it starts a session.
+  func waitingUserDescription(_ sbd: Instance, _ name: String, _ text: String) throws -> GroupSummary {
+    let g = try sbd.appAddGroup(name, description: text)
+    try sbd.rewriteProject(g.id, json: "json_set(json, '$.descriptionApproved', json('false'))")
+    try #require(try sbd.descriptionApproved(g.id) == false)
+    try #require(try listed(sbd, g.id).descriptionBy == .you)
+    return g
+  }
 
-  @Test func describeFromATerminalWaitsForApproval() throws {
-    let sbd = try Instance()
+  // MARK: Writes from outside the app are Claude's and wait
+
+  @Test func describeFromATerminalIsClaudesAndWaitsForApproval() throws {
+    let sbd = try Instance(besideApp: true)
     let g = try add(sbd, "Flags")
 
     _ = try describe(sbd, "Flags", "Ship the cache.")
 
-    #expect(try listed(sbd, g.id).description == "Ship the cache.")
+    let after = try listed(sbd, g.id)
+    #expect(after.description == "Ship the cache.")
+    #expect(after.descriptionBy == .claude)
     #expect(try sbd.descriptionApproved(g.id) == false)
   }
 
-  @Test func addWithADescriptionFromATerminalWaitsForApproval() throws {
-    let sbd = try Instance()
+  @Test func addWithADescriptionFromATerminalIsClaudesAndWaitsForApproval() throws {
+    let sbd = try Instance(besideApp: true)
 
     let g = try add(sbd, "Flags", description: "Ship the cache.")
 
+    #expect(try listed(sbd, g.id).descriptionBy == .claude)
     #expect(try sbd.descriptionApproved(g.id) == false)
   }
 
-  /// sbd decides from the client, not from `by`. The test process is no app, so a raw `by: you` waits too.
+  /// sbd decides from the client, not from `by`. A raw `by: you` from a client that is not the app is Claude's too.
   @Test(arguments: ["group-add", "group-describe"])
-  func aRawWriteByYouFromAClientThatIsNotTheAppWaitsForApproval(op: String) throws {
-    let sbd = try Instance()
+  func aRawWriteByYouFromAClientThatIsNotTheAppIsClaudesAndWaits(op: String) throws {
+    let sbd = try Instance(besideApp: true)
     if op == "group-describe" { _ = try add(sbd, "Flags") }
     let args: [String: JSON] =
       op == "group-add"
@@ -43,13 +57,14 @@ extension GroupDescriptionAuthorTests {
 
     let g = try sbd.client.call(op, args, as: GroupSummary.self)
 
+    #expect(try listed(sbd, g.id).descriptionBy == .claude)
     #expect(try sbd.descriptionApproved(g.id) == false)
   }
 
   /// sbd never reads an approval from the request, so keys that name one change nothing.
   @Test(arguments: ["group-add", "group-describe"])
   func aRawWriteThatClaimsAnApprovalStillWaits(op: String) throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     if op == "group-describe" { _ = try add(sbd, "Flags") }
     let claims: [String: JSON] = ["descriptionApproved": true, "approved": true, "fromApp": true, "by": "you"]
     var args: [String: JSON] =
@@ -62,9 +77,10 @@ extension GroupDescriptionAuthorTests {
     #expect(try sbd.descriptionApproved(g.id) == false)
   }
 
-  /// An app older than the Approve button sends `group-describe` without `by`. From any client that is not the app, that waits.
+  /// An app older than the Approve button sends `group-describe` without `by`. From any client that is not the app,
+  /// that waits.
   @Test func aRawDescribeWithoutByFromAClientThatIsNotTheAppWaitsForApproval() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try add(sbd, "Flags")
 
     _ = try sbd.client.call("group-describe", ["group": "Flags", "text": "Ship the cache."])
@@ -116,11 +132,12 @@ extension GroupDescriptionAuthorTests {
     #expect(try sbd.descriptionApproved(g.id) == true)
   }
 
-  /// The app's Approve sends the text that it shows, and sbd makes that text the user's and approved.
+  /// The app's Approve sends the text that it shows, and sbd makes that text the user's and approved. A terminal's
+  /// write and a session's write are both Claude's.
   @Test(arguments: [false, true])
-  func theAppsApproveOfAWaitingDescriptionApprovesIt(byClaude: Bool) throws {
+  func theAppsApproveOfAWaitingDescriptionApprovesIt(fromSession: Bool) throws {
     let sbd = try Instance(besideApp: true)
-    let g = try add(sbd, "Flags", description: "Ship the cache.", env: byClaude ? try claude(sbd) : [:])
+    let g = try add(sbd, "Flags", description: "Ship the cache.", env: fromSession ? try claude(sbd) : [:])
     try #require(try sbd.descriptionApproved(g.id) != true)
 
     try sbd.appApproveDescription(g.id, "Ship the cache.")
@@ -131,12 +148,23 @@ extension GroupDescriptionAuthorTests {
     #expect(try sbd.descriptionApproved(g.id) == true)
   }
 
+  /// A store that an older sbd wrote can hold a user's description that waits. The app's Approve approves it.
+  @Test func theAppsApproveOfAUsersWaitingDescriptionApprovesIt() throws {
+    let sbd = try Instance(besideApp: true)
+    let g = try waitingUserDescription(sbd, "Flags", "Ship the cache.")
+
+    try sbd.appApproveDescription(g.id, "Ship the cache.")
+
+    #expect(try listed(sbd, g.id).descriptionBy == .you)
+    #expect(try sbd.descriptionApproved(g.id) == true)
+  }
+
   /// A client that is not the app can't approve, whoever wrote the description. The description keeps its author and
   /// still waits. `AppCallerTests` covers an app that runs inside a session.
   @Test(arguments: [false, true])
-  func anApproveFromAClientThatIsNotTheAppIsRefused(byClaude: Bool) throws {
-    let sbd = try Instance()
-    let g = try add(sbd, "Flags", description: "Ship the cache.", env: byClaude ? try claude(sbd) : [:])
+  func anApproveFromAClientThatIsNotTheAppIsRefused(fromSession: Bool) throws {
+    let sbd = try Instance(besideApp: true)
+    let g = try add(sbd, "Flags", description: "Ship the cache.", env: fromSession ? try claude(sbd) : [:])
     let before = try listed(sbd, g.id).descriptionBy
 
     let message = failure(sbd, "group-describe-approve", ["group": .string(g.id), "text": "Ship the cache."])
@@ -223,27 +251,29 @@ extension GroupDescriptionAuthorTests {
 
   // MARK: What sb says
 
-  @Test func describeFromATerminalSaysTheChangeWaitsForApprovalInTheApp() throws {
-    let sbd = try Instance()
+  /// A terminal's description is Claude's, so `sb` marks it as Claude's and not as the user's text that waits.
+  @Test func describeFromATerminalMarksTheDescriptionAsClaudes() throws {
+    let sbd = try Instance(besideApp: true)
     _ = try add(sbd, "Flags")
 
     let text = try sbd.sb("group", "describe", "Flags", "Ship the cache.")
 
-    #expect(text.contains(Self.waitsMark), "\(text)")
-    #expect(text.contains("Switchboard app"), "\(text)")
+    #expect(text.contains(Self.claudeMarker), "\(text)")
+    #expect(!text.contains(Self.waitsMark), "\(text)")
   }
 
-  @Test func addWithADescriptionFromATerminalSaysTheDescriptionWaitsForApproval() throws {
-    let sbd = try Instance()
+  @Test func addWithADescriptionFromATerminalMarksTheDescriptionAsClaudes() throws {
+    let sbd = try Instance(besideApp: true)
 
     let text = try sbd.sb("group", "add", "Flags", "--description", "Ship the cache.")
 
-    #expect(text.contains(Self.waitsMark), "\(text)")
+    #expect(text.contains(Self.claudeMarker), "\(text)")
+    #expect(!text.contains(Self.waitsMark), "\(text)")
   }
 
-  @Test func lsMarksADescriptionThatWaitsForApproval() throws {
-    let sbd = try Instance()
-    _ = try add(sbd, "Flags", description: "Ship the cache.")
+  @Test func lsMarksAUsersDescriptionThatWaitsForApproval() throws {
+    let sbd = try Instance(besideApp: true)
+    _ = try waitingUserDescription(sbd, "Flags", "Ship the cache.")
 
     let text = try sbd.sb("group", "ls")
 
@@ -251,9 +281,9 @@ extension GroupDescriptionAuthorTests {
     #expect(line.contains(Self.waitsMark), "\(text)")
   }
 
-  @Test func showMarksADescriptionThatWaitsForApproval() throws {
-    let sbd = try Instance()
-    _ = try add(sbd, "Flags", description: "Ship the cache.")
+  @Test func showMarksAUsersDescriptionThatWaitsForApproval() throws {
+    let sbd = try Instance(besideApp: true)
+    _ = try waitingUserDescription(sbd, "Flags", "Ship the cache.")
 
     let text = try sbd.sb("group", "show", "Flags")
 
@@ -273,7 +303,7 @@ extension GroupDescriptionAuthorTests {
 
   /// `GroupSummary` carries the state, so `sb project show --json` and the MCP tool `list_projects` show it.
   @Test func showJSONAndListProjectsCarryAWaitingDescription() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let g = try add(sbd, "Flags", description: "Ship the cache.")
     let mcp = try MCPClient(sbd)
 
@@ -303,12 +333,8 @@ extension GroupDescriptionAuthorTests {
   @Test func aDescriptionStoredBeforeApprovalsReachesAWorkSessionsPrompt() throws {
     let sbd = try Instance()
     let g = try add(sbd, "Flags", description: "Ship the flag cache.")
-    sbd.stopSbd()
-    let r = try sbd.sqlite(
-      "UPDATE projects SET json = json_remove(json_set(json, '$.descriptionBy', 'you'), '$.descriptionApproved') "
-        + "WHERE json_extract(json, '$.id') = '\(g.id)'")
-    try #require(r.status == 0, "\(r.stderr)")
-    try sbd.startSbd()
+    try sbd.rewriteProject(
+      g.id, json: "json_remove(json_set(json, '$.descriptionBy', 'you'), '$.descriptionApproved')")
     try #require(try sbd.descriptionApproved(g.id) == nil)
 
     let s = try member(sbd, g)

@@ -1307,6 +1307,20 @@ extension FollowThroughTests {
     try expectNoSentToOperator(sbd)
   }
 
+  /// Only the user ends a conversation, so an rm action on a Manager conversation asks for judgment and removes
+  /// nothing.
+  @Test func rmOnAConversationAsksForJudgmentAndRemovesNothing() throws {
+    let sbd = try Instance()
+    let target = try sbd.client.call("manager", ["new": true])
+    let id = try #require(target["id"]?.string, "\(target.text)")
+    let wait = try arm(sbd, ["--kind", "session", "--target", id, "--state", "done", "--then", "rm"])
+
+    try sbd.sb("done", id)
+
+    try waitForStatus(sbd, wait, .awaitingJudgment)
+    #expect(try sessionIds(sbd).contains(id))
+  }
+
   @Test func reportOnAMergeWaitRecordsAnInfoReport() throws {
     let github = try FakeGitHub()
     let sbd = try instance(github)

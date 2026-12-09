@@ -246,7 +246,8 @@ import Testing
     let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags", description: "Ship the flag cache.")
     try sbd.appAddLink(g.id, Self.rfc)
-    let id = try #require(try decode(JSON.self, sbd.sb("chat", "Flags", "--send", "hello", "--json"))["id"]?.string)
+    // Only the app sends a first prompt to a new chat.
+    let id = try #require(try sbd.appCall("chat", ["group": "Flags", "text": "hello"])["id"]?.string)
     try sbd.waitFor(id, "the chat's reply", timeout: 30) { $0.lastReply == "Done: hello" }
 
     let text = try appended(sbd, id)

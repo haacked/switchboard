@@ -47,13 +47,10 @@ extension Service {
 
   /// The `manager-hint` request, which answers the summary of the Manager conversation that `session` names. With
   /// `dismiss`, it first records the key of the hint that shows, which hides the hint until its key changes. Only the
-  /// user dismisses a hint, so it refuses a dismissal that names a `caller`. It runs on the state queue.
+  /// user dismisses a hint, as `isUser` decides. It runs on the state queue.
   func managerHint(_ args: JSON) throws -> JSON {
     let dismiss = args["dismiss"]?.bool == true
-    if dismiss, let caller = args["caller"]?.string {
-      let name = entries[caller]?.session.name ?? caller
-      throw APIError("\(name) can't dismiss a conversation's end hint. Only the user dismisses it")
-    }
+    if dismiss { try requireUser(args, "only you can dismiss a conversation's end hint, from the Switchboard app") }
     guard let ref = args["session"]?.string, !ref.isEmpty else { throw APIError("name a Manager conversation") }
     let id = try managerConversation(ref)
     if dismiss, let key = endHint(entries[id]!, shownFacts(id, for: .mac))?.key {
@@ -79,6 +76,8 @@ extension Service {
   /// does not name. A wait handed to the operator sits on the operator, so it never blocks. `removalEntry` and
   /// `forgetSession` both call it, because a wait, a pause, or a message can land while the panes stop. It runs
   /// on the state queue.
+  static let conversationEndRefusal = "only you can end a conversation, from the Switchboard app"
+
   func refuseConversationRemoval(_ id: String) throws {
     guard let e = entries[id], e.session.kind.isUserConversation else { return }
     let session = e.session
@@ -119,40 +118,14 @@ extension Service {
   /// the same kind in its place, in the same group for a chat, with the same account, MCP servers, and pin. With
   /// `group`, `session` must name a chat of that group. `drop` names the conversation's own waits, pause condition, and
   /// schedules that the removal may drop. `resolve` and `by` pass to `rm`, which resolves the named to-dos under the
-  /// same rules as a delete of a work session. Only the user ends a conversation, so it refuses a request that names a
-  /// `caller` and a client below any local session's live pane. It also refuses a client below sbd's tmux
-  /// server that runs outside every pane. It runs off the state queue, because `remove` does.
+  /// same rules as a delete of a work session. Only the user ends a conversation, as `isUser` decides. It runs off the
+  /// state queue, because `remove` does.
   func managerEnd(_ args: JSON, caller: Caller) throws -> JSON {
-    if let from = args["caller"]?.string {
-      let name = queue.sync { entries[from]?.session.name } ?? from
-      throw APIError(
-        "\(name) can't end a conversation. Only the user ends one, from a terminal outside every session.")
-    }
+    try requireUser(args, Self.conversationEndRefusal)
     let ref = args["session"]?.string ?? ""
-    let command = args["group"]?.string.map { "sb chat \($0) --end" } ?? Self.endCommand
-    let ancestry = try caller.ancestry(command: command)
     guard !ref.isEmpty else { throw APIError("name a Manager conversation") }
     let drops = Set(args["drop"]?.array?.compactMap(\.string) ?? [])
-    // A pane that started after the last tick is in no older snapshot.
-    let fresh = ancestry == nil ? nil : buildSnapshot()
     let ending = try queue.sync { () -> Ending in
-      install(fresh)
-      if let ancestry {
-        // A shell pane counts, because a session's Claude can type into its own shell pane with `tmux send-keys`.
-        let place = callerPlace(ancestry)
-        if let pane = place.inside.first {
-          throw APIError(
-            "`\(command)` runs inside a pane of \(mention(pane)). "
-              + "Only the user ends a conversation. Run it from a terminal outside the session.")
-        }
-        // A program that a session starts with `tmux new-session` or `tmux new-window` runs below the server and
-        // outside every pane.
-        if place.inServer {
-          throw APIError(
-            "`\(command)` runs in sbd's tmux server, where the sessions run. "
-              + "Only the user ends a conversation. Run it from a terminal outside the sessions.")
-        }
-      }
       let id =
         try args["group"] == nil
         ? resolveSession(ref, noun: "Manager conversation") { $0.kind.isUserConversation || $0.kind == .operatorChat }

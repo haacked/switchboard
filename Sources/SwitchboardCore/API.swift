@@ -267,7 +267,7 @@ public struct ImportResult: Codable, Sendable {
 
 /// Who wrote a message that sbd sends to a session. Its `sent` event records it as `by`.
 public enum MessageAuthor: String, Codable, Sendable {
-  /// The user, from a terminal or the app.
+  /// The user, from the Switchboard app.
   case you
   /// A Claude Code, inside a session or outside Switchboard.
   case claude

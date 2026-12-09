@@ -516,14 +516,11 @@ public enum ManagerSkillGate {
   }
 
   /// The reason of a UserPromptSubmit block, which Claude Code shows to the user. It holds only the skill's name,
-  /// so neither the skill's file nor the classifier's reason reaches it. `session` is the conversation's id, which
-  /// a shell reads as one word, unlike a name that can hold spaces.
-  public static func promptReason(skill: String, session: String) -> String {
+  /// so neither the skill's file nor the classifier's reason reaches it.
+  public static func promptReason(skill: String) -> String {
     "Switchboard blocked /\(skill) in this Manager conversation. /\(skill) is a work skill, and a Manager rereads "
       + "everything it loads on every later turn. Start a session for it instead: run sb spawn --repo "
-      + "<owner/name> --branch <branch> --prompt \"/\(skill) …\". To run it here once, run sb send \(session) "
-      + "--run-here \"/\(skill) …\" in a terminal outside Switchboard. Switchboard's Shell pane can't run it. sb "
-      + "manager skills lists the labels."
+      + "<owner/name> --branch <branch> --prompt \"/\(skill) …\". sb manager skills lists the labels."
   }
 
   /// The reason of a PreToolUse deny, which the model reads. It holds only the skill's name.

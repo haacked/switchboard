@@ -9,6 +9,9 @@ protocol AppCodeLookup: Sendable {
   /// The main executable of the process that `token` names, or nil when the token names no live process. A token
   /// that the kernel recorded before its process exited or exec'd names no live process.
   func codePath(of token: audit_token_t) -> String?
+  /// Whether `token` still names a live process. A token stops naming its process when the process exits or execs,
+  /// even when the OS gives its pid to another process.
+  func isLive(_ token: audit_token_t) -> Bool
 }
 
 /// The lookup that sbd uses. It expects the `Switchboard` executable in sbd's own folder, which is
@@ -18,6 +21,13 @@ struct SecAppCodeLookup: AppCodeLookup {
 
   init(appPath: String = siblingExecutable("Switchboard")) {
     self.appPath = appPath
+  }
+
+  func isLive(_ token: audit_token_t) -> Bool {
+    let audit = withUnsafeBytes(of: token) { Data($0) }
+    var guest: SecCode?
+    return SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: audit] as CFDictionary, [], &guest)
+      == errSecSuccess && guest != nil
   }
 
   func codePath(of token: audit_token_t) -> String? {
@@ -37,22 +47,18 @@ struct SecAppCodeLookup: AppCodeLookup {
 }
 
 extension Service {
-  /// The group requests that store what the app approves, or that only the app may send. `route` asks `isApp` about
-  /// each one.
+  /// The group requests that store what the app approves, or that only the app may send. `route` passes them
+  /// whether `sender` found the app.
   static let appWriteOps: Set<String> = [
     "group-add", "group-describe", "group-describe-approve", "group-link-add", "group-link-approve",
   ]
 
-  /// Whether the request comes from the Switchboard app beside sbd. It is true only when the request comes from
-  /// this Mac's socket, sbd read the client's pid and audit token at connect, the token still names a live process
-  /// whose executable resolves to the same file as `appCode.appPath` after symlinks resolve, and the client runs
-  /// outside every session as `isOutsideSessions` decides. A client that connects and then execs the app fails,
-  /// because the token from its connect names the program that connected. It runs off the state queue, because it
-  /// takes a snapshot.
-  func isApp(origin: RequestOrigin, caller: Caller) -> Bool {
-    guard origin == .mac, case .client(let pid?, let token?) = caller,
-      let code = appCode.codePath(of: token).flatMap(realPath), let app = realPath(appCode.appPath), code == app
-    else { return false }
-    return isOutsideSessions(pid: pid)
+  /// Whether `token` names a live process whose executable resolves to the same file as `appCode.appPath` after
+  /// symlinks resolve.
+  func runsApp(_ token: audit_token_t) -> Bool {
+    guard let code = appCode.codePath(of: token).flatMap(realPath), let app = realPath(appCode.appPath) else {
+      return false
+    }
+    return code == app
   }
 }

@@ -16,15 +16,6 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case mcp
     /// A script schedule that a session proposed, which waits for the user to allow or deny it.
     case script
-
-    /// Whether only the user may allow the card: from the app, or from `sb` in a terminal outside every session pane
-    /// and not from a host.
-    public var needsUser: Bool {
-      switch self {
-      case .script: true
-      case .permission, .question, .send, .trust, .mcp: false
-      }
-    }
   }
 
   /// The id of the PermissionRequest event that opened the card.

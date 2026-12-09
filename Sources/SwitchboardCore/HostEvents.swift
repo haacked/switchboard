@@ -37,6 +37,10 @@ public enum HostHook {
   /// The payload's `hook_event_name` when it is exactly one of `SessionFacts.hookKinds`, else nil. Every other
   /// kind in the event log is one that only sbd records, so sbd records a payload from a host only under a kind
   /// that this returns.
+  /// The hook events that sbd asks an agent to send: Claude's `SessionFacts.hookKinds` and Codex's events. sbd records
+  /// every other kind itself, so a hook that names one would forge sbd's own record.
+  public static let agentKinds = Set(SessionFacts.hookKinds).union(CodexHook.events)
+
   public static func kind(_ payload: JSON) -> String? {
     guard let name = payload["hook_event_name"]?.string, SessionFacts.hookKinds.contains(name) else { return nil }
     return name

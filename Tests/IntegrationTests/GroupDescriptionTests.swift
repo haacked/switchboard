@@ -572,7 +572,7 @@ import Testing
     let sbd = try Instance(besideApp: true)
     _ = try sbd.appAddGroup("Flags", description: "Ship the cache.")
 
-    let reply = try decode(JSON.self, sbd.sb("chat", "Flags", "--send", "hello there", "--json"))
+    let reply = try sbd.appCall("chat", ["group": "Flags", "text": "hello there"])
 
     let c = try sbd.get(try #require(reply["id"]?.string))
     try waitForContext(sbd, c, holding: "Ship the cache.")

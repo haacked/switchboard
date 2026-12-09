@@ -18,6 +18,9 @@ public struct Followup: Codable, Equatable, Sendable {
   public var ready: Int64?
   /// When `followup start` started the session. Nil while it is Not started.
   public var started: Int64?
+  /// `claude` when a Claude Code wrote the prompt, else nil for the user. `from` names the session that asked.
+  public var by: MessageAuthor?
+  public var from: String?
 
   public init(
     prompt: String, repository: String? = nil, sourceBranch: String? = nil, link: String? = nil,

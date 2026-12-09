@@ -1216,8 +1216,8 @@ private final class BackgroundCall: Sendable {
     #expect(h.fake.claimCalls(.takeover).count == 1)
   }
 
-  /// Without a fresh read of tmux's panes, sbd can't tell a session's pane from a terminal, so it refuses even a
-  /// takeover from outside every pane.
+  /// Without a fresh read of tmux's panes, sbd can't tell a session's pane from the app, so it refuses even the app's
+  /// takeover.
   @Test func aTakeoverWhileTmuxCantListThePanesIsRefused() throws {
     let (tmux, flag) = try PaneListTests.failingTmux("list-panes")
     defer { try? FileManager.default.removeItem(atPath: (flag as NSString).deletingLastPathComponent) }
@@ -1227,7 +1227,7 @@ private final class BackgroundCall: Sendable {
 
     let text = h.outcome("selfdriving-start", ["id": .string(reportId), "takeoverClaimId": .string(otherClaimId)])
 
-    #expect(text.contains("can't read tmux's panes"), "\(text)")
+    #expect(text.contains("only you can take over a report's claim"), "\(text)")
     #expect(h.fake.claimCalls.isEmpty)
     #expect(h.fake.holder(of: reportId) == graceClaim)
   }

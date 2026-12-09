@@ -188,8 +188,8 @@ import Testing
     #expect(wait.handedFrom == nil, "\(wait)")
   }
 
-  /// The user's terminal: no CLAUDECODE, no SB_SESSION_ID, and no session's pane above sb.
-  @Test func theUserArmsMergeFromATerminal() throws {
+  /// The app's sb: no CLAUDECODE, no SB_SESSION_ID, and no session's pane above sb.
+  @Test func theUserArmsMergeFromTheApp() throws {
     let github = try FakeGitHub()
     let sbd = try instance(github)
     let s = try notReadyTarget(github, sbd)
@@ -241,7 +241,9 @@ import Testing
 
     let r = try sbInPane(sbd, of: worker, ["wait", "--json"] + mergeArgs(s), env: ["SB_SESSION_ID": c.id])
 
-    try expectRefused(r, sbd)
+    #expect(r.status != 0, Comment(rawValue: r.stdout))
+    #expect(r.stderr.contains("but it runs inside worker"), Comment(rawValue: r.stderr))
+    #expect(try noWaits(sbd))
   }
 
   /// The same spoof, naming the conversation as the waiter in place of SB_SESSION_ID. The wait would go to the
@@ -312,7 +314,6 @@ import Testing
     let r = try sbd.scriptResult("opened-arm")
 
     try expectRefused(r, sbd)
-    #expect(r.stderr.contains("tmux server"), Comment(rawValue: r.stderr))
   }
 
   /// Actions run only on this Mac, so sbd refuses one on a session on a host, even from the user.
@@ -473,7 +474,8 @@ import Testing
       sbd, of: worker, args, env: claimsConversation ? ["SB_SESSION_ID": c.id] : [:])
 
     #expect(result.isError, Comment(rawValue: result.text))
-    #expect(result.text.contains(Self.refusal), Comment(rawValue: result.text))
+    let refusal = claimsConversation ? "but it runs inside worker" : Self.refusal
+    #expect(result.text.contains(refusal), Comment(rawValue: result.text))
     #expect(try noWaits(sbd))
   }
 
@@ -481,10 +483,9 @@ import Testing
     let sbd = try Instance()
     let kid = try sbd.idleSession(name: "kid")
     let c = try conversation(sbd)
-    let mcp = try MCPClient(sbd)
 
-    let result = try mcp.call(
-      "set_wait",
+    let result = try setWaitInPane(
+      sbd, of: c,
       [
         "session": .string(c.id), "kind": "session", "target": .string(kid.id), "state": "done", "then": "report",
         "note": "tell the user to run bin/update", "needsYou": true,

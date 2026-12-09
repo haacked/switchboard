@@ -26,8 +26,7 @@ enum PlannedScope {
     "needsYou", "wait", "outcome", "caller",
   ]
 
-  /// The op table of "The scope design". `answer` also takes `always`, which it reads through `AllowExtra` as it
-  /// reads `autoMode`, and which the plan's row left out.
+  /// The op table of "The scope design", without `answer`, because a host's request never answers for the user.
   static let rows: [String: Row] = [
     "ping": Row(keys: []),
     "ls": Row(keys: []),
@@ -51,8 +50,6 @@ enum PlannedScope {
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"],
       refLists: ["sessions"]),
     "send": Row(keys: ["session", "text", "from"], refs: ["session", "from"]),
-    "answer": Row(
-      keys: ["session", "card", "behavior", "autoMode", "always", "message", "answers"], refs: ["session"]),
     "summary-set": Row(keys: ["session", "card"], refs: ["session"]),
     // `session` is the caller. The op itself refuses a `group` that is not the caller's own, because the table
     // can't resolve a group.
@@ -112,7 +109,7 @@ enum PlannedScope {
     "plan-attach", "plan-update", "plan-propose", "plan-apply", "plan-artifact-read", "plan-artifact-rewrite",
     "plan-artifact-apply", "plan-artifact-reject", "plan-artifact-report", "plan-followup", "plan-ls", "plan-get",
     "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
-    "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
+    "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos", "answer",
     "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "live-next",
     "draft-post", "draft-check",
     "issues", "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm",
@@ -316,7 +313,7 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
     ("send", "images"), ("send", "reports"), ("new", "account"), ("new", "group"), ("get", "host"),
     ("spawn", "account"), ("spawn", "group"), ("spawn", "followup"), ("spawn", "after"), ("ping", "session"),
     ("ls", "session"), ("wait", "on"), ("get", "Session"), ("send", "session "), ("events", "follow"),
-    ("answer", "always "), ("link-add", "from"), ("link-add", "insideClaude"), ("link-rm", "group"),
+    ("link-add", "from"), ("link-add", "insideClaude"), ("link-rm", "group"),
     ("link-rm", "Link"),
   ])
   func aKeyThatTheOpDoesNotReadIsRefused(op: String, key: String) {

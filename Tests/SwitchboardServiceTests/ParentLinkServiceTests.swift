@@ -243,7 +243,7 @@ extension Service {
   @Test(.timeLimit(.minutes(1)))
   func clearByClaudeRecordsClaudeOnBothEnds() throws {
     try withParents(Self.family) { service in
-      _ = service.parent(["session": "kid", "clear": true, "by": "claude"])
+      _ = service.parent(["session": "kid", "clear": true, "by": "claude", "caller": "boss"])
 
       let actual4 = try service.linkEvents("kid", "unlinked").map { $0.data["by"] }
       #expect(actual4 == ["claude"])
@@ -635,7 +635,7 @@ extension Service {
   @Test(.timeLimit(.minutes(1)))
   func setByClaudeRecordsClaude() throws {
     try withParents([work("boss"), work("kid")]) { service in
-      _ = service.parent(["session": "kid", "parent": "boss", "by": "claude"])
+      _ = service.parent(["session": "kid", "parent": "boss", "by": "claude", "caller": "boss"])
 
       let actual15 = try service.linkEvents("kid", "linked").map { $0.data["by"] }
       #expect(actual15 == ["claude"])

@@ -61,18 +61,19 @@ extension PanelRow where Actions == EmptyView {
   }
 }
 
-/// A caption-size link in a Board lane's header that opens a popover with a scrolling list of `content`.
-struct LanePopoverLink<Content: View>: View {
+/// A button that opens a popover with a scrolling list of `content`. With `link`, it draws as a caption-size link, as
+/// in a Board lane's header. Without it, it draws as a push button.
+struct PopoverListButton<Content: View>: View {
   let title: String
   let help: String
   let accessibilityLabel: String
   let identifier: String
+  var link = true
   @ViewBuilder var content: () -> Content
   @State private var showing = false
 
   var body: some View {
-    Button(title) { showing = true }
-      .buttonStyle(.link).font(.caption).lineLimit(1)
+    styled(Button(title) { showing = true })
       .help(help)
       .accessibilityLabel(accessibilityLabel)
       .accessibilityIdentifier(identifier)
@@ -86,8 +87,12 @@ struct LanePopoverLink<Content: View>: View {
         .frame(maxHeight: 360)
         .frame(width: 420)
       }
-      // `showing` stays true when the link leaves the view because its list is empty. Without the reset, the
+      // `showing` stays true when the button leaves the view because its list is empty. Without the reset, the
       // popover would open by itself when the list fills again.
       .onDisappear { showing = false }
+  }
+
+  @ViewBuilder private func styled(_ button: Button<Text>) -> some View {
+    if link { button.buttonStyle(.link).font(.caption).lineLimit(1) } else { button }
   }
 }

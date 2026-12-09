@@ -435,7 +435,7 @@ import Testing
     let r = try sbd.run(["choose", kid.id, "Reply", "--text", "yes"], env: inside(c.id))
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("inside Claude Code"), "\(r.stderr)")
+    #expect(r.stderr.contains("only you can send it, from the Switchboard app"), "\(r.stderr)")
     #expect(try sbd.count("sent", of: op.id) == sent)
     #expect(try isOpen(sbd, report) == true)
     #expect(try askItem(sbd, kid.id) != nil)
@@ -521,7 +521,7 @@ import Testing
     let r = try sbd.run(["ack", kid.id], env: inside(c.id))
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("inside Claude Code"), "\(r.stderr)")
+    #expect(r.stderr.contains("only you can send it, from the Switchboard app"), "\(r.stderr)")
     #expect(try isOpen(sbd, report) == true)
     #expect(try askItem(sbd, kid.id) != nil)
   }

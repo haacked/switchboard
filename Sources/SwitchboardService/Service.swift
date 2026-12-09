@@ -297,7 +297,7 @@ public final class Service {
   var afterHostAuthorize: (() -> Void)?
   /// Runs this Mac's `sb` for the hosts' `cli` requests. Only tests replace it.
   var hostCLIRunner: HostCLIRunner
-  /// Finds the program behind a client's audit token for `isApp`. Only tests replace it.
+  /// Finds the program behind a client's audit token for `runsApp`. Only tests replace it.
   var appCode: any AppCodeLookup = SecAppCodeLookup()
   /// How long a write of an answer on a host's socket may wait for the client to read before sbd drops the
   /// connection. Only tests change it.
@@ -598,20 +598,22 @@ public final class Service {
   func route(_ request: Request, origin: RequestOrigin, caller: Caller, hookGone: @escaping @Sendable () -> Bool) throws
     -> Response
   {
-    // `isApp` and `withCallerAuthor` take a snapshot, so they run before the state queue block. A client that
-    // `isApp` accepts runs outside every session, so `withCallerAuthor` would leave its request as it is.
-    let fromApp = Self.appWriteOps.contains(request.op) ? isApp(origin: origin, caller: caller) : nil
-    let request = fromApp == true ? request : withCallerAuthor(request, origin: origin, caller: caller)
-    if let fromApp {
+    // `sender` takes a snapshot, so it runs before the state queue block.
+    let sender = try sender(of: request.op, origin: origin, caller: caller)
+    let request = try attributed(request, by: sender)
+    if Self.appWriteOps.contains(request.op) {
       return try .success(
-        prepared(request, origin: origin) { try groupRequest(request.op, request.args, fromApp: fromApp) })
+        prepared(request, origin: origin) { try groupRequest(request.op, request.args, fromApp: sender == .app) })
     }
     switch request.op {
     case "hook":
       return try handleHook(request.args, caller: caller, hookGone: hookGone)
     case "new":
       return try .success(
-        JSON(encoding: newSession(JSONCoding.convert(request.args, to: NewSession.self), origin: origin)))
+        JSON(
+          encoding: newSession(
+            JSONCoding.convert(request.args, to: NewSession.self), origin: origin,
+            promptBy: Self.promptAuthor(request.args))))
     case "spawn":
       return try .success(JSON(encoding: spawn(request.args, origin: origin)))
     case "repos":
@@ -651,7 +653,7 @@ public final class Service {
     case "review":
       return .success(try reviewRequest(request.args))
     case "draft-post":
-      return .success(try postDraft(request.args, caller: caller))
+      return .success(try postDraft(request.args))
     case "draft-check":
       return .success(try checkDraft(request.args))
     case "wait-approve":
@@ -668,28 +670,16 @@ public final class Service {
       return .success(try Self.scheduleLog(log))
     case "schedule", "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule",
       "schedule-pending":
-      // The caller checks of a top-up, a script, and a coordinator's headless schedule read the client's panes, so
-      // they take a new snapshot.
-      let checksCaller =
-        (request.op == "schedule"
-          && (request.args["gate"] != nil || ["script", "headless"].contains(request.args["runner"]?.string)))
-        || (request.op == "edit-schedule" && queue.sync { editChecksCaller(request.args) })
-      let fresh = checksCaller ? buildSnapshot() : nil
       return try .success(
         prepared(request, origin: origin) {
-          install(fresh)
-          return try scheduleRequest(request.op, request.args, origin: origin, caller: caller)
+          try scheduleRequest(request.op, request.args, origin: origin, caller: caller)
         })
     case "wait", "clear-wait", "resolve-wait":
       let wait = request.op == "wait" ? try? JSONCoding.convert(request.args, to: WaitRequest.self) : nil
       // A reply wait's Slack read can take minutes, so it runs before the state queue block.
       let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
-      // An action's check reads the client's panes, so it takes a new snapshot.
-      let arms = wait?.actionKind != nil
-      let fresh = arms ? buildSnapshot() : nil
       return try .success(
         prepared(request, origin: origin) {
-          install(fresh)
           if let probe { applySlackProbe(probe) }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
@@ -731,8 +721,6 @@ public final class Service {
     case "triage", "choose", "reply", "summary-set", "item-context":
       return try triageRequest(request, origin: origin, caller: caller)
     case "answer":
-      // An allow of a `script` card checks who sent it. `prepared` takes a fresh snapshot for an answer, so the check
-      // reads the current panes.
       return try .success(
         prepared(request, origin: origin) { try answer(request.args, origin: origin, caller: caller) })
     case "decisions", "decision-answer", "decision-submit", "decision-resend", "decision-discard", "decision-ask":
@@ -751,7 +739,7 @@ public final class Service {
     case "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-setup", "selfdriving-key",
       "selfdriving-start", "selfdriving-release":
       // They wait on PostHog, so they run off the state queue.
-      return .success(try selfDrivingWorkRequest(request.op, request.args, origin: origin, caller: caller))
+      return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))
@@ -993,13 +981,25 @@ public final class Service {
     case "manager-hint":
       return try managerHint(args)
     case "manager-model":
+      if args["model"] != nil {
+        try requireUser(
+          args, "only you can change the Manager's model. Set manager.model in config.json and run sb service install")
+      }
       return try modelRequest(args, "manager", example: "sonnet", who: "the Manager", current: { managerModel }) {
         managerModel = $0
       }
     case "operator-model":
+      if args["model"] != nil {
+        try requireUser(
+          args, "only you can change the operator's model. Set operator.model in config.json and run sb service install"
+        )
+      }
       return try modelRequest(
         args, "operator", example: "haiku", who: "the operator", current: { operatorSettings.model })
     case "auto-mode":
+      if args["autoMode"] != nil {
+        try requireUser(args, "only you can turn auto mode on or off, from the Switchboard app")
+      }
       return try onOffRequest(
         args, "autoMode", \.defaultAutoMode, refusal: "auto mode is on or off", on: "new sessions start in auto mode",
         off: "new sessions start without auto mode")
@@ -1008,6 +1008,9 @@ public final class Service {
         args, "openShell", \.openShellByDefault, refusal: "open shell is on or off", on: "new sessions open a shell",
         off: "new sessions open without a shell")
     case "auto-remove":
+      if args["days"] != nil {
+        try requireUser(args, "only you can change when Done sessions are removed, from the Switchboard app")
+      }
       return try autoRemoveRequest(args)
     case "rename":
       let id = try lookup(args)
@@ -1113,10 +1116,17 @@ public final class Service {
   }
 
   /// The session that `args` names, refused when it is the asking session
-  /// `caller`. The refusal says that the session can't do `action`.
+  /// `caller`. The refusal says that the session can't do `action`. A request
+  /// that the user didn't send and that names no `caller` is refused too,
+  /// because sbd can't tell that it doesn't come from the session it names.
   func lookupOther(_ args: JSON, refusing action: String) throws -> String {
     let id = try lookup(args)
     if isCaller(id, args) { throw APIError("\(entries[id]!.session.name) can't \(action)") }
+    if !Self.isUser(args), args["caller"]?.string == nil {
+      throw APIError(
+        "sbd can't tell which session sent the request, and a session can't \(action). Do it from the Switchboard "
+          + "app, or from a session's Claude on another session")
+    }
     return id
   }
 
@@ -1147,6 +1157,9 @@ public final class Service {
       return nil
     }
     let kind = payload["hook_event_name"]?.string ?? "unknown"
+    guard HostHook.agentKinds.contains(kind) else {
+      throw APIError("a hook needs the name of an agent's hook in hook_event_name, and \(kind) is not one")
+    }
     if let ancestry, let peer = ancestry.all.first?.pid, let conversation = payload["session_id"]?.string,
       conversation != session.claudeSessionId,
       Service.isOtherClaude(
@@ -1520,7 +1533,8 @@ public final class Service {
   /// from this Mac with no host and a parent on a host fails, because `sb new` resolved its folder on this Mac.
   /// `configure` changes the session before its record is first saved, as `create` says.
   func newSession(
-    _ args: NewSession, origin: RequestOrigin = .mac, configure: (inout Session) -> Void = { _ in }
+    _ args: NewSession, origin: RequestOrigin = .mac, promptBy: PromptAuthor = .you,
+    configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let parentHost = queue.sync { host(ofParent: args.parent) }
     if origin == .mac, args.host == nil, let parentHost {
@@ -1529,21 +1543,23 @@ public final class Service {
     }
     var args = args
     args.host = try SessionHost.choose(named: args.host, parent: parentHost, origin: origin)
-    return try startSession(args, origin: origin, configure: configure)
+    return try startSession(args, origin: origin, promptBy: promptBy, configure: configure)
   }
 
   /// Makes the session's folder and worktree off the state queue, then creates the session and launches claude.
   /// `args.host` is a host of config.json, or nil for this Mac. `origin` is the machine that asked, which `create`
   /// checks the parent against.
   func startSession(
-    _ args: NewSession, origin: RequestOrigin, configure: (inout Session) -> Void = { _ in }
+    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor = .you,
+    configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     // Before either path sets an auto branch, which would read as a branch that the caller chose.
     let namingPrompt =
       args.name == nil && (args.branch ?? "").isEmpty
         && !(args.prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? args.prompt : nil
     if let host = args.host {
-      return try startSession(args, onHost: host, origin: origin, namingPrompt: namingPrompt, configure: configure)
+      return try startSession(
+        args, onHost: host, origin: origin, promptBy: promptBy, namingPrompt: namingPrompt, configure: configure)
     }
     var args = args
     args.branch = try branch(of: args, repo: (args.path as NSString).standardizingPath, at: mac)
@@ -1577,7 +1593,7 @@ public final class Service {
     return try queue.sync {
       // The launch reads the cached checkout, so git doesn't run on the state queue.
       if let main { memoryCheckouts[folder.cwd] = main }
-      let summary = try create(args, folder, origin: origin, configure: configure)
+      let summary = try create(args, folder, origin: origin, promptBy: promptBy, configure: configure)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       // The session's creation time keeps the repo in its place in the list after the session is removed.
       if let main { try? store.remember(repo: main, used: summary.created ?? nowMs()) }
@@ -1589,7 +1605,7 @@ public final class Service {
   /// It waits for the host, makes the folder and worktree there off the state queue, and reads the host's
   /// panes and processes before it creates the session.
   private func startSession(
-    _ args: NewSession, onHost host: String, origin: RequestOrigin, namingPrompt: String?,
+    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, namingPrompt: String?,
     configure: (inout Session) -> Void
   ) throws -> SessionSummary {
     let key = SiteKey.host(host)
@@ -1630,7 +1646,7 @@ public final class Service {
       } else if let read {
         install(read, onSite: key)
       }
-      let summary = try create(args, folder, origin: origin, box: box, configure: configure)
+      let summary = try create(args, folder, origin: origin, box: box, promptBy: promptBy, configure: configure)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       return summary
     }
@@ -1690,7 +1706,7 @@ public final class Service {
   /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
   func create(
     _ args: NewSession, _ folder: (cwd: String, branch: String?, repo: String?), origin: RequestOrigin = .mac,
-    box: BoxRecord? = nil, configure: (inout Session) -> Void = { _ in }
+    box: BoxRecord? = nil, promptBy: PromptAuthor = .you, configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let id = newSessionID()
     var session = Session(
@@ -1743,7 +1759,7 @@ public final class Service {
       if session.shellClosed != true {
         try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
       }
-      try launch(id, prompt: args.prompt, trigger: .create)
+      try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create)
     }
     return summary(id)
   }
@@ -1844,8 +1860,12 @@ public final class Service {
   /// `prompt` becomes the first prompt. The pane runs only claude, so the pane
   /// dies when claude exits. tmux keeps the dead pane's last screen until the
   /// next launch. It ignores the live cap. Callers use `launch` unless they
-  /// have already found a free slot. `sent` is the `sent` event of the message that `prompt` delivers.
-  func startClaude(_ id: String, prompt: String?, sent: Event? = nil, trigger: LaunchTrigger) throws {
+  /// have already found a free slot. `sent` is the `sent` event of the message that `prompt` delivers. `author`
+  /// and `from` name who wrote a prompt that has no `sent` event, such as a new session's first prompt.
+  func startClaude(
+    _ id: String, prompt: String?, sent: Event? = nil, by author: MessageAuthor = .you, from: String? = nil,
+    trigger: LaunchTrigger
+  ) throws {
     // A session on a host runs under the host's Claude login, with the host's hook settings and no shared
     // MCP servers or `claudeArgs` of this Mac. It gets the triage nudge, because claude on the host runs `sb`
     // through the host's wrapper. This Mac's trust file and groups do not apply.
@@ -1915,13 +1935,17 @@ public final class Service {
     entries[id]?.inFlight =
       prompt.flatMap { $0.isEmpty ? nil : InFlight(nowMs(), startsTurn: !SlashCommand.isBuiltIn(prompt: $0)) }
     entries[id]?.launchSent = prompt == nil ? nil : sent?.id
-    record(
-      id, resume ? "resumed" : "started",
-      [
-        "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
-        "permission_mode": start.mode.map(JSON.string) ?? .null,
-        "trigger": .string(trigger.rawValue),
-      ])
+    var launched: [String: JSON] = [
+      "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
+      "permission_mode": start.mode.map(JSON.string) ?? .null,
+      "trigger": .string(trigger.rawValue),
+    ]
+    // A pause before claude reads the prompt queues it again with this author.
+    if prompt != nil, author == .claude {
+      launched["promptBy"] = .string(author.rawValue)
+      launched["promptFrom"] = from.map(JSON.string) ?? .null
+    }
+    record(id, resume ? "resumed" : "started", .object(launched))
     // The block carries only the number of notes. A resumed conversation therefore hears a change it missed as a
     // notice at its next prompt.
     if !resume { hearGroupContext(id) }
@@ -2454,6 +2478,7 @@ public final class Service {
     do {
       let id: String = try queue.sync {
         let id = try lookup(args)
+        if entries[id]?.session.kind.isUserConversation == true { try requireUser(args, Self.conversationEndRefusal) }
         if let refusal = removalRefusal(id) ?? trashRefusal(id) { throw refusal }
         guard removing.insert(id).inserted else { throw APIError("\(id) is being deleted") }
         return id

@@ -2,13 +2,11 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// The UserPromptSubmit block of D17 for a work skill typed in a conversation named `conversation`.
-private func promptReason(_ skill: String, session: String) -> String {
+/// The UserPromptSubmit block of D17 for a work skill.
+private func promptReason(_ skill: String) -> String {
   "Switchboard blocked /\(skill) in this Manager conversation. /\(skill) is a work skill, and a Manager rereads "
     + "everything it loads on every later turn. Start a session for it instead: run sb spawn --repo "
-    + "<owner/name> --branch <branch> --prompt \"/\(skill) …\". To run it here once, run sb send \(session) "
-    + "--run-here \"/\(skill) …\" in a terminal outside Switchboard. Switchboard's Shell pane can't run it. sb "
-    + "manager skills lists the labels."
+    + "<owner/name> --branch <branch> --prompt \"/\(skill) …\". sb manager skills lists the labels."
 }
 
 /// The PreToolUse deny of D17 for a work skill.
@@ -37,7 +35,7 @@ private func toolReason(_ skill: String) -> String {
     #expect(blocked.first?.data["via"]?.string == "prompt")
     #expect(blocked.first?.data["by"]?.string == "haiku")
     let answer = try sbd.waitFor("the stub's block", fetch: { blocks(sbd, c).first }, until: { _ in true })
-    #expect(answer["reason"]?.string == promptReason("go", session: c.id))
+    #expect(answer["reason"]?.string == promptReason("go"))
   }
 
   /// The block's reason goes to the user, so neither the skill's file nor the classifier's reason may be in it.
@@ -64,26 +62,34 @@ private func toolReason(_ skill: String) -> String {
     let answer = try sbd.waitFor("the stub's block", fetch: { blocks(sbd, c).first }, until: { _ in true })
     let reason = try #require(answer["reason"]?.string)
     #expect(reason.contains("sb spawn --repo "), "\(reason)")
-    #expect(reason.contains("sb send \(c.id) --run-here \"/go …\""), "\(reason)")
+    #expect(!reason.contains("--run-here"), "\(reason)")
     #expect(!reason.contains("Message Claude"), "\(reason)")
     #expect(!reason.contains("⇧⌘E"), "\(reason)")
   }
 
-  /// A user who runs the block's run-here command, with the placeholder filled in, gets the skill run once.
-  @Test func theRunHereCommandThatTheBlockNamesRunsTheSkill() throws {
-    let sbd = try instance()
+  /// A run-here send from the app runs the skill once.
+  @Test func aRunHereSendFromTheAppRunsTheSkill() throws {
+    let sbd = try instance(besideApp: true)
     let c = try workGoConversation(sbd)
-    try sbd.sb("send", c.id, "/go x")
-    let answer = try sbd.waitFor("the stub's block", fetch: { blocks(sbd, c).first }, until: { _ in true })
-    let reason = try #require(answer["reason"]?.string)
-    let match = try #require(reason.firstMatch(of: try Regex(#"sb send (\S+) --run-here "/go …""#)), "\(reason)")
-    let session = try #require(match.output[1].substring.map(String.init))
-    #expect(session == c.id)
 
-    try sbd.sb("send", session, "--run-here", "/go y")
+    try sbd.appCall("send", ["session": .string(c.id), "text": "/go y", "runHere": true])
 
     try sbd.waitFor(c.id, "the run-here reply", timeout: 30) { $0.lastReply == "Done: /go y" }
     #expect(try sbd.events(c.id, kind: "skill_bypassed").count == 1)
+  }
+
+  /// Issue 661: a terminal outside the app may be a session's process that left its pane, so sbd refuses its
+  /// run-here send and runs no skill.
+  @Test func aRunHereSendFromATerminalIsRefused() throws {
+    let sbd = try instance(besideApp: true)
+    let c = try workGoConversation(sbd)
+
+    let r = try sbd.run("send", c.id, "--run-here", "/go y")
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("only you can send it, from the Switchboard app"), "\(r.stderr)")
+    #expect(try sbd.events(c.id, kind: "skill_bypassed").isEmpty)
+    #expect(try sbd.events(c.id, kind: "sent").allSatisfy { $0.data["text"]?.string != "/go y" })
   }
 
   /// The next prompt's reply shows that the stub finished with the blocked one.
@@ -514,7 +520,7 @@ private func toolReason(_ skill: String) -> String {
 /// host can't send the key.
 @Suite(.blocking(timeLimit: .seconds(180))) struct ManagerSkillBypassTests: ManagerSkillSuite {
   /// The run-here turn calls the Skill tool for `go` itself, which the bypass lets through until its Stop.
-  @Test func runHereFromATerminalRunsTheSkillAndItsSkillCallsForOneTurn() throws {
+  @Test func runHereFromTheAppRunsTheSkillAndItsSkillCallsForOneTurn() throws {
     let sbd = try instance()
     let c = try workGoConversation(sbd)
 
@@ -694,10 +700,6 @@ private func toolReason(_ skill: String) -> String {
   enum FromClaude: CaseIterable {
     /// `sb send --run-here` inside Claude Code.
     case claudeCodeCLI
-    /// `sb send --run-here` with only `SB_SESSION_ID` set.
-    case sessionCLI
-    /// A `send` request that carries `from`.
-    case requestFrom
     /// A `send` request that carries `insideClaude`.
     case requestInsideClaude
   }
@@ -710,10 +712,6 @@ private func toolReason(_ skill: String) -> String {
     switch how {
     case .claudeCodeCLI:
       refused = try sbd.run(["send", c.id, "--run-here", "/go x"], env: ["CLAUDECODE": "1"]).status != 0
-    case .sessionCLI:
-      refused = try sbd.run(["send", c.id, "--run-here", "/go x"], env: ["SB_SESSION_ID": c.id]).status != 0
-    case .requestFrom:
-      refused = refusesRunHere(sbd, c, ["from": .string(c.id)])
     case .requestInsideClaude:
       refused = refusesRunHere(sbd, c, ["insideClaude": true])
     }

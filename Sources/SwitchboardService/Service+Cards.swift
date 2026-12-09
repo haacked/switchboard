@@ -99,10 +99,11 @@ extension Service {
   /// answers with a message to the session. A card whose hook closed answers
   /// by typing into the terminal. An allow with an extra's argument, such as
   /// `autoMode` or `always`, also applies that extra, which only a held card's
-  /// hook can do. An allow takes at most one extra. A host may answer a group message only when every target is on
-  /// that host, since the answer decides what those sessions receive. `caller` sent the request. Only a `script`
-  /// card reads it, because only the user may allow a script.
+  /// hook can do. An allow takes at most one extra. Only the user answers a card, as `isUser` decides, because each
+  /// answer decides for the user. `caller` sent the request. Only a `script` card reads it, because sbd's own code
+  /// never allows a script.
   func answer(_ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
+    try requireUser(args, "only you can answer a card, from the Switchboard app")
     let card = try chosenCard(args)
     let extras = AllowExtra.allCases.filter { args[$0.argument]?.bool == true }
     if extras.count > 1 { throw APIError("card \(card.id): pick one of \(englishList(extras.map(\.argument)))") }
@@ -118,7 +119,7 @@ extension Service {
       if let refusal = card.refusal(extra, sessionName: session?.name) { throw refused(refusal, extra) }
     }
     switch card.kind {
-    case .send: return try answerGroupMessage(card, args, origin: origin)
+    case .send: return try answerGroupMessage(card, args)
     case .trust: return try answerTrust(card, args)
     case .mcp: return try answerMCPRequest(card, args)
     case .script: return try answerScriptProposal(card, args, origin: origin, caller: caller)
@@ -141,13 +142,8 @@ extension Service {
     return try decideMCPRequest(card, request, allow: behavior == "allow")
   }
 
-  private func answerGroupMessage(_ card: Card, _ args: JSON, origin: RequestOrigin) throws -> JSON {
+  private func answerGroupMessage(_ card: Card, _ args: JSON) throws -> JSON {
     guard let message = card.send else { throw APIError("card \(card.id) has no project message") }
-    if case .remote(let key) = origin,
-      let off = message.targets.first(where: { entries[$0.id]?.session.siteKey != key })
-    {
-      throw APIError("card \(card.id) sends to \(off.name), which is not on \(key.host)")
-    }
     switch args["behavior"]?.string {
     case "allow": return try decideGroupMessage(card, message, send: true)
     case "deny": return try decideGroupMessage(card, message, send: false)

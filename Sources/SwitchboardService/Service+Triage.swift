@@ -2,19 +2,16 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
-  /// `caller` sent the request. A `choose` that answers a card whose kind `needsUser` passes it on, so the answer
-  /// checks the sender of the click as `sb allow` does.
+  /// `caller` sent the request. A `choose` passes it on with `origin`, so the request that the option makes checks
+  /// the sender of the click as that request's own command does.
   func triageRequest(_ request: Request, origin: RequestOrigin, caller: Caller) throws -> Response {
     let args = request.args
     switch request.op {
     case "triage":
       return .success(try queue.sync { try JSON(encoding: Triage.order(summaries())) })
     case "choose":
-      let (chosen, needsUser) = try queue.sync {
-        let chosen = try chooseRequest(args)
-        return (chosen, chosen.op == "answer" && (try? chosenCard(chosen.args))?.kind.needsUser == true)
-      }
-      return handle(chosen, caller: needsUser ? caller : .inProcess)
+      let chosen = try queue.sync { try chooseRequest(args) }
+      return handle(chosen, origin: origin, caller: caller)
     case "summary-set":
       return .success(
         try queue.sync {

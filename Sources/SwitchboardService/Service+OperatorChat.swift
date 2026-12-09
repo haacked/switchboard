@@ -78,7 +78,7 @@ extension Service {
   }
 
   static var operatorChatSendRefusal: String {
-    "only the user writes to the Operator chat. To hand standing work to the background session, send it to "
-      + "\(Manager.operatorName): sb send \(Manager.operatorName) \"<text>\""
+    "only the user writes to the Operator chat, from the Switchboard app. To hand standing work to the background "
+      + "session, send it to \(Manager.operatorName): sb send \(Manager.operatorName) \"<text>\""
   }
 }

@@ -2,7 +2,7 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
-  /// Runs a group request. `fromApp` is `isApp`'s answer for the request's client. A description or link that a
+  /// Runs a group request. `fromApp` is true when `sender` found the app. A description or link that a
   /// client other than the app writes waits for the user's approval in the app.
   func groupRequest(_ op: String, _ args: JSON, fromApp: Bool) throws -> JSON {
     switch op {
@@ -105,7 +105,7 @@ extension Service {
         guard by == .you || link.by == .claude else {
           throw APIError(
             "Only you can remove a link you added, and a command that runs inside a session counts as Claude's. "
-              + "Ask the user to run sb project link rm from a terminal outside the sessions")
+              + "Ask the user to remove it from the project's Links in the Switchboard app")
         }
         _ = group.removeLink(id: linkId)
       }
@@ -440,11 +440,17 @@ extension Service {
   /// confirmed send names the targets that the user confirmed. It refuses
   /// when the group's targets changed since then. A confirmed request with
   /// `from` comes from inside Claude, so it opens a card that lists the
-  /// current targets for the user's decision, and sends nothing.
+  /// current targets for the user's decision, and sends nothing. A confirmed
+  /// request that the user didn't send and that names no `from` is refused,
+  /// because the card needs the session that asks.
   private func sendGroup(_ args: JSON) throws -> GroupSend {
     let id = try lookupGroup(args)
     guard let text = args["text"]?.string, !text.isEmpty else { throw APIError("send needs text") }
     let from = args["from"]?.string
+    if args["confirmed"]?.bool == true, from == nil, !Self.isUser(args) {
+      throw APIError(
+        "sbd can't tell which session sent the project message, so only you can send it, from the Switchboard app")
+    }
     let targets = members(id).filter { $0.runsClaude && $0.id != from }
     let list = targets.map { GroupSend.Target(id: $0.id, name: $0.name) }
     guard args["confirmed"]?.bool == true else { return GroupSend(group: id, targets: list, sent: false) }

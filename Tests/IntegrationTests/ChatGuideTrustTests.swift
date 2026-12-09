@@ -122,14 +122,14 @@ import Testing
     #expect(try guide(c) == Chat.guide)
   }
 
-  /// `sb manager end --new` on a project chat writes the guide for the chat that it starts in its place.
+  /// The app's end with `new` on a project chat writes the guide for the chat that it starts in its place.
   @Test func aChatStartedInPlaceOfAnEndedOneLeavesAClaudeDescriptionOut() throws {
     let sbd = try Instance(besideApp: true)
     try add(sbd, "Flags", description: Self.claudeText, by: .claude)
     let c = try described.liveChat(sbd, "Flags")
     try "stale \(Self.claudeText)".write(toFile: "\(c.cwd)/CLAUDE.md", atomically: true, encoding: .utf8)
 
-    let answer = try #require(JSON.parse(try sbd.sb("manager", "end", c.id, "--new", "--json")))
+    let answer = try sbd.appCall("manager-end", ["session": .string(c.id), "new": true])
     try #require(answer["started"]?["id"]?.string != nil, "\(answer.text)")
 
     #expect(try guide(c) == Chat.guide)

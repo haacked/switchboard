@@ -188,12 +188,8 @@ func sendGroup(_ a: Args, group: String) {
   if text.isEmpty { die("send needs text") }
   var args: [String: JSON] = ["group": .string(group), "text": .string(text)]
   if author == .claude {
-    guard let from = ProcessInfo.processInfo.environment["SB_SESSION_ID"] else {
-      die(
-        "SB_SESSION_ID is not set. Inside Claude, a message to a project waits for the user's decision in Switchboard. That works only in a session that Switchboard started. Ask the user to run sb send --project \(group) with the message in their own terminal."
-      )
-    }
-    args["from"] = .string(from)
+    // sbd replaces `from` with the session that it finds the client runs in, and drops it when it finds none.
+    if let from = ProcessInfo.processInfo.environment["SB_SESSION_ID"] { args["from"] = .string(from) }
     args["confirmed"] = true
     guard let card = resultUnlessJSON(a, "send-group", args, as: GroupSend.self) else { return }
     let list = card.targets.map { "  \($0.id)  \($0.name)".printable }.joined(separator: "\n")
@@ -211,6 +207,12 @@ func sendGroup(_ a: Args, group: String) {
   args["confirmed"] = true
   args["targets"] = .array(preview.targets.map { .string($0.id) })
   guard let sent = resultUnlessJSON(a, "send-group", args, as: GroupSend.self) else { return }
+  if let pending = sent.pending {
+    print(
+      "Nothing was sent. sbd counts a command in a session's pane as that session's, so Switchboard shows this message in the app, where you send or cancel it."
+    )
+    return print("Wait for the decision with: sb send --pending \(pending)")
+  }
   printDeliveries(sent)
 }
 

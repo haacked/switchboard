@@ -96,12 +96,12 @@ private struct MarkdownBlocksView: View {
         }
       }
       .padding(.leading, 6)
-    case .code(_, let text):
-      ScrollView(.horizontal) {
-        Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
+    case .code(let language, let text):
+      if MarkdownBlock.isMermaid(language) {
+        MermaidDiagramView(source: text)
+      } else {
+        MarkdownCodeBlock(text: text)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
     case .quote(let blocks, let alert, let source):
       MarkdownQuoteView(blocks: blocks, alert: alert, source: source)
     case .table(let header, let alignments, let rows):
@@ -372,5 +372,18 @@ struct QuoteBar: View {
 
   var body: some View {
     Rectangle().fill(color.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary.opacity(0.5))).frame(width: 3)
+  }
+}
+
+/// A code block's text in a monospaced font, which scrolls sideways instead of wrapping.
+struct MarkdownCodeBlock: View {
+  let text: String
+
+  var body: some View {
+    ScrollView(.horizontal) {
+      Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
   }
 }

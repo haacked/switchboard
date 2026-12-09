@@ -292,18 +292,6 @@ import Testing
     #expect(try inboxItem(sbd, op)?.source == .report)
   }
 
-  /// `from` alone marks an ack as Claude's, so sbd refuses it while a report is open.
-  @Test func anAckThatNamesOnlyASenderIsRefused() throws {
-    let sbd = try Instance()
-    let op = try idleOperator(sbd)
-    try reported(sbd, op)
-
-    let error = failure(sbd, "ack", ["session": .string(op.id), "from": "gone"])
-
-    #expect(error.contains("inside Claude Code"), Comment(rawValue: error))
-    #expect(try inboxItem(sbd, op)?.source == .report)
-  }
-
   /// A conversation's Claude can't answer the report for the user through `sb choose` on the conversation that owns it.
   @Test func sbChooseInsideClaudeOnAReportIsRefused() throws {
     let sbd = try Instance()
@@ -317,7 +305,7 @@ import Testing
     let r = try sbd.run(["choose", c.id, "\(reply + 1)", "--text", "yes"], env: inside(c.id))
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("inside Claude Code"), "\(r.stderr)")
+    #expect(r.stderr.contains("only you can send it, from the Switchboard app"), "\(r.stderr)")
     #expect(try sbd.count("sent", of: op.id) == sent)
     #expect(try inboxItem(sbd, c)?.source == .report)
   }
@@ -711,7 +699,7 @@ import Testing
     let refused = try sbd.run(["ack", "kid"], env: inside(c.id))
 
     #expect(refused.status != 0)
-    #expect(refused.stderr.contains("inside Claude Code"), "\(refused.stderr)")
+    #expect(refused.stderr.contains("only you can send it, from the Switchboard app"), "\(refused.stderr)")
     #expect(try inboxItem(sbd, kid)?.source == .report)
     #expect(try reports(sbd).map { $0["open"]?.bool } == [true])
   }

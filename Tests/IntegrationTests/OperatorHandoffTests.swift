@@ -322,20 +322,30 @@ import Testing
     #expect(try operators(sbd).map(\.id) == [op.id])
   }
 
-  /// How a command that names the conversation reaches sbd without Claude.
-  enum Typed: CaseIterable { case terminal, shellPane }
-
+  /// A wait that the app sets on a conversation stays there. A default `Instance` runs `sb` as the app.
   /// `DigestTests.aSessionWaitOnAChildResumesTheManagerOnce` runs the same command and expects the resume.
-  @Test(arguments: Typed.allCases) func aWaitThatTheUserTypesStaysOnTheConversation(_ how: Typed) throws {
+  @Test func aWaitFromTheAppStaysOnTheConversation() throws {
     let sbd = try Instance()
     let c = try conversation(sbd)
-    let env = how == .shellPane ? ["SB_SESSION_ID": c.id] : [:]
 
-    let answer = try decode(
-      SessionSummary.self, sbd.sb(["wait", "--json", c.id, "--kind", "date", "--until", "1h"], env: env))
+    let answer = try decode(SessionSummary.self, sbd.sb(["wait", "--json", c.id, "--kind", "date", "--until", "1h"]))
 
     try expectStays(sbd, on: c, answer: answer)
     #expect(try sbd.get(c.id).waits.map(\.by) == [.you])
+  }
+
+  /// A terminal may run a conversation's process that left its pane, so sbd takes its wait as Claude's and hands it
+  /// to the operator.
+  @Test func aWaitFromATerminalHandsOff() throws {
+    let sbd = try Instance(besideApp: true)
+    let c = try conversation(sbd)
+
+    let answer = try decode(SessionSummary.self, sbd.sb(["wait", "--json", c.id, "--kind", "date", "--until", "1h"]))
+
+    let op = try theOperator(sbd)
+    #expect(answer.id == op.id)
+    #expect(op.waits.map(\.handedFrom?.id) == [c.id], "\(op.waits)")
+    #expect(try sbd.get(c.id).waits.isEmpty)
   }
 
   // MARK: Waits that hand off (Risk 1)

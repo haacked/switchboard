@@ -248,7 +248,7 @@ extension Service {
       deliverPending(id, after: 0.5)
       return [
         "decision": "block",
-        "reason": .string(ManagerSkillGate.promptReason(skill: name, session: id)),
+        "reason": .string(ManagerSkillGate.promptReason(skill: name)),
       ]
     case .unchecked(let failure):
       recordSkillUnchecked(id, name, account: account, failure)

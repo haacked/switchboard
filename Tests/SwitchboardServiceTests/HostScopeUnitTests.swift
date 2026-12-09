@@ -544,8 +544,7 @@ extension Service {
 private let ownRequests: [(op: String, args: [String: JSON])] = [
   ("ping", [:]), ("get", ["session": "m1"]), ("reply", ["session": "m1"]), ("events", ["session": "m1"]),
   ("done", ["session": "m1", "done": true]), ("rename", ["session": "m1", "name": "renamed"]),
-  ("issue", ["session": "m1", "issue": "12"]), ("note", ["session": "m1", "text": "a note", "by": "you"]),
-  ("remove-note", ["session": "m1", "note": "n1"]), ("resolve-note", ["session": "m1", "note": "n1", "by": "you"]),
+  ("issue", ["session": "m1", "issue": "12"]), ("remove-note", ["session": "m1", "note": "n1"]),
   ("wait", ["session": "m1", "note": "later", "by": "claude"]), ("clear-wait", ["session": "m1"]),
   ("resolve-wait", ["session": "m1", "outcome": "it happened"]),
   ("summary-set", ["session": "m1", "card": ["summary": "a turn"]]),
@@ -553,7 +552,7 @@ private let ownRequests: [(op: String, args: [String: JSON])] = [
 
 /// The requests of the table that wait for the session's host first.
 private let ownHostRequests: [(op: String, args: [String: JSON])] = [
-  ("send", ["session": "m1", "text": "hello"]), ("answer", ["session": "m1", "behavior": "allow"]),
+  ("send", ["session": "m1", "text": "hello"]),
   ("stop", ["session": "m1"]), ("screen", ["session": "m1", "pane": "claude"]), ("terminals", ["session": "m1"]),
   ("shell", ["session": "m1", "open": false]), ("open", ["session": "m1"]),
   ("resume", ["session": "m1", "prompt": "go on"]),
@@ -668,22 +667,19 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
-  // MARK: A send card
+  // MARK: Cards
 
-  private static func sendCard(_ targets: [(id: String, name: String)]) -> JSON {
-    [
-      "group": "g", "groupName": "Flags", "text": "Rebase on main.",
-      "targets": .array(targets.map { ["id": .string($0.id), "name": .string($0.name)] }),
-      "expires": .number(Double(nowMs() + 3_600_000)),
-    ]
-  }
-
-  /// A `send` card's targets are sessions that the answer reaches, so each one must be on the host.
+  /// A host's request never counts as the user's, so it answers no card.
   @Test(.timeLimit(.minutes(2)), arguments: ["allow", "deny"])
-  func anAnswerToASendCardWithATargetOffTheHostFailsAndSendsNothing(behavior: String) throws {
+  func anAnswerFromTheHostIsRefusedAndChangesNothing(behavior: String) throws {
     try withReadySessions { service, _, _ in
       let card = service.queue.sync {
-        service.record("m1", "send_pending", Self.sendCard([("m2", "m2"), ("l1", "local")]))
+        service.record(
+          "m1", "send_pending",
+          [
+            "group": "g", "groupName": "Flags", "text": "Rebase on main.", "targets": [["id": "m2", "name": "m2"]],
+            "expires": .number(Double(nowMs() + 3_600_000)),
+          ])
       }
       let before = try service.scopeState()
 
@@ -694,24 +690,38 @@ private func ids(_ answer: Response) -> [String] {
       settle(service)
 
       #expect(!answer.ok)
-      #expect(answer.error?.contains("not on mini") == true, "\(answer.error ?? "")")
+      #expect(answer.error?.contains("only you can answer") == true, "\(answer.error ?? "")")
       #expect(try service.scopeState() == before)
     }
   }
 
-  @Test(.timeLimit(.minutes(2)))
-  func anAnswerToASendCardWhoseTargetsAreAllOnTheHostIsTaken() throws {
-    try withReadySessions { service, _, _ in
-      let card = service.queue.sync { service.record("m1", "send_pending", Self.sendCard([("m2", "m2")])) }
+  // MARK: Notes
 
+  /// A host's request is never the user's, so its note records Claude whatever its `by` says.
+  @Test(.timeLimit(.minutes(1)))
+  func aNoteFromTheHostRecordsClaude() throws {
+    try withSessions { service in
       let answer = service.handleOnLargeStack(
-        Request(op: "answer", args: ["session": "m1", "card": .number(Double(card.id)), "behavior": "deny"]),
-        origin: .remote(.host("mini")))
+        Request(op: "note", args: ["session": "m1", "text": "a note", "by": "you"]), origin: .remote(.host("mini")))
       settle(service)
 
       #expect(answer.ok, "\(answer.error ?? "")")
-      let recorded = try service.logged()
-      #expect(recorded.contains { $0.session == "m1" && $0.kind == "send_decided" })
+      #expect(answer.result?["notes"]?.array?.compactMap { $0["by"]?.string } == ["claude"], "\(answer)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aResolveNoteFromTheHostIsRefusedAndChangesNothing() throws {
+    try withSessions { service in
+      let before = try service.scopeState()
+
+      let answer = service.handleOnLargeStack(
+        Request(op: "resolve-note", args: ["session": "m1", "note": "n1", "by": "you"]), origin: .remote(.host("mini")))
+      settle(service)
+
+      #expect(!answer.ok)
+      #expect(answer.error?.contains("Only you can resolve a to-do") == true, "\(answer.error ?? "")")
+      #expect(try service.scopeState() == before)
     }
   }
 

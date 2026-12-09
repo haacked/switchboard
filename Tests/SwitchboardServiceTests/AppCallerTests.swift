@@ -29,18 +29,46 @@ func ownAuditToken() throws -> audit_token_t {
 
 func tokenBytes(_ token: audit_token_t) -> [UInt8] { withUnsafeBytes(of: token) { Array($0) } }
 
-/// A code lookup that answers from a table keyed by the token's bytes. A token that the table lacks names no live
-/// process, as a token of a process that exited or exec'd does.
+extension Service {
+  /// Whether `sender` finds the app for a request of an op that it places.
+  func isApp(origin: RequestOrigin, caller: Caller) -> Bool {
+    (try? sender(of: "group-add", origin: origin, caller: caller)) == .app
+  }
+
+  /// The request's arguments as `attributed` sets them for the sender that `sender` finds for `caller`, or the
+  /// refusal that `attributed` gives. It runs off the state queue, as `route` runs them.
+  func attributedArgs(_ op: String, _ args: JSON, origin: RequestOrigin = .mac, caller: Caller) throws -> JSON {
+    try attributed(Request(op: op, args: args), by: try sender(of: op, origin: origin, caller: caller)).args
+  }
+
+  /// Points the code lookup at a new folder whose `Switchboard` the test process's token names, so the test process
+  /// outside every pane is the app. It returns the folder for the caller to remove.
+  func trustTestProcessAsTheApp() throws -> AppFolder {
+    let folder = try AppFolder()
+    appCode = FakeAppCode(appPath: folder.app, paths: [(try ownAuditToken(), folder.app)])
+    return folder
+  }
+}
+
+/// The test process as the app connects: its pid and its audit token.
+var testProcessAsApp: Caller { .client(pid: Int(getpid()), auditToken: try? ownAuditToken()) }
+
+/// A code lookup that answers from a table keyed by the token's bytes. A token that the table lacks has no code
+/// path, as a token of a process that exited or exec'd has none. Every token but those in `dead` names a live
+/// process.
 struct FakeAppCode: AppCodeLookup {
   let appPath: String
   let paths: [[UInt8]: String]
+  var dead: Set<[UInt8]> = []
 
-  init(appPath: String, paths: [(audit_token_t, String)]) {
+  init(appPath: String, paths: [(audit_token_t, String)], dead: [audit_token_t] = []) {
     self.appPath = appPath
     self.paths = Dictionary(paths.map { (tokenBytes($0.0), $0.1) }) { first, _ in first }
+    self.dead = Set(dead.map(tokenBytes))
   }
 
   func codePath(of token: audit_token_t) -> String? { paths[tokenBytes(token)] }
+  func isLive(_ token: audit_token_t) -> Bool { !dead.contains(tokenBytes(token)) }
 }
 
 /// A folder under /tmp that stands for the bundle's Contents/MacOS and its neighbors. /tmp is a symlink to
@@ -184,7 +212,29 @@ private func exitedPid() throws -> Int {
     service.appCode = FakeAppCode(appPath: folder.app, paths: [(token, folder.app)])
     try #require(service.buildSnapshot() == nil, "tmux lists the panes")
 
-    #expect(!service.isApp(origin: .mac, caller: me(token)))
+    let refusal = #expect(throws: APIError.self) {
+      try service.sender(of: "group-add", origin: .mac, caller: me(token))
+    }
+    #expect(refusal?.description == Service.unreadPlaceRefusal)
+    let terminal = Caller.client(pid: myPid, auditToken: nil)
+    #expect(try service.sender(of: "group-add", origin: .mac, caller: terminal) == .unverified)
+  }
+
+  /// sbd can read a pid's parents only while they run. A parent that exits between two reads ends the walk early,
+  /// and the client could then be below a pane that the walk never reached. The app is refused with a retry, and
+  /// any other client is unverified.
+  @Test func anAncestryThatStopsBeforeLaunchdIsNotTheApp() throws {
+    try withAppCaller { service, _, token in
+      let cut: Set<Int> = [myPid, Int(getppid())]
+      try #require(!cut.contains(1))
+
+      let refusal = #expect(throws: APIError.self) {
+        try service.sender(of: "group-add", origin: .mac, caller: me(token)) { _ in cut }
+      }
+      #expect(refusal?.description == Service.unreadPlaceRefusal)
+      let terminal = Caller.client(pid: myPid, auditToken: nil)
+      #expect(try service.sender(of: "group-add", origin: .mac, caller: terminal) { _ in cut } == .unverified)
+    }
   }
 
   // MARK: The audit token

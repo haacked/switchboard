@@ -647,7 +647,7 @@ import Testing
       sbd, of: worker, topupArgs(op.id, files, every: "30m"), env: ["SB_SESSION_ID": c.id], name: "topup")
 
     #expect(r.status != 0, Comment(rawValue: r.stdout))
-    #expect(r.stderr.contains(WaitActionTests.refusal), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("but it runs inside worker"), Comment(rawValue: r.stderr))
     #expect(try sbd.get(op.id).schedules == nil)
   }
 

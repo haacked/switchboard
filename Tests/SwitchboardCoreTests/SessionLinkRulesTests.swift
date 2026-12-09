@@ -447,7 +447,6 @@ struct RemoveCase: Sendable, CustomTestStringConvertible {
     let message = refusal { _ = try s.addLink(url: url, title: nil, by: .claude, found: [f], now: now) } ?? "no error"
 
     #expect(message.contains("The user hid a link to this page"), "\(message)")
-    #expect(message.contains("sb link add"), "\(message)")
     #expect(s == before)
   }
 

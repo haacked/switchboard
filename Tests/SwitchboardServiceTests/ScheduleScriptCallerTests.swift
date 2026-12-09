@@ -20,8 +20,11 @@ private func script(_ id: String) throws -> Schedule {
 }
 
 /// A service whose entries hold one session of each kind. It never loads, so it starts no tmux server and no claude.
+/// Its code lookup maps the test process's own token to the app beside sbd, so `me` outside every pane is the app.
 private func withSessions(_ body: (Service) throws -> Void) throws {
   try withService { service, _ in
+    let folder = try service.trustTestProcessAsTheApp()
+    defer { folder.remove() }
     service.queue.sync {
       for (id, kind) in [
         (manager, SessionKind.manager), (otherManager, .manager), (work, .work), (chat, .chat),
@@ -37,7 +40,17 @@ private func withSessions(_ body: (Service) throws -> Void) throws {
 }
 
 private var myPid: Int { Int(getpid()) }
-private var me: Caller { .client(pid: myPid) }
+private var me: Caller { testProcessAsApp }
+/// The test process as a terminal's `sb` connects: sbd reads no audit token, so it can't be the app.
+private var terminal: Caller { .client(pid: myPid) }
+
+/// What `scriptAuthority` decides for a `schedule` request after `route` attributes it.
+private func authority(_ service: Service, _ args: JSON, origin: RequestOrigin = .mac, caller: Caller) throws
+  -> Service.ScriptAuthority
+{
+  let attributed = try service.attributedArgs("schedule", args, origin: origin, caller: caller)
+  return try service.queue.sync { try service.scriptAuthority(attributed, origin: origin, caller: caller) }
+}
 
 /// The test process's start time, as `ProcessTable` reads it.
 private func myStart() throws -> Int64 {
@@ -80,12 +93,10 @@ private enum Outcome: Equatable, CustomStringConvertible {
 private func classify(
   _ service: Service, _ args: JSON, origin: RequestOrigin = .mac, caller: Caller
 ) -> Outcome {
-  service.queue.sync {
-    do {
-      return .authority("\(try service.scriptAuthority(args, origin: origin, caller: caller))")
-    } catch {
-      return .refused("\(error)")
-    }
+  do {
+    return .authority("\(try authority(service, args, origin: origin, caller: caller))")
+  } catch {
+    return .refused("\(error)")
   }
 }
 
@@ -97,18 +108,27 @@ private func classify(
 
   @Test func anInProcessCallerIsSbd() throws {
     try withSessions { service in
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: .inProcess) }
+      let result = try? authority(service, args(), origin: .mac, caller: .inProcess)
 
       #expect(result == .sbd)
     }
   }
 
-  /// A terminal outside Switchboard: no claimed caller, no group, and no pane in the ancestry.
-  @Test func aClientOutsideEveryPaneWithNoCallerIsTheUser() throws {
+  /// The app: no claimed caller, no group, and no pane in the ancestry.
+  @Test func theAppOutsideEveryPaneIsTheUser() throws {
     try withSessions { service in
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: me) }
+      let result = try? authority(service, args(), origin: .mac, caller: me)
 
       #expect(result == .user)
+    }
+  }
+
+  /// Issue 662: a terminal outside every pane may be a session's process that left its pane, so it is not the user.
+  @Test func aTerminalOutsideEveryPaneIsRefused() throws {
+    try withSessions { service in
+      let outcome = classify(service, args(), caller: terminal)
+
+      #expect(outcome.refused, "\(outcome)")
     }
   }
 
@@ -117,9 +137,7 @@ private func classify(
     try withSessions { service in
       placeMe(service, in: manager, pane: pane)
 
-      let result = service.queue.sync {
-        try? service.scriptAuthority(args(caller: manager), origin: .mac, caller: me)
-      }
+      let result = try? authority(service, args(caller: manager), caller: me)
 
       #expect(result == .manager(manager))
     }
@@ -130,7 +148,7 @@ private func classify(
     try withSessions { service in
       placeMe(service, in: manager)
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: me) }
+      let result = try? authority(service, args(), origin: .mac, caller: me)
 
       #expect(result == .manager(manager))
     }
@@ -143,7 +161,7 @@ private func classify(
     try withSessions { service in
       placeMe(service, in: work, pane: pane)
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(caller: work), origin: .mac, caller: me) }
+      let result = try? authority(service, args(caller: work), origin: .mac, caller: me)
 
       #expect(result == .propose(work))
     }
@@ -154,9 +172,7 @@ private func classify(
     try withSessions { service in
       placeMe(service, in: chat)
 
-      let result = service.queue.sync {
-        try? service.scriptAuthority(args(caller: chat, group: "Flags"), origin: .mac, caller: me)
-      }
+      let result = try? authority(service, args(caller: chat, group: "Flags"), caller: me)
 
       #expect(result == .propose(chat))
     }
@@ -170,9 +186,7 @@ private func classify(
     try withSessions { service in
       if let inside { placeMe(service, in: inside) }
 
-      let result = service.queue.sync {
-        try? service.scriptAuthority(args(caller: inside, group: "Flags"), origin: .mac, caller: me)
-      }
+      let result = try? authority(service, args(caller: inside, group: "Flags"), caller: me)
 
       #expect(result != .user && result != .sbd, "\(String(describing: result))")
       #expect(result != .manager(manager) && result != .manager(otherManager), "\(String(describing: result))")
@@ -191,12 +205,12 @@ private func classify(
     }
   }
 
-  /// A request that claims a caller is never the user. Outside every pane, the ancestry doesn't place it in the
+  /// A terminal's claim of a caller is never the user, and outside every pane the ancestry doesn't place it in the
   /// claimed session either.
   @Test(arguments: [manager, work, chat, "zzzzz"])
-  func aClaimedCallerFromOutsideEveryPaneIsRefused(_ claimed: String) throws {
+  func aClaimedCallerFromATerminalOutsideEveryPaneIsRefused(_ claimed: String) throws {
     try withSessions { service in
-      let outcome = classify(service, args(caller: claimed), caller: me)
+      let outcome = classify(service, args(caller: claimed), caller: terminal)
 
       #expect(outcome.refused, "\(outcome)")
     }
@@ -222,9 +236,7 @@ private func classify(
           pid: Int(getppid()), dead: false, clients: 0)
       }
 
-      let result = service.queue.sync {
-        try? service.scriptAuthority(args(caller: manager), origin: .mac, caller: me)
-      }
+      let result = try? authority(service, args(caller: manager), caller: me)
 
       #expect(result != .user && result != .sbd, "\(String(describing: result))")
       #expect(result != .manager(manager) && result != .manager(otherManager), "\(String(describing: result))")
@@ -245,7 +257,7 @@ private func classify(
   @Test(arguments: [nil, 0, Int(Int32.max)] as [Int?])
   func aClientWhosePidCantBeReadIsRefused(_ pid: Int?) throws {
     try withSessions { service in
-      let outcome = classify(service, args(), caller: .client(pid: pid))
+      let outcome = classify(service, args(), caller: .client(pid: pid, auditToken: try ownAuditToken()))
 
       #expect(outcome.refused, "\(outcome)")
     }
@@ -274,40 +286,7 @@ private func classify(
           pid: myPid, dead: true, clients: 0)
       }
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: me) }
-
-      #expect(result == .user)
-    }
-  }
-
-  // MARK: Ancestry that stops before pid 1
-
-  /// sbd can read a pid's parents only while they run. A parent that exits between two reads ends the walk early,
-  /// and the client could then be below a pane that the walk never reached.
-  @Test func anAncestryThatStopsBeforeLaunchdIsRefused() throws {
-    try withSessions { service in
-      let cut: Set<Int> = [myPid, Int(getppid())]
-      try #require(!cut.contains(1))
-
-      let outcome = service.queue.sync { () -> Outcome in
-        do {
-          return .authority("\(try service.scriptAuthority(args(), origin: .mac, ancestry: cut))")
-        } catch {
-          return .refused("\(error)")
-        }
-      }
-
-      #expect(outcome.refused, "\(outcome)")
-    }
-  }
-
-  /// The control for the test above: the same entry point with the whole ancestry is the user.
-  @Test func aWholeAncestryThroughTheSameEntryPointIsTheUser() throws {
-    try withSessions { service in
-      let whole = try #require(Processes.ancestors(of: myPid))
-      try #require(whole.contains(1))
-
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, ancestry: whole) }
+      let result = try? authority(service, args(), origin: .mac, caller: me)
 
       #expect(result == .user)
     }
@@ -331,7 +310,7 @@ private func classify(
     try withSessions { service in
       try runInFlight(service, of: work, start: try myStart())
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: me) }
+      let result = try? authority(service, args(), origin: .mac, caller: me)
 
       #expect(result == .propose(work))
     }
@@ -341,7 +320,7 @@ private func classify(
     try withSessions { service in
       try runInFlight(service, of: work, start: try myStart())
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(caller: work), origin: .mac, caller: me) }
+      let result = try? authority(service, args(caller: work), origin: .mac, caller: me)
 
       #expect(result == .propose(work))
     }
@@ -352,9 +331,7 @@ private func classify(
     try withSessions { service in
       try runInFlight(service, of: manager, start: try myStart())
 
-      let result = service.queue.sync {
-        try? service.scriptAuthority(args(caller: claimed), origin: .mac, caller: me)
-      }
+      let result = try? authority(service, args(caller: claimed), caller: me)
 
       #expect(result == .manager(manager))
     }
@@ -365,7 +342,7 @@ private func classify(
     try withSessions { service in
       try runInFlight(service, of: theOperator, start: try myStart() - 1_000_000)
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: me) }
+      let result = try? authority(service, args(), origin: .mac, caller: me)
 
       #expect(result == .user)
     }
@@ -376,7 +353,7 @@ private func classify(
     try withSessions { service in
       try runInFlight(service, of: work, start: 0)
 
-      let result = service.queue.sync { try? service.scriptAuthority(args(), origin: .mac, caller: me) }
+      let result = try? authority(service, args(), origin: .mac, caller: me)
 
       #expect(result == .propose(work))
     }
@@ -398,6 +375,8 @@ private func classify(
 /// A service whose entries and store hold one session of each kind, with a second work session `w2`.
 private func withStoredSessions(_ body: (Service) throws -> Void) throws {
   try withService { service, _ in
+    let folder = try service.trustTestProcessAsTheApp()
+    defer { folder.remove() }
     for (id, kind) in [
       (manager, SessionKind.manager), (otherManager, .manager), (work, .work), ("w2", .work), (chat, .chat),
       (theOperator, .operator),
@@ -427,9 +406,9 @@ private func proposalData(_ command: String = "git fetch", target: String = work
 }
 
 extension ScheduleScriptCallerTests {
-  /// Decision 29 and Risk 1: only the user, from outside every session, approves a `script` card. `answer` runs the
-  /// same `scriptAuthority` as an add and requires `.user`. The pane rows of the installed snapshot place the test
-  /// process, so no shape needs a live pane. IntegrationTests/ScriptProposalTests runs the shapes with real panes.
+  /// Decision 29 and issue 662: only the app approves a `script` card. Each request runs through `sender` and
+  /// `attributed` as `route` runs it. The pane rows of the installed snapshot place the test process, so no shape
+  /// needs a live pane. IntegrationTests/ScriptProposalTests runs the shapes with real panes.
   @Suite struct Approval {
     /// Opens a `script` card on `work` and returns its id.
     private func openCard(_ service: Service, _ command: String = "git fetch", target: String = work) -> Int64 {
@@ -447,14 +426,15 @@ extension ScheduleScriptCallerTests {
       return .object(a)
     }
 
-    /// The answer's result, or the text of its refusal.
+    /// The answer's result after `route` attributes it, or the text of its refusal.
     private func answer(_ service: Service, _ args: JSON, origin: RequestOrigin = .mac, caller: Caller) -> Outcome {
-      service.queue.sync {
-        do {
-          return .authority((try service.answer(args, origin: origin, caller: caller)).text)
-        } catch {
-          return .refused("\(error)")
+      do {
+        let attributed = try service.attributedArgs("answer", args, origin: origin, caller: caller)
+        return try service.queue.sync {
+          .authority((try service.answer(attributed, origin: origin, caller: caller)).text)
         }
+      } catch {
+        return .refused("\(error)")
       }
     }
 
@@ -485,15 +465,7 @@ extension ScheduleScriptCallerTests {
     /// The app runs outside every session and sends no caller, so its add of a script stores directly.
     @Test func theAppsScheduleRequestForAScriptIsTheUser() throws {
       try withStoredSessions { service in
-        let result = service.queue.sync { try? service.scriptAuthority(appScriptArgs(), origin: .mac, caller: me) }
-
-        #expect(result == .user)
-      }
-    }
-
-    @Test func theAppsAnswerToAScriptCardIsTheUser() throws {
-      try withStoredSessions { service in
-        let result = service.queue.sync { try? service.scriptAuthority(answerArgs(13), origin: .mac, caller: me) }
+        let result = try? authority(service, appScriptArgs(), origin: .mac, caller: me)
 
         #expect(result == .user)
       }
@@ -501,7 +473,7 @@ extension ScheduleScriptCallerTests {
 
     // MARK: Allow
 
-    @Test func anAllowFromOutsideEverySessionStoresTheCardsValues() throws {
+    @Test func anAllowFromTheAppStoresTheCardsValues() throws {
       try withStoredSessions { service in
         let card = openCard(service, "git fetch --prune")
 
@@ -547,7 +519,7 @@ extension ScheduleScriptCallerTests {
 
     // MARK: Allows that never store
 
-    /// A request that claims a caller is never the user, wherever it runs.
+    /// A request that claims a caller is never the user, even from the app.
     @Test(arguments: [work, manager, "zzzzz"])
     func anAllowThatClaimsACallerIsRefused(_ claimed: String) throws {
       try withStoredSessions { service in
@@ -557,37 +529,53 @@ extension ScheduleScriptCallerTests {
       }
     }
 
-    /// The session unset CLAUDECODE and SB_SESSION_ID, so only its pane places the client.
-    @Test(arguments: [Pane.claude, .shell])
-    func anAllowFromTheProposersPaneIsRefused(_ pane: Pane) throws {
+    /// Issue 662: a terminal outside every pane may be the proposer's process that left its pane.
+    @Test func anAllowFromATerminalOutsideEveryPaneIsRefused() throws {
       try withStoredSessions { service in
         let card = openCard(service)
-        placeMe(service, in: work, pane: pane)
+
+        try expectRefused(answer(service, answerArgs(card), caller: terminal), service, card: card)
+      }
+    }
+
+    /// The session unset CLAUDECODE and SB_SESSION_ID, so only its pane places the client. A shell pane counts as its
+    /// session, because Claude can type into it with `tmux send-keys`.
+    @Test(arguments: [work, manager, chat, theOperator], [Pane.claude, .shell])
+    func anAllowFromAnySessionsPaneIsRefused(_ id: String, _ pane: Pane) throws {
+      try withStoredSessions { service in
+        let card = openCard(service)
+        placeMe(service, in: id, pane: pane)
 
         try expectRefused(answer(service, answerArgs(card), caller: me), service, card: card)
+      }
+    }
+
+    /// tmux keeps a dead pane's last pid, which no longer names its program, so the app in it is outside every pane.
+    @Test func anAllowFromTheAppWhosePidADeadPaneKeepsStores() throws {
+      try withStoredSessions { service in
+        let card = openCard(service)
+        service.queue.sync {
+          service.mac.snapshot.panes[service.paneName(work, .claude)] = PaneRow(pid: myPid, dead: true, clients: 0)
+        }
+
+        let outcome = answer(service, answerArgs(card), caller: me)
+
+        #expect(!outcome.refused, "\(outcome)")
+        #expect(scripts(service).count == 1)
       }
     }
 
     /// Decision 29: a Manager conversation may add a script itself, but only the user approves a card.
-    @Test(arguments: [nil, manager] as [String?])
-    func anAllowFromAManagerConversationsPaneIsRefused(_ claimed: String?) throws {
+    @Test func anAllowFromAManagerConversationThatNamesItselfIsRefused() throws {
       try withStoredSessions { service in
         let card = openCard(service)
         placeMe(service, in: manager)
 
-        try expectRefused(answer(service, answerArgs(card, caller: claimed), caller: me), service, card: card)
+        try expectRefused(answer(service, answerArgs(card, caller: manager), caller: me), service, card: card)
       }
     }
 
-    @Test func anAllowFromAnotherSessionsPaneIsRefused() throws {
-      try withStoredSessions { service in
-        let card = openCard(service)
-        placeMe(service, in: theOperator)
-
-        try expectRefused(answer(service, answerArgs(card), caller: me), service, card: card)
-      }
-    }
-
+    /// A project chat's scoped MCP server sends `group` from the chat's pane.
     @Test func anAllowWithAGroupScopeIsRefused() throws {
       try withStoredSessions { service in
         let card = openCard(service)
@@ -620,7 +608,9 @@ extension ScheduleScriptCallerTests {
       try withStoredSessions { service in
         let card = openCard(service)
 
-        try expectRefused(answer(service, answerArgs(card), caller: .client(pid: pid)), service, card: card)
+        try expectRefused(
+          answer(service, answerArgs(card), caller: .client(pid: pid, auditToken: try ownAuditToken())), service,
+          card: card)
       }
     }
 
@@ -680,11 +670,9 @@ extension ScheduleScriptCallerTests {
 
     // MARK: Deny
 
-    /// A deny stores nothing, so it keeps the rules of the other cards, which check no caller in sbd.
-    @Test func aDenyFromTheProposersPaneClosesTheCardAndStoresNothing() throws {
+    @Test func aDenyFromTheAppClosesTheCardAndStoresNothing() throws {
       try withStoredSessions { service throws in
         let card = openCard(service)
-        placeMe(service, in: work)
 
         let outcome = answer(service, answerArgs(card, allow: false), caller: me)
 
@@ -692,6 +680,16 @@ extension ScheduleScriptCallerTests {
         #expect(openCards(service).isEmpty)
         #expect(scripts(service).isEmpty)
         #expect(try decisions(service) == ["denied"])
+      }
+    }
+
+    /// Issue 661: a deny answers for the user too, so the proposer can't close its card unseen.
+    @Test func aDenyFromTheProposersPaneIsRefused() throws {
+      try withStoredSessions { service throws in
+        let card = openCard(service)
+        placeMe(service, in: work)
+
+        try expectRefused(answer(service, answerArgs(card, allow: false), caller: me), service, card: card)
       }
     }
   }
@@ -787,127 +785,52 @@ extension ScheduleScriptCallerTests {
   }
 }
 
-extension ScheduleScriptCallerTests {
-  /// Stage 1 of the resume-failure plan: every card kind whose `needsUser` is true is decided only by the user, from
-  /// a terminal outside every session pane and not from a host. `requireUser` is that one check. The `Approval` suite
-  /// runs the same shapes through `answer`.
-  @Suite struct RequireUser {
-    private func answerArgs(caller claimed: String? = nil, group: String? = nil) -> JSON {
-      var a: [String: JSON] = ["session": .string(work), "card": 13, "behavior": "allow"]
-      if let claimed { a["caller"] = .string(claimed) }
-      if let group { a["group"] = .string(group) }
-      return .object(a)
-    }
+// MARK: - A pane's client whose place sbd can't confirm
 
-    private func check(
-      _ service: Service, _ args: JSON, origin: RequestOrigin = .mac, caller: Caller
-    ) -> Outcome {
+@Suite struct UnconfirmedPlaceTests {
+  /// A connection outlives the process that opened it when that process passes it on, and the OS can then give the
+  /// pid to a process in a session's pane. The token from the connect no longer names a live process, so the pid's
+  /// parents don't place the client.
+  @Test(arguments: [false, true])
+  func aClientWhoseTokenNamesNoLiveProcessIsNotTheSession(_ dead: Bool) throws {
+    try withSessions { service in
+      placeMe(service, in: work)
+      service.appCode = FakeAppCode(appPath: "/nonexistent", paths: [], dead: dead ? [try ownAuditToken()] : [])
+
+      let sender = try service.sender(of: "send", origin: .mac, caller: me)
+
+      #expect(sender == (dead ? .unverified : .session(work)))
+    }
+  }
+
+  /// A client with no audit token can't show that its pid still names the process that connected.
+  @Test func aClientWithNoTokenIsNotTheSession() throws {
+    try withSessions { service in
+      placeMe(service, in: work)
+
+      let sender = try service.sender(of: "send", origin: .mac, caller: terminal)
+
+      #expect(sender == .unverified)
+    }
+  }
+
+  /// A program in a pane can open a second window in the pane's tmux session. A client in that window is that
+  /// session, and a removal of the session refuses it as it refuses a client in the pane.
+  @Test(arguments: [Pane.claude, .shell])
+  func aClientInASecondWindowOfAPaneIsTheSession(_ pane: Pane) throws {
+    try withSessions { service in
       service.queue.sync {
-        do {
-          try service.requireUser(args, origin: origin, caller: caller)
-          return .authority("user")
-        } catch {
-          return .refused("\(error)")
-        }
+        service.mac.snapshot.panes[service.paneName(work, pane)] = PaneRow(
+          pid: unrelatedPane, dead: false, clients: 0, others: [myPid])
       }
-    }
 
-    @Test func aClientOutsideEveryPaneIsTheUser() throws {
-      try withSessions { service in
-        #expect(check(service, answerArgs(), caller: me) == .authority("user"))
+      let sender = try service.sender(of: "send", origin: .mac, caller: me)
+      let refusal = service.queue.sync {
+        service.insideRefusal(work, try? Caller.client(pid: myPid).ancestry(command: "sb rm"), command: "sb rm")
       }
-    }
 
-    /// A dead pane keeps its last pid, which no longer names its program.
-    @Test func aClientWhosePaneIsDeadIsTheUser() throws {
-      try withSessions { service in
-        service.queue.sync {
-          service.mac.snapshot.panes[service.paneName(work, .claude)] = PaneRow(pid: myPid, dead: true, clients: 0)
-        }
-
-        #expect(check(service, answerArgs(), caller: me) == .authority("user"))
-      }
-    }
-
-    @Test(arguments: [Caller.inProcess, .client(pid: Int(getpid()))])
-    func aRemoteHostIsRefused(_ caller: Caller) throws {
-      try withSessions { service in
-        let outcome = check(service, answerArgs(), origin: .remote(.host("mini")), caller: caller)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    /// sbd's own code never decides for the user.
-    @Test func anInProcessCallerIsRefused() throws {
-      try withSessions { service in
-        let outcome = check(service, answerArgs(), caller: .inProcess)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    @Test(arguments: [work, manager, chat, theOperator])
-    func aClientInASessionsClaudePaneIsRefused(_ id: String) throws {
-      try withSessions { service in
-        placeMe(service, in: id, pane: .claude)
-
-        let outcome = check(service, answerArgs(), caller: me)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    /// Claude can type into the shell pane with `tmux send-keys`.
-    @Test(arguments: [work, manager, chat, theOperator])
-    func aClientInASessionsShellPaneIsRefused(_ id: String) throws {
-      try withSessions { service in
-        placeMe(service, in: id, pane: .shell)
-
-        let outcome = check(service, answerArgs(), caller: me)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    @Test func aClientBelowTheTmuxServerInNoPaneIsRefused() throws {
-      try withSessions { service in
-        service.queue.sync {
-          service.mac.snapshot.panes["opened-by-a-session"] = PaneRow(
-            pid: unrelatedPane, dead: false, clients: 0, server: Int(getppid()))
-        }
-
-        let outcome = check(service, answerArgs(), caller: me)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    @Test(arguments: [nil, 0, Int(Int32.max)] as [Int?])
-    func aClientWhosePidCantBeReadIsRefused(_ pid: Int?) throws {
-      try withSessions { service in
-        let outcome = check(service, answerArgs(), caller: .client(pid: pid))
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    /// A request that claims a caller is never the user, wherever it runs.
-    @Test(arguments: [work, manager, "zzzzz"])
-    func aRequestThatClaimsACallerIsRefused(_ claimed: String) throws {
-      try withSessions { service in
-        let outcome = check(service, answerArgs(caller: claimed), caller: me)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
-    }
-
-    @Test func aRequestWithAGroupScopeIsRefused() throws {
-      try withSessions { service in
-        let outcome = check(service, answerArgs(group: "Flags"), caller: me)
-
-        #expect(outcome.refused, "\(outcome)")
-      }
+      #expect(sender == .session(work))
+      #expect(refusal != nil)
     }
   }
 }

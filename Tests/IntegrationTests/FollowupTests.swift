@@ -40,6 +40,21 @@ final class Outcome<T>: @unchecked Sendable {
 }
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct FollowupTests {
+  /// A follow-up that a Claude Code adds keeps its prompt's author and the session that asked, so its start records
+  /// the prompt as Claude's.
+  @Test(arguments: [true, false])
+  func aFollowupKeepsItsPromptsAuthor(_ fromClaude: Bool) throws {
+    let sbd = try Instance()
+    let parent = try sbd.new(name: "parent")
+    var args: [String: JSON] = ["prompt": "Fix the cache.", "repository": "acme/widgets"]
+    if fromClaude { args.merge(["insideClaude": true, "caller": .string(parent.id)]) { $1 } }
+
+    let f = try add(sbd, args)
+
+    #expect(f.followup?.by == (fromClaude ? .claude : nil))
+    #expect(f.followup?.from == (fromClaude ? parent.id : nil))
+  }
+
   @Test func addsListsAndRemovesAFollowupThatNeverRuns() throws {
     let sbd = try Instance()
     let parent = try sbd.new(name: "parent")

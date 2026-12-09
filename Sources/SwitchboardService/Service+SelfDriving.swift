@@ -37,9 +37,9 @@ extension Service {
   }
 
   /// The requests that wait on PostHog. They run off the state queue.
-  func selfDrivingWorkRequest(_ op: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
+  func selfDrivingWorkRequest(_ op: String, _ args: JSON, caller: Caller) throws -> JSON {
     if op == "selfdriving-start", args["takeoverClaimId"]?.string != nil {
-      try requireUserTakeover(args, origin: origin, caller: caller)
+      try requireUserTakeover(args, caller: caller)
     }
     let poller = try requireSelfDriving()
     switch op {
@@ -66,28 +66,11 @@ extension Service {
     }
   }
 
-  /// Throws unless the user sent the takeover, as `requireUser` decides: the app, or `sb` in a terminal outside
-  /// every session pane. PostHog tells the holder about a takeover, so neither a session nor sbd's own code sends one.
-  /// The check leaves out `group`, because here it names the new session's project and not a project chat's scope.
-  /// Without a fresh read of the panes, sbd can't tell a session's pane from a terminal, so it refuses.
-  private func requireUserTakeover(_ args: JSON, origin: RequestOrigin, caller: Caller) throws {
-    var checked = args.object ?? [:]
-    checked["group"] = nil
-    let fresh = buildSnapshot()
-    try queue.sync {
-      guard let fresh else {
-        throw APIError(
-          "only you can take over a report's claim, and sbd can't read tmux's panes to tell whether the request comes from a session, so it took nothing over. Try again"
-        )
-      }
-      install(fresh)
-      do {
-        try requireUser(.object(checked), origin: origin, caller: caller)
-      } catch {
-        throw APIError(
-          "only you can take over a report's claim, from the app or from sb in a terminal outside Switchboard, so sbd took nothing over"
-        )
-      }
+  /// Throws unless the app sent the takeover. PostHog tells the holder about a takeover, so neither a session nor
+  /// sbd's own code sends one.
+  private func requireUserTakeover(_ args: JSON, caller: Caller) throws {
+    guard case .client = caller, Self.isUser(args) else {
+      throw APIError("only you can take over a report's claim, from the Switchboard app, so sbd took nothing over")
     }
   }
 

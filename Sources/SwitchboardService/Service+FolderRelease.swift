@@ -41,7 +41,7 @@ public enum Caller: Sendable {
 extension Service {
   /// The pids of the session's `panes` that still run. It runs on the state queue.
   func livePanePids(_ id: String, panes: [Pane] = [.claude, .shell]) -> [Int] {
-    panes.compactMap { paneRow(id, $0) }.filter { !$0.dead }.map(\.pid).filter(Processes.isValidPid)
+    panes.compactMap { paneRow(id, $0) }.flatMap(\.livePids).filter(Processes.isValidPid)
   }
 
   /// Whether `ancestry` holds the pid of a live pane of `panes` of a session on this Mac. A session on a host never

@@ -883,8 +883,7 @@ extension Instance {
     let response = try parse(r)
     #expect(response["ok"]?.bool == false, "\(response)")
     let error = response["error"]?.string ?? ""
-    #expect(error.contains("`sb draft post` runs inside \(s.id)"), "\(response)")
-    #expect(error.contains("Posting needs your click"), "\(response)")
+    #expect(error.contains("only you can post a reply, from the Switchboard app"), "\(response)")
     #expect(sbd.posts().isEmpty, "\(sbd.ghCalls())")
     #expect(try sbd.postingEvents(s.id).isEmpty)
   }
@@ -912,8 +911,7 @@ extension Instance {
     let response = try parse(r)
     #expect(response["ok"]?.bool == false, "\(response)")
     let error = response["error"]?.string ?? ""
-    #expect(error.contains("`sb draft post` runs inside \(other.id)"), "\(response)")
-    #expect(error.contains("Posting needs your click"), "\(response)")
+    #expect(error.contains("only you can post a reply, from the Switchboard app"), "\(response)")
     #expect(sbd.posts().isEmpty, "\(sbd.ghCalls())")
     #expect(try sbd.postingEvents(s.id).isEmpty)
   }
@@ -946,8 +944,7 @@ extension Instance {
     let response = try parse(r)
     #expect(response["ok"]?.bool == false, "\(response)")
     let error = response["error"]?.string ?? ""
-    #expect(error.contains("`sb draft post` runs in sbd's tmux server"), "\(response)")
-    #expect(error.contains("Posting needs your click"), "\(response)")
+    #expect(error.contains("only you can post a reply, from the Switchboard app"), "\(response)")
     #expect(sbd.posts().isEmpty, "\(sbd.ghCalls())")
     #expect(try sbd.postingEvents(s.id).isEmpty)
   }

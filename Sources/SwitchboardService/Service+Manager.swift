@@ -8,7 +8,8 @@ extension Service {
   /// conversation, or without text opens it. With neither, it does the same
   /// for the most recent conversation, and starts one named "Manager" when
   /// none exists. The answer is the conversation's summary, with `delivery`
-  /// when it took text.
+  /// when it took text. `from` and `insideClaude` mark text that a Claude Code
+  /// sent. Only the user starts a conversation with a first prompt.
   func managerRequest(_ args: JSON) -> Response {
     do {
       try ensureManagerFolder()
@@ -19,19 +20,23 @@ extension Service {
           if let ref = args["session"]?.string, !ref.isEmpty { return try managerConversation(ref) }
           return mostRecentManager()
         }
-        if let id = found { return try openOrSend(id, text) }
+        if let id = found { return try openOrSend(id, text, sender: args) }
       }
       awaitMCPServers()
       // Another request can start a conversation while this one waits off the
       // queue, so the lookup runs again on it.
       let (id, created) = try queue.sync { () -> (String, SessionSummary?) in
         if !isNew, let id = mostRecentManager() { return (id, nil) }
+        if text != nil { try requireUser(args, Self.firstPromptRefusal) }
         let name = args["name"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        if let value = args["mcp"], value != .null, value != .array([]) {
+          try requireUser(args, Self.pickServersRefusal)
+        }
         let mcp = try newConversationServers(args["mcp"])
         let created = try createConversation(name: name ?? (isNew ? nil : Manager.name), prompt: text, mcp: mcp)
         return (created.id, created)
       }
-      guard let created else { return try openOrSend(id, text) }
+      guard let created else { return try openOrSend(id, text, sender: args) }
       return try createdAnswer(created, text: text, queued: queue.sync { entries[id]?.queuedSince != nil })
     } catch {
       return .failure("\(error)")
@@ -88,6 +93,10 @@ extension Service {
     syncOperatorItems()
     return summary(created.id)
   }
+
+  /// The refusal of a first prompt for a new conversation that the user didn't send.
+  static let firstPromptRefusal =
+    "only you can start a conversation with a first message, from the Switchboard app. Start it without one, then send it the message"
 
   /// The `operator` and `operator-chat` requests: sends `text` to the session of `kind`, the operator or the
   /// Operator chat, or without text opens it. It creates the session when none exists. The answer is the session's
@@ -365,10 +374,18 @@ extension Service {
     return out
   }
 
+  private static let askForServers =
+    "from the Switchboard app. A conversation can call the request_mcp_server tool instead"
+  static let addServersRefusal = "only you can add MCP servers to a conversation, \(askForServers)"
+  static let pickServersRefusal = "only you can pick a new conversation's MCP servers, \(askForServers)"
+
   /// The `manager-mcp` request: shows the MCP servers of a conversation or the operator, or
   /// changes them with `add`, `rm`, `all`, or `none`.
   func managerMCP(_ args: JSON) throws -> JSON {
     guard let ref = args["session"]?.string, !ref.isEmpty else { throw APIError("name a Manager conversation") }
+    if !(args["add"]?.array ?? []).isEmpty || args["all"]?.bool == true {
+      try requireUser(args, Self.addServersRefusal)
+    }
     let id = try resolveRef(
       ref, "Manager conversation",
       entries.values.map(\.session).filter(\.kind.runsInManagerFolder).map { ($0.id, $0.name) })
