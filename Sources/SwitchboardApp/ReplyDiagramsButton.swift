@@ -29,7 +29,11 @@ struct ReplyDiagramsButton: View {
   }
 
   /// SwiftUI asks for the body each time the model changes, so the diagrams of recent replies stay parsed.
-  private static let cache = NSCache<NSString, Sources>()
+  private static let cache: NSCache<NSString, Sources> = {
+    let cache = NSCache<NSString, Sources>()
+    cache.countLimit = 32
+    return cache
+  }()
 
   private static func sources(_ reply: String) -> [String] {
     if let found = cache.object(forKey: reply as NSString) { return found.list }

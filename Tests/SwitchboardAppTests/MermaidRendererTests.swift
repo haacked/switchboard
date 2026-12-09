@@ -111,9 +111,11 @@ private enum Render {
     .deletingLastPathComponent().deletingLastPathComponent()
   private static let vendored = repoRoot.appendingPathComponent("assets/mermaid")
 
+  /// The timeout leaves room for a cold start on a loaded machine. It stays under the 30 second deadline that
+  /// `Rendering` gives a result.
   private func renderer() throws -> MermaidRenderer {
     let script: URL = try #require(MermaidRenderer.scriptURL(environment: [:]))
-    return MermaidRenderer(script: script)
+    return MermaidRenderer(script: script, timeout: .seconds(20))
   }
 
   private func draw(_ source: String, dark: Bool = false, with renderer: MermaidRenderer) async -> Render {
@@ -252,8 +254,7 @@ private enum Render {
     #expect(await draw(MermaidFixtures.storage, with: renderer).endedWithoutAnImage)
   }
 
-  /// The spec gives a render 5 seconds. The deadline here leaves room for a loaded machine. One fake `render` waits
-  /// on a promise that never settles, and the other never returns.
+  /// One fake `render` waits on a promise that never settles, and the other never returns.
   @Test(arguments: [
     "window.mermaid = { initialize() {}, render() { return new Promise(() => {}); } };",
     "window.mermaid = { initialize() {}, render() { while (true) {} } };",
@@ -263,12 +264,50 @@ private enum Render {
     defer { try? FileManager.default.removeItem(at: folder) }
     let script = folder.appendingPathComponent("mermaid.min.js")
     try Data(text.utf8).write(to: script)
-    let renderer = MermaidRenderer(script: script)
+    let renderer = MermaidRenderer(script: script, timeout: .seconds(1))
 
     let result = await Rendering { await renderer.image(MermaidFixtures.storage, dark: false) }
       .result(within: .seconds(20))
 
     #expect(result.endedWithoutAnImage)
+  }
+
+  /// The fake `render` hangs on the source `hang` and draws a small square for any other source.
+  @Test(arguments: ["new Promise(() => {})", "(() => { while (true) {} })()"])
+  func aRenderAfterATimeoutStillDraws(hang: String) async throws {
+    let folder = try temp()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let script = folder.appendingPathComponent("mermaid.min.js")
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10'/></svg>"
+    let text = """
+      window.mermaid = { initialize() {}, render(id, source) {
+        return source === 'hang' ? \(hang) : Promise.resolve({svg: "\(svg)"});
+      } };
+      """
+    try Data(text.utf8).write(to: script)
+    let renderer = MermaidRenderer(script: script, timeout: .seconds(10))
+
+    #expect(await draw("hang", with: renderer).endedWithoutAnImage)
+    #expect(await draw("draws", with: renderer).image != nil)
+  }
+
+  /// The diagram view shows the copy button only beside a drawn diagram. Both appearances render first, so the view
+  /// finds a cached image in either one on its first layout. The shared renderer keeps its 5 second timeout, and a
+  /// timeout is not cached, so a render that times out under load gets two more tries. No other test uses this
+  /// source, so the shared cache does not change what another test sees.
+  @Test func aMermaidFenceInMarkdownShowsTheDrawnDiagram() async throws {
+    let source = "graph TD\n  RouteCheck --> Drawn"
+    for dark in [false, true] {
+      var image: NSImage?
+      for _ in 0..<3 where image == nil {
+        image = await Rendering { await MermaidRenderer.shared.image(source, dark: dark) }.result().image
+      }
+      _ = try #require(image)
+    }
+
+    let hosted = HostedView(MarkdownView(text: "```MERMAID\n\(source)\n```"))
+
+    #expect(hosted.buttons(naming: "Copy diagram source").count == 1)
   }
 
   @Test func rendersStartedTogetherEachGiveTheirOwnDiagram() async throws {

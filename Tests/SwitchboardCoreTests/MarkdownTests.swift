@@ -641,13 +641,20 @@ private enum MermaidDiagrams {
       MarkdownBlock.mermaidSources(md) == ["flowchart LR\n  A --> B", "graph TD\n  C --> D", "pie\n  \"a\" : 1"])
   }
 
+  @Test func mermaidSourcesMatchesTheFenceLanguageInAnyCase() {
+    #expect(MarkdownBlock.mermaidSources("```MERMAID\ngraph TD\n  A --> B\n```") == ["graph TD\n  A --> B"])
+    #expect(MarkdownBlock.isMermaid("Mermaid"))
+    #expect(!MarkdownBlock.isMermaid("text"))
+    #expect(!MarkdownBlock.isMermaid(nil))
+  }
+
   @Test func mermaidSourcesHoldsBothTestDiagramsVerbatim() {
     let md = "mermaid\n\(MermaidDiagrams.storage)\n\n```mermaid\n\(MermaidDiagrams.removal)\n```"
 
     #expect(MarkdownBlock.mermaidSources(md) == [MermaidDiagrams.storage, MermaidDiagrams.removal])
   }
 
-  @Test func mermaidSourcesIncludesDiagramsNestedInListsQuotesAndDetails() {
+  @Test func mermaidSourcesIncludesDiagramsNestedInListsQuotesDetailsAndFootnotes() {
     let md = """
       - item
 
@@ -670,11 +677,20 @@ private enum MermaidDiagrams {
       ```
 
       </details>
+
+      Cited[^1]
+
+      [^1]: Flow
+
+          ```mermaid
+          graph LR
+            E --> F
+          ```
       """
 
     #expect(
       MarkdownBlock.mermaidSources(md) == [
-        "flowchart LR\n  A --> B", "graph TD\n  C --> D", "sequenceDiagram\n  Alice->>Bob: hi",
+        "flowchart LR\n  A --> B", "graph TD\n  C --> D", "sequenceDiagram\n  Alice->>Bob: hi", "graph LR\n  E --> F",
       ])
   }
 

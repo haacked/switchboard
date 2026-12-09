@@ -3,7 +3,8 @@ import WebKit
 
 /// Draws Mermaid diagrams with the bundled mermaid.js in one offscreen web view. The page's content security policy
 /// blocks every load, so a diagram's text never leaves the machine. Renders run one at a time, and the results stay
-/// cached by source and appearance, failures included.
+/// cached by source and appearance. A source that Mermaid rejects stays cached as a failure. A timeout or a lost web
+/// view is not cached, so a later request renders again.
 @MainActor
 final class MermaidRenderer: NSObject, WKNavigationDelegate {
   static let shared = MermaidRenderer(script: MermaidRenderer.scriptURL())
@@ -14,8 +15,10 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   }
 
   /// The image of a finished render, or nil when the render failed.
-  private struct Result: @unchecked Sendable {
+  private struct Rendered: @unchecked Sendable {
     var image: NSImage?
+    /// False when a later render of the same source can succeed, as after a timeout or a lost web view.
+    var lasts = true
   }
 
   private static let maxResults = 64
@@ -25,8 +28,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   private var web: WKWebView?
   /// The web view whose page is loading, and the render that waits for the load.
   private var loading: (web: WKWebView, done: CheckedContinuation<Bool, Never>)?
-  private var results: [Key: Result] = [:]
-  private var last: Task<Result, Never>?
+  private var results: [Key: Rendered] = [:]
+  private var last: Task<Rendered, Never>?
   private var count = 0
 
   init(script: URL?, timeout: Duration = .seconds(5)) {
@@ -64,8 +67,10 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
       // A request for the same diagram that waited behind this one finds its result here.
       if let result = self.results[key] { return result }
       let result = await self.renderWithTimeout(key)
-      if self.results.count >= Self.maxResults { self.results.removeAll() }
-      self.results[key] = result
+      if result.lasts {
+        if self.results.count >= Self.maxResults { self.results.removeAll() }
+        self.results[key] = result
+      }
       return result
     }
     last = task
@@ -74,7 +79,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   /// A render that does not finish within `timeout` gives nil. The web view is then dropped, so the next render
   /// starts a new one.
-  private func renderWithTimeout(_ key: Key) async -> Result {
+  private func renderWithTimeout(_ key: Key) async -> Rendered {
     // A task group would wait for a render that never ends, so the render and the timer race in two tasks.
     await withCheckedContinuation { continuation in
       let race = Race()
@@ -82,7 +87,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         try? await Task.sleep(for: timeout)
         guard !Task.isCancelled, race.finish() else { return }
         self.discardWebView()
-        continuation.resume(returning: Result(image: nil))
+        continuation.resume(returning: Rendered(image: nil, lasts: false))
       }
       Task { @MainActor in
         let result = await self.render(key)
@@ -103,8 +108,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     }
   }
 
-  private func render(_ key: Key) async -> Result {
-    guard let web = await webView() else { return Result(image: nil) }
+  private func render(_ key: Key) async -> Rendered {
+    guard let web = await webView() else { return Rendered(image: nil, lasts: script == nil) }
     count += 1
     let size: Any?
     do {
@@ -123,13 +128,18 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         return [Math.ceil(box.width), Math.ceil(box.height)];
         """,
         arguments: ["source": key.source, "dark": key.dark, "id": "diagram\(count)"], contentWorld: .page)
+    } catch let error as WKError where error.code == .javaScriptExceptionOccurred {
+      return Rendered(image: nil)
     } catch {
-      return Result(image: nil)
+      return Rendered(image: nil, lasts: false)
     }
-    guard let size = size as? [Double], size.count == 2, size[0] > 0, size[1] > 0 else { return Result(image: nil) }
+    // A larger diagram would need a snapshot bitmap of hundreds of megabytes, so it shows its source instead.
+    guard let size = size as? [Double], size.count == 2, size.allSatisfy({ $0 > 0 && $0 <= 8192 }) else {
+      return Rendered(image: nil)
+    }
     web.frame = NSRect(x: 0, y: 0, width: size[0], height: size[1])
     let image = try? await web.takeSnapshot(configuration: nil)
-    return Result(image: image)
+    return Rendered(image: image)
   }
 
   /// The web view with mermaid.js loaded, made on first use. Nil when the script is missing or the page fails to load.

@@ -97,7 +97,7 @@ private struct MarkdownBlocksView: View {
       }
       .padding(.leading, 6)
     case .code(let language, let text):
-      if language?.lowercased() == MarkdownBlock.mermaidLanguage {
+      if MarkdownBlock.isMermaid(language) {
         MermaidDiagramView(source: text)
       } else {
         MarkdownCodeBlock(text: text)

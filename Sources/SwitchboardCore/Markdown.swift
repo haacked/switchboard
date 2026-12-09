@@ -380,14 +380,19 @@ extension MarkdownBlock {
   /// The fence language of a Mermaid diagram.
   public static let mermaidLanguage = "mermaid"
 
+  /// Whether a code block with the fence language `language` holds a Mermaid diagram.
+  public static func isMermaid(_ language: String?) -> Bool {
+    language?.lowercased() == mermaidLanguage
+  }
+
   /// The text of each Mermaid code block in `markdown`, in order, including blocks inside lists, quotes, details,
   /// and footnotes.
   public static func mermaidSources(_ markdown: String) -> [String] {
-    guard markdown.localizedCaseInsensitiveContains(mermaidLanguage) else { return [] }
+    guard markdown.range(of: mermaidLanguage, options: .caseInsensitive) != nil else { return [] }
     func sources(_ blocks: [MarkdownBlock]) -> [String] {
       blocks.flatMap { block -> [String] in
         switch block {
-        case .code(let language, let text): language?.lowercased() == mermaidLanguage ? [text] : []
+        case .code(let language, let text): isMermaid(language) ? [text] : []
         case .list(_, let items): items.flatMap { sources($0.blocks) }
         case .quote(let blocks, _, _), .details(_, _, let blocks): sources(blocks)
         case .footnotes(let notes): notes.flatMap { sources($0.blocks) }
