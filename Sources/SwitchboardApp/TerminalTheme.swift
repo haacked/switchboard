@@ -114,18 +114,4 @@ final class ThemedTerminalView: LocalProcessTerminalView {
     super.viewDidChangeEffectiveAppearance()
     TerminalTheme(appearance: effectiveAppearance).apply(to: self)
   }
-
-  /// Runs after the selection changes and after the view scrolls its own buffer. Neither sends process output.
-  @MainActor var viewChanged: () -> Void = {}
-
-  // SwiftTerm can call this off the main thread.
-  nonisolated override func selectionChanged(source: Terminal) {
-    super.selectionChanged(source: source)
-    Task { @MainActor [weak self] in self?.viewChanged() }
-  }
-
-  override func scrolled(source: TerminalView, position: Double) {
-    super.scrolled(source: source, position: position)
-    viewChanged()
-  }
 }

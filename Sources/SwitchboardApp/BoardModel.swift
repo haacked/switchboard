@@ -2064,9 +2064,8 @@ final class BoardModel: ObservableObject {
   private static func clearingWaitKey(_ session: String, _ wait: String) -> String { "\(session)/\(wait)" }
 
   /// Reads the blocks of the session's recent assistant messages for the copy buttons in its Claude terminal.
-  /// A failed read gives nil. A read with no messages also gives nil, because sbd answers with no messages for a
-  /// transcript that it cannot read.
-  func loadBlockSources(_ session: String, then done: @escaping @MainActor @Sendable (BlockSources?) -> Void) {
+  /// A failed read gives no blocks, so a quote's button copies the screen's text.
+  func loadBlockSources(_ session: String, then done: @escaping @MainActor @Sendable (BlockSources) -> Void) {
     let send = send
     poller.async {
       let messages = Self.chatMessages(
@@ -2075,7 +2074,7 @@ final class BoardModel: ObservableObject {
           "session": .string(session), "role": .string(ChatMessage.Role.assistant.rawValue),
           "limit": .number(Double(Self.blockSourceMessageCount)),
         ])
-      let sources = messages.flatMap { $0.isEmpty ? nil : BlockSources(messages: $0.reversed().map(\.text)) }
+      let sources = BlockSources(messages: (messages ?? []).reversed().map(\.text))
       Task { @MainActor in done(sources) }
     }
   }

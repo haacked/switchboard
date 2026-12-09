@@ -119,7 +119,9 @@ struct SessionView: View {
               Button("Open Shell") { model.setShellOpen(session.id, true) }
                 .help("Start a shell in the session's folder beside the \(session.runningAgent.displayName) terminal")
             }
+            ReplyDiagramsButton(reply: model.reply(for: session) ?? "")
           }
+          .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
           TerminalPane(
             command: terminals.attachCommand(.claude), takesFocus: model.terminalFocus == session.id,
             onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,

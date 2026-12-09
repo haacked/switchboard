@@ -52,11 +52,11 @@ struct TerminalPane: NSViewRepresentable {
     view.acceptsDrops = acceptsDrops
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
-    view.showBlockOverlays(loadBlockSources)
+    view.showCopyButtons(loadBlockSources)
   }
 
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
-    view.showBlockOverlays(nil)
+    view.showCopyButtons(nil)
     view.stopWakeMonitor()
     view.terminal.terminate()
   }
@@ -228,34 +228,16 @@ final class PaddedTerminalView: NSView {
   }
 
   private(set) var copyOverlay: TerminalCopyOverlay?
-  private(set) var diagramOverlay: TerminalDiagramOverlay?
-  private(set) var screen: TerminalScreen?
 
-  /// Starts the copy button over quotes and code blocks, and the diagrams over Mermaid code blocks, with
-  /// `loadBlockSources`. Stops both when it is nil. Running overlays keep the loader they started with, because
-  /// SwiftUI passes a new closure on every update.
-  func showBlockOverlays(_ loadBlockSources: BlockSourcesLoader?) {
+  /// Starts the copy button over quotes and code blocks with `loadBlockSources`, or stops it when that is nil. A
+  /// running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
+  func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
-      guard screen == nil else { return }
-      let screen = TerminalScreen(host: self, loadBlockSources: loadBlockSources)
-      self.screen = screen
-      terminal.viewChanged = { [weak screen] in screen?.scheduleRefresh() }
-      diagramOverlay = TerminalDiagramOverlay(host: self, screen: screen)
-      copyOverlay = TerminalCopyOverlay(host: self, screen: screen)
+      if copyOverlay == nil { copyOverlay = TerminalCopyOverlay(host: self, loadBlockSources: loadBlockSources) }
     } else {
       copyOverlay?.stop()
       copyOverlay = nil
-      diagramOverlay?.stop()
-      diagramOverlay = nil
-      terminal.viewChanged = {}
-      screen?.stop()
-      screen = nil
     }
-  }
-
-  /// Adds a view over the terminal and under the copy button.
-  func addCover(_ view: NSView) {
-    addSubview(view, positioned: .above, relativeTo: holder)
   }
 
   private func focusIfAsked() {
@@ -272,7 +254,7 @@ final class PaddedTerminalView: NSView {
 
   override func resizeSubviews(withOldSize oldSize: NSSize) {
     placeTerminal()
-    screen?.scheduleRefresh()
+    copyOverlay?.scheduleRefresh()
   }
 
   private func placeTerminal() {
@@ -290,8 +272,6 @@ final class PaddedTerminalView: NSView {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     applyBackground()
-    // A diagram's cover takes the terminal's background, which changes without output.
-    screen?.scheduleRefresh()
   }
 
   // AppKit does not guarantee that the terminal sees an appearance change before this view does, so this

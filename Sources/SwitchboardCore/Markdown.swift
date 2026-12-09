@@ -200,9 +200,9 @@ public enum MarkdownBlock: Equatable, Sendable {
   }
 
   private static func block(_ node: Node, depth: Int, lines: [Substring]) -> MarkdownBlock? {
-    if let code = code(node, lines: lines) { return .code(language: code.language, text: code.text) }
     switch kind(node) {
     case "paragraph":
+      if let diagram = bareMermaid(node, lines: lines) { return .code(language: mermaidLanguage, text: diagram) }
       return textBlock(inlines(node))
     case "heading":
       return .heading(level: Int(cmark_node_get_heading_level(node)), text: inlines(node))
@@ -214,6 +214,9 @@ public enum MarkdownBlock: Equatable, Sendable {
           blocks: blocks(of: item, depth: depth + 1, lines: lines))
       }
       return .list(number: number, items: items)
+    case "code_block":
+      let info = string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
+      return .code(language: info, text: codeText(node))
     case "block_quote":
       let blocks = blocks(of: node, depth: depth + 1, lines: lines)
       let source = quoteSource(node, lines: lines) ?? ""
@@ -342,10 +345,6 @@ public enum MarkdownBlock: Equatable, Sendable {
     }
   }
   private static func literal(_ node: Node) -> String { string(cmark_node_get_literal(node)) }
-  /// The first word of a fenced code block's info string.
-  fileprivate static func fenceLanguage(_ node: Node) -> String? {
-    string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
-  }
   /// A code block's text without the newline that cmark-gfm keeps after its last line.
   private static func codeText(_ node: Node) -> String {
     var text = literal(node)
@@ -364,11 +363,9 @@ extension MarkdownBlock {
     func walk(_ parent: Node, depth: Int) {
       guard depth <= maxDepth else { return }
       for node in children(parent) {
-        if let code = code(node, lines: lines) {
-          found.append(SourceBlock(kind: .code, text: code.text, language: code.language))
-          continue
-        }
         switch kind(node) {
+        case "code_block":
+          found.append(SourceBlock(kind: .code, text: codeText(node)))
         case "block_quote":
           if let text = quoteSource(node, lines: lines) { found.append(SourceBlock(kind: .quote, text: text)) }
         default:
@@ -380,40 +377,37 @@ extension MarkdownBlock {
     return found
   }
 
-  /// The language and text of a code block, or of a paragraph that holds a bare Mermaid diagram. `parse` and
-  /// `sourceBlocks` both read code through this, so the Inbox and the terminal agree on what is code.
-  fileprivate static func code(_ node: Node, lines: [Substring]) -> (language: String?, text: String)? {
-    switch kind(node) {
-    case "code_block": return (fenceLanguage(node), codeText(node))
-    case "paragraph": return bareMermaid(node, lines: lines).map { (MermaidFlowchart.language, $0) }
-    default: return nil
+  /// The fence language of a Mermaid diagram.
+  public static let mermaidLanguage = "mermaid"
+
+  /// The text of each Mermaid code block in `markdown`, in order, including blocks inside lists, quotes, details,
+  /// and footnotes.
+  public static func mermaidSources(_ markdown: String) -> [String] {
+    guard markdown.localizedCaseInsensitiveContains(mermaidLanguage) else { return [] }
+    func sources(_ blocks: [MarkdownBlock]) -> [String] {
+      blocks.flatMap { block -> [String] in
+        switch block {
+        case .code(let language, let text): language?.lowercased() == mermaidLanguage ? [text] : []
+        case .list(_, let items): items.flatMap { sources($0.blocks) }
+        case .quote(let blocks, _, _), .details(_, _, let blocks): sources(blocks)
+        case .footnotes(let notes): notes.flatMap { sources($0.blocks) }
+        default: []
+        }
+      }
     }
+    return sources(parse(markdown))
   }
 
-  /// The diagram of a top-level paragraph whose first line is `mermaid` and whose second line is a flowchart
-  /// header, as text copied from Claude Code's drawing of a Mermaid code block shows it. The lines lose their
-  /// common indent. Nil for any other paragraph. Nil also when the next line that is neither blank nor a `%%`
-  /// comment starts as a flowchart statement starts, unless that line starts another bare diagram. A blank line
-  /// ends the paragraph but not the diagram. A partial diagram misleads.
+  /// The diagram of a top-level paragraph whose first line is `mermaid`, as text copied from Claude Code's
+  /// drawing of a Mermaid code block shows it. The diagram is the paragraph's other lines without their common
+  /// indent, so a blank line ends it. Nil for any other paragraph.
   fileprivate static func bareMermaid(_ node: Node, lines: [Substring]) -> String? {
     guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT else { return nil }
     let first = Int(cmark_node_get_start_line(node)) - 1
     let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
-    guard first >= 0, first < last, MermaidFlowchart.isHeader(lines[first + 1]) else { return nil }
-    let rest = lines[(last + 1)...]
-    if let next = rest.firstIndex(where: {
-      let line = $0.trimmingCharacters(in: .whitespaces)
-      return !line.isEmpty && !line.hasPrefix("%%")
-    }), MermaidFlowchart.startsStatement(rest[next]) {
-      // `mermaid` also reads as a node, so the header after it tells the next diagram's marker from a node.
-      let marksADiagram =
-        rest[next].trimmingCharacters(in: .whitespaces) == MermaidFlowchart.language
-        && rest.indices.contains(next + 1) && MermaidFlowchart.isHeader(rest[next + 1])
-      if !marksADiagram { return nil }
-    }
-    let column = Int(cmark_node_get_start_column(node)) - 1
-    let head = String(decoding: lines[first].utf8.dropFirst(max(column, 0)), as: UTF8.self)
-    guard head.trimmingCharacters(in: .whitespaces) == "mermaid" else { return nil }
+    guard first >= 0, first < last,
+      lines[first].trimmingCharacters(in: .whitespaces) == mermaidLanguage
+    else { return nil }
     let body = lines[(first + 1)...last]
     let indent =
       body.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0

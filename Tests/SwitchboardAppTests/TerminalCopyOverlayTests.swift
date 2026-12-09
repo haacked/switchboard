@@ -75,7 +75,7 @@ private let markdown = """
             func greet(name: String) -> String {
                 return "Hello, \\(name)! This is a deliberately long line so that it has to wrap in a narrow terminal window somewhere."
             }
-            """, language: "swift"),
+            """),
         TerminalBlock(
           kind: .quote, rows: 9...12,
           copyText: """
@@ -112,7 +112,7 @@ private let markdown = """
     view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     // The service answers after the overlay has read the screen, so the test holds the answer until then.
     var deliver: (@MainActor @Sendable (BlockSources) -> Void)?
-    view.showBlockOverlays { done in deliver = done }
+    view.showCopyButtons { done in deliver = done }
     let overlay = try #require(view.copyOverlay)
     overlay.pasteboard = board
     let terminal = view.terminal
@@ -163,31 +163,31 @@ private let markdown = """
     #expect(!button.isHidden)
     overlay.mouseExited(with: try event(.mouseExited, onRow: 10.5))
     #expect(button.isHidden)
-    view.showBlockOverlays(nil)
+    view.showCopyButtons(nil)
   }
 
   @Test func showingTheButtonsAgainKeepsTheRunningOverlay() throws {
     let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-    view.showBlockOverlays { done in done(BlockSources(messages: [])) }
+    view.showCopyButtons { done in done(BlockSources(messages: [])) }
     let first = try #require(view.copyOverlay)
 
-    view.showBlockOverlays { done in done(BlockSources(messages: ["other"])) }
+    view.showCopyButtons { done in done(BlockSources(messages: ["other"])) }
 
     #expect(view.copyOverlay === first)
     #expect(view.subviews.filter { $0 is NSButton }.count == 1)
-    view.showBlockOverlays(nil)
+    view.showCopyButtons(nil)
   }
 
   @Test func theButtonTakesClicksOverTheTerminal() throws {
     let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
-    view.showBlockOverlays { done in done(BlockSources(messages: [])) }
+    view.showCopyButtons { done in done(BlockSources(messages: [])) }
     let button = try #require(view.copyOverlay?.button)
     button.isHidden = false
     button.frame = NSRect(x: 300, y: 150, width: 30, height: 20)
 
     #expect(view.hitTest(NSPoint(x: button.frame.midX, y: button.frame.midY)) === button)
 
-    view.showBlockOverlays(nil)
+    view.showCopyButtons(nil)
     #expect(button.superview == nil)
   }
 

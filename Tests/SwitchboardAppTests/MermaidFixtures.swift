@@ -1,8 +1,4 @@
-@testable import SwitchboardCore
-
-typealias Chart = MermaidFlowchart
-
-/// A left-to-right chart and a top-down chart that use every feature the parser reads.
+/// A left-to-right chart and a top-down chart that use the shapes, labels, and styles of the requested diagrams.
 enum MermaidFixtures {
   static let storage = """
     flowchart LR

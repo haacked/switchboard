@@ -15,6 +15,32 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
   .quote(blocks, alert: kind, source: source)
 }
 
+/// The two diagrams of the request. `Tests/SwitchboardAppTests/MermaidFixtures.swift` holds the same text for the
+/// renderer tests, which this test target cannot see.
+private enum MermaidDiagrams {
+  static let storage = """
+    flowchart LR
+      Editor[Cohort editor<br/>people list]:::y --> CH[(ClickHouse)]:::g
+      Insights[Insights & queries]:::y --> CH
+      Flags[Feature flags]:::y --> PG[(Postgres)]:::g
+      classDef y fill:#f9bd2b,stroke:#f9bd2b,color:#000;
+      classDef g fill:#e5e7eb,stroke:#c7ccd1,color:#000;
+    """
+
+  static let removal = """
+    flowchart TD
+      A[Click Remove]:::y --> B{ClickHouse delete}
+      B -- refused, busy --> R[503: try again in a few seconds<br/>nothing changed]:::b
+      B -- accepted --> C[Mark the person as removed,<br/>so the background sync doesn't copy them back]
+      C --> D{Postgres delete}
+      D -- succeeds --> OK[Removed everywhere]:::b
+      D -- fails after retries --> BAD[Gone from ClickHouse,<br/>still in Postgres]:::r
+      classDef y fill:#f9bd2b,stroke:#f9bd2b,color:#000;
+      classDef b fill:#1d4aff,stroke:#1d4aff,color:#fff;
+      classDef r fill:#f54e00,stroke:#f54e00,color:#fff;
+    """
+}
+
 @Suite struct MarkdownTests {
   @Test func headings() {
     let md = "# One\n## Two\n### Three\n#### Four\n##### Five\n###### Six\n\nSetext one\n===\n\nSetext two\n---"
@@ -478,24 +504,24 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
     #expect(Date().timeIntervalSince(start) < 5)
   }
 
-  // MARK: - bare mermaid
+  // MARK: - Mermaid
 
-  @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
-  func aBareMermaidLineBeforeAFlowchartIsAMermaidCodeBlock(diagram: String) {
+  @Test(arguments: [MermaidDiagrams.storage, MermaidDiagrams.removal])
+  func aBareMermaidLineBeforeADiagramIsAMermaidCodeBlock(diagram: String) {
     #expect(MarkdownBlock.parse("mermaid\n" + diagram) == [.code(language: "mermaid", text: diagram)])
   }
 
-  @Test(arguments: [MermaidFixtures.storage, MermaidFixtures.removal])
+  @Test(arguments: [MermaidDiagrams.storage, MermaidDiagrams.removal])
   func aBareMermaidDiagramParsesAsTheFencedOneDoes(diagram: String) {
     #expect(MarkdownBlock.parse("mermaid\n" + diagram) == MarkdownBlock.parse("```mermaid\n" + diagram + "\n```"))
   }
 
   @Test func aBareMermaidDiagramKeepsTheTextAroundIt() {
-    let md = "Here is the flow:\n\nmermaid\n\(MermaidFixtures.storage)\n\nThat is all."
+    let md = "Here is the flow:\n\nmermaid\n\(MermaidDiagrams.storage)\n\nThat is all."
 
     #expect(
       MarkdownBlock.parse(md) == [
-        .paragraph("Here is the flow:"), .code(language: "mermaid", text: MermaidFixtures.storage),
+        .paragraph("Here is the flow:"), .code(language: "mermaid", text: MermaidDiagrams.storage),
         .paragraph("That is all."),
       ])
   }
@@ -513,96 +539,57 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
       ])
   }
 
-  @Test func aGraphHeaderAlsoStartsABareMermaidDiagram() {
+  @Test func aBareMermaidDiagramLosesTheIndentItsLinesShare() {
     #expect(
-      MarkdownBlock.parse("mermaid\ngraph TD\n  A --> B") == [.code(language: "mermaid", text: "graph TD\n  A --> B")])
+      MarkdownBlock.parse("mermaid\n  flowchart LR\n    A --> B\n  B --> C") == [
+        .code(language: "mermaid", text: "flowchart LR\n  A --> B\nB --> C")
+      ])
   }
 
   @Test func aBareMermaidDiagramWithWindowsLineEndingsReadsAsWithLF() {
-    let lf = "mermaid\n" + MermaidFixtures.removal
+    let lf = "mermaid\n" + MermaidDiagrams.removal
 
     #expect(MarkdownBlock.parse(lf.replacingOccurrences(of: "\n", with: "\r\n")) == MarkdownBlock.parse(lf))
   }
 
-  @Test func anIndentedFlowchartHeaderStillStartsABareMermaidDiagram() {
-    let blocks = MarkdownBlock.parse("mermaid\n  flowchart LR\n  A --> B")
-
-    guard blocks.count == 1, case .code(let language, let text)? = blocks.first else {
-      Issue.record("\(blocks)")
-      return
-    }
-    #expect(language == "mermaid")
-    #expect(MermaidFlowchart.parse(text) == MermaidFlowchart.parse("flowchart LR\n  A --> B"))
-  }
-
+  /// Mermaid, not the parser, decides whether the text after the `mermaid` line is a diagram.
   @Test(arguments: [
-    "mermaid\nflowchart LR\n  A --> B\n\n  B --> C",
-    "mermaid\nflowchart LR\n  A[a]:::y --> B\n\nclassDef y fill:#f9bd2b",
-    "mermaid\nflowchart LR\nA --> B\n\n%% next stage\nB --> C",
-    "mermaid\nflowchart LR\nA --> B\n\n%% one\n\n  %% two\n\nB --> C",
-    "mermaid\nflowchart LR\nA --> B\n\nclassDef bad fill:red\nB:::bad --> C",
-    "mermaid\nflowchart LR\nA --> B\n\nclass A,B hot",
-    "mermaid\nflowchart LR\nA --> B\n\nsubgraph one\nC\nend",
-    "mermaid\nflowchart LR\nA --> B\n\nstyle A fill:#f00",
-    "mermaid\nflowchart LR\nA --> B\n\nB --o C",
-    "mermaid\nflowchart LR\nA --> B\n\nB[/lean/] --> C",
-    "mermaid\nflowchart LR\nA --> B\n\nB@{ shape: rect }",
-    "mermaid\nflowchart LR\nA --> B\n\nB & C --> D",
-    "mermaid\nflowchart LR\nA --> B\n\n; B --> C",
-    "mermaid\nflowchart LR\nA --> B\n\nB -. retry .-> C",
-    "mermaid\nflowchart LR\nA --> B\n\nB -. retry .- C",
-    "mermaid\nflowchart LR\nA --> B\n\nB <-. retry .-> C",
+    "graph TD\n  A --> B",
+    "sequenceDiagram\n  Alice->>Bob: hi",
+    "pie\n  \"a\" : 1",
+    "graphs are nice\nand so on",
+    "flowcharts help",
+    "flowchart LR\n  subgraph one\n    A --> B\n  end",
   ])
-  func aBareMermaidDiagramThatABlankLineSplitsIsNotDrawnInPart(markdown: String) {
-    #expect(!MarkdownBlock.parse(markdown).contains { if case .code = $0 { true } else { false } })
-    #expect(MarkdownBlock.sourceBlocks(in: markdown).allSatisfy { $0.language != MermaidFlowchart.language })
-  }
-
-  @Test func twoBareMermaidDiagramsInARowAreTwoCodeBlocks() {
-    let markdown = "mermaid\nflowchart LR\nA --> B\n\nmermaid\nflowchart TD\nC --> D"
-    let blocks: [MarkdownBlock] = [
-      .code(language: "mermaid", text: "flowchart LR\nA --> B"),
-      .code(language: "mermaid", text: "flowchart TD\nC --> D"),
-    ]
-
-    #expect(MarkdownBlock.parse(markdown) == blocks)
-    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.text) == ["flowchart LR\nA --> B", "flowchart TD\nC --> D"])
-  }
-
-  @Test func aParagraphThatStartsWithAWordAndALinkAfterABareMermaidDiagramLeavesItACodeBlock() {
-    let markdown = "mermaid\nflowchart LR\nA --> B\n\nSee [the docs](https://example.com) for details."
-    let blocks = MarkdownBlock.parse(markdown)
-
-    #expect(blocks.count == 2)
-    #expect(blocks.first == .code(language: "mermaid", text: "flowchart LR\nA --> B"))
-    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.language) == ["mermaid"])
-  }
-
-  @Test func aCommentAndProseAfterABareMermaidDiagramLeaveItACodeBlock() {
-    let markdown = "mermaid\nflowchart LR\nA --> B\n\n%% done\n\nThat is all."
-
-    #expect(MarkdownBlock.parse(markdown).first == .code(language: "mermaid", text: "flowchart LR\nA --> B"))
-  }
-
-  @Test func aBareMermaidDiagramThatWillNotRenderIsStillAMermaidCodeBlock() {
-    let diagram = "flowchart LR\n  subgraph one\n    A --> B\n  end"
-
+  func anyTextAfterABareMermaidLineIsAMermaidCodeBlock(diagram: String) {
     #expect(MarkdownBlock.parse("mermaid\n" + diagram) == [.code(language: "mermaid", text: diagram)])
   }
 
+  @Test func aBlankLineEndsABareMermaidDiagram() {
+    #expect(
+      MarkdownBlock.parse("mermaid\nflowchart LR\n  A --> B\n\n  B --> C") == [
+        .code(language: "mermaid", text: "flowchart LR\n  A --> B"), .paragraph("B --> C"),
+      ])
+  }
+
+  @Test func twoBareMermaidDiagramsInARowAreTwoCodeBlocks() {
+    #expect(
+      MarkdownBlock.parse("mermaid\nflowchart LR\nA --> B\n\nmermaid\nflowchart TD\nC --> D") == [
+        .code(language: "mermaid", text: "flowchart LR\nA --> B"),
+        .code(language: "mermaid", text: "flowchart TD\nC --> D"),
+      ])
+  }
+
+  /// The `mermaid` line must be the whole first line of the paragraph, in lowercase, with more lines after it.
   @Test(arguments: [
     ("mermaid", [MarkdownBlock.paragraph("mermaid")]),
     ("mermaid\n\nflowchart LR\n  A --> B", [.paragraph("mermaid"), .paragraph("flowchart LR\nA --> B")]),
     ("Diagram:\nmermaid\nflowchart LR\n  A --> B", [.paragraph("Diagram:\nmermaid\nflowchart LR\nA --> B")]),
     ("mermaid diagram:\nflowchart LR\n  A --> B", [.paragraph("mermaid diagram:\nflowchart LR\nA --> B")]),
     ("Mermaid\nflowchart LR\n  A --> B", [.paragraph("Mermaid\nflowchart LR\nA --> B")]),
-    ("mermaid\nsequenceDiagram\n  Alice->>Bob: hi", [.paragraph("mermaid\nsequenceDiagram\nAlice->>Bob: hi")]),
-    ("mermaid\ngraphs are nice\nand so on", [.paragraph("mermaid\ngraphs are nice\nand so on")]),
-    ("mermaid\nflowcharts help", [.paragraph("mermaid\nflowcharts help")]),
+    ("`mermaid`\nflowchart LR", [.paragraph(text(Run("mermaid", .code), Run("\nflowchart LR")))]),
   ])
-  func aParagraphWithoutAMermaidLineThenAFlowchartHeaderStaysAParagraph(
-    markdown: String, expected: [MarkdownBlock]
-  ) {
+  func aParagraphWithoutABareMermaidFirstLineStaysAParagraph(markdown: String, expected: [MarkdownBlock]) {
     #expect(MarkdownBlock.parse(markdown) == expected)
   }
 
@@ -625,5 +612,83 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
       MarkdownBlock.parse("> mermaid\nflowchart LR\n  A --> B") == [
         .quote([.paragraph("mermaid\nflowchart LR\nA --> B")], source: "mermaid\nflowchart LR\nA --> B")
       ])
+  }
+
+  @Test func mermaidSourcesListsFencedAndBareDiagramsInOrder() {
+    let md = """
+      Intro
+
+      ```mermaid
+      flowchart LR
+        A --> B
+      ```
+
+      ```swift
+      let x = 1
+      ```
+
+      mermaid
+      graph TD
+        C --> D
+
+      ```mermaid title="Flow"
+      pie
+        "a" : 1
+      ```
+      """
+
+    #expect(
+      MarkdownBlock.mermaidSources(md) == ["flowchart LR\n  A --> B", "graph TD\n  C --> D", "pie\n  \"a\" : 1"])
+  }
+
+  @Test func mermaidSourcesHoldsBothTestDiagramsVerbatim() {
+    let md = "mermaid\n\(MermaidDiagrams.storage)\n\n```mermaid\n\(MermaidDiagrams.removal)\n```"
+
+    #expect(MarkdownBlock.mermaidSources(md) == [MermaidDiagrams.storage, MermaidDiagrams.removal])
+  }
+
+  @Test func mermaidSourcesIncludesDiagramsNestedInListsQuotesAndDetails() {
+    let md = """
+      - item
+
+        ```mermaid
+        flowchart LR
+          A --> B
+        ```
+
+      > ```mermaid
+      > graph TD
+      >   C --> D
+      > ```
+
+      <details>
+      <summary>Flow</summary>
+
+      ```mermaid
+      sequenceDiagram
+        Alice->>Bob: hi
+      ```
+
+      </details>
+      """
+
+    #expect(
+      MarkdownBlock.mermaidSources(md) == [
+        "flowchart LR\n  A --> B", "graph TD\n  C --> D", "sequenceDiagram\n  Alice->>Bob: hi",
+      ])
+  }
+
+  @Test(arguments: [
+    "",
+    "Just prose about mermaid diagrams.",
+    "```\nflowchart LR\n  A --> B\n```",
+    "```text\nflowchart LR\n  A --> B\n```",
+    "    flowchart LR\n      A --> B",
+    "- mermaid\n  flowchart LR\n  A --> B",
+    "> mermaid\n> flowchart LR",
+    "mermaid",
+  ])
+  func mermaidSourcesIsEmptyWithoutAMermaidCodeBlock(markdown: String) {
+    #expect(MarkdownBlock.mermaidSources(markdown) == [])
   }
 }

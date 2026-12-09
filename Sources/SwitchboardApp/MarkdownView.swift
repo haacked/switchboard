@@ -97,15 +97,10 @@ private struct MarkdownBlocksView: View {
       }
       .padding(.leading, 6)
     case .code(let language, let text):
-      if let diagram = MermaidDiagram.make(language: language, source: text) {
-        // The diagram has no text to select, so the button is the only way to copy its source.
-        HStack(alignment: .top, spacing: 8) {
-          ScrollView(.horizontal) { MermaidDiagramView(diagram: diagram) }
-            .frame(maxWidth: .infinity, alignment: .leading)
-          DraftCopyButton.diagram(text)
-        }
+      if language?.lowercased() == MarkdownBlock.mermaidLanguage {
+        MermaidDiagramView(source: text)
       } else {
-        codeBlock(text)
+        MarkdownCodeBlock(text: text)
       }
     case .quote(let blocks, let alert, let source):
       MarkdownQuoteView(blocks: blocks, alert: alert, source: source)
@@ -147,14 +142,6 @@ private struct MarkdownBlocksView: View {
       .font(.callout)
       .foregroundStyle(.secondary)
     }
-  }
-
-  private static func codeBlock(_ text: String) -> some View {
-    ScrollView(.horizontal) {
-      Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
   }
 
   private static let headingFonts: [Font] = [
@@ -385,5 +372,18 @@ struct QuoteBar: View {
 
   var body: some View {
     Rectangle().fill(color.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary.opacity(0.5))).frame(width: 3)
+  }
+}
+
+/// A code block's text in a monospaced font, which scrolls sideways instead of wrapping.
+struct MarkdownCodeBlock: View {
+  let text: String
+
+  var body: some View {
+    ScrollView(.horizontal) {
+      Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
   }
 }
