@@ -88,19 +88,31 @@ struct GeneralSettings: View {
       }
       Section {
         let days = model.autoRemove?.days ?? 0
-        Picker("Remove Done sessions", selection: Binding(get: { days }, set: { model.setAutoRemoveDays($0) })) {
-          ForEach(AutoRemoveStatus.choices(including: days), id: \.self) { Text(AutoRemoveStatus.label($0)).tag($0) }
+        LabeledContent("Remove Done sessions") {
+          HStack {
+            let skipped = SkippedRemovals.shown(model.autoRemove)
+            if !skipped.isEmpty {
+              PopoverListButton(
+                title: SkippedRemovals.title(skipped.count),
+                help: "Show the sessions that the last cleanup did not remove, and why",
+                accessibilityLabel: "Skipped \(skipped.count) by the last cleanup",
+                identifier: "settings-skipped-removals", link: false
+              ) { SkipList(title: "Skipped by the last cleanup", skips: skipped).inlineLinks(model) }
+            }
+            Picker("Remove Done sessions", selection: Binding(get: { days }, set: { model.setAutoRemoveDays($0) })) {
+              ForEach(AutoRemoveStatus.choices(including: days), id: \.self) {
+                Text(AutoRemoveStatus.label($0)).tag($0)
+              }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(offline || model.autoRemove == nil)
+          }
         }
-        .disabled(offline || model.autoRemove == nil)
         Text(
           "sbd removes a session once it has been Done this long, with its worktree, and with its branch when its PR merged. It skips a session whose worktree has uncommitted or unpushed work, or that has an open to-do."
         )
         .font(.caption).foregroundStyle(.secondary)
-        if days > 0, let skipped = model.autoRemove?.lastRun?.skipped, !skipped.isEmpty {
-          Text("Skipped last time: " + skipped.map { "\($0.name) (\($0.reason))" }.joined(separator: "; "))
-            .font(.caption).foregroundStyle(.secondary)
-            .textSelection(.enabled)
-        }
       }
       Section {
         let rows = AccountMenu.rows(accounts: model.activeAccountChoices, usage: model.usage)
@@ -148,6 +160,18 @@ struct GeneralSettings: View {
       }
     }
   }
+}
+
+/// The sessions that the last sweep of `removeDoneAfterDays` left in place, which the Remove Done sessions row lists.
+enum SkippedRemovals {
+  /// The skips that the row's button lists. The list is empty while removal is off. The button hides when the list is
+  /// empty.
+  static func shown(_ status: AutoRemoveStatus?) -> [RemovalPlan.Skip] {
+    guard let status, status.days > 0 else { return [] }
+    return status.lastRun?.skipped ?? []
+  }
+
+  static func title(_ count: Int) -> String { "Skipped (\(count))\u{2026}" }
 }
 
 /// Where sbd learns of PR changes. The texts mark config keys and commands with backticks, which draw as code.

@@ -126,10 +126,6 @@ jobs:
     runs-on: macos-26
     # The build alone takes up to 17 minutes on a loaded runner.
     timeout-minutes: 60
-    # A test process that crashes prints the backtrace of its crash. Without
-    # this, Swift prints one only when stdout is a terminal.
-    env:
-      SWIFT_BACKTRACE: enable=yes
     strategy:
       fail-fast: false
       matrix:
@@ -160,7 +156,8 @@ jobs:
       # than the CPU count.
       - run: bin/test --shards 4 --part "${{ matrix.part }}/$SB_CI_PARTS"
       # macOS writes a crash report for each process that crashes, such as a
-      # test process that dies of SIGBUS.
+      # test process that dies of SIGBUS. The job log shows no backtrace of the
+      # crash, because the runner refuses backtrace-on-crash for every process.
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

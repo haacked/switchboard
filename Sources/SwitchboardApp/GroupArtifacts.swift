@@ -68,7 +68,7 @@ struct GroupArtifactsLink: View {
 
   var body: some View {
     if let title = GroupArtifactRows.linkTitle(group) {
-      LanePopoverLink(
+      PopoverListButton(
         title: title, help: "Show the artifacts that this project's sessions published or its links point to",
         accessibilityLabel: "\(title) in project \(group.name)", identifier: "group-artifacts-\(group.id)"
       ) { GroupArtifactList(group: group) }

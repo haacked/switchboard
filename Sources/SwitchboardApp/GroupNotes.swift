@@ -9,7 +9,7 @@ struct GroupNotesLink: View {
   var body: some View {
     if !group.notes.isEmpty {
       let title = "Notes \(group.notes.count)"
-      LanePopoverLink(
+      PopoverListButton(
         title: title, help: "Show the notes on this project", accessibilityLabel: "\(title) in project \(group.name)",
         identifier: "group-notes-\(group.id)"
       ) {

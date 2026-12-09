@@ -259,7 +259,7 @@ struct DoneRemovalSheet: View {
   }
 }
 
-private struct SkipList: View {
+struct SkipList: View {
   let title: String
   let skips: [RemovalPlan.Skip]
 
@@ -268,7 +268,7 @@ private struct SkipList: View {
       Text(title).font(.subheadline.bold()).padding(.top, 4)
       ForEach(skips, id: \.id) { skip in
         VStack(alignment: .leading, spacing: 2) {
-          Text(skip.name).fontWeight(.medium)
+          Text(skip.name).fontWeight(.medium).textSelection(.enabled)
           InlineText(plain: skip.reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
       }
