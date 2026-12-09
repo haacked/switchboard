@@ -94,6 +94,16 @@ extension Service {
       return
     }
     _ = try requireStartable(id)
+    queueStart(id, trigger: trigger)
+    if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author, from: from) }
+    // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
+    if prompt != nil, author == .you, entries[id]?.session.kind == .operatorChat { entries[id]?.jumpedAt = nowMs() }
+    if entries[id].flatMap(liveStart)?.urgent == true { runQueuedStarts(now: nowMs()) }
+  }
+
+  /// Queues a start of the session's claude behind its site's other starts.
+  func queueStart(_ id: String, trigger: LaunchTrigger) {
+    let host = entries[id]?.session.host
     if entries[id]?.queuedSince == nil {
       entries[id]?.queuedSince = nowMs()
       entries[id]?.queuedTrigger = trigger
@@ -104,16 +114,20 @@ extension Service {
       // The user now waits on the queued start, so the activity log records the user's trigger.
       entries[id]?.queuedTrigger = trigger
     }
-    if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author, from: from) }
-    // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
-    if prompt != nil, author == .you, entries[id]?.session.kind == .operatorChat { entries[id]?.jumpedAt = nowMs() }
-    if entries[id].flatMap(liveStart)?.urgent == true { runQueuedStarts(now: nowMs()) }
   }
 
   /// Runs each site's live plan: it starts the queued starts that have a slot
   /// and stops the idle sessions that make room for the rest. The tick calls
   /// it after it reads the processes.
   func runQueuedStarts(now: Int64) {
+    // An open queues its start while sbd can't read claude's state. A claude that the read then finds running needs
+    // no start, so its queued start gives up its place before the plan counts it.
+    for (id, e) in entries where e.queuedSince != nil {
+      if case .running = claudeState(id) {
+        entries[id]?.queuedSince = nil
+        entries[id]?.queuedTrigger = nil
+      }
+    }
     let hosts = Set(entries.values.filter { $0.queuedSince != nil }.map(\.session.host))
     for host in hosts.sorted(by: { ($0 ?? "") < ($1 ?? "") }) {
       let plan = livePlan(onHost: host, now: now)
@@ -218,16 +232,29 @@ extension Service {
   /// it launches, so the session opened before it loses its protection, and
   /// this launch may stop it to make room. It refuses a session that can't
   /// start before it records anything. A paused session only records the view.
+  /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
+  /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
+  /// `autoStart` says, and starts a box creation that stopped again.
   func openSession(_ id: String) throws {
     let paused = entries[id].flatMap { Pause.blocker($0.session) } != nil
     let stopped = claudeState(id) == .stopped && !paused
+    let held = claudeState(id) == .unknown && !paused && boxHoldsStart(id)
     if stopped { _ = try requireStartable(id) }
+    if held, let refusal = beingDeletedRefusal(id) { throw refusal }
     let now = nowMs()
     entries[id]?.lastViewed = now
     entries[id]?.lastOpened = now
-    guard stopped else { return }
+    guard stopped || held else { return }
     entries[id]?.jumpedAt = now
-    try launch(id, prompt: nil, trigger: .open)
+    if held {
+      if let key = entries[id]?.session.siteKey, case .box = key {
+        userAsksForBox(key)
+        restartBoxCreation(id)
+      }
+      queueStart(id, trigger: .open)
+    } else {
+      try launch(id, prompt: nil, trigger: .open)
+    }
   }
 
   /// Sets the cap when the request names `cap`, removes it when the request says `unlimited`, and returns the

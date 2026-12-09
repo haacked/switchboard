@@ -150,7 +150,6 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   static let fallbackSeconds = 30.0
   /// How long after a command's timeout the link gives up on the answer and closes.
   static let deadlineSlack = 3.0
-  static let setupSeconds = 20.0
   /// How long a failed setup waits for the link to report a drop before the failure counts as lasting.
   static let dropGraceSeconds = 1.0
   /// The host sends SIGKILL this long after the SIGTERM of a command's timeout, in `RemoteShellProtocol`'s
@@ -158,21 +157,28 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   static let killGraceSeconds = 2.0
 
   var hostName: String? { name }
+  var siteKey: SiteKey? { key }
+  let key: SiteKey
   let machine: any Machine
   let link: HostLink
   let config: HostConfig
   private var name: String { config.name }
   private let home: Home
   private let tap: ((any Machine) -> any Machine)?
+  /// The read of `coder list` that a hogli site checks before its link connects.
+  private let coderList: CoderList?
 
   private struct Ready {
     var facts: BoxFacts
     var terminals: TerminalHost
   }
 
-  /// Guards `ready` and `failed`.
+  /// Guards `ready`, `failed`, `recordedId`, and `forwardedOn`.
   private let lock = NSLock()
   private var ready: Ready?
+  private var recordedId: String?
+  /// The connection whose master holds the socket forward that setup asked for.
+  private var forwardedOn: Int?
   /// Why setup failed, and the connection it failed on.
   private var failed: (epoch: Int, text: String)?
   private var listenerFailure: String?
@@ -183,10 +189,15 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   private let setup = NSLock()
 
   /// `tap` wraps each machine that the site builds, below the one that supplies timeouts. Tests record through it.
-  init(link: HostLink, config: HostConfig, home: Home, tap: ((any Machine) -> any Machine)? = nil) {
+  init(
+    key: SiteKey, link: HostLink, config: HostConfig, home: Home, coderList: CoderList? = nil,
+    tap: ((any Machine) -> any Machine)? = nil
+  ) {
+    self.key = key
     self.link = link
     self.config = config
     self.home = home
+    self.coderList = coderList
     self.tap = tap
     self.machine = RemoteSite.timed(link, check: nil, tap: tap)
   }
@@ -252,13 +263,14 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
   }
 
-  /// Runs setup on the current connection unless it already ran. One caller runs it at a time. A failed setup
-  /// leaves the link connected, and the next call runs setup again.
+  /// Runs setup on the current connection unless it already ran, or with `again` even when it ran, so the files
+  /// that setup writes on the host are written again. One caller runs it at a time. A failed setup leaves the link
+  /// connected, and the next call runs setup again.
   @discardableResult
-  func prepare() throws -> BoxFacts {
+  func prepare(again: Bool = false) throws -> BoxFacts {
     try setup.withLock {
       let status = try requireConnected()
-      if let ready = lock.withLock({ ready }), ready.facts.epoch == status.connection { return ready.facts }
+      if !again, let ready = lock.withLock({ ready }), ready.facts.epoch == status.connection { return ready.facts }
       do {
         let facts = try runSetup(epoch: status.connection)
         let after = link.status
@@ -280,12 +292,47 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
   }
 
+  /// Whether sbd's tmux server on the host has no client, read through the link without setup: `~/.sb/tmux.sock` is
+  /// not a socket, tmux finds no server on it or lists no client, or, when the host's tmux is missing, the socket
+  /// refuses a connection. It throws when the host's answer can't tell.
+  func showsNoTmuxClient() throws -> Bool {
+    let script =
+      "set -f\n" + Self.findTool + #"""
+        t=$(find_tool "${1:-tmux}")
+        s=$HOME/.sb/tmux.sock
+        [ -S "$s" ] || exit 0
+        if [ -z "$t" ]; then
+          p=$(find_tool python3)
+          [ -n "$p" ] || exit 2
+          "$p" -c 'import socket, sys
+        s = socket.socket(socket.AF_UNIX)
+        try: s.connect(sys.argv[1])
+        except (ConnectionRefusedError, FileNotFoundError): sys.exit(0)
+        sys.exit(1)' "$s" && exit 0
+          exit 2
+        fi
+        if out=$("$t" -S "$s" list-clients -F x 2>&1); then
+          [ -z "$out" ] && exit 0
+          exit 1
+        fi
+        case $out in *"no server running"* | *"Connection refused"* | *"No such file or directory"*) exit 0 ;; esac
+        exit 2
+        """#
+    let r = try link.machine.run(
+      "/bin/sh", ["-c", script, "sb", config.tmux ?? ""], env: nil, input: nil, timeout: Self.commandSeconds)
+    switch r.status {
+    case 0: return true
+    case 1: return false
+    default: throw unread("the read of tmux clients exited with status \(r.status): \(r.problem)")
+    }
+  }
+
   /// Connects the link and waits up to `seconds` for setup to finish on a connection. It throws the reason when
   /// the link is still down then. A setup that fails while its connection stays up throws within
   /// `dropGraceSeconds`. A setup that ends because its connection dropped runs again on the next connection,
   /// until the deadline. A setup that `HostLink.disconnect()` ended throws, and the link stays disconnected.
   func awaitReady(seconds: Double) throws {
-    link.connect()
+    openLink()
     let deadline = Date().addingTimeInterval(seconds)
     while true {
       let status = link.status
@@ -300,7 +347,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
           // `disconnect()` also ends setup. The user closed that link, so it stays closed.
           guard waitToLeave(status.connection, until: wait), link.status.state != .disconnected else { throw error }
           // Only the service's tick polls the link, so the next connection starts here.
-          link.connect()
+          openLink()
           continue
         }
       }
@@ -311,6 +358,57 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       }
       Thread.sleep(forTimeInterval: 0.05)
     }
+  }
+
+  /// Who asked for a hogli site's link: `user` for `sb host connect`, and `work` for a session or a request that
+  /// needs the site.
+  enum LinkReason {
+    case user
+    case work
+  }
+
+  /// Connects the link unless `mayConnect` is false. Every connect that sbd makes goes through here.
+  func openLink() {
+    if mayConnect { link.connect() }
+  }
+
+  /// Whether the link may start an ssh attempt. An ssh site always may. A hogli site may only while a fresh read of
+  /// `coder list` shows its box running, because an ssh connection to a stopped box would start it. A per-session
+  /// box's site also needs the read to list the id that sbd recorded for the box, and the read to have ended in the
+  /// last `CoderList.boxConnectMs`.
+  var mayConnect: Bool {
+    guard config.kind == .hogli else { return true }
+    guard let coderList, let workspace = config.workspace,
+      let listed = coderList.freshWorkspace(workspace, now: nowMs(), forBox: isBox), listed.status == "running"
+    else { return false }
+    return isOwn(listed)
+  }
+
+  /// Whether the site is a per-session box's.
+  var isBox: Bool {
+    guard case .box = key else { return false }
+    return true
+  }
+
+  /// For a per-session box, the id of the workspace that sbd created for the session, or nil before sbd recorded one.
+  var boxId: String? {
+    get { lock.withLock { recordedId } }
+    set { lock.withLock { recordedId = newValue } }
+  }
+
+  /// Whether `listed` is the workspace of this site's box. A shared host's box is its workspace by name. A
+  /// per-session box is only the workspace with the id that sbd recorded, so a workspace that took the name later is
+  /// never reached or started.
+  func isOwn(_ listed: CoderWorkspace) -> Bool {
+    guard case .box = key else { return true }
+    return boxId.map { $0 == listed.id } ?? false
+  }
+
+  /// Polls the link. An unreachable link starts its next attempt only when `mayConnect` allows it. An attempt in
+  /// progress still times out.
+  func pollLink(now: Int64) {
+    if link.status.state == .unreachable, !mayConnect { return }
+    link.poll(now: now)
   }
 
   private func hasLeft(_ connection: Int) -> Bool {
@@ -327,15 +425,10 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     return true
   }
 
-  /// Prints the facts, then creates the box's folders, writes tmux.conf, points agent.sock at the connection's
-  /// agent, and copies the connection's CLAUDE_CODE_OAUTH_TOKEN to `claude-token`, or removes that file when the
-  /// connection has none. `$1` is the host's `tmux` key or empty, `$2` is the text of tmux.conf, and `$3` is the
-  /// host's `shell` key or empty. The shell that it prints is `$3` when that is an absolute path to an executable
-  /// file, empty when it is not, and $SHELL when `$3` is empty. It creates nothing under a home that
-  /// `BoxFacts.parse` refuses. It exits 1, and changes nothing, when `.sb`, `.sb/bin`, or `.sb/sessions` is a
-  /// link.
-  private static let setupScript = #"""
-    set -f
+  /// A shell function. `find_tool <name>` prints the path of the executable `<name>` in a folder of PATH, in
+  /// `~/.local/bin`, or in a usual folder for programs. For a name that holds a slash, it prints the name when that
+  /// is an executable file. It prints nothing when it finds no such file.
+  static let findTool = #"""
     find_tool() {
       case $1 in
       */*)
@@ -355,40 +448,52 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       done
       IFS=$old
     }
-    python=$(find_tool python3)
-    clock=
-    if [ -n "$python" ]; then clock=$("$python" -c 'import time; print(time.time_ns())' 2>/dev/null); fi
-    sh=$SHELL
-    if [ -n "$3" ]; then
-      sh=
-      case $3 in /*) if [ -f "$3" ] && [ -x "$3" ]; then sh=$3; fi ;; esac
-    fi
-    printf '%s\0' "$HOME" "$(find_tool "${1:-tmux}")" "$(find_tool git)" "$python" "$sh" "$(id -un)" "$LANG" "$clock"
-    case $HOME in /*) ;; *) exit 0 ;; esac
-    case $HOME in *'
-    '*) exit 0 ;; esac
-    sb=$HOME/.sb
-    for d in "$sb" "$sb/bin" "$sb/sessions"; do
-      if [ -L "$d" ]; then
-        printf '%s is a link. Switchboard keeps its files on the host in a folder that is not a link\n' "$d" >&2
-        exit 1
-      fi
-    done
-    umask 077
-    mkdir -p "$sb/bin" "$sb/sessions" && chmod 700 "$sb" "$sb/bin" "$sb/sessions" || exit 1
-    rm -f "$sb/tmux.conf.new" && printf %s "$2" >"$sb/tmux.conf.new" && mv "$sb/tmux.conf.new" "$sb/tmux.conf" || exit 1
-    if [ -n "$SSH_AUTH_SOCK" ]; then
-      ln -sfn "$SSH_AUTH_SOCK" "$sb/agent.sock" || exit 1
-    elif [ -L "$sb/agent.sock" ]; then
-      rm -f "$sb/agent.sock"
-    fi
-    t=$sb/claude-token
-    if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-      rm -f "$t.new" && printf %s "$CLAUDE_CODE_OAUTH_TOKEN" >"$t.new" && mv "$t.new" "$t" || exit 1
-    else
-      rm -f "$t" || exit 1
-    fi
+
     """#
+
+  /// Prints the facts, then creates the box's folders, writes tmux.conf, points agent.sock at the connection's
+  /// agent, and copies the connection's CLAUDE_CODE_OAUTH_TOKEN to `claude-token`, or removes that file when the
+  /// connection has none. `$1` is the host's `tmux` key or empty, `$2` is the text of tmux.conf, and `$3` is the
+  /// host's `shell` key or empty. The shell that it prints is `$3` when that is an absolute path to an executable
+  /// file, empty when it is not, and $SHELL when `$3` is empty. It creates nothing under a home that
+  /// `BoxFacts.parse` refuses. It exits 1, and changes nothing, when `.sb`, `.sb/bin`, or `.sb/sessions` is a
+  /// link.
+  private static let setupScript =
+    "set -f\n" + findTool + #"""
+      python=$(find_tool python3)
+      clock=
+      if [ -n "$python" ]; then clock=$("$python" -c 'import time; print(time.time_ns())' 2>/dev/null); fi
+      sh=$SHELL
+      if [ -n "$3" ]; then
+        sh=
+        case $3 in /*) if [ -f "$3" ] && [ -x "$3" ]; then sh=$3; fi ;; esac
+      fi
+      printf '%s\0' "$HOME" "$(find_tool "${1:-tmux}")" "$(find_tool git)" "$python" "$sh" "$(id -un)" "$LANG" "$clock"
+      case $HOME in /*) ;; *) exit 0 ;; esac
+      case $HOME in *'
+      '*) exit 0 ;; esac
+      sb=$HOME/.sb
+      for d in "$sb" "$sb/bin" "$sb/sessions"; do
+        if [ -L "$d" ]; then
+          printf '%s is a link. Switchboard keeps its files on the host in a folder that is not a link\n' "$d" >&2
+          exit 1
+        fi
+      done
+      umask 077
+      mkdir -p "$sb/bin" "$sb/sessions" && chmod 700 "$sb" "$sb/bin" "$sb/sessions" || exit 1
+      rm -f "$sb/tmux.conf.new" && printf %s "$2" >"$sb/tmux.conf.new" && mv "$sb/tmux.conf.new" "$sb/tmux.conf" || exit 1
+      if [ -n "$SSH_AUTH_SOCK" ]; then
+        ln -sfn "$SSH_AUTH_SOCK" "$sb/agent.sock" || exit 1
+      elif [ -L "$sb/agent.sock" ]; then
+        rm -f "$sb/agent.sock"
+      fi
+      t=$sb/claude-token
+      if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+        rm -f "$t.new" && printf %s "$CLAUDE_CODE_OAUTH_TOKEN" >"$t.new" && mv "$t.new" "$t" || exit 1
+      else
+        rm -f "$t" || exit 1
+      fi
+      """#
 
   /// The lines that start a remote session's `claude.sh`. `$SB_HOME/bin` goes first on PATH, so claude and its
   /// tools run the host's `sb` wrapper. A Coder box gives its Claude login, CLAUDE_CODE_OAUTH_TOKEN, only to ssh
@@ -402,9 +507,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
     """#
 
-  /// Writes the shim, the hook settings, and the `sb` wrapper when their text differs, then removes a socket file
-  /// that an earlier forward left at `sbd.sock`. `$1` is the box's folder, `$2` the shim, `$3` the settings, and
-  /// `$4` the wrapper. It exits 1, and writes nothing, when the box's folder or its `bin` is a link or not a
+  /// Writes the shim, the hook settings, and the `sb` wrapper when their text differs and sets their modes, then
+  /// removes a socket file that an earlier forward left at `sbd.sock`. `$1` is the box's folder, `$2` the shim, `$3`
+  /// the settings, and `$4` the wrapper. It exits 1, and writes nothing, when the box's folder or its `bin` is a link or not a
   /// folder. It exits 4, and removes nothing, when `sbd.sock` exists and is not a socket.
   static let hookScript = #"""
     for d in "$1" "$1/bin"; do
@@ -415,7 +520,10 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     done
     umask 077
     put() {
-      if [ -f "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1"; printf x)" = "${2}x" ]; then return 0; fi
+      if [ -f "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1"; printf x)" = "${2}x" ]; then
+        chmod "$3" "$1"
+        return
+      fi
       rm -f "$1.new" && printf %s "$2" >"$1.new" && chmod "$3" "$1.new" && mv -f "$1.new" "$1"
     }
     put "$1/bin/sb-shim" "$2" 700 || exit 1
@@ -431,9 +539,16 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   /// Writes the shim, the hook settings, and the `sb` wrapper on the host, then forwards the host's `~/.sb/sbd.sock` to the
   /// host's socket on this Mac. The forward can't start with the master, because its path needs the host's
-  /// home.
+  /// home. ssh's mux answers a forward that the master already holds without binding the socket again, and the
+  /// script removes the socket file, so setup on a connection that holds the forward cancels it first.
   private func setUpHooks(_ facts: BoxFacts) throws {
     if let listenerProblem { throw APIError(listenerProblem) }
+    let remote = BoxShim.socketPath(for: facts)
+    let local = home.hostSocket(key)
+    if lock.withLock({ forwardedOn == facts.epoch }) {
+      try link.cancelForward(remote: remote, local: local)
+      lock.withLock { forwardedOn = nil }
+    }
     let r: CommandResult
     do {
       r = try machine.run(
@@ -442,12 +557,13 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
           "-c", Self.hookScript, "sb", facts.folder, BoxShim.source, BoxShim.settings(for: facts),
           BoxShim.wrapper(for: facts),
         ],
-        env: nil, input: nil, timeout: Self.setupSeconds)
+        env: nil, input: nil, timeout: HostTimeouts.setupScriptSeconds)
     } catch {
       throw unread("setup got no answer: \(error)")
     }
     guard r.status == 0 else { throw APIError("setup on \(name) failed: \(r.problem)") }
-    try link.forward(remote: BoxShim.socketPath(for: facts), local: home.hostSocket(name))
+    try link.forward(remote: remote, local: local)
+    lock.withLock { forwardedOn = facts.epoch }
   }
 
   private func runSetup(epoch: Int) throws -> BoxFacts {
@@ -455,7 +571,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     do {
       r = try machine.run(
         "/bin/sh", ["-c", Self.setupScript, "sb", config.tmux ?? "", TerminalHost.configText, config.shell ?? ""],
-        env: nil, input: nil, timeout: Self.setupSeconds)
+        env: nil, input: nil, timeout: HostTimeouts.setupScriptSeconds)
     } catch {
       throw unread("setup got no answer: \(error)")
     }

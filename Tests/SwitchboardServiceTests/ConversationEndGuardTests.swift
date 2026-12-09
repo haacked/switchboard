@@ -476,7 +476,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
       let prompt = "the deploy finished"
       for event in after.events(prompt) { _ = try service.store.append(event) }
       let restarted = try Service(home: home, sbPath: "/usr/bin/true")
-      defer { for link in restarted.hostLinks.values { link.disconnect() } }
+      defer { for link in restarted.sites.all.values.map(\.link) { link.disconnect() } }
 
       try restarted.load()
       let atEntry = refusal { _ = try restarted.removalEntry(conversation, resolving: [], for: .rm) }
@@ -557,7 +557,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
       try service.store.save(session(conversation, .manager))
       for event in after.events() { _ = try service.store.append(event) }
       let restarted = try Service(home: home, sbPath: "/usr/bin/true")
-      defer { for link in restarted.hostLinks.values { link.disconnect() } }
+      defer { for link in restarted.sites.all.values.map(\.link) { link.disconnect() } }
 
       try restarted.load()
       let entry = try #require(restarted.queue.sync { restarted.entries[conversation] })

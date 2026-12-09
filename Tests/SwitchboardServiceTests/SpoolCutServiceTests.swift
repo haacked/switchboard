@@ -112,7 +112,7 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
       service.queue.sync { service.pruneHostEvents(now: 1) }
       let keptBeforeARead = try service.store.hasHostEvent(old)
       service.queue.sync {
-        service.spoolFloors["mini"] = .some(nil)
+        service.siteStates[.host("mini"), default: SiteState()].spoolFloor = .some(nil)
         service.hostEventsPruned = 0
         service.pruneHostEvents(now: 1)
       }
@@ -175,11 +175,12 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   }
 
   /// Records the event the way a hook from the host's socket or a spool line does.
-  private func hook(_ service: Service, _ ns: UInt64) throws {
+  private func hook(_ service: Service, _ ns: UInt64, session: String = "s1", site: SiteKey = .host("mini")) throws {
     let id = try #require(HostEventID(id(ns)))
     let payload: JSON = ["hook_event_name": "Notification", "message": .string("event \(ns)")]
     let recorded = try service.queue.sync {
-      try service.hook(["session": "s1", "payload": payload], stamp: HostEventStamp(id: id, host: "mini", t: 1_000))
+      try service.hook(
+        ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: site, t: 1_000))
     }
     try #require(recorded != nil)
   }
@@ -207,7 +208,7 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   @Test(.timeLimit(.minutes(1)))
   func anIdRecordedAfterAReconcileCutEveryLineIsKept() throws {
     try withSession { service in
-      service.queue.sync { service.setSpoolFloor("mini", keeping: []) }
+      service.queue.sync { service.setSpoolFloor(.host("mini"), keeping: []) }
       try hook(service, old)
       try hook(service, now)
 
@@ -223,13 +224,13 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   func anIdRecordedDuringTheReadWhoseLineTheReadDoesNotHoldIsKept() throws {
     try withSession { service in
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors["mini"] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
       try hook(service, old)
       let read = Spool.parse(line(now)).lines
 
       service.queue.sync {
-        service.setSpoolFloor("mini", keeping: read)
-        service.spoolReadFloors["mini"] = nil
+        service.setSpoolFloor(.host("mini"), keeping: read)
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
@@ -242,14 +243,14 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   @Test(.timeLimit(.minutes(1)))
   func theIdOfALineThatACutDidNotRemoveIsKept() throws {
     try withSession { service in
-      service.queue.sync { service.spoolReadFloors["mini"] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
       try hook(service, old)
       try hook(service, now)
       let read = Spool.parse(line(old) + line(now)).lines
 
       service.queue.sync {
-        service.setSpoolFloor("mini", keeping: read)
-        service.spoolReadFloors["mini"] = nil
+        service.setSpoolFloor(.host("mini"), keeping: read)
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
@@ -266,19 +267,19 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
       service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
       try hook(service, old)
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors["mini"] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
       let read = Spool.parse(line(old) + line(now)).lines
 
       try renameTable("host_events", to: "host_events_gone", in: home)
       service.queue.sync {
-        service.setSpoolFloor("mini", keeping: read)
-        service.spoolReadFloors["mini"] = nil
+        service.setSpoolFloor(.host("mini"), keeping: read)
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       try renameTable("host_events_gone", to: "host_events", in: home)
       prune(service)
 
       #expect(try isRecorded(service, old))
-      #expect(service.queue.sync { service.spoolFloors["mini"] ?? nil }?.text == id(old))
+      #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
     }
   }
 
@@ -289,16 +290,16 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
     try withSession { service in
       try hook(service, old)
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors["mini"] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
 
       service.queue.sync {
-        service.setSpoolFloor("mini", keeping: Spool.parse(line(old, session: "s2") + line(now)).lines)
-        service.spoolReadFloors["mini"] = nil
+        service.setSpoolFloor(.host("mini"), keeping: Spool.parse(line(old, session: "s2") + line(now)).lines)
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
       #expect(try isRecorded(service, old))
-      #expect(service.queue.sync { service.spoolFloors["mini"] ?? nil }?.text == id(old))
+      #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
     }
   }
 
@@ -308,16 +309,48 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
     try withSession { service in
       try hook(service, old)
       try hook(service, now)
-      service.queue.sync { service.spoolReadFloors["mini"] = .some(nil) }
+      service.queue.sync { service.siteStates[.host("mini"), default: SiteState()].spoolReadFloor = .some(nil) }
 
       service.queue.sync {
-        service.setSpoolFloor("mini", keeping: Spool.parse(line(now)).lines)
-        service.spoolReadFloors["mini"] = nil
+        service.setSpoolFloor(.host("mini"), keeping: Spool.parse(line(now)).lines)
+        service.siteStates[.host("mini")]?.spoolReadFloor = nil
       }
       prune(service)
 
       #expect(try !isRecorded(service, old))
       #expect(try isRecorded(service, now))
+    }
+  }
+
+  /// Each box of a perSession host has its own spool, so the store keeps each box's ids apart from the other
+  /// boxes' ids. A read of one box's spool lets the prune forget only that box's ids.
+  @Test(.timeLimit(.minutes(1)))
+  func aBoxsFloorForgetsOnlyThatBoxsIds() throws {
+    let first = SiteKey.box(host: "boxes", session: "s1")
+    let second = SiteKey.box(host: "boxes", session: "s2")
+    try withHostService(hosts: ["boxes": ["kind": "hogli", "layout": "perSession"]]) { service, _ in
+      service.queue.sync {
+        for id in ["s1", "s2"] {
+          var s = remoteSession(id, host: "boxes")
+          s.box = Box(BoxRecord(workspace: "devbox-tester-\(id)"))
+          service.entries[id] = Service.Entry(session: s)
+        }
+      }
+      try hook(service, old, session: "s1", site: first)
+      try hook(service, now, session: "s1", site: first)
+      try hook(service, old + 1, session: "s2", site: second)
+      try hook(service, now + 1, session: "s2", site: second)
+
+      service.queue.sync {
+        service.setSpoolFloor(first, keeping: Spool.parse(line(now)).lines)
+        service.setSpoolFloor(second, keeping: Spool.parse(line(old + 1, session: "s2")).lines)
+      }
+      prune(service)
+
+      #expect(try !isRecorded(service, old))
+      #expect(try isRecorded(service, now))
+      #expect(try isRecorded(service, old + 1))
+      #expect(try isRecorded(service, now + 1))
     }
   }
 }

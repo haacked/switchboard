@@ -15,7 +15,7 @@ import Testing
   }()
 
   private func authorize(_ args: [String: JSON]) throws -> Request {
-    try HostScope.authorize(Request(op: "send", args: .object(args)), host: "mini", sessions: Self.sessions)
+    try HostScope.authorize(Request(op: "send", args: .object(args)), site: .host("mini"), sessions: Self.sessions)
   }
 
   @Test(arguments: [JSON.bool(true), .bool(false), .string("true")])
@@ -43,7 +43,7 @@ import Testing
   @Test func theManagerSkillsOpIsRefusedFromAHost() {
     #expect(throws: (any Error).self) {
       try HostScope.authorize(
-        Request(op: "manager-skills", args: ["relabel": ["go"]]), host: "mini", sessions: Self.sessions)
+        Request(op: "manager-skills", args: ["relabel": ["go"]]), site: .host("mini"), sessions: Self.sessions)
     }
   }
 }

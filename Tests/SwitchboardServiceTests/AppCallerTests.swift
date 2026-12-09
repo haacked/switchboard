@@ -168,7 +168,7 @@ private func exitedPid() throws -> Int {
 
   @Test func aRequestFromAHostIsNotTheApp() throws {
     try withAppCaller { service, _, token in
-      #expect(!service.isApp(origin: .remote("mini"), caller: me(token)))
+      #expect(!service.isApp(origin: .remote(.host("mini")), caller: me(token)))
     }
   }
 

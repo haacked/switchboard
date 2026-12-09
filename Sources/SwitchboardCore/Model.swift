@@ -126,6 +126,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var selfDrivingReport: SelfDrivingReportRef?
   /// The name of the remote host that the session runs on, as config.json lists it. Nil means this Mac.
   public var host: String?
+  /// The devbox that the session's perSession host made for it, or nil for a session on any other site.
+  public var box: Box<BoxRecord>?
   /// The MCP servers that a Manager conversation or the operator loads besides switchboard,
   /// by name. Nil launches claude with the full setup, as for every other
   /// session. An empty list loads only switchboard.
@@ -551,6 +553,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var host: String?
   /// The state of the host's link, or nil for a session on this Mac and for a host that has no link.
   public var link: LinkState?
+  /// The workspace of the session's own devbox on a perSession host, or nil.
+  public var box: String?
   /// The session's link, `switchboard://session/<id>`, which agents copy into
   /// their replies. An sbd that predates it sends nil.
   public var url: String?

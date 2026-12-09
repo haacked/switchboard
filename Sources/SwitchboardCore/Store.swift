@@ -8,7 +8,7 @@ public struct SessionRemoval: Equatable, Sendable {
   public var name: String
   /// The open to-dos that the delete resolves.
   public var todos: [ResolvedTodo]
-  /// The host of a session on a remote host, which `removed_host_sessions` records.
+  /// The `SiteKey.folder` of a session on a remote site, which `removed_host_sessions` records.
   public var host: String?
   /// The group to save in the same transaction, with the session's artifacts added to its kept rows.
   public var group: SessionGroup?
@@ -368,7 +368,8 @@ public final class Store {
   }
 
   /// Appends a hook event that a host's shim made, and records its id for the host, in one transaction. It
-  /// returns nil, and stores nothing, when the id is already recorded, whatever host or session recorded it.
+  /// returns nil, and stores nothing, when the id is already recorded, whatever host or session recorded it. Every
+  /// `host` of the host-event tables is a site's `SiteKey.folder`: a host's name, or `<host>/<session>` for a box.
   public func append(_ event: Event, hostEvent id: HostEventID, host: String) throws -> Event? {
     try transaction {
       guard try !hasHostEvent(id) else { return nil }
@@ -397,6 +398,15 @@ public final class Store {
   /// The ids of the sessions of `host` that sbd removed.
   public func removedHostSessions(host: String) throws -> Set<String> {
     Set(try query("SELECT id FROM removed_host_sessions WHERE host = ?", [host]) { $0.text(0) })
+  }
+
+  /// Deletes the recorded ids and the removed sessions of `host`, in one transaction. sbd calls it once nothing
+  /// reads the site's spool again.
+  public func forgetHostSite(_ host: String) throws {
+    try transaction {
+      try run("DELETE FROM host_events WHERE host = ?", [host])
+      try run("DELETE FROM removed_host_sessions WHERE host = ?", [host])
+    }
   }
 
   /// How far behind a host's newest id a recorded id is kept. It is far past the longest time an event can be

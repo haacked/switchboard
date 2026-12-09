@@ -32,8 +32,6 @@ final class HostLink: @unchecked Sendable {
   static let attemptLimitMs: Int64 = 60_000
   /// A connection that stayed up this long starts a new run of failures when it closes.
   static let stableMs: Int64 = 60_000
-  /// How long `ssh -G` and `ssh -O check` may take.
-  private static let helperSeconds = 30.0
   /// How long an attempt waits for the last ssh process to exit.
   private static let exitSeconds = 5.0
   private static let options = [
@@ -44,6 +42,8 @@ final class HostLink: @unchecked Sendable {
   let destination: String
   private let ssh: String
   private let home: Home
+  /// The environment of every ssh that the link runs, or nil for sbd's own.
+  private let environment: [String: String]?
   private let now: @Sendable () -> Int64
 
   /// Guards `current`, `generation`, and `open`.
@@ -64,11 +64,15 @@ final class HostLink: @unchecked Sendable {
   /// The control path of the current connection. The lock guards it.
   private var connectedControlPath: String?
 
-  init(config: HostConfig, destination: String, ssh: String, home: Home, now: @escaping @Sendable () -> Int64) {
+  init(
+    config: HostConfig, destination: String, ssh: String, home: Home, environment: [String: String]? = nil,
+    now: @escaping @Sendable () -> Int64
+  ) {
     self.config = config
     self.destination = destination
     self.ssh = ssh
     self.home = home
+    self.environment = environment
     self.now = now
     current = Status(state: .disconnected, since: now(), failures: 0)
     queue = DispatchQueue(label: "HostLink.\(config.name)")
@@ -92,6 +96,17 @@ final class HostLink: @unchecked Sendable {
   /// `local` on this Mac. The forward lasts as long as the connection. It throws ssh's text when the master
   /// or the host refuses, and for a path that holds a colon, which ssh reads as the end of the path.
   func forward(remote: String, local: String) throws {
+    try control("forward", remote: remote, local: local, what: "the socket forward to \(config.name)")
+  }
+
+  /// Asks the current connection's ssh master to end the forward that `forward` began. It throws ssh's text when the
+  /// master holds no such forward.
+  func cancelForward(remote: String, local: String) throws {
+    try control("cancel", remote: remote, local: local, what: "the cancel of the socket forward to \(config.name)")
+  }
+
+  /// Runs `ssh -O <command> -R <remote>:<local>` against the current connection's master.
+  private func control(_ command: String, remote: String, local: String, what: String) throws {
     guard let path = resolvedControlPath else {
       throw APIError("\(config.name) is not connected, so sbd can't forward its socket")
     }
@@ -100,9 +115,9 @@ final class HostLink: @unchecked Sendable {
     }
     let r = try runCommand(
       ssh,
-      ["-T", "-O", "forward", "-R", "\(remote):\(local)", "-o", Self.controlPathOption(path), "--", destination],
-      timeout: Self.helperSeconds)
-    guard r.status == 0 else { throw Self.failure("the socket forward to \(config.name)", r) }
+      ["-T", "-O", command, "-R", "\(remote):\(local)", "-o", Self.controlPathOption(path), "--", destination],
+      env: environment, timeout: HostTimeouts.sshHelperSeconds)
+    guard r.status == 0 else { throw Self.failure(what, r) }
   }
 
   /// The open shell. It throws unless the link is `connected`.
@@ -220,7 +235,7 @@ final class HostLink: @unchecked Sendable {
         executable: ssh,
         arguments: ["-M", "-T", "-o", Self.controlPathOption(path)] + Self.options.flatMap { ["-o", $0] }
           + ["--", destination, "exec", "/bin/sh"],
-        environment: nil,
+        environment: environment,
         onReady: { [weak self] _ in self?.queue.async { self?.checkControlSocket(attempt) } },
         onClose: { [weak self] reason in self?.fail(attempt, reason) })
       started = shell
@@ -242,7 +257,7 @@ final class HostLink: @unchecked Sendable {
     do {
       let r = try runCommand(
         ssh, ["-T", "-O", "check", "-o", Self.controlPathOption(controlPath), "--", destination],
-        timeout: Self.helperSeconds)
+        env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
     } catch {
       fail(attempt, "\(error)")
@@ -290,7 +305,8 @@ final class HostLink: @unchecked Sendable {
   private func resolveControlPath(inFolder descriptor: Int32) throws -> String {
     let folder = home.sshFolder
     let r = try runCommand(
-      ssh, ["-T", "-G", "-o", Self.controlPathOption("\(folder)/%C"), "--", destination], timeout: Self.helperSeconds)
+      ssh, ["-T", "-G", "-o", Self.controlPathOption("\(folder)/%C"), "--", destination], env: environment,
+      timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure("ssh -G", r) }
     return try Self.controlSocketName(inConfig: r.stdout, sshFolder: folder) { parent in
       var opened = stat()

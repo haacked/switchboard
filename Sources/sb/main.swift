@@ -695,11 +695,21 @@ let usage = """
     mcp                           list the shared MCP servers that sbd runs
     mcp-server [--project P]      run the MCP server for Claude on stdin and stdout.
                                   --project limits its tools to the project's sessions
-    host [ls]                     list the remote hosts in config.json and each
-                                  host's ssh link
+    host [ls]                     list the remote hosts in config.json, each
+                                  host's ssh link, and a hogli host's devbox
     host connect <host>           open the host's ssh link and keep it open. An
-                                  open link keeps a devbox running
-    host disconnect <host>        close the host's ssh link
+                                  open link keeps a devbox running. A hogli
+                                  host's stopped devbox starts first
+    host disconnect <host>        close the host's ssh link. sbd also closes a
+                                  hogli host's link after its linkIdleSeconds
+                                  with no use, so Coder can stop the devbox
+    host setup <host>             start the host's devbox, open its link,
+                                  install tmux when it is missing, set up
+                                  Switchboard there, then check the host as
+                                  doctor does
+    host doctor <host>            check the host without opening its link or
+                                  starting its devbox. Prints ok, fail, or skip
+                                  for each check and exits 1 when one fails
     repo [ls]                     list the repositories that the New Session
                                   sheet offers, most recently used first
     repo add <path>               add the repository that holds the folder. A
@@ -1424,8 +1434,15 @@ case "rm":
   ]
   addResolveFlags(a, to: &args)
   // sbd answers the removal of a self-driving session after PostHog answers its attach and release, each up to 30 s.
-  let result = call("rm", args, timeout: 180)
-  if a.json { printJSON(result) } else { print("removed \(result["removed"]?.string ?? "")") }
+  // For a session on a per-session box, sbd answers after `coder list` finishes.
+  let t = HostTimeouts.self
+  let result = call("rm", args, timeout: max(180, t.coderSeconds + t.slackSeconds))
+  if a.json {
+    printJSON(result)
+  } else {
+    print("removed \(result["removed"]?.string ?? "")")
+    if let box = result["box"]?.string { print(box) }
+  }
 case "merge":
   merge(a)
 case "review":

@@ -3,18 +3,20 @@ import SwitchboardCore
 import os
 
 extension Service {
-  /// The id of the live session on `host` other than `id` whose PR has the node id `prId`, or nil when no other session
-  /// on that host owns it. Sessions on another host never count, because a remote caller may not read them. It takes
-  /// the state queue.
-  func prOwner(of prId: String, besides id: String, onHost host: String?) -> String? {
-    queue.sync { prOwner(besides: id, onHost: host) { $0.id == prId } }
+  /// The id of the live session at the site of session `id`, other than `id`, whose PR has the node id `prId`, or nil
+  /// when no other session there owns it. Sessions at another site never count, because a remote caller may not read
+  /// them, and each per-session box is a site of its own. It takes the state queue.
+  func prOwner(of prId: String, besides id: String) -> String? {
+    queue.sync { prOwner(besides: id) { $0.id == prId } }
   }
 
-  /// The id of the live session on `host` other than `id` whose PR `matches`, under the rule of
-  /// `prOwner(of:besides:onHost:)`. It runs on the state queue.
-  func prOwner(besides id: String, onHost host: String?, where matches: (PullRequest) -> Bool) -> String? {
-    entries.values.first {
-      $0.session.id != id && $0.session.host == host && !$0.session.done && $0.facts.pr.map(matches) == true
+  /// The id of the live session at the site of session `id`, other than `id`, whose PR `matches`, under the rule of
+  /// `prOwner(of:besides:)`. It returns nil when sbd has no session `id`. It runs on the state queue.
+  func prOwner(besides id: String, where matches: (PullRequest) -> Bool) -> String? {
+    guard let session = entries[id]?.session else { return nil }
+    return entries.values.first {
+      $0.session.id != id && $0.session.siteKey == session.siteKey && !$0.session.done
+        && $0.facts.pr.map(matches) == true
     }?.session.id
   }
 

@@ -32,8 +32,8 @@ extension Service {
 
   /// Whether a reconcile failed on the link's current connection less than `reconcileRetryMs` ago. It runs on
   /// the state queue.
-  func reconcileFailedLately(_ host: String, now: Int64) -> Bool {
-    guard let failed = reconcileFailures[host], failed.connection == remoteSites[host]?.link.status.connection
+  func reconcileFailedLately(_ key: SiteKey, now: Int64) -> Bool {
+    guard let failed = siteStates[key]?.reconcileFailure, failed.connection == sites.link(key)?.status.connection
     else { return false }
     return (0..<Service.reconcileRetryMs).contains(now - failed.at)
   }
@@ -44,22 +44,22 @@ extension Service {
   /// on it. It runs setup first when the connection has none. It throws, and records no `link_up`, when a step
   /// got no answer from the host or failed. The next call starts again from the spool, and the recorded event
   /// ids stop sbd from recording an event twice. It runs on the host's queue, off the state queue.
-  func reconcile(_ host: String) throws {
-    let site = try remoteSite(host)
+  func reconcile(_ key: SiteKey) throws {
+    let site = try remoteSite(key)
     var connection: Int?
     do {
       let facts = try site.prepare()
       connection = facts.epoch
-      if queue.sync(execute: { isReconciled(host, on: facts.epoch) }) { return }
-      try reconcileSpool(host, site, facts)
-      try reconcileTurns(host, site, facts)
-      try reconcileTranscripts(host, site)
-      try finishReconcile(host, site, facts)
+      if queue.sync(execute: { isReconciled(key, on: facts.epoch) }) { return }
+      try reconcileSpool(key, site, facts)
+      try reconcileTurns(key, site, facts)
+      try reconcileTranscripts(key, site)
+      try finishReconcile(key, site, facts)
     } catch {
-      logLine("host \(host): \(error)")
+      logLine("host \(key.folder): \(error)")
       if let connection {
         site.noteReconcile(failure: "\(error)", on: connection)
-        queue.sync { reconcileFailures[host] = (connection, nowMs()) }
+        queue.sync { siteStates[key, default: SiteState()].reconcileFailure = (connection, nowMs()) }
       }
       throw error
     }
@@ -102,16 +102,17 @@ extension Service {
   /// `recording` false, it records nothing and cuts the lines that the store already holds. A spooled
   /// PermissionRequest that sbd recorded before its live hook arrived would make the live hook dedup to an
   /// empty answer, so only the reconcile records.
-  func reconcileSpool(_ host: String, _ site: RemoteSite, _ facts: BoxFacts, recording: Bool = true) throws {
-    queue.sync { spoolReadFloors[host] = .some(nil) }
-    defer { queue.sync { spoolReadFloors[host] = nil } }
+  func reconcileSpool(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts, recording: Bool = true) throws {
+    let host = key.host
+    queue.sync { siteStates[key, default: SiteState()].spoolReadFloor = .some(nil) }
+    defer { queue.sync { siteStates[key]?.spoolReadFloor = nil } }
     let data = try site.confirmed("the read of the spool") { try Service.readSpool($0, facts: facts, host: host) }
     let parsed = Spool.parse(data)
     if !data.isEmpty { logLine("host \(host): read \(data.count) bytes of spool in \(parsed.lines.count) lines") }
     let cut = queue.sync { () -> Int in
-      if recording { recordSpool(parsed.lines, from: host) }
-      let cut = spoolCut(parsed.lines, from: host)
-      setSpoolFloor(host, keeping: parsed.lines)
+      if recording { recordSpool(parsed.lines, from: key) }
+      let cut = spoolCut(parsed.lines, from: key.folder)
+      setSpoolFloor(key, keeping: parsed.lines)
       return cut
     }
     if recording, cut < parsed.complete {
@@ -131,41 +132,45 @@ extension Service {
       logLine("host \(host): the shim refused to cut \(cut) bytes from the spool, so the spool is as it was")
       return
     }
-    queue.sync { setSpoolFloor(host, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut }) }
+    queue.sync { setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut }) }
   }
 
   /// Sets the host's spool floor after a read of its spool. `lines` are the read's lines that are still in the
   /// spool. The floor is at or below the id of each line whose id the store holds, or that the store can't
   /// answer for. The ids recorded since the read began count as well, because the read may not hold their
   /// lines. It runs on the state queue.
-  func setSpoolFloor(_ host: String, keeping lines: [SpoolLine]) {
+  func setSpoolFloor(_ key: SiteKey, keeping lines: [SpoolLine]) {
     // The cut counts a line that the store can't answer for as not recorded. The floor counts it as recorded,
     // because a floor above a recorded id lets the prune forget that id while its line is still in the spool.
     // The floor matches the id alone, as the dedup in `recordSpool` does.
     let kept = lines.filter { (try? store.hasHostEvent($0.id)) != false }
-    let ids = kept.map(\.id) + [spoolReadFloors[host] ?? nil].compactMap { $0 }
-    spoolFloors[host] = .some(ids.min())
+    let ids = kept.map(\.id) + [siteStates[key]?.spoolReadFloor ?? nil].compactMap { $0 }
+    siteStates[key, default: SiteState()].spoolFloor = .some(ids.min())
   }
 
   /// Lowers the host's spool floors to an id that sbd just recorded. The shim appended the id's line to the
   /// spool before it sent the hook, and only a later read of the spool shows that the line is gone. It runs on
   /// the state queue.
-  func lowerSpoolFloors(_ id: HostEventID, host: String) {
-    if let floor = spoolFloors[host] { spoolFloors[host] = .some(min(floor ?? id, id)) }
-    if let floor = spoolReadFloors[host] { spoolReadFloors[host] = .some(min(floor ?? id, id)) }
+  func lowerSpoolFloors(_ id: HostEventID, site key: SiteKey) {
+    if let floor = siteStates[key]?.spoolFloor {
+      siteStates[key, default: SiteState()].spoolFloor = .some(min(floor ?? id, id))
+    }
+    if let floor = siteStates[key]?.spoolReadFloor {
+      siteStates[key, default: SiteState()].spoolReadFloor = .some(min(floor ?? id, id))
+    }
   }
 
   /// Records each line's event, lowest id first within a session, merged with the session's events that
   /// arrived on the socket and still wait for their turn. Each line passes the checks of a hook from the
   /// host's socket: `hostSession(_:on:)`, then `applyHostEvent`. A line that fails one is logged and not
   /// recorded. It runs on the state queue.
-  private func recordSpool(_ lines: [SpoolLine], from host: String) {
+  private func recordSpool(_ lines: [SpoolLine], from key: SiteKey) {
     // A host can fill its spool with lines that sbd refuses, so the log gets their count and the first reason.
     var refused = 0
     var reason: Error?
     for (name, lines) in Dictionary(grouping: lines, by: \.session).sorted(by: { $0.key < $1.key }) {
       do {
-        let session = try hostSession(["session": .string(name)], on: host)
+        let session = try hostSession(["session": .string(name)], on: key)
         var buffer = hostEvents[session.id] ?? HostEventBuffer(windowMs: hostEventWindowMs)
         for line in lines where try !store.hasHostEvent(line.id) { buffer.add(line.id, line.payload, at: 0) }
         let due = buffer.flush()
@@ -181,13 +186,16 @@ extension Service {
         reason = reason ?? error
       }
     }
-    if let reason { logLine("host \(host): sbd did not record \(refused) spool lines. The first reason: \(reason)") }
+    if let reason {
+      logLine("host \(key.folder): sbd did not record \(refused) spool lines. The first reason: \(reason)")
+    }
   }
 
   /// The count of bytes at the start of the spool that sbd may remove. A line counts only when the store
-  /// holds its id for this host and its session, or the store lists its session as one that sbd removed from
-  /// this host and sbd holds no session of that id. A store that can't answer counts as no. It runs on the
-  /// state queue.
+  /// holds its id for this site and its session, or the store lists its session as one that sbd removed from
+  /// this site and sbd holds no session of that id. `host` is the site's `SiteKey.folder`, which the store
+  /// records, so two boxes of one host never share the records. A store that can't answer counts as no. It runs on
+  /// the state queue.
   func spoolCut(_ data: Data, from host: String) -> Int { spoolCut(Spool.parse(data).lines, from: host) }
 
   /// `spoolCut` of the spool whose `Spool.parse` gave `lines`.
@@ -203,9 +211,9 @@ extension Service {
   /// Step 2: asks `claude agents` on the host about the sessions whose facts show a running turn, and ends
   /// the turns that it reports idle, as `endIdleTurns` does. A run that failed on a link that is still up is
   /// logged and changes nothing.
-  private func reconcileTurns(_ host: String, _ site: RemoteSite, _ facts: BoxFacts) throws {
+  private func reconcileTurns(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts) throws {
     let checks = queue.sync {
-      entries.values.filter { $0.session.host == host && $0.session.started && $0.facts.turnRunning }.map {
+      entries.values.filter { $0.session.siteKey == key && $0.session.started && $0.facts.turnRunning }.map {
         TurnCheck(id: $0.session.id, claudeSessionId: $0.session.claudeSessionId, activity: $0.facts.lastActivity)
       }.sorted { $0.id < $1.id }
     }
@@ -216,7 +224,7 @@ extension Service {
     } catch {
       let status = site.link.status
       guard status.state == .connected, status.connection == facts.epoch else { throw error }
-      logLine("can't check the turns on \(host): \(error)")
+      logLine("can't check the turns on \(key.host): \(error)")
       return
     }
     let idle = Service.idleTurns(rows)
@@ -237,9 +245,9 @@ extension Service {
 
   /// Step 3: reads the tail of the transcript of each started session on the host, and settles the messages
   /// whose paste may have landed before sbd stopped.
-  private func reconcileTranscripts(_ host: String, _ site: RemoteSite) throws {
+  private func reconcileTranscripts(_ key: SiteKey, _ site: RemoteSite) throws {
     let checks = try queue.sync {
-      try entries.values.filter { $0.session.host == host && $0.session.started }.sorted {
+      try entries.values.filter { $0.session.siteKey == key && $0.session.started }.sorted {
         $0.session.id < $1.session.id
       }.map { e in
         TranscriptCheck(
@@ -290,23 +298,27 @@ extension Service {
 
   // MARK: link_up
 
-  /// Step 4: reads the panes and processes, then records `link_up` for each session that a `link_down` froze,
-  /// installs the read, and delivers the queued messages of each running claude. It throws, and changes
-  /// nothing, unless the link is still on the connection that every step ran on.
-  private func finishReconcile(_ host: String, _ site: RemoteSite, _ facts: BoxFacts) throws {
-    let read = try readSnapshot(onHost: host)
+  /// Step 4: reads the panes and processes, then records `link_up` for each session whose facts still hold a
+  /// `link_down`'s unread host or a `box` event's fact, which `link_up` clears. It then installs the read and delivers
+  /// the queued messages of each running claude. It throws, and changes nothing, unless the link is still on the
+  /// connection that every step ran on.
+  private func finishReconcile(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts) throws {
+    let host = key.host
+    let read = try readSnapshot(onSite: key)
     try queue.sync {
       let status = site.link.status
       guard status.state == .connected, status.connection == facts.epoch, read.connection == facts.epoch else {
         throw HostUnread(hostName: host, why: site.link.status.error ?? "the link dropped during the reconcile")
       }
-      reconciledOn[host] = facts.epoch
-      spoolCutAt[host] = nowMs()
-      reconcileFailures[host] = nil
+      siteStates[key, default: SiteState()].reconciledOn = facts.epoch
+      siteStates[key, default: SiteState()].spoolCutAt = nowMs()
+      siteStates[key]?.reconcileFailure = nil
       site.noteReconcile(failure: nil, on: facts.epoch)
-      let ids = entries.values.filter { $0.session.host == host }.map(\.session.id).sorted()
-      for id in ids where entries[id]?.facts.unread != nil { record(id, "link_up", ["host": .string(host)]) }
-      install(read, onHost: host)
+      let ids = entries.values.filter { $0.session.siteKey == key }.map(\.session.id).sorted()
+      for id in ids where entries[id]?.facts.unread != nil || entries[id]?.facts.box != nil {
+        record(id, "link_up", ["host": .string(host)])
+      }
+      install(read, onSite: key)
       for id in ids {
         if case .running = claudeState(id) { deliverPending(id, after: 0) }
       }

@@ -169,20 +169,19 @@ extension Service {
   /// after the deadline drops the link.
   func agentRows(at site: RemoteSite, seen: Int64, timeout: Double) throws -> [ClaudeSession] {
     let host = site.config.name
-    let token = "sb-agents-\(UUID().uuidString)"
+    let token = OutputToken("sb-agents")
     let claude = shellQuote(claudeCommand(onHost: host))
     let slack = RemoteSite.deadlineSlack + RemoteSite.killGraceSeconds
     let r = try site.confirmed("claude agents", slack: slack) { machine in
       guard let facts = site.facts else { throw HostUnread(hostName: host, why: "setup has not run") }
       return try machine.run(
-        facts.shell, Service.claudeShellFlags + ["printf '%s\\n' \(token); exec \(claude) agents --json"],
+        facts.shell, Service.claudeShellFlags + [token.command("\(claude) agents --json")],
         env: RemoteSite.environment(for: facts), input: nil, timeout: timeout)
     }
-    guard r.status == 0, let mark = r.stdout.range(of: token + "\n") else {
+    guard r.status == 0, let rows = token.output(r.stdout) else {
       throw APIError("claude agents failed on \(host): \(oneLine(r.stderr, max: 200))")
     }
-    return try ClaudeSession.list(
-      fromAgents: String(r.stdout[mark.upperBound...]), account: SessionAccount.host(host).key, seen: seen)
+    return try ClaudeSession.list(fromAgents: rows, account: SessionAccount.host(host).key, seen: seen)
   }
 
   /// Remembers the listed sessions that Switchboard doesn't own, and forgets
@@ -436,4 +435,20 @@ func concurrentMap<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] {
     lock.unlock()
   }
   return results.map { $0! }
+}
+
+/// A random token that a shell prints on its own line before it runs a command, so the output of a login or rc file
+/// is not read as the command's.
+struct OutputToken {
+  let text: String
+
+  init(_ prefix: String) { text = "\(prefix)-\(UUID().uuidString)" }
+
+  /// The shell command that prints the token and then runs `command` in place of the shell.
+  func command(_ command: String) -> String { "printf '%s\\n' \(text); exec \(command)" }
+
+  /// What `stdout` holds after the token's line, or nil when it holds no such line.
+  func output(_ stdout: String) -> String? {
+    stdout.range(of: text + "\n").map { String(stdout[$0.upperBound...]) }
+  }
 }

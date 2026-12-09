@@ -7,9 +7,14 @@ import SwitchboardCore
 public final class Server {
   let service: Service
   let fd: Int32
+  let path: String
   let origin: RequestOrigin
   /// The most bytes that a request line may hold, or nil for no limit.
   let maxLineBytes: Int?
+  /// Guards `running` and `stopped`.
+  private let lock = NSLock()
+  private var running = false
+  private var stopped = false
 
   public convenience init(service: Service) throws {
     try self.init(service: service, path: service.home.socket, origin: .mac, maxLineBytes: nil)
@@ -19,13 +24,25 @@ public final class Server {
     self.service = service
     self.origin = origin
     self.maxLineBytes = maxLineBytes
+    self.path = path
     self.fd = try UnixSocket.listen(path: path)
   }
 
   public func run() {
+    let starts = lock.withLock { () -> Bool in
+      guard !stopped else { return false }
+      running = true
+      return true
+    }
+    guard starts else { return }
     Thread.detachNewThread { [self] in
       while true {
         let client = accept(fd, nil, nil)
+        if lock.withLock({ stopped }) {
+          if client >= 0 { close(client) }
+          close(fd)
+          return
+        }
         if client < 0 {
           if errno != EINTR { logLine("accept: \(UnixSocket.errnoText())") }
           continue
@@ -33,6 +50,24 @@ public final class Server {
         LargeStackThread.start { [self] in serve(client) }
       }
     }
+  }
+
+  /// Stops accepting connections and removes the socket file. A connection that it accepted before runs on.
+  func stop() {
+    let wasRunning = lock.withLock { () -> Bool? in
+      guard !stopped else { return nil }
+      stopped = true
+      return running
+    }
+    guard let wasRunning else { return }
+    if wasRunning {
+      // The accept thread closes the socket, so no other file takes its number while that thread can still call
+      // accept on it. A connection wakes an accept that waits.
+      if let wake = try? UnixSocket.connect(path: path, timeout: 1) { close(wake) }
+    } else {
+      close(fd)
+    }
+    unlink(path)
   }
 
   private func serve(_ client: Int32) {

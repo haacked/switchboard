@@ -67,7 +67,7 @@ extension Service {
     try withService { service, _ in
       try service.relayClaim()
 
-      let item = try service.queue.sync { try #require(service.summary("s1", for: .remote("mini")).triage) }
+      let item = try service.queue.sync { try #require(service.summary("s1", for: .remote(.host("mini"))).triage) }
 
       #expect(!item.callouts.contains { $0.title.contains("#144914") })
       #expect(item.options.first?.caution == nil)

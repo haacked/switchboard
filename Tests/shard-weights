@@ -18,6 +18,9 @@
 328 IntegrationTests.OperatorHandoffTests
 318 IntegrationTests.LiveCapTests
 311 IntegrationTests.PauseTests
+310 IntegrationTests.PerSessionBoxTests
+300 IntegrationTests.HogliBoxTests
+300 IntegrationTests.FailedBoxCreationTests
 290 IntegrationTests.GroupMessageTests
 272 IntegrationTests.MCPPauseToolTestsInAScope
 266 IntegrationTests.ScheduleTests
@@ -32,6 +35,7 @@
 216 IntegrationTests.ConversationEndHintTests
 216 IntegrationTests.OperatorResetTests
 215 IntegrationTests.RemoteSessionTests
+210 IntegrationTests.BoxDeleteTests
 206 IntegrationTests.PauseGroupTests
 203 IntegrationTests.GitHubTests
 203 IntegrationTests.IssueInboxTests
@@ -68,6 +72,7 @@
 123 IntegrationTests.MCPManagerToolTests
 122 IntegrationTests.HostLiveCapTests
 121 IntegrationTests.SupacodeLockTests
+120 IntegrationTests.HostIdleTests
 119 IntegrationTests.ManagerTests
 118 IntegrationTests.GroupAccountTests
 117 IntegrationTests.ImportTests
@@ -89,6 +94,7 @@
 95 IntegrationTests.AttachmentTests
 93 IntegrationTests.SessionArtifactTests
 92 IntegrationTests.IssueTests
+90 IntegrationTests.HostSetupTests
 89 IntegrationTests.ActivityLogCommandTests
 89 IntegrationTests.MCPSessionToolTests
 87 IntegrationTests.MCPHighlightToolTests

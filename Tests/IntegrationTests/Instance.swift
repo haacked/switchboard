@@ -159,7 +159,10 @@ final class Instance {
       // The stub draws its prompt box once, right after SessionStart, and never redraws it. So a message that waits
       // for claude's SessionStart does not wait out 1.5 s.
       "pasteSettleSeconds": .number(Instance.pasteSettleSeconds),
+      // No test runs the real coder or hogli. The stubs refuse to run without the folder that this init creates.
+      "coder": .string(Instance.coderStub), "hogli": .string(Instance.hogliStub),
     ]
+    try FileManager.default.createDirectory(atPath: "\(path)/coder-stub", withIntermediateDirectories: true)
     try JSON.object(config.merging(extra) { $1 }).text.write(toFile: home.config, atomically: true, encoding: .utf8)
     FileManager.default.createFile(atPath: home.log, contents: nil)
     if besideApp {
@@ -718,6 +721,326 @@ extension Instance {
   }
 }
 
+/// Hogli hosts, whose box sbd reads with Fixtures/coder-stub and starts with Fixtures/hogli-stub. Both stubs keep
+/// their state in `$SB_HOME/coder-stub/state.json`, and Fixtures/ssh-stub reads it for a `coder.<workspace>`
+/// destination.
+extension Instance {
+  static let coderStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/coder-stub").path
+  static let hogliStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/hogli-stub").path
+
+  /// The Coder user that the stubs answer for when a test sets no other.
+  static let coderUser = "tester"
+
+  /// The host name that `remoteHogli` gives its shared hogli host.
+  static let hogliHostName = "devbox"
+
+  /// The workspace of the shared hogli host's box when a test names no other.
+  static let hogliWorkspace = "devbox-\(coderUser)"
+
+  static let minute: Int64 = 60_000
+
+  /// What hogli prints when Coder has no capacity. hogli prints its error last, in red, and leaves the workspace
+  /// failed with no agent.
+  static let capacityOutput =
+    "Waiting for the build...\n\u{1B}[31mVcpuLimitExceeded: no c7i.4xlarge capacity in us-east-1\u{1B}[0m\n"
+  static let capacityLine = "VcpuLimitExceeded: no c7i.4xlarge capacity in us-east-1"
+
+  /// The minutes from each failed start or creation to the next one, per the plan's D5, before sbd gives up.
+  static let retryMinutes: [Int64] = [5, 10, 20, 20, 20]
+
+  /// Where the stubs keep their state, logs, and fault files.
+  var coderStubFolder: String { "\(home.path)/coder-stub" }
+
+  /// A workspace of the stubs' state. A running workspace has one agent and any other has none, unless `agents`
+  /// says otherwise. The transition is stop for stopped and stopping, delete for deleting and deleted, and start
+  /// otherwise.
+  static func coderWorkspace(
+    _ status: String, build: Int = 1, agents: Int? = nil, transition: String? = nil, id: String? = nil,
+    owner: String? = nil
+  ) -> JSON {
+    let defaultTransition =
+      switch status {
+      case "stopped", "stopping": "stop"
+      case "deleting", "deleted": "delete"
+      default: "start"
+      }
+    var workspace: [String: JSON] = [
+      "id": .string(id ?? UUID().uuidString.lowercased()), "status": .string(status),
+      "transition": .string(transition ?? defaultTransition), "build_number": .number(Double(build)),
+      "agents": .number(Double(agents ?? (status == "running" ? 1 : 0))),
+    ]
+    if let owner { workspace["owner"] = .string(owner) }
+    return .object(workspace)
+  }
+
+  /// The stubs' state with these workspaces, by name.
+  static func coderStateListing(_ workspaces: [String: JSON], user: String = coderUser) -> JSON {
+    ["user": .string(user), "workspaces": .object(workspaces)]
+  }
+
+  func setCoderState(_ state: JSON) throws {
+    try FileManager.default.createDirectory(atPath: coderStubFolder, withIntermediateDirectories: true)
+    try state.text.write(toFile: "\(coderStubFolder)/state.json", atomically: true, encoding: .utf8)
+  }
+
+  /// The stubs' state, or the empty state for the default user before a test or a stub wrote one.
+  func coderState() -> JSON {
+    (try? String(contentsOfFile: "\(coderStubFolder)/state.json", encoding: .utf8)).flatMap(JSON.parse)
+      ?? Instance.coderStateListing([:])
+  }
+
+  /// Sets one workspace of the stubs' state. nil removes it, so `coder list` no longer lists it.
+  func setCoderWorkspace(_ name: String, _ workspace: JSON?) throws {
+    var state = coderState().object ?? [:]
+    var workspaces = state["workspaces"]?.object ?? [:]
+    workspaces[name] = workspace
+    state["workspaces"] = .object(workspaces)
+    try setCoderState(.object(state))
+  }
+
+  /// The status of the workspace in the stubs' state, or nil when the state does not list it.
+  func coderStatus(_ name: String) -> String? { coderState()["workspaces"]?[name]?["status"]?.string }
+
+  /// The arguments of each run of coder-stub, oldest first.
+  func coderLog() -> [[String]] { argvLines("\(coderStubFolder)/log") }
+
+  /// The arguments of each run of hogli-stub, oldest first.
+  func hogliLog() -> [[String]] { argvLines("\(coderStubFolder)/hogli.log") }
+
+  private func argvLines(_ path: String) -> [[String]] {
+    let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    return text.split(separator: "\n").map { JSON.parse(String($0))?.array?.compactMap(\.string) ?? [] }
+  }
+
+  /// Writes a fault file of the stubs, such as `list.error` or `start.error`.
+  func setBoxTool(_ file: String, _ text: String = "") throws {
+    try text.write(toFile: "\(coderStubFolder)/\(file)", atomically: true, encoding: .utf8)
+  }
+
+  func clearBoxTool(_ file: String) throws {
+    try FileManager.default.removeItem(atPath: "\(coderStubFolder)/\(file)")
+  }
+
+  /// Makes each run of hogli-stub wait at the FIFO of `begin` or `start` until `openBoxGate`. hogli-stub marks the
+  /// workspace starting before it waits at `start`.
+  func holdBoxTool(_ command: String) throws {
+    guard mkfifo("\(coderStubFolder)/\(command).gate", 0o600) == 0 else {
+      throw TestError(description: "mkfifo failed")
+    }
+  }
+
+  /// Lets one held run go on. Opening the FIFO blocks until a stub opens it, so a test calls this only once the
+  /// stub's log shows the run.
+  func openBoxGate(_ command: String) throws {
+    let writer = try #require(FileHandle(forWritingAtPath: "\(coderStubFolder)/\(command).gate"))
+    writer.write(Data("go\n".utf8))
+    try writer.close()
+  }
+
+  /// Lets one held run go on when a run waits at the gate, and does nothing when no run holds the FIFO open, so it
+  /// never blocks. A test calls it when the run may have ended with the sbd that started it.
+  func releaseBoxGateIfHeld(_ command: String) throws {
+    let fd = open("\(coderStubFolder)/\(command).gate", O_WRONLY | O_NONBLOCK)
+    guard fd >= 0 else {
+      if errno == ENXIO { return }
+      throw TestError(description: "open \(command).gate: errno \(errno)")
+    }
+    defer { close(fd) }
+    _ = "go\n".withCString { write(fd, $0, 3) }
+  }
+
+  /// A config.json `hosts` entry for a shared hogli host whose claude is the claude stub and whose panes run
+  /// /bin/sh.
+  static func hogliHost(_ workspace: String = "devbox-\(coderUser)", _ extra: [String: JSON] = [:]) -> JSON {
+    let host: [String: JSON] = [
+      "kind": "hogli", "workspace": .string(workspace), "claude": .string(stub), "shell": "/bin/sh",
+    ]
+    return .object(host.merging(extra) { $1 })
+  }
+
+  /// A sbd with the shared hogli host `devbox` on `workspace`, the stubs as its ssh, coder, and hogli, and the
+  /// Mac's machine log on. The stubs' state lists `workspace` as `box`, or leaves it out when `box` is nil. With
+  /// `boxBin`, the box's shell finds the programs of `boxBin` before any other, as `remote` gives them.
+  static func remoteHogli(
+    workspace: String = "devbox-\(coderUser)", box: JSON? = coderWorkspace("running"),
+    host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
+    boxBin: Bool = false, startingSbd: Bool = true
+  ) throws -> Instance {
+    let sbd = try unstartedRemote(config: settings, boxBin: boxBin)
+    try sbd.set("hosts", to: .object([hogliHostName: hogliHost(workspace, extra)].merging(more) { $1 }))
+    try sbd.setCoderState(coderStateListing(box.map { [workspace: $0] } ?? [:]))
+    if startingSbd { try sbd.startSbd() }
+    return sbd
+  }
+
+  func waitForHogliRuns(_ count: Int) throws {
+    try waitFor("hogli's run \(count)", timeout: 30) { self.hogliLog().count >= count }
+  }
+
+  /// Waits for the session's `box` event with the state, the `count`th of that state, and returns it.
+  @discardableResult
+  func waitForBoxEvent(_ id: String, _ state: String, _ count: Int = 1) throws -> Event {
+    try waitFor(
+      "box event \(count) with state \(state) for \(id)", timeout: 30,
+      fetch: { () -> Event? in
+        let events = try self.events(id, kind: "box").filter { $0.data["state"]?.string == state }
+        return events.count >= count ? events[count - 1] : nil
+      }, until: { _ in true })
+  }
+
+  /// The lines that ssh-stub logs when a master would have started a stopped box.
+  func autostarts() -> [String] {
+    sshStubLog.split(separator: "\n").map(String.init).filter { $0.hasPrefix("autostart ") }
+  }
+
+  /// A session on the host whose claude answered its first prompt and then stopped.
+  func stoppedSession(_ folder: String = "sb-box-repo", host: String = Instance.hogliHostName) throws -> (
+    id: String, claudeSessionId: String
+  ) {
+    let s = try startOnHost(folder, host: host, prompt: "hello")
+    try waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    try stop(s.id)
+    return (s.id, s.claudeSessionId)
+  }
+
+  /// Closes the shared hogli host's link and leaves its box in the status, as Coder's autostop does once nothing
+  /// uses the box. The clock then moves past the 30 s that sbd keeps a read of `coder list`.
+  func stopTheBox(_ status: String = "stopped") throws {
+    try sb("host", "disconnect", Instance.hogliHostName)
+    try waitForLink(Instance.hogliHostName, .disconnected)
+    try setCoderWorkspace(
+      Instance.hogliWorkspace, status == "absent" ? nil : Instance.coderWorkspace(status, build: 2))
+    try advanceClock(31_000)
+  }
+
+  /// The state of the host's link, as `sb host ls` shows it.
+  func hostLink(_ name: String = Instance.hogliHostName) throws -> LinkState? {
+    try hosts().first { $0.name == name }?.link
+  }
+}
+
+/// A hogli host with the perSession layout, which gives each session its own box. hogli-stub creates each box with
+/// its own home under `ssh-stub/homes`, and ssh-stub runs `coder.<workspace>`'s commands there. Each new box's
+/// `~/posthog` is a clone of `posthogOrigin`.
+extension Instance {
+  /// The host name that `remoteBoxes` gives its perSession host.
+  static let boxesHostName = "boxes"
+
+  /// The folder that the host's `repos` lists for PostHog/posthog, as typed.
+  static let posthogFolder = "~/posthog"
+
+  /// A branch that `posthogOrigin` holds, one commit past main.
+  static let existingBranch = "tester/existing"
+
+  /// A config.json `hosts` entry for a perSession hogli host whose claude is the claude stub, whose panes run
+  /// /bin/sh, and whose `repos` lists PostHog/posthog at `posthogFolder`.
+  static func perSessionHost(_ extra: [String: JSON] = [:]) -> JSON {
+    let host: [String: JSON] = [
+      "kind": "hogli", "layout": "perSession", "repos": ["PostHog/posthog": .string(posthogFolder)],
+      "claude": .string(stub), "shell": "/bin/sh",
+    ]
+    return .object(host.merging(extra) { $1 })
+  }
+
+  /// A sbd with the perSession host `boxes` and the stubs as its ssh, coder, and hogli. The stubs' state lists no
+  /// workspace. With `boxBin`, each box's shell finds the programs of `boxBin` before any other, as the box's shell
+  /// of `remote` does.
+  static func remoteBoxes(
+    host extra: [String: JSON] = [:], config settings: [String: JSON] = [:], boxBin: Bool = false,
+    startingSbd: Bool = true
+  ) throws -> Instance {
+    let sbd = try unstartedRemote(config: settings, boxBin: boxBin)
+    try sbd.set("hosts", to: [boxesHostName: perSessionHost(extra)])
+    try sbd.setCoderState(coderStateListing([:]))
+    try sbd.makePosthogOrigin()
+    if startingSbd { try sbd.startSbd() }
+    return sbd
+  }
+
+  /// The bare repo that hogli-stub clones into each new box's `~/posthog`.
+  var posthogOrigin: String { "\(home.path)/posthog-origin.git" }
+
+  /// Makes `posthogOrigin` with main and `existingBranch`, and names it in the stubs' `posthog-origin` file.
+  func makePosthogOrigin() throws {
+    let seed = try Repos.create("\(home.path)/posthog-seed")
+    try git(home.path, "init", "-q", "--bare", "-b", "main", posthogOrigin)
+    try git(seed, "push", "-q", posthogOrigin, "main")
+    try Repos.commit(seed, "existing")
+    try git(seed, "push", "-q", posthogOrigin, "HEAD:refs/heads/\(Instance.existingBranch)")
+    try posthogOrigin.write(toFile: "\(coderStubFolder)/posthog-origin", atomically: true, encoding: .utf8)
+  }
+
+  /// The home of the box `workspace`, which hogli-stub makes when it creates the workspace.
+  func perSessionHome(_ workspace: String) -> String { "\(sshStubFolder)/homes/\(workspace)" }
+
+  /// The `~/.sb` of the box `workspace`.
+  func perSessionSB(_ workspace: String) -> String { "\(perSessionHome(workspace))/.sb" }
+
+  /// The box's `~/posthog`.
+  func perSessionCheckout(_ workspace: String) -> String { "\(perSessionHome(workspace))/posthog" }
+
+  /// The socket on this Mac of the box of session `id` on `host`.
+  func boxSocket(host: String = Instance.boxesHostName, session id: String) -> String {
+    "\(home.path)/hosts/\(host)/\(id)/sbd.sock"
+  }
+
+  /// Runs the box's `~/.sb/bin/sb` in that box's home, whatever its exit status, as `boxSb` does for the shared box.
+  func perSessionSb(_ workspace: String, _ args: [String], env extra: [String: String] = [:]) throws -> CommandResult {
+    let home = perSessionHome(workspace)
+    let env = ["HOME": home, "SB_HOME": "\(home)/.sb", "PATH": "/usr/local/bin:/usr/bin:/bin"].merging(extra) { $1 }
+    return try runCommand("\(home)/.sb/bin/sb", args, env: env, timeout: 60, cwd: home)
+  }
+
+  /// The branch of a session on its own box when a test names no other.
+  static let boxBranch = "tester/feat-x"
+
+  /// The workspace that hogli-stub creates for `boxBranch`.
+  static let boxWorkspace = "devbox-tester-feat-x"
+
+  /// hogli's argv that creates `boxWorkspace`.
+  static let createArgv = ["devbox:start", "feat-x", "--no-start-app", "--region", "us-east-1"]
+
+  /// Starts a session on its own box, and returns its id once `sb new` returned.
+  func newBoxSession(_ branch: String = Instance.boxBranch, prompt: String = "hello") throws -> String {
+    let r = try newOnBoxes(branch, ["--prompt", prompt])
+    try #require(r.status == 0, "\(text(r))")
+    return try id(of: try #require(JSON.parse(r.stdout), "\(r.stdout)"))
+  }
+
+  /// A session whose box was created and whose claude answered the prompt.
+  func readyBoxSession(_ branch: String = Instance.boxBranch, prompt: String = "hello") throws -> String {
+    let id = try newBoxSession(branch, prompt: prompt)
+    try waitFor(id, "the first reply on the new box", timeout: 60) {
+      $0.lastReply == "Done: \(prompt)" && $0.claudePid != nil
+    }
+    return id
+  }
+
+  /// Runs `sb new <folder> --host <host> --branch <branch> --json` with the extra arguments, whatever its exit status.
+  func newOnBoxes(
+    _ branch: String?, folder: String = Instance.posthogFolder, host: String = Instance.boxesHostName,
+    _ more: [String] = []
+  ) throws -> CommandResult {
+    try run(
+      ["new", folder, "--host", host] + (branch.map { ["--branch", $0] } ?? []) + ["--json"] + more, timeout: 30)
+  }
+
+  /// The session's row in the store's `sessions` table.
+  func storedSession(_ id: String) throws -> JSON {
+    let r = try sqlite("SELECT json FROM sessions WHERE id = '\(id)'", "-readonly")
+    try #require(r.status == 0, "\(r.stderr)")
+    return try #require(JSON.parse(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)), "\(r.stdout)")
+  }
+
+  /// The id that the stubs' state gives the workspace, or nil when it lists none.
+  func coderId(_ name: String) -> String? { coderState()["workspaces"]?[name]?["id"]?.string }
+
+  /// The workspaces that each `coder delete` named, oldest first.
+  func coderDeletes() -> [String] {
+    coderLog().filter { $0.first == "delete" }.compactMap { $0.dropFirst().first { $0 != "--yes" } }
+  }
+}
+
 /// The calls on this Mac's machine and site, which sbd writes to a file when `machineLog` is on.
 extension Instance {
   /// The config.json key that turns the log on.
@@ -919,6 +1242,12 @@ extension Instance {
   /// A folder of programs that the box's shell finds first. Only a sbd from `remote(boxBin: true)` uses it.
   var boxBin: String { "\(home.path)/box-bin" }
 
+  /// Writes an executable script into the box's bin.
+  func writeBoxProgram(_ name: String, _ script: String) throws {
+    try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
+  }
+
   /// Puts a `ps` on the box that waits before it lists every process. While the home's `ps-gate` exists, a `ps -A`
   /// creates `ps-waiting` and waits for `ps-gate` to go. Every other `ps` runs at once.
   func installBoxPsGate() throws {
@@ -935,8 +1264,7 @@ extension Instance {
       exec /bin/ps "$@"
 
       """
-    try script.write(toFile: "\(boxBin)/ps", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/ps")
+    try writeBoxProgram("ps", script)
   }
 
   // MARK: The link
@@ -1231,15 +1559,11 @@ extension Instance {
   /// Writes the wrappers into `boxBin`. A wrapper waits while a gate is held and its run matches the gate: one of
   /// its arguments holds the gate's word, or its stdin is the gate's file. It then runs the real program.
   func installBoxGates() throws {
-    func write(_ name: String, _ script: String) throws {
-      try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
-      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
-    }
     var programs = Instance.gatedPrograms
     let python = try #require(Instance.python, "python3 is not installed")
     programs["python3"] = python
     for (name, path) in programs {
-      try write(
+      try writeBoxProgram(
         name,
         """
         #!/bin/sh
@@ -1267,7 +1591,7 @@ extension Instance {
     }
     let agents = boxGateFile(.agents, "on")
     // sbd finds a pane's claude by the last word of the host's claude command, so the wrapper has the stub's name.
-    try write(
+    try writeBoxProgram(
       "claude-stub",
       """
       #!/bin/sh
@@ -1569,8 +1893,7 @@ extension Instance {
       exec /usr/bin/git "$@"
 
       """
-    try script.write(toFile: "\(boxBin)/git", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/git")
+    try writeBoxProgram("git", script)
   }
 
   /// Holds each run of the box's git whose arguments hold `word`, after the first `skipping` of them.

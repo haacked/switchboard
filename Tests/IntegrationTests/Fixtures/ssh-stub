@@ -5,7 +5,7 @@ Usage:
   ssh-stub -M -T [-o K=V]... -- <destination> <command>...
   ssh-stub [-T] -G [-o K=V]... -- <destination>
   ssh-stub [-T] -O check|exit [-o K=V]... -- <destination>
-  ssh-stub [-T] -O forward -R <remote path>:<local path> [-o K=V]... -- <destination>
+  ssh-stub [-T] -O forward|cancel -R <remote path>:<local path> [-o K=V]... -- <destination>
 
 It keeps its files in <ControlPath's folder>/../ssh-stub, which is
 $SB_HOME/ssh-stub when sbd passes ControlPath=$SB_HOME/ssh/%C:
@@ -15,6 +15,10 @@ $SB_HOME/ssh-stub when sbd passes ControlPath=$SB_HOME/ssh/%C:
                       ControlPath taken adds the line `multiplexing disabled`.
   <socket name>.pid   the pid of the master that last bound the socket
   home/               the HOME of the remote command, which stands in for the box
+  homes/<workspace>/  the HOME of the remote command for coder.<workspace>
+                      when that folder exists. hogli-stub makes it when it
+                      creates the workspace, so each per-session box has its
+                      own home. Any other destination uses home/.
   refuse              while it exists, a master prints its text to stderr and
                       exits 255
   hang                while it exists, a master sleeps before it does anything
@@ -22,6 +26,20 @@ $SB_HOME/ssh-stub when sbd passes ControlPath=$SB_HOME/ssh/%C:
                       exits 255
   <socket name>.forward.pid
                       the pid of the relay that -O forward started last
+  <socket name>.forward
+                      the master's pid and the -R value of that forward
+
+Each JSON line of the log also holds "ppid", the pid of the process that ran the
+stub, and "CODER_SSH_DISABLE_AUTOSTART": that variable's value in the stub's
+environment, or null when it is unset.
+
+A coder.<workspace> destination whose workspace $SB_HOME/coder-stub/state.json
+lists with a status other than running stands for a Coder box that is not up.
+A master to it with CODER_SSH_DISABLE_AUTOSTART=true prints an error and exits
+255, as coder ssh does. A master without that setting logs the line
+`autostart <workspace>`, marks the workspace running at its next build, and
+connects, as coder ssh starts a stopped box. A workspace that the state does not
+list leaves the stub as it was.
 
 %C in a ControlPath becomes 40 hex characters from a hash of the destination.
 An -o value may stand in double quotes, with \\" and \\\\ for those two characters.
@@ -37,7 +55,13 @@ relay, which connects each client of that socket to <local path> and copies
 both ways. The end of one side's data closes the other side for writing, as
 sshd does. The relay exits within 50 ms of the master's pid ending and leaves
 its socket file, as a dropped forward can. A <remote path> that exists fails
-with exit 255, as a remote bind does without StreamLocalBindUnlink.
+with exit 255, as a remote bind does without StreamLocalBindUnlink. A forward
+that the running master already has exits 0 and binds nothing, as ssh's mux
+answers a forward that it holds.
+
+-O cancel ends the relay of the running master's forward with that -R value and
+leaves its socket file, as sshd closes the listener. It fails when the master
+has no such forward.
 
 A master binds a real Unix socket at its ControlPath when nothing is there.
 When something is there, it binds nothing and writes no pid file, as a real
@@ -48,6 +72,7 @@ connection by killing that pid with SIGKILL, which leaves the socket file
 behind as a killed master does.
 """
 import hashlib
+import fcntl
 import json
 import os
 import re
@@ -197,7 +222,16 @@ def append_log(line):
         os.close(fd)
 
 
-append_log(json.dumps({"pid": os.getpid(), "argv": sys.argv[1:]}))
+append_log(
+    json.dumps(
+        {
+            "pid": os.getpid(),
+            "ppid": os.getppid(),
+            "argv": sys.argv[1:],
+            "CODER_SSH_DISABLE_AUTOSTART": os.environ.get("CODER_SSH_DISABLE_AUTOSTART"),
+        }
+    )
+)
 
 if "-G" in flags:
     print(f"hostname {destination}")
@@ -225,9 +259,32 @@ if control is not None:
                 pass
         print("Exit request sent.")
         sys.exit(0)
+    forward_pid = os.path.join(folder, os.path.basename(control_path) + ".forward.pid")
+    forward_record = os.path.join(folder, os.path.basename(control_path) + ".forward")
+
+    def held_forward():
+        """Whether the running master holds the forward with this -R value and its relay runs."""
+        try:
+            with open(forward_record) as f:
+                held = f.read()
+        except FileNotFoundError:
+            return False
+        relay_pid = read_pid(forward_pid)
+        return held == f"{pid} {forward}" and relay_pid is not None and alive(relay_pid)
+
+    if control == "cancel":
+        if not running:
+            fail(f"Control socket connect({control_path}): No such file or directory")
+        if not held_forward():
+            fail("mux_client_forward: forwarding request failed: port forwarding not found")
+        os.kill(read_pid(forward_pid), signal.SIGKILL)
+        os.unlink(forward_record)
+        sys.exit(0)
     if control == "forward":
         if not running:
             fail(f"Control socket connect({control_path}): No such file or directory")
+        if held_forward():
+            sys.exit(0)
         refuse_forward = os.path.join(folder, "refuse-forward")
         if os.path.exists(refuse_forward):
             with open(refuse_forward) as f:
@@ -250,10 +307,12 @@ if control is not None:
         child = os.fork()
         if child != 0:
             # The socket listens and the pid file names the relay before this returns.
-            forward_pid = os.path.join(folder, os.path.basename(control_path) + ".forward.pid")
             with open(forward_pid + ".tmp", "w") as f:
                 f.write(str(child))
             os.replace(forward_pid + ".tmp", forward_pid)
+            with open(forward_record + ".tmp", "w") as f:
+                f.write(f"{pid} {forward}")
+            os.replace(forward_record + ".tmp", forward_record)
             os._exit(0)
         os.setsid()
         # The caller reads this run's output to its end, so the relay keeps none of it open.
@@ -267,6 +326,52 @@ if "-M" not in flags:
     fail("only a master (-M), -G, and -O run in the stub")
 if not command:
     fail("a master needs a command")
+
+
+def wake_coder_box():
+    """Applies the autostart rule above to a master."""
+    if not destination.startswith("coder."):
+        return
+    workspace_name = destination[len("coder."):]
+    coder_folder = os.path.join(os.path.dirname(folder), "coder-stub")
+    state_path = os.path.join(coder_folder, "state.json")
+    if not os.path.isdir(coder_folder):
+        return
+    # coder-stub and hogli-stub take the same lock for their writes.
+    lock = os.open(os.path.join(coder_folder, "state.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(state_path) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return
+        workspace = state.get("workspaces", {}).get(workspace_name)
+        if workspace is None or workspace.get("status") == "running":
+            return
+        if os.environ.get("CODER_SSH_DISABLE_AUTOSTART") == "true":
+            sys.stderr.write(
+                f"ssh-stub: workspace {workspace_name} is {workspace.get('status')}, "
+                "and CODER_SSH_DISABLE_AUTOSTART is set\n"
+            )
+            sys.exit(255)
+        append_log(f"autostart {workspace_name}")
+        workspace.update(
+            {
+                "status": "running",
+                "transition": "start",
+                "build_number": workspace.get("build_number", 0) + 1,
+                "agents": 1,
+            }
+        )
+        with open(state_path + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(state_path + ".tmp", state_path)
+    finally:
+        os.close(lock)
+
+
+wake_coder_box()
 
 refuse = os.path.join(folder, "refuse")
 if os.path.exists(refuse):
@@ -289,6 +394,10 @@ else:
     with open(pid_file + ".tmp", "w") as f:
         f.write(str(os.getpid()))
     os.replace(pid_file + ".tmp", pid_file)
+
+own_home = os.path.join(folder, "homes", destination[len("coder."):])
+if destination.startswith("coder.") and os.path.isdir(own_home):
+    box_home = own_home
 
 env = dict(os.environ)
 env["HOME"] = box_home

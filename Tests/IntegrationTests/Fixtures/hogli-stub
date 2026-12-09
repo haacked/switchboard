@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""A stand-in for hogli in sbd's tests. It answers only devbox:start and never
+reaches Coder.
+
+Usage:
+  hogli-stub devbox:start [WORKSPACE] [-n|--name WORKSPACE] [--region r]
+                          [--start-app|--no-start-app]
+
+It refuses to run unless SB_HOME is set and holds a coder-stub folder. It reads
+and writes the state that coder-stub lists, $SB_HOME/coder-stub/state.json, and
+appends one line per run to $SB_HOME/coder-stub/hogli.log: a JSON array of the
+run's arguments. Each load and the save that follows it hold an flock on
+$SB_HOME/coder-stub/state.lock, which coder-stub's delete and ssh-stub's
+autostart take too, so two runs at once never drop each other's workspace.
+
+It resolves WORKSPACE as hogli does, from the state's user U and the region
+(us-east-1 unless --region names eu-central-1, which adds -eu):
+  none          devbox-U[-eu]
+  @U            devbox-U[-eu]
+  @V            devbox-V, another user's default box
+  @V/L          devbox-V-L
+  L             devbox-U-L[-eu]. When that workspace doesn't exist and the same
+                label exists in the other region, it uses that one.
+A label must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ and can't be or end with -eu.
+A full workspace name passed as a label resolves to devbox-U-devbox-U..., as it
+does in hogli.
+
+A create also makes the box's own home, $SB_HOME/ssh-stub/homes/<workspace>,
+which ssh-stub then uses as HOME for coder.<workspace>. The home gets the
+.claude link that the tests' prepareBox makes. When
+$SB_HOME/coder-stub/posthog-origin exists, it names a repo that the create
+clones into the home's posthog folder, as a devbox comes with ~/posthog. The
+clone's origin is https://github.com/PostHog/posthog.git, as on a devbox, and
+the clone's config rewrites that URL to the repo, so git reaches the repo.
+`git remote -v` prints the rewritten URL, so the clone also gets the remote
+github for git@github.com:PostHog/posthog.git, which it never fetches.
+
+For an existing workspace, --start-app or --no-start-app exits 1 with hogli's
+text. A running workspace is left as it is. A starting, stopping, or deleting
+one is left to finish. Any other one gets a new build: its status reads
+starting while the run waits at start.gate, then running with one agent. A
+missing workspace is created at build 1 with a new id, in the same steps.
+
+Fault files in $SB_HOME/coder-stub:
+  begin.gate   while it is a FIFO, the run reads one line from it right after it
+               logs its arguments, before it reads or writes the state
+  begin.error  after begin.gate, the run prints its text and exits 1 without
+               reading or writing the state, as hogli does when it can't
+               reach Coder, so the run leaves no workspace
+  start.gate   while it is a FIFO, the run reads one line from it after it marks
+               the workspace starting
+  start.error  the run prints its text, leaves the workspace failed with no
+               agent, as VcpuLimitExceeded does, and exits 1. A run that
+               created the workspace first prints what hogli prints when
+               coder create's build fails: "Build failed. Full output:" and
+               coder's output, whose error starts "watch build:"
+  create.conflict
+               a run that would create the workspace adds this JSON as the
+               workspace instead, as when someone creates it after hogli read
+               Coder, prints what hogli prints when coderd refuses the
+               create, and exits 1
+
+A run that created a workspace whose build succeeded prints "Created.", as
+hogli does.
+"""
+import fcntl
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import uuid
+
+home = os.environ.get("SB_HOME", "")
+folder = os.path.join(home, "coder-stub")
+if not home or not os.path.isdir(folder):
+    sys.stderr.write("hogli-stub: needs SB_HOME with a coder-stub folder\n")
+    sys.exit(3)
+state_path = os.path.join(folder, "state.json")
+LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+REGIONS = {"us-east-1": "", "eu-central-1": "eu"}
+PENDING = {"starting", "stopping", "deleting"}
+POSTHOG_URL = "https://github.com/PostHog/posthog.git"
+CHANGE_PARAMETER_HINT = "To change it on an existing devbox, edit the devbox's parameters in the Coder dashboard."
+
+
+def append_log(argv):
+    fd = os.open(os.path.join(folder, "hogli.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, (json.dumps(argv) + "\n").encode())
+    finally:
+        os.close(fd)
+
+
+def load():
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        state = {}
+    state.setdefault("user", "tester")
+    state.setdefault("workspaces", {})
+    return state
+
+
+def save(state):
+    with open(state_path + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(state_path + ".tmp", state_path)
+
+
+class StateLock:
+    """Holds an flock on state.lock, which the writes of coder-stub and ssh-stub take too, so no other write lands
+    between a run's load and its save. No gate waits inside it, so a held run blocks no other run."""
+
+    def __enter__(self):
+        self.fd = os.open(os.path.join(folder, "state.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        return False
+
+
+def fault(name):
+    path = os.path.join(folder, name)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return f.read()
+
+
+def fail(message, status=1):
+    # hogli prints its failures in red on stdout.
+    print(f"\x1b[31m{message}\x1b[0m")
+    sys.exit(status)
+
+
+def usage(message):
+    sys.stderr.write(f"Usage: hogli devbox:start [OPTIONS] [WORKSPACE]\nError: {message}\n")
+    sys.exit(2)
+
+
+def with_region(name, region):
+    suffix = REGIONS[region]
+    return f"{name}-{suffix}" if suffix else name
+
+
+def check_label(label):
+    if not LABEL.match(label):
+        fail(f"Invalid workspace label '{label}'. Use lowercase alphanumeric and hyphens.")
+    if label == "eu" or label.endswith("-eu"):
+        fail(f"Label '{label}' conflicts with the '-eu' region suffix. Pick a different label.")
+
+
+def resolve(target, region, state):
+    user = state["user"]
+    if target is None:
+        return with_region(f"devbox-{user}", region)
+    if target.startswith("@"):
+        rest = target[1:]
+        if "/" in rest:
+            owner, label = rest.split("/", 1)
+            if not owner or not label:
+                usage("Expected @user/label but got an empty user or label.")
+            return f"devbox-{owner}-{label}"
+        if not rest:
+            usage("Expected @user but got bare '@'.")
+        if rest.lower() == user:
+            return with_region(f"devbox-{user}", region)
+        return f"devbox-{rest}"
+    check_label(target)
+    name = with_region(f"devbox-{user}-{target}", region)
+    if name not in state["workspaces"]:
+        for other in REGIONS:
+            fallback = with_region(f"devbox-{user}-{target}", other)
+            if fallback in state["workspaces"]:
+                return fallback
+    return name
+
+
+def wait_at(name):
+    path = os.path.join(folder, name)
+    try:
+        if stat.S_ISFIFO(os.stat(path).st_mode):
+            with open(path) as f:
+                f.readline()
+    except FileNotFoundError:
+        pass
+
+
+def make_box_home(name):
+    box_home = os.path.join(home, "ssh-stub", "homes", name)
+    os.makedirs(os.path.join(box_home, ".sb"), exist_ok=True)
+    link = os.path.join(box_home, ".claude")
+    if not os.path.lexists(link):
+        os.symlink(".sb/claude", link)
+    origin = fault("posthog-origin")
+    checkout = os.path.join(box_home, "posthog")
+    if origin is not None and not os.path.exists(checkout):
+        subprocess.run(
+            ["git", "clone", "-q", origin.strip(), checkout],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        for args in (
+            ["remote", "set-url", "origin", POSTHOG_URL],
+            ["config", f"url.{origin.strip()}.insteadOf", POSTHOG_URL],
+            ["remote", "add", "github", "git@github.com:PostHog/posthog.git"],
+        ):
+            subprocess.run(
+                ["git", "-C", checkout] + args,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+
+
+argv = sys.argv[1:]
+append_log(argv)
+wait_at("begin.gate")
+begin_error = fault("begin.error")
+if begin_error is not None:
+    sys.stdout.write(begin_error)
+    sys.exit(1)
+if not argv or argv[0] != "devbox:start":
+    sys.stderr.write(f"hogli-stub: unsupported: {' '.join(argv)}\n")
+    sys.exit(2)
+
+target = None
+named = None
+region = None
+start_app = None
+rest = argv[1:]
+i = 0
+while i < len(rest):
+    arg = rest[i]
+    if arg in ("-n", "--name", "--region"):
+        if i + 1 == len(rest):
+            usage(f"Option '{arg}' requires an argument.")
+        if arg == "--region":
+            region = rest[i + 1]
+            if region not in REGIONS:
+                usage(f"Invalid value for '--region': '{region}' is not one of 'us-east-1', 'eu-central-1'.")
+        else:
+            named = rest[i + 1]
+        i += 2
+        continue
+    if arg == "--start-app":
+        start_app = True
+    elif arg == "--no-start-app":
+        start_app = False
+    elif arg.startswith("-"):
+        usage(f"No such option: {arg}")
+    elif target is None:
+        target = arg
+    else:
+        usage(f"Got unexpected extra argument ({arg})")
+    i += 1
+if target is not None and named is not None:
+    usage("Pass WORKSPACE or --name, not both.")
+target = named if named is not None else target
+
+def build_failed(coder_output):
+    # hogli's _run_build prints coder's combined output after this line when the build command exits non-zero.
+    print()
+    print("\x1b[31mBuild failed. Full output:\x1b[0m")
+    sys.stdout.write(coder_output)
+
+
+def coder_create_error(message):
+    return (
+        'Encountered an error running "coder create", see "coder create --help" for more information\n'
+        f"error: {message}\n"
+    )
+
+
+with StateLock():
+    state = load()
+    name = resolve(target, region or "us-east-1", state)
+    workspace = state["workspaces"].get(name)
+
+    created = False
+    if workspace is not None:
+        if start_app is not None:
+            fail(f"--start-app and --no-start-app only apply when a devbox is created. {CHANGE_PARAMETER_HINT}")
+        status = workspace.get("status")
+        if status == "running":
+            print(f"Devbox '{name}' is already running.")
+            sys.exit(0)
+        if status in PENDING:
+            print(f"Devbox '{name}' is in state: {status}")
+            print("Wait for the current operation to complete.")
+            sys.exit(0)
+        print(f"Starting devbox '{name}'...")
+        workspace["build_number"] = workspace.get("build_number", 0) + 1
+    else:
+        print(f"Creating devbox '{name}' (template=devbox, preset=none, region={region or 'us-east-1'})...")
+        conflict = fault("create.conflict")
+        if conflict is not None:
+            # Someone else created the workspace after this run read Coder, so coderd refuses the create.
+            state["workspaces"][name] = json.loads(conflict)
+            save(state)
+            build_failed(coder_create_error(f'Trace=[create workspace: ]\nWorkspace "{name}" already exists.'))
+            sys.exit(1)
+        workspace = {"id": str(uuid.uuid4()), "build_number": 1}
+        state["workspaces"][name] = workspace
+        make_box_home(name)
+        created = True
+    workspace.update({"status": "starting", "transition": "start", "agents": 0})
+    save(state)
+
+wait_at("start.gate")
+
+with StateLock():
+    state = load()
+    workspace = state["workspaces"].get(name)
+    if workspace is None:
+        fail(f"Devbox '{name}' is gone.")
+    error = fault("start.error")
+    if error is not None:
+        workspace.update({"status": "failed", "agents": 0})
+        save(state)
+        if created:
+            # coder create made the workspace, and its build failed, so coder names the build that it watched.
+            last = error.strip().splitlines()[-1] if error.strip() else "the build failed"
+            build_failed("==> ⧗ Queued\n==> ⧗ Running\n" + coder_create_error("watch build: " + last))
+        sys.stdout.write(error)
+        sys.exit(1)
+    workspace.update({"status": "running", "agents": 1})
+    save(state)
+    print("Created." if created else f"Devbox '{name}' is running.")

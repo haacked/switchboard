@@ -48,7 +48,7 @@ extension Service {
     of op: String, origin: RequestOrigin, caller: Caller,
     ancestors: (Int) -> Set<Int>? = Processes.ancestors(of:)
   ) throws -> Sender {
-    if case .remote(let host) = origin { return .host(host) }
+    if case .remote(let key) = origin { return .host(key.host) }
     guard case .client(let pid, let token) = caller else { return .sbd }
     if Self.unplacedOps.contains(op) { return .unverified }
     // A walk that stops before launchd (pid 1) read only part of the chain.

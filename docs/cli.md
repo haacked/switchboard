@@ -7,6 +7,7 @@ sb new ~/dev/myrepo --branch haacked/fix-thing --prompt "Fix the flaky test in f
 sb new ~/dev/myrepo --worktree --name "Fix the flaky test"   # names the branch itself
 sb new ~/dev/myrepo --worktree --prompt "Fix the login redirect"  # a model renames it, e.g. to fix-login-redirect, once it answers
 sb new '~/dev/myrepo' --host devbox --branch haacked/fix-thing  # runs it on the remote host devbox of config.json; the quotes keep ~ for the host
+sb new '~/posthog' --host boxes --branch haacked/fix-thing --prompt "Fix it."  # on a perSession hogli host, creates the session's own devbox and returns at once; the folder is a value of the host's repos as typed
 sb spawn --repo PostHog/posthog --branch haacked/flag-cache --prompt "Cache flag lookups."
 sb spawn --repo PostHog/posthog --host devbox --branch haacked/flag-cache --prompt "Cache flag lookups."  # on devbox, in a worktree of the checkout that devbox's repos name
 sb new ~/dev/myrepo --worktree --name "Rework the cache" --plan-mode   # plans first, edits after you approve
@@ -51,6 +52,7 @@ sb pause <session> --reason "waiting on Slack" --until <slack thread link> --rem
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
 sb resume <session>          # starts it again with the pause's message, then the messages that waited
 sb rm <session>              # stops claude and forgets the session; the folder and transcript stay
+sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
 sb rm <session> --worktree   # also deletes its worktree
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
@@ -69,9 +71,11 @@ sb deny <session> Use the Makefile instead.
 sb answer <session> cherry "red, blue"
 sb mcp                       # the shared MCP servers
 sb mcp-server [--project <project>]  # the MCP server for Claude, on stdin and stdout
-sb host                      # the remote hosts in config.json and each host's ssh link
-sb host connect <host>       # opens the host's ssh link, keeps it open, and sets up ~/.sb there (needs tmux, git, python3); an open link keeps a devbox running
+sb host                      # the remote hosts in config.json, each host's ssh link, a hogli host's devbox as coder list shows it, and the count of a perSession host's boxes
+sb host connect <host>       # opens the host's ssh link, keeps it open, and sets up ~/.sb there (needs tmux, git, python3); an open link keeps a devbox running, and a hogli host's stopped devbox starts first. sbd closes a hogli host's link once nothing has used it for the host's linkIdleSeconds, after a connect too
 sb host disconnect <host>    # closes the host's ssh link
+sb host setup <host> [--json]   # starts a hogli host's devbox whatever autoStart says, opens the link, installs tmux with `sudo -n apt-get install -y tmux` when it is missing, sets up ~/.sb, then runs the doctor's checks; on a perSession host it runs only the checks on this Mac
+sb host doctor <host> [--json]  # checks the host without opening its link or starting its devbox: one line per check (ok, fail, or skip, its name, and what it found), or [{check, result, detail}] with --json; exits 1 when a check fails, except signing-key, whose fail is a warning
 sb repo                      # the repositories that the New Session sheet offers, most recently used first
 sb repo add <path>           # adds the repository that holds the folder; a worktree adds its main checkout
 sb triage                    # what needs you, in the order to go through it

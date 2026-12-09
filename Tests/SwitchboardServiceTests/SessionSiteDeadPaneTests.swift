@@ -41,7 +41,7 @@ private func withDeadPaneTmux(
 /// Makes the next read of the host get no answer: a command that its timeout ends, or a link that dropped.
 private func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service, folder: String) throws {
   if shape == "a dropped link" {
-    service.hostLinks["mini"]?.disconnect()
+    service.sites.link(.host("mini"))?.disconnect()
   } else {
     try Data().write(to: URL(fileURLWithPath: "\(folder)/hang"))
     try b.set("short-timeouts", "")
@@ -67,7 +67,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)), arguments: ["one error line\n", "two\nlines\n", "ends in blank lines\n\n\n", ""])
   func aHostsDeadScreenIsTheTextThatItsTmuxPrinted(screen: String) throws {
     try withDeadPaneTmux(screen) { _, service, _ in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
 
       #expect(try site.deadScreen("s1-claude") == screen)
     }
@@ -78,7 +78,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)))
   func aHostsDeadScreenAsksForTheWholeScrollback() throws {
     try withDeadPaneTmux("an error\n") { _, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       _ = try site.deadScreen("s1-claude")
       let options = try captureOptions(folder)
       let start = try #require(options.firstIndex(of: "-S"), "\(options)")
@@ -91,7 +91,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)))
   func aHostsDeadScreenAsksForNoColors() throws {
     try withDeadPaneTmux("an error\n") { _, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       _ = try site.deadScreen("s1-claude")
       let options = try captureOptions(folder)
 
@@ -102,7 +102,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)), arguments: unansweredShapes)
   func aHostsDeadScreenReadThatGotNoAnswerThrowsHostUnread(shape: String) throws {
     try withDeadPaneTmux("an error\n") { b, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       try makeUnanswered(shape, b, service, folder: folder)
 
       #expect { try site.deadScreen("s1-claude") } throws: { isUnread($0) }
@@ -112,7 +112,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)), arguments: ["status 1", "status 127", "signal 9"])
   func aHostsExitTextIsWhatItsTmuxReported(exit: String) throws {
     try withDeadPaneTmux("an error\n", exit: exit) { _, service, _ in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
 
       #expect(try site.exitText("s1-claude") == exit)
     }
@@ -122,7 +122,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)), arguments: unansweredShapes)
   func aHostsExitTextReadThatGotNoAnswerThrowsHostUnread(shape: String) throws {
     try withDeadPaneTmux("an error\n") { b, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       try makeUnanswered(shape, b, service, folder: folder)
 
       #expect { try site.exitText("s1-claude") } throws: { isUnread($0) }
@@ -132,7 +132,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)))
   func aHostsHistoryClearTargetsThePane() throws {
     try withDeadPaneTmux("an error\n") { _, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       try site.clearHistory("s1-claude")
 
       #expect(try options(of: "clear-history", folder) == ["-t", "=s1-claude:"])
@@ -143,7 +143,7 @@ private func captureOptions(_ folder: String) throws -> [String] { try options(o
   @Test(.timeLimit(.minutes(1)), arguments: unansweredShapes)
   func aHostsHistoryClearThatGotNoAnswerThrowsHostUnread(shape: String) throws {
     try withDeadPaneTmux("an error\n") { b, service, folder in
-      let site = try #require(service.remoteSites["mini"])
+      let site = try #require(service.sites.site(.host("mini")))
       try makeUnanswered(shape, b, service, folder: folder)
 
       #expect { try site.clearHistory("s1-claude") } throws: { isUnread($0) }

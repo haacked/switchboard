@@ -41,7 +41,7 @@ import Testing
       var last: Service?
       for _ in 0..<starts {
         let started = try Service(home: home, sbPath: "/usr/bin/true")
-        defer { for link in started.hostLinks.values { link.disconnect() } }
+        defer { for site in started.sites.all.values { site.link.disconnect() } }
         try started.load()
         started.queue.sync {}
         last = started
@@ -113,7 +113,7 @@ import Testing
       _ = try service.store.append(Event(session: Self.opId, t: 10, kind: "report", data: Self.report))
       let before = try service.store.events(session: Self.opId)
       let started = try Service(home: home, sbPath: "/usr/bin/true")
-      defer { for link in started.hostLinks.values { link.disconnect() } }
+      defer { for site in started.sites.all.values { site.link.disconnect() } }
 
       try started.load()
       started.queue.sync {}
@@ -194,7 +194,7 @@ import Testing
       try service.store.save(
         Session(id: Self.workId, name: Manager.operatorName, cwd: "/tmp", claudeSessionId: "c-work", created: 0))
       let started = try Service(home: home, sbPath: "/usr/bin/true")
-      defer { for link in started.hostLinks.values { link.disconnect() } }
+      defer { for site in started.sites.all.values { site.link.disconnect() } }
 
       try started.load()
       started.queue.sync {}
@@ -215,7 +215,7 @@ import Testing
       op.name = Manager.operatorName
       try service.store.save(op)
       let started = try Service(home: home, sbPath: "/usr/bin/true")
-      defer { for link in started.hostLinks.values { link.disconnect() } }
+      defer { for site in started.sites.all.values { site.link.disconnect() } }
 
       try started.load()
       started.queue.sync {}

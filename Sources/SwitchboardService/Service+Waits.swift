@@ -62,7 +62,7 @@ extension Service {
       try requireSlackPoll()
       try requireProbed(wait, probed)
     }
-    if case .remote(let host) = origin { try requireGitHubWait(wait, on: named, from: host) }
+    if case .remote(let key) = origin { try requireGitHubWait(wait, on: named, from: key) }
     if wait.kind == .botReview, wait.who == nil, waitsOnMergeRequest(wait, of: named) {
       throw APIError(
         "a bot-review wait on a GitLab merge request needs --who, because GitLab doesn't say which reviewers are bots")

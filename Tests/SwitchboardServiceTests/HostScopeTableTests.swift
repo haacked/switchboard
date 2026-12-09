@@ -98,7 +98,8 @@ enum PlannedScope {
     "account-add",
     "usage", "mcp",
     "hosts",
-    "host-connect", "host-disconnect", "live", "auto-mode", "open-shell", "auto-remove", "autocontinue", "snapshots",
+    "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
+    "autocontinue", "snapshots",
     "poll", "poll-health",
     "sources", "repos",
     "repo-add",
@@ -218,7 +219,7 @@ private let sessions = [
 ]
 
 private func authorize(_ op: String, _ args: [String: JSON]) throws -> Request {
-  try HostScope.authorize(Request(op: op, args: .object(args)), host: "mini", sessions: sessions)
+  try HostScope.authorize(Request(op: op, args: .object(args)), site: .host("mini"), sessions: sessions)
 }
 
 /// Whether `body` throws an error whose text holds `text`, or any error when `text` is nil.

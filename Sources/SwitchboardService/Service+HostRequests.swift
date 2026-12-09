@@ -2,25 +2,25 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
-  /// The one entry for a request that arrived on a host's socket. `handle` sends every request with origin
-  /// `.remote(host)` here before any other op code. A hook goes to `handleHostHook`, and `cli` to `hostCLI`. Any
+  /// The one entry for a request that arrived on a site's socket. `handle` sends every request with origin
+  /// `.remote(key)` here before any other op code. A hook goes to `handleHostHook`, and `cli` to `hostCLI`. Any
   /// other op runs only when `HostScope.authorize` admits it, and then with the request that `authorize`
   /// returned. `reply` gets the answer, and it throws only before it replies.
   func handleHostRequest(
-    _ request: Request, host: String, caller: Caller, hookGone: @escaping @Sendable () -> Bool,
+    _ request: Request, site key: SiteKey, caller: Caller, hookGone: @escaping @Sendable () -> Bool,
     reply: (Response) -> Void
   ) throws {
     switch request.op {
     case "hook":
-      reply(try handleHostHook(request.args, from: host, hookGone: hookGone))
+      reply(try handleHostHook(request.args, from: key, hookGone: hookGone))
     case "cli":
-      try hostCLI(request.args, host: host, cancelled: hookGone, reply: reply)
+      try hostCLI(request.args, site: key, cancelled: hookGone, reply: reply)
     default:
       let authorized = try queue.sync {
-        try HostScope.authorize(request, host: host, sessions: entries.values.map(\.session))
+        try HostScope.authorize(request, site: key, sessions: entries.values.map(\.session))
       }
       afterHostAuthorize?()
-      reply(try route(authorized, origin: .remote(host), caller: caller, hookGone: hookGone))
+      reply(try route(authorized, origin: .remote(key), caller: caller, hookGone: hookGone))
     }
   }
 }
@@ -33,11 +33,12 @@ extension Service {
   /// It calls `reply` while the run holds its slot, so a client that doesn't read its answers holds at most
   /// `HostCLIRunner.slotsPerHost` of them.
   func hostCLI(
-    _ args: JSON, host: String, cancelled: @escaping () -> Bool, reply: (Response) -> Void
+    _ args: JSON, site key: SiteKey, cancelled: @escaping () -> Bool, reply: (Response) -> Void
   ) throws {
+    let host = key.host
     let request = try HostCLIRequest.parse(args)
     let runner = hostCLIRunner
-    let socket = try HostServer.socketPath(for: host, in: home)
+    let socket = try HostServer.socketPath(for: key, in: home)
     let prompts = Prompts.folderInUse.path
     let profile = try HostCLI.profile(sb: runner.program, socket: socket, promptsFolder: prompts)
     // `sb` reaches the socket through this folder. The sandbox denies reading a link on the way to it.

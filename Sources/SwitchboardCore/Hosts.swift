@@ -194,7 +194,7 @@ public struct HostConfig: Codable, Equatable, Sendable {
 public enum LinkState: String, Codable, Sendable { case disconnected, connecting, connected, unreachable }
 
 /// One row of `sb host ls`. A host with no link has no `link`, `since`, or `failures`, and only
-/// an invalid host has a `problem`.
+/// an invalid host has a `problem`. Only a shared hogli host has a `box`, and only a perSession host has `boxes`.
 public struct HostStatus: Codable, Equatable, Sendable {
   public var name: String
   public var kind: String?
@@ -205,10 +205,16 @@ public struct HostStatus: Codable, Equatable, Sendable {
   public var retryAt: Int64?
   public var error: String?
   public var problem: String?
+  /// A shared hogli host's devbox: Coder's `latest_build.status`, `absent` when `coder list` lists no such
+  /// workspace, or `unread` when `coder list` failed, with its error in `error`. It is nil before sbd's first read.
+  public var box: String?
+  /// A perSession host's sessions that have a box record.
+  public var boxes: Int?
 
   public init(
     name: String, kind: String? = nil, destination: String? = nil, link: LinkState? = nil, since: Int64? = nil,
-    failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil
+    failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil, box: String? = nil,
+    boxes: Int? = nil
   ) {
     self.name = name
     self.kind = kind
@@ -219,7 +225,61 @@ public struct HostStatus: Codable, Equatable, Sendable {
     self.retryAt = retryAt
     self.error = error
     self.problem = problem
+    self.box = box
+    self.boxes = boxes
   }
+}
+
+/// One check of `sb host setup` and `sb host doctor`: its name, its result, and what it found.
+public struct HostCheck: Codable, Equatable, Sendable {
+  public enum Result: String, Codable, Sendable { case ok, fail, skip }
+
+  public var check: String
+  public var result: Result
+  public var detail: String
+
+  /// The checks whose `fail` is a warning, so it leaves the command's exit status at 0.
+  public static let warnings: Set<String> = ["signing-key"]
+  /// How long `sb host doctor` waits for sbd's answer. Doctor runs `coder whoami`, `coder list`, the check of the
+  /// host, and `claude --version`.
+  public static let doctorSeconds =
+    2 * HostTimeouts.coderSeconds + 2 * HostTimeouts.checkSeconds + HostTimeouts.slackSeconds
+
+  /// How long `sb host setup` waits for sbd's answer. Setup runs doctor's steps, and before them a `coder list`, the
+  /// box's start and the wait for its link, the search for tmux and its install, and the two scripts and the socket
+  /// forward of the automatic setup.
+  public static func setupSeconds(hostWaitSeconds: Double) -> Double {
+    let t = HostTimeouts.self
+    return doctorSeconds + t.coderSeconds + t.boxStartSeconds + hostWaitSeconds + t.checkSeconds
+      + t.tmuxInstallSeconds + 2 * t.setupScriptSeconds + t.sshHelperSeconds
+  }
+
+  public init(_ check: String, _ result: Result, _ detail: String) {
+    self.check = check
+    self.result = result
+    self.detail = oneLine(stripTerminalCodes(detail), max: 500)
+  }
+
+  /// Whether the check makes the command exit 1.
+  public var fails: Bool { result == .fail && !Self.warnings.contains(check) }
+}
+
+/// The limits of the commands that sbd runs for a remote host. `HostCheck` adds them up, so `sb host setup` and
+/// `sb host doctor` wait as long as sbd can take.
+public enum HostTimeouts {
+  /// `coder list`, `coder whoami`, and `coder users show me`.
+  public static let coderSeconds = 30.0
+  /// hogli waits up to 960 s for a started box's agent.
+  public static let boxStartSeconds = 1200.0
+  /// Each of the two scripts of the automatic setup on the host.
+  public static let setupScriptSeconds = 20.0
+  /// `ssh -G`, `ssh -O check`, and the `ssh -O forward` of the automatic setup.
+  public static let sshHelperSeconds = 30.0
+  /// Each check that setup and doctor run over the link.
+  public static let checkSeconds = 30.0
+  public static let tmuxInstallSeconds = 300.0
+  /// The time between the commands, and the time that the link waits past a command's timeout.
+  public static let slackSeconds = 60.0
 }
 
 /// How long to wait before the next try after `failuresInARow` failures. The first failure

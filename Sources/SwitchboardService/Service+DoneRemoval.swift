@@ -160,11 +160,13 @@ extension Service {
   private func removalCheck(_ t: RemovalTarget) throws -> ReleaseTargets {
     let sharedWith = queue.sync { sharedSession(t.session) }
     let site = self.site(for: t.session)
-    try awaitSite(site)
-    return try site.scoped("the removal check of \(t.session.id)") { scope in
-      try checkRemoval(
-        t.session, pr: t.pr, sharedWith: sharedWith, folderGone: try folderIsGone(t.session.cwd, at: scope.site),
-        worktree: t.worktree, branch: t.branch, at: scope.site)
+    return try withSiteUse(site) {
+      try awaitSite(site)
+      return try site.scoped("the removal check of \(t.session.id)") { scope in
+        try checkRemoval(
+          t.session, pr: t.pr, sharedWith: sharedWith, folderGone: try folderIsGone(t.session.cwd, at: scope.site),
+          worktree: t.worktree, branch: t.branch, at: scope.site)
+      }
     }
   }
 
@@ -246,6 +248,8 @@ extension Service {
     } catch {
       return skip(s.name, (error as? OpenTodoError).map { "\(s.name) has an open to-do: \($0.list)" } ?? "\(error)")
     }
+    // A box session has no repo, so `removesWorktree` is false for it and can't gate this refusal.
+    if options.worktree, let refusal = boxDeleteRefusal(id) { return skip(s.name, "\(refusal)") }
     let removesWorktree = options.worktree && s.repo != nil
     if removesWorktree, let refusal = insideRefusal(id, options.ancestry, command: Self.removalCommand) {
       return skip(s.name, "\(refusal)")

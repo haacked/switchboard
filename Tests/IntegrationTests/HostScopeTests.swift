@@ -212,7 +212,7 @@ private let otherDestination = "haacked@other.local"
     "stopped", "exited", "running", "idle", "job", "pr", "branch", "worktree", "cleanup", "triage", "merge", "docket",
     "dependencies", "created", "imported", "started", "resumed", "followup", "followup-started", "wait", "wait-cleared",
     "note", "done", "undone", "ack", "snooze", "unsnooze", "highlighted", "unhighlighted", "account-moved", "digest",
-    "link_down", "link_up", "link-added", "link-removed", "link-hidden", "link-unhidden",
+    "link_down", "link_up", "box", "link-added", "link-removed", "link-hidden", "link-unhidden",
     "reconciled", "unknown",
   ]
 
@@ -394,7 +394,8 @@ private let otherDestination = "haacked@other.local"
     "account-move",
     "usage", "mcp",
     "hosts",
-    "host-connect", "host-disconnect", "live", "auto-mode", "open-shell", "auto-remove", "autocontinue", "snapshots",
+    "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
+    "autocontinue", "snapshots",
     "poll", "poll-health",
     "sources", "repos",
     "repo-add",
@@ -487,6 +488,8 @@ private let otherDestination = "haacked@other.local"
     add("host-connect", ["name": "mini"])
     add("host-disconnect", ["name": "mini"])
     add("host-disconnect", ["name": "other"])
+    add("host-setup", ["host": "mini"])
+    add("host-doctor", ["host": "mini"])
     add("live")
     add("live", ["set": 1])
     add("accounts")

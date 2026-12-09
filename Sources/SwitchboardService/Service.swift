@@ -331,33 +331,18 @@ public final class Service {
   /// Runs the gh reads of draft reply targets.
   let ghJobs = jobQueue("sbd.gh", width: 2)
   var mcp: [SharedServer] = []
-  /// The ssh link of each remote host that has one, by host name.
-  let hostLinks: [String: HostLink]
-  /// The site of each remote host that has a link, by host name.
-  let remoteSites: [String: RemoteSite]
-  /// The last answered snapshot of each host. A session reads it only on the connection that answered it.
-  var remoteSnapshots: [String: Snapshot] = [:]
-  /// When sbd last started or killed a pane on each host. An older snapshot can't replace the host's.
-  var remotePaneChanges: [String: Int64] = [:]
-  /// The hosts whose reconcile or snapshot read runs off the state queue.
-  var siteReads: Set<String> = []
-  /// One serial queue per host. A host's reconcile runs on it, so one runs at a time.
-  let hostQueues: [String: DispatchQueue]
-  /// The connection of each host on which a reconcile finished. A session on a host reads `.unknown` on any
-  /// other connection.
-  var reconciledOn: [String: Int] = [:]
-  /// The connection on which each host's last reconcile failed, and when. The tick waits
-  /// `reconcileRetryMs` before it tries again on that connection.
-  var reconcileFailures: [String: (connection: Int, at: Int64)] = [:]
-  /// For each host whose spool a reconcile of this sbd read: the lowest recorded id whose line may still be in
-  /// the spool, or nil when no recorded line may be. The shim spools every hook, so each id that sbd records
-  /// after the read lowers it.
-  var spoolFloors: [String: HostEventID?] = [:]
-  /// For each host whose spool a reconcile reads now: the lowest id recorded since the read began, or nil when
-  /// sbd recorded none. The read may not hold the lines of these ids.
-  var spoolReadFloors: [String: HostEventID?] = [:]
-  /// When the spool of each reconciled host was last cut, by the reconcile or the tick.
-  var spoolCutAt: [String: Int64] = [:]
+  /// The remote sites: each one's link, site, reconcile queue, and listener, by site key.
+  let sites: SiteRegistry
+  /// The coder and hogli commands that read and start the hogli hosts' devboxes.
+  let boxTools: BoxTools
+  /// The last read of `coder list`, which every hogli site shares.
+  let coderList = CoderList()
+  /// The creation of each per-session box, by session id, from `sb new` until the box's branch is checked out.
+  var boxCreations: [String: BoxCreation] = [:]
+  /// The user name of Coder's login, which sbd reads once per run.
+  var coderUser: String?
+  /// What sbd holds in memory for each remote site.
+  var siteStates: [SiteKey: SiteState] = [:]
   /// The messages of each session on a host whose paste may have reached claude before sbd stopped. The
   /// reconcile settles them from the transcript on the host.
   var unsettled: [String: [String]] = [:]
@@ -451,9 +436,11 @@ public final class Service {
     case unknown
   }
 
-  public init(home: Home, sbPath: String) throws {
+  /// `boxTools` makes the coder and hogli tools from the config. Only sbd's main passes the real ones.
+  public init(home: Home, sbPath: String, boxTools: (Config) -> BoxTools = { _ in .refusing }) throws {
     self.home = home
     self.config = home.loadConfig()
+    self.boxTools = boxTools(config)
     self.store = try Store(path: home.database)
     self.mac = try MacSite(home: home, config: config)
     self.sbPath = sbPath
@@ -465,11 +452,11 @@ public final class Service {
     self.removeDoneAfterDays = config.removeDoneAfterDays
     self.managerModel = config.manager.model
     self.issueSettings = config.issues
-    let links = Service.makeHostLinks(config: config, home: home)
-    self.hostLinks = links
-    self.remoteSites = links.mapValues { RemoteSite(link: $0, config: $0.config, home: home) }
-    self.hostQueues = Dictionary(
-      uniqueKeysWithValues: links.keys.map { ($0, DispatchQueue(label: "sbd.host.\($0)")) })
+    self.sites = SiteRegistry(ssh: findExecutable(config.ssh) ?? config.ssh, home: home, coderList: coderList)
+    for (name, host) in config.hosts {
+      guard let destination = host.sshDestination else { continue }
+      sites.add(key: .host(name), config: host, destination: destination)
+    }
   }
 
   public var tickSeconds: Double { config.tickSeconds }
@@ -501,6 +488,7 @@ public final class Service {
       entries[session.id] = e
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
+    resumeBoxSessions()
     for r in try store.removedSessions() { removedNames[r.id] = r.name }
     for s in try store.claudeSessions() { remembered[s.id] = s }
     for g in try store.groups() { groups[g.id] = g }
@@ -592,8 +580,8 @@ public final class Service {
   ) {
     var replied = false
     do {
-      if case .remote(let host) = origin {
-        return try handleHostRequest(request, host: host, caller: caller, hookGone: hookGone) {
+      if case .remote(let key) = origin {
+        return try handleHostRequest(request, site: key, caller: caller, hookGone: hookGone) {
           replied = true
           reply($0)
         }
@@ -646,6 +634,10 @@ public final class Service {
       return .success(try slashCommands(request.args))
     case "rm":
       return .success(try remove(request.args, caller: caller))
+    case "host-connect":
+      return .success(try hostConnect(request.args))
+    case "host-setup", "host-doctor":
+      return .success(try hostChecks(request.op, request.args))
     case "manager-end":
       return .success(try managerEnd(request.args, caller: caller))
     case "cleanup":
@@ -795,6 +787,13 @@ public final class Service {
           try sessionsToStopForMove(request.args)
         }
       }
+    case "hosts":
+      // The tick reads `coder list` only while something wants a box, so `sb host ls` reads a stale list itself.
+      if config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared }),
+        !coderList.isFresh(now: nowMs())
+      {
+        readCoderList()
+      }
     case "stop":
       let id = try stopAndWait(request, origin: origin, reason: "asked") { [try lookup(request.args)] }[0]
       let fresh = buildSnapshot()
@@ -835,7 +834,7 @@ public final class Service {
     return try queue.sync {
       try requireOnHost(request, origin: origin)
       if let fresh { install(fresh) }
-      if let hostRead { install(hostRead.snapshot, onHost: hostRead.host) }
+      if let hostRead { install(hostRead.snapshot, onSite: hostRead.site) }
       if Service.actsOnProcesses.contains(request.op), let id = try? lookup(request.args),
         let refusal = removalRefusal(id)
       {
@@ -849,9 +848,9 @@ public final class Service {
   /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op, so each op
   /// calls this in the state queue block that runs it. It runs on the state queue.
   func requireOnHost(_ request: Request, origin: RequestOrigin) throws {
-    guard case .remote(let host) = origin else { return }
-    for id in HostScope.sessionIds(of: request) where entries[id]?.session.host != host {
-      throw HostScope.notOnHost(host)
+    guard case .remote(let key) = origin else { return }
+    for id in HostScope.sessionIds(of: request) where entries[id]?.session.siteKey != key {
+      throw HostScope.notOnHost(key.host)
     }
   }
 
@@ -867,25 +866,30 @@ public final class Service {
 
   /// For a request that acts on a session on a host: waits for the host, then reads its panes and processes.
   /// It throws the reason when the host is not ready or the read got no answer. A `send` does not fail then,
-  /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. A `screen` reads no
+  /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. Nor does an `open` on a
+  /// hogli site whose link is not connected, which queues its start until the box runs. A `screen` reads no
   /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. It runs off
   /// the state queue.
-  private func readHost(for request: Request) throws -> (host: String, snapshot: Snapshot?)? {
+  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (host: String, site: any SessionSite)? = queue.sync {
-      guard let id = try? lookup(request.args), let session = entries[id]?.session, let host = session.host else {
+    let found: (id: String, key: SiteKey, site: any SessionSite)? = queue.sync {
+      guard let id = try? lookup(request.args), let session = entries[id]?.session, let key = session.siteKey else {
         return nil
       }
-      return (host, site(for: session))
+      return (id, key, site(for: session))
     }
     guard let found else { return nil }
-    do {
-      try awaitSite(found.site)
-      if request.op == "screen" { return nil }
-      return (found.host, try readSnapshot(onHost: found.host))
-    } catch {
-      guard request.op == "send" else { throw error }
-      return (found.host, nil)
+    return try withSiteUse(found.site) {
+      do {
+        try awaitSite(found.site)
+        if request.op == "screen" { return nil }
+        return (found.key, try readSnapshot(onSite: found.key))
+      } catch {
+        let queuesInsteadOfFailing =
+          request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
+        guard queuesInsteadOfFailing else { throw error }
+        return (found.key, nil)
+      }
     }
   }
 
@@ -899,7 +903,9 @@ public final class Service {
       return .object(ping)
     case "ls":
       return try JSON(
-        encoding: summaries(for: origin).filter { $0.state != .notStarted && origin.reaches($0.host) })
+        encoding: summaries(for: origin).filter {
+          $0.state != .notStarted && origin.reaches(entries[$0.id]?.session.siteKey)
+        })
     case "removed-ls":
       return try JSON(encoding: store.removedSessions())
     case "get":
@@ -1030,7 +1036,7 @@ public final class Service {
       var sessions = try args["sessions"]?.array.map { try $0.map { try lookup(["session": $0]) } }
       // A host that names no session reads the events of its own sessions only.
       if case .remote = origin, session == nil, sessions == nil {
-        sessions = entries.values.filter { origin.reaches($0.session.host) }.map(\.session.id)
+        sessions = entries.values.filter { origin.reaches($0.session.siteKey) }.map(\.session.id)
       }
       let limit = args["all"]?.bool == true ? Int.max : args["limit"]?.int ?? Event.defaultLimit
       let kinds = try args["kinds"].map { value in
@@ -1042,7 +1048,7 @@ public final class Service {
         try args["since"]?.int.map {
           try store.events(since: Int64($0), session: session, sessions: sessions, kinds: kinds, limit: limit)
         } ?? store.events(session: session, sessions: sessions, kinds: kinds, limit: limit, newest: true)
-      if case .remote(let host) = origin { events = events.map { event($0, shownTo: host) } }
+      if case .remote(let key) = origin { events = events.map { event($0, shownTo: key) } }
       return try JSON(encoding: args["full"]?.bool == true ? events : events.map(\.slimmed))
     case "screen":
       let id = try lookup(args)
@@ -1052,7 +1058,7 @@ public final class Service {
       return try accountRequest(op, args)
     case "mcp":
       return try JSON(encoding: mcpStatus())
-    case "hosts", "host-connect", "host-disconnect":
+    case "hosts", "host-disconnect":
       return try hostRequest(op, args)
     case "snapshots":
       return try snapshotRequest(args)
@@ -1184,9 +1190,9 @@ public final class Service {
     let event: Event
     if let stamp {
       let stored = try store.append(
-        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.host)
+        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
-      lowerSpoolFloors(stamp.id, host: stamp.host)
+      lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
     } else {
       event = record(id, kind, payload)
@@ -1602,29 +1608,45 @@ public final class Service {
     _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, namingPrompt: String?,
     configure: (inout Session) -> Void
   ) throws -> SessionSummary {
-    let site = try remoteSite(host)
-    if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
-    try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
-    try awaitSite(site)
+    let key = SiteKey.host(host)
     var args = args
-    args.path = try site.expand(args.path)
-    guard args.path.hasPrefix("/") else {
-      throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
+    var folder: (cwd: String, branch: String?, repo: String?)
+    var read: Snapshot?
+    var box: BoxRecord?
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    // A SessionSummary takes kilobytes of a debug build's stack, so both paths share the one create below.
+    if try isPerSession(host) {
+      box = try newBoxRecord(args, onHost: host)
+      folder = (cwd: args.path, branch: args.branch, repo: nil)
+    } else {
+      let site = try remoteSite(key)
+      if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
+      try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
+      use = beginSiteUse(site)
+      try awaitSiteToStart(site)
+      args.path = try site.expand(args.path)
+      guard args.path.hasPrefix("/") else {
+        throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
+      }
+      do {
+        args.branch = try branch(of: args, repo: args.path, at: site)
+        try refuseReservedName(args.name ?? args.branch)
+        folder = try prepareFolder(args, at: site)
+      } catch {
+        // A check that got no answer reads as a missing folder or a git failure. The host's own reason replaces that.
+        try site.requireReady()
+        throw error
+      }
+      read = try readSnapshot(onSite: key)
     }
-    let folder: (cwd: String, branch: String?, repo: String?)
-    do {
-      args.branch = try branch(of: args, repo: args.path, at: site)
-      try refuseReservedName(args.name ?? args.branch)
-      folder = try prepareFolder(args, at: site)
-    } catch {
-      // A check that got no answer reads as a missing folder or a git failure. The host's own reason replaces that.
-      try site.requireReady()
-      throw error
-    }
-    let read = try readSnapshot(onHost: host)
     return try queue.sync {
-      install(read, onHost: host)
-      let summary = try create(args, folder, origin: origin, promptBy: promptBy, configure: configure)
+      if let box {
+        try refuseTakenBox(box.workspace)
+      } else if let read {
+        install(read, onSite: key)
+      }
+      let summary = try create(args, folder, origin: origin, box: box, promptBy: promptBy, configure: configure)
       queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
       return summary
     }
@@ -1632,7 +1654,7 @@ public final class Service {
 
   /// A session with only the parent and the group of a new session, for the checks that run before its folder
   /// exists. It runs on the state queue.
-  private func probeSession(parent: String?, group: String?) throws -> Session {
+  func probeSession(parent: String?, group: String?) throws -> Session {
     var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
     probe.parent = parent.flatMap { try? lookup(["session": .string($0)]) }
     probe.group = try groupOfNew(group, parent: probe.parent)
@@ -1680,10 +1702,11 @@ public final class Service {
   }
 
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
-  /// on h, which this checks in the state queue block that saves the record.
+  /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
+  /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
   func create(
     _ args: NewSession, _ folder: (cwd: String, branch: String?, repo: String?), origin: RequestOrigin = .mac,
-    promptBy: PromptAuthor = .you, configure: (inout Session) -> Void = { _ in }
+    box: BoxRecord? = nil, promptBy: PromptAuthor = .you, configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let id = newSessionID()
     var session = Session(
@@ -1692,13 +1715,14 @@ public final class Service {
       created: nowMs())
     session.repo = folder.repo
     session.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-    if case .remote(let host) = origin, let parent = session.parent, entries[parent]?.session.host != host {
-      throw APIError("the parent \(parent) is not on \(host)")
+    if case .remote(let key) = origin, let parent = session.parent, entries[parent]?.session.siteKey != key {
+      throw APIError("the parent \(parent) is not on \(key.host)")
     }
     session.group = try groupOfNew(args.group, parent: session.parent)
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)
     session.host = args.host
+    session.box = box.map { Box($0) }
     session.issue = args.issue
     configure(&session)
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
@@ -1709,8 +1733,9 @@ public final class Service {
     if let host = session.host {
       guard session.kind == .work else { throw APIError("the Manager and a chat run on this Mac, not on \(host)") }
       try refuseGroup(of: session, onHost: host)
-      // The host's site is ready before the record is saved, so a host that dropped leaves no session behind.
-      try site(for: session).requireReady()
+      // The host's site is ready before the record is saved, so a host that dropped leaves no session behind. A box
+      // doesn't exist yet.
+      if box == nil { try site(for: session).requireReady() }
     } else {
       // After `configure`, which sets a chat's group. `configure` may also set an account folder that no name resolves.
       let account = try accountForNew(named: args.account, parent: session.parent, for: session)
@@ -1728,10 +1753,14 @@ public final class Service {
       record(parent, "child", ["child": .string(id)])
     }
     if session.kind.isConversation { recordRead(id, 0) }
-    if session.shellClosed != true {
-      try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
+    if session.box != nil {
+      try beginBoxCreation(id, prompt: args.prompt)
+    } else {
+      if session.shellClosed != true {
+        try site(for: session).terminals().create(paneName(id, .shell), cwd: folder.cwd, env: newPaneEnv(id))
+      }
+      try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create)
     }
-    try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create)
     return summary(id)
   }
 
@@ -2466,10 +2495,12 @@ public final class Service {
       if let kept = released.keptMessage(queue.sync { mention(id) }, remoteBranch: removesRemoteBranch) {
         throw APIError(kept)
       }
-      return [
+      var answer: [String: JSON] = [
         "removed": .string(id), "worktree_removed": .bool(released.worktree),
         "branch_removed": .bool(released.branch), "remote_branch_removed": .bool(released.remoteBranch),
       ]
+      if let box = released.box { answer["box"] = .string(box) }
+      return .object(answer)
     } catch var error as OpenTodoError {
       error.flags = flags
       throw error
@@ -2496,28 +2527,39 @@ public final class Service {
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
     let entry = try removalEntry(id, resolving: resolving, for: runner)
+    let keptBox: String?
+    switch try removeBox(entry, resolving: resolving, for: runner, worktree: worktree) {
+    case .removed(let released): return released
+    case .continues(let kept): keptBox = kept
+    }
     let site = self.site(for: entry.session)
     if site is UnlistedSite {
       _ = try removeFromUnlistedHost(
         entry.session, resolving: resolving, for: runner, worktree: worktree, mayRunClaude: entry.mayRunClaude,
-        site: site)
-      return ReleasedFiles(worktree: false)
+        notice: runner == .job ? keptBox : nil, site: site)
+      return ReleasedFiles(worktree: false, box: keptBox)
     }
-    try awaitSite(site)
-    let released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
-      let check = try checkBeforeRemoval(
-        entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
-      let stopped = try stopAndCheckAgain(
-        check, worktree: worktree, branch: branch, resolving: resolving, for: runner, ancestry: ancestry,
-        whileIdle: whileIdle, scope: scope)
-      return try release(check, stopped, scope.site)
+    return try withSiteUse(site) {
+      try awaitSite(site)
+      var released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
+        let check = try checkBeforeRemoval(
+          entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
+        let stopped = try stopAndCheckAgain(
+          check, worktree: worktree, branch: branch, resolving: resolving, for: runner, ancestry: ancestry,
+          whileIdle: whileIdle, scope: scope)
+        return try release(check, stopped, scope.site)
+      }
+      waitAtGate("hold-removal-forget")
+      if let keptBox { released.box = keptBox }
+      let stayed = [released.keptMessage(entry.session.mention, remoteBranch: remoteBranch), released.box].compactMap {
+        $0
+      }
+      let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
+      try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+      // The removal answers after PostHog answers the release of the session's claim.
+      if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
+      return released
     }
-    waitAtGate("hold-removal-forget")
-    let notice = runner == .job ? released.keptMessage(entry.session.mention, remoteBranch: remoteBranch) : nil
-    try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
-    // The removal answers after PostHog answers the release of the session's claim.
-    if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
-    return released
   }
 
   /// Runs `body` in one scope of the site, as `SessionSite.scoped` says, and returns what `body` released. When
@@ -2637,6 +2679,8 @@ public final class Service {
     var remoteBranch = false
     var keptBranch: (name: String, error: any Error)?
     var keptRemoteBranch: (any Error)?
+    /// What the removal did with the session's per-session box, as one line for the user, or nil.
+    var box: String?
 
     /// The sentence that names the branch or remote branch that stayed after
     /// the session's removal, or nil when none stayed. `mention` names the
@@ -2751,17 +2795,22 @@ public final class Service {
       } catch let error where !removed.isEmpty {
         throw APIError("\(kept): \(error)\(stayed)")
       }
-      if let notice {
-        logLine(notice)
-        logFailure("can't record the removal notice for \(session.id)") {
-          try store.addRemovalNotice(session: session.id, name: session.name, message: notice)
-        }
-      }
+      storeRemovalNotice(session, notice)
       terminals?.kill(paneName(session.id, .claude))
       terminals?.kill(paneName(session.id, .shell))
       try detachPlans { $0.session == session.id }
     }
     removeSessionFolder(session.id, at: site)
+  }
+
+  /// Stores `notice` as a removal notice of the session, and logs it. A removal calls it in the state-queue step that
+  /// forgets the session, so a client that sees the session gone can read the notice. It runs on the state queue.
+  func storeRemovalNotice(_ session: Session, _ notice: String?) {
+    guard let notice else { return }
+    logLine(notice)
+    logFailure("can't record the removal notice for \(session.id)") {
+      try store.addRemovalNotice(session: session.id, name: session.name, message: notice)
+    }
   }
 
   /// The checks that `rm` makes before it stops anything. Returns the repo
@@ -2988,7 +3037,7 @@ public final class Service {
   /// Another session that runs in the session's folder at the session's site.
   func sharedSession(_ session: Session) -> String? {
     entries.values.first {
-      $0.session.id != session.id && $0.session.cwd == session.cwd && $0.session.host == session.host
+      $0.session.id != session.id && $0.session.cwd == session.cwd && $0.session.siteKey == session.siteKey
     }?.session.id
   }
 
@@ -3222,8 +3271,11 @@ public final class Service {
       install(fresh)
       let now = nowMs()
       superviseMCPServers(now: now)
+      superviseBoxes(now: now)
+      superviseBoxCreations(now: now)
       superviseHosts(now: now)
       superviseSites(now: now)
+      closeIdleLinks(now: now)
       closeExitedShells()
       superviseCodexSessions(now: now)
       // Pauses, removals, and conversations' activity change the owners of the operator's items without an event.
@@ -3397,7 +3449,7 @@ public final class Service {
     if let pr = facts.pr, var stack = github?.stack(of: pr.id) {
       for i in stack.entries.indices {
         let entry = stack.entries[i]
-        let owner = prOwner(besides: id, onHost: s.host) {
+        let owner = prOwner(besides: id) {
           $0.number == entry.number && Dependencies.sameRepo($0.repo, entry.repo)
         }
         stack.entries[i].session = owner
@@ -3414,7 +3466,7 @@ public final class Service {
       let details = Triage.details(for: out)
       out.triage?.details = details
       if let callout = Triage.branchCallout(for: out) { out.triage?.callouts.append(callout) }
-      checkPRs(&out, of: id, host: s.host, for: origin)
+      checkPRs(&out, of: id, for: origin)
     }
     if shown.decisionsSent { out.decisionsSent = true }
     out.decisionsDelivery = facts.decisionsDelivery
@@ -3454,16 +3506,16 @@ public final class Service {
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }
     out.pr?.mergeMethod = facts.mergeMethod
     if verdict.state == .readyToMerge, let since = facts.readyToMergeSince { out.since = since }
-    if e.queuedSince != nil {
-      out.reason = queuedReason(id, onHost: e.session.host)
-      out.queued = true
-    } else if verdict.queuedTurn {
-      out.reason = "starting with its queued message"
-    }
-    if let host = s.host {
-      out.host = host
-      out.link = hostLinks[host]?.status.state
-      if let error = remoteSites[host]?.setupError { out.reason = error }
+    if e.queuedSince != nil { out.queued = true }
+    // The box's reason says why a start waits, and the place in line does not.
+    let setupError = s.siteKey.flatMap { sites.site($0)?.setupError }
+    let queuedPlace = e.queuedSince != nil && facts.box == nil ? queuedReason(id, onHost: e.session.host) : nil
+    let queuedTurn = e.queuedSince == nil && verdict.queuedTurn ? "starting with its queued message" : nil
+    out.reason = setupError ?? queuedPlace ?? queuedTurn ?? out.reason
+    if let key = s.siteKey {
+      out.host = key.host
+      out.link = sites.link(key)?.status.state
+      out.box = s.box?.workspace
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal

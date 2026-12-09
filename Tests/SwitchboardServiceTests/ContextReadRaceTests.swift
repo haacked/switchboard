@@ -71,7 +71,7 @@ private final class ConversationBench {
     let id = try #require(HostEventID(String(format: "%020lld", t) + "-\(stamps)-abcd"))
     let recorded = try service.queue.sync {
       try service.hook(
-        ["session": .string(Self.id), "payload": payload], stamp: HostEventStamp(id: id, host: "mini", t: t))
+        ["session": .string(Self.id), "payload": payload], stamp: HostEventStamp(id: id, site: .host("mini"), t: t))
     }
     try #require(recorded != nil)
   }

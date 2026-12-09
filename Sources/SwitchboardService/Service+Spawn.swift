@@ -21,15 +21,25 @@ extension Service {
     // A follow-up starts on this Mac, so it takes no host from its parent.
     let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
-    let site: any SessionSite = try host.map { try remoteSite($0) } ?? mac
-    try awaitSite(site)
-    let repos = host.map { config.hosts[$0]?.repos ?? [:] } ?? config.repos
-    let (checkout, named) = try site.scoped("the checkout of \(spawn.repository)") { scope in
-      let found = try spawnCheckout(spawn.repository, repos: repos, at: scope.site)
-      if try branchOrFolderTaken(found.path, spawn.branch, at: scope.site) {
-        throw APIError("branch \(spawn.branch) or its worktree folder exists for \(found.path). Name a new branch")
+    let checkout: String
+    let named: String?
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    if let host, try isPerSession(host) {
+      // A follow-up has no host, so nothing reads `named` here.
+      (checkout, named) = (try boxCheckout(spawn.repository, onHost: host), nil)
+    } else {
+      let site: any SessionSite = try host.map { try remoteSite(.host($0)) } ?? mac
+      use = beginSiteUse(site)
+      try awaitSiteToStart(site)
+      let repos = host.map { config.hosts[$0]?.repos ?? [:] } ?? config.repos
+      (checkout, named) = try site.scoped("the checkout of \(spawn.repository)") { scope in
+        let found = try spawnCheckout(spawn.repository, repos: repos, at: scope.site)
+        if try branchOrFolderTaken(found.path, spawn.branch, at: scope.site) {
+          throw APIError("branch \(spawn.branch) or its worktree folder exists for \(found.path). Name a new branch")
+        }
+        return found
       }
-      return found
     }
 
     guard spawn.followup else {
@@ -104,7 +114,7 @@ extension Service {
   /// The path with `~` resolved at the site. A host refuses `~name`, whose home sbd doesn't know.
   private func expand(_ path: String, at site: any SessionSite) throws -> String {
     guard let host = site.hostName else { return (path.expandingTilde as NSString).standardizingPath }
-    return try remoteSite(host).expand(path)
+    return try remoteSite(.host(host)).expand(path)
   }
 
   /// The `owner/name` of the one repository called `name`: a key of
