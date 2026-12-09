@@ -11,7 +11,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   /// Compares sources by their scalars, because Mermaid tells apart spellings that Swift's string equality treats
   /// as the same, such as a precomposed letter and a letter with a combining accent.
-  private struct Key: Hashable {
+  struct Key: Hashable {
     var source: String
     var dark: Bool
 
@@ -35,8 +35,6 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   private static let maxResults = 64
   /// The largest diagram area in points, about 64 MB of bitmap at twice the scale.
   private static let maxArea = 4_000_000.0
-  /// Mermaid draws a warning in place of a longer source.
-  private static let maxSourceLength = 50_000
   /// The page size each render starts from. Some diagram types, such as Gantt charts, take their width from it.
   private static let pageSize = NSRect(x: 0, y: 0, width: 800, height: 600)
 
@@ -126,15 +124,19 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   }
 
   private func render(_ key: Key) async -> Rendered {
-    guard key.source.utf16.count <= Self.maxSourceLength else { return Rendered(image: nil) }
     guard let web = await webView() else { return Rendered(image: nil, lasts: script == nil) }
     web.frame = Self.pageSize
     count += 1
+    // Mermaid draws a warning in place of a source over its text limit, so the limit is off. The area limit and the
+    // timeout bound the cost of a large diagram instead.
     let size: Any?
     do {
       size = try await web.callAsyncJavaScript(
         """
-        mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default'});
+        mermaid.initialize({
+          startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default',
+          maxTextSize: Number.MAX_SAFE_INTEGER,
+        });
         const out = document.getElementById('out');
         out.innerHTML = '';
         const {svg} = await mermaid.render(id, source);

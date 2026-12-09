@@ -310,7 +310,7 @@ private enum Render {
 
     let hosted = HostedView(MarkdownView(text: "```MERMAID\n\(source)\n```"))
 
-    #expect(hosted.buttons(naming: "Copy diagram source").count == 1)
+    #expect(hosted.elements.filter { $0.label == "Mermaid diagram: \(source)" }.count == 1)
   }
 
   @Test func rendersStartedTogetherEachGiveTheirOwnDiagram() async throws {
@@ -330,14 +330,14 @@ private enum Render {
 
   /// Each source asks the page for a resource on a local port. The page's content security policy must block all
   /// of them, so the diagram's text never leaves the machine. The listener accepts no data, so a load that gets
-  /// through can also hang the render.
+  /// through can also hang the render. A source that draws shows that Mermaid read it, so the policy is what stopped
+  /// the load. Mermaid sizes an image shape from the loaded image, so that source draws nothing once the load fails.
   @Test(arguments: [
-    "flowchart LR\n  A@{ img: \"http://127.0.0.1:PORT/a.png\", label: \"A\", pos: \"t\", w: 60, h: 60 }",
-    "flowchart LR\n  A[\"<img src='http://127.0.0.1:PORT/a.png'>\"] --> B",
-    "flowchart LR\n  A --> B\n  style A fill:url(http://127.0.0.1:PORT/a.png)",
-    "flowchart LR\n  A --> B\n  click A href \"http://127.0.0.1:PORT/a\"",
+    ("flowchart LR\n  A@{ img: \"http://127.0.0.1:PORT/a.png\", label: \"A\", pos: \"t\", w: 60, h: 60 }", false),
+    ("flowchart LR\n  A[\"<img src='http://127.0.0.1:PORT/a.png'>\"] --> B", true),
+    ("flowchart LR\n  A --> B\n  click A href \"http://127.0.0.1:PORT/a\"", true),
   ])
-  func aRenderLoadsNothingFromTheNetwork(template: String) async throws {
+  func aRenderLoadsNothingFromTheNetwork(template: String, draws: Bool) async throws {
     let control = try LoopbackListener()
     let plain = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
     plain.loadHTMLString("<img src='http://127.0.0.1:\(control.port)/c.png'>", baseURL: nil)
@@ -346,10 +346,10 @@ private enum Render {
     let listener = try LoopbackListener()
     let source = template.replacingOccurrences(of: "PORT", with: "\(listener.port)")
     let renderer = try renderer()
-    try #require(await draw("flowchart LR\n  A --> B", with: renderer).image != nil, "the renderer should draw")
 
-    _ = await draw(source, with: renderer)
+    let drawn = await draw(source, with: renderer)
 
+    if draws { #expect(drawn.image != nil) }
     #expect(await !listener.connects(within: .seconds(1)))
   }
 

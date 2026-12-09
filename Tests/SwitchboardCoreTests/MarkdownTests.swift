@@ -732,4 +732,12 @@ private enum MermaidDiagrams {
   @Test func aFenceLanguageWrittenAsACharacterReferenceIsFound() {
     #expect(MarkdownBlock.mermaidSources("```merm&#97;id\ngraph TD\nA --> B\n```") == ["graph TD\nA --> B"])
   }
+
+  @Test func aBareMermaidParagraphAfterALinkDefinitionIsADiagram() {
+    #expect(MarkdownBlock.mermaidSources("[r]: /work\nmermaid\nflowchart LR\nA --> B") == ["flowchart LR\nA --> B"])
+  }
+
+  @Test func aMarkerLineWithATrailingByteOrderMarkStaysProse() {
+    #expect(MarkdownBlock.mermaidSources("Intro\n\nmermaid\u{FEFF}\nis a mythical creature").isEmpty)
+  }
 }

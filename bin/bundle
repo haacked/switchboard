@@ -26,7 +26,8 @@ cp "$bin/Switchboard" "$bin/sbd" "$bin/sb" "$app/Contents/MacOS/"
 cp assets/icon/AppIcon.icns "$app/Contents/Resources/"
 cp -R prompts "$app/Contents/Resources/Prompts"
 cp -R assets/mermaid "$app/Contents/Resources/Mermaid"
-test -s "$app/Contents/Resources/Mermaid/mermaid.min.js" || { echo "bin/bundle: assets/mermaid/mermaid.min.js is missing" >&2; exit 1; }
+script="$app/Contents/Resources/Mermaid/mermaid.min.js"
+[ -f "$script" ] && [ -s "$script" ] || { echo "bin/bundle: assets/mermaid/mermaid.min.js is missing" >&2; exit 1; }
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

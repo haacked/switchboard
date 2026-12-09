@@ -410,13 +410,21 @@ extension MarkdownBlock {
   /// drawing of a Mermaid code block shows it. The diagram is the paragraph's other lines without their common
   /// indent, so a blank line ends it. Nil for any other paragraph.
   fileprivate static func bareMermaid(_ node: Node, lines: [Substring]) -> String? {
-    guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT else { return nil }
+    guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT,
+      let text = cmark_node_first_child(node), kind(text) == "text", literal(text) == mermaidLanguage,
+      let next = cmark_node_next(text), ["softbreak", "linebreak"].contains(kind(next))
+    else { return nil }
+    // The paragraph's line range also covers the link reference definitions that cmark-gfm read before its text.
+    // cmark-gfm skips a byte order mark only at the start of the document.
     let first = Int(cmark_node_get_start_line(node)) - 1
     let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
-    guard first >= 0, first < last,
-      lines[first].trimmingCharacters(in: CharacterSet.whitespaces.union(["\u{FEFF}"])) == mermaidLanguage
+    guard first >= 0,
+      let marker = (first...max(first, last)).first(where: { i in
+        let line = i == 0 && lines[i].first == "\u{FEFF}" ? lines[i].dropFirst() : lines[i]
+        return line.trimmingCharacters(in: .whitespaces) == mermaidLanguage
+      }), marker < last
     else { return nil }
-    let body = lines[(first + 1)...last]
+    let body = lines[(marker + 1)...last]
     let indent =
       body.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
     return body.map { $0.dropFirst(min(indent, $0.count)) }.joined(separator: "\n")

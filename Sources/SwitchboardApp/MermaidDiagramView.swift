@@ -3,7 +3,7 @@ import SwitchboardCore
 
 /// A Mermaid diagram that `MermaidRenderer` draws, at its natural size in a horizontal scroll view, with a button
 /// that copies its source. The source shows as a code block while the render runs and when it fails. VoiceOver reads
-/// the source as the diagram's value.
+/// the source as part of the diagram's label.
 struct MermaidDiagramView: View {
   let source: String
   @Environment(\.colorScheme) private var colorScheme
@@ -19,14 +19,13 @@ struct MermaidDiagramView: View {
         ScrollView(.horizontal) { Image(nsImage: image) }
           .frame(maxWidth: .infinity, alignment: .leading)
           .accessibilityElement(children: .ignore)
-          .accessibilityLabel("Mermaid diagram")
-          .accessibilityValue(source)
+          .accessibilityLabel("Mermaid diagram: \(source)")
       } else {
         MarkdownCodeBlock(text: source)
       }
       DraftCopyButton.diagram(source)
     }
-    .task(id: "\(dark) \(source)") {
+    .task(id: MermaidRenderer.Key(source: source, dark: dark)) {
       rendered = nil
       let image = await MermaidRenderer.shared.image(source, dark: dark)
       // A task that SwiftUI cancelled for a newer source must not show its older diagram.
