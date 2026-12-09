@@ -202,6 +202,11 @@ public enum MarkdownBlock: Equatable, Sendable {
   private static func block(_ node: Node, depth: Int, lines: [Substring]) -> MarkdownBlock? {
     switch kind(node) {
     case "paragraph":
+      // At depth 0 the paragraph is outside every list, quote, and `<details>`. cmark-gfm leaves a paragraph inside
+      // `<details>` at the top of its tree.
+      if depth == 0, let diagram = bareMermaid(node, lines: lines) {
+        return .code(language: mermaidLanguage, text: diagram)
+      }
       return textBlock(inlines(node))
     case "heading":
       return .heading(level: Int(cmark_node_get_heading_level(node)), text: inlines(node))
@@ -374,6 +379,53 @@ extension MarkdownBlock {
     }
     withDocument(markdown, options: CMARK_OPT_SOURCEPOS) { walk($0, depth: 0) }
     return found
+  }
+
+  /// The fence language of a Mermaid diagram.
+  public static let mermaidLanguage = "mermaid"
+
+  /// Whether a code block with the fence language `language` holds a Mermaid diagram.
+  public static func isMermaid(_ language: String?) -> Bool {
+    language?.lowercased() == mermaidLanguage
+  }
+
+  /// The text of each Mermaid code block in `markdown`, in order, including blocks inside lists, quotes, details,
+  /// and footnotes.
+  public static func mermaidSources(_ markdown: String) -> [String] {
+    func sources(_ blocks: [MarkdownBlock]) -> [String] {
+      blocks.flatMap { block -> [String] in
+        switch block {
+        case .code(let language, let text): isMermaid(language) ? [text] : []
+        case .list(_, let items): items.flatMap { sources($0.blocks) }
+        case .quote(let blocks, _, _), .details(_, _, let blocks): sources(blocks)
+        case .footnotes(let notes): notes.flatMap { sources($0.blocks) }
+        default: []
+        }
+      }
+    }
+    return sources(parse(markdown))
+  }
+
+  /// The diagram of a top-level paragraph whose first line is `mermaid`, as text copied from Claude Code's
+  /// drawing of a Mermaid code block shows it. The diagram is the paragraph's other lines without their common
+  /// indent, so a blank line ends it. Nil for any other paragraph.
+  fileprivate static func bareMermaid(_ node: Node, lines: [Substring]) -> String? {
+    guard cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT,
+      let text = cmark_node_first_child(node), kind(text) == "text",
+      literal(text).trimmingCharacters(in: .whitespaces) == mermaidLanguage,
+      let next = cmark_node_next(text), ["softbreak", "linebreak"].contains(kind(next))
+    else { return nil }
+    // The paragraph's first line must be the marker too, because cmark-gfm counts link reference definitions above
+    // the text in the paragraph's lines. cmark-gfm skips a byte order mark only at the start of the document.
+    let first = Int(cmark_node_get_start_line(node)) - 1
+    let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
+    guard first >= 0, first < last else { return nil }
+    let head = first == 0 && lines[0].first == "\u{FEFF}" ? lines[0].dropFirst() : lines[first]
+    guard head.trimmingCharacters(in: .whitespaces) == mermaidLanguage else { return nil }
+    let body = lines[(first + 1)...last]
+    let indent =
+      body.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
+    return body.map { $0.dropFirst(min(indent, $0.count)) }.joined(separator: "\n")
   }
 
   /// The lines of `markdown`, in the order cmark-gfm numbers them from 1.

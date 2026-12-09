@@ -359,6 +359,11 @@ struct DraftCopyButton: View {
     Self(text: source, help: "Copy the quote's text", accessibilityLabel: quoteLabel)
   }
 
+  /// The button beside a Markdown Mermaid diagram, which copies its source.
+  static func diagram(_ source: String) -> Self {
+    Self(text: source, help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
+  }
+
   var body: some View {
     Button {
       DraftCopy.copy(text)

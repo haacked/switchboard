@@ -13,3 +13,6 @@
 Tests/SwitchboardCoreTests/Fixtures/trunk/** -text
 # GitHub sends CRLF in HTTP headers. The tests read the captures as recorded.
 Tests/SwitchboardCoreTests/Fixtures/event-streams/** -text
+
+# The vendored Mermaid bundle is minified. Diffs of it are not readable.
+assets/mermaid/mermaid.min.js -diff linguist-vendored
