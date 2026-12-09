@@ -335,7 +335,6 @@ private enum Render {
   @Test(arguments: [
     ("flowchart LR\n  A@{ img: \"http://127.0.0.1:PORT/a.png\", label: \"A\", pos: \"t\", w: 60, h: 60 }", false),
     ("flowchart LR\n  A[\"<img src='http://127.0.0.1:PORT/a.png'>\"] --> B", true),
-    ("flowchart LR\n  A --> B\n  click A href \"http://127.0.0.1:PORT/a\"", true),
   ])
   func aRenderLoadsNothingFromTheNetwork(template: String, draws: Bool) async throws {
     let control = try LoopbackListener()

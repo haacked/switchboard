@@ -733,8 +733,16 @@ private enum MermaidDiagrams {
     #expect(MarkdownBlock.mermaidSources("```merm&#97;id\ngraph TD\nA --> B\n```") == ["graph TD\nA --> B"])
   }
 
-  @Test func aBareMermaidParagraphAfterALinkDefinitionIsADiagram() {
-    #expect(MarkdownBlock.mermaidSources("[r]: /work\nmermaid\nflowchart LR\nA --> B") == ["flowchart LR\nA --> B"])
+  @Test(arguments: [
+    "[r]:\nmermaid\nmermaid\nflowchart LR\nA --> B",
+    "merm&#97;id\nordinary prose\nmermaid\ninfo",
+  ])
+  func aParagraphWhoseFirstLineIsNotTheMarkerIsNotADiagram(markdown: String) {
+    #expect(MarkdownBlock.mermaidSources(markdown).isEmpty)
+  }
+
+  @Test func aMarkerLineThatEndsInANonBreakingSpaceIsADiagram() {
+    #expect(MarkdownBlock.mermaidSources("mermaid\u{A0}\nflowchart LR\nA --> B") == ["flowchart LR\nA --> B"])
   }
 
   @Test func aMarkerLineWithATrailingByteOrderMarkStaysProse() {
