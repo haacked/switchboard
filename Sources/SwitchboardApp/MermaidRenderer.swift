@@ -9,9 +9,20 @@ import WebKit
 final class MermaidRenderer: NSObject, WKNavigationDelegate {
   static let shared = MermaidRenderer(script: MermaidRenderer.scriptURL())
 
+  /// Compares sources by their scalars, because Mermaid tells apart spellings that Swift's string equality treats
+  /// as the same, such as a precomposed letter and a letter with a combining accent.
   private struct Key: Hashable {
     var source: String
     var dark: Bool
+
+    static func == (a: Key, b: Key) -> Bool {
+      a.dark == b.dark && a.source.unicodeScalars.elementsEqual(b.source.unicodeScalars)
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(dark)
+      for scalar in source.unicodeScalars { hasher.combine(scalar) }
+    }
   }
 
   /// The image of a finished render, or nil when the render failed.
@@ -24,6 +35,10 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   private static let maxResults = 64
   /// The largest diagram area in points, about 64 MB of bitmap at twice the scale.
   private static let maxArea = 4_000_000.0
+  /// Mermaid draws a warning in place of a longer source.
+  private static let maxSourceLength = 50_000
+  /// The page size each render starts from. Some diagram types, such as Gantt charts, take their width from it.
+  private static let pageSize = NSRect(x: 0, y: 0, width: 800, height: 600)
 
   private let script: URL?
   private let timeout: Duration
@@ -111,7 +126,9 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   }
 
   private func render(_ key: Key) async -> Rendered {
+    guard key.source.utf16.count <= Self.maxSourceLength else { return Rendered(image: nil) }
     guard let web = await webView() else { return Rendered(image: nil, lasts: script == nil) }
+    web.frame = Self.pageSize
     count += 1
     let size: Any?
     do {
@@ -124,10 +141,11 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         out.innerHTML = svg;
         const element = out.querySelector('svg');
         const box = element.viewBox.baseVal;
-        element.setAttribute('width', box.width);
-        element.setAttribute('height', box.height);
+        const size = box && box.width > 0 ? box : element.getBoundingClientRect();
+        element.setAttribute('width', size.width);
+        element.setAttribute('height', size.height);
         element.style.maxWidth = 'none';
-        return [Math.ceil(box.width), Math.ceil(box.height)];
+        return [Math.ceil(size.width), Math.ceil(size.height)];
         """,
         arguments: ["source": key.source, "dark": key.dark, "id": "diagram\(count)"], contentWorld: .page)
     } catch let error as WKError where error.code == .javaScriptExceptionOccurred {
@@ -140,12 +158,15 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     else {
       return Rendered(image: nil)
     }
+    // A render that timed out finishes on a web view that the renderer dropped.
+    guard web === self.web else { return Rendered(image: nil, lasts: false) }
     web.frame = NSRect(x: 0, y: 0, width: size[0], height: size[1])
-    let image = try? await web.takeSnapshot(configuration: nil)
+    guard let image = try? await web.takeSnapshot(configuration: nil) else { return Rendered(image: nil, lasts: false) }
     return Rendered(image: image)
   }
 
-  /// The web view with mermaid.js loaded, made on first use. Nil when the script is missing or the page fails to load.
+  /// The web view with mermaid.js loaded, made on first use. A web view that the renderer dropped after a timeout
+  /// stays in memory until its script returns, because a script cannot be stopped. Nil when the script is missing or the page fails to load.
   private func webView() async -> WKWebView? {
     if let web { return web }
     guard let script, let scriptText = try? String(contentsOf: script, encoding: .utf8) else { return nil }

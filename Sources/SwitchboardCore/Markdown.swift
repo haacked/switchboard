@@ -202,7 +202,11 @@ public enum MarkdownBlock: Equatable, Sendable {
   private static func block(_ node: Node, depth: Int, lines: [Substring]) -> MarkdownBlock? {
     switch kind(node) {
     case "paragraph":
-      if let diagram = bareMermaid(node, lines: lines) { return .code(language: mermaidLanguage, text: diagram) }
+      // At depth 0 the paragraph is outside every list, quote, and `<details>`. cmark-gfm leaves a paragraph inside
+      // `<details>` at the top of its tree.
+      if depth == 0, let diagram = bareMermaid(node, lines: lines) {
+        return .code(language: mermaidLanguage, text: diagram)
+      }
       return textBlock(inlines(node))
     case "heading":
       return .heading(level: Int(cmark_node_get_heading_level(node)), text: inlines(node))
@@ -388,7 +392,6 @@ extension MarkdownBlock {
   /// The text of each Mermaid code block in `markdown`, in order, including blocks inside lists, quotes, details,
   /// and footnotes.
   public static func mermaidSources(_ markdown: String) -> [String] {
-    guard markdown.range(of: mermaidLanguage, options: .caseInsensitive) != nil else { return [] }
     func sources(_ blocks: [MarkdownBlock]) -> [String] {
       blocks.flatMap { block -> [String] in
         switch block {
@@ -411,7 +414,7 @@ extension MarkdownBlock {
     let first = Int(cmark_node_get_start_line(node)) - 1
     let last = min(Int(cmark_node_get_end_line(node)), lines.count) - 1
     guard first >= 0, first < last,
-      lines[first].trimmingCharacters(in: .whitespaces) == mermaidLanguage
+      lines[first].trimmingCharacters(in: CharacterSet.whitespaces.union(["\u{FEFF}"])) == mermaidLanguage
     else { return nil }
     let body = lines[(first + 1)...last]
     let indent =

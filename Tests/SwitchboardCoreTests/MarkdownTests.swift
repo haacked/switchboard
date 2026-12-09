@@ -707,4 +707,29 @@ private enum MermaidDiagrams {
   func mermaidSourcesIsEmptyWithoutAMermaidCodeBlock(markdown: String) {
     #expect(MarkdownBlock.mermaidSources(markdown) == [])
   }
+
+  @Test func aBareMermaidParagraphInsideDetailsStaysAParagraph() {
+    let blocks = MarkdownBlock.parse(
+      "<details>\n<summary>Example</summary>\n\nmermaid\nis a mythical creature\n\n</details>")
+    #expect(
+      MarkdownBlock.mermaidSources(
+        "<details>\n<summary>Example</summary>\n\nmermaid\nis a mythical creature\n\n</details>"
+      ).isEmpty)
+    guard case .details(_, _, let inner)? = blocks.first else {
+      Issue.record("expected a details block, got \(blocks)")
+      return
+    }
+    #expect(inner == [.paragraph("mermaid\nis a mythical creature")])
+  }
+
+  @Test func aBareMermaidParagraphAfterAByteOrderMarkIsADiagram() {
+    #expect(
+      MarkdownBlock.parse("\u{FEFF}mermaid\nflowchart LR\nA --> B") == [
+        .code(language: "mermaid", text: "flowchart LR\nA --> B")
+      ])
+  }
+
+  @Test func aFenceLanguageWrittenAsACharacterReferenceIsFound() {
+    #expect(MarkdownBlock.mermaidSources("```merm&#97;id\ngraph TD\nA --> B\n```") == ["graph TD\nA --> B"])
+  }
 }

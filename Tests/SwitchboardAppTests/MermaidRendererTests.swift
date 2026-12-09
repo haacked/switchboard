@@ -185,8 +185,11 @@ private enum Render {
     let version = try String(contentsOf: Self.vendored.appendingPathComponent("VERSION"), encoding: .utf8)
     let license = try String(contentsOf: Self.vendored.appendingPathComponent("LICENSE"), encoding: .utf8)
 
+    let script = try String(contentsOf: Self.vendored.appendingPathComponent("mermaid.min.js"), encoding: .utf8)
+
     #expect(version.trimmingCharacters(in: .whitespacesAndNewlines) == "12.4.1")
     #expect(license.contains("MIT License"))
+    #expect(script.contains("\"12.4.1\""))
   }
 
   // MARK: - Rendering
@@ -343,9 +346,44 @@ private enum Render {
     let listener = try LoopbackListener()
     let source = template.replacingOccurrences(of: "PORT", with: "\(listener.port)")
     let renderer = try renderer()
+    try #require(await draw("flowchart LR\n  A --> B", with: renderer).image != nil, "the renderer should draw")
 
     _ = await draw(source, with: renderer)
 
     #expect(await !listener.connects(within: .seconds(1)))
+  }
+
+  @Test func aGanttChartHasTheSameWidthAfterAnotherDiagram() async throws {
+    let gantt = "gantt\n  dateFormat YYYY-MM-DD\n  section Release\n  Build :2026-12-08, 1d"
+    let fresh = try renderer()
+    let first = try #require(await draw(gantt, with: fresh).image)
+    let renderer = try renderer()
+    _ = try #require(await draw("flowchart TD\n  A", with: renderer).image)
+
+    let after = try #require(await draw(gantt, with: renderer).image)
+
+    #expect(after.size == first.size)
+  }
+
+  @Test func aSourceOverMermaidsTextLimitShowsItsSource() async throws {
+    let source = "flowchart LR\n  A[" + String(repeating: "x", count: 50_001) + "]"
+
+    let renderer = try renderer()
+
+    #expect(await draw(source, with: renderer).endedWithoutAnImage)
+  }
+
+  @Test func aDiagramWithoutAViewBoxStillDraws() async throws {
+    let renderer = try renderer()
+
+    #expect(await draw("info", with: renderer).image != nil)
+  }
+
+  @Test func sourcesThatDifferOnlyInUnicodeComposition() async throws {
+    let renderer = try renderer()
+    let composed = try #require(await draw("sequenceDiagram\n  \u{C9}->>\u{C9}: hello", with: renderer).image)
+    let decomposed = try #require(await draw("sequenceDiagram\n  \u{C9}->>E\u{301}: hello", with: renderer).image)
+
+    #expect(composed.size != decomposed.size)
   }
 }

@@ -2,7 +2,8 @@ import SwiftUI
 import SwitchboardCore
 
 /// A Mermaid diagram that `MermaidRenderer` draws, at its natural size in a horizontal scroll view, with a button
-/// that copies its source. The source shows as a code block while the render runs and when it fails.
+/// that copies its source. The source shows as a code block while the render runs and when it fails. VoiceOver reads
+/// the source as the diagram's value.
 struct MermaidDiagramView: View {
   let source: String
   @Environment(\.colorScheme) private var colorScheme
@@ -11,22 +12,25 @@ struct MermaidDiagramView: View {
   var body: some View {
     let dark = colorScheme == .dark
     let image = rendered ?? MermaidRenderer.shared.cached(source, dark: dark)
-    Group {
+    // A drawn diagram has no text to select, and the terminal's popover cannot select text, so the button copies
+    // the source in either case.
+    HStack(alignment: .top, spacing: 8) {
       if let image {
-        // The diagram has no text to select, so the button is the only way to copy its source.
-        HStack(alignment: .top, spacing: 8) {
-          ScrollView(.horizontal) { Image(nsImage: image) }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Mermaid diagram")
-          DraftCopyButton.diagram(source)
-        }
+        ScrollView(.horizontal) { Image(nsImage: image) }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("Mermaid diagram")
+          .accessibilityValue(source)
       } else {
         MarkdownCodeBlock(text: source)
       }
+      DraftCopyButton.diagram(source)
     }
     .task(id: "\(dark) \(source)") {
       rendered = nil
-      rendered = await MermaidRenderer.shared.image(source, dark: dark)
+      let image = await MermaidRenderer.shared.image(source, dark: dark)
+      // A task that SwiftUI cancelled for a newer source must not show its older diagram.
+      if !Task.isCancelled { rendered = image }
     }
   }
 }
