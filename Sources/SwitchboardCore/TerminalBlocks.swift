@@ -205,7 +205,10 @@ public enum TerminalBlocks {
   /// shows the block's start. Claude Code 2.1.339 draws a block's language on a row above its code. The code of
   /// a block with a language, without that row, is whole only when a row above it is not blank. With only blank
   /// rows above the code, the top of the screen may cut the block. Rows that show all of two blocks with
-  /// different languages are not whole, because either block may be the one that Claude Code drew.
+  /// different languages are not whole, because either block may be the one that Claude Code drew. Two blocks
+  /// with the same key can differ in the spaces inside a line. Rows that show all of both show the block whose
+  /// lines they repeat. Rows that repeat the lines of neither block, as wrapped rows do, are not whole, and their
+  /// copy text is the rows' own lines.
   private static func matchCode(
     at start: Int, rows: [String], keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
   ) -> (rows: ClosedRange<Int>, code: BlockSources.Keyed, whole: Bool)? {
@@ -239,12 +242,31 @@ public enum TerminalBlocks {
     }
     // A longer block that starts with a shorter block's text is the one the rows show.
     let complete = candidates.filter(\.all)
-    guard let best = (complete.isEmpty ? candidates : complete).max(by: { $0.rows.count < $1.rows.count }) else {
+    guard var best = (complete.isEmpty ? candidates : complete).max(by: { $0.rows.count < $1.rows.count }) else {
       return nil
+    }
+    if best.all {
+      func shownLines(_ code: BlockSources.Keyed) -> [String] {
+        trimmedLines(rows[best.rows].dropFirst(code.hasLanguageRow ? 1 : 0))
+      }
+      let rivals = complete.filter { $0.rows == best.rows }
+      if let exact = rivals.first(where: {
+        shownLines($0.code) == trimmedLines($0.code.text.split(whereSeparator: \.isNewline))
+      }) {
+        best = exact
+      } else if rivals.contains(where: { $0.code.text != best.code.text }) {
+        best.code.text = shownLines(best.code).joined(separator: "\n")
+        best.all = false
+      }
     }
     let showsItsTop =
       best.code.language == nil || best.code.hasLanguageRow || keys[..<start].contains { !$0.isEmpty }
     let hasOneLanguage = complete.allSatisfy { $0.rows != best.rows || $0.code.language == best.code.language }
     return (best.rows, best.code, best.all && showsItsTop && hasOneLanguage)
+  }
+
+  /// Each line without the spaces around it. Blank lines are left out.
+  private static func trimmedLines(_ lines: some Sequence<some StringProtocol>) -> [String] {
+    lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
   }
 }

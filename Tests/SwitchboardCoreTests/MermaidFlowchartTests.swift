@@ -265,6 +265,7 @@ private func leftToRight(_ body: String) -> Chart? { Chart.parse("flowchart LR\n
     "classDef y fill:#f00", "class A,B hot", "subgraph one", "end", "style A fill:red", "A", "A --> B", "A[x]",
     "A:::hot", "A & B --> C", "A --o B", "A[/lean/]", "A@{ shape: rect }", "A; B", "  B -- go --> C",
     "; B --> C", "B o--o C", "B x== C", "B .-> C", "B<-->C", "B ~~~ C", "B -.-> C", "B==>C", "v1.-rc1 --> release",
+    "B -. retry .-> C", "B -. retry .- C", "B <-. retry .-> C", "B -- go", "B <== go ==> C", "B x-- go --x C",
   ])
   func aLineThatStartsAsAStatementStartsDoes(line: String) {
     #expect(Chart.startsStatement(line))

@@ -788,6 +788,49 @@ private let exampleRows =
     #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.cut) == [true])
   }
 
+  private static let spacedLabel = "flowchart LR\nS[Now here] --> T"
+  private static let joinedLabel = "flowchart LR\nS[Nowhere] --> T"
+  private static let labelsMessage =
+    "First:\n\n```mermaid\n\(spacedLabel)\n```\n\nSecond:\n\n```mermaid\n\(joinedLabel)\n```\n\nAfter."
+
+  @Test(arguments: [spacedLabel, joinedLabel])
+  func rowsThatShowOneOfTwoBlocksThatDifferInTheSpacesOfALabelMatchThatBlock(source: String) {
+    let rows = ["  Second:", ""] + Screen.code(source) + ["", "  After."]
+    let labeled = ["  Second:", "", "  mermaid"] + Screen.code(source) + ["", "  After."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [Self.labelsMessage]) == [.code(2...3, source, language: "mermaid")])
+    #expect(
+      TerminalBlocks.find(rows: labeled, messages: [Self.labelsMessage]) == [.code(2...4, source, language: "mermaid")])
+  }
+
+  @Test(arguments: [false, true])
+  func wrappedRowsThatShowEitherOfTwoBlocksWithDifferentTextAreCutAndCopyTheirOwnText(languageRow: Bool) {
+    let tail = String(repeating: "x", count: Screen.width)
+    let sources = ["flowchart LR\nS[Now here \(tail)] --> T", "flowchart LR\nS[Nowhere \(tail)] --> T"]
+    let message = sources.map { "```mermaid\n\($0)\n```" }.joined(separator: "\n\n")
+
+    for source in sources {
+      let drawn = Screen.code(source)
+      let rows = ["  Second:", ""] + (languageRow ? ["  mermaid"] : []) + drawn + ["", "  After."]
+      let shown = drawn.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+
+      #expect(
+        TerminalBlocks.find(rows: rows, messages: [message]) == [
+          .code(2...(rows.count - 3), shown, language: "mermaid", cut: true)
+        ])
+    }
+  }
+
+  @Test func wrappedRowsThatShowTheSameBlockInTwoMessagesAreWhole() {
+    let source = "flowchart LR\nS[Now here \(String(repeating: "x", count: Screen.width))] --> T"
+    let message = "```mermaid\n\(source)\n```"
+    let rows = ["  Second:", ""] + Screen.code(source) + ["", "  After."]
+
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message, message]) == [.code(2...4, source, language: "mermaid")])
+  }
+
   @Test func aLineOfCodeThatNamesALanguageDoesNotMakeTheBlockBelowItWhole() {
     let source = "flowchart LR\nA --> B"
     let literal = "```text\n\nmermaid\n\(source)\n```"

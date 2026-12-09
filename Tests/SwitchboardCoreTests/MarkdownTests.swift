@@ -549,6 +549,9 @@ private func alert(_ kind: MarkdownBlock.AlertKind, _ blocks: [MarkdownBlock], s
     "mermaid\nflowchart LR\nA --> B\n\nB@{ shape: rect }",
     "mermaid\nflowchart LR\nA --> B\n\nB & C --> D",
     "mermaid\nflowchart LR\nA --> B\n\n; B --> C",
+    "mermaid\nflowchart LR\nA --> B\n\nB -. retry .-> C",
+    "mermaid\nflowchart LR\nA --> B\n\nB -. retry .- C",
+    "mermaid\nflowchart LR\nA --> B\n\nB <-. retry .-> C",
   ])
   func aBareMermaidDiagramThatABlankLineSplitsIsNotDrawnInPart(markdown: String) {
     #expect(!MarkdownBlock.parse(markdown).contains { if case .code = $0 { true } else { false } })

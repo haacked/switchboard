@@ -121,14 +121,21 @@ public struct MermaidFlowchart: Equatable, Sendable {
     rest = rest.dropFirst(id.count)
     if touchesID.contains(where: { rest.hasPrefix($0) }) { return true }
     skipBlanks(&rest)
-    return rest.isEmpty || (try? afterNode.prefixMatch(in: rest)) != nil
+    return rest.isEmpty || startsLink(rest) || afterNode.contains { rest.hasPrefix($0) }
   }
 
   /// What touches a node's ID: a shape or a class.
   private static let touchesID = ["[", "(", "{", ">", "@{", ":::"]
 
-  /// What Mermaid reads after a node: the start of a link of any style, `&`, or `;`.
-  private static let afterNode = try! Regex(#"[xo<]?(--|==|-?\.+-)|~~~|&|;"#)
+  /// What Mermaid reads after a node, other than a link of `linkStyles`: an invisible link, `&`, or `;`.
+  private static let afterNode = ["~~~", "&", ";"]
+
+  /// Whether `rest` starts as `link` reads a link: with a link token, or with an opener after an optional mark.
+  /// The link may be outside the subset.
+  private static func startsLink(_ rest: Substring) -> Bool {
+    let unmarked = rest.first.map("xo<".contains) == true ? rest.dropFirst() : rest
+    return linkStyles.contains { (try? $0.token.prefixMatch(in: rest)) != nil || unmarked.hasPrefix($0.opener) }
+  }
 
   /// The keywords of the statements that the subset leaves out.
   private static let unsupportedKeywords: Set = [
