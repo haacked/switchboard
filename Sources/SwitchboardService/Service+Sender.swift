@@ -75,22 +75,26 @@ extension Service {
   /// process on the host that writes to the forward, is `.unverified`. The run is the session that `HostPlacement`
   /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run
   /// that the read doesn't place, or whose read fails, is `.unverified`. It runs off the state queue, because it
-  /// reads the site. Tests pass `readSite` to read the site in place of `readSnapshot(onSite:)`.
-  func hostSender(
-    _ key: SiteKey, _ caller: Caller, readSite: ((SiteKey) throws -> Snapshot)? = nil
-  ) -> Sender {
+  /// reads the site.
+  func hostSender(_ key: SiteKey, _ caller: Caller) -> Sender {
     guard case .client(let pid?, let token?) = caller, let client = hostCLIRunner.client(pid: pid),
       client.site == key, appCode.isLive(token)
     else { return .unverified }
     let found = client.session { place in
-      guard let read = try? readSite?(key) ?? readSnapshot(onSite: key) else { return nil }
-      let ids = queue.sync {
-        install(read, onSite: key)
-        return entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id)
-      }
-      return HostPlacement.session(place: place, in: read, sessions: ids)
+      guard let read = try? readSnapshot(onSite: key) else { return nil }
+      return hostSession(place: place, in: read, on: key)
     }
     return found.map(Sender.session) ?? .unverified
+  }
+
+  /// The session among site `key`'s sessions that `HostPlacement` finds for `place` in `read`, after sbd installs
+  /// `read` as the site's. It runs off the state queue.
+  func hostSession(place: String, in read: Snapshot, on key: SiteKey) -> String? {
+    let ids = queue.sync {
+      install(read, onSite: key)
+      return entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id)
+    }
+    return HostPlacement.session(place: place, in: read, sessions: ids)
   }
 
   /// The request with the sender fields that `sender` supports. A request from the app or sbd stays as it is. Every

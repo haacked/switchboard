@@ -201,8 +201,15 @@ final class HostCLIRunner: @unchecked Sendable {
   /// The client of the run whose program has the pid, while it runs.
   func client(pid: Int) -> HostCLIClient? { lock.withLock { clients[pid] } }
 
-  /// Makes `client` the client of the program with the pid, until `unregister`.
-  func register(_ client: HostCLIClient, pid: Int) { lock.withLock { clients[pid] = client } }
+  /// Makes `client` the client of the program that `start` starts and returns the pid of, until `unregister`.
+  /// `client(pid:)` waits while `start` runs, so the program's first request can't miss its client.
+  func register(_ client: HostCLIClient, start: () throws -> Int) rethrows -> Int {
+    try lock.withLock {
+      let pid = try start()
+      clients[pid] = client
+      return pid
+    }
+  }
 
   func unregister(pid: Int) { _ = lock.withLock { clients.removeValue(forKey: pid) } }
 
@@ -247,13 +254,10 @@ final class HostCLIRunner: @unchecked Sendable {
     process.standardInput = input
     process.standardOutput = output
     process.standardError = errors
-    // sandbox-exec execs sb, so sb keeps this pid. The lock covers the start, so `client(pid:)` waits until the run
-    // is registered and sb's first request can't miss it.
-    let pid: Int = try lock.withLock {
+    // sandbox-exec execs sb, so sb keeps this pid.
+    let pid = try register(client) {
       do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
-      let pid = Int(process.processIdentifier)
-      clients[pid] = client
-      return pid
+      return Int(process.processIdentifier)
     }
     defer { unregister(pid: pid) }
     var run = Run(process: process, stdin: stdin, input: input, output: output, errors: errors)

@@ -921,31 +921,26 @@ private func ids(_ answer: Response) -> [String] {
       let live = try ownAuditToken()
       var dead = live
       dead.val.7 &+= 1
-      let placedIn = { (site: SiteKey) -> HostCLIClient in
-        let client = HostCLIClient(site: site, place: "0123456789abcdef0123456789abcdef")
-        _ = client.session { _ in "m1" }
-        return client
-      }
       let sender = { (client: HostCLIClient, token: audit_token_t) -> Sender in
-        service.hostCLIRunner.register(client, pid: pid)
-        defer { service.hostCLIRunner.unregister(pid: pid) }
-        return service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
+        try Self.whileRunning(client, pid: pid, in: service) {
+          service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
+        }
       }
 
-      #expect(sender(placedIn(.host("mini")), live) == .session("m1"))
-      #expect(sender(placedIn(.host("other")), live) == .unverified)
-      #expect(sender(placedIn(.host("mini")), dead) == .unverified)
+      #expect(try sender(Self.placed(on: .host("mini")), live) == .session("m1"))
+      #expect(try sender(Self.placed(on: .host("other")), live) == .unverified)
+      #expect(try sender(Self.placed(on: .host("mini")), dead) == .unverified)
+      let unread = HostCLIClient(site: .host("mini"), place: Self.place)
+      #expect(try sender(unread, live) == .unverified)
     }
   }
 
-  /// sbd places a `cli` run from its own read of the site, among the site's own sessions only. A pane named after
-  /// a session on another site places nothing, and a run whose read fails runs as no session.
+  /// sbd places a `cli` run among the site's own sessions only, so a pane named after a session on another site
+  /// places nothing.
   @Test(.timeLimit(.minutes(1)))
-  func aCliRunIsPlacedFromTheSitesReadAmongTheSitesOwnSessions() throws {
+  func aCliRunIsPlacedAmongTheSitesOwnSessions() throws {
     try withSessions { service in
-      let pid = Int(getpid())
-      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
-      let place = "0123456789abcdef0123456789abcdef"
+      let place = Self.place
       let readWithPane = { (pane: String) -> Service.Snapshot in
         var read = Service.Snapshot()
         read.processes = ProcessTable.parse(
@@ -957,16 +952,9 @@ private func ids(_ answer: Response) -> [String] {
         read.panes = [pane: PaneRow(pid: 100, dead: false, clients: 0, server: 50)]
         return read
       }
-      let sender = { (readSite: @escaping (SiteKey) throws -> Service.Snapshot) -> Sender in
-        service.hostCLIRunner.register(HostCLIClient(site: .host("mini"), place: place), pid: pid)
-        defer { service.hostCLIRunner.unregister(pid: pid) }
-        return service.hostSender(.host("mini"), me, readSite: readSite)
-      }
-
-      #expect(sender({ _ in readWithPane("m1-claude") }) == .session("m1"))
-      #expect(sender({ _ in readWithPane("o1-claude") }) == .unverified)
-      #expect(sender({ _ in readWithPane("l1-claude") }) == .unverified)
-      #expect(sender({ _ in throw APIError("the host didn't answer") }) == .unverified)
+      #expect(service.hostSession(place: place, in: readWithPane("m1-claude"), on: .host("mini")) == "m1")
+      #expect(service.hostSession(place: place, in: readWithPane("o1-claude"), on: .host("mini")) == nil)
+      #expect(service.hostSession(place: place, in: readWithPane("l1-claude"), on: .host("mini")) == nil)
     }
   }
 
@@ -977,16 +965,31 @@ private func ids(_ answer: Response) -> [String] {
       let pid = Int(getpid())
       let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
       let origin = RequestOrigin.remote(.host("mini"))
-      let client = HostCLIClient(site: .host("mini"), place: "0123456789abcdef0123456789abcdef")
-      _ = client.session { _ in "m1" }
-      service.hostCLIRunner.register(client, pid: pid)
-      defer { service.hostCLIRunner.unregister(pid: pid) }
-
-      for op in ["ls", "get", "events"] {
-        #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
+      try Self.whileRunning(Self.placed(on: .host("mini")), pid: pid, in: service) { () throws in
+        for op in ["ls", "get", "events"] {
+          #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
+        }
+        #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
       }
-      #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
     }
+  }
+
+  static let place = "0123456789abcdef0123456789abcdef"
+
+  /// A `cli` run's client on `site` that sbd already placed in m1.
+  static func placed(on site: SiteKey) -> HostCLIClient {
+    let client = HostCLIClient(site: site, place: place)
+    _ = client.session { _ in "m1" }
+    return client
+  }
+
+  /// `body`'s result while `client` is the client of the run with the pid.
+  static func whileRunning<T>(
+    _ client: HostCLIClient, pid: Int, in service: Service, _ body: () throws -> T
+  ) throws -> T {
+    _ = service.hostCLIRunner.register(client) { pid }
+    defer { service.hostCLIRunner.unregister(pid: pid) }
+    return try body()
   }
 
   // MARK: cli
