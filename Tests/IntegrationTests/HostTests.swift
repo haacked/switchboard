@@ -10,7 +10,7 @@ private let workspaceProblem = "a hogli host with the shared layout needs a work
 private let everySortOfHost: [String: JSON] = [
   "mini": Instance.sshHost(miniDestination),
   "devbox": ["kind": "hogli", "workspace": "devbox-haacked"],
-  "boxes": ["kind": "hogli", "layout": "perSession"],
+  "boxes": ["kind": "hogli", "layout": "perSession", "repos": ["PostHog/posthog": "~/posthog"]],
   "typo": ["kind": "hogli"],
 ]
 
@@ -56,13 +56,14 @@ private func withoutSince(_ value: JSON) -> JSON {
 
     #expect(
       rows.map(withoutSince) == [
-        ["name": "boxes", "kind": "hogli"],
+        ["name": "boxes", "kind": "hogli", "layout": "perSession", "repos": ["PostHog/posthog": "~/posthog"]],
         [
           "name": "devbox", "kind": "hogli", "destination": "coder.devbox-haacked", "link": "disconnected",
-          "failures": 0, "box": "absent",
+          "failures": 0, "box": "absent", "layout": "shared",
         ],
         [
           "name": "mini", "kind": "ssh", "destination": .string(miniDestination), "link": "disconnected", "failures": 0,
+          "layout": "shared",
         ],
         ["name": "typo", "kind": "hogli", "problem": .string(workspaceProblem)],
       ])

@@ -316,4 +316,96 @@ import Testing
 
     #expect(try #require(form.request(worktree: false, groups: [])).account == Self.codexWork)
   }
+
+  // MARK: Run on
+
+  static let devbox = HostStatus(
+    name: "devbox", kind: "hogli", layout: "shared",
+    repos: ["PostHog/posthog": "~/posthog", "PostHog/charts": "~/charts"])
+  static let boxes = HostStatus(
+    name: "boxes", kind: "hogli", layout: "perSession", repos: ["PostHog/posthog": "~/posthog"])
+  static let bare = HostStatus(name: "bare", kind: "ssh", layout: "shared")
+  static let typo = HostStatus(
+    name: "typo", kind: "hogli", problem: "a hogli host with the shared layout needs a workspace")
+  static let hosts = [devbox, boxes, bare, typo]
+
+  @Test func theSheetOffersOnlyTheHostsWithoutAProblem() {
+    #expect(NewSessionView.Form.usable(Self.hosts).map(\.name) == ["devbox", "boxes", "bare"])
+  }
+
+  /// A host's checkout replaces the local repository, and a session on a host takes no account.
+  @Test func aSharedHostSendsItsFirstRepoByNameWithTheWorktreeAndNoAccount() throws {
+    let form = NewSessionView.Form()
+    form.pick(Self.alpha)
+    form.account = "/Users/me/.claude-work"
+    form.host = "devbox"
+    form.branch = " haacked/x "
+
+    let request = try #require(form.request(worktree: true, groups: [], hosts: Self.hosts))
+
+    #expect(request.host == "devbox")
+    #expect(request.path == "~/charts")
+    #expect(request.branch == "haacked/x")
+    #expect(request.worktree == true)
+    #expect(request.account == nil)
+  }
+
+  @Test func aSharedHostSendsTheRepoThatTheUserPicked() throws {
+    let form = NewSessionView.Form()
+    form.host = "devbox"
+    form.hostRepo = "~/posthog"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).path == "~/posthog")
+  }
+
+  /// A perSession host names each session's devbox from its branch and checks the branch out in the box's own
+  /// checkout, so the sheet needs a branch and sends no worktree.
+  @Test func aPerSessionHostNeedsABranchAndSendsNoWorktree() throws {
+    let form = NewSessionView.Form()
+    form.host = "boxes"
+
+    #expect(form.request(worktree: true, groups: [], hosts: Self.hosts) == nil)
+    #expect(form.hostRefusal(Self.hosts)?.contains("branch") == true)
+
+    form.branch = "haacked/x"
+    let request = try #require(form.request(worktree: true, groups: [], hosts: Self.hosts))
+
+    #expect(request.path == "~/posthog")
+    #expect(request.branch == "haacked/x")
+    #expect(request.worktree == nil)
+    #expect(form.hostRefusal(Self.hosts) == nil)
+  }
+
+  @Test func aHostWithoutReposCantStartASession() {
+    let form = NewSessionView.Form()
+    form.host = "bare"
+
+    #expect(form.request(worktree: false, groups: [], hosts: Self.hosts) == nil)
+    #expect(form.hostRefusal(Self.hosts)?.contains("repos") == true)
+  }
+
+  @Test func theSheetStartsOnTheParentsHost() {
+    let form = NewSessionView.Form()
+
+    form.startOn(parentHost: "devbox")
+
+    #expect(form.host == "devbox")
+  }
+
+  /// sbd starts a session that names no host on its parent's host, so This Mac must say so.
+  @Test func thisMacUnderAParentOnAHostNamesThisMac() throws {
+    let form = NewSessionView.Form()
+    form.pick(Self.alpha)
+    form.startOn(parentHost: "devbox")
+    form.host = nil
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).host == SessionHost.local)
+  }
+
+  @Test func thisMacWithoutAParentOnAHostNamesNoHost() throws {
+    let form = NewSessionView.Form()
+    form.pick(Self.alpha)
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).host == nil)
+  }
 }

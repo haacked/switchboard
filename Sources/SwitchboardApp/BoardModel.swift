@@ -129,6 +129,9 @@ final class BoardModel: ObservableObject {
   @Published var showingImport = false
   /// The repositories that the New Session sheet offers, most recently used first. It is nil until sbd answers.
   @Published var knownRepos: [KnownRepo]?
+  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker. It is empty
+  /// until sbd answers.
+  @Published var hosts: [HostStatus] = []
   @Published var showingSearch = false
   /// The text in the sidebar's search field. The sidebar lists only the work sessions that it matches.
   @Published var sidebarQuery = ""
@@ -2328,6 +2331,11 @@ final class BoardModel: ObservableObject {
       "repos", [:],
       then: { self.knownRepos = (try? JSONCoding.convert($0, to: [KnownRepo].self)) ?? [] },
       failed: { _ in self.knownRepos = self.knownRepos ?? [] })
+  }
+
+  func loadHosts() {
+    perform(
+      "hosts", [:], then: { self.hosts = (try? JSONCoding.convert($0, to: [HostStatus].self)) ?? [] }, failed: { _ in })
   }
 
   /// Asks sbd to add the repository that holds `path` and puts it first in `knownRepos`.

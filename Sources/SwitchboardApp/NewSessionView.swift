@@ -34,6 +34,12 @@ struct NewSessionView: View {
     @Published var account = ""
     /// The id of the group that the session joins, or nil for none.
     @Published private(set) var group: String?
+    /// The host that the session runs on, by its name in config.json, or nil for this Mac.
+    @Published var host: String?
+    /// The checkout on `host` that the user picked: a folder that the host's `repos` name.
+    @Published var hostRepo: String?
+    /// The host of the parent, or nil for this Mac. sbd starts a session that names no host on its parent's host.
+    private(set) var parentHost: String?
     /// The owner/name that the sheet starts with, which wins over the group's preferred repository.
     private let repoName: String?
     /// The issue that the session works on.
@@ -77,6 +83,43 @@ struct NewSessionView: View {
       }
     }
 
+    /// Starts the Run on choice on the parent's host, as sbd would.
+    func startOn(parentHost: String?) {
+      self.parentHost = parentHost
+      host = parentHost
+    }
+
+    /// The hosts that the sheet offers: those that config.json describes without a problem.
+    static func usable(_ hosts: [HostStatus]) -> [HostStatus] { hosts.filter { $0.problem == nil } }
+
+    /// The checkouts of the chosen host, by owner/name.
+    func hostRepos(_ hosts: [HostStatus]) -> [(name: String, path: String)] {
+      let repos = hosts.first { $0.name == host }?.repos ?? [:]
+      return repos.keys.sorted().map { ($0, repos[$0]!) }
+    }
+
+    /// The checkout that Start sends: the one the user picked, else the host's first.
+    func hostCheckout(_ hosts: [HostStatus]) -> String? {
+      let repos = hostRepos(hosts)
+      return repos.first { $0.path == hostRepo }?.path ?? repos.first?.path
+    }
+
+    /// Whether the chosen host gives each session its own devbox, whose name comes from the branch.
+    func perSession(_ hosts: [HostStatus]) -> Bool {
+      hosts.first { $0.name == host }?.layout == HostLayout.perSession.rawValue
+    }
+
+    /// Why Start can't send a session to the chosen host, or nil when it can or the session runs on this Mac.
+    func hostRefusal(_ hosts: [HostStatus]) -> String? {
+      guard let host else { return nil }
+      guard hosts.contains(where: { $0.name == host }) else { return "Switchboard is reading the hosts…" }
+      if hostRepos(hosts).isEmpty { return "\(host) names no repos. Add its checkouts under repos in config.json." }
+      if perSession(hosts) && branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return "\(host) gives each session its own devbox, named from the branch, so enter a branch."
+      }
+      return nil
+    }
+
     func choose(group: String?) {
       self.group = group
       offer(offered.repos, sessions: offered.sessions)
@@ -92,24 +135,39 @@ struct NewSessionView: View {
     /// plan mode, so sbd refuses plan mode on a Codex account.
     func planModeRefusal(accounts: [AccountInfo], groups: [GroupSummary], parent: SessionSummary?) -> String? {
       let chosen = account.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard planMode, let folder = groupAccount(groups) ?? (chosen.isEmpty ? nil : chosen) ?? parent?.account,
+      guard planMode, host == nil,
+        let folder = groupAccount(groups) ?? (chosen.isEmpty ? nil : chosen) ?? parent?.account,
         AccountInfo.agent(ofFolder: folder, in: accounts) == .codex
       else { return nil }
       return "Codex has no plan mode, so a session on \(Account.name(ofFolder: folder)) can't start in it."
     }
 
-    /// What Start sends, or nil before a repository is chosen. The branch goes only with a worktree. A group
-    /// with an account gets no account, because sbd refuses one that differs from the group's.
-    func request(worktree: Bool, groups: [GroupSummary]) -> NewSession? {
-      guard let repo else { return nil }
+    /// What Start sends, or nil before a repository is chosen or while `hostRefusal` refuses. The branch goes
+    /// only with a worktree. A group with an account gets no account, because sbd refuses one that differs from
+    /// the group's.
+    ///
+    /// A session on a host gets no account, because it runs under the host's Claude login. On a perSession host it
+    /// runs in its own devbox's checkout on the branch, so it gets no worktree. A session on this Mac whose parent
+    /// runs on a host names this Mac, because sbd starts it on the parent's host otherwise.
+    func request(worktree: Bool, groups: [GroupSummary], hosts: [HostStatus] = []) -> NewSession? {
       func optional(_ s: String) -> String? {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
       }
+      if let host {
+        guard hostRefusal(hosts) == nil, let path = hostCheckout(hosts) else { return nil }
+        let perSession = self.perSession(hosts)
+        return NewSession(
+          path: path, branch: perSession || worktree ? optional(branch) : nil, name: optional(name),
+          worktree: perSession ? nil : worktree, prompt: optional(prompt), parent: parent, group: group,
+          planMode: planMode ? true : nil, manualMode: manualMode ? true : nil, host: host, issue: issue)
+      }
+      guard let repo else { return nil }
       return NewSession(
         path: repo.path, branch: worktree ? optional(branch) : nil, name: optional(name), worktree: worktree,
         prompt: optional(prompt), parent: parent, account: groupAccount(groups) == nil ? optional(account) : nil,
-        group: group, planMode: planMode ? true : nil, manualMode: manualMode ? true : nil, issue: issue)
+        group: group, planMode: planMode ? true : nil, manualMode: manualMode ? true : nil,
+        host: parentHost == nil ? nil : SessionHost.local, issue: issue)
     }
   }
 
@@ -136,21 +194,31 @@ struct NewSessionView: View {
         if let parentSession { Text("Started by \(parentSession.name)").foregroundStyle(.secondary) }
       }
       SwiftUI.Form {
-        LabeledContent("Repository") {
-          RepoPicker(selection: Binding(get: { form.repo }, set: { form.pick($0) }))
+        let hosts = Form.usable(model.hosts)
+        let perSession = form.perSession(hosts)
+        if !hosts.isEmpty || form.host != nil {
+          Picker("Run on", selection: $form.host) {
+            Text("This Mac").tag(String?.none)
+            ForEach(hosts, id: \.name) { Text($0.name).tag(Optional($0.name)) }
+          }
+          .help("Run the session's claude and shell on this Mac or on a host from config.json")
         }
-        Toggle(
-          "Create a worktree",
-          isOn: Binding(
-            get: { worktree },
-            set: {
-              worktree = $0
-              createWorktree = $0
-            })
-        )
-        .help("Start in a new worktree of the repository")
-        if worktree {
-          TextField("Branch", text: $form.branch, prompt: Text("optional: made from the name when blank"))
+        if form.host != nil {
+          let repos = form.hostRepos(hosts)
+          if !repos.isEmpty {
+            Picker("Repository", selection: Binding(get: { form.hostCheckout(hosts) }, set: { form.hostRepo = $0 })) {
+              ForEach(repos, id: \.path) { Text($0.name).tag(Optional($0.path)) }
+            }
+          }
+        } else {
+          LabeledContent("Repository") {
+            RepoPicker(selection: Binding(get: { form.repo }, set: { form.pick($0) }))
+          }
+        }
+        if perSession {
+          TextField("Branch", text: $form.branch, prompt: Text("required: names the session's devbox"))
+        } else {
+          worktreeFields
         }
         TextField("Name", text: $form.name, prompt: Text("optional: the branch or folder name"))
         if !model.groups.isEmpty || form.group != nil {
@@ -159,10 +227,11 @@ struct NewSessionView: View {
             ForEach(model.groups) { Text($0.name).tag(Optional($0.id)) }
           }
         }
-        if let account = form.groupAccount(model.groups) {
+        // A session on a host runs under the host's Claude login, so the sheet offers no account for it.
+        if form.host == nil, let account = form.groupAccount(model.groups) {
           Text(GroupAccountMenu.label(account, accounts: model.accounts, usage: model.usage))
             .help("This project runs its sessions under this account")
-        } else if model.accounts.count > 1 {
+        } else if form.host == nil, model.accounts.count > 1 {
           Picker("Account", selection: $form.account) {
             Text(Self.defaultAccountLabel(parent: parentSession, active: model.activeAccount)).tag("")
             ForEach(model.accounts) { Text($0.name).tag($0.folder) }
@@ -173,6 +242,9 @@ struct NewSessionView: View {
           .clickAnchor("new-session-plan-mode")
         if let planModeRefusal {
           Text(planModeRefusal).secondaryCaption()
+        }
+        if let hostRefusal = form.hostRefusal(Form.usable(model.hosts)) {
+          Text(hostRefusal).secondaryCaption()
         }
         if form.manualMode {
           Text("Starts in manual mode, because someone outside your team wrote the issue.")
@@ -190,24 +262,42 @@ struct NewSessionView: View {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
+        let request = form.request(worktree: worktree, groups: model.groups, hosts: Form.usable(model.hosts))
         Button("Start") {
-          if let session = form.request(worktree: worktree, groups: model.groups) {
-            model.create(session)
-          }
+          if let request { model.create(request) }
           dismiss()
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(form.repo == nil || planModeRefusal != nil)
+        .disabled(request == nil || planModeRefusal != nil)
         .clickAnchor("new-session-start")
       }
     }
     .padding(20)
     .frame(width: 560)
     .onAppear {
+      form.startOn(parentHost: parentSession?.host)
       form.offer(model.knownRepos, sessions: model.allSessions)
       model.loadRepos()
+      model.loadHosts()
     }
     .onChange(of: model.knownRepos) { form.offer(model.knownRepos, sessions: model.allSessions) }
+  }
+
+  /// The worktree toggle, and the branch field while it is on.
+  @ViewBuilder private var worktreeFields: some View {
+    Toggle(
+      "Create a worktree",
+      isOn: Binding(
+        get: { worktree },
+        set: {
+          worktree = $0
+          createWorktree = $0
+        })
+    )
+    .help("Start in a new worktree of the repository")
+    if worktree {
+      TextField("Branch", text: $form.branch, prompt: Text("optional: made from the name when blank"))
+    }
   }
 
   /// sbd runs a session that names no account under its parent's account, or else under the active one.
