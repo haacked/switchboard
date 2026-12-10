@@ -13,10 +13,11 @@ public enum MarkdownCopy {
       MarkdownBlock.withDocument(markdown) { document in
         // This runs before `replaceHTML`, because it frees text nodes and `unlinked` holds text nodes.
         cmark_consolidate_text_nodes(document)
-        let unlinked = replaceHTML(in: document)
-        linkReferences(in: document, except: unlinked)
+        var unlinked = replaceHTML(in: document)
+        joinTexts(in: document, &unlinked)
         replaceImages(in: document)
         labelEmptyLinks(in: document)
+        linkReferences(in: document, except: unlinked)
         return render(cmark_render_html(document, CMARK_OPT_HARDBREAKS, nil))
       } ?? ""
     return #"<html><head><meta charset="utf-8"></head><body>"# + "\n" + body + "</body></html>"
@@ -32,6 +33,21 @@ public enum MarkdownCopy {
       } ?? markdown
     while text.hasSuffix("\n") { text.removeLast() }
     return text
+  }
+
+  /// Joins sibling text nodes that are both in `unlinked` or both outside it. A reference that a removed tag or
+  /// comment split is then one node.
+  private static func joinTexts(in document: Node, _ unlinked: inout Set<Node>) {
+    for node in nodes(in: document, ofType: CMARK_NODE_TEXT) {
+      guard let before = cmark_node_previous(node), cmark_node_get_type(before) == CMARK_NODE_TEXT,
+        unlinked.contains(before) == unlinked.contains(node)
+      else { continue }
+      let joined =
+        MarkdownBlock.string(cmark_node_get_literal(before)) + MarkdownBlock.string(cmark_node_get_literal(node))
+      cmark_node_set_literal(node, joined)
+      unlinked.remove(before)
+      cmark_node_free(before)
+    }
   }
 
   /// Links each owner/repo#N reference that `GitHubRef` finds, as the app's Markdown view links it. A bare `#N`
@@ -78,11 +94,15 @@ public enum MarkdownCopy {
   }
 
   /// Replaces each image with a link to its source that shows its alt text. An image inside a link becomes its
-  /// alt text, because a link inside a link is not valid HTML. A link in the alt text becomes its text for the
-  /// same reason.
+  /// alt text, because a link inside a link is not valid HTML. A link or footnote reference in the alt text
+  /// becomes its text for the same reason.
   private static func replaceImages(in document: Node) {
     for image in nodes(in: document, ofType: CMARK_NODE_IMAGE) {
       for link in nodes(in: image, ofType: CMARK_NODE_LINK) { unwrap(link) }
+      for note in nodes(in: image, ofType: CMARK_NODE_FOOTNOTE_REFERENCE) {
+        insert(text(MarkdownBlock.string(cmark_node_get_literal(note))), before: note)
+        cmark_node_free(note)
+      }
       var link: Node?
       if !isInLink(image), let new = cmark_node_new(CMARK_NODE_LINK) {
         cmark_node_set_url(new, cmark_node_get_url(image))
@@ -104,9 +124,9 @@ public enum MarkdownCopy {
     cmark_node_free(node)
   }
 
-  /// Gives a link without text its URL as text, because an anchor without text disappears from a rich-text paste.
+  /// Gives a link without visible text its URL as text, because such an anchor disappears from a rich-text paste.
   private static func labelEmptyLinks(in document: Node) {
-    for link in nodes(in: document, ofType: CMARK_NODE_LINK) where label(link).isEmpty {
+    for link in nodes(in: document, ofType: CMARK_NODE_LINK) where label(link).allSatisfy(\.isWhitespace) {
       let url = MarkdownBlock.string(cmark_node_get_url(link))
       if !url.isEmpty, let shown = text(url), cmark_node_append_child(link, shown) != 1 { cmark_node_free(shown) }
     }
@@ -140,7 +160,6 @@ public enum MarkdownCopy {
           continue
         }
         if isBlock, preformatted {
-          if string.hasPrefix("\n") { string.removeFirst() }
           if !string.hasSuffix("\n") { string += "\n" }
           let code = cmark_node_new(CMARK_NODE_CODE_BLOCK)
           cmark_node_set_literal(code, string)
@@ -178,11 +197,13 @@ public enum MarkdownCopy {
       case lineBreak
     }
 
-    private var unlinked = 0
-    private var preformatted = 0
+    /// The count of open tags by name, for each `<a href>` and code tag. A closing tag closes only its own name,
+    /// as in the app's view.
+    private var open: [String: Int] = [:]
+    private var preformatted: Bool { open["pre"] != nil }
 
-    /// Whether the text that follows sits outside every open `<a>` and code tag.
-    var linkable: Bool { unlinked == 0 }
+    /// Whether the text that follows sits outside every open `<a href>` and code tag.
+    var linkable: Bool { open.isEmpty }
 
     /// The text and line breaks of `html`. Text outside `<pre>` has no space at either end of a line.
     mutating func parts(_ html: String) -> [Part] {
@@ -190,21 +211,30 @@ public enum MarkdownCopy {
       for token in HTML.tokens(html) {
         switch token {
         case .text(let value):
-          let value = HTML.decode(value)
-          add(preformatted > 0 ? value : HTML.collapsed(value), to: &parts)
+          var value = HTML.decode(value)
+          if !preformatted {
+            value = HTML.collapsed(value)
+          } else if value.hasPrefix("\n"), !Self.endsPreformatted(parts) {
+            // HTML drops a newline that follows `<pre>`.
+            value.removeFirst()
+          }
+          add(value, to: &parts)
         case .literal(let value):
           add(value, to: &parts)
         case .tag(let tag):
-          if !tag.selfClosing {
-            let change = tag.closing ? -1 : 1
-            if tag.name == "pre" { preformatted = max(0, preformatted + change) }
-            if tag.name == "a" || HTML.styles[tag.name] == .code { unlinked = max(0, unlinked + change) }
+          let wasPreformatted = preformatted
+          if tag.closing {
+            if let count = open[tag.name] { open[tag.name] = count > 1 ? count - 1 : nil }
+          } else if !tag.selfClosing,
+            HTML.styles[tag.name] == .code || (tag.name == "a" && tag.attributes["href"] != nil)
+          {
+            open[tag.name, default: 0] += 1
           }
           if tag.name == "img" {
             add(tag.attributes["alt"] ?? "", to: &parts)
           } else if HTML.breaks.contains(tag.name) || HTML.blocks.contains(tag.name) {
-            if preformatted > 0 {
-              if tag.name != "pre" { add("\n", to: &parts) }
+            if wasPreformatted, preformatted {
+              add("\n", to: &parts)
             } else {
               Self.endLine(&parts)
               parts.append(.lineBreak)
@@ -218,7 +248,7 @@ public enum MarkdownCopy {
 
     private func add(_ string: String, to parts: inout [Part]) {
       var string = string
-      if preformatted > 0 {
+      if preformatted {
         if case .text(let before, _, true)? = parts.last {
           parts[parts.count - 1] = .text(before + string, linkable: linkable, preformatted: true)
           return
@@ -229,7 +259,11 @@ public enum MarkdownCopy {
         default: string.removeFirst()
         }
       }
-      if !string.isEmpty { parts.append(.text(string, linkable: linkable, preformatted: preformatted > 0)) }
+      if !string.isEmpty { parts.append(.text(string, linkable: linkable, preformatted: preformatted)) }
+    }
+
+    private static func endsPreformatted(_ parts: [Part]) -> Bool {
+      if case .text(_, _, true)? = parts.last { true } else { false }
     }
 
     /// Removes the space that ends a line.
@@ -252,7 +286,7 @@ public enum MarkdownCopy {
       let autolinked =
         (label.hasPrefix("www.") && url == "http://" + label) || (label.contains("@") && url == "mailto:" + label)
       guard !url.isEmpty, url != label, !autolinked else { continue }
-      insert(text(label.isEmpty ? url : " (\(url))"), after: node)
+      insert(text(label.allSatisfy(\.isWhitespace) ? url : " (\(url))"), after: node)
     }
   }
 

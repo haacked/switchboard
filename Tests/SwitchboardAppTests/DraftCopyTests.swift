@@ -62,6 +62,13 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
     }
   }
 
+  @Test func reportsAWriteThatThePasteboardTook() {
+    withPasteboard { board in
+      #expect(DraftCopy.copy("a [link](https://example.org)", to: board))
+      #expect(DraftCopy.copyPlain("text", to: board))
+    }
+  }
+
   @Test func replacesAnEarlierValue() {
     withPasteboard { board in
       board.clearContents()

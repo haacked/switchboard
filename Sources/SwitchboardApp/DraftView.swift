@@ -7,8 +7,10 @@ import SwitchboardCore
 @MainActor
 enum DraftCopy {
   /// Writes Markdown as rich text: an HTML page, RTF made from that page, and plain text without Markdown syntax.
-  /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`.
-  static func copy(_ markdown: String, to pasteboard: NSPasteboard = .general) {
+  /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`. Returns whether the
+  /// pasteboard took the write.
+  @discardableResult
+  static func copy(_ markdown: String, to pasteboard: NSPasteboard = .general) -> Bool {
     let html = MarkdownCopy.html(markdown)
     // The HTML import takes time, so the pasteboard gets the three types in one write after it.
     let item = NSPasteboardItem()
@@ -16,14 +18,15 @@ enum DraftCopy {
     if let rtf = rtf(fromHTML: html) { item.setData(rtf, forType: .rtf) }
     item.setString(MarkdownCopy.plainText(markdown), forType: .string)
     pasteboard.clearContents()
-    pasteboard.writeObjects([item])
+    return pasteboard.writeObjects([item])
   }
 
   /// Writes the text as written, as plain text only. Code and session links copy this way, because a person
-  /// pastes them into a session or a file.
-  static func copyPlain(_ text: String, to pasteboard: NSPasteboard = .general) {
+  /// pastes them into a session or a file. Returns whether the pasteboard took the write.
+  @discardableResult
+  static func copyPlain(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
     pasteboard.clearContents()
-    pasteboard.setString(text, forType: .string)
+    return pasteboard.setString(text, forType: .string)
   }
 
   private static func rtf(fromHTML html: String) -> Data? {
@@ -395,7 +398,7 @@ struct DraftCopyButton: View {
 
   var body: some View {
     Button {
-      if plainOnly { DraftCopy.copyPlain(text) } else { DraftCopy.copy(text) }
+      guard plainOnly ? DraftCopy.copyPlain(text) : DraftCopy.copy(text) else { return }
       copied = true
       clicks += 1
       let click = clicks
