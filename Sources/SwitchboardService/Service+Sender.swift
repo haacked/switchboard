@@ -8,13 +8,13 @@ enum Sender: Equatable {
   case sbd
   /// The Switchboard app beside sbd.
   case app
-  /// A client on this Mac that runs below the panes or the tracked runs of exactly this session.
+  /// A client on this Mac that runs below the panes or the tracked runs of exactly this session, or a `cli` run for
+  /// a host whose shim `HostPlacement` placed in this session.
   case session(String)
-  /// A client on this host's socket.
-  case host(String)
   /// Any other client: a terminal, a process that left its session's process tree, a program in sbd's tmux server
-  /// outside every pane, or a client whose parents sbd can't read up to launchd. A session's process can reach each
-  /// of these places, so sbd can't tell it from the user's terminal.
+  /// outside every pane, or a client whose parents sbd can't read up to launchd. On a host's socket, it is a client
+  /// that is not a `cli` run of sbd, or a run whose shim `HostPlacement` didn't place. A session's process can reach
+  /// each of these places, so sbd can't tell it from the user's terminal.
   case unverified
 }
 
@@ -42,13 +42,13 @@ extension Service {
   /// and then execs the app fails, because the token from its connect names the program that connected. A client
   /// below exactly one session is that session while its token names a live process. A request of an op in `unplacedOps` is `.unverified`. It throws
   /// when the client runs the app but sbd can't read its parents up to launchd or tmux's panes, so a request from the
-  /// app never runs as Claude's. `ancestors` reads a pid's parents. It runs off the state queue, because it takes a
-  /// snapshot.
+  /// app never runs as Claude's. `hostSender` decides the sender of a request on a host's socket. `ancestors` reads a pid's parents.
+  /// It runs off the state queue, because it takes a snapshot.
   func sender(
     of op: String, origin: RequestOrigin, caller: Caller,
     ancestors: (Int) -> Set<Int>? = Processes.ancestors(of:)
   ) throws -> Sender {
-    if case .remote(let key) = origin { return .host(key.host) }
+    if case .remote(let key) = origin { return Self.unplacedOps.contains(op) ? .unverified : hostSender(key, caller) }
     guard case .client(let pid, let token) = caller else { return .sbd }
     if Self.unplacedOps.contains(op) { return .unverified }
     // A walk that stops before launchd (pid 1) read only part of the chain.
@@ -70,12 +70,34 @@ extension Service {
     return .app
   }
 
+  /// The sender of a request on site `key`'s socket. The client is a `cli` run for the site only when its pid is
+  /// that of a run's `sb` and its token from the connect names a live process. Every other client, such as a
+  /// process on the host that writes to the forward, is `.unverified`. The run is the session that `HostPlacement`
+  /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run
+  /// that the read doesn't place, or whose read fails, is `.unverified`. It runs off the state queue, because it
+  /// reads the site. Tests pass `readSite` to read the site in place of `readSnapshot(onSite:)`.
+  func hostSender(
+    _ key: SiteKey, _ caller: Caller, readSite: ((SiteKey) throws -> Snapshot)? = nil
+  ) -> Sender {
+    guard case .client(let pid?, let token?) = caller, let client = hostCLIRunner.client(pid: pid),
+      client.site == key, appCode.isLive(token)
+    else { return .unverified }
+    let found = client.session { place in
+      guard let read = try? readSite?(key) ?? readSnapshot(onSite: key) else { return nil }
+      let ids = queue.sync {
+        install(read, onSite: key)
+        return entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id)
+      }
+      return HostPlacement.session(place: place, in: read, sessions: ids)
+    }
+    return found.map(Sender.session) ?? .unverified
+  }
+
   /// The request with the sender fields that `sender` supports. A request from the app or sbd stays as it is. Every
   /// other request gets `by: claude` and `insideClaude`, so no request field makes it the user's. A session's
   /// request gets the session as its `caller`, and as its `from` for an op in `senderFromOps`. It refuses a
   /// request that names another session in either. An unverified request loses both, because sbd can't tell which
-  /// session, if any, sent it. A host's request keeps them, because `HostScope.authorize` resolved them among the
-  /// host's sessions. It runs off the state queue.
+  /// session, if any, sent it. It runs off the state queue.
   func attributed(_ request: Request, by sender: Sender) throws -> Request {
     if sender == .sbd || sender == .app { return request }
     var args = request.args.object ?? [:]
@@ -95,7 +117,7 @@ extension Service {
       }
     case .unverified:
       for key in keys { args[key] = nil }
-    case .host, .sbd, .app:
+    case .sbd, .app:
       break
     }
     return Request(op: request.op, args: .object(args))

@@ -1788,7 +1788,9 @@ public final class Service {
     return sessionMention(name: name, id: id)
   }
 
-  func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
+  func paneName(_ id: String, _ pane: Pane) -> String { Self.paneName(id, pane) }
+
+  static func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
 
   /// The environment of a pane that sbd is about to start. A pane on a host gets the session's id and `SB_HOME`
   /// set to the host's `~/.sb`, and nothing of this Mac. It throws `HostUnread` while the host's site is not ready.
