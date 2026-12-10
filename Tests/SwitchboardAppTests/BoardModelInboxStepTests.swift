@@ -205,6 +205,24 @@ private let listViews: [MainView] = [.board, .issues, .loops]
     #expect(model.history.current == model.location)
   }
 
+  // MARK: A multi-selection over the Inbox
+
+  /// A sidebar selection of two rows leaves `selection` nil, so `visibleView` still says the Inbox while the detail
+  /// pane shows the multi-selection. The Inbox's focus sits on c. A step that moved the focus would land on b or d.
+  @Test(arguments: [(1, "d"), (-1, "a")])
+  func overAMultiSelectionNextSelectsTheFirstInboxSessionAndPreviousTheLast(_ step: (Int, String)) throws {
+    let model = try showingInbox(focus: "c")
+    model.sidebarSelection.wrappedValue = ["b", "w"]
+    try #require(model.visibleView == .inbox)
+    try #require(model.showsMultiSelectionPane)
+
+    model.selectAdjacentInboxItem(by: step.0)
+
+    #expect(model.selection == step.1)
+    #expect(!model.showsMultiSelectionPane)
+    #expect(model.inboxFocus == "c")
+  }
+
   // MARK: An empty Inbox
 
   @Test(arguments: [.inbox] + listViews, [1, -1])

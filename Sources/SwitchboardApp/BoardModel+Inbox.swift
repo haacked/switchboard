@@ -71,12 +71,13 @@ extension BoardModel {
     }
   }
 
-  /// Moves the Inbox's focus `step` items on while the Inbox shows. The list then takes keyboard focus, and the arrow
-  /// keys move from the new item. Otherwise selects the Inbox session `step` places from the selected one, which opens
-  /// its view. With no selected session, or a selected session that has no Inbox item, the step starts before the
-  /// first item, or after the last for a backward step. The step goes around the ends of the list.
+  /// Moves the Inbox's focus `step` items on while the Inbox shows and no multi-selection replaces it. The list then
+  /// takes keyboard focus, and the arrow keys move from the new item. Otherwise selects the Inbox session `step` places
+  /// from the selected one, which opens its view. With no selected session, or a selected session that has no Inbox
+  /// item, the step starts before the first item, or after the last for a backward step. The step goes around the
+  /// ends of the list.
   func selectAdjacentInboxItem(by step: Int) {
-    if visibleView == .inbox {
+    if visibleView == .inbox, !showsMultiSelectionPane {
       guard !triage.isEmpty else { return }
       moveInbox(by: step)
       requestListFocus()
