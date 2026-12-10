@@ -109,10 +109,15 @@ struct NewSessionView: View {
       hosts.first { $0.name == host }?.layout == HostLayout.perSession.rawValue
     }
 
-    /// Why Start can't send a session to the chosen host, or nil when it can or the session runs on this Mac.
-    func hostRefusal(_ hosts: [HostStatus]) -> String? {
+    /// Why Start can't send a session to the chosen host, or nil when it can or the session runs on this Mac. A
+    /// session on a host runs Claude under the host's login, so sbd refuses it in a project of a Codex account.
+    func hostRefusal(_ hosts: [HostStatus], accounts: [AccountInfo] = [], groups: [GroupSummary] = []) -> String? {
       guard let host else { return nil }
       guard hosts.contains(where: { $0.name == host }) else { return "Switchboard is reading the hosts…" }
+      if let folder = groupAccount(groups), AccountInfo.agent(ofFolder: folder, in: accounts) == .codex {
+        return
+          "This project runs its sessions under the Codex account \(Account.name(ofFolder: folder)), and a session on \(host) runs Claude. Pick another project."
+      }
       if hostRepos(hosts).isEmpty { return "\(host) names no repos. Add its checkouts under repos in config.json." }
       if perSession(hosts) && branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return "\(host) gives each session its own devbox, named from the branch, so enter a branch."
@@ -149,13 +154,17 @@ struct NewSessionView: View {
     /// A session on a host gets no account, because it runs under the host's Claude login. On a perSession host it
     /// runs in its own devbox's checkout on the branch, so it gets no worktree. A session on this Mac whose parent
     /// runs on a host names this Mac, because sbd starts it on the parent's host otherwise.
-    func request(worktree: Bool, groups: [GroupSummary], hosts: [HostStatus] = []) -> NewSession? {
+    func request(
+      worktree: Bool, groups: [GroupSummary], hosts: [HostStatus] = [], accounts: [AccountInfo] = []
+    ) -> NewSession? {
       func optional(_ s: String) -> String? {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
       }
       if let host {
-        guard hostRefusal(hosts) == nil, let path = hostCheckout(hosts) else { return nil }
+        guard hostRefusal(hosts, accounts: accounts, groups: groups) == nil, let path = hostCheckout(hosts) else {
+          return nil
+        }
         let perSession = self.perSession(hosts)
         return NewSession(
           path: path, branch: perSession || worktree ? optional(branch) : nil, name: optional(name),
@@ -243,7 +252,8 @@ struct NewSessionView: View {
         if let planModeRefusal {
           Text(planModeRefusal).secondaryCaption()
         }
-        if let hostRefusal = form.hostRefusal(Form.usable(model.hosts)) {
+        if let hostRefusal = form.hostRefusal(Form.usable(model.hosts), accounts: model.accounts, groups: model.groups)
+        {
           Text(hostRefusal).secondaryCaption()
         }
         if form.manualMode {
@@ -262,7 +272,8 @@ struct NewSessionView: View {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
-        let request = form.request(worktree: worktree, groups: model.groups, hosts: Form.usable(model.hosts))
+        let request = form.request(
+          worktree: worktree, groups: model.groups, hosts: Form.usable(model.hosts), accounts: model.accounts)
         Button("Start") {
           if let request { model.create(request) }
           dismiss()

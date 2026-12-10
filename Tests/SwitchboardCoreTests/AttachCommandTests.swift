@@ -14,7 +14,7 @@ import Testing
   }
 
   @Test func attachesToAHostsPaneThroughTheLinksMasterWithQuotedRemoteWords() {
-    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "coder.box", controlPath: "/sb/ssh/ab", connection: 3)
+    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "coder.box", controlPath: "/sb/ssh/ab", connection: "c3")
     let remote = Terminals(
       tmux: "/usr/bin/tmux", socket: "/home/a b/.sb/tmux.sock", claude: "c", shell: "s", host: "box", route: route)
 
@@ -27,9 +27,9 @@ import Testing
   }
 
   @Test func aNewConnectionMakesTheTerminalsDiffer() {
-    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "h", controlPath: "/p", connection: 1)
+    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "h", controlPath: "/p", connection: "c1")
     var next = route
-    next.connection = 2
+    next.connection = "c2"
 
     #expect(
       Terminals(tmux: "t", socket: "/s", claude: "c", shell: "s", host: "h", route: route)

@@ -63,6 +63,9 @@ final class HostLink: @unchecked Sendable {
   private var controlPath: String?
   /// The control path of the current connection. The lock guards it.
   private var connectedControlPath: String?
+  /// A new id for each connection. `Status.connection` starts again at 0 in each run of sbd, so it can't name a
+  /// connection to the app. The lock guards it.
+  private var connectionId = ""
 
   init(
     config: HostConfig, destination: String, ssh: String, home: Home, environment: [String: String]? = nil,
@@ -97,7 +100,7 @@ final class HostLink: @unchecked Sendable {
   var route: SSHRoute? {
     lock.withLock {
       guard current.state == .connected, let path = connectedControlPath else { return nil }
-      return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: current.connection)
+      return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: connectionId)
     }
   }
 
@@ -278,6 +281,7 @@ final class HostLink: @unchecked Sendable {
       current.lastFailure = nil
       current.since = now()
       current.connection += 1
+      connectionId = UUID().uuidString
       connectedControlPath = controlPath
     }
   }

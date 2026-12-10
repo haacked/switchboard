@@ -408,4 +408,15 @@ import Testing
 
     #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).host == nil)
   }
+
+  /// sbd refuses a session that runs Claude in a project of a Codex account.
+  @Test func aHostSessionInAProjectOfACodexAccountIsRefused() {
+    let form = NewSessionView.Form(group: "g1")
+    form.host = "devbox"
+    let groups = [Self.group("g1", account: Self.codexWork)]
+
+    #expect(form.request(worktree: false, groups: groups, hosts: Self.hosts, accounts: Self.accounts) == nil)
+    #expect(
+      form.hostRefusal(Self.hosts, accounts: Self.accounts, groups: groups)?.contains("Codex") == true)
+  }
 }

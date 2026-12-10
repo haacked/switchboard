@@ -194,7 +194,7 @@ private struct Lifecycle {
     }
     let after = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
 
-    #expect(try #require(after.route).connection > (try #require(before.route).connection))
+    #expect(try #require(after.route).connection != (try #require(before.route).connection))
     #expect(try probe(after).status == 0)
   }
 

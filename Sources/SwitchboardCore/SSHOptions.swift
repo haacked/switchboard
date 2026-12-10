@@ -20,11 +20,11 @@ public struct SSHRoute: Codable, Hashable, Sendable {
   public var destination: String
   /// The control socket of the link's master.
   public var controlPath: String
-  /// The link's connection that the master belongs to. A new connection gives the terminals a new route, so the app
-  /// attaches them again.
-  public var connection: Int
+  /// Names the link's connection that the master belongs to, unique across runs of sbd. A new connection gives the
+  /// terminals a new route, so the app attaches them again. The control path stays the same across connections.
+  public var connection: String
 
-  public init(ssh: String, destination: String, controlPath: String, connection: Int) {
+  public init(ssh: String, destination: String, controlPath: String, connection: String) {
     self.ssh = ssh
     self.destination = destination
     self.controlPath = controlPath

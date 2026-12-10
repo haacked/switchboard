@@ -136,7 +136,11 @@ struct SessionView: View {
         terminalPanes(terminals)
       }
     } else if session.host != nil, !Self.linkUp(session) {
-      ProgressView("Connecting to \(session.host ?? "")…").frame(maxWidth: .infinity, maxHeight: .infinity)
+      VStack(spacing: 8) {
+        ProgressView("Connecting to \(session.host ?? "")…")
+        if let error = connection.error { Text(error).secondaryCaption().textSelection(.enabled) }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if let error = connection.error {
       Text("Can't open the terminals: \(error)")
         .foregroundStyle(.secondary)
@@ -236,7 +240,12 @@ struct SessionView: View {
   /// refreshes of the summary, which then never shows it down, so the view asks sbd for the terminals again. Their
   /// route names the link's connection, so only a new connection makes new panes.
   private func reattachRemote() {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [ui] in ui.terminalRetry += 1 }
+    let id = session.id
+    // While the link is down, the change of `linkUp` runs the task again once it connects. An open now could start
+    // a stopped box.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui] in
+      if let s = model.allBoard.first(where: { $0.id == id }), Self.linkUp(s) { ui.terminalRetry += 1 }
+    }
   }
 
   /// Loads the remove options, then opens the remove sheet.
