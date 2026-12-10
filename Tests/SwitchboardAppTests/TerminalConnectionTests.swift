@@ -143,4 +143,27 @@ private func makeConnection(
     #expect(connection.terminals == nil)
     #expect(connection.error != nil)
   }
+
+  /// An open of a session whose host's link is down would start the host's stopped box.
+  @Test func aDownLinkAsksNothingOnceTheTerminalsArrived() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true)
+
+    await connection.connect("a", live: true, linkUp: false)
+
+    #expect(log.requests == ["a"])
+    #expect(connection.terminals == sample)
+  }
+
+  /// The first open is what asks sbd to connect the link.
+  @Test func aDownLinkStillOpensASessionWhoseTerminalsNeverArrived() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true)
+
+    await connection.connect("b", live: true, linkUp: false)
+
+    #expect(log.requests == ["a", "b"])
+  }
 }

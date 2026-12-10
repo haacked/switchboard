@@ -9,10 +9,21 @@ final class SessionViewState: ObservableObject {
   @Published var removal: TodoDeletion?
   /// Changes each time the shell pane attaches again, which makes SwiftUI create a new terminal.
   @Published var shellAttach = 0
+  /// Changes when the Claude pane of a session on a host loses its ssh connection, so the view asks sbd for the
+  /// terminals again.
+  @Published var terminalRetry = 0
   /// False while the view is too narrow to hold the side panel beside the terminals.
   @Published var sidePanelFits = true
   /// False while a group chat's view is too narrow to hold its conversations column beside the terminals.
   @Published var conversationsColumnFits = true
+}
+
+/// What the session view's terminal task runs again for: another session, the link to its host coming up or going
+/// down, or a lost ssh connection.
+private struct TerminalOpen: Hashable {
+  var session: String
+  var linkUp: Bool
+  var retry: Int
 }
 
 /// One session of any kind: its state and actions, and the Claude terminal and the shell side by side. The user
@@ -90,10 +101,11 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
-    .task(id: session.id) {
+    .task(id: TerminalOpen(session: session.id, linkUp: Self.linkUp(session), retry: ui.terminalRetry)) {
       // `open` refuses a session whose folder cleanup removed.
       if session.hasTerminals {
-        await connection.connect(session.id, live: session.live, observer: model.terminalObserver(session.id))
+        await connection.connect(
+          session.id, live: session.live, linkUp: Self.linkUp(session), observer: model.terminalObserver(session.id))
       }
     }
     .toolbar {
@@ -112,43 +124,19 @@ struct SessionView: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if let terminals = connection.terminals {
-      HSplitView {
-        VStack(spacing: 0) {
-          paneLabel(session.runningAgent.displayName) {
-            if session.shellClosed == true {
-              Button("Open Shell") { model.setShellOpen(session.id, true) }
-                .help("Start a shell in the session's folder beside the \(session.runningAgent.displayName) terminal")
-            }
-            ReplyDiagramsButton(reply: model.reply(for: session) ?? "")
-          }
-          .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
-          TerminalPane(
-            command: terminals.attachCommand(.claude), takesFocus: model.terminalFocus == session.id,
-            onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
-            loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
-            wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
-            // tmux discards input to the pane while claude does not run.
-            acceptsDrops: session.live
-          )
+      VStack(spacing: 0) {
+        if let note = Self.reconnectNote(session) {
+          Label(note, systemImage: "icloud.slash")
+            .secondaryCaption()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.08))
         }
-        .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)
-        if session.shellClosed != true {
-          VStack(spacing: 0) {
-            paneLabel("Shell") {
-              Button {
-                model.setShellOpen(session.id, false)
-              } label: {
-                Image(systemName: "xmark")
-              }
-              .accessibilityLabel("Close Shell")
-              .help("Close the shell. Typing exit or pressing Ctrl-D in it closes it too.")
-            }
-            TerminalPane(command: terminals.attachCommand(.shell), onExit: reattachShell)
-          }
-          .id(ui.shellAttach)
-          .frame(minWidth: SessionView.shellMinWidth, idealWidth: 360)
-        }
+        terminalPanes(terminals)
       }
+    } else if session.host != nil, !Self.linkUp(session) {
+      ProgressView("Connecting to \(session.host ?? "")…").frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if let error = connection.error {
       Text("Can't open the terminals: \(error)")
         .foregroundStyle(.secondary)
@@ -157,6 +145,59 @@ struct SessionView: View {
     } else {
       ProgressView("Opening terminals…").frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+  }
+
+  /// The Claude terminal and the shell. A new connection of a host's link gives new terminals, and the `id` then
+  /// makes SwiftUI create new panes that attach through it.
+  private func terminalPanes(_ terminals: Terminals) -> some View {
+    HSplitView {
+      VStack(spacing: 0) {
+        paneLabel(session.runningAgent.displayName) {
+          if session.shellClosed == true {
+            Button("Open Shell") { model.setShellOpen(session.id, true) }
+              .help("Start a shell in the session's folder beside the \(session.runningAgent.displayName) terminal")
+          }
+          ReplyDiagramsButton(reply: model.reply(for: session) ?? "")
+        }
+        .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
+        TerminalPane(
+          command: terminals.attachCommand(.claude), onExit: session.host == nil ? nil : reattachRemote,
+          takesFocus: model.terminalFocus == session.id,
+          onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
+          loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
+          wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
+          // tmux discards input to the pane while claude does not run.
+          acceptsDrops: session.live
+        )
+      }
+      .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)
+      if session.shellClosed != true {
+        VStack(spacing: 0) {
+          paneLabel("Shell") {
+            Button {
+              model.setShellOpen(session.id, false)
+            } label: {
+              Image(systemName: "xmark")
+            }
+            .accessibilityLabel("Close Shell")
+            .help("Close the shell. Typing exit or pressing Ctrl-D in it closes it too.")
+          }
+          TerminalPane(command: terminals.attachCommand(.shell), onExit: reattachShell)
+        }
+        .id(ui.shellAttach)
+        .frame(minWidth: SessionView.shellMinWidth, idealWidth: 360)
+      }
+    }
+    .id(terminals)
+  }
+
+  /// Whether the session's terminals can attach: it runs on this Mac, or sbd's link to its host is connected.
+  static func linkUp(_ session: SessionSummary) -> Bool { session.host == nil || session.link == .connected }
+
+  /// The line above the terminals of a session on a host while the link is down, or nil.
+  static func reconnectNote(_ session: SessionSummary) -> String? {
+    guard let host = session.host, !linkUp(session) else { return nil }
+    return "Reconnecting to \(host)… The terminals attach again once the link is back."
   }
 
   nonisolated static let claudeMinWidth: CGFloat = 320
@@ -185,8 +226,17 @@ struct SessionView: View {
     let id = session.id
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui] in
       // The Inbox shows a session without selecting it, so this finds the session by its id.
-      if let s = model.allBoard.first(where: { $0.id == id }), s.shellClosed != true { ui.shellAttach += 1 }
+      if let s = model.allBoard.first(where: { $0.id == id }), s.shellClosed != true, Self.linkUp(s) {
+        ui.shellAttach += 1
+      }
     }
+  }
+
+  /// The ssh of a host's Claude pane exits when the link's connection drops. The link can connect again between two
+  /// refreshes of the summary, which then never shows it down, so the view asks sbd for the terminals again. Their
+  /// route names the link's connection, so only a new connection makes new panes.
+  private func reattachRemote() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [ui] in ui.terminalRetry += 1 }
   }
 
   /// Loads the remove options, then opens the remove sheet.
