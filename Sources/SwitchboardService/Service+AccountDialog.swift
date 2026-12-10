@@ -5,13 +5,14 @@ import SwitchboardCore
 /// 2.1.345 shows it as it resumes a session that sbd moved to another account, after its SessionStart.
 extension Service {
   /// Reads the Claude pane of each session whose launch may show the account dialog, as
-  /// `SessionFacts.accountDialogDue` decides, and of each session with an open account card. A dialog opens a card
+  /// `SessionFacts.accountDialogDue` decides, and of each live session with an open account card. A dialog opens a card
   /// with `account_dialog`. An open card whose dialog two checks in a row don't find closes with `account_closed`,
   /// as an answer in the terminal leaves it.
   func noteAccountDialogs() {
     let now = nowMs()
     let screens = claudeScreens { e in
-      (e.facts.accountCard != nil || e.facts.accountDialogDue(at: now)) && supports(.dialogTyping, e.session)
+      (e.facts.accountCard == nil ? e.facts.accountDialogDue(at: now) : e.facts.live)
+        && supports(.dialogTyping, e.session)
     }
     guard !screens.isEmpty else { return }
     queue.sync {

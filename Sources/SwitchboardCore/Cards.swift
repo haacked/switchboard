@@ -22,7 +22,16 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
 
     /// Whether the card is for a dialog that Claude Code shows as it starts, before it reads any prompt. sbd
     /// answers it by typing into the terminal, and a stop or an exit at the dialog ends the card.
-    public var isStartupDialog: Bool { self == .trust || self == .account }
+    public var isStartupDialog: Bool { closedEvent != nil }
+
+    /// The event that ends a startup dialog's card when claude exits at the dialog, or nil for another kind.
+    public var closedEvent: String? {
+      switch self {
+      case .trust: "trust_closed"
+      case .account: "account_closed"
+      case .permission, .question, .send, .mcp, .script: nil
+      }
+    }
   }
 
   /// The id of the PermissionRequest event that opened the card.

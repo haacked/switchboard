@@ -55,15 +55,10 @@ extension Service {
     return data
   }
 
-  /// Ends a startup dialog's card whose claude exited at the dialog with `<kind>_closed`. The launch's prompt, which
-  /// claude never read, goes back to the queue.
+  /// Ends a startup dialog's card whose claude exited at the dialog with its kind's `closedEvent`. The launch's
+  /// prompt, which claude never read, goes back to the queue.
   func closeStartupDialog(_ card: Card) {
-    let event: String
-    switch card.kind {
-    case .trust: event = "trust_closed"
-    case .account: event = "account_closed"
-    case .permission, .question, .send, .mcp, .script: return
-    }
+    guard let event = card.kind.closedEvent else { return }
     var data: [String: JSON] = ["card": .number(Double(card.id))]
     let sent = card.input["sent"]?.int.map(Int64.init)
     data["prompt"] = requeueLaunchPrompt(card.session, card.input["prompt"]?.string, sent: sent).map(JSON.string)
