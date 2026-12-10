@@ -174,6 +174,30 @@ import Testing
     #expect(try prompts(sbd, s.id) == ["first", "hello"])
   }
 
+  /// A resume without a prompt sends no UserPromptSubmit after Copy, so only the screen shows that the dialog left.
+  @Test func copyPickedInTheTerminalAfterABareResumeClosesTheCardAsLeft() throws {
+    let sbd = try instance()
+    let s = try decode(SessionSummary.self, sbd.sb("new", "--json", "--prompt", "first", sbd.work))
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: first" }
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "the stop") { $0.claudePid == nil }
+    try sbd.sb("account", "move", "--json", "B", "--session", s.id)
+    try sbd.sb("open", s.id)
+    let card = try waitForAccountCard(sbd, s.id)
+    try #require(try highlightedItem(sbd, s.id) == Self.copyItem)
+
+    try sbd.press(s.id, "Enter")
+
+    try sbd.waitFor(s.id, "the card to close") { $0.cards.isEmpty }
+    let closed = try events(sbd, s.id, "account_closed")
+    #expect(closed.map { $0.data["card"]?.int } == [Int(card.id)])
+    #expect(closed.first?.data["left"]?.bool == true)
+    #expect(closed.first?.data["prompt"] == nil)
+    #expect(try events(sbd, s.id, "answered").isEmpty)
+    #expect(try prompts(sbd, s.id) == ["first"])
+    #expect(try sbd.get(s.id).claudePid != nil)
+  }
+
   /// The move ends once claude takes a prompt, so a later resume that shows the stub's dialog opens no card.
   @Test func aLaunchAfterAPromptGetsNoCard() throws {
     let sbd = try instance()

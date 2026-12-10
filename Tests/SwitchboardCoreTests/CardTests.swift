@@ -902,6 +902,32 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
     #expect(!facts(accountLaunch() + [accountClosed(5, prompt: nil, left: true)]).exitedAtAccountDialog)
   }
 
+  /// A message that arrives after the exit is new, so the tick may start claude for it.
+  @Test func aSendAfterTheExitClearsTheExitAtTheDialog() {
+    let f = facts(accountLaunch() + [accountClosed(5), event("sent", 7, ["text": "next"])])
+
+    #expect(!f.exitedAtAccountDialog)
+  }
+
+  /// A message that waited in the queue while the dialog showed does not start claude after the exit.
+  @Test func aSendBeforeTheExitLeavesTheExitAtTheDialog() {
+    let f = facts(accountLaunch() + [event("sent", 4, ["text": "next"]), accountClosed(5)])
+
+    #expect(f.exitedAtAccountDialog)
+  }
+
+  /// A narrow pane wraps the Copy item, and a wider pane draws it whole again.
+  @Test func aLaterReadOfTheDialogReplacesTheCardsItems() throws {
+    let wrapped = ["Exit Claude Code", "Change login", "Copy to \(capturedAccountLogin) and", "continue"]
+    let f = facts(accountLaunch(items: wrapped) + [accountDialog(id: 9, t: 8)])
+
+    let card = try #require(f.cards.first)
+    #expect(f.cards.count == 1)
+    #expect(card.id == 5)
+    #expect(card.accountDialog?.items == accountItems())
+    #expect(card.accountDialog?.copyItem != nil)
+  }
+
   @Test(arguments: ["started", "resumed"])
   func aLaterLaunchClearsTheExitAtTheDialog(_ launch: String) {
     #expect(!facts(accountLaunch() + [accountClosed(5), event("exited", 7), event(launch, 8)]).exitedAtAccountDialog)

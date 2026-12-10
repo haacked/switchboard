@@ -163,6 +163,46 @@ import Testing
     }
   }
 
+  /// A message that arrives while claude still exits is new, so the tick starts claude for the queue once claude
+  /// is gone.
+  @Test func aSendAfterTheExitAtTheAccountDialogRelaunches() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
+      let card = try service.queue.sync { () throws -> Card in
+        service.record("s1", "SessionStart", ["source": "resume"])
+        return try Self.recordAccountDialog(service, sent, launch: launch)
+      }
+      try service.queue.sync {
+        service.closeStartupDialog(card)
+        let next = try service.recordSent("s1", "next", .queued, by: .you, from: nil)
+        service.entries["s1"]?.pending.append(Service.QueuedMessage(text: "next", sent: next))
+        service.record("s1", "exited", [:])
+      }
+
+      let entry = try #require(service.queue.sync { service.entries["s1"] })
+
+      try #require(entry.pending.map(\.text) == [Self.prompt, "next"])
+      #expect(Service.relaunchTrigger(entry, now: launch + 60_000) == .pending)
+    }
+  }
+
+  /// A paste ends with Enter, which picks the account dialog's highlighted item.
+  @Test func anOpenAccountCardHoldsAPaste() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
+      let ready = try service.queue.sync { () throws -> [Bool] in
+        service.record("s1", "SessionStart", ["source": "resume"])
+        let before = service.readyForPaste("s1", now: launch + 60_000)
+        _ = try Self.recordAccountDialog(service, sent, launch: launch)
+        return [before, service.readyForPaste("s1", now: launch + 60_000)]
+      }
+
+      #expect(ready == [true, false])
+    }
+  }
+
   /// A pause holds the prompt of a launch whose claude never read it. The held message keeps the send's author,
   /// its sender, and its `runHere`.
   @Test func aPauseHoldsTheLaunchPromptWithTheSendsDetails() throws {

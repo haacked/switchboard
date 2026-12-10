@@ -79,12 +79,13 @@ extension Service {
   }
 
   /// Picks the item that `wanted` matches in a startup dialog's card. With `waits`, it then waits up to 3 s for the
-  /// card's dialog to leave.
+  /// card's dialog to leave. `highlighted` reads the dialog's highlighted item.
   func typeStartupChoice(
-    _ card: Card, _ name: String, _ wanted: (String) -> Bool, key: String, waits: Bool = true
+    _ card: Card, _ name: String, _ wanted: (String) -> Bool, key: String, waits: Bool = true,
+    highlighted: ([String]) -> String? = ClaudeScreen.highlighted
   ) throws {
     let (pane, dialog) = try shownDialog(card)
-    try pick(name, card, pane, dialog, wanted, key: key)
+    try pick(name, card, pane, dialog, wanted, key: key, highlighted: highlighted)
     guard waits else { return }
     let deadline = Date() + 3
     while cardDialog(card, pane) != nil {
@@ -125,19 +126,20 @@ extension Service {
   /// up when Claude Code hasn't moved the highlight within 1 s of a press, or
   /// after one press per line of the dialog, and presses no Enter.
   private func pick(
-    _ name: String, _ card: Card, _ pane: String, _ dialog: [String], _ wanted: (String) -> Bool, key: String
+    _ name: String, _ card: Card, _ pane: String, _ dialog: [String], _ wanted: (String) -> Bool, key: String,
+    highlighted: ([String]) -> String? = ClaudeScreen.highlighted
   ) throws {
     let terminals = try site(of: card.session).terminals()
     var presses = 0
     var deadline = Date() + 1
-    var item = ClaudeScreen.highlighted(dialog)
+    var item = highlighted(dialog)
     while let current = item, !wanted(current), Date() < deadline, presses < dialog.count {
       try terminals.press(pane, [key])
       presses += 1
       deadline = Date() + 1
       repeat {
         usleep(50_000)
-        item = cardDialog(card, pane).flatMap(ClaudeScreen.highlighted)
+        item = cardDialog(card, pane).flatMap(highlighted)
       } while item == current && Date() < deadline
     }
     guard let item, wanted(item) else {

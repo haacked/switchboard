@@ -792,14 +792,14 @@ public enum Triage {
   }
 
   /// Adds what a rule found after the session wrote its card. The rule's
-  /// reason and callouts come before the card's callouts. The rule's options
+  /// reason, with its summary as the body, and its callouts come before the card's callouts. The rule's options
   /// come after the card's options, except an action the card already offers.
   /// The card's main option stays the main option, except a merge option of
   /// the card while the rule's review has an amber row. The rule's review
   /// becomes the item's.
   static func addRule(_ verdict: Verdict, to item: inout TriageItem) {
     if let review = verdict.review { item.review = review }
-    item.callouts.insert(contentsOf: [ruleCallout(verdict)] + verdict.callouts, at: 0)
+    item.callouts.insert(contentsOf: [ruleCallout(verdict, body: verdict.summary ?? "")] + verdict.callouts, at: 0)
     item.details.overdueWaits = verdict.overdueWaits
     let lead = item.primary
     let added = verdict.options.filter { !item.offers($0) }
@@ -932,7 +932,8 @@ public enum Triage {
   }
 
   /// The Summary of an account card: why Claude Code asks, what each option does, and the usage limit that led to the
-  /// move. The login and Claude's message are screen text, so they are escaped.
+  /// move. It says that Exit keeps a message only when the card holds one. The login and Claude's message are screen
+  /// text, so they are escaped.
   static func accountSummary(_ dialog: AccountDialogCard) -> String {
     let login = codeSpan(dialog.loggedInAs)
     let started = dialog.from.map { "the \(TurnFailure.accountName($0)) account" } ?? "another account"
@@ -955,9 +956,9 @@ public enum Triage {
     } else {
       parts.append("The prompt offers no copy to \(login) that Switchboard can pick.")
     }
-    parts.append(
-      "Exit stops claude and keeps your message for the next start. To sign in as another account, choose Change login in the terminal."
-    )
+    let exit =
+      dialog.keepsMessage ? "Exit stops claude and keeps your message for the next start." : "Exit stops claude."
+    parts.append("\(exit) To sign in as another account, choose Change login in the terminal.")
     return parts.joined(separator: " ")
   }
 

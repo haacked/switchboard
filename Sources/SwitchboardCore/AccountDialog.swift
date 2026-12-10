@@ -3,7 +3,8 @@ import Foundation
 /// The session's last move to another account, from its `account-moved` event. Claude Code 2.1.345 stops a resume
 /// of a moved conversation at a dialog that asks which account continues it.
 public struct AccountMoveFact: Codable, Equatable, Sendable {
-  /// The account folders that the session moved from and to.
+  /// The account folder that owns the conversation, and the folder that the session moved to. A second move before
+  /// any prompt keeps the first move's `from`.
   public var from: String
   public var to: String
   public var at: Int64
@@ -35,11 +36,16 @@ public struct AccountDialogCard: Equatable, Sendable {
   public var limitAccount: String?
   public var limitMessage: String?
 
-  /// The dialog's Copy item, or nil when the dialog lists none for the login it shows. sbd picks no other item
-  /// that continues the session.
+  /// Whether the card holds a launch's prompt, which Exit puts back in the queue.
+  public var keepsMessage = false
+
+  /// The dialog's Copy item, or nil when the dialog lists none for the login it shows, or when
+  /// `ClaudeScreen.accountItemIsWhole` can't show that the item ends on its line. sbd picks no other item that
+  /// continues the session.
   public var copyItem: String? {
     let item = ClaudeScreen.accountCopyItem(loggedInAs)
-    return items.contains(item) ? item : nil
+    guard let index = items.firstIndex(of: item), ClaudeScreen.accountItemIsWhole(items, at: index) else { return nil }
+    return item
   }
 }
 
@@ -60,7 +66,7 @@ extension Card {
       startedAs: input["startedAs"]?.string ?? "", loggedInAs: summary,
       items: input["items"]?.array?.compactMap(\.string) ?? [], from: input["from"]?.string,
       to: input["to"]?.string, limitAccount: input["limitAccount"]?.string,
-      limitMessage: input["limitMessage"]?.string)
+      limitMessage: input["limitMessage"]?.string, keepsMessage: input["prompt"]?.string?.isEmpty == false)
   }
 }
 
@@ -68,18 +74,16 @@ extension SessionFacts {
   /// The open card for Claude Code's account dialog.
   public var accountCard: Card? { cards.first { $0.kind == .account } }
 
-  /// How long after claude's SessionStart sbd reads the pane for the account dialog. Claude Code draws the dialog
-  /// right after SessionStart. A claude that shows no dialog takes no prompt until a message arrives.
-  public static let accountDialogWindowMs: Int64 = 60_000
-
-  /// Whether sbd reads the pane for the account dialog at `now`: the current launch follows a move that claude took
-  /// no prompt after, claude reported SessionStart less than `accountDialogWindowMs` ago, and no account card opened
-  /// for the launch.
-  public func accountDialogDue(at now: Int64) -> Bool {
+  /// Whether sbd reads the pane for the account dialog: the current launch follows a move that claude took no
+  /// prompt after, claude reported SessionStart, and no account card opened for the launch. `passed` is the
+  /// launch whose pane showed claude past the dialog, as `AccountDialogPassed` decides. sbd stops reading that
+  /// launch's pane, except while a prompt is on its way, because Claude Code can draw the dialog when a message
+  /// arrives.
+  public func accountDialogDue(passed: Int64?) -> Bool {
     guard let move = accountMove?.value, !move.prompted, let launch = lastLaunch, launch >= move.at,
-      startedSinceLaunch, let start = lastStart, now - start < Self.accountDialogWindowMs
+      startedSinceLaunch, move.dialogLaunch != launch
     else { return false }
-    return move.dialogLaunch != launch
+    return passed != launch || promptOnItsWaySince != nil
   }
 
   /// Applies the events that change `accountMove`. `Box` holds an immutable value, so each change boxes a new one.
@@ -88,7 +92,8 @@ extension SessionFacts {
     switch event.kind {
     case "account-moved":
       guard let from = d["from"]?.string, let to = d["to"]?.string else { return }
-      accountMove = Box(AccountMoveFact(from: from, to: to, at: event.t))
+      let owner = accountMove.flatMap { $0.value.prompted ? nil : $0.value.from } ?? from
+      accountMove = Box(AccountMoveFact(from: owner, to: to, at: event.t))
     case "UserPromptSubmit" where !event.fromSubagent:
       guard var move = accountMove?.value, !move.prompted else { return }
       move.prompted = true
@@ -120,5 +125,27 @@ public struct AccountDialogWatch: Equatable, Sendable {
     }
     misses = shown ? 0 : misses + 1
     return misses >= 2
+  }
+}
+
+/// Decides when sbd stops reading a launch's pane for the account dialog: at the second check in a row that shows
+/// claude's prompt box and no dialog. One sighting is not enough, because claude can draw its prompt box before it
+/// draws the dialog over it.
+public struct AccountDialogPassed: Equatable, Sendable {
+  private var launch: Int64?
+  private var sightings = 0
+
+  public init() {}
+
+  /// The launch whose pane showed claude past the dialog.
+  public var passed: Int64? { sightings >= 2 ? launch : nil }
+
+  /// Takes one check of the launch's pane. `promptBox` is what `ClaudeScreen.isPastAccountDialog` read.
+  public mutating func check(launch: Int64?, promptBox: Bool) {
+    if launch != self.launch {
+      self.launch = launch
+      sightings = 0
+    }
+    sightings = promptBox ? sightings + 1 : 0
   }
 }

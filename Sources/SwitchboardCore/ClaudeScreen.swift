@@ -131,16 +131,38 @@ public enum ClaudeScreen {
   /// nil when none shows. The dialog starts at the last full-width rule of ▔
   /// and ends with a footer that offers Enter to confirm and Esc to exit.
   public static func accountDialog(_ screen: String) -> [String]? {
-    let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-    guard let footer = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
-      lines[footer].trimmingCharacters(in: .whitespaces).lowercased() == accountFooter,
-      let start = lines[..<footer].lastIndex(where: isUpperRule)
+    let lines = plainLines(screen)
+    guard let footer = accountFooterIndex(lines), let start = lines[..<footer].lastIndex(where: isUpperRule)
     else { return nil }
     return Array(lines[start...footer])
   }
 
   /// The account dialog's footer, in lowercase.
   static let accountFooter = "enter to confirm · esc to exit"
+
+  private static func plainLines(_ screen: String) -> [String] {
+    screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+  }
+
+  /// The index of the account dialog's footer, or nil when the footer is not the screen's last line with text.
+  private static func accountFooterIndex(_ lines: [String]) -> Int? {
+    guard let last = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+      lines[last].trimmingCharacters(in: .whitespaces).lowercased() == accountFooter
+    else { return nil }
+    return last
+  }
+
+  /// Whether the screen shows the account card's dialog. It is nil when the dialog's footer ends the screen and
+  /// the lines above it don't read as the dialog, as when a short pane cuts the dialog's rule or a narrow pane
+  /// wraps its rows. Such a screen doesn't show that the dialog left.
+  public static func accountDialogShows(_ card: Card, _ screen: String) -> Bool? {
+    if let dialog = accountDialog(screen), accountChoice(dialog) != nil { return shows(card, dialog) }
+    return accountFooterIndex(plainLines(screen)) == nil ? false : nil
+  }
+
+  /// Whether the screen shows that claude got past the account dialog: claude's prompt box shows, and the
+  /// dialog's footer does not end the screen. The screen needs no colors.
+  public static func isPastAccountDialog(_ screen: String) -> Bool { promptBox(plainLines(screen)) != nil }
 
   /// What the account dialog shows: the account that started the session,
   /// the login that claude runs under, and the menu.
@@ -149,6 +171,8 @@ public enum ClaudeScreen {
     public var loggedInAs: String
     /// The menu items, without the ❯ marker.
     public var items: [String]
+    /// The index in `items` of the item that the ❯ marker is on.
+    public var highlighted: Int?
   }
 
   /// Reads the lines that `accountDialog` returns. The title follows the
@@ -170,10 +194,34 @@ public enum ClaudeScreen {
     let started = rows("Started as")
     let loggedIn = rows("Logged in as")
     guard started.count == 1, loggedIn.count == 1, started[0].index < loggedIn[0].index else { return nil }
-    let items = lines[(loggedIn[0].index + 1)..<(lines.count - 1)].filter { !$0.isEmpty }
-      .map { $0.replacingOccurrences(of: "^❯ ", with: "", options: .regularExpression) }
-    guard !items.isEmpty else { return nil }
-    return AccountChoice(startedAs: started[0].value, loggedInAs: loggedIn[0].value, items: items)
+    let rows = lines[(loggedIn[0].index + 1)..<(lines.count - 1)].filter { !$0.isEmpty }
+    guard !rows.isEmpty else { return nil }
+    return AccountChoice(
+      startedAs: started[0].value, loggedInAs: loggedIn[0].value,
+      items: rows.map { $0.replacingOccurrences(of: "^❯ ", with: "", options: .regularExpression) },
+      highlighted: rows.lastIndex { $0.hasPrefix("❯ ") })
+  }
+
+  /// How the items of the account dialog start in Claude Code 2.1.345.
+  static let accountItemStarts = ["Exit Claude Code", "Change login", "Copy to ", "Continue"]
+
+  /// Whether the menu item at `index` ends on its own line: no line follows it, or the next line starts an item
+  /// that the account dialog is known to list. A narrow pane wraps a long item onto the next line, and the
+  /// menu's lines don't show whether a line continues the item above it. sbd picks no item that may be longer
+  /// than the line it read.
+  public static func accountItemIsWhole(_ items: [String], at index: Int) -> Bool {
+    guard items.indices.contains(index) else { return false }
+    guard index + 1 < items.count else { return true }
+    return accountItemStarts.contains { items[index + 1].hasPrefix($0) }
+  }
+
+  /// The account dialog's highlighted item, without its ❯ marker, or nil when `accountItemIsWhole` can't show
+  /// that the item ends on its line.
+  public static func accountHighlighted(_ dialog: [String]) -> String? {
+    guard let choice = accountChoice(dialog), let index = choice.highlighted,
+      accountItemIsWhole(choice.items, at: index)
+    else { return nil }
+    return choice.items[index]
   }
 
   /// The account dialog's item that copies the session to the login and continues it.
@@ -215,15 +263,21 @@ public enum ClaudeScreen {
   /// answer is false.
   public static func promptIsEmpty(_ coloredScreen: String) -> Bool {
     let lines = styledLines(coloredScreen)
-    let plain = lines.map { String($0.map(\.char)) }
-    guard
+    guard let box = promptBox(lines.map { String($0.map(\.char)) }) else { return false }
+    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace }
+  }
+
+  /// The lines of the prompt box on a screen without colors, from the line that starts with ❯ and a no-break
+  /// space up to the box's bottom rule. It is nil while the account dialog's footer ends the screen, because
+  /// Enter then picks the dialog's highlighted item, even when a short pane still shows a box above the dialog.
+  private static func promptBox(_ plain: [String]) -> Range<Int>? {
+    guard accountFooterIndex(plain) == nil,
       let top = plain.indices.dropLast().last(where: {
         plain[$0 + 1].hasPrefix("❯\u{A0}") && isLabeledRule(plain[$0])
       }),
       let bottom = plain[(top + 1)...].firstIndex(where: isRule)
-    else { return false }
-    let box = lines[(top + 1)..<bottom].joined().dropFirst()
-    return box.allSatisfy { $0.dim || $0.char.isWhitespace }
+    else { return nil }
+    return (top + 1)..<bottom
   }
 
   /// The screen's lines, each character with whether SGR 2 dims it. The

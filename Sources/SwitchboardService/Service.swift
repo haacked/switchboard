@@ -126,6 +126,8 @@ public final class Service {
 
     var dialogs = DialogWatch()
     var accountDialogs = AccountDialogWatch()
+    /// sbd keeps it in memory only, so a restart reads each moved session's pane again.
+    var accountDialogPassed = AccountDialogPassed()
   }
 
   /// A message on its way to claude.
@@ -2011,9 +2013,11 @@ public final class Service {
   /// message is on its way. A claude that shows a dialog at startup, such as
   /// the workspace trust dialog, has not reported SessionStart. A paused session takes no paste.
   /// A session that `awaitsFirstThread` counts from the launch once the tick marks it running.
+  /// Claude Code draws the account dialog after SessionStart, and a paste's Enter picks its highlighted item, so
+  /// an open account card holds the paste.
   func readyForPaste(_ id: String, now: Int64) -> Bool {
     guard let e = entries[id], Pause.blocker(e.session) == nil, e.facts.live, !e.facts.turnRunning,
-      e.facts.openPermission == nil, e.facts.openQuestion == nil
+      e.facts.openPermission == nil, e.facts.openQuestion == nil, e.facts.accountCard == nil
     else {
       return false
     }

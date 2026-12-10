@@ -19,8 +19,8 @@ struct CardView: View {
   /// Leaves out the tool call and the group message's text and targets,
   /// which the Inbox's Details section shows.
   var compact = false
-  /// Offers Open Terminal beside a hook-closed card's caption. The Inbox
-  /// shows the session's summary in place of its terminal.
+  /// Offers Open Terminal beside the caption of a hook-closed card and of an
+  /// account card. The Inbox shows the session's summary in place of its terminal.
   var offersTerminal = false
 
   var body: some View {
@@ -106,7 +106,8 @@ struct CardView: View {
   }
 
   private var account: some View {
-    let copies = card.accountDialog?.copyItem != nil
+    let dialog = card.accountDialog
+    let copies = dialog?.copyItem != nil
     return VStack(alignment: .leading, spacing: 8) {
       Text("Claude Code asks which account continues this session").font(.headline)
       Self.textBox("Logged in as \(card.summary)", maxHeight: 40)
@@ -117,13 +118,22 @@ struct CardView: View {
         }
         Button("Exit") { model.answer(card, behavior: "deny") }
       }
-      Text(
-        verbatim: (copies
-          ? "Copy and continue copies the session to this login. "
-          : "The prompt offers no copy to this login that Switchboard can pick. ")
-          + "Exit stops Claude Code and keeps your message for the next start. To sign in as another account, choose Change login in the terminal."
-      )
-      .secondaryCaption()
+      HStack(alignment: .firstTextBaseline) {
+        Text(
+          verbatim: (copies
+            ? "Copy and continue copies the session to this login. "
+            : "The prompt offers no copy to this login that Switchboard can pick. ")
+            + (dialog?.keepsMessage == true
+              ? "Exit stops Claude Code and keeps your message for the next start. "
+              : "Exit stops Claude Code. ")
+            + "To sign in as another account, choose Change login in the terminal."
+        )
+        .secondaryCaption()
+        if offersTerminal {
+          Spacer(minLength: 8)
+          OpenTerminalButton().controlSize(.small)
+        }
+      }
     }
   }
 

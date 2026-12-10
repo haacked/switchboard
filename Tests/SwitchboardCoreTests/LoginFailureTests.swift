@@ -355,13 +355,49 @@ extension LoginFailureTests {
       #expect(verdict(failedTurn(limit()) + [event("UserPromptSubmit", 5, ["prompt": "go on"])]).state == .working)
     }
 
+    /// The Stop follows the failure with no prompt between them, so only the Stop can clear the limit.
     @Test func aLaterMainStopDropsTheUsageLimitReason() {
-      let events =
-        failedTurn(limit()) + [
-          event("UserPromptSubmit", 5, ["prompt": "go on"]), event("Stop", 6, ["last_assistant_message": "Done."]),
-        ]
+      let events = failedTurn(limit()) + [event("Stop", 5, ["last_assistant_message": "Done."])]
 
+      #expect(facts(events).turnFailure == nil)
       #expect(verdict(events) == Verdict(state: .needsYou, reason: readTheReply))
+    }
+
+    /// The log of an older sbd names no account on the failure. The session then failed under the account that
+    /// the move left, so a move back to it reaches no other account.
+    @Test func aMoveAwayAndBackAfterAnUnstampedLimitAddsNoMovedSentence() {
+      let events =
+        movedAfter(limit(account: nil))
+        + [event("account-moved", 12, ["from": .string(otherFolder), "to": .string(failedFolder)])]
+
+      #expect(verdict(events).summary?.contains("moved") == false)
+    }
+
+    @Test func aMoveToAnotherAccountAfterAnUnstampedLimitNamesTheNewAccount() {
+      #expect(verdict(movedAfter(limit(account: nil))).summary?.contains("Switchboard moved the session") == true)
+    }
+
+    /// `sb account move` refuses a session on a host, which runs under the host's login.
+    @Test func aHostSessionsSummaryOffersNoMove() {
+      let summary = verdict(failedTurn(limit(account: Account.key(ofHost: "mini")))).summary ?? ""
+
+      #expect(summary.contains("Send it a message once the limit resets."))
+      #expect(!summary.contains("move"))
+    }
+
+    /// The session's own summary leads the item, so the rule's callout must carry the reset time and what to do.
+    @Test func aSessionSummaryKeepsTheLimitsMessageInTheCallout() throws {
+      var f = facts(movedAfter(limit()))
+      f.sessionSummary = Box(sessionCard)
+      let v = Attention.evaluate(onAccount(failedFolder), f, now: 20)
+      try #require(v.reason == Self.reason)
+
+      let item = try #require(Triage.item(f, v, kind: .work))
+
+      try #require(item.source == .session)
+      let callout = try #require(item.callouts.first { $0.title == Triage.ruleTitle(Self.reason) })
+      #expect(callout.body.contains(Self.message))
+      #expect(callout.body.contains("Switchboard moved the session"))
     }
 
     /// A main PreToolUse starts a turn and leaves the failure open.

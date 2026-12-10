@@ -90,10 +90,12 @@ extension Attention {
     guard let failure = facts.turnFailure, failure.isUsageLimit else { return nil }
     let account = failure.account.map { "its Claude account \(TurnFailure.accountName($0))" } ?? "its Claude account"
     var verdict = Verdict(state: .needsYou, reason: "\(account) hit a usage limit")
+    // sbd moves no session on a host to another account.
+    let onHost = failure.account.flatMap(Account.host(ofKey:)) != nil
     let next =
       facts.usageLimitBeforeMove.map {
         "Switchboard moved the session to \(TurnFailure.accountName($0.to)) since then. Send it a message to continue the turn there."
-      } ?? "Send it a message once the limit resets, or move it to another account."
+      } ?? "Send it a message once the limit resets\(onHost ? "" : ", or move it to another account")."
     verdict.summary = failure.quote + next
     return verdict
   }
@@ -101,10 +103,10 @@ extension Attention {
 
 extension SessionFacts {
   /// The move that followed the usage limit that stopped the last turn, when the move went to another account than
-  /// the one that hit the limit. A failure that names no account counts as another account's.
+  /// the one that hit the limit. A failure that names no account hit the limit of the account that the move left.
   public var usageLimitBeforeMove: AccountMoveFact? {
     guard let failure = turnFailure?.value, failure.isUsageLimit, let move = accountMove?.value, move.at >= failure.at,
-      failure.account.map({ !TurnFailure.sameAccount($0, move.to) }) ?? true
+      !TurnFailure.sameAccount(failure.account ?? move.from, move.to)
     else { return nil }
     return move
   }

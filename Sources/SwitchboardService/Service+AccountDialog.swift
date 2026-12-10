@@ -7,28 +7,35 @@ extension Service {
   /// Reads the Claude pane of each session whose launch may show the account dialog, as
   /// `SessionFacts.accountDialogDue` decides, and of each live session with an open account card. A dialog opens a card
   /// with `account_dialog`. An open card whose dialog two checks in a row don't find closes with `account_closed`,
-  /// as an answer in the terminal leaves it.
+  /// as an answer in the terminal leaves it. A screen that `ClaudeScreen.accountDialogShows` can't read is no check.
+  /// An open card whose dialog shows another menu, as after a resize, gets the menu with a second `account_dialog`.
   func noteAccountDialogs() {
-    let now = nowMs()
     let screens = claudeScreens { e in
-      (e.facts.accountCard == nil ? e.facts.accountDialogDue(at: now) : e.facts.live)
+      (e.facts.accountCard == nil ? e.facts.accountDialogDue(passed: e.accountDialogPassed.passed) : e.facts.live)
         && supports(.dialogTyping, e.session)
     }
     guard !screens.isEmpty else { return }
     queue.sync {
       for s in screens {
-        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch else { continue }
-        let dialog = ClaudeScreen.accountDialog(s.screen)
+        guard let e = entries[s.id], e.facts.lastLaunch == s.launch else { continue }
+        let f = e.facts
+        let choice = ClaudeScreen.accountDialog(s.screen).flatMap(ClaudeScreen.accountChoice)
         if let card = f.accountCard {
           // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
           // prompt back, and a miss after SessionEnd would close it without the prompt.
-          guard f.live else { continue }
-          let shown = dialog.map { ClaudeScreen.shows(card, $0) } ?? false
+          guard f.live, let shown = ClaudeScreen.accountDialogShows(card, s.screen) else { continue }
           if entries[s.id]?.accountDialogs.check(card: card.id, shown: shown) == true {
             record(s.id, "account_closed", ["card": .number(Double(card.id)), "left": true])
+          } else if shown, let choice, choice.items != card.accountDialog?.items {
+            record(s.id, "account_dialog", .object(accountDialogData(s.id, f, choice)))
           }
-        } else if f.accountDialogDue(at: now), let choice = dialog.flatMap(ClaudeScreen.accountChoice) {
-          record(s.id, "account_dialog", .object(accountDialogData(s.id, f, choice)))
+        } else if f.accountDialogDue(passed: e.accountDialogPassed.passed) {
+          if let choice {
+            record(s.id, "account_dialog", .object(accountDialogData(s.id, f, choice)))
+          } else {
+            entries[s.id]?.accountDialogPassed.check(
+              launch: s.launch, promptBox: ClaudeScreen.isPastAccountDialog(s.screen))
+          }
         }
       }
     }
@@ -56,16 +63,21 @@ extension Service {
 
   /// Picks Copy and continue for allow, or Exit Claude Code for deny, in the account card's dialog. sbd picks Copy
   /// only when the dialog lists it for the login that the card shows, and never Change login, which starts a login
-  /// in the terminal. It does not wait for the dialog to leave: claude runs its SessionEnd hook before it leaves the
+  /// in the terminal. It presses Enter only on an item that `ClaudeScreen.accountHighlighted` reads whole. It does
+  /// not wait for the dialog to leave: claude runs its SessionEnd hook before it leaves the
   /// dialog, and that hook waits for the state queue, which the answer holds.
   func typeAccount(_ copy: Bool, _ card: Card) throws {
     if copy {
       guard let item = card.accountDialog?.copyItem else {
         throw APIError("card \(card.id)'s dialog offers no Copy. Answer it in the terminal")
       }
-      try typeStartupChoice(card, "Copy and continue", { $0 == item }, key: "Down", waits: false)
+      try typeStartupChoice(
+        card, "Copy and continue", { $0 == item }, key: "Down", waits: false,
+        highlighted: ClaudeScreen.accountHighlighted)
     } else {
-      try typeStartupChoice(card, "Exit", ClaudeScreen.isAccountExit, key: "Up", waits: false)
+      try typeStartupChoice(
+        card, "Exit", ClaudeScreen.isAccountExit, key: "Up", waits: false,
+        highlighted: ClaudeScreen.accountHighlighted)
     }
   }
 }

@@ -475,7 +475,17 @@ extension SessionFacts {
       trustLaunch = d["launch"]?.int.map(Int64.init)
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
     case "account_dialog":
-      if accountCard == nil { cards.append(Card(accountDialog: event)) }
+      // sbd records the open card's dialog again when a resized pane draws another menu.
+      if let open = cards.firstIndex(where: { $0.kind == .account }) {
+        var input = cards[open].input.object ?? [:]
+        input["items"] = d["items"]
+        cards[open].input = .object(input)
+      } else {
+        cards.append(Card(accountDialog: event))
+      }
+    case "sent" where d["resends"] == nil:
+      // The exit holds back a launch for the messages that waited at the dialog, not for a later one.
+      exitedAtAccountDialog = false
     case "account_closed":
       // A dialog that left the screen after an answer in the terminal moved no message to the queue.
       if d["left"]?.bool != true {
