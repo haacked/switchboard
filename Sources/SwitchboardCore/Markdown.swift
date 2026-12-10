@@ -2,7 +2,7 @@ import Foundation
 import cmark_gfm
 import cmark_gfm_extensions
 
-private typealias Node = UnsafeMutablePointer<cmark_node>
+typealias Node = UnsafeMutablePointer<cmark_node>
 
 /// Text with inline styles: the content of a paragraph, heading, or table cell.
 public struct MarkdownText: Equatable, Sendable, ExpressibleByStringLiteral {
@@ -145,7 +145,7 @@ public enum MarkdownBlock: Equatable, Sendable {
   }
 
   /// Parses `markdown` and passes the document to `body`, or returns nil when cmark-gfm fails.
-  private static func withDocument<T>(
+  static func withDocument<T>(
     _ markdown: String, options: Int32 = 0, _ body: (Node) -> T
   ) -> T? {
     _ = registered
@@ -355,7 +355,7 @@ public enum MarkdownBlock: Equatable, Sendable {
     if text.hasSuffix("\n") { text.removeLast() }
     return text
   }
-  private static func string(_ c: UnsafePointer<CChar>?) -> String { c.map { String(cString: $0) } ?? "" }
+  static func string(_ c: UnsafePointer<CChar>?) -> String { c.map { String(cString: $0) } ?? "" }
 }
 
 extension MarkdownBlock {

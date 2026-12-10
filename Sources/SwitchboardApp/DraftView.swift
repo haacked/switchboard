@@ -2,12 +2,34 @@ import AppKit
 import SwiftUI
 import SwitchboardCore
 
+/// Tests pass a named pasteboard so that they leave the user's clipboard alone. The HTML import that makes the
+/// RTF runs only on the main thread.
+@MainActor
 enum DraftCopy {
-  /// Writes the draft's Markdown source as plain text. Tests pass a named
-  /// pasteboard so that they leave the user's clipboard alone.
-  static func copy(_ text: String, to pasteboard: NSPasteboard = .general) {
+  /// Writes Markdown as rich text: an HTML page, RTF made from that page, and plain text without Markdown syntax.
+  /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`.
+  static func copy(_ markdown: String, to pasteboard: NSPasteboard = .general) {
+    let html = MarkdownCopy.html(markdown)
+    pasteboard.clearContents()
+    pasteboard.setString(html, forType: .html)
+    if let rtf = rtf(fromHTML: html) { pasteboard.setData(rtf, forType: .rtf) }
+    pasteboard.setString(MarkdownCopy.plainText(markdown), forType: .string)
+  }
+
+  /// Writes the text as written, as plain text only. Code and session links copy this way, because a person
+  /// pastes them into a session or a file.
+  static func copyPlain(_ text: String, to pasteboard: NSPasteboard = .general) {
     pasteboard.clearContents()
     pasteboard.setString(text, forType: .string)
+  }
+
+  private static func rtf(fromHTML html: String) -> Data? {
+    let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
+      .documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue,
+    ]
+    guard let text = try? NSAttributedString(data: Data(html.utf8), options: options, documentAttributes: nil)
+    else { return nil }
+    return text.rtf(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
   }
 }
 
@@ -350,6 +372,8 @@ struct DraftCopyButton: View {
   let text: String
   var help = "Copy the draft's text"
   var accessibilityLabel = "Copy draft"
+  /// Copies the text as written, without rich text, as a code block's copy does.
+  var plainOnly = false
   @State private var copied = false
   /// Counts the clicks, so that only the latest click's timer ends the "Copied" label.
   @State private var clicks = 0
@@ -361,12 +385,14 @@ struct DraftCopyButton: View {
 
   /// The button beside a Markdown Mermaid diagram, which copies its source.
   static func diagram(_ source: String) -> Self {
-    Self(text: source, help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
+    Self(
+      text: source, help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source",
+      plainOnly: true)
   }
 
   var body: some View {
     Button {
-      DraftCopy.copy(text)
+      if plainOnly { DraftCopy.copyPlain(text) } else { DraftCopy.copy(text) }
       copied = true
       clicks += 1
       let click = clicks

@@ -101,7 +101,7 @@ private let markdown = """
         ))
   }
 
-  @Test func hoveringAQuoteShowsTheButtonOnItsFirstRowAndClickingCopiesItsMarkdown() async throws {
+  @Test func hoveringABlockShowsTheButtonOnItsFirstRowAndClickingCopiesIt() async throws {
     let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
     let window = NSWindow(
@@ -151,16 +151,24 @@ private let markdown = """
 
     button.performClick(nil)
 
-    #expect(
-      board.string(forType: .string)
-        == "First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
-    )
+    let quote =
+      "First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
+    #expect(board.string(forType: .string) == MarkdownCopy.plainText(quote))
+    #expect(board.string(forType: .html) == MarkdownCopy.html(quote))
     #expect(button.title == "Copied")
 
     overlay.mouseMoved(with: try event(.mouseMoved, onRow: 7.5))
     #expect(button.isHidden)
     overlay.mouseMoved(with: try event(.mouseMoved, onRow: 10.5))
     #expect(!button.isHidden)
+
+    // A code block copies its exact text without rich text.
+    overlay.mouseMoved(with: try event(.mouseMoved, onRow: 14.5))
+    #expect(!button.isHidden)
+    button.performClick(nil)
+    #expect(board.string(forType: .string) == "plain block\n  indented line")
+    #expect(board.string(forType: .html) == nil)
+
     overlay.mouseExited(with: try event(.mouseExited, onRow: 10.5))
     #expect(button.isHidden)
     view.showCopyButtons(nil)
