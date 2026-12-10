@@ -63,6 +63,9 @@ final class HostLink: @unchecked Sendable {
   private var controlPath: String?
   /// The control path of the current connection. The lock guards it.
   private var connectedControlPath: String?
+  /// A new id for each connection. `Status.connection` starts again at 0 in each run of sbd, so it can't name a
+  /// connection to the app. The lock guards it.
+  private var connectionId = ""
 
   init(
     config: HostConfig, destination: String, ssh: String, home: Home, environment: [String: String]? = nil,
@@ -92,6 +95,15 @@ final class HostLink: @unchecked Sendable {
   /// The ControlPath of the current connection's ssh master, or nil while the link is not `connected`.
   var resolvedControlPath: String? { lock.withLock { current.state == .connected ? connectedControlPath : nil } }
 
+  /// The route of a terminal through the current connection's master, or nil while the link is not `connected`. An
+  /// attempt connects only with an absolute ssh path.
+  var route: SSHRoute? {
+    lock.withLock {
+      guard current.state == .connected, let path = connectedControlPath else { return nil }
+      return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: connectionId)
+    }
+  }
+
   /// Asks the current connection's ssh master to forward the socket at `remote` on the host to the socket at
   /// `local` on this Mac. The forward lasts as long as the connection. It throws ssh's text when the master
   /// or the host refuses, and for a path that holds a colon, which ssh reads as the end of the path.
@@ -115,7 +127,7 @@ final class HostLink: @unchecked Sendable {
     }
     let r = try runCommand(
       ssh,
-      ["-T", "-O", command, "-R", "\(remote):\(local)", "-o", Self.controlPathOption(path), "--", destination],
+      ["-T", "-O", command, "-R", "\(remote):\(local)", "-o", SSHOptions.controlPath(path), "--", destination],
       env: environment, timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure(what, r) }
   }
@@ -233,7 +245,7 @@ final class HostLink: @unchecked Sendable {
       try Self.removeStaleSocket(socket, inFolder: folder, path: path)
       let shell = try RemoteShell(
         executable: ssh,
-        arguments: ["-M", "-T", "-o", Self.controlPathOption(path)] + Self.options.flatMap { ["-o", $0] }
+        arguments: ["-M", "-T", "-o", SSHOptions.controlPath(path)] + Self.options.flatMap { ["-o", $0] }
           + ["--", destination, "exec", "/bin/sh"],
         environment: environment,
         onReady: { [weak self] _ in self?.queue.async { self?.checkControlSocket(attempt) } },
@@ -256,7 +268,7 @@ final class HostLink: @unchecked Sendable {
     guard isCurrent(attempt), let controlPath else { return }
     do {
       let r = try runCommand(
-        ssh, ["-T", "-O", "check", "-o", Self.controlPathOption(controlPath), "--", destination],
+        ssh, ["-T", "-O", "check", "-o", SSHOptions.controlPath(controlPath), "--", destination],
         env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
     } catch {
@@ -269,6 +281,7 @@ final class HostLink: @unchecked Sendable {
       current.lastFailure = nil
       current.since = now()
       current.connection += 1
+      connectionId = UUID().uuidString
       connectedControlPath = controlPath
     }
   }
@@ -305,7 +318,7 @@ final class HostLink: @unchecked Sendable {
   private func resolveControlPath(inFolder descriptor: Int32) throws -> String {
     let folder = home.sshFolder
     let r = try runCommand(
-      ssh, ["-T", "-G", "-o", Self.controlPathOption("\(folder)/%C"), "--", destination], env: environment,
+      ssh, ["-T", "-G", "-o", SSHOptions.controlPath("\(folder)/%C"), "--", destination], env: environment,
       timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure("ssh -G", r) }
     return try Self.controlSocketName(inConfig: r.stdout, sshFolder: folder) { parent in
@@ -314,16 +327,6 @@ final class HostLink: @unchecked Sendable {
       return fstat(descriptor, &opened) == 0 && lstat(parent, &named) == 0 && opened.st_dev == named.st_dev
         && opened.st_ino == named.st_ino
     }
-  }
-
-  /// The `-o` value that sets the control path. ssh splits the value into words as it splits a
-  /// line of its config file, so a path with any character outside the plain set goes in
-  /// double quotes.
-  static func controlPathOption(_ path: String) -> String {
-    let plain = path.utf8.allSatisfy { ($0 < 128 && isalnum(Int32($0)) != 0) || "/._%-".utf8.contains($0) }
-    if plain { return "ControlPath=\(path)" }
-    let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-    return "ControlPath=\"\(escaped)\""
   }
 
   /// The file name of the control path that `ssh -G` printed. It throws unless the output has

@@ -210,11 +210,15 @@ public struct HostStatus: Codable, Equatable, Sendable {
   public var box: String?
   /// A perSession host's sessions that have a box record.
   public var boxes: Int?
+  /// A valid host's `layout`: `shared` or `perSession`.
+  public var layout: String?
+  /// A valid host's `repos`: each owner/name and its checkout's folder on the host. It is nil when the host names none.
+  public var repos: [String: String]?
 
   public init(
     name: String, kind: String? = nil, destination: String? = nil, link: LinkState? = nil, since: Int64? = nil,
     failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil, box: String? = nil,
-    boxes: Int? = nil
+    boxes: Int? = nil, layout: String? = nil, repos: [String: String]? = nil
   ) {
     self.name = name
     self.kind = kind
@@ -227,6 +231,8 @@ public struct HostStatus: Codable, Equatable, Sendable {
     self.problem = problem
     self.box = box
     self.boxes = boxes
+    self.layout = layout
+    self.repos = repos
   }
 }
 

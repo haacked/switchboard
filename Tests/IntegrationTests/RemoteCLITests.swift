@@ -23,6 +23,12 @@ private let refusal = "ssh: connect to host mini.local port 22: Connection refus
     let listed = (JSON.parse(ls.stdout)?.array ?? []).compactMap { $0["id"]?.string }
     #expect(listed == [s.id], "\(ls.stdout)")
 
+    // The route names this Mac's ssh and control socket, which the box has no use for.
+    let terminals = try sbd.boxSb(["open", s.id, "--terminals"], env: box)
+    #expect(terminals.status == 0, "\(text(terminals))")
+    #expect(JSON.parse(terminals.stdout)?["host"] == "mini", "\(terminals.stdout)")
+    #expect(JSON.parse(terminals.stdout)?["route"] == nil, "\(terminals.stdout)")
+
     let sentBefore = try sbd.events(local.id, kind: "sent").count
     let send = try sbd.boxSb(["send", local.id, "hi"], env: box)
     #expect(send.status == 1, "\(text(send))")

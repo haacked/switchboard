@@ -129,6 +129,9 @@ final class BoardModel: ObservableObject {
   @Published var showingImport = false
   /// The repositories that the New Session sheet offers, most recently used first. It is nil until sbd answers.
   @Published var knownRepos: [KnownRepo]?
+  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker. It is empty
+  /// until sbd answers.
+  @Published var hosts: [HostStatus] = []
   @Published var showingSearch = false
   /// The text in the sidebar's search field. The sidebar lists only the work sessions that it matches.
   @Published var sidebarQuery = ""
@@ -516,6 +519,8 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
+  /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
+  private let hostsWork = DispatchQueue(label: "switchboard.hosts")
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
@@ -2328,6 +2333,15 @@ final class BoardModel: ObservableObject {
       "repos", [:],
       then: { self.knownRepos = (try? JSONCoding.convert($0, to: [KnownRepo].self)) ?? [] },
       failed: { _ in self.knownRepos = self.knownRepos ?? [] })
+  }
+
+  /// Reads the hosts on `hostsWork` and keeps the old list when the read fails.
+  func loadHosts() {
+    let send = send
+    hostsWork.async {
+      guard let hosts = try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self) else { return }
+      Task { @MainActor in if self.hosts != hosts { self.hosts = hosts } }
+    }
   }
 
   /// Asks sbd to add the repository that holds `path` and puts it first in `knownRepos`.

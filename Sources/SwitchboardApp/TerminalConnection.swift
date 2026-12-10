@@ -31,6 +31,8 @@ final class TerminalConnection: ObservableObject {
 
   @Published private(set) var terminals: Terminals?
   @Published private(set) var error: String?
+  /// The session that `terminals` belong to.
+  private(set) var session: String?
   private let request: Request
   private let sleep: Sleep
 
@@ -43,7 +45,13 @@ final class TerminalConnection: ObservableObject {
   }
 
   /// Runs until the terminals arrive, the tries run out, or the task is cancelled.
-  func connect(_ id: String, live: Bool, observer: Observer = Observer()) async {
+  ///
+  /// `linkUp` is false while sbd's link to the session's host is not connected. A session whose terminals arrived
+  /// then asks sbd for nothing, because an open would start the host's stopped box. The caller runs `connect`
+  /// again once the link connects. Terminals from a new connection of the link differ from the old ones, so the
+  /// view attaches again.
+  func connect(_ id: String, live: Bool, linkUp: Bool = true, observer: Observer = Observer()) async {
+    if !linkUp && session == id { return }
     try? await sleep(live ? Self.liveRest : Self.stoppedRest)
     if Task.isCancelled { return }
     observer.opening()
@@ -55,6 +63,8 @@ final class TerminalConnection: ObservableObject {
       switch result {
       case .success(let terminals):
         self.terminals = terminals
+        session = id
+        error = nil
         observer.opened()
         return
       case .failure(let error):

@@ -515,6 +515,15 @@ private func comparable(_ json: JSON?, _ roots: [String]) -> JSON? {
   }
 }
 
+/// The Mac's `terminals` answer carries the ssh route that the app attaches through. A host attaches to its own tmux, so
+/// its answer has no route.
+private func withoutRoute(_ answer: JSON?) -> JSON? {
+  guard case .object(var fields) = answer, case .object(var result) = fields["result"] else { return answer }
+  result["route"] = nil
+  fields["result"] = .object(result)
+  return .object(fields)
+}
+
 private func comparable(_ answer: Response, _ roots: [String]) -> JSON? {
   comparable(
     ["ok": .bool(answer.ok), "error": answer.error.map(JSON.string) ?? .null, "result": answer.result ?? .null], roots)
@@ -624,7 +633,13 @@ private func ids(_ answer: Response) -> [String] {
         settle(onMac)
         settle(onMini)
 
-        #expect(comparable(fromMini, miniRoots) == comparable(fromMac, macRoots))
+        var macAnswer = comparable(fromMac, macRoots)
+        if op == "terminals" {
+          #expect(fromMac.result?["route"] != nil)
+          #expect(fromMini.result?["route"] == nil)
+          macAnswer = withoutRoute(macAnswer)
+        }
+        #expect(comparable(fromMini, miniRoots) == macAnswer)
         let macState = try onMac.comparableState(macRoots)
         let miniState = try onMini.comparableState(miniRoots)
         #expect(miniState == macState)

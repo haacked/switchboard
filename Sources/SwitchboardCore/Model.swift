@@ -616,25 +616,34 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
 }
 
 /// The tmux targets of a session's two terminals.
-public struct Terminals: Codable, Equatable, Sendable {
+public struct Terminals: Codable, Hashable, Sendable {
   public var tmux: String
   public var socket: String
   public var claude: String
   public var shell: String
   /// The remote host that holds the tmux server and its socket. Nil means this Mac.
   public var host: String?
+  /// How a terminal reaches the host's tmux. sbd sets it whenever it sets `host`. `tmux` and `socket` are then
+  /// paths on the host.
+  public var route: SSHRoute?
 
-  public init(tmux: String, socket: String, claude: String, shell: String, host: String? = nil) {
+  public init(
+    tmux: String, socket: String, claude: String, shell: String, host: String? = nil, route: SSHRoute? = nil
+  ) {
     self.tmux = tmux
     self.socket = socket
     self.claude = claude
     self.shell = shell
     self.host = host
+    self.route = route
   }
 
-  /// The command that attaches a terminal to one of the two panes.
+  /// The command that attaches a terminal to one of the two panes. On a host, ssh's terminal carries no locale, so
+  /// `-u` tells tmux that the terminal takes UTF-8.
   public func attachCommand(_ pane: Pane) -> [String] {
-    [tmux, "-S", socket, "attach-session", "-t", "=\(pane == .claude ? claude : shell)"]
+    let target = "=\(pane == .claude ? claude : shell)"
+    guard let route else { return [tmux, "-S", socket, "attach-session", "-t", target] }
+    return route.command([tmux, "-u", "-S", socket, "attach-session", "-t", target])
   }
 }
 

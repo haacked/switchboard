@@ -131,6 +131,7 @@ private func makeConnection(
     let rest: Duration = live ? .milliseconds(150) : .milliseconds(800)
     #expect(log.entries == [.sleep(rest), .request("a"), .sleep(.seconds(1)), .request("a")])
     #expect(connection.terminals == sample)
+    #expect(connection.error == nil)
   }
 
   @Test func givesUpAfterTenFailedRequestsAndShowsTheError() async {
@@ -142,5 +143,43 @@ private func makeConnection(
     #expect(log.requests.count == 10)
     #expect(connection.terminals == nil)
     #expect(connection.error != nil)
+  }
+
+  /// An open of a session whose host's link is down would start the host's stopped box.
+  @Test func aDownLinkAsksNothingOnceTheTerminalsArrived() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true)
+
+    await connection.connect("a", live: true, linkUp: false)
+
+    #expect(log.requests == ["a"])
+    #expect(connection.terminals == sample)
+  }
+
+  /// Terminals from the link's new connection replace the old ones, so the view attaches again.
+  @Test func anUpLinkAsksAgainOnceTheTerminalsArrived() async {
+    let reconnected = Terminals(
+      tmux: "/usr/bin/tmux", socket: "/tmp/sb.sock", claude: "sb-a-claude-2", shell: "sb-a-shell")
+    let log = ConnectionLog()
+    let connection = makeConnection(log, answer: { n in n == 1 ? sample : reconnected })
+    await connection.connect("a", live: true)
+    await connection.connect("a", live: true, linkUp: false)
+
+    await connection.connect("a", live: true)
+
+    #expect(log.requests == ["a", "a"])
+    #expect(connection.terminals == reconnected)
+  }
+
+  /// The first open is what asks sbd to connect the link.
+  @Test func aDownLinkStillOpensASessionWhoseTerminalsNeverArrived() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true)
+
+    await connection.connect("b", live: true, linkUp: false)
+
+    #expect(log.requests == ["a", "b"])
   }
 }
