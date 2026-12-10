@@ -26,9 +26,9 @@ enum HostPlacement {
   /// `mark(of: place)` as a word, or nil. It is nil when no process or more than one carries the mark, when the
   /// walk up from that process doesn't reach pid 1 in the read, and when the process runs below the panes of no
   /// session or of more than one.
-  static func session(place: String, in snapshot: Service.Snapshot, sessions: [String]) -> String? {
+  static func session(place: String, in read: Service.Snapshot, sessions: [String]) -> String? {
     let mark = mark(of: place)
-    let table = snapshot.processes
+    let table = read.processes
     let carriers = table.all.filter { row in
       !row.isZombie && (table.command(of: row.pid) ?? "").split(separator: " ").contains { $0 == mark }
     }
@@ -39,7 +39,7 @@ enum HostPlacement {
     guard ancestry.contains(1) else { return nil }
     let inside = sessions.filter { id in
       [Pane.claude, .shell].contains { pane in
-        snapshot.panes["\(id)-\(pane.rawValue)"].map { !ancestry.isDisjoint(with: $0.livePids) } == true
+        read.panes["\(id)-\(pane.rawValue)"].map { !ancestry.isDisjoint(with: $0.livePids) } == true
       }
     }
     return inside.count == 1 ? inside[0] : nil

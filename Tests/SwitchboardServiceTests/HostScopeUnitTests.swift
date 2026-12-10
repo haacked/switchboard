@@ -912,6 +912,32 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  /// A `cli` run counts only on its own site's socket, and only while the token from the connect names a live
+  /// process, so a client with the pid of a run elsewhere or a reused pid runs as no session.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunCountsOnlyOnItsSiteAndWithALiveToken() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let live = try ownAuditToken()
+      var dead = live
+      dead.val.7 &+= 1
+      let placedIn = { (site: SiteKey) -> HostCLIClient in
+        let client = HostCLIClient(site: site, place: "0123456789abcdef0123456789abcdef")
+        _ = client.session { _ in "m1" }
+        return client
+      }
+      let sender = { (client: HostCLIClient, token: audit_token_t) -> Sender in
+        service.hostCLIRunner.register(client, pid: pid)
+        defer { service.hostCLIRunner.unregister(pid: pid) }
+        return service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
+      }
+
+      #expect(sender(placedIn(.host("mini")), live) == .session("m1"))
+      #expect(sender(placedIn(.host("other")), live) == .unverified)
+      #expect(sender(placedIn(.host("mini")), dead) == .unverified)
+    }
+  }
+
   // MARK: cli
 
   /// The request's own fields can't set the subprocess's environment.

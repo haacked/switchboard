@@ -201,6 +201,11 @@ final class HostCLIRunner: @unchecked Sendable {
   /// The client of the run whose program has the pid, while it runs.
   func client(pid: Int) -> HostCLIClient? { lock.withLock { clients[pid] } }
 
+  /// Makes `client` the client of the program with the pid, until `unregister`.
+  func register(_ client: HostCLIClient, pid: Int) { lock.withLock { clients[pid] = client } }
+
+  func unregister(pid: Int) { _ = lock.withLock { clients.removeValue(forKey: pid) } }
+
   /// Runs the program under the profile with exactly `environment`, in `cwd`, with `stdin`, and makes `client`
   /// the run's client while the program runs. It throws, and runs nothing, when the host's slots are taken. It throws when `sandbox-exec` is missing, can't read the profile
   /// (exit 65), or can't run the program (exit 71 with nothing on stdout), so the program never runs without
@@ -245,8 +250,8 @@ final class HostCLIRunner: @unchecked Sendable {
     do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
     // sandbox-exec execs sb, so sb keeps this pid.
     let pid = Int(process.processIdentifier)
-    lock.withLock { clients[pid] = client }
-    defer { lock.withLock { clients[pid] = nil } }
+    register(client, pid: pid)
+    defer { unregister(pid: pid) }
     var run = Run(process: process, stdin: stdin, input: input, output: output, errors: errors)
     let reason = run.wait(seconds: deadline, cancelled: cancelled, host: host)
     if let reason {
