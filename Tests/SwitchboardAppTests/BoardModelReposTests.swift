@@ -154,9 +154,7 @@ import Testing
     model.loadHosts()
     model.create(NewSession(path: Self.alpha.path))
     await settle { created.value == 1 }
-    let createdWhileHostsWaited = created.value
+    #expect(created.value == 1)
     release.signal()
-
-    #expect(createdWhileHostsWaited == 1)
   }
 }

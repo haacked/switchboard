@@ -2335,7 +2335,7 @@ final class BoardModel: ObservableObject {
       failed: { _ in self.knownRepos = self.knownRepos ?? [] })
   }
 
-  /// Reads the hosts on `hostsWork` and keeps the old list when the read fails.
+  /// Keeps the old list when the read fails.
   func loadHosts() {
     let send = send
     hostsWork.async {
