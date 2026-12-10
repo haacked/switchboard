@@ -443,6 +443,7 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
   static let question = markCard(3, .question, summary: "Which fruit?")
   static let trust = markCard(4, .trust, summary: "/tmp/chats/g1")
   static let mcp = markCard(5, .mcp)
+  static let account = markCard(6, .account, summary: "user@example.com")
 
   static let rows: [ChatMarkRow] = [
     ChatMarkRow(name: "no chat", summary: nil, expected: .none),
@@ -494,6 +495,10 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
       name: "a trust card",
       summary: chatSummary(reason: trust.reason, cards: [trust]),
       expected: .needsMe(trust.reason)),
+    ChatMarkRow(
+      name: "an account card",
+      summary: chatSummary(reason: account.reason, cards: [account]),
+      expected: .needsMe(account.reason)),
     ChatMarkRow(
       name: "an mcp card",
       summary: chatSummary(reason: mcp.reason, cards: [mcp]),
@@ -547,16 +552,21 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
   }
 
   /// A send card waits on the user to send or cancel its message, though it stays out of the Inbox.
-  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp])
+  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .account])
   func everyCardKindNeedsMe(_ kind: Card.Kind) {
     #expect(ChatMark.needsMe(cards: [markCard(1, kind)], openPrompt: false))
   }
 
-  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp])
+  @Test(arguments: [Card.Kind.permission, .question, .trust, .send, .mcp, .account])
   func everyCardKindGivesTheNeedsMeMarkWithItsReason(_ kind: Card.Kind) {
     let card = markCard(1, kind)
 
     #expect(ChatMark(chatSummary(reason: "other", cards: [card])) == .needsMe(card.reason))
+  }
+
+  /// A chat whose claude waits at the account dialog takes no message until the user answers it.
+  @Test func anAccountCardNeedsMe() {
+    #expect(ChatMark.needsMe(.account))
   }
 
   @Test func anOpenPromptAloneNeedsMe() {

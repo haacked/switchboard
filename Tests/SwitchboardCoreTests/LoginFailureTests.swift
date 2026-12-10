@@ -246,19 +246,167 @@ extension LoginFailureTests {
       #expect(!reason.contains("login"))
     }
 
-    @Test func aRateLimitFailureKeepsTheVerdictOfTheReplyBeforeIt() {
-      let before = facts(Array(failedTurn(stopFailure(4)).prefix(3)))
-      let after = facts(failedTurn(stopFailure(4, error: "rate_limit", message: "API Error: 429")))
-
-      #expect(
-        Attention.evaluate(onAccount(failedFolder), after, now: 5)
-          == Attention.evaluate(onAccount(failedFolder), before, now: 5))
-    }
-
     @Test func aSubagentLoginFailureDoesNotGetTheLoginReason() {
       let f = facts(failedTurn(stopFailure(4, agent: "a1")))
 
       #expect(!Attention.evaluate(onAccount(failedFolder), f, now: 5).reason.contains("expired"))
+    }
+  }
+}
+
+extension LoginFailureTests {
+  /// A main `rate_limit` StopFailure gives its own Needs you verdict, so a usage limit no longer reads as a plain
+  /// reply.
+  @Suite struct UsageLimits {
+    static let message = "You've hit your weekly limit · resets Dec 13 at 7pm (UTC)"
+    static let reason = "its Claude account orchid hit a usage limit"
+
+    private func limit(
+      _ t: Int64 = 4, message: String? = Self.message, account: String? = failedFolder, agent: String? = nil
+    )
+      -> Event
+    {
+      stopFailure(t, error: "rate_limit", message: message, account: account, agent: agent)
+    }
+
+    private func verdict(_ events: [Event], now: Int64 = 20) -> Verdict {
+      Attention.evaluate(onAccount(failedFolder), facts(events), now: now)
+    }
+
+    /// The failed turn, then sbd stopped claude and moved the session from `from` to `to`.
+    private func movedAfter(_ failure: Event, from: String = failedFolder, to: String = otherFolder) -> [Event] {
+      failedTurn(failure) + [
+        event("stopped", 10), event("account-moved", 11, ["from": .string(from), "to": .string(to)]),
+      ]
+    }
+
+    @Test func aMainUsageLimitNeedsYou() {
+      #expect(verdict(failedTurn(limit())).state == .needsYou)
+    }
+
+    @Test func theReasonNamesTheAccountThatHitTheLimit() {
+      #expect(verdict(failedTurn(limit())).reason == Self.reason)
+    }
+
+    /// An acknowledgment and `Verdict ==` compare reasons, so the reason must not change as time passes.
+    @Test func theReasonHoldsNoDigit() {
+      let reason = verdict(failedTurn(limit())).reason
+      #expect(!reason.contains { $0.isNumber })
+    }
+
+    @Test func aFailureThatNamesNoAccountGivesTheReasonWithoutAName() {
+      #expect(verdict(failedTurn(limit(account: nil))).reason == "its Claude account hit a usage limit")
+    }
+
+    /// `rate_limit` may mean more than one kind of limit, so the summary quotes what Claude said.
+    @Test func theSummaryQuotesClaudesMessage() {
+      #expect(verdict(failedTurn(limit())).summary?.contains("\u{201C}\(Self.message)\u{201D}") == true)
+    }
+
+    @Test func withoutAMoveTheSummarySaysToWaitForTheResetOrMove() {
+      let summary = verdict(failedTurn(limit())).summary ?? ""
+
+      #expect(summary.contains("Send it a message once the limit resets, or move it to another account."))
+    }
+
+    @Test func aMoveToAnotherAccountAfterTheFailureNamesTheNewAccount() {
+      let summary = verdict(movedAfter(limit())).summary ?? ""
+
+      #expect(
+        summary.contains(
+          "Switchboard moved the session to \(TurnFailure.accountName(otherFolder)) since then. "
+            + "Send it a message to continue the turn there."))
+    }
+
+    @Test func aMoveToAnotherAccountAfterTheFailureDropsTheWaitSentence() {
+      #expect(verdict(movedAfter(limit())).summary?.contains("once the limit resets") == false)
+    }
+
+    @Test(arguments: [(otherFolder, failedFolder), (failedFolder, otherFolder)])
+    func aMoveBeforeTheFailureAddsNoMovedSentence(_ from: String, _ to: String) {
+      let events = [event("account-moved", 0, ["from": .string(from), "to": .string(to)])] + failedTurn(limit())
+
+      #expect(verdict(events).summary?.contains("moved") == false)
+    }
+
+    /// The account keys are folders, which sbd and the event may write in different ways.
+    @Test(arguments: [
+      (failedFolder, failedFolder), ("~/.claude-orchid", "\(NSHomeDirectory())/.claude-orchid/"),
+      ("\(NSHomeDirectory())/.claude-orchid", "~/.claude-orchid"),
+    ])
+    func aMoveBackToTheAccountThatHitTheLimitAddsNoMovedSentence(_ stamped: String, _ movedTo: String) {
+      let events = movedAfter(limit(account: stamped), from: otherFolder, to: movedTo)
+
+      #expect(verdict(events).summary?.contains("moved") == false)
+    }
+
+    @Test func aUsageLimitWithoutAMessageStillNeedsYouWithTheUsageLimitReason() {
+      let v = verdict(failedTurn(limit(message: nil)))
+
+      #expect(v.state == .needsYou)
+      #expect(v.reason == Self.reason)
+    }
+
+    @Test func aSubagentsUsageLimitGivesNoUsageLimitVerdict() {
+      #expect(verdict(failedTurn(limit(agent: "a1"))).reason != Self.reason)
+    }
+
+    @Test func aLaterMainPromptReadsWorking() {
+      #expect(verdict(failedTurn(limit()) + [event("UserPromptSubmit", 5, ["prompt": "go on"])]).state == .working)
+    }
+
+    @Test func aLaterMainStopDropsTheUsageLimitReason() {
+      let events =
+        failedTurn(limit()) + [
+          event("UserPromptSubmit", 5, ["prompt": "go on"]), event("Stop", 6, ["last_assistant_message": "Done."]),
+        ]
+
+      #expect(verdict(events) == Verdict(state: .needsYou, reason: readTheReply))
+    }
+
+    /// A main PreToolUse starts a turn and leaves the failure open.
+    @Test func aRunningTurnHidesIt() throws {
+      let events = failedTurn(limit()) + [event("PreToolUse", 5, tool("Bash", ["command": "make"], id: "m1"))]
+      try #require(facts(events).turnFailure != nil)
+
+      #expect(verdict(events).state == .working)
+    }
+
+    @Test func anOpenCardOutranksIt() {
+      let events = failedTurn(limit()) + [event("PermissionRequest", 5, touch)]
+
+      #expect(verdict(events).reason == "approve `touch x`")
+    }
+
+    @Test func theVerdictDoesNotComeFromTheStaleReply() {
+      #expect(verdict(failedTurn(limit())).source != .reply)
+    }
+
+    @Test func itIsNoLoginFailure() {
+      #expect(!verdict(failedTurn(limit())).loginFailed)
+    }
+
+    @Test func anAckMovesItToWaiting() throws {
+      let s = onAccount(failedFolder)
+      var f = facts(failedTurn(limit()))
+      let v = Attention.evaluate(s, f, now: 5)
+      try #require(v.reason == Self.reason)
+
+      f.apply(try ackEvent(6, v, f))
+
+      #expect(shown(s, f, at: 7).state == .waiting)
+    }
+
+    @Test func aRateLimitIsAUsageLimit() throws {
+      #expect(try #require(facts(failedTurn(limit())).turnFailure).isUsageLimit)
+    }
+
+    @Test func anExpiredLoginIsNoUsageLimit() throws {
+      #expect(!(try #require(facts(failedTurn(stopFailure(4))).turnFailure).isUsageLimit))
+    }
+
+    @Test func theUsageLimitErrorIsRateLimit() {
+      #expect(TurnFailure.rateLimit == "rate_limit")
     }
   }
 }

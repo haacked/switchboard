@@ -11,6 +11,20 @@ enum TypedAnswer {
 }
 
 extension Service {
+  /// The screen of the Claude pane of each session that `due` picks and whose claude runs, with the session's last
+  /// launch. It picks on the state queue and captures the screens off it, so the caller must not hold the queue.
+  func claudeScreens(_ due: (Entry) -> Bool) -> [(id: String, launch: Int64?, screen: String)] {
+    let picked: [(id: String, pane: String, launch: Int64?, site: any SessionSite)] = queue.sync {
+      entries.keys.sorted().compactMap { id in
+        guard let e = entries[id], due(e), case .running = claudeState(id), let site = try? site(of: id) else {
+          return nil
+        }
+        return (id, paneName(id, .claude), e.facts.lastLaunch, site)
+      }
+    }
+    return picked.compactMap { s in (try? s.site.screen(s.pane)).map { (s.id, s.launch, $0) } }
+  }
+
   /// Records `dialog_closed` for each card whose dialog left Claude Code's
   /// screen, as `DialogWatch` decides. Claude Code keeps the held request
   /// open after Yes or a pick, and closes it on No and Escape, so an open
@@ -64,11 +78,14 @@ extension Service {
     }
   }
 
-  /// Picks the item that `wanted` matches in a startup dialog's card, then waits up to 3 s for the card's dialog to
-  /// leave.
-  func typeStartupChoice(_ card: Card, _ name: String, _ wanted: (String) -> Bool, key: String) throws {
+  /// Picks the item that `wanted` matches in a startup dialog's card. With `waits`, it then waits up to 3 s for the
+  /// card's dialog to leave.
+  func typeStartupChoice(
+    _ card: Card, _ name: String, _ wanted: (String) -> Bool, key: String, waits: Bool = true
+  ) throws {
     let (pane, dialog) = try shownDialog(card)
     try pick(name, card, pane, dialog, wanted, key: key)
+    guard waits else { return }
     let deadline = Date() + 3
     while cardDialog(card, pane) != nil {
       if Date() >= deadline { throw APIError("card \(card.id)'s dialog still shows. Answer it in the terminal") }
@@ -105,16 +122,19 @@ extension Service {
 
   /// Moves the highlight with `key` until it rests on the item that `wanted`
   /// matches, then presses Enter. This runs on the state queue, so it gives
-  /// up when Claude Code hasn't moved the highlight there within 1 s, and
-  /// presses no Enter.
+  /// up when Claude Code hasn't moved the highlight within 1 s of a press, or
+  /// after one press per line of the dialog, and presses no Enter.
   private func pick(
     _ name: String, _ card: Card, _ pane: String, _ dialog: [String], _ wanted: (String) -> Bool, key: String
   ) throws {
     let terminals = try site(of: card.session).terminals()
-    let deadline = Date() + 1
+    var presses = 0
+    var deadline = Date() + 1
     var item = ClaudeScreen.highlighted(dialog)
-    while let current = item, !wanted(current), Date() < deadline {
+    while let current = item, !wanted(current), Date() < deadline, presses < dialog.count {
       try terminals.press(pane, [key])
+      presses += 1
+      deadline = Date() + 1
       repeat {
         usleep(50_000)
         item = cardDialog(card, pane).flatMap(ClaudeScreen.highlighted)

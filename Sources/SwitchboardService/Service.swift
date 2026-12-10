@@ -125,6 +125,7 @@ public final class Service {
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
+    var accountDialogs = AccountDialogWatch()
   }
 
   /// A message on its way to claude.
@@ -159,7 +160,9 @@ public final class Service {
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
   /// resume, and a start that the live cap queued waits for its slot.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000,
+      !e.facts.exitedAtAccountDialog
+    else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -3365,6 +3368,7 @@ public final class Service {
     endIdleTurns()
     closeGoneDialogs()
     noteTrustDialogs()
+    noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()
   }

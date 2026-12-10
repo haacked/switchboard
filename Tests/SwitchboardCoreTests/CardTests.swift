@@ -672,6 +672,287 @@ func trustCard(_ folder: String = "/w/repo") -> Card { facts(trustLaunch(folder:
   }
 }
 
+/// The account folders of the move that led to the captured account dialog. Their short names are work and max.
+let movedFrom = "/accounts/.claude-work"
+let movedTo = "/accounts/.claude-max"
+
+/// The `account-moved` event that sbd records when it moves a stopped session to another account.
+func accountMoved(_ t: Int64 = 0, from: String = movedFrom, to: String = movedTo) -> Event {
+  event("account-moved", t, ["from": .string(from), "to": .string(to)])
+}
+
+/// The menu of an account dialog that shows `loggedInAs`, with its Copy item.
+func accountItems(_ loggedInAs: String = capturedAccountLogin) -> [String] {
+  ["Exit Claude Code", "Change login", "Copy to \(loggedInAs) and continue"]
+}
+
+/// An `account_dialog` event 5, as sbd records it when it reads Claude Code's account dialog off the screen, so
+/// its card's id is 5. A nil prompt is recorded as null, as for a launch without a prompt.
+func accountDialog(
+  id: Int64 = 5, t: Int64 = 3, startedAs: String = "another account", loggedInAs: String = capturedAccountLogin,
+  items: [String]? = nil, from: String = movedFrom, to: String = movedTo, prompt: String? = "hello",
+  sent: Int64? = nil, launch: Int64 = 1, limitAccount: String? = nil, limitMessage: String? = nil
+) -> Event {
+  var data: [String: JSON] = [
+    "startedAs": .string(startedAs), "loggedInAs": .string(loggedInAs),
+    "items": .array((items ?? accountItems(loggedInAs)).map(JSON.string)), "from": .string(from), "to": .string(to),
+    "prompt": prompt.map(JSON.string) ?? .null, "launch": .number(Double(launch)),
+  ]
+  if let sent { data["sent"] = .number(Double(sent)) }
+  if let limitAccount { data["limitAccount"] = .string(limitAccount) }
+  if let limitMessage { data["limitMessage"] = .string(limitMessage) }
+  return Event(id: id, session: "s1", t: t, kind: "account_dialog", data: .object(data))
+}
+
+/// The `account_closed` event for card `card`. Exit, a stop, or a crash records the launch's prompt. A dialog that
+/// sbd saw leave the screen twice records `left`.
+func accountClosed(_ card: Int64 = 5, prompt: String? = "hello", left: Bool = false, t: Int64 = 6) -> Event {
+  var data: [String: JSON] = ["card": .number(Double(card))]
+  if let prompt { data["prompt"] = .string(prompt) }
+  if left { data["left"] = true }
+  return Event(id: card + 1, session: "s1", t: t, kind: "account_closed", data: .object(data))
+}
+
+/// A launch that stopped at the account dialog: sbd moved the session at t = 0, resumed claude with the prompt at
+/// t = 1, claude reported SessionStart, and sbd read the dialog for that launch.
+func accountLaunch(
+  prompt: String? = "hello", loggedInAs: String = capturedAccountLogin, items: [String]? = nil
+) -> [Event] {
+  [
+    accountMoved(0), event("resumed", 1, ["prompt": prompt.map(JSON.string) ?? .null]),
+    event("SessionStart", 2, ["source": "resume"]),
+    accountDialog(loggedInAs: loggedInAs, items: items, prompt: prompt, launch: 1),
+  ]
+}
+
+/// The card that an `account_dialog` event opens for the login and menu.
+func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = nil) -> Card {
+  facts(accountLaunch(loggedInAs: loggedInAs, items: items)).cards[0]
+}
+
+@Suite struct AccountCards {
+  static let reason = "choose which account continues the session"
+
+  @Test func anAccountDialogOpensAnAccountCard() throws {
+    let card = try #require(facts(accountLaunch()).cards.first)
+
+    #expect(card.id == 5)
+    #expect(card.session == "s1")
+    #expect(card.kind == .account)
+    #expect(card.tool == "account")
+    #expect(card.since == 3)
+    #expect(!card.deferred)
+  }
+
+  @Test func theCardsSummaryIsTheLoginTheDialogShows() {
+    #expect(accountCard().summary == capturedAccountLogin)
+  }
+
+  @Test func theCardKeepsWhatTheDialogShows() throws {
+    let dialog = try #require(accountCard().accountDialog)
+
+    #expect(dialog.startedAs == "another account")
+    #expect(dialog.loggedInAs == capturedAccountLogin)
+    #expect(dialog.items == accountItems())
+  }
+
+  @Test func theCardKeepsTheMovesAccounts() throws {
+    let dialog = try #require(accountCard().accountDialog)
+
+    #expect(dialog.from == movedFrom)
+    #expect(dialog.to == movedTo)
+  }
+
+  @Test func theCardKeepsTheUsageLimitThatStoppedTheLastTurn() throws {
+    let event = accountDialog(limitAccount: movedFrom, limitMessage: "You've hit your weekly limit")
+
+    let dialog = try #require(facts([event]).cards.first?.accountDialog)
+
+    #expect(dialog.limitAccount == movedFrom)
+    #expect(dialog.limitMessage == "You've hit your weekly limit")
+  }
+
+  @Test func aCardWithoutALimitHasNone() throws {
+    let dialog = try #require(accountCard().accountDialog)
+
+    #expect(dialog.limitAccount == nil)
+    #expect(dialog.limitMessage == nil)
+  }
+
+  @Test func theCardLeavesTheLaunchOutOfItsInput() {
+    #expect(accountCard().input["launch"] == nil)
+  }
+
+  @Test(arguments: ["hello", "null", "  42  ", "Say \"hi\"\nthen\tstop", ""])
+  func theCardKeepsTheLaunchPromptExactly(_ prompt: String) {
+    #expect(facts(accountLaunch(prompt: prompt)).cards.first?.input["prompt"] == .string(prompt))
+  }
+
+  /// The prompt goes back to the queue with its own `sent` event, so it keeps the send's details.
+  @Test func theCardKeepsTheIdOfThePromptsSentEvent() {
+    #expect(facts([accountDialog(sent: 4)]).cards.first?.input["sent"] == 4)
+  }
+
+  @Test func onlyAnAccountCardHasAnAccountDialog() {
+    #expect(trustCard().accountDialog == nil)
+    #expect(bashCard("touch x").accountDialog == nil)
+  }
+
+  @Test func theReasonHoldsNoTime() {
+    #expect(accountCard().reason == Self.reason)
+  }
+
+  @Test func anOpenAccountCardNeedsYouWithItsReason() {
+    let verdict = Attention.evaluate(session(), facts(accountLaunch()), now: 4)
+
+    #expect(verdict == Verdict(state: .needsYou, reason: Self.reason))
+  }
+
+  // MARK: One card per launch
+
+  @Test func anAccountDialogOpensOneCard() {
+    let f = facts(accountLaunch() + [accountDialog(id: 8, t: 4)])
+
+    #expect(f.cards.map(\.id) == [5])
+  }
+
+  /// A Change login that returns to the dialog within the same launch opens no second card.
+  @Test func aSecondDialogOfTheSameLaunchOpensNoSecondCard() {
+    let f = facts(accountLaunch() + [accountDialog(id: 8, t: 4, loggedInAs: "other@example.com")])
+
+    #expect(f.cards.filter { $0.kind == .account }.count == 1)
+  }
+
+  // MARK: What leaves it open
+
+  /// SessionStart fires before claude draws the dialog.
+  @Test func sessionStartLeavesTheCard() {
+    let f = facts(accountLaunch() + [event("SessionStart", 4, ["source": "resume"])])
+
+    #expect(f.cards.map(\.kind) == [.account])
+  }
+
+  /// Copy sends SessionEnd while claude keeps running, and the tick closes the card when claude exits.
+  @Test(arguments: turnEnds.filter { $0.kind != "UserPromptSubmit" } + [event("SessionEnd", 4, ["reason": "resume"])])
+  func theCardOutlivesTheTurnsEnds(_ end: Event) {
+    #expect(facts(accountLaunch() + [end]).cards.map(\.kind) == [.account])
+  }
+
+  @Test func theCardOutlivesTheTurn() {
+    #expect(accountCard().outlivesTurn)
+  }
+
+  @Test func aSubagentsPromptLeavesTheCard() {
+    let f = facts(accountLaunch() + [event("UserPromptSubmit", 4, ["prompt": "look", "agent_id": "a1"])])
+
+    #expect(f.cards.map(\.kind) == [.account])
+  }
+
+  @Test func theCardSurvivesARestart() {
+    var replay = SessionReplay.replaying(accountLaunch(), session: session())
+
+    replay.restarted()
+
+    #expect(replay.facts.cards.map(\.kind) == [.account])
+    #expect(replay.facts.cards.first?.hookClosed == false)
+  }
+
+  // MARK: What closes it
+
+  /// Any prompt that claude takes shows that the dialog is gone, sbd's own messages included.
+  @Test(arguments: ["do this instead", peerMessage, LoginResume.message])
+  func aMainPromptRemovesTheCard(_ prompt: String) {
+    let f = facts(accountLaunch() + [event("UserPromptSubmit", 4, ["prompt": .string(prompt)])])
+
+    #expect(f.cards.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func accountClosedRemovesTheCard(_ left: Bool) {
+    #expect(facts(accountLaunch() + [accountClosed(5, left: left)]).cards.isEmpty)
+  }
+
+  @Test func accountClosedForAnotherCardLeavesIt() {
+    #expect(facts(accountLaunch() + [accountClosed(99)]).cards.map(\.id) == [5])
+  }
+
+  /// Exit, a stop, or a crash moves the launch's prompt to the queue, so it is no longer on its way.
+  @Test func accountClosedWithoutLeftClearsThePromptOnItsWay() throws {
+    try #require(facts(accountLaunch()).promptOnItsWaySince != nil)
+
+    #expect(facts(accountLaunch() + [accountClosed(5)]).promptOnItsWaySince == nil)
+  }
+
+  /// A dialog that left the screen was answered in the terminal, and claude may still take the prompt.
+  @Test func accountClosedWithLeftKeepsThePromptOnItsWay() {
+    #expect(facts(accountLaunch() + [accountClosed(5, prompt: nil, left: true)]).promptOnItsWaySince != nil)
+  }
+
+  /// The user chose to stop, so the session reads by its other rules, unlike an exit at the trust dialog.
+  @Test func accountClosedIsNoExitAtTrust() {
+    #expect(!facts(accountLaunch() + [accountClosed(5)]).exitedAtTrust)
+  }
+
+  @Test(arguments: [
+    ["card": 5, "behavior": "deny"] as [String: JSON], ["card": 5, "behavior": "allow"],
+    ["card": 5, "behavior": "deny", "message": "no"], ["card": 5, "behavior": "deny", "interrupted": true],
+  ])
+  func answeringTheCardRemovesItAndLeavesTheTurnAlone(_ answer: [String: JSON]) {
+    let make = tool("Bash", ["command": "make"], id: "m1")
+    let f = facts(
+      [event("UserPromptSubmit", 0, ["prompt": "go"]), event("PreToolUse", 1, make), accountDialog()]
+        + [event("answered", 4, answer)])
+
+    #expect(f.cards.isEmpty)
+    #expect(f.turnRunning)
+    #expect(f.runningTool?.id == "m1")
+  }
+
+  @Test func answeringTheCardLeavesAnOpenPermissionAlone() {
+    let f = facts(
+      permissionTurn() + [accountDialog(id: 7, t: 3)] + [event("answered", 4, ["card": 7, "behavior": "deny"])])
+
+    #expect(f.cards.map(\.id) == [3])
+    #expect(f.openPermission != nil)
+    #expect(f.turnRunning)
+  }
+
+  // MARK: How the rest of sbd sees it
+
+  @Test func anAccountCardIsNotFindable() {
+    let card = accountCard()
+
+    #expect(!card.findable)
+    #expect(!DialogWatch.watches(card))
+  }
+
+  @Test func theAccountCardIsTheStartupDialogCard() {
+    #expect(facts(accountLaunch()).startupDialogCard?.kind == .account)
+  }
+
+  @Test func anAccountCardIsAStartupDialog() {
+    #expect(Card.Kind.account.isStartupDialog)
+  }
+
+  @Test func anAccountCardBlocksAPromptFromSbd() {
+    #expect(PromptGuard.openCard(facts(accountLaunch())) != nil)
+  }
+
+  @Test func anAccountCardBlocksAConversationReset() {
+    #expect(ConversationReset.blocker(waits: [], facts: facts(accountLaunch())) != nil)
+  }
+
+  @Test func anAccountCardOffersNoAutoMode() {
+    #expect(!accountCard().offers(.autoMode))
+  }
+
+  @Test func anAccountCardSurvivesEncoding() throws {
+    let card = accountCard()
+
+    #expect(try JSONCoding.decode(Card.self, from: try JSONCoding.encode(card)) == card)
+  }
+}
+
 @Suite struct AlwaysAllowCards {
   @Test func aPermissionRequestKeepsItsSuggestions() throws {
     let suggestions = try #require(try eventFixture("write-restart")["permission_suggestions"])

@@ -45,6 +45,7 @@ struct CardView: View {
       case .question: questions
       case .send: groupMessage
       case .trust: trust
+      case .account: account
       case .mcp: mcpRequest
       case .script: scriptProposal
       }
@@ -99,6 +100,25 @@ struct CardView: View {
       }
       Text(
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."
+      )
+      .secondaryCaption()
+    }
+  }
+
+  private var account: some View {
+    let dialog = card.accountDialog
+    return VStack(alignment: .leading, spacing: 8) {
+      Text("Claude Code asks which account continues this session").font(.headline)
+      Self.textBox("Logged in as \(card.summary)", maxHeight: 40)
+      HStack {
+        if dialog?.copyItem != nil {
+          Button("Copy and continue") { model.answer(card, behavior: "allow") }
+            .buttonStyle(.borderedProminent)
+        }
+        Button("Exit") { model.answer(card, behavior: "deny") }
+      }
+      Text(
+        "Copy and continue copies the session to this login. Exit stops Claude Code and keeps your message for the next start. To sign in as another account, choose Change login in the terminal."
       )
       .secondaryCaption()
     }

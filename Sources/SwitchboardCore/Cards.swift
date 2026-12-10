@@ -16,10 +16,13 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case mcp
     /// A script schedule that a session proposed, which waits for the user to allow or deny it.
     case script
+    /// Claude Code's dialog that asks which account continues a session that started under another, which shows
+    /// as claude resumes it.
+    case account
 
     /// Whether the card is for a dialog that Claude Code shows as it starts, before it reads any prompt. sbd
     /// answers it by typing into the terminal, and a stop or an exit at the dialog ends the card.
-    public var isStartupDialog: Bool { self == .trust }
+    public var isStartupDialog: Bool { self == .trust || self == .account }
   }
 
   /// The id of the PermissionRequest event that opened the card.
@@ -181,10 +184,10 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// Whether the card stays when its turn ends or its hook goes away: a
   /// deferred question, a group message, an MCP server request, or a script proposal, which only
   /// a decision closes. A trust card stays until claude starts or the trust
-  /// is answered.
+  /// is answered. An account card stays until its dialog leaves.
   public var outlivesTurn: Bool {
     switch kind {
-    case .send, .trust, .mcp, .script: true
+    case .send, .trust, .mcp, .script, .account: true
     case .permission, .question: deferred
     }
   }
@@ -198,6 +201,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .trust: "trust the folder \((summary as NSString).abbreviatingWithTildeInPath)"
     case .mcp: summary
     case .script: "approve a script: \(summary)"
+    case .account: "choose which account continues the session"
     }
   }
 
@@ -210,7 +214,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .permission:
       FileCall(self) != nil
         || tool == "Bash" && input["command"]?.string?.contains(where: { !$0.isWhitespace }) == true
-    case .send, .trust, .mcp, .script: false
+    case .send, .trust, .mcp, .script, .account: false
     }
   }
 
@@ -461,15 +465,22 @@ extension SessionFacts {
     case "trust_dialog":
       trustLaunch = d["launch"]?.int.map(Int64.init)
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
+    case "account_dialog":
+      if accountCard == nil { cards.append(Card(accountDialog: event)) }
+    case "account_closed":
+      // A dialog that left the screen after an answer in the terminal moved no message to the queue.
+      if d["left"]?.bool != true { promptOnItsWaySince = nil }
+      if let card { cards.remove(at: card) }
     case "SessionStart":
+      // The account dialog shows after SessionStart, so its card stays.
       cards.removeAll { $0.kind == .trust }
     case "PostToolUse" where !event.fromSubagent, "PostToolUseFailure" where !event.fromSubagent:
       cards.removeAll { !$0.outlivesTurn && $0.isCall(tool, d["tool_input"]) }
     case "answered":
       guard let card else { return }
       let answered = cards.remove(at: card)
-      // A trust card's deny is Exit, which `trust_closed` records.
-      if answered.kind == .trust { return }
+      // A startup dialog's deny is Exit, which `trust_closed` or `account_closed` records.
+      if answered.kind.isStartupDialog { return }
       closePrompt(answered)
       // Claude Code sends no hook after the Escape that sbd typed.
       if d["interrupted"]?.bool == true {
@@ -506,8 +517,11 @@ extension SessionFacts {
       "Notification" where d["notification_type"]?.string == "idle_prompt":
       cards.removeAll { !$0.outlivesTurn }
     case "UserPromptSubmit":
-      // Only the user's own prompt answers a deferred question.
-      cards.removeAll { !$0.outlivesTurn || (userPrompt && $0.deferred) }
+      // Only the user's own prompt answers a deferred question. A main-session prompt shows that claude got past
+      // the account dialog.
+      cards.removeAll {
+        !$0.outlivesTurn || (userPrompt && $0.deferred) || ($0.kind == .account && !event.fromSubagent)
+      }
     default:
       break
     }

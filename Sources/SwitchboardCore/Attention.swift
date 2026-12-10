@@ -217,6 +217,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The main session's last turn, when it ended in a StopFailure and no prompt or Stop came after it. The box
   /// keeps `SessionFacts` small enough for the server threads' stacks.
   public var turnFailure: Box<TurnFailure>?
+  /// The session's last move to another account. The box keeps `SessionFacts` small enough for the server threads'
+  /// stacks.
+  public var accountMove: Box<AccountMoveFact>?
+  /// The launch whose claude exited or stopped at the account dialog.
+  public var accountDialogExit: Int64?
   /// When sbd tried to continue a turn that stopped on a failed login, within the last hour. A send that failed
   /// counts too.
   public var loginResumes: [Int64] = []
@@ -585,6 +590,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     applyDraftReplies(event)
     applyAutoContinue(event, userPrompt: userPrompt)
     applyTurnFailure(event)
+    applyAccountMove(event)
     applyAcknowledgment(event, promptsBefore: promptsBefore)
     applySnooze(event, before: snoozeBefore, touchedBefore: touchedBefore)
     applyRequest(event, userPrompt: userPrompt, turnEnded: turnEnded)
@@ -886,8 +892,8 @@ public enum Attention {
       return v
     }
     if let ask { return ask }
-    // No wait, PR rule, or held wait may hide a turn that a failed login stopped.
-    if !facts.turnRunning, let v = loginFailureVerdict(facts) { return v }
+    // No wait, PR rule, or held wait may hide a turn that a failed login or a usage limit stopped.
+    if !facts.turnRunning, let v = loginFailureVerdict(facts) ?? usageLimitVerdict(facts) { return v }
     if let v = finishedPR(session, facts, now: now) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }
     var idle = idleRules(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
