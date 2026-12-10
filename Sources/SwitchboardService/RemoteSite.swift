@@ -100,9 +100,9 @@ struct TimedMachine: Machine {
   func signal(_ pid: Int, _ signal: Int32) { base.signal(pid, signal) }
 }
 
-/// A machine of one `scoped` call. Each member first runs the scope's `require`. A `run` throws its error, and
-/// every other member sends nothing and returns what a host that gave no answer returns.
-private struct ScopedMachine: Machine {
+/// A machine whose members first run `require`. When `require` throws, a `run` or a `createFolder` throws its error,
+/// and every other member sends nothing and returns what a host that gave no answer returns.
+struct GatedMachine: Machine {
   let base: any Machine
   let require: @Sendable () throws -> Void
 
@@ -650,7 +650,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     let epoch = try current().facts.epoch
     let check = AnswerCheck()
     let require: @Sendable () throws -> Void = { [self] in try requireAnswered(what, check: check, epoch: epoch) }
-    let machine = ScopedMachine(base: RemoteSite.timed(link, check: check, tap: tap), require: require)
+    let machine = GatedMachine(base: RemoteSite.timed(link, check: check, tap: tap), require: require)
     let result = Result { try body(SiteScope(site: CheckedSite(self, machine: machine), require: require)) }
     try require()
     return try result.get()
