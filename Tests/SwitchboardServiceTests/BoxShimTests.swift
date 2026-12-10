@@ -634,13 +634,7 @@ private let noStdin: [[String]] = [
       defer { close(fd) }
       let request = try b.request(fd)
       let place = try #require(request["args"]?["place"]?.string)
-      let mark = HostPlacement.mark(of: place)
-      let carriers = { () -> [ProcessRow] in
-        let table = ProcessTable.readLocal()
-        return table.all.filter { row in
-          !row.isZombie && (table.command(of: row.pid) ?? "").split(separator: " ").contains { $0 == mark }
-        }
-      }
+      let carriers = { HostPlacement.carriers(of: place, in: ProcessTable.readLocal()) }
 
       let held = carriers()
       try b.answer(fd, cliAnswer(status: 0))

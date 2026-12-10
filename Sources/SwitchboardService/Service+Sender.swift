@@ -42,7 +42,7 @@ extension Service {
   /// and then execs the app fails, because the token from its connect names the program that connected. A client
   /// below exactly one session is that session while its token names a live process. A request of an op in `unplacedOps` is `.unverified`. It throws
   /// when the client runs the app but sbd can't read its parents up to launchd or tmux's panes, so a request from the
-  /// app never runs as Claude's. A request on a host's socket is `hostSender`'s. `ancestors` reads a pid's parents.
+  /// app never runs as Claude's. `hostSender` decides the sender of a request on a host's socket. `ancestors` reads a pid's parents.
   /// It runs off the state queue, because it takes a snapshot.
   func sender(
     of op: String, origin: RequestOrigin, caller: Caller,
@@ -73,16 +73,19 @@ extension Service {
   /// The sender of a request on site `key`'s socket. The client is a `cli` run for the site only when its pid is
   /// that of a run's `sb` and its token from the connect names a live process. Every other client, such as a
   /// process on the host that writes to the forward, is `.unverified`. The run is the session that `HostPlacement`
-  /// finds for its shim in a fresh read of the site's panes and processes. A run that the read doesn't place, or
+  /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run that the read doesn't place, or
   /// whose read fails, is `.unverified`. It runs off the state queue, because it reads the site.
   func hostSender(_ key: SiteKey, _ caller: Caller) -> Sender {
     guard case .client(let pid?, let token?) = caller, let client = hostCLIRunner.client(pid: pid),
       client.site == key, appCode.isLive(token)
     else { return .unverified }
     let found = client.session { place in
-      guard let site = try? remoteSite(key), let snapshot = try? site.readSnapshot(programs: []) else { return nil }
-      let ids = queue.sync { entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id) }
-      return HostPlacement.session(place: place, in: snapshot, sessions: ids)
+      guard let read = try? readSnapshot(onSite: key) else { return nil }
+      let ids = queue.sync {
+        install(read, onSite: key)
+        return entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id)
+      }
+      return HostPlacement.session(place: place, in: read, sessions: ids)
     }
     return found.map(Sender.session) ?? .unverified
   }

@@ -25,7 +25,6 @@ enum BoxShim {
     import os
     import re
     import socket
-    import subprocess
     import sys
     import time
 
@@ -210,12 +209,17 @@ enum BoxShim {
 
 
     def start_holder():
-        """Starts a child that runs until its stdin closes, and returns it with the request's place, or Nones.
+        """Starts a child that runs until its stdin closes, and returns it with the request's place.
+
+        It returns (None, None) when the child can't start.
 
         The child's argv holds the SHA-256 of the place. Every process on the host can read that argv, but only this
         shim knows the place. sbd finds the child by the hash and places the request in the session whose pane the
         child runs below.
         """
+        # Only cli starts a child. A hook runs on each tool call and skips this import.
+        import subprocess
+
         place = os.urandom(16).hex()
         mark = "sb-place-" + hashlib.sha256(place.encode("ascii")).hexdigest()
         try:
