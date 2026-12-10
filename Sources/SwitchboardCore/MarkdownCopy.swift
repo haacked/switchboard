@@ -11,10 +11,12 @@ public enum MarkdownCopy {
   public static func html(_ markdown: String) -> String {
     let body =
       MarkdownBlock.withDocument(markdown) { document in
-        replaceHTML(in: document)
+        // This runs before `replaceHTML`, because it frees text nodes and `unlinked` holds text nodes.
         cmark_consolidate_text_nodes(document)
-        linkReferences(in: document)
+        let unlinked = replaceHTML(in: document)
+        linkReferences(in: document, except: unlinked)
         replaceImages(in: document)
+        labelEmptyLinks(in: document)
         return render(cmark_render_html(document, CMARK_OPT_HARDBREAKS, nil))
       } ?? ""
     return #"<html><head><meta charset="utf-8"></head><body>"# + "\n" + body + "</body></html>"
@@ -33,107 +35,233 @@ public enum MarkdownCopy {
   }
 
   /// Links each owner/repo#N reference that `GitHubRef` finds, as the app's Markdown view links it. A bare `#N`
-  /// names no repository here, so it stays text.
-  private static func linkReferences(in document: Node) {
-    for node in nodes(in: document, ofType: CMARK_NODE_TEXT) where !isInLink(node) {
-      let scalars = Array(MarkdownBlock.string(cmark_node_get_literal(node)).unicodeScalars)
-      let references = GitHubRef.spans(in: 0..<scalars.count, scalars, repo: nil).compactMap {
+  /// names no repository here, so it stays text. The boundary rules read the text on each side of a reference
+  /// even when that text sits in another node of the same block. Text in `unlinked` gets no link.
+  private static func linkReferences(in document: Node, except unlinked: Set<Node>) {
+    var scalars: [Unicode.Scalar] = []
+    var texts: [(node: Node, range: Range<Int>)] = []
+    for node in nodes(in: document, ofType: nil) {
+      guard isInline(node) else {
+        scalars.append("\n")
+        continue
+      }
+      let type = cmark_node_get_type(node)
+      let start = scalars.count
+      if type == CMARK_NODE_SOFTBREAK || type == CMARK_NODE_LINEBREAK {
+        scalars.append("\n")
+      } else {
+        scalars.append(contentsOf: MarkdownBlock.string(cmark_node_get_literal(node)).unicodeScalars)
+      }
+      if type == CMARK_NODE_TEXT, !isInLink(node), !unlinked.contains(node) {
+        texts.append((node, start..<scalars.count))
+      }
+    }
+    for (node, range) in texts {
+      let references = GitHubRef.spans(in: range, scalars, repo: nil).compactMap {
         span -> (Range<Int>, GitHubRef)? in
         guard !span.isURL, case .reference(let ref)? = span.mention else { return nil }
         return (span.range, ref)
       }
       guard !references.isEmpty else { continue }
       func slice(_ range: Range<Int>) -> Node? { text(String(String.UnicodeScalarView(scalars[range]))) }
-      var rest = 0
-      for (range, ref) in references {
-        if rest < range.lowerBound { insert(slice(rest..<range.lowerBound), before: node) }
+      var rest = range.lowerBound
+      for (span, ref) in references {
+        if rest < span.lowerBound { insert(slice(rest..<span.lowerBound), before: node) }
         let link = cmark_node_new(CMARK_NODE_LINK)
         cmark_node_set_url(link, ref.url.absoluteString)
-        cmark_node_append_child(link, slice(range))
-        if !insert(link, before: node) { insert(slice(range), before: node) }
-        rest = range.upperBound
+        cmark_node_append_child(link, slice(span))
+        if !insert(link, before: node) { insert(slice(span), before: node) }
+        rest = span.upperBound
       }
-      cmark_node_set_literal(node, String(String.UnicodeScalarView(scalars[rest...])))
+      cmark_node_set_literal(node, String(String.UnicodeScalarView(scalars[rest..<range.upperBound])))
     }
   }
 
   /// Replaces each image with a link to its source that shows its alt text. An image inside a link becomes its
-  /// alt text, because a link inside a link is not valid HTML.
+  /// alt text, because a link inside a link is not valid HTML. A link in the alt text becomes its text for the
+  /// same reason.
   private static func replaceImages(in document: Node) {
     for image in nodes(in: document, ofType: CMARK_NODE_IMAGE) {
+      for link in nodes(in: image, ofType: CMARK_NODE_LINK) { unwrap(link) }
       var link: Node?
       if !isInLink(image), let new = cmark_node_new(CMARK_NODE_LINK) {
         cmark_node_set_url(new, cmark_node_get_url(image))
         cmark_node_set_title(new, cmark_node_get_title(image))
         if insert(new, before: image) { link = new }
       }
-      while let child = cmark_node_first_child(image) {
-        let moved =
-          if let link { cmark_node_append_child(link, child) } else { cmark_node_insert_before(image, child) }
-        // Freeing a child that does not fit unlinks it, so the loop always ends.
-        if moved != 1 { cmark_node_free(child) }
-      }
-      cmark_node_free(image)
+      unwrap(image, into: link)
+    }
+  }
+
+  /// Moves the node's children into `parent`, or to the node's own place when `parent` is nil, and frees the node.
+  private static func unwrap(_ node: Node, into parent: Node? = nil) {
+    while let child = cmark_node_first_child(node) {
+      let moved =
+        if let parent { cmark_node_append_child(parent, child) } else { cmark_node_insert_before(node, child) }
+      // Freeing a child that does not fit unlinks it, so the loop always ends.
+      if moved != 1 { cmark_node_free(child) }
+    }
+    cmark_node_free(node)
+  }
+
+  /// Gives a link without text its URL as text, because an anchor without text disappears from a rich-text paste.
+  private static func labelEmptyLinks(in document: Node) {
+    for link in nodes(in: document, ofType: CMARK_NODE_LINK) where label(link).isEmpty {
+      let url = MarkdownBlock.string(cmark_node_get_url(link))
+      if !url.isEmpty, let shown = text(url), cmark_node_append_child(link, shown) != 1 { cmark_node_free(shown) }
     }
   }
 
   /// Replaces raw HTML with its text, so that neither renderer drops the text. A tag that HTML defines drops out.
-  /// A comment drops out. A break or block tag becomes a line break. An unknown tag, such as the `<T>` in
-  /// `Array<T>`, stays as text. An HTML block becomes a paragraph.
-  private static func replaceHTML(in document: Node) {
+  /// A comment drops out. A break or block tag becomes a line break, or a space where a line break does not fit.
+  /// An `<img>` becomes its alt text. An unknown tag, such as the `<T>` in `Array<T>`, stays as text. An HTML
+  /// block becomes paragraphs, and its `<pre>` text becomes a code block. Returns the text nodes inside a raw
+  /// `<a>` or code tag, which the app's view never links to an issue.
+  @discardableResult
+  private static func replaceHTML(in document: Node) -> Set<Node> {
+    var unlinked: Set<Node> = []
+    var reader = RawHTML()
     for node in nodes(in: document, ofType: nil) {
       let type = cmark_node_get_type(node)
+      // cmark-gfm gives each inline tag as its own node, so one reader counts the open tags of a block.
+      if !isInline(node) { reader = RawHTML() }
+      if type == CMARK_NODE_TEXT, !reader.linkable { unlinked.insert(node) }
       guard type == CMARK_NODE_HTML_INLINE || type == CMARK_NODE_HTML_BLOCK else { continue }
-      var lines = shownLines(MarkdownBlock.string(cmark_node_get_literal(node)))
-      if type == CMARK_NODE_HTML_BLOCK {
-        lines = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if !lines.isEmpty, let paragraph = cmark_node_new(CMARK_NODE_PARAGRAPH) {
-          appendLines(lines) { line in
-            if let line, cmark_node_append_child(paragraph, line) != 1 { cmark_node_free(line) }
+      let isBlock = type == CMARK_NODE_HTML_BLOCK
+      var paragraph: Node?
+      var breakPending = false
+      for part in reader.parts(MarkdownBlock.string(cmark_node_get_literal(node))) {
+        guard case .text(var string, let linkable, let preformatted) = part else {
+          if isBlock {
+            breakPending = paragraph != nil
+          } else if !insert(cmark_node_new(CMARK_NODE_LINEBREAK), before: node) {
+            insert(text(" "), before: node)
           }
-          insert(paragraph, before: node)
+          continue
         }
-      } else {
-        appendLines(lines) { _ = insert($0, before: node) }
+        if isBlock, preformatted {
+          if string.hasPrefix("\n") { string.removeFirst() }
+          if !string.hasSuffix("\n") { string += "\n" }
+          let code = cmark_node_new(CMARK_NODE_CODE_BLOCK)
+          cmark_node_set_literal(code, string)
+          insert(code, before: node)
+          paragraph = nil
+          breakPending = false
+          continue
+        }
+        guard let new = text(string) else { continue }
+        if isBlock {
+          if paragraph == nil, let block = cmark_node_new(CMARK_NODE_PARAGRAPH), insert(block, before: node) {
+            paragraph = block
+          }
+          if breakPending { cmark_node_append_child(paragraph, cmark_node_new(CMARK_NODE_LINEBREAK)) }
+          breakPending = false
+          guard cmark_node_append_child(paragraph, new) == 1 else {
+            cmark_node_free(new)
+            continue
+          }
+        } else if cmark_node_insert_before(node, new) != 1 {
+          cmark_node_free(new)
+          continue
+        }
+        if !linkable { unlinked.insert(new) }
       }
       cmark_node_free(node)
     }
+    return unlinked
   }
 
-  /// The text that raw HTML shows, split at its line breaks.
-  private static func shownLines(_ html: String) -> [String] {
-    var shown = ""
-    for token in HTML.tokens(html) {
-      switch token {
-      case .text(let value): shown += HTML.collapsed(HTML.decode(value))
-      case .literal(let value): shown += value
-      case .tag(let tag) where HTML.breaks.contains(tag.name) || HTML.blocks.contains(tag.name): shown += "\n"
-      case .tag: break
-      }
+  /// Reads the text that raw HTML shows, one node's HTML at a time.
+  private struct RawHTML {
+    enum Part {
+      case text(String, linkable: Bool, preformatted: Bool)
+      case lineBreak
     }
-    return shown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-  }
 
-  /// Adds a text node for each non-empty line, with a line break between lines. `add` frees a node that it
-  /// cannot place.
-  private static func appendLines(_ lines: [String], _ add: (Node?) -> Void) {
-    for (index, line) in lines.enumerated() {
-      if index > 0 { add(cmark_node_new(CMARK_NODE_LINEBREAK)) }
-      if !line.isEmpty { add(text(line)) }
+    private var unlinked = 0
+    private var preformatted = 0
+
+    /// Whether the text that follows sits outside every open `<a>` and code tag.
+    var linkable: Bool { unlinked == 0 }
+
+    /// The text and line breaks of `html`. Text outside `<pre>` has no space at either end of a line.
+    mutating func parts(_ html: String) -> [Part] {
+      var parts: [Part] = []
+      for token in HTML.tokens(html) {
+        switch token {
+        case .text(let value):
+          let value = HTML.decode(value)
+          add(preformatted > 0 ? value : HTML.collapsed(value), to: &parts)
+        case .literal(let value):
+          add(value, to: &parts)
+        case .tag(let tag):
+          if !tag.selfClosing {
+            let change = tag.closing ? -1 : 1
+            if tag.name == "pre" { preformatted = max(0, preformatted + change) }
+            if tag.name == "a" || HTML.styles[tag.name] == .code { unlinked = max(0, unlinked + change) }
+          }
+          if tag.name == "img" {
+            add(tag.attributes["alt"] ?? "", to: &parts)
+          } else if HTML.breaks.contains(tag.name) || HTML.blocks.contains(tag.name) {
+            if preformatted > 0 {
+              if tag.name != "pre" { add("\n", to: &parts) }
+            } else {
+              Self.endLine(&parts)
+              parts.append(.lineBreak)
+            }
+          }
+        }
+      }
+      Self.endLine(&parts)
+      return parts
+    }
+
+    private func add(_ string: String, to parts: inout [Part]) {
+      var string = string
+      if preformatted > 0 {
+        if case .text(let before, _, true)? = parts.last {
+          parts[parts.count - 1] = .text(before + string, linkable: linkable, preformatted: true)
+          return
+        }
+      } else if string.hasPrefix(" ") {
+        switch parts.last {
+        case .text(let before, _, _)? where !before.hasSuffix(" "): break
+        default: string.removeFirst()
+        }
+      }
+      if !string.isEmpty { parts.append(.text(string, linkable: linkable, preformatted: preformatted > 0)) }
+    }
+
+    /// Removes the space that ends a line.
+    private static func endLine(_ parts: inout [Part]) {
+      guard case .text(var string, let linkable, false)? = parts.last, string.hasSuffix(" ") else { return }
+      string.removeLast()
+      parts.removeLast()
+      if !string.isEmpty { parts.append(.text(string, linkable: linkable, preformatted: false)) }
     }
   }
 
   private static func appendURLs(in document: Node) {
     for node in nodes(in: document, ofType: nil) {
       let type = cmark_node_get_type(node)
-      guard type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE else { continue }
+      // An image in a link, or a link in an image's alt text, is text of the outer link.
+      guard type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE, !isInLink(node) else { continue }
       let url = MarkdownBlock.string(cmark_node_get_url(node))
-      let label = nodes(in: node, ofType: nil).map { MarkdownBlock.string(cmark_node_get_literal($0)) }.joined()
+      let label = label(node)
       // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
-      guard !url.isEmpty, url != label, url != "mailto:" + label, url != "http://" + label else { continue }
-      insert(text(" (\(url))"), after: node)
+      let autolinked =
+        (label.hasPrefix("www.") && url == "http://" + label) || (label.contains("@") && url == "mailto:" + label)
+      guard !url.isEmpty, url != label, !autolinked else { continue }
+      insert(text(label.isEmpty ? url : " (\(url))"), after: node)
     }
   }
+
+  private static func label(_ node: Node) -> String {
+    nodes(in: node, ofType: nil).map { MarkdownBlock.string(cmark_node_get_literal($0)) }.joined()
+  }
+
+  /// cmark-gfm sets this bit in the type of every inline node.
+  private static func isInline(_ node: Node) -> Bool { cmark_node_get_type(node).rawValue & 0x4000 != 0 }
 
   /// The nodes under `root` of `type`, or every node when `type` is nil, collected before a caller changes the tree.
   private static func nodes(in root: Node, ofType type: cmark_node_type?) -> [Node] {

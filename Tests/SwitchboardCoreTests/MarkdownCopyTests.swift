@@ -151,11 +151,39 @@ private func count(of fragment: String, in text: String) -> Int {
     #expect(body(markdown).contains(fragment))
   }
 
-  /// A table cell cannot hold a line break, so a `<br>` in one drops out and the cell's text stays.
-  @Test func dropsALineBreakTagThatATableCellCannotHold() {
-    let html = body("| a |\n| - |\n| x<br>y |")
+  /// A table cell cannot hold a line break, so a `<br>` in one becomes a space.
+  @Test func separatesTheLinesOfATableCellWithASpace() {
+    let markdown = "| States |\n| --- |\n| Closed<br>Open |"
 
-    #expect(html.contains("<td>xy</td>"))
+    #expect(body(markdown).contains("<td>Closed Open</td>"))
+    #expect(MarkdownCopy.plainText(markdown).contains("Closed Open"))
+  }
+
+  @Test(arguments: [
+    "<pre>\nline1\n    indented\n</pre>",
+    "<pre><code>line1\n    indented</code></pre>",
+    "> <pre>\n> line1\n>     indented\n> </pre>",
+  ])
+  func keepsTheLinesOfPreformattedHTML(_ markdown: String) {
+    #expect(body(markdown).contains("<pre><code>line1\n    indented\n</code></pre>"))
+    #expect(MarkdownCopy.plainText(markdown) == "line1\n    indented")
+  }
+
+  @Test func keepsTheTextAroundPreformattedHTML() {
+    let markdown = "<div>before<pre>a\n  b</pre>after</div>"
+
+    #expect(body(markdown).contains("<p>before</p>\n<pre><code>a\n  b\n</code></pre>\n<p>after</p>"))
+    #expect(MarkdownCopy.plainText(markdown) == "before\n\na\n  b\n\nafter")
+  }
+
+  @Test(arguments: [
+    ("<img alt=\"logo\" src=\"https://example.org/logo.png\">", "logo"),
+    ("see <img alt=\"logo\" src=\"https://example.org/logo.png\"> here", "see logo here"),
+    ("<p>see <img src=\"https://example.org/logo.png\" alt='the logo'></p>", "see the logo"),
+  ])
+  func showsARawHTMLImageAsItsAltText(_ markdown: String, _ text: String) {
+    #expect(body(markdown).contains("<p>\(text)</p>"))
+    #expect(MarkdownCopy.plainText(markdown) == text)
   }
 
   /// cmark's safe mode drops a link destination with a scheme that runs code.
@@ -166,6 +194,25 @@ private func count(of fragment: String, in text: String) -> Int {
   @Test func rendersAnImageAsALinkToItsSource() {
     #expect(
       body("![alt text](https://example.com/a.png)").contains(#"<a href="https://example.com/a.png">alt text</a>"#))
+  }
+
+  /// An anchor without text disappears from a rich-text paste, so the URL is the text.
+  @Test(arguments: [
+    ("![](https://example.org/chart.png)", "https://example.org/chart.png"),
+    ("[![](https://example.org/b.svg)](https://example.org)", "https://example.org"),
+    ("[](https://example.org/page)", "https://example.org/page"),
+  ])
+  func showsALinkWithoutTextAsItsURL(_ markdown: String, _ url: String) {
+    #expect(body(markdown).contains(#"<a href="\#(url)">\#(url)</a>"#))
+    #expect(MarkdownCopy.plainText(markdown) == url)
+  }
+
+  /// A link in an image's alt text becomes its text, so the image's link is the only link.
+  @Test func rendersALinkInAltTextAsItsText() {
+    let html = body("![see [docs](https://example.org/docs) here](https://example.org/chart.png)")
+
+    #expect(html.contains(#"<a href="https://example.org/chart.png">see docs here</a>"#))
+    #expect(!html.contains("example.org/docs"))
   }
 
   /// A link cannot hold a link, so an image inside one becomes its alt text.
@@ -290,6 +337,48 @@ private func count(of fragment: String, in text: String) -> Int {
     #expect(!html.contains("/issues/"))
   }
 
+  /// The boundary rules read the text of the neighboring span, as the app's Markdown view reads it.
+  @Test(arguments: [
+    "Use **o/r#12**3",
+    "x**o/r#12**",
+    "**o/r#12**`3`",
+    "a/*o/r#12*",
+    "o/r#12<b>3</b>",
+  ])
+  func doesNotLinkAPartOfATokenThatContinuesInTheNextSpan(_ markdown: String) {
+    #expect(!body(markdown).contains("<a "))
+  }
+
+  @Test(arguments: [
+    "See <a href=\"https://example.org\">o/r#12</a>.",
+    "<code>o/r#12</code>",
+    "see <kbd>o/r#12</kbd> now",
+    "<a href=\"https://example.org\">see **o/r#12** now</a>",
+    "| a |\n| - |\n| <code>o/r#12</code> |",
+    "<p>See <a href=\"https://example.org\">o/r#12</a>.</p>",
+    "<div>\n<code>o/r#12</code>\n</div>",
+    "<pre>o/r#12</pre>",
+  ])
+  func doesNotLinkAReferenceInARawHTMLLinkOrCode(_ markdown: String) {
+    let html = body(markdown)
+
+    #expect(html.contains("o/r#12"))
+    #expect(!html.contains("<a "))
+  }
+
+  @Test(arguments: [
+    "<a href=\"https://example.org\">docs</a> and o/r#13",
+    "<code>x</code> o/r#13",
+    "<p><a href=\"https://example.org\">o/r#12</a> and o/r#13</p>",
+    "<a href=\"https://example.org\">unclosed\n\no/r#13",
+  ])
+  func linksAReferenceAfterARawHTMLLinkOrCode(_ markdown: String) {
+    let html = body(markdown)
+
+    #expect(html.contains(reference("o", "r", 13)))
+    #expect(count(of: "<a ", in: html) == 1)
+  }
+
   @Test(arguments: ["Fixes #123", "#123", "see #123."])
   func doesNotLinkABareNumber(_ markdown: String) {
     #expect(!body(markdown).contains("<a "))
@@ -343,6 +432,14 @@ private func count(of fragment: String, in text: String) -> Int {
     (#"\*not emphasis\*"#, "*not emphasis*"),
     ("Could someone review #1?", "Could someone review #1?"),
     ("![a chart](https://example.com/c.png)", "a chart (https://example.com/c.png)"),
+    ("[![badge](https://example.com/b.svg)](https://example.com)", "badge (https://example.com)"),
+    (
+      "![see [docs](https://example.org/docs) here](https://example.org/chart.png)",
+      "see docs here (https://example.org/chart.png)"
+    ),
+    ("[build](http://build)", "build (http://build)"),
+    ("[me](mailto:me)", "me (mailto:me)"),
+    ("[www.example.com](http://www.example.com)", "www.example.com"),
     ("Use Array<T> here", "Use Array<T> here"),
     ("some <b>bold</b> text<!-- note -->", "some bold text"),
   ])

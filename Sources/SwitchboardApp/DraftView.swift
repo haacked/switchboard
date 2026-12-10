@@ -10,10 +10,13 @@ enum DraftCopy {
   /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`.
   static func copy(_ markdown: String, to pasteboard: NSPasteboard = .general) {
     let html = MarkdownCopy.html(markdown)
+    // The HTML import takes time, so the pasteboard gets the three types in one write after it.
+    let item = NSPasteboardItem()
+    item.setString(html, forType: .html)
+    if let rtf = rtf(fromHTML: html) { item.setData(rtf, forType: .rtf) }
+    item.setString(MarkdownCopy.plainText(markdown), forType: .string)
     pasteboard.clearContents()
-    pasteboard.setString(html, forType: .html)
-    if let rtf = rtf(fromHTML: html) { pasteboard.setData(rtf, forType: .rtf) }
-    pasteboard.setString(MarkdownCopy.plainText(markdown), forType: .string)
+    pasteboard.writeObjects([item])
   }
 
   /// Writes the text as written, as plain text only. Code and session links copy this way, because a person

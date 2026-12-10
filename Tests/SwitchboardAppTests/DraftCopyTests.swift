@@ -132,6 +132,14 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
     ("see https://example.com/x now", RichLink(text: "https://example.com/x", url: "https://example.com/x")),
     ("[t](https://example.com/?a=1&b=2)", RichLink(text: "t", url: "https://example.com/?a=1&b=2")),
     ("![a chart](https://example.com/chart.png)", RichLink(text: "a chart", url: "https://example.com/chart.png")),
+    (
+      "![](https://example.com/chart.png)",
+      RichLink(text: "https://example.com/chart.png", url: "https://example.com/chart.png")
+    ),
+    (
+      "![[docs](https://example.com/docs)](https://example.com/chart.png)",
+      RichLink(text: "docs", url: "https://example.com/chart.png")
+    ),
   ])
   func writesTheLinksAsRTFHyperlinks(_ markdown: String, _ link: RichLink) {
     withPasteboard { board in
