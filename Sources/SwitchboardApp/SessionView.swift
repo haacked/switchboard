@@ -9,8 +9,8 @@ final class SessionViewState: ObservableObject {
   @Published var removal: TodoDeletion?
   /// Changes each time the shell pane attaches again, which makes SwiftUI create a new terminal.
   @Published var shellAttach = 0
-  /// Changes when the Claude pane of a session on a host loses its ssh connection, so the view asks sbd for the
-  /// terminals again.
+  /// Changes when the ssh of the Claude pane of a session on a host exits. The view then asks sbd for the terminals
+  /// again, and SwiftUI creates a new Claude terminal.
   @Published var terminalRetry = 0
   /// False while the view is too narrow to hold the side panel beside the terminals.
   @Published var sidePanelFits = true
@@ -19,11 +19,21 @@ final class SessionViewState: ObservableObject {
 }
 
 /// What the session view's terminal task runs again for: another session, the link to its host coming up or going
-/// down, or a lost ssh connection.
-private struct TerminalOpen: Hashable {
+/// down, claude starting or stopping on a host, or a lost ssh connection.
+struct TerminalOpen: Hashable {
   var session: String
   var linkUp: Bool
+  /// Whether claude runs in a session on a host. sbd refuses the terminals of a session on a perSession host while
+  /// it checks out the branch, with the link already connected, and claude starts once the checkout ends.
+  var started: Bool
   var retry: Int
+
+  init(_ session: SessionSummary, retry: Int) {
+    self.session = session.id
+    linkUp = session.linkUp
+    started = session.host != nil && session.live
+    self.retry = retry
+  }
 }
 
 /// One session of any kind: its state and actions, and the Claude terminal and the shell side by side. The user
@@ -101,7 +111,7 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
-    .task(id: TerminalOpen(session: session.id, linkUp: session.linkUp, retry: ui.terminalRetry)) {
+    .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
       // `open` refuses a session whose folder cleanup removed.
       if session.hasTerminals {
         await connection.connect(
@@ -169,6 +179,7 @@ struct SessionView: View {
           acceptsDrops: session.live
         )
       }
+      .id(ui.terminalRetry)
       .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)
       if session.shellClosed != true {
         VStack(spacing: 0) {
@@ -230,7 +241,8 @@ struct SessionView: View {
 
   /// The ssh of a host's Claude pane exits when the link's connection drops. The link can connect again between two
   /// refreshes of the summary, which then never shows it down, so the view asks sbd for the terminals again. Their
-  /// route names the link's connection, so only a new connection makes new panes.
+  /// route names the link's connection, so a new connection makes new panes. The ssh can also exit while the
+  /// connection stays, and sbd then answers with the same terminals, so the Claude pane attaches again either way.
   private func reattachRemote() {
     let id = session.id
     // While the link is down, the change of `linkUp` runs the task again once it connects. An open now could start

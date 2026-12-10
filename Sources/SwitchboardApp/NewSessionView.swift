@@ -102,10 +102,20 @@ struct NewSessionView: View {
       return repos.sorted { $0.key < $1.key }.map { (name: $0.key, path: $0.value) }
     }
 
-    /// The checkout that Start sends: the one the user picked, else the host's first.
+    /// The checkout that the sheet selects: the one the user picked, else the one of the repository that the
+    /// request names, else the host's first. A named repository that the host has no checkout of selects none, so
+    /// Start waits for the user's pick.
     func hostCheckout(_ hosts: [HostStatus]) -> String? {
       let repos = hostRepos(hosts)
-      return repos.first { $0.path == hostRepo }?.path ?? repos.first?.path
+      if let picked = repos.first(where: { $0.path == hostRepo }) { return picked.path }
+      if let repoName { return repos.first { Dependencies.sameRepo($0.name, repoName) }?.path }
+      return repos.first?.path
+    }
+
+    /// A shared host's checkout as sbd's `new` takes it: absolute, or below `~`. `sb spawn` resolves a relative
+    /// `repos` folder in the host's home, so this puts it below `~`.
+    static func hostFolder(_ checkout: String) -> String {
+      checkout.hasPrefix("/") || checkout.hasPrefix("~") ? checkout : "~/\(checkout)"
     }
 
     /// Whether the chosen host gives each session its own devbox, whose name comes from the branch.
@@ -123,6 +133,9 @@ struct NewSessionView: View {
           "This project runs its sessions under the Codex account \(Account.name(ofFolder: folder)), and a session on \(host) runs Claude. Pick another project."
       }
       if hostRepos(hosts).isEmpty { return "\(host) names no repos. Add its checkouts under repos in config.json." }
+      if let repoName, hostCheckout(hosts) == nil {
+        return "\(host) has no checkout of \(repoName). Pick a repository."
+      }
       if perSession(hosts) && branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return "\(host) gives each session its own devbox, named from the branch, so enter a branch."
       }
@@ -156,8 +169,9 @@ struct NewSessionView: View {
     /// account, because sbd refuses one that differs from the group's.
     ///
     /// A session on a host gets no account, because it runs under the host's Claude login. On a perSession host it
-    /// runs in its own devbox's checkout on the branch, so it gets no worktree. A session on this Mac whose parent
-    /// runs on a host names this Mac, because sbd refuses a request from this Mac that names no host there.
+    /// runs in its own devbox's checkout on the branch, so it gets no worktree, and sbd takes its folder only as
+    /// the host's `repos` type it. A session on this Mac whose parent runs on a host names this Mac, because sbd
+    /// refuses a request from this Mac that names no host there.
     func request(
       worktree: Bool, groups: [GroupSummary], hosts: [HostStatus] = [], accounts: [AccountInfo] = []
     ) -> NewSession? {
@@ -173,8 +187,8 @@ struct NewSessionView: View {
         guard hostRefusal(hosts, accounts: accounts, groups: groups) == nil, let checkout = hostCheckout(hosts) else {
           return nil
         }
-        path = checkout
         onOwnBox = perSession(hosts)
+        path = onOwnBox ? checkout : Self.hostFolder(checkout)
         sessionHost = host
       } else {
         guard let repo else { return nil }
@@ -198,6 +212,10 @@ struct NewSessionView: View {
   @StateObject private var form: Form
   /// This sheet's toggle. A request that names a branch starts with it on and leaves the saved choice alone.
   @State private var worktree: Bool
+  /// True from Start on a host until sbd answers.
+  @State private var starting = false
+  /// True once sbd refused this sheet's Start on a host.
+  @State private var startRefused = false
 
   init(request: NewSessionRequest) {
     _form = StateObject(wrappedValue: Form(request: request))
@@ -265,6 +283,9 @@ struct NewSessionView: View {
         if let hostRefusal = form.hostRefusal(hosts, accounts: model.accounts, groups: model.groups) {
           Text(hostRefusal).secondaryCaption()
         }
+        if startRefused, let error = model.actionError {
+          Text(error).secondaryCaption().textSelection(.enabled)
+        }
         if form.manualMode {
           Text("Starts in manual mode, because someone outside your team wrote the issue.")
             .secondaryCaption()
@@ -283,12 +304,24 @@ struct NewSessionView: View {
           .keyboardShortcut(.cancelAction)
         let request = form.request(
           worktree: worktree, groups: model.groups, hosts: hosts, accounts: model.accounts)
+        if starting { ProgressView().controlSize(.small) }
         Button("Start") {
-          if let request { model.create(request) }
-          dismiss()
+          guard let request, SessionHost.namesRemote(request.host) else {
+            if let request { model.create(request) }
+            dismiss()
+            return
+          }
+          // sbd refuses a session on a stopped box while it starts the box, so the sheet keeps the form for the
+          // next Start.
+          starting = true
+          model.create(request) { made in
+            starting = false
+            startRefused = !made
+            if made { dismiss() }
+          }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(request == nil || planModeRefusal != nil)
+        .disabled(request == nil || planModeRefusal != nil || starting)
         .clickAnchor("new-session-start")
       }
     }

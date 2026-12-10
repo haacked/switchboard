@@ -27,6 +27,24 @@ import Testing
     #expect(SessionView.reconnectNote(s) == nil)
   }
 
+  /// sbd refuses the terminals of a session on a perSession host while it checks out the branch, with the link
+  /// already connected. The connection gives up after 10 tries, and claude starts later.
+  @Test func theTerminalTaskRunsAgainWhenClaudeStartsOnAHost() {
+    var waiting = Self.onHost(.connected)
+    waiting.live = false
+    var started = waiting
+    started.live = true
+
+    #expect(TerminalOpen(waiting, retry: 0) != TerminalOpen(started, retry: 0))
+  }
+
+  @Test func theTerminalTaskOfASessionOnThisMacIgnoresClaudeStarting() {
+    var stopped = needsItem("a")
+    stopped.live = false
+
+    #expect(TerminalOpen(stopped, retry: 0) == TerminalOpen(needsItem("a"), retry: 0))
+  }
+
   /// A perSession session has no link before its box runs, which counts as down.
   @Test(arguments: [LinkState.connecting, .unreachable, .disconnected, nil])
   func aHostWhoseLinkIsDownCrossesTheCloudOutAndWaitsToReattach(_ link: LinkState?) throws {

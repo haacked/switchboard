@@ -58,11 +58,15 @@ struct TerminalPane: NSViewRepresentable {
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
     view.showCopyButtons(nil)
     view.stopWakeMonitor()
+    coordinator.removed = true
     view.terminal.terminate()
   }
 
   final class Coordinator: NSObject, LocalProcessTerminalViewDelegate {
     let onExit: (() -> Void)?
+    /// True once SwiftUI removed the pane, which ends the pane's process. `onExit` is for a process that ended on
+    /// its own, and an owner that attaches again on each exit would otherwise attach without end.
+    var removed = false
 
     init(onExit: (() -> Void)?) { self.onExit = onExit }
 
@@ -71,6 +75,7 @@ struct TerminalPane: NSViewRepresentable {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func processTerminated(source: TerminalView, exitCode: Int32?) {
       DispatchQueue.main.async {
+        if self.removed { return }
         source.feed(text: "\r\n[detached from Switchboard's terminal]\r\n")
         self.onExit?()
       }

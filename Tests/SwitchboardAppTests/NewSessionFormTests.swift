@@ -359,6 +359,48 @@ import Testing
     #expect(request.account == nil)
   }
 
+  /// The request carries the issue, so the host's first checkout would start the issue's session in another
+  /// repository.
+  @Test func aHostStartsInTheCheckoutOfTheRepositoryThatTheRequestNames() throws {
+    let form = NewSessionView.Form(request: NewSessionRequest(repo: "PostHog/posthog", branch: "haacked/42"))
+    form.host = "devbox"
+
+    #expect(try #require(form.request(worktree: true, groups: [], hosts: Self.hosts)).path == "~/posthog")
+  }
+
+  @Test func aHostWithoutACheckoutOfTheNamedRepositoryWaitsForTheUsersPick() throws {
+    let form = NewSessionView.Form(request: NewSessionRequest(repo: "Acme/Ledger"))
+    form.host = "devbox"
+
+    #expect(form.request(worktree: false, groups: [], hosts: Self.hosts) == nil)
+    #expect(form.hostRefusal(Self.hosts)?.contains("Acme/Ledger") == true)
+
+    form.hostRepo = "~/charts"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).path == "~/charts")
+    #expect(form.hostRefusal(Self.hosts) == nil)
+  }
+
+  /// `sb spawn` resolves a relative `repos` folder in the host's home, and sbd's `new` refuses a folder on a shared
+  /// host that is neither absolute nor below `~`.
+  @Test func aSharedHostSendsARelativeCheckoutBelowTheHostsHome() throws {
+    let mini = HostStatus(name: "mini", kind: "ssh", layout: "shared", repos: ["Acme/Ledger": "src/ledger"])
+    let form = NewSessionView.Form()
+    form.host = "mini"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [mini])).path == "~/src/ledger")
+  }
+
+  /// sbd takes the folder of a session on a perSession host only as the host's `repos` type it.
+  @Test func aPerSessionHostSendsARelativeCheckoutAsTyped() throws {
+    let own = HostStatus(name: "own", kind: "hogli", layout: "perSession", repos: ["PostHog/posthog": "posthog"])
+    let form = NewSessionView.Form()
+    form.host = "own"
+    form.branch = "haacked/x"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [own])).path == "posthog")
+  }
+
   @Test func aSharedHostSendsTheRepoThatTheUserPicked() throws {
     let form = NewSessionView.Form()
     form.host = "devbox"

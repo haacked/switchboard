@@ -22,7 +22,8 @@ import Testing
       remote.attachCommand(.shell) == [
         "/usr/bin/ssh", "-t", "-e", "none", "-o", "ControlMaster=no", "-o", "ControlPath=/sb/ssh/ab",
         "-o", "ProxyCommand=/usr/bin/false", "-o", "BatchMode=yes", "--", "coder.box",
-        "'/usr/bin/tmux'", "-u", "-S", "'/home/a b/.sb/tmux.sock'", "attach-session", "-t", "'=s'",
+        "env", "-u", "SSH_AUTH_SOCK", "'/usr/bin/tmux'", "-u", "-S", "'/home/a b/.sb/tmux.sock'", "attach-session",
+        "-t", "'=s'",
       ])
   }
 

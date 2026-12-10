@@ -6,7 +6,7 @@ import SwitchboardCore
 /// tmux targets.
 @MainActor
 final class TerminalConnection: ObservableObject {
-  /// Opens a session in sbd and returns its terminals. It blocks.
+  /// Asks sbd for a session's terminals. It blocks.
   typealias Request = @Sendable (String) throws -> Terminals
   typealias Sleep = @Sendable (Duration) async throws -> Void
 
@@ -33,14 +33,19 @@ final class TerminalConnection: ObservableObject {
   @Published private(set) var error: String?
   /// The session that `terminals` belong to.
   private(set) var session: String?
+  /// Opens the session, which resumes a stopped claude.
   private let request: Request
+  /// Reads the terminals of a session that the connection already opened. It leaves a stopped claude stopped.
+  private let refresh: Request
   private let sleep: Sleep
 
   init(
     request: @escaping Request = { try Client().open($0) },
+    refresh: @escaping Request = { try Client().terminals($0) },
     sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
   ) {
     self.request = request
+    self.refresh = refresh
     self.sleep = sleep
   }
 
@@ -50,12 +55,15 @@ final class TerminalConnection: ObservableObject {
   /// then asks sbd for nothing, because an open would start the host's stopped box. The caller runs `connect`
   /// again once the link connects. Terminals from a new connection of the link differ from the old ones, so the
   /// view attaches again.
+  ///
+  /// A session whose terminals arrived reads them again without an open, which would resume a claude that the user
+  /// stopped while the view showed the session.
   func connect(_ id: String, live: Bool, linkUp: Bool = true, observer: Observer = Observer()) async {
     if !linkUp && session == id { return }
     try? await sleep(live ? Self.liveRest : Self.stoppedRest)
     if Task.isCancelled { return }
     observer.opening()
-    let request = request
+    let request = session == id ? refresh : request
     // The request can fail while sbd restarts, so it retries for 10 s.
     for _ in 0..<10 {
       let result = await Task.detached { Result { try request(id) } }.value

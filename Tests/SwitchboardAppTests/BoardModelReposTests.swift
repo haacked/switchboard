@@ -135,9 +135,43 @@ import Testing
     }
 
     model.loadHosts()
-    await settle { asked.value == 1 }
+    await settle { asked.value >= 1 }
+
+    #expect(asked.value >= 1)
+    #expect(model.hosts == [Self.devbox])
+  }
+
+  /// sbd can be restarting when the sheet opens.
+  @Test func loadHostsAsksAgainAfterAFailedRead() async throws {
+    let model = offlineModel()
+    let answer = try JSON(encoding: [Self.devbox])
+    let asked = Counter()
+    model.send = { op, _ in
+      guard op == "hosts" else { return .null }
+      if asked.increment() == 1 { throw Boom() }
+      return answer
+    }
+
+    model.loadHosts()
+    await settle { !model.hosts.isEmpty }
 
     #expect(model.hosts == [Self.devbox])
+  }
+
+  /// The sheet of a session on a host keeps its form until sbd answers, and the window still shows a refusal.
+  @Test(arguments: [true, false]) func createTellsItsCallerWhetherSbdMadeTheSession(accepts: Bool) async {
+    let model = offlineModel()
+    model.send = { op, _ in
+      if op == "new" && !accepts { throw Boom() }
+      return .null
+    }
+    var answers: [Bool] = []
+
+    model.create(NewSession(path: Self.alpha.path)) { answers.append($0) }
+    await settle { !answers.isEmpty }
+
+    #expect(answers == [accepts])
+    #expect((model.actionError == nil) == accepts)
   }
 
   /// `new` waits on no `hosts` request, which can take as long as sbd's read of `coder list`.

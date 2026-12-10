@@ -12,6 +12,7 @@ private final class ConnectionLog: @unchecked Sendable {
   enum Entry: Equatable {
     case sleep(Duration)
     case request(String)
+    case refresh(String)
   }
 
   private let lock = NSLock()
@@ -23,6 +24,12 @@ private final class ConnectionLog: @unchecked Sendable {
   var requests: [String] {
     entries.compactMap {
       if case .request(let id) = $0 { id } else { nil }
+    }
+  }
+
+  var refreshes: [String] {
+    entries.compactMap {
+      if case .refresh(let id) = $0 { id } else { nil }
     }
   }
 }
@@ -37,6 +44,10 @@ private func makeConnection(
   return TerminalConnection(
     request: { id in
       log.append(.request(id))
+      return try answer(count.increment())
+    },
+    refresh: { id in
+      log.append(.refresh(id))
       return try answer(count.increment())
     },
     sleep: { duration in
@@ -154,11 +165,13 @@ private func makeConnection(
     await connection.connect("a", live: true, linkUp: false)
 
     #expect(log.requests == ["a"])
+    #expect(log.refreshes == [])
     #expect(connection.terminals == sample)
   }
 
-  /// Terminals from the link's new connection replace the old ones, so the view attaches again.
-  @Test func anUpLinkAsksAgainOnceTheTerminalsArrived() async {
+  /// Terminals from the link's new connection replace the old ones, so the view attaches again. An open would
+  /// resume a claude that the user stopped while the view showed the session.
+  @Test func anUpLinkReadsTheTerminalsAgainWithoutOpeningTheSession() async {
     let reconnected = Terminals(
       tmux: "/usr/bin/tmux", socket: "/tmp/sb.sock", claude: "sb-a-claude-2", shell: "sb-a-shell")
     let log = ConnectionLog()
@@ -168,7 +181,8 @@ private func makeConnection(
 
     await connection.connect("a", live: true)
 
-    #expect(log.requests == ["a", "a"])
+    #expect(log.requests == ["a"])
+    #expect(log.refreshes == ["a"])
     #expect(connection.terminals == reconnected)
   }
 

@@ -640,10 +640,14 @@ public struct Terminals: Codable, Hashable, Sendable {
 
   /// The command that attaches a terminal to one of the two panes. On a host, ssh's terminal carries no locale, so
   /// `-u` tells tmux that the terminal takes UTF-8.
+  ///
+  /// tmux copies SSH_AUTH_SOCK from each terminal that attaches into the pane's tmux session, and a claude that
+  /// starts in the pane later gets it. The ssh login's value names a socket that ends with the link's connection.
+  /// `env -u` removes it, so the pane keeps the host's `~/.sb/agent.sock`, which sbd points at each connection.
   public func attachCommand(_ pane: Pane) -> [String] {
     let target = "=\(pane == .claude ? claude : shell)"
     guard let route else { return [tmux, "-S", socket, "attach-session", "-t", target] }
-    return route.command([tmux, "-u", "-S", socket, "attach-session", "-t", target])
+    return route.command(["env", "-u", "SSH_AUTH_SOCK", tmux, "-u", "-S", socket, "attach-session", "-t", target])
   }
 }
 

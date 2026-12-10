@@ -2319,13 +2319,18 @@ final class BoardModel: ObservableObject {
   }
 
   /// Puts the session's repository first in `knownRepos` at once. A New Session sheet opened before `new`
-  /// returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`.
-  func create(_ args: NewSession) {
+  /// returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`. `done` takes
+  /// whether sbd made the session. The window's error banner shows a refusal either way.
+  func create(_ args: NewSession, done: ((Bool) -> Void)? = nil) {
     guard let json = try? JSON(encoding: args).object else { return }
     if let repo = knownRepos?.first(where: { $0.path == args.path }) { moveToFront(repo) }
-    perform("new", json) { value in
-      if let id = value["id"]?.string { self.selectUnlisted(id) }
-    }
+    var made = false
+    perform(
+      "new", json,
+      then: { value in
+        made = true
+        if let id = value["id"]?.string { self.selectUnlisted(id) }
+      }, finally: { done?(made) })
   }
 
   func loadRepos() {
@@ -2335,12 +2340,20 @@ final class BoardModel: ObservableObject {
       failed: { _ in self.knownRepos = self.knownRepos ?? [] })
   }
 
-  /// Keeps the old list when the read fails.
-  func loadHosts() {
+  /// Keeps the old list when the read fails. The read can fail while sbd restarts, so it tries again each second,
+  /// `tries` times in all.
+  func loadHosts(tries: Int = 10) {
     let send = send
     hostsWork.async {
-      guard let hosts = try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self) else { return }
-      Task { @MainActor in if self.hosts != hosts { self.hosts = hosts } }
+      let hosts = try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self)
+      Task { @MainActor in
+        if let hosts {
+          if self.hosts != hosts { self.hosts = hosts }
+        } else if tries > 1 {
+          try? await Task.sleep(for: .seconds(1))
+          self.loadHosts(tries: tries - 1)
+        }
+      }
     }
   }
 
