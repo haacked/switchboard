@@ -103,6 +103,27 @@ private let listViews: [MainView] = [.board, .issues, .loops]
     #expect(model.history.current == model.location)
   }
 
+  /// The arrow keys keep moving the list after the step, as they do after ⇧⌘].
+  @Test(arguments: [1, -1])
+  func inTheInboxAStepAsksTheListToTakeKeyboardFocus(_ step: Int) throws {
+    let model = try showingInbox(focus: "c")
+    let before = model.listFocusRequests
+
+    model.selectAdjacentInboxItem(by: step)
+
+    #expect(model.listFocusRequests == before + 1)
+  }
+
+  @Test func inTheInboxNextNeedingYouLeavesTheListFocusAsItWas() throws {
+    let model = try showingInbox(focus: "c")
+    let before = model.listFocusRequests
+
+    model.selectNextNeedingYou()
+
+    #expect(model.currentInboxItem == "b")
+    #expect(model.listFocusRequests == before)
+  }
+
   // MARK: From a session's own view
 
   /// The Inbox's focus sits on a session other than `from`. A step that read the focus would land elsewhere. w has no
@@ -152,7 +173,7 @@ private let listViews: [MainView] = [.board, .issues, .loops]
 
     model.selectNextNeedingYou()
 
-    #expect(model.selection != "a")
+    #expect(model.selection == "c")
   }
 
   // MARK: From the Board, Issues, and Loops
