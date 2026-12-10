@@ -14,8 +14,9 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
   public var copyText: String
-  /// Whether `copyText` is the transcript's Markdown. A quote with no transcript match holds the screen's text.
-  /// Claude Code has already rendered that text, so parsing it as Markdown again would drop characters such as `__`.
+  /// Whether a quote's `copyText` is the transcript's Markdown. A quote with no transcript match holds the screen's
+  /// text. Claude Code has already rendered that text, so parsing it as Markdown again would drop characters such
+  /// as `__`. A code block ignores this field.
   public var isMarkdown = true
 }
 
