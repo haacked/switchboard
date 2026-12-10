@@ -143,6 +143,9 @@ public struct Config: Codable, Equatable, Sendable {
   public var machineLog = false
   /// How long a request that needs a remote host waits for the host's link. Only tests change it.
   public var hostWaitSeconds: Double = 15
+  /// How long a request such as `reply` waits for its read of a session's transcript or folders. It stays below the
+  /// 30 s that a `Client` call waits by default. Only tests change it.
+  public var hostReadSeconds: Double = 20
   /// How long after claude's SessionStart sbd waits before it pastes a message. 1.5 s covers the redraws of
   /// claude's prompt that Phase 0 measured. Only tests change it.
   public var pasteSettleSeconds: Double = 1.5
@@ -192,8 +195,8 @@ public struct Config: Codable, Equatable, Sendable {
   /// The context size in tokens at which a Manager conversation's header suggests ending it. 0 turns that hint off.
   public var conversationHintTokens = 120_000
   public static let maxConversationHintTokens = 10_000_000
-  /// The longest wait that `pasteSettleSeconds`, `stopWaitSeconds`, `reviewTimeoutSeconds`, and `gitTimeoutSeconds`
-  /// accept.
+  /// The longest wait that `hostReadSeconds`, `pasteSettleSeconds`, `stopWaitSeconds`, `reviewTimeoutSeconds`, and
+  /// `gitTimeoutSeconds` accept.
   public static let maxWaitSeconds = 86_400.0
   /// Makes the removal job treat the trash as on another volume than every
   /// worktree. sbd reads it only with `testClock`.
@@ -240,7 +243,8 @@ public struct Config: Codable, Equatable, Sendable {
       tmux, shell,
       claudeArgs,
       autoMode, openShell, env
-    case testClock, machineLog, hostWaitSeconds, pasteSettleSeconds, stopWaitSeconds, reviewTimeoutSeconds,
+    case testClock, machineLog, hostWaitSeconds, hostReadSeconds, pasteSettleSeconds, stopWaitSeconds,
+      reviewTimeoutSeconds,
       gitTimeoutSeconds, mcpServers,
       ssh, coder, hogli, hosts, repos, repoRoots, branchPrefix, followupsFile,
       cleanupDeletes, supacode, removalDelaySeconds, removeDoneAfterDays, conversationHintTokens
@@ -308,6 +312,7 @@ public struct Config: Codable, Equatable, Sendable {
     testClock = try c.decodeIfPresent(Bool.self, forKey: .testClock) ?? d.testClock
     machineLog = try c.decodeIfPresent(Bool.self, forKey: .machineLog) ?? d.machineLog
     hostWaitSeconds = try c.decodeIfPresent(Double.self, forKey: .hostWaitSeconds) ?? d.hostWaitSeconds
+    hostReadSeconds = try Self.wait(c, .hostReadSeconds) ?? d.hostReadSeconds
     pasteSettleSeconds = try Self.wait(c, .pasteSettleSeconds) ?? d.pasteSettleSeconds
     stopWaitSeconds = try Self.wait(c, .stopWaitSeconds) ?? d.stopWaitSeconds
     reviewTimeoutSeconds = try Self.wait(c, .reviewTimeoutSeconds) ?? d.reviewTimeoutSeconds

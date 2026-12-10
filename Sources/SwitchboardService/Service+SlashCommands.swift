@@ -7,11 +7,13 @@ extension Service {
   /// state queue. A repeat request on the same transcript reads only the
   /// lines added since the last one. For a Manager conversation or the
   /// operator, each row carries the label of the hook's decision, and the
-  /// rows include the plugin skills that only the user can call.
+  /// rows include the plugin skills that only the user can call. It fails
+  /// when the reads take longer than `Config.hostReadSeconds`.
   func slashCommands(_ args: JSON) throws -> JSON {
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
       return ["commands": [], "listing": false]
     }
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let (id, findTranscript, account, cwd, machine, cached, decide) = try queue.sync {
       () -> (
         String, () -> (any Conversation)?, String?, String, any Machine, (path: String, state: SkillListing.State)?,
@@ -22,23 +24,28 @@ extension Service {
       // Until a host answers, its folder is unknown. The scan then reads only the cwd.
       let account = try? conversationAccount(of: session)
       return (
-        id, transcriptFinder(id), account, session.cwd, try site(of: id).machine, slashListings[id],
-        managerSkillDecider(id)
+        id, transcriptFinder(id, within: limit), account, session.cwd, limit.gate(try site(of: id).machine),
+        slashListings[id], managerSkillDecider(id)
       )
     }
-    let listing = skillListing(id, findTranscript: findTranscript, cached: cached)
-    // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a scan.
-    var scanned = SkillFolders.scan(account: account, cwd: cwd, on: machine)
-    if decide != nil, let account {
-      scanned += SkillCatalog.pluginSkills(account: account, cwd: cwd, listing: listing, machine: machine)
+    let read = limit.run { [self] () -> (commands: [SlashCommand], listed: Bool) in
+      let listing = skillListing(id, findTranscript: findTranscript, cached: cached)
+      // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
+      // scan.
+      var scanned = SkillFolders.scan(account: account, cwd: cwd, on: machine)
+      if decide != nil, let account {
+        scanned += SkillCatalog.pluginSkills(account: account, cwd: cwd, listing: listing, machine: machine)
+      }
+      var commands = SlashCommands.merge(
+        listing: listing, scanned: scanned,
+        overrides: SkillFolders.overrides(account: account, on: machine))
+      if let decide {
+        for i in commands.indices { commands[i].label = decide(commands[i].name).label }
+      }
+      return (commands, listing != nil)
     }
-    var commands = SlashCommands.merge(
-      listing: listing, scanned: scanned,
-      overrides: SkillFolders.overrides(account: account, on: machine))
-    if let decide {
-      for i in commands.indices { commands[i].label = decide(commands[i].name).label }
-    }
-    return ["commands": try JSON(encoding: commands), "listing": .bool(listing != nil)]
+    guard let read else { throw APIError(limit.missed("the read of \(id)'s commands")) }
+    return ["commands": try JSON(encoding: read.commands), "listing": .bool(read.listed)]
   }
 
   /// The session's latest transcript skill listing, or nil when the

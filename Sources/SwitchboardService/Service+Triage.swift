@@ -214,17 +214,26 @@ extension Service {
   }
 
   /// The session's last assistant reply from its transcript, which is read
-  /// off the state queue, else the one its Stop hook reported.
+  /// off the state queue, else the one its Stop hook reported. The Stop
+  /// hook's reply also answers when the read takes longer than
+  /// `Config.hostReadSeconds`.
   private func reply(_ request: Request, origin: RequestOrigin) throws -> JSON {
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let (id, findTranscript, hooked, turnRunning) = try queue.sync {
       () -> (String, () -> (any Conversation)?, String?, Bool) in
       try requireOnHost(request, origin: origin)
       let id = try lookup(request.args)
       let facts = entries[id]!.facts
-      return (id, transcriptFinder(id), facts.lastReply, facts.turnRunning)
+      return (id, transcriptFinder(id, within: limit), facts.lastReply, facts.turnRunning)
     }
-    let text = findTranscript()?.tail().lastReply
-    guard let reply = text ?? hooked else { throw APIError("\(id) has no reply yet") }
+    let read = limit.run { findTranscript()?.tail().lastReply }
+    let text = read ?? nil
+    guard let reply = text ?? hooked else {
+      if read == nil {
+        throw APIError("\(limit.missed("the read of \(id)'s transcript")), and its Stop hook reported no reply")
+      }
+      throw APIError("\(id) has no reply yet")
+    }
     return [
       "session": .string(id), "reply": .string(reply), "source": .string(text == nil ? "hook" : "transcript"),
       "turnRunning": .bool(turnRunning),
@@ -235,18 +244,22 @@ extension Service {
   /// session's current item, as `ItemContext`. `steps` counts the steps
   /// before the anchor, from 1 to `ItemContext.maxSteps`. Like `chatLog`'s
   /// assistant-only read, it returns only Claude's steps, so it serves any
-  /// session. It reads the transcript off the state queue.
+  /// session. It reads the transcript off the state queue, and fails when
+  /// the read takes longer than `Config.hostReadSeconds`.
   private func itemContext(_ args: JSON) throws -> JSON {
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let (id, ref, anchor, findTranscript) = try queue.sync {
       () -> (String, String?, TranscriptAnchor, () -> (any Conversation)?) in
       let id = try lookup(args)
       let item = summary(id).triage
       let facts = entries[id]!.facts
       let anchor = TranscriptAnchor.of(item: item, facts: facts)
-      return (id, item?.ref, anchor, transcriptFinder(id))
+      return (id, item?.ref, anchor, transcriptFinder(id, within: limit))
     }
     let steps = min(max(args["steps"]?.int ?? ItemContext.defaultSteps, 1), ItemContext.maxSteps)
-    let read = findTranscript()?.context(anchor: anchor, steps: steps)
+    guard let read = limit.run({ findTranscript()?.context(anchor: anchor, steps: steps) }) else {
+      throw APIError(limit.missed("the read of \(id)'s transcript"))
+    }
     return try JSON(
       encoding: ItemContext(
         session: id, ref: ref, anchor: anchor.kind, anchored: read?.anchored ?? false, more: read?.more ?? false,
@@ -255,12 +268,14 @@ extension Service {
 
   /// Runs on the state queue. It returns a function that finds the session's
   /// transcript, so that the file checks and the folder search run off the queue.
-  func transcriptFinder(_ id: String) -> () -> (any Conversation)? {
+  /// With a `limit`, the transcript's machine sends nothing once the limit passed.
+  func transcriptFinder(_ id: String, within limit: HostReadLimit? = nil) -> () -> (any Conversation)? {
     let e = entries[id]!
     let session = e.session
     // A host whose site is not ready has no known folder, so the finder searches nothing.
     let account = try? conversationAccount(of: session)
-    let machine = site(for: session).machine
+    let base = site(for: session).machine
+    let machine = limit?.gate(base) ?? base
     let conversation = adapter(for: session).conversation
     let known = e.facts.transcriptPath.map { conversation.init(path: $0, machine: machine) }
     return {
