@@ -247,10 +247,14 @@ final class HostCLIRunner: @unchecked Sendable {
     process.standardInput = input
     process.standardOutput = output
     process.standardError = errors
-    do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
-    // sandbox-exec execs sb, so sb keeps this pid.
-    let pid = Int(process.processIdentifier)
-    register(client, pid: pid)
+    // sandbox-exec execs sb, so sb keeps this pid. The lock covers the start, so `client(pid:)` waits until the run
+    // is registered and sb's first request can't miss it.
+    let pid: Int = try lock.withLock {
+      do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
+      let pid = Int(process.processIdentifier)
+      clients[pid] = client
+      return pid
+    }
     defer { unregister(pid: pid) }
     var run = Run(process: process, stdin: stdin, input: input, output: output, errors: errors)
     let reason = run.wait(seconds: deadline, cancelled: cancelled, host: host)

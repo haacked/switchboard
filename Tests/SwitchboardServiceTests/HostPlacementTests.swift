@@ -50,6 +50,12 @@ private func shim(below parent: Int, pid: Int = 300, word: String = mark) -> [St
     #expect(HostPlacement.session(place: place, in: read, sessions: ["a", "b"]) == "a")
   }
 
+  @Test func aHolderBelowThePanesOfTwoSessionsIsPlacedNowhere() {
+    var read = snapshot(shim(below: 110))
+    read.panes["b-claude"]?.others = [100]
+    #expect(HostPlacement.session(place: place, in: read, sessions: ["a", "b"]) == nil)
+  }
+
   @Test(arguments: [
     ("no process carries the mark", shim(below: 110, word: "sb-place-\(String(repeating: "0", count: 64))")),
     ("the mark is part of a longer word", shim(below: 110, word: "x\(mark)")),

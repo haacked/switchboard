@@ -73,14 +73,17 @@ extension Service {
   /// The sender of a request on site `key`'s socket. The client is a `cli` run for the site only when its pid is
   /// that of a run's `sb` and its token from the connect names a live process. Every other client, such as a
   /// process on the host that writes to the forward, is `.unverified`. The run is the session that `HostPlacement`
-  /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run that the read doesn't place, or
-  /// whose read fails, is `.unverified`. It runs off the state queue, because it reads the site.
-  func hostSender(_ key: SiteKey, _ caller: Caller) -> Sender {
+  /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run
+  /// that the read doesn't place, or whose read fails, is `.unverified`. It runs off the state queue, because it
+  /// reads the site. Tests pass `readSite` to read the site in place of `readSnapshot(onSite:)`.
+  func hostSender(
+    _ key: SiteKey, _ caller: Caller, readSite: ((SiteKey) throws -> Snapshot)? = nil
+  ) -> Sender {
     guard case .client(let pid?, let token?) = caller, let client = hostCLIRunner.client(pid: pid),
       client.site == key, appCode.isLive(token)
     else { return .unverified }
     let found = client.session { place in
-      guard let read = try? readSnapshot(onSite: key) else { return nil }
+      guard let read = try? readSite?(key) ?? readSnapshot(onSite: key) else { return nil }
       let ids = queue.sync {
         install(read, onSite: key)
         return entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id)

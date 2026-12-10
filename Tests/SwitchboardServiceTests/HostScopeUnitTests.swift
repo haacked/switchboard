@@ -938,6 +938,57 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  /// sbd places a `cli` run from its own read of the site, among the site's own sessions only. A pane named after
+  /// a session on another site places nothing, and a run whose read fails runs as no session.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunIsPlacedFromTheSitesReadAmongTheSitesOwnSessions() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let place = "0123456789abcdef0123456789abcdef"
+      let readWithPane = { (pane: String) -> Service.Snapshot in
+        var read = Service.Snapshot()
+        read.processes = ProcessTable.parse(
+          [
+            "1 0 1 /sbin/init", "50 1 50 tmux -S /home/u/.sb/tmux.sock new-session", "100 50 100 -bash",
+            "300 100 300 python3 /home/u/.sb/bin/sb-shim cli send",
+            "301 300 300 /bin/sh -c read line \(HostPlacement.mark(of: place))",
+          ].joined(separator: "\n"))
+        read.panes = [pane: PaneRow(pid: 100, dead: false, clients: 0, server: 50)]
+        return read
+      }
+      let sender = { (readSite: @escaping (SiteKey) throws -> Service.Snapshot) -> Sender in
+        service.hostCLIRunner.register(HostCLIClient(site: .host("mini"), place: place), pid: pid)
+        defer { service.hostCLIRunner.unregister(pid: pid) }
+        return service.hostSender(.host("mini"), me, readSite: readSite)
+      }
+
+      #expect(sender({ _ in readWithPane("m1-claude") }) == .session("m1"))
+      #expect(sender({ _ in readWithPane("o1-claude") }) == .unverified)
+      #expect(sender({ _ in readWithPane("l1-claude") }) == .unverified)
+      #expect(sender({ _ in throw APIError("the host didn't answer") }) == .unverified)
+    }
+  }
+
+  /// A host's request of an op in `unplacedOps` runs as no session, even from a placed run.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnplacedOpFromAPlacedRunRunsAsNoSession() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let origin = RequestOrigin.remote(.host("mini"))
+      let client = HostCLIClient(site: .host("mini"), place: "0123456789abcdef0123456789abcdef")
+      _ = client.session { _ in "m1" }
+      service.hostCLIRunner.register(client, pid: pid)
+      defer { service.hostCLIRunner.unregister(pid: pid) }
+
+      for op in ["ls", "get", "events"] {
+        #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
+      }
+      #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
+    }
+  }
+
   // MARK: cli
 
   /// The request's own fields can't set the subprocess's environment.
