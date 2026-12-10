@@ -62,16 +62,23 @@ extension BoardModel {
   /// Moves to the next Inbox item while the Inbox shows. Otherwise selects
   /// the next session that needs you, after the selected one.
   func selectNextNeedingYou() {
-    let showingInbox = visibleView == .inbox
-    let list = showingInbox ? triage : needsUser
-    guard !list.isEmpty else { return }
-    if showingInbox {
-      moveInbox(by: 1)
+    if visibleView == .inbox {
+      selectAdjacentInboxItem(by: 1)
+    } else if let next = ListStep.step(needsUser.map(\.id), from: selection, by: 1, wrap: true) {
+      selection = next
+    }
+  }
+
+  /// Moves the Inbox's focus `step` items on while the Inbox shows. Otherwise selects the Inbox session `step` places
+  /// from the selected one, which opens its view. A selection outside the Inbox steps from before the first item, or
+  /// after the last for a backward step. The step goes around the ends of the list.
+  func selectAdjacentInboxItem(by step: Int) {
+    if visibleView == .inbox {
+      guard !triage.isEmpty else { return }
+      moveInbox(by: step)
       resignInboxField()
-    } else if let current = selection, let i = list.firstIndex(where: { $0.id == current }) {
-      selection = list[(i + 1) % list.count].id
-    } else {
-      selection = list[0].id
+    } else if let next = ListStep.step(inboxOrder, from: selection, by: step, wrap: true) {
+      selection = next
     }
   }
 
