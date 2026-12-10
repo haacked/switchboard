@@ -12,7 +12,7 @@ func cards(_ a: Args) {
   if a.json { return printJSON((try? JSON(encoding: cards.map(\.card))) ?? .null) }
   if cards.isEmpty {
     print(
-      "No permission prompts, questions, project messages, folder trust prompts, MCP server requests, or script proposals are open."
+      "No permission prompts, questions, project messages, folder trust prompts, account prompts, MCP server requests, or script proposals are open."
     )
     return
   }
@@ -33,6 +33,16 @@ func cards(_ a: Args) {
     case .trust:
       out("\(head)  trust \(card.summary)")
       out("      allow trusts the folder, deny exits claude")
+    case .account:
+      guard let dialog = card.accountDialog else { break }
+      let started = dialog.from.map(TurnFailure.accountName) ?? dialog.startedAs
+      out("\(head)  account: started as \(started), logged in as \(dialog.loggedInAs)")
+      if dialog.copyItem != nil {
+        out("      allow copies the session to \(dialog.loggedInAs) and continues, deny exits claude")
+      } else {
+        out("      deny exits claude; the dialog offers no copy that sb can pick")
+      }
+      out("      pick Change login in the terminal to sign in as another account")
     case .send:
       // `allow` sends exactly this text to exactly these sessions, so both print in full.
       out("\(head)  send \(card.summary)")

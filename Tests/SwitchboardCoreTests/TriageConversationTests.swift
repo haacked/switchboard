@@ -45,6 +45,7 @@ import Testing
     case .trust: trustCard()
     case .mcp: mcpCard()
     case .script: scriptCard()
+    case .account: accountCard()
     }
   }
 
@@ -172,6 +173,7 @@ import Testing
   @Test(
     arguments: [
       [], [.permission], [.question], [.trust], [.send], [.send, .permission], [.send, .send], [.mcp], [.send, .mcp],
+      [.account], [.send, .account],
     ] as [[Card.Kind]],
     [false, true])
   func blockingPromptReadsCardKindsAndTheOpenPrompt(_ kinds: [Card.Kind], _ openPrompt: Bool) {

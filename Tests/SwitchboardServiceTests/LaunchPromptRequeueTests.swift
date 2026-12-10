@@ -36,6 +36,24 @@ import Testing
       ])
   }
 
+  static let accountLogin = "user@example.com"
+  static let accountItems = ["Exit Claude Code", "Change login", "Copy to \(accountLogin) and continue"]
+
+  /// Records the account dialog of the launch that `resumedWithRunHere` recorded, with the D3 data, and returns its
+  /// card. The caller runs it on the state queue.
+  static func recordAccountDialog(
+    _ service: Service, _ sent: Event, launch: Int64, items: [String] = Self.accountItems
+  ) throws -> Card {
+    service.record(
+      "s1", "account_dialog",
+      [
+        "startedAs": "another account", "loggedInAs": .string(accountLogin), "items": .array(items.map(JSON.string)),
+        "from": "/accounts/.claude-work", "to": "/accounts/.claude-max", "prompt": .string(prompt),
+        "sent": .number(Double(sent.id)), "launch": .number(Double(launch)),
+      ])
+    return try #require(service.entries["s1"]?.facts.cards.first { $0.kind == .account })
+  }
+
   static func pending(_ service: Service) -> [Service.QueuedMessage] {
     service.queue.sync { service.entries["s1"]?.pending ?? [] }
   }
@@ -73,9 +91,75 @@ import Testing
         return try #require(service.entries["s1"]?.facts.trustCard)
       }
 
-      service.queue.sync { service.closeTrust(card) }
+      service.queue.sync { service.closeStartupDialog(card) }
 
       Self.expectTheSend(Self.pending(service).first, sent)
+    }
+  }
+
+  /// Exit, a stop, or a crash at the account dialog puts the launch's prompt back with its own `sent` event.
+  @Test func aClosedAccountCardRequeuesItsPromptWithItsSentEvent() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
+      let card = try service.queue.sync { try Self.recordAccountDialog(service, sent, launch: launch) }
+
+      service.queue.sync { service.closeStartupDialog(card) }
+
+      Self.expectTheSend(Self.pending(service).first, sent)
+    }
+  }
+
+  /// Replay rebuilds the queue from `account_closed`'s prompt, so the live close must record it.
+  @Test func aClosedAccountCardRecordsTheRequeuedPrompt() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
+      let card = try service.queue.sync { try Self.recordAccountDialog(service, sent, launch: launch) }
+
+      service.queue.sync { service.closeStartupDialog(card) }
+
+      let closed = try service.queue.sync { try service.store.events(session: "s1") }.filter {
+        $0.kind == "account_closed"
+      }
+      #expect(closed.map { $0.data["card"]?.int } == [Int(card.id)])
+      #expect(closed.first?.data["prompt"]?.string == Self.prompt)
+      #expect(closed.first?.data["left"]?.bool != true)
+    }
+  }
+
+  @Test func aClosedAccountCardLeavesNoCard() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
+      let card = try service.queue.sync { try Self.recordAccountDialog(service, sent, launch: launch) }
+
+      service.queue.sync { service.closeStartupDialog(card) }
+
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cards } == [])
+    }
+  }
+
+  /// claude reports SessionStart before it draws the account dialog, which it does not do at the trust dialog. Exit
+  /// keeps the launch's prompt for the next start, so the tick must not start claude again for the kept prompt,
+  /// which would draw the dialog again.
+  @Test func anExitAtTheAccountDialogDoesNotRelaunchForTheKeptPrompt() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
+      let card = try service.queue.sync { () throws -> Card in
+        service.record("s1", "SessionStart", ["source": "resume"])
+        return try Self.recordAccountDialog(service, sent, launch: launch)
+      }
+      service.queue.sync {
+        service.closeStartupDialog(card)
+        service.record("s1", "exited", [:])
+      }
+
+      let entry = try #require(service.queue.sync { service.entries["s1"] })
+
+      try #require(entry.pending.map(\.text) == [Self.prompt])
+      #expect(Service.relaunchTrigger(entry, now: launch + 60_000) == nil)
     }
   }
 
@@ -199,6 +283,116 @@ import Testing
       #expect(pending.map(\.text) == [Self.prompt])
       Self.expectTheSend(pending.first, sent)
       #expect(service.queue.sync { service.entries["s1"]?.facts.trustCard } == nil)
+    }
+  }
+
+  // MARK: Answers to an account card
+
+  /// The answer's arguments, as the user's `sb allow` or `sb deny` sends them.
+  static func answerArgs(_ card: Card, _ behavior: String, _ extra: [String: JSON] = [:]) -> JSON {
+    var args: [String: JSON] = [
+      "session": "s1", "card": .number(Double(card.id)), "behavior": .string(behavior), "by": "you",
+    ]
+    for (key, value) in extra { args[key] = value }
+    return .object(args)
+  }
+
+  /// The refusal of the answer, or nil when it succeeded.
+  static func refusal(_ service: Service, _ args: JSON) -> String? {
+    service.queue.sync {
+      do {
+        _ = try service.answer(args, origin: .mac, caller: .inProcess)
+        return nil
+      } catch {
+        return "\(error)"
+      }
+    }
+  }
+
+  /// An account card on a session whose claude runs in no pane, so any typing throws that the terminal doesn't
+  /// show the dialog. A refusal that comes before the typing gives its own text.
+  static func accountCardWithoutAPane(_ service: Service, items: [String] = Self.accountItems) throws -> Card {
+    let sent = try resumedWithRunHere(service)
+    let launch = try lastLaunch(service)
+    return try service.queue.sync { try recordAccountDialog(service, sent, launch: launch, items: items) }
+  }
+
+  static func answered(_ service: Service) throws -> [Event] {
+    try service.queue.sync { try service.store.events(session: "s1") }.filter { $0.kind == "answered" }
+  }
+
+  static let otherAnswers: [(String, [String: JSON])] = [
+    ("allow", ["message": "use work"]), ("deny", ["message": "not now"]), ("allow", ["answers": ["Copy"]]),
+    ("deny", ["answers": ["Exit"]]),
+  ]
+
+  /// Neither a message nor answers has a place in the account dialog.
+  @Test(arguments: otherAnswers)
+  func anAccountCardRefusesAMessageOrAnswersBeforeTyping(_ answer: (String, [String: JSON])) throws {
+    try withService { service, _ in
+      let card = try Self.accountCardWithoutAPane(service)
+
+      let refusal = Self.refusal(service, Self.answerArgs(card, answer.0, answer.1))
+
+      #expect(refusal?.contains("card \(card.id) asks which account continues the session") == true)
+    }
+  }
+
+  @Test(arguments: otherAnswers)
+  func aRefusedAnswerLeavesTheCardOpenAndRecordsNoAnswer(_ answer: (String, [String: JSON])) throws {
+    try withService { service, _ in
+      let card = try Self.accountCardWithoutAPane(service)
+
+      _ = Self.refusal(service, Self.answerArgs(card, answer.0, answer.1))
+
+      #expect(try Self.answered(service).isEmpty)
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cards.map(\.id) } == [card.id])
+    }
+  }
+
+  /// sbd never picks Change login or an item that saves a setting, so a dialog without the Copy item offers no
+  /// allow (D9).
+  @Test(arguments: [
+    ["Exit Claude Code", "Change login"],
+    ["Exit Claude Code", "Change login", "Copy to other@example.com and continue"],
+    ["Exit Claude Code", "Change login", "Continue, and don't ask again for \(accountLogin)"],
+    ["Exit Claude Code", "Change login", "Copy to \(accountLogin) and", "continue"],
+  ])
+  func allowOnADialogWithoutCopyIsRefusedBeforeTyping(_ items: [String]) throws {
+    try withService { service, _ in
+      let card = try Self.accountCardWithoutAPane(service, items: items)
+
+      let refusal = Self.refusal(service, Self.answerArgs(card, "allow"))
+
+      #expect(refusal?.contains("card \(card.id)'s dialog offers no Copy") == true)
+      #expect(try Self.answered(service).isEmpty)
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cards.map(\.id) } == [card.id])
+    }
+  }
+
+  /// The control for the refusals above: a plain allow or deny reaches the typing, which throws because no pane
+  /// shows the dialog. Nothing is answered.
+  @Test(arguments: ["allow", "deny"])
+  func aPlainAnswerWithoutAPaneFailsAtTheTyping(_ behavior: String) throws {
+    try withService { service, _ in
+      let card = try Self.accountCardWithoutAPane(service)
+
+      let refusal = Self.refusal(service, Self.answerArgs(card, behavior))
+
+      #expect(refusal == "the terminal doesn't show card \(card.id)'s dialog. Answer it in the terminal")
+      #expect(try Self.answered(service).isEmpty)
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cards.map(\.id) } == [card.id])
+    }
+  }
+
+  /// Exit on a dialog without Copy still reaches the typing.
+  @Test func denyOnADialogWithoutCopyFailsAtTheTyping() throws {
+    try withService { service, _ in
+      let card = try Self.accountCardWithoutAPane(service, items: ["Exit Claude Code", "Change login"])
+
+      let refusal = Self.refusal(service, Self.answerArgs(card, "deny"))
+
+      #expect(refusal == "the terminal doesn't show card \(card.id)'s dialog. Answer it in the terminal")
     }
   }
 

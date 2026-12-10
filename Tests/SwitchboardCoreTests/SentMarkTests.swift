@@ -123,7 +123,7 @@ import Testing
     #expect(mark == Self.mark(from: 0))
   }
 
-  /// `closeTrust` requeues a launch prompt without its `sent` id, so its paste names no run.
+  /// `closeStartupDialog` requeues a launch prompt without its `sent` id, so its paste names no run.
   @Test func aResumedRunFollowedByAPastingWithNoSentEndsTheMarkThere() {
     let pastings = [Self.pasting(11, sent: nil, bytes: 450)]
 
