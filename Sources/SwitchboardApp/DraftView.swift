@@ -398,8 +398,8 @@ struct DraftCopyButton: View {
 
   var body: some View {
     Button {
-      guard plainOnly ? DraftCopy.copyPlain(text) : DraftCopy.copy(text) else { return }
-      copied = true
+      copied = plainOnly ? DraftCopy.copyPlain(text) : DraftCopy.copy(text)
+      guard copied else { return }
       clicks += 1
       let click = clicks
       DispatchQueue.main.asyncAfter(deadline: .now() + Self.copiedSeconds) {

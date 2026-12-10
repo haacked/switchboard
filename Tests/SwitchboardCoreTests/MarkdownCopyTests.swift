@@ -185,9 +185,13 @@ private func count(of fragment: String, in text: String) -> Int {
   }
 
   /// HTML drops only the newline that follows `<pre>` in the source.
-  @Test func keepsALeadingBreakInPreformattedHTML() {
-    let markdown = "<pre><br>first\nsecond</pre>"
-
+  @Test(arguments: [
+    "<pre><br>first\nsecond</pre>",
+    "<pre><code>\nfirst\nsecond</code></pre>",
+    "<pre><!--note-->\nfirst\nsecond</pre>",
+    "<pre>\n<br>first\nsecond</pre>",
+  ])
+  func keepsALeadingBreakInPreformattedHTML(_ markdown: String) {
     #expect(body(markdown).contains("<pre><code>\nfirst\nsecond\n</code></pre>"))
     #expect(MarkdownCopy.plainText(markdown).contains("\nfirst\nsecond"))
   }
@@ -223,18 +227,29 @@ private func count(of fragment: String, in text: String) -> Int {
     #expect(MarkdownCopy.plainText(markdown) == url)
   }
 
-  @Test(arguments: ["![ ](https://example.org/chart.png)", "[ ](https://example.org/chart.png)"])
+  /// The URL replaces a label that shows nothing, so the label's spaces and line breaks leave the paste.
+  @Test(arguments: [
+    "![ ](chart.png)", "[ ](chart.png)", "![\n](chart.png)", "[ ` ` ](chart.png)", "[<b> </b>](chart.png)",
+  ])
   func showsALinkWithOnlySpacesAsItsURL(_ markdown: String) {
-    #expect(body(markdown).contains("https://example.org/chart.png</a>"))
-    #expect(MarkdownCopy.plainText(markdown).trimmingCharacters(in: .whitespaces) == "https://example.org/chart.png")
+    #expect(body("See \(markdown) now").contains(#"<p>See <a href="chart.png">chart.png</a> now</p>"#))
+    #expect(MarkdownCopy.plainText("See \(markdown) now") == "See chart.png now")
   }
 
-  /// cmark-gfm renders a footnote reference as an anchor, and an anchor cannot hold an anchor.
-  @Test func rendersAFootnoteInAltTextAsItsText() {
-    let html = body("![see[^n]](https://example.org/chart.png)\n\n[^n]: note")
+  /// cmark-gfm renders a footnote reference as an anchor, and an anchor cannot hold an anchor. The reference
+  /// keeps its id, which the footnote's return link names.
+  @Test(arguments: [
+    ("![see[^n]](https://example.org/chart.png)", "see"),
+    ("![[^n]](https://example.org/chart.png)", "https://example.org/chart.png"),
+    ("[see[^n]](https://example.org/chart.png)", "see"),
+    ("[![see[^n]](https://example.org/b.svg)](https://example.org/chart.png)", "see"),
+  ])
+  func movesAFootnoteReferenceOutOfALink(_ markdown: String, _ label: String) {
+    let html = body(markdown + "\n\n[^n]: note")
 
-    #expect(html.contains(#"<a href="https://example.org/chart.png">see"#))
-    #expect(!html.contains(##"href="#fn-n""##))
+    #expect(html.contains(#"<a href="https://example.org/chart.png">\#(label)</a><sup"#))
+    #expect(html.contains(#"id="fnref-n""#))
+    #expect(html.contains(##"href="#fnref-n""##))
   }
 
   /// A link in an image's alt text becomes its text, so the image's link is the only link.
@@ -375,6 +390,7 @@ private func count(of fragment: String, in text: String) -> Int {
     "a/*o/r#12*",
     "o/r#12[](3)",
     "o/r#12![](3)",
+    "*o/*<!--note-->**r#12**",
   ])
   func doesNotLinkAPartOfATokenThatContinuesInTheNextSpan(_ markdown: String) {
     #expect(!body(markdown).contains("/issues/"))
@@ -387,6 +403,10 @@ private func count(of fragment: String, in text: String) -> Int {
     ("o/r#12<b>3</b>", 123),
     ("<a id=\"bookmark\">o/r#12</a>", 12),
     ("<a>o/</a>r#12", 12),
+    ("*o/*<!--note-->*r#12*", 12),
+    ("**o/**<span></span>**r#12**", 12),
+    ("~~o/~~<!--note-->~~r#12~~", 12),
+    ("***o/***<!--note-->***r#12***", 12),
   ])
   func linksAReferenceThatRemovedHTMLSplits(_ markdown: String, _ number: Int) {
     #expect(body(markdown).contains(reference("o", "r", number)))
@@ -404,6 +424,8 @@ private func count(of fragment: String, in text: String) -> Int {
     "See <code>unused </kbd>o/r#12</code>",
     "<code>a</a></pre>o/r#12</code>",
     "text <pre>o/r#12</pre>",
+    "See <a href=\"https://example.org/\">one <a id=\"x\"></a>o/r#12</a>",
+    "<p><a href=\"https://example.org/\">one <a>two</a> o/r#12</a></p>",
   ])
   func doesNotLinkAReferenceInARawHTMLLinkOrCode(_ markdown: String) {
     let html = body(markdown)
@@ -417,6 +439,7 @@ private func count(of fragment: String, in text: String) -> Int {
     "<code>x</code> o/r#13",
     "<p><a href=\"https://example.org\">o/r#12</a> and o/r#13</p>",
     "<a href=\"https://example.org\">unclosed\n\no/r#13",
+    "<a href=\"https://example.org\">one <a id=\"x\">two</a></a> o/r#13",
   ])
   func linksAReferenceAfterARawHTMLLinkOrCode(_ markdown: String) {
     let html = body(markdown)

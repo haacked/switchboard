@@ -225,7 +225,12 @@ final class TerminalCopyOverlay: NSResponder {
   }
 
   @objc private func copyBlock() {
-    guard let shown, Self.copy(shown, to: pasteboard) else { return }
+    guard let shown else { return }
+    guard Self.copy(shown, to: pasteboard) else {
+      copiedUntil = nil
+      showCopyLabel()
+      return place()
+    }
     button.title = "Copied"
     button.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
     button.setAccessibilityLabel("Copied")

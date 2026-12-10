@@ -14,7 +14,7 @@ public enum MarkdownCopy {
         // This runs before `replaceHTML`, because it frees text nodes and `unlinked` holds text nodes.
         cmark_consolidate_text_nodes(document)
         var unlinked = replaceHTML(in: document)
-        joinTexts(in: document, &unlinked)
+        joinSiblings(in: document, &unlinked)
         replaceImages(in: document)
         labelEmptyLinks(in: document)
         linkReferences(in: document, except: unlinked)
@@ -35,17 +35,20 @@ public enum MarkdownCopy {
     return text
   }
 
-  /// Joins sibling text nodes that are both in `unlinked` or both outside it. A reference that a removed tag or
-  /// comment split is then one node.
-  private static func joinTexts(in document: Node, _ unlinked: inout Set<Node>) {
-    for node in nodes(in: document, ofType: CMARK_NODE_TEXT) {
-      guard let before = cmark_node_previous(node), cmark_node_get_type(before) == CMARK_NODE_TEXT,
-        unlinked.contains(before) == unlinked.contains(node)
-      else { continue }
-      let joined =
-        MarkdownBlock.string(cmark_node_get_literal(before)) + MarkdownBlock.string(cmark_node_get_literal(node))
-      cmark_node_set_literal(node, joined)
-      unlinked.remove(before)
+  /// Joins sibling text nodes that are both in `unlinked` or both outside it, and sibling spans of one style, as
+  /// the app's view joins runs of one style. A reference that a removed tag or comment split is then one node.
+  private static func joinSiblings(in document: Node, _ unlinked: inout Set<Node>) {
+    for node in nodes(in: document, ofType: nil) {
+      let type = cmark_node_get_type(node)
+      guard let before = cmark_node_previous(node), cmark_node_get_type(before) == type else { continue }
+      if type == CMARK_NODE_TEXT, unlinked.contains(before) == unlinked.contains(node) {
+        cmark_node_set_literal(node, [before, node].map { MarkdownBlock.string(cmark_node_get_literal($0)) }.joined())
+        unlinked.remove(before)
+      } else if ["emph", "strong", "strikethrough"].contains(MarkdownBlock.string(cmark_node_get_type_string(node))) {
+        while let child = cmark_node_last_child(before), cmark_node_prepend_child(node, child) == 1 {}
+      } else {
+        continue
+      }
       cmark_node_free(before)
     }
   }
@@ -68,7 +71,7 @@ public enum MarkdownCopy {
       } else {
         scalars.append(contentsOf: MarkdownBlock.string(cmark_node_get_literal(node)).unicodeScalars)
       }
-      if type == CMARK_NODE_TEXT, !isInLink(node), !unlinked.contains(node) {
+      if type == CMARK_NODE_TEXT, outerLink(node) == nil, !unlinked.contains(node) {
         texts.append((node, start..<scalars.count))
       }
     }
@@ -94,17 +97,16 @@ public enum MarkdownCopy {
   }
 
   /// Replaces each image with a link to its source that shows its alt text. An image inside a link becomes its
-  /// alt text, because a link inside a link is not valid HTML. A link or footnote reference in the alt text
-  /// becomes its text for the same reason.
+  /// alt text, because a link inside a link is not valid HTML. A link in the alt text becomes its text for the
+  /// same reason. A footnote reference renders as a link, so it moves to after the link or image that holds it.
   private static func replaceImages(in document: Node) {
+    for note in nodes(in: document, ofType: CMARK_NODE_FOOTNOTE_REFERENCE).reversed() {
+      if let link = outerLink(note) { cmark_node_insert_after(link, note) }
+    }
     for image in nodes(in: document, ofType: CMARK_NODE_IMAGE) {
       for link in nodes(in: image, ofType: CMARK_NODE_LINK) { unwrap(link) }
-      for note in nodes(in: image, ofType: CMARK_NODE_FOOTNOTE_REFERENCE) {
-        insert(text(MarkdownBlock.string(cmark_node_get_literal(note))), before: note)
-        cmark_node_free(note)
-      }
       var link: Node?
-      if !isInLink(image), let new = cmark_node_new(CMARK_NODE_LINK) {
+      if outerLink(image) == nil, let new = cmark_node_new(CMARK_NODE_LINK) {
         cmark_node_set_url(new, cmark_node_get_url(image))
         cmark_node_set_title(new, cmark_node_get_title(image))
         if insert(new, before: image) { link = new }
@@ -124,11 +126,13 @@ public enum MarkdownCopy {
     cmark_node_free(node)
   }
 
-  /// Gives a link without visible text its URL as text, because such an anchor disappears from a rich-text paste.
+  /// Gives a link without visible text its URL as its only text, because such an anchor disappears from a paste.
   private static func labelEmptyLinks(in document: Node) {
     for link in nodes(in: document, ofType: CMARK_NODE_LINK) where label(link).allSatisfy(\.isWhitespace) {
       let url = MarkdownBlock.string(cmark_node_get_url(link))
-      if !url.isEmpty, let shown = text(url), cmark_node_append_child(link, shown) != 1 { cmark_node_free(shown) }
+      guard !url.isEmpty, let shown = text(url) else { continue }
+      while let child = cmark_node_first_child(link) { cmark_node_free(child) }
+      cmark_node_append_child(link, shown)
     }
   }
 
@@ -197,38 +201,32 @@ public enum MarkdownCopy {
       case lineBreak
     }
 
-    /// The count of open tags by name, for each `<a href>` and code tag. A closing tag closes only its own name,
-    /// as in the app's view.
-    private var open: [String: Int] = [:]
-    private var preformatted: Bool { open["pre"] != nil }
+    /// The open `<a>` and code tags, innermost last, each with whether its text gets no issue link. A closing tag
+    /// closes the innermost open tag of its name, as in the app's view.
+    private var open: [(name: String, unlinked: Bool)] = []
+    private var preformatted: Bool { open.contains { $0.name == "pre" } }
 
     /// Whether the text that follows sits outside every open `<a href>` and code tag.
-    var linkable: Bool { open.isEmpty }
+    var linkable: Bool { !open.contains { $0.unlinked } }
 
     /// The text and line breaks of `html`. Text outside `<pre>` has no space at either end of a line.
     mutating func parts(_ html: String) -> [Part] {
       var parts: [Part] = []
+      // HTML drops a newline that follows `<pre>`.
+      let html = html.replacingOccurrences(of: #"(?i)(<pre(\s[^>]*)?>)\n"#, with: "$1", options: .regularExpression)
       for token in HTML.tokens(html) {
         switch token {
         case .text(let value):
-          var value = HTML.decode(value)
-          if !preformatted {
-            value = HTML.collapsed(value)
-          } else if value.hasPrefix("\n"), !Self.endsPreformatted(parts) {
-            // HTML drops a newline that follows `<pre>`.
-            value.removeFirst()
-          }
-          add(value, to: &parts)
+          let value = HTML.decode(value)
+          add(preformatted ? value : HTML.collapsed(value), to: &parts)
         case .literal(let value):
           add(value, to: &parts)
         case .tag(let tag):
           let wasPreformatted = preformatted
           if tag.closing {
-            if let count = open[tag.name] { open[tag.name] = count > 1 ? count - 1 : nil }
-          } else if !tag.selfClosing,
-            HTML.styles[tag.name] == .code || (tag.name == "a" && tag.attributes["href"] != nil)
-          {
-            open[tag.name, default: 0] += 1
+            if let index = open.lastIndex(where: { $0.name == tag.name }) { open.remove(at: index) }
+          } else if !tag.selfClosing, tag.name == "a" || HTML.styles[tag.name] == .code {
+            open.append((tag.name, tag.name != "a" || tag.attributes["href"] != nil))
           }
           if tag.name == "img" {
             add(tag.attributes["alt"] ?? "", to: &parts)
@@ -262,10 +260,6 @@ public enum MarkdownCopy {
       if !string.isEmpty { parts.append(.text(string, linkable: linkable, preformatted: preformatted)) }
     }
 
-    private static func endsPreformatted(_ parts: [Part]) -> Bool {
-      if case .text(_, _, true)? = parts.last { true } else { false }
-    }
-
     /// Removes the space that ends a line.
     private static func endLine(_ parts: inout [Part]) {
       guard case .text(var string, let linkable, false)? = parts.last, string.hasSuffix(" ") else { return }
@@ -276,17 +270,20 @@ public enum MarkdownCopy {
   }
 
   private static func appendURLs(in document: Node) {
-    for node in nodes(in: document, ofType: nil) {
+    // In reverse, so a label that the loop removes holds no node that the loop has yet to read.
+    for node in nodes(in: document, ofType: nil).reversed() {
       let type = cmark_node_get_type(node)
       // An image in a link, or a link in an image's alt text, is text of the outer link.
-      guard type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE, !isInLink(node) else { continue }
+      guard type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE, outerLink(node) == nil else { continue }
       let url = MarkdownBlock.string(cmark_node_get_url(node))
       let label = label(node)
       // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
       let autolinked =
         (label.hasPrefix("www.") && url == "http://" + label) || (label.contains("@") && url == "mailto:" + label)
       guard !url.isEmpty, url != label, !autolinked else { continue }
-      insert(text(label.allSatisfy(\.isWhitespace) ? url : " (\(url))"), after: node)
+      let blank = label.allSatisfy(\.isWhitespace)
+      while blank, let child = cmark_node_first_child(node) { cmark_node_free(child) }
+      insert(text(blank ? url : " (\(url))"), after: node)
     }
   }
 
@@ -309,14 +306,16 @@ public enum MarkdownCopy {
     return found
   }
 
-  private static func isInLink(_ node: Node) -> Bool {
+  /// The outermost link or image that holds `node`.
+  private static func outerLink(_ node: Node) -> Node? {
+    var outer: Node?
     var parent = cmark_node_parent(node)
     while let ancestor = parent {
       let type = cmark_node_get_type(ancestor)
-      if type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE { return true }
+      if type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE { outer = ancestor }
       parent = cmark_node_parent(ancestor)
     }
-    return false
+    return outer
   }
 
   /// Inserts `new` before `node`, or frees it when `node`'s parent cannot hold it.
