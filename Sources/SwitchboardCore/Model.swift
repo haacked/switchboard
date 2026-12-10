@@ -641,13 +641,22 @@ public struct Terminals: Codable, Hashable, Sendable {
   /// The command that attaches a terminal to one of the two panes. On a host, ssh's terminal carries no locale, so
   /// `-u` tells tmux that the terminal takes UTF-8.
   ///
-  /// tmux copies SSH_AUTH_SOCK from each terminal that attaches into the pane's tmux session, and a claude that
-  /// starts in the pane later gets it. The ssh login's value names a socket that ends with the link's connection.
-  /// `env -u` removes it, so the pane keeps the host's `~/.sb/agent.sock`, which sbd points at each connection.
+  /// tmux copies SSH_AUTH_SOCK from each terminal that attaches into the pane's tmux session, and a claude or a
+  /// window that starts there later gets it. The ssh login's value names a socket that ends with the link's
+  /// connection, and a terminal without the variable makes tmux remove it from the session. So the terminal gets
+  /// the host's `agent.sock`, which sbd keeps beside the tmux socket and points at each connection.
   public func attachCommand(_ pane: Pane) -> [String] {
     let target = "=\(pane == .claude ? claude : shell)"
     guard let route else { return [tmux, "-S", socket, "attach-session", "-t", target] }
-    return route.command(["env", "-u", "SSH_AUTH_SOCK", tmux, "-u", "-S", socket, "attach-session", "-t", target])
+    let agent = "\((socket as NSString).deletingLastPathComponent)/agent.sock"
+    return route.command(["env", "SSH_AUTH_SOCK=\(agent)", tmux, "-u", "-S", socket, "attach-session", "-t", target])
+  }
+
+  /// Why this Mac can't attach to the terminals, or nil when it can. An sbd from before `route` answers a session on
+  /// a host with the host's tmux paths alone, which this Mac can't run.
+  public var routeProblem: String? {
+    guard let host, route == nil else { return nil }
+    return "sbd gave no ssh route to \(host). Restart sbd with: sb service install"
   }
 }
 

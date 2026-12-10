@@ -22,9 +22,20 @@ import Testing
       remote.attachCommand(.shell) == [
         "/usr/bin/ssh", "-t", "-e", "none", "-o", "ControlMaster=no", "-o", "ControlPath=/sb/ssh/ab",
         "-o", "ProxyCommand=/usr/bin/false", "-o", "BatchMode=yes", "--", "coder.box",
-        "env", "-u", "SSH_AUTH_SOCK", "'/usr/bin/tmux'", "-u", "-S", "'/home/a b/.sb/tmux.sock'", "attach-session",
-        "-t", "'=s'",
+        "env", "'SSH_AUTH_SOCK=/home/a b/.sb/agent.sock'", "'/usr/bin/tmux'", "-u", "-S", "'/home/a b/.sb/tmux.sock'",
+        "attach-session", "-t", "'=s'",
       ])
+  }
+
+  /// An sbd from before `route` names the host and gives the host's tmux paths alone.
+  @Test func terminalsOnAHostWithoutARouteCantAttachFromThisMac() throws {
+    let old = Terminals(tmux: "/usr/bin/tmux", socket: "/home/a/.sb/tmux.sock", claude: "c", shell: "s", host: "box")
+    var routed = old
+    routed.route = SSHRoute(ssh: "/usr/bin/ssh", destination: "coder.box", controlPath: "/sb/ssh/ab", connection: "c3")
+
+    #expect(try #require(old.routeProblem).contains("no ssh route to box"))
+    #expect(routed.routeProblem == nil)
+    #expect(terminals.routeProblem == nil)
   }
 
   @Test func aNewConnectionMakesTheTerminalsDiffer() {

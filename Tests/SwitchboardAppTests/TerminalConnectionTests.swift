@@ -196,4 +196,20 @@ private func makeConnection(
 
     #expect(log.requests == ["a", "b"])
   }
+
+  /// An sbd from before `route` gives the host's tmux paths alone, which the panes would run on this Mac.
+  @Test func terminalsOnAHostWithoutARouteShowAnErrorAndNoPanes() async {
+    let old = Terminals(tmux: "/usr/bin/tmux", socket: "/home/a/.sb/tmux.sock", claude: "c", shell: "s", host: "box")
+    let log = ConnectionLog()
+    let connection = makeConnection(log, answer: { _ in old })
+    var heard: [String] = []
+    let observer = TerminalConnection.Observer(opened: { heard.append("opened") }, failed: { heard.append("\($0)") })
+
+    await connection.connect("a", live: true, observer: observer)
+
+    #expect(log.requests == ["a"])
+    #expect(connection.terminals == nil)
+    #expect(connection.error?.contains("no ssh route to box") == true)
+    #expect(heard.count == 1 && heard[0].contains("no ssh route to box"))
+  }
 }

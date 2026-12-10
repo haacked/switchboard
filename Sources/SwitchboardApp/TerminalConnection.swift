@@ -49,7 +49,8 @@ final class TerminalConnection: ObservableObject {
     self.sleep = sleep
   }
 
-  /// Runs until the terminals arrive, the tries run out, or the task is cancelled.
+  /// Runs until the terminals arrive, sbd answers a session on a host without a route, the tries run out, or the
+  /// task is cancelled.
   ///
   /// `linkUp` is false while sbd's link to the session's host is not connected. A session whose terminals arrived
   /// then asks sbd for nothing, because an open would start the host's stopped box. The caller runs `connect`
@@ -70,6 +71,12 @@ final class TerminalConnection: ObservableObject {
       if Task.isCancelled { return }
       switch result {
       case .success(let terminals):
+        if let problem = terminals.routeProblem {
+          // The panes would run the host's tmux paths on this Mac, and another try gets the same answer.
+          self.error = problem
+          observer.failed(APIError(problem))
+          return
+        }
         self.terminals = terminals
         session = id
         error = nil

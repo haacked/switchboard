@@ -1076,11 +1076,7 @@ func attach(_ a: Args) -> Never {
   let pane: Pane = a.switches.contains("--shell") ? .shell : .claude
   let terminals: Terminals
   do { terminals = try client.open(id) } catch { die("\(error)") }
-  // An sbd from before `route` answers a session on a host with the host's tmux paths alone, which this Mac can't
-  // run.
-  if let host = terminals.host, terminals.route == nil {
-    die("\(id) runs on \(host), and sbd gave no ssh route to it. Restart sbd with: sb service install")
-  }
+  if let problem = terminals.routeProblem { die("can't attach to \(id): \(problem)") }
   if pane == .shell { _ = call("shell", ["session": .string(id), "open": .bool(true)]) }
   let command = terminals.attachCommand(pane)
   let argv = command.map { strdup($0) } + [nil]

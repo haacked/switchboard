@@ -19,19 +19,25 @@ final class SessionViewState: ObservableObject {
 }
 
 /// What the session view's terminal task runs again for: another session, the link to its host coming up or going
-/// down, claude starting or stopping on a host, or a lost ssh connection.
+/// down, claude starting or stopping on a host, the end of a box's checkout, or a lost ssh connection.
 struct TerminalOpen: Hashable {
   var session: String
   var linkUp: Bool
   /// Whether claude runs in a session on a host. sbd refuses the terminals of a session on a perSession host while
   /// it checks out the branch, with the link already connected, and claude starts once the checkout ends.
   var started: Bool
+  /// The reason line of a session on its own box whose terminals have not arrived, while the link is up and claude
+  /// doesn't run. The live cap can keep claude from starting when the checkout ends. Only this line then changes,
+  /// from the box's start to the place in the queue.
+  var boxReason: String?
   var retry: Int
 
-  init(_ session: SessionSummary, retry: Int) {
+  /// `arrived` says whether the view's connection holds the session's terminals.
+  init(_ session: SessionSummary, retry: Int, arrived: Bool) {
     self.session = session.id
     linkUp = session.linkUp
     started = session.host != nil && session.live
+    boxReason = session.box != nil && linkUp && !session.live && !arrived ? session.reason : nil
     self.retry = retry
   }
 }
@@ -111,7 +117,7 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
-    .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
+    .task(id: TerminalOpen(session, retry: ui.terminalRetry, arrived: connection.session == session.id)) {
       // `open` refuses a session whose folder cleanup removed.
       if session.hasTerminals {
         await connection.connect(
@@ -170,7 +176,7 @@ struct SessionView: View {
         }
         .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
         TerminalPane(
-          command: terminals.attachCommand(.claude), onExit: session.host == nil ? nil : reattachRemote,
+          command: terminals.attachCommand(.claude), onExit: session.host == nil ? nil : { reattachRemote(terminals) },
           takesFocus: model.terminalFocus == session.id,
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
           loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
@@ -192,7 +198,7 @@ struct SessionView: View {
             .accessibilityLabel("Close Shell")
             .help("Close the shell. Typing exit or pressing Ctrl-D in it closes it too.")
           }
-          TerminalPane(command: terminals.attachCommand(.shell), onExit: reattachShell)
+          TerminalPane(command: terminals.attachCommand(.shell), onExit: { reattachShell(terminals) })
         }
         .id(ui.shellAttach)
         .frame(minWidth: SessionView.shellMinWidth, idealWidth: 360)
@@ -226,14 +232,21 @@ struct SessionView: View {
   static let labelSpacing: CGFloat = 8
   static let labelPadding: CGFloat = 8
 
+  /// Whether a pane attaches again after its process exited: the link is up, and sbd's terminals are still the ones
+  /// that the pane attached to. Terminals from a new connection of the link made new panes already.
+  static func reattaches(_ exited: Terminals, current: Terminals?, session: SessionSummary?) -> Bool {
+    session?.linkUp == true && current == exited
+  }
+
   /// The shell pane's tmux client exits when sbd ends the shell's tmux session. A shell that closed and
   /// opened again between two refreshes leaves `shellClosed` unchanged, so the pane attaches again
   /// while sbd still reports the shell open. The wait lets a closed shell reach the summary first.
-  private func reattachShell() {
+  private func reattachShell(_ exited: Terminals) {
     let id = session.id
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui, connection] in
       // The Inbox shows a session without selecting it, so this finds the session by its id.
-      if let s = model.summary(id), s.shellClosed != true, s.linkUp {
+      let s = model.summary(id)
+      if s?.shellClosed != true, Self.reattaches(exited, current: connection.terminals, session: s) {
         ui.shellAttach += 1
       }
     }
@@ -243,12 +256,12 @@ struct SessionView: View {
   /// refreshes of the summary, which then never shows it down, so the view asks sbd for the terminals again. Their
   /// route names the link's connection, so a new connection makes new panes. The ssh can also exit while the
   /// connection stays, and sbd then answers with the same terminals, so the Claude pane attaches again either way.
-  private func reattachRemote() {
+  private func reattachRemote(_ exited: Terminals) {
     let id = session.id
     // While the link is down, the change of `linkUp` runs the task again once it connects. An open now could start
     // a stopped box.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui] in
-      if let s = model.summary(id), s.linkUp { ui.terminalRetry += 1 }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui, connection] in
+      if Self.reattaches(exited, current: connection.terminals, session: model.summary(id)) { ui.terminalRetry += 1 }
     }
   }
 

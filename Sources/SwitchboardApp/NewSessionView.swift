@@ -34,10 +34,17 @@ struct NewSessionView: View {
     @Published var account = ""
     /// The id of the group that the session joins, or nil for none.
     @Published private(set) var group: String?
-    /// The host that the session runs on, by its name in config.json, or nil for this Mac.
-    @Published var host: String?
+    /// The host that the session runs on, by its name in config.json, or nil for this Mac. Another host forgets
+    /// `hostRepo`, because the same folder can hold another repository there.
+    @Published var host: String? {
+      didSet { if host != oldValue { hostRepo = nil } }
+    }
     /// The checkout on `host` that the user picked: a folder that the host's `repos` name.
     @Published var hostRepo: String?
+    /// True from Start on a host until sbd answers.
+    @Published private(set) var starting = false
+    /// True once sbd refused this sheet's Start on a host.
+    @Published private(set) var startRefused = false
     /// The host of the parent, or nil for this Mac. sbd refuses a request from this Mac that names no host under a
     /// parent on a host.
     private(set) var parentHost: String?
@@ -202,6 +209,25 @@ struct NewSessionView: View {
         prompt: optional(prompt), parent: parent, account: sentAccount, group: group, planMode: planMode ? true : nil,
         manualMode: manualMode ? true : nil, host: sessionHost, issue: issue)
     }
+
+    /// Sends `request` through `create`, whose callback takes whether sbd made the session. A session on this Mac
+    /// closes the sheet at once. sbd refuses a session on a stopped box while it starts the box, so a session on a
+    /// host closes the sheet only once sbd made it, and a refusal keeps the form for the next Start.
+    func start(
+      _ request: NewSession, create: (NewSession, @escaping (Bool) -> Void) -> Void, close: @escaping () -> Void
+    ) {
+      guard SessionHost.namesRemote(request.host) else {
+        create(request) { _ in }
+        close()
+        return
+      }
+      starting = true
+      create(request) { made in
+        self.starting = false
+        self.startRefused = !made
+        if made { close() }
+      }
+    }
   }
 
   @EnvironmentObject var model: BoardModel
@@ -212,10 +238,6 @@ struct NewSessionView: View {
   @StateObject private var form: Form
   /// This sheet's toggle. A request that names a branch starts with it on and leaves the saved choice alone.
   @State private var worktree: Bool
-  /// True from Start on a host until sbd answers.
-  @State private var starting = false
-  /// True once sbd refused this sheet's Start on a host.
-  @State private var startRefused = false
 
   init(request: NewSessionRequest) {
     _form = StateObject(wrappedValue: Form(request: request))
@@ -283,7 +305,7 @@ struct NewSessionView: View {
         if let hostRefusal = form.hostRefusal(hosts, accounts: model.accounts, groups: model.groups) {
           Text(hostRefusal).secondaryCaption()
         }
-        if startRefused, let error = model.actionError {
+        if form.startRefused, let error = model.actionError {
           Text(error).secondaryCaption().textSelection(.enabled)
         }
         if form.manualMode {
@@ -300,28 +322,22 @@ struct NewSessionView: View {
       }
       HStack {
         Spacer()
+        // sbd goes on with a Start that it got, so the sheet can't cancel one.
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
+          .disabled(form.starting)
         let request = form.request(
           worktree: worktree, groups: model.groups, hosts: hosts, accounts: model.accounts)
-        if starting { ProgressView().controlSize(.small) }
+        if form.starting { ProgressView().controlSize(.small) }
         Button("Start") {
-          guard let request, SessionHost.namesRemote(request.host) else {
-            if let request { model.create(request) }
+          if let request {
+            form.start(request, create: { model.create($0, done: $1) }, close: { dismiss() })
+          } else {
             dismiss()
-            return
-          }
-          // sbd refuses a session on a stopped box while it starts the box, so the sheet keeps the form for the
-          // next Start.
-          starting = true
-          model.create(request) { made in
-            starting = false
-            startRefused = !made
-            if made { dismiss() }
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(request == nil || planModeRefusal != nil || starting)
+        .disabled(request == nil || planModeRefusal != nil || form.starting)
         .clickAnchor("new-session-start")
       }
     }

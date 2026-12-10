@@ -987,7 +987,11 @@ final class BoardModel: ObservableObject {
     case .success(let list):
       // Assigning a @Published property republishes even an equal value. A
       // refresh every second would redraw the views each time.
-      if unreachable != nil { unreachable = nil }
+      if unreachable != nil {
+        unreachable = nil
+        // A New Session sheet that opened while sbd didn't answer gave up on its hosts.
+        loadHosts()
+      }
       if let more, allFollowups != more { allFollowups = more }
       // A session that this app's start made and `ls` doesn't list may be one that sbd removed before `ls` listed it.
       if !Set(allSessions.map(\.id)).union(startedReportSessions).isSubset(of: list.map(\.id)) {
@@ -2320,7 +2324,8 @@ final class BoardModel: ObservableObject {
 
   /// Puts the session's repository first in `knownRepos` at once. A New Session sheet opened before `new`
   /// returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`. `done` takes
-  /// whether sbd made the session. The window's error banner shows a refusal either way.
+  /// whether sbd made the session, which an answer without the session's id doesn't show. The window's error banner
+  /// shows a refusal either way.
   func create(_ args: NewSession, done: ((Bool) -> Void)? = nil) {
     guard let json = try? JSON(encoding: args).object else { return }
     if let repo = knownRepos?.first(where: { $0.path == args.path }) { moveToFront(repo) }
@@ -2328,8 +2333,12 @@ final class BoardModel: ObservableObject {
     perform(
       "new", json,
       then: { value in
+        guard let id = value["id"]?.string else {
+          self.actionError = "new: sbd's answer names no session"
+          return
+        }
         made = true
-        if let id = value["id"]?.string { self.selectUnlisted(id) }
+        self.selectUnlisted(id)
       }, finally: { done?(made) })
   }
 

@@ -163,7 +163,7 @@ import Testing
     let model = offlineModel()
     model.send = { op, _ in
       if op == "new" && !accepts { throw Boom() }
-      return .null
+      return op == "new" ? ["id": "swb_new"] : .null
     }
     var answers: [Bool] = []
 
@@ -172,6 +172,33 @@ import Testing
 
     #expect(answers == [accepts])
     #expect((model.actionError == nil) == accepts)
+  }
+
+  /// An answer without the session's id shows no session, so the sheet keeps its form.
+  @Test func createTakesAnAnswerWithoutASessionIdAsNoSession() async {
+    let model = offlineModel()
+    model.send = { _, _ in .null }
+    var answers: [Bool] = []
+
+    model.create(NewSession(path: Self.alpha.path)) { answers.append($0) }
+    await settle { !answers.isEmpty }
+
+    #expect(answers == [false])
+    #expect(model.actionError != nil)
+  }
+
+  /// A New Session sheet that opened while sbd didn't answer gave up on its hosts after its tries.
+  @Test func theHostsAreReadAgainWhenSbdAnswersAgain() async throws {
+    let model = offlineModel()
+    let answer = try JSON(encoding: [Self.devbox])
+    model.send = { op, _ in op == "hosts" ? answer : .null }
+
+    model.apply(.failure(Boom()), followups: nil)
+    #expect(model.hosts.isEmpty)
+    model.apply(.success([]), followups: nil)
+    await settle { !model.hosts.isEmpty }
+
+    #expect(model.hosts == [Self.devbox])
   }
 
   /// `new` waits on no `hosts` request, which can take as long as sbd's read of `coder list`.

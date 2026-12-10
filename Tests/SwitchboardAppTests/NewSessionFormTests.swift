@@ -381,6 +381,60 @@ import Testing
     #expect(form.hostRefusal(Self.hosts) == nil)
   }
 
+  /// The same folder can hold another repository on another host.
+  @Test func anotherHostForgetsTheCheckoutThatTheUserPicked() throws {
+    let a = HostStatus(name: "a", kind: "ssh", layout: "shared", repos: ["Acme/Ledger": "~/src"])
+    let b = HostStatus(
+      name: "b", kind: "ssh", layout: "shared", repos: ["Acme/Charts": "~/src", "Acme/Ledger": "~/ledger"])
+    let form = NewSessionView.Form(request: NewSessionRequest(repo: "Acme/Ledger"))
+    form.host = "a"
+    form.hostRepo = "~/src"
+
+    form.host = "b"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [a, b])).path == "~/ledger")
+  }
+
+  /// sbd refuses a session on a stopped box while it starts the box, and it goes on with a Start that it got.
+  @Test func aStartOnAHostKeepsTheSheetUntilSbdMadeTheSession() throws {
+    let form = NewSessionView.Form()
+    form.host = "devbox"
+    let request = try #require(form.request(worktree: false, groups: [], hosts: Self.hosts))
+    var answer: ((Bool) -> Void)?
+    var closed = 0
+
+    form.start(request, create: { _, done in answer = done }, close: { closed += 1 })
+    #expect(form.starting)
+    #expect(closed == 0)
+
+    let refuse = try #require(answer)
+    refuse(false)
+    #expect(!form.starting)
+    #expect(form.startRefused)
+    #expect(closed == 0)
+
+    form.start(request, create: { _, done in answer = done }, close: { closed += 1 })
+    let accept = try #require(answer)
+    accept(true)
+    #expect(!form.starting)
+    #expect(!form.startRefused)
+    #expect(closed == 1)
+  }
+
+  @Test func aStartOnThisMacClosesTheSheetAtOnce() throws {
+    let form = NewSessionView.Form()
+    form.offer([Self.alpha])
+    let request = try #require(form.request(worktree: false, groups: []))
+    var sent: [String] = []
+    var closed = 0
+
+    form.start(request, create: { request, _ in sent.append(request.path) }, close: { closed += 1 })
+
+    #expect(sent == [Self.alpha.path])
+    #expect(!form.starting)
+    #expect(closed == 1)
+  }
+
   /// `sb spawn` resolves a relative `repos` folder in the host's home, and sbd's `new` refuses a folder on a shared
   /// host that is neither absolute nor below `~`.
   @Test func aSharedHostSendsARelativeCheckoutBelowTheHostsHome() throws {
