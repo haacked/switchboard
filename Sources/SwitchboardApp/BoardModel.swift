@@ -2334,8 +2334,11 @@ final class BoardModel: ObservableObject {
   }
 
   func loadHosts() {
-    perform(
-      "hosts", [:], then: { self.hosts = (try? JSONCoding.convert($0, to: [HostStatus].self)) ?? [] }, failed: { _ in })
+    let send = send
+    worker.async {
+      let hosts = (try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self)) ?? []
+      Task { @MainActor in if self.hosts != hosts { self.hosts = hosts } }
+    }
   }
 
   /// Asks sbd to add the repository that holds `path` and puts it first in `knownRepos`.

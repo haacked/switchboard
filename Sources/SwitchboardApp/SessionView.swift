@@ -101,11 +101,11 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
-    .task(id: TerminalOpen(session: session.id, linkUp: Self.linkUp(session), retry: ui.terminalRetry)) {
+    .task(id: TerminalOpen(session: session.id, linkUp: session.linkUp, retry: ui.terminalRetry)) {
       // `open` refuses a session whose folder cleanup removed.
       if session.hasTerminals {
         await connection.connect(
-          session.id, live: session.live, linkUp: Self.linkUp(session), observer: model.terminalObserver(session.id))
+          session.id, live: session.live, linkUp: session.linkUp, observer: model.terminalObserver(session.id))
       }
     }
     .toolbar {
@@ -126,16 +126,11 @@ struct SessionView: View {
     } else if let terminals = connection.terminals {
       VStack(spacing: 0) {
         if let note = Self.reconnectNote(session) {
-          Label(note, systemImage: "icloud.slash")
-            .secondaryCaption()
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.orange.opacity(0.08))
+          WarningBanner(note)
         }
         terminalPanes(terminals)
       }
-    } else if session.host != nil, !Self.linkUp(session) {
+    } else if session.host != nil, !session.linkUp {
       VStack(spacing: 8) {
         ProgressView("Connecting to \(session.host ?? "")…")
         if let error = connection.error { Text(error).secondaryCaption().textSelection(.enabled) }
@@ -195,12 +190,9 @@ struct SessionView: View {
     .id(terminals)
   }
 
-  /// Whether the session's terminals can attach: it runs on this Mac, or sbd's link to its host is connected.
-  static func linkUp(_ session: SessionSummary) -> Bool { session.host == nil || session.link == .connected }
-
   /// The line above the terminals of a session on a host while the link is down, or nil.
   static func reconnectNote(_ session: SessionSummary) -> String? {
-    guard let host = session.host, !linkUp(session) else { return nil }
+    guard let host = session.host, !session.linkUp else { return nil }
     return "Reconnecting to \(host)… The terminals attach again once the link is back."
   }
 
@@ -230,7 +222,7 @@ struct SessionView: View {
     let id = session.id
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui] in
       // The Inbox shows a session without selecting it, so this finds the session by its id.
-      if let s = model.allBoard.first(where: { $0.id == id }), s.shellClosed != true, Self.linkUp(s) {
+      if let s = model.summary(id), s.shellClosed != true, s.linkUp {
         ui.shellAttach += 1
       }
     }
@@ -244,7 +236,7 @@ struct SessionView: View {
     // While the link is down, the change of `linkUp` runs the task again once it connects. An open now could start
     // a stopped box.
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [model, ui] in
-      if let s = model.allBoard.first(where: { $0.id == id }), Self.linkUp(s) { ui.terminalRetry += 1 }
+      if let s = model.summary(id), s.linkUp { ui.terminalRetry += 1 }
     }
   }
 

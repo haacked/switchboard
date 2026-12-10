@@ -15,16 +15,15 @@ import Testing
     let local = needsItem("a")
 
     #expect(HostBadge.help(local) == nil)
-    #expect(SessionView.linkUp(local))
+    #expect(local.linkUp)
     #expect(SessionView.reconnectNote(local) == nil)
   }
 
   @Test func aConnectedHostNamesTheHostAndAttaches() {
     let s = Self.onHost(.connected)
 
-    #expect(HostBadge.connected(s))
     #expect(HostBadge.help(s) == "Runs on devbox")
-    #expect(SessionView.linkUp(s))
+    #expect(s.linkUp)
     #expect(SessionView.reconnectNote(s) == nil)
   }
 
@@ -33,9 +32,8 @@ import Testing
   func aHostWhoseLinkIsDownCrossesTheCloudOutAndWaitsToReattach(_ link: LinkState?) throws {
     let s = Self.onHost(link)
 
-    #expect(!HostBadge.connected(s))
     #expect(try #require(HostBadge.help(s)).contains("not connected"))
-    #expect(!SessionView.linkUp(s))
+    #expect(!s.linkUp)
     #expect(try #require(SessionView.reconnectNote(s)).hasPrefix("Reconnecting to devbox"))
   }
 }

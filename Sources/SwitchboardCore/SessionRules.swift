@@ -19,4 +19,7 @@ extension SessionSummary {
 
   /// False for a follow-up that hasn't started, a docket row, and a session whose worktree the cleanup removed.
   public var hasTerminals: Bool { runsClaude && cleanup?.state != .removed }
+
+  /// Whether the session's terminals can attach: it runs on this Mac, or sbd's link to its host is connected.
+  public var linkUp: Bool { host == nil || link == .connected }
 }

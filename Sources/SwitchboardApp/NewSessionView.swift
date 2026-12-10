@@ -92,9 +92,12 @@ struct NewSessionView: View {
     /// The hosts that the sheet offers: those that config.json describes without a problem.
     static func usable(_ hosts: [HostStatus]) -> [HostStatus] { hosts.filter { $0.problem == nil } }
 
+    /// The chosen host, or nil for this Mac and while sbd hasn't listed it.
+    private func chosenHost(_ hosts: [HostStatus]) -> HostStatus? { hosts.first { $0.name == host } }
+
     /// The checkouts of the chosen host, by owner/name.
     func hostRepos(_ hosts: [HostStatus]) -> [(name: String, path: String)] {
-      let repos = hosts.first { $0.name == host }?.repos ?? [:]
+      let repos = chosenHost(hosts)?.repos ?? [:]
       return repos.keys.sorted().map { ($0, repos[$0]!) }
     }
 
@@ -106,14 +109,14 @@ struct NewSessionView: View {
 
     /// Whether the chosen host gives each session its own devbox, whose name comes from the branch.
     func perSession(_ hosts: [HostStatus]) -> Bool {
-      hosts.first { $0.name == host }?.layout == HostLayout.perSession.rawValue
+      chosenHost(hosts)?.layout == HostLayout.perSession.rawValue
     }
 
     /// Why Start can't send a session to the chosen host, or nil when it can or the session runs on this Mac. A
     /// session on a host runs Claude under the host's login, so sbd refuses it in a project of a Codex account.
     func hostRefusal(_ hosts: [HostStatus], accounts: [AccountInfo] = [], groups: [GroupSummary] = []) -> String? {
       guard let host else { return nil }
-      guard hosts.contains(where: { $0.name == host }) else { return "Switchboard is reading the hosts…" }
+      guard chosenHost(hosts) != nil else { return "Switchboard is reading the hosts…" }
       if let folder = groupAccount(groups), AccountInfo.agent(ofFolder: folder, in: accounts) == .codex {
         return
           "This project runs its sessions under the Codex account \(Account.name(ofFolder: folder)), and a session on \(host) runs Claude. Pick another project."
@@ -161,22 +164,28 @@ struct NewSessionView: View {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
       }
+      let path: String
+      var sentWorktree: Bool? = worktree
+      var sentAccount: String?
+      let sessionHost: String?
       if let host {
-        guard hostRefusal(hosts, accounts: accounts, groups: groups) == nil, let path = hostCheckout(hosts) else {
+        guard hostRefusal(hosts, accounts: accounts, groups: groups) == nil, let checkout = hostCheckout(hosts) else {
           return nil
         }
-        let perSession = self.perSession(hosts)
-        return NewSession(
-          path: path, branch: perSession || worktree ? optional(branch) : nil, name: optional(name),
-          worktree: perSession ? nil : worktree, prompt: optional(prompt), parent: parent, group: group,
-          planMode: planMode ? true : nil, manualMode: manualMode ? true : nil, host: host, issue: issue)
+        path = checkout
+        if perSession(hosts) { sentWorktree = nil }
+        sessionHost = host
+      } else {
+        guard let repo else { return nil }
+        path = repo.path
+        sentAccount = groupAccount(groups) == nil ? optional(account) : nil
+        sessionHost = parentHost == nil ? nil : SessionHost.local
       }
-      guard let repo else { return nil }
       return NewSession(
-        path: repo.path, branch: worktree ? optional(branch) : nil, name: optional(name), worktree: worktree,
-        prompt: optional(prompt), parent: parent, account: groupAccount(groups) == nil ? optional(account) : nil,
-        group: group, planMode: planMode ? true : nil, manualMode: manualMode ? true : nil,
-        host: parentHost == nil ? nil : SessionHost.local, issue: issue)
+        path: path, branch: sentWorktree != false ? optional(branch) : nil, name: optional(name),
+        worktree: sentWorktree,
+        prompt: optional(prompt), parent: parent, account: sentAccount, group: group, planMode: planMode ? true : nil,
+        manualMode: manualMode ? true : nil, host: sessionHost, issue: issue)
     }
   }
 
@@ -196,6 +205,7 @@ struct NewSessionView: View {
 
   var body: some View {
     let parentSession = form.parent.flatMap(model.summary)
+    let hosts = Form.usable(model.hosts)
     let planModeRefusal = form.planModeRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
     VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
@@ -203,7 +213,6 @@ struct NewSessionView: View {
         if let parentSession { Text("Started by \(parentSession.name)").foregroundStyle(.secondary) }
       }
       SwiftUI.Form {
-        let hosts = Form.usable(model.hosts)
         let perSession = form.perSession(hosts)
         if !hosts.isEmpty || form.host != nil {
           Picker("Run on", selection: $form.host) {
@@ -252,8 +261,7 @@ struct NewSessionView: View {
         if let planModeRefusal {
           Text(planModeRefusal).secondaryCaption()
         }
-        if let hostRefusal = form.hostRefusal(Form.usable(model.hosts), accounts: model.accounts, groups: model.groups)
-        {
+        if let hostRefusal = form.hostRefusal(hosts, accounts: model.accounts, groups: model.groups) {
           Text(hostRefusal).secondaryCaption()
         }
         if form.manualMode {
@@ -273,7 +281,7 @@ struct NewSessionView: View {
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
         let request = form.request(
-          worktree: worktree, groups: model.groups, hosts: Form.usable(model.hosts), accounts: model.accounts)
+          worktree: worktree, groups: model.groups, hosts: hosts, accounts: model.accounts)
         Button("Start") {
           if let request { model.create(request) }
           dismiss()
