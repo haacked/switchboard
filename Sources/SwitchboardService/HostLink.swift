@@ -92,6 +92,15 @@ final class HostLink: @unchecked Sendable {
   /// The ControlPath of the current connection's ssh master, or nil while the link is not `connected`.
   var resolvedControlPath: String? { lock.withLock { current.state == .connected ? connectedControlPath : nil } }
 
+  /// The route of a terminal through the current connection's master, or nil while the link is not `connected`. An
+  /// attempt connects only with an absolute ssh path.
+  var route: SSHRoute? {
+    lock.withLock {
+      guard current.state == .connected, let path = connectedControlPath else { return nil }
+      return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: current.connection)
+    }
+  }
+
   /// Asks the current connection's ssh master to forward the socket at `remote` on the host to the socket at
   /// `local` on this Mac. The forward lasts as long as the connection. It throws ssh's text when the master
   /// or the host refuses, and for a path that holds a colon, which ssh reads as the end of the path.

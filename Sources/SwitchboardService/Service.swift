@@ -911,13 +911,13 @@ public final class Service {
     case "get":
       return try JSON(encoding: summary(try lookup(args), for: origin))
     case "terminals":
-      return try JSON(encoding: terminals(try lookup(args)))
+      return try JSON(encoding: terminals(try lookup(args), for: origin))
     case "shell":
       return try shellRequest(args, origin: origin)
     case "open":
       let id = try lookup(args)
       try openSession(id)
-      if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id)) }
+      if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id, for: origin)) }
       return try JSON(encoding: summary(id, for: origin))
     case "send":
       return try sendRequest(args, by: Service.author(args))
@@ -1814,8 +1814,9 @@ public final class Service {
 
   /// The two panes' tmux targets. It starts a missing Claude pane, and a
   /// missing shell pane unless the shell is closed. It closes a shell pane
-  /// whose shell exited. It leaves a dead Claude pane dead.
-  private func terminals(_ id: String) throws -> Terminals {
+  /// whose shell exited. It leaves a dead Claude pane dead. Only a request from this Mac gets the route through the
+  /// link's master, whose paths are this Mac's.
+  private func terminals(_ id: String, for origin: RequestOrigin) throws -> Terminals {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try requireRead(id)
     try requireFolder(session)
@@ -1833,8 +1834,14 @@ public final class Service {
       }
     }
     let terminals = try site(for: session).terminals()
+    var route: SSHRoute?
+    if origin == .mac, let key = session.siteKey {
+      route = sites.link(key)?.route
+      guard route != nil else { throw HostUnread(hostName: key.host, why: "its link dropped") }
+    }
     return Terminals(
-      tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host)
+      tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host,
+      route: route)
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work

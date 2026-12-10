@@ -13,3 +13,35 @@ public enum SSHOptions {
   }
 }
 
+/// How a terminal on this Mac reaches a host's tmux: as a client of the ssh master of sbd's link to the host.
+public struct SSHRoute: Codable, Hashable, Sendable {
+  /// The ssh program on this Mac, as an absolute path.
+  public var ssh: String
+  public var destination: String
+  /// The control socket of the link's master.
+  public var controlPath: String
+  /// The link's connection that the master belongs to. A new connection gives the terminals a new route, so the app
+  /// attaches them again.
+  public var connection: Int
+
+  public init(ssh: String, destination: String, controlPath: String, connection: Int) {
+    self.ssh = ssh
+    self.destination = destination
+    self.controlPath = controlPath
+    self.connection = connection
+  }
+
+  /// The ssh command that runs `remote` on the host through the master, with a terminal.
+  ///
+  /// ssh falls back to a connection of its own when the master is gone. On a Coder host that connection would start
+  /// a stopped box and keep it running, so the `ProxyCommand` makes the fallback fail at once. ssh reads the first
+  /// value of an option, so this one wins over the user's ssh config. A mux client never runs the `ProxyCommand`.
+  /// `-e none` keeps a typed `~.` from closing the connection. ssh joins the remote words with spaces for the
+  /// host's shell, so each word is quoted.
+  public func command(_ remote: [String]) -> [String] {
+    [
+      ssh, "-t", "-e", "none", "-o", "ControlMaster=no", "-o", SSHOptions.controlPath(controlPath),
+      "-o", "ProxyCommand=/usr/bin/false", "-o", "BatchMode=yes", "--", destination,
+    ] + remote.map(shellWord)
+  }
+}

@@ -154,6 +154,45 @@ private struct Lifecycle {
     #expect(terminals["socket"]?.string.map(real) == real("\(sbd.boxSB)/tmux.sock"))
     #expect(terminals["claude"] == .string("\(id)-claude"))
     #expect(terminals["shell"] == .string("\(id)-shell"))
+    #expect(terminals["route"]?["destination"] == "mini")
+    #expect(terminals["route"]?["ssh"] == .string(Instance.sshStub))
+  }
+
+  /// tmux attach needs a terminal, so the test runs the attach command's ssh with `has-session` in place of
+  /// `attach-session`. It reaches the box's tmux only through the link's master.
+  private func probe(_ terminals: Terminals) throws -> CommandResult {
+    let command = terminals.attachCommand(.claude).map { $0 == "attach-session" ? "has-session" : $0 }
+    return try runCommand(command[0], Array(command.dropFirst()))
+  }
+
+  @Test func theAttachCommandOfARemoteSessionReachesTheBoxesPaneThroughTheLinksMaster() throws {
+    let sbd = try Instance.remote()
+    try sbd.makeBoxFolder()
+    let id = try sbd.id(of: try sbd.newOnHost("~/sb-box-repo"))
+
+    let terminals = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+    let r = try probe(terminals)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    let client = sbd.sshStubLog.split(separator: "\n").compactMap { JSON.parse(String($0))?["argv"]?.array }
+      .last { $0.contains("-t") }
+    #expect(client?.contains("ProxyCommand=/usr/bin/false") == true, "\(sbd.sshStubLog)")
+  }
+
+  @Test func aReconnectGivesTheTerminalsARouteThroughTheNewMaster() throws {
+    let sbd = try Instance.remote()
+    try sbd.makeBoxFolder()
+    let id = try sbd.id(of: try sbd.newOnHost("~/sb-box-repo"))
+    let before = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+
+    try sbd.dropLink("mini")
+    let dropped = try probe(before)
+    try sbd.waitForLink("mini", .connected)
+    let after = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+
+    #expect(dropped.status != 0)
+    #expect(try #require(after.route).connection > (try #require(before.route).connection))
+    #expect(try probe(after).status == 0)
   }
 
   @Test func theLauncherOfARemoteSessionIsWrittenOnTheBoxAndNotOnThisMac() throws {
@@ -438,14 +477,15 @@ private struct Lifecycle {
     #expect(try !sbd.sb("screen", s.id).contains("look at this"))
   }
 
-  @Test func attachingToARemoteSessionIsRefused() throws {
+  /// The test's sb has no terminal, so the box's tmux refuses the attach. Its refusal shows that ssh reached it.
+  @Test func attachingToARemoteSessionRunsTheBoxesTmuxOverSSH() throws {
     let sbd = try Instance.remote()
     let s = try start(sbd)
 
     let r = try sbd.run("attach", s.id)
 
-    #expect(r.status != 0)
-    #expect(r.stderr.contains("sb attach can't reach a session on a host yet"), "\(r.stderr)")
+    #expect(r.stderr.contains("not a terminal"), "\(r.stderr)")
+    #expect(sbd.sshStubLog.contains("\"-t\""), "\(sbd.sshStubLog)")
   }
 
   /// The move may refuse as a whole or skip the session. Either way it names the reason and moves nothing.

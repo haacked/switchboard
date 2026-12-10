@@ -1074,10 +1074,6 @@ func hook() -> Never {
 func attach(_ a: Args) -> Never {
   let id = a.session("attach")
   let pane: Pane = a.switches.contains("--shell") ? .shell : .claude
-  // The tmux server of a session on a host is on that host, so this terminal can't attach to its socket.
-  if let host = summary(call("get", ["session": .string(id)])).host {
-    die("\(id) runs on \(host), and sb attach can't reach a session on a host yet")
-  }
   let terminals: Terminals
   do { terminals = try client.open(id) } catch { die("\(error)") }
   if pane == .shell { _ = call("shell", ["session": .string(id), "open": .bool(true)]) }
