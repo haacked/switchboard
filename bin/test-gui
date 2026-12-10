@@ -663,7 +663,8 @@ check_shell() {
     [[ $session_menu != *"|$item|"* ]] || fail "the Session menu still has $item: $session_menu"
   done
   for item in Back Forward "Show Recent Places" "Next Needing You" "Next Session" "Previous Session" \
-    "Open Manager" "Search Sessions…" "Ask Switchboard…" "Move Focus to List" "Move Focus to Terminal"; do
+    "Next Inbox Item" "Previous Inbox Item" "Open Manager" "Search Sessions…" "Ask Switchboard…" \
+    "Move Focus to List" "Move Focus to Terminal"; do
     [[ $go == *"|$item|"* ]] || fail "the Go menu has no $item: $go"
     [[ $session_menu != *"|$item|"* ]] || fail "the Session menu still has $item: $session_menu"
   done

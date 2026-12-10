@@ -81,6 +81,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     Literal("Next Needing You", "j"),
     Literal("Next Session", "}"),
     Literal("Previous Session", "{"),
+    Literal("Next Inbox Item", "]", [.command, .option]),
+    Literal("Previous Inbox Item", "[", [.command, .option]),
     Literal("Open Manager", "m", [.command, .shift]),
     Literal("Search Sessions…", "k"),
     Literal("Ask Switchboard…", "k", [.command, .shift]),
@@ -176,8 +178,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
   static let areas: [ShortcutArea: Set<AppShortcut>] = [
     .navigation: [
       .showInbox, .showBoard, .showIssues, .showLoops, .showSelfDriving, .filterSessions, .back, .forward,
-      .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .searchSessions, .quickAsk, .focusList,
-      .keyboardShortcuts,
+      .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
+      .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose,
     ],
     .sessions: [
@@ -271,6 +273,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
   static let expected: [Expected] = [
     Expected(entry: .nextSession, glyphs: "⇧⌘]"),
     Expected(entry: .previousSession, glyphs: "⇧⌘["),
+    Expected(entry: .nextInboxItem, glyphs: "⌥⌘]"),
+    Expected(entry: .previousInboxItem, glyphs: "⌥⌘["),
     Expected(entry: .back, glyphs: "⌘["),
     Expected(entry: .forward, glyphs: "⌘]"),
     Expected(entry: .openOperatorTranscript, glyphs: "⌥⇧⌘M"),
