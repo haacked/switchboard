@@ -53,9 +53,10 @@ extension Service {
     }
   }
 
-  /// Ends a trust card whose claude exited at the dialog. The launch's prompt,
+  /// Ends a startup dialog's card whose claude exited at the dialog. The launch's prompt,
   /// which claude never read, goes back to the queue.
-  func closeTrust(_ card: Card) {
+  func closeStartupDialog(_ card: Card) {
+    guard card.kind == .trust else { return }
     var data: [String: JSON] = ["card": .number(Double(card.id))]
     let sent = card.input["sent"]?.int.map(Int64.init)
     data["prompt"] = requeueLaunchPrompt(card.session, card.input["prompt"]?.string, sent: sent).map(JSON.string)

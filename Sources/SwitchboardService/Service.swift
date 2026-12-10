@@ -1847,11 +1847,11 @@ public final class Service {
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It ends an open trust card and reads the pane for a Code Mode refusal, as the tick does.
+  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
-    if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
@@ -3315,8 +3315,8 @@ public final class Service {
           }
         case .stopped:
           entries[id]?.unreportedSince = nil
-          // Exit typed in the terminal, a stop, or a crash ends claude at the trust dialog.
-          if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+          // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
+          if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
           // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
           // Without the event, the session reads Working until `launchPromptWindowMs` passes.
           if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }

@@ -73,7 +73,7 @@ import Testing
         return try #require(service.entries["s1"]?.facts.trustCard)
       }
 
-      service.queue.sync { service.closeTrust(card) }
+      service.queue.sync { service.closeStartupDialog(card) }
 
       Self.expectTheSend(Self.pending(service).first, sent)
     }

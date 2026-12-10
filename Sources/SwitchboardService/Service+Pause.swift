@@ -364,8 +364,8 @@ extension Service {
 
   func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
     guard !e.facts.hookSinceLaunch,
-      // `closeTrust` puts the prompt back when a trust card is open.
-      e.facts.trustCard == nil,
+      // `closeStartupDialog` puts the prompt back when a startup dialog's card is open.
+      e.facts.startupDialogCard == nil,
       let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
       !e.pending.contains(where: { $0.text == prompt })
     else { return }

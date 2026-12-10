@@ -57,12 +57,18 @@ extension Service {
   /// so Enter alone exits claude. Claude can show another startup dialog
   /// after Trust, so only the card's own dialog counts.
   func typeTrust(_ trust: Bool, _ card: Card) throws {
-    let (pane, dialog) = try shownDialog(card)
     if trust {
-      try pick("Trust", card, pane, dialog, ClaudeScreen.isTrustYes, key: "Down")
+      try typeStartupChoice(card, "Trust", ClaudeScreen.isTrustYes, key: "Down")
     } else {
-      try pick("Exit", card, pane, dialog, ClaudeScreen.isTrustNo, key: "Up")
+      try typeStartupChoice(card, "Exit", ClaudeScreen.isTrustNo, key: "Up")
     }
+  }
+
+  /// Picks the item that `wanted` matches in a startup dialog's card, then waits up to 3 s for the card's dialog to
+  /// leave.
+  func typeStartupChoice(_ card: Card, _ name: String, _ wanted: (String) -> Bool, key: String) throws {
+    let (pane, dialog) = try shownDialog(card)
+    try pick(name, card, pane, dialog, wanted, key: key)
     let deadline = Date() + 3
     while cardDialog(card, pane) != nil {
       if Date() >= deadline { throw APIError("card \(card.id)'s dialog still shows. Answer it in the terminal") }

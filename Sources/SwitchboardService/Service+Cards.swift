@@ -161,7 +161,7 @@ extension Service {
     let trust = behavior == "allow"
     try typeTrust(trust, card)
     let result = recordAnswer(card, ["card": .number(Double(card.id)), "behavior": .string(behavior)], "terminal")
-    if !trust { closeTrust(card) }
+    if !trust { closeStartupDialog(card) }
     return result
   }
 

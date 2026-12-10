@@ -445,9 +445,9 @@ extension Service {
       guard let phase = e.mcpRelaunch else { continue }
       switch (claudeState(id), phase) {
       case (.running(let pid), .pending):
-        // A stop would lose a background job's result or an open trust dialog.
+        // A stop would lose a background job's result or an open startup dialog.
         guard canTakeNotice(e, now: now), !e.facts.exiting,
-          backgroundJobs(pid, in: processes(of: id)) == 0, e.facts.trustCard == nil
+          backgroundJobs(pid, in: processes(of: id)) == 0, e.facts.startupDialogCard == nil
         else { continue }
         entries[id]?.mcpRelaunch = .stopping
         try? stop(id, reason: "its MCP servers changed")

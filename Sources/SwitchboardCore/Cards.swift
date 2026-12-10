@@ -16,6 +16,10 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case mcp
     /// A script schedule that a session proposed, which waits for the user to allow or deny it.
     case script
+
+    /// Whether the card is for a dialog that Claude Code shows as it starts, before it reads any prompt. sbd
+    /// answers it by typing into the terminal, and a stop or an exit at the dialog ends the card.
+    public var isStartupDialog: Bool { self == .trust }
   }
 
   /// The id of the PermissionRequest event that opened the card.
@@ -395,6 +399,9 @@ public enum CardGone: Codable, Equatable, Sendable {
 extension SessionFacts {
   /// The open card for Claude Code's trust dialog.
   public var trustCard: Card? { cards.first { $0.kind == .trust } }
+
+  /// The open card for a dialog that Claude Code shows as it starts, as `Card.Kind.isStartupDialog` decides.
+  public var startupDialogCard: Card? { cards.first { $0.kind.isStartupDialog } }
 
   /// Whether the session waits on a prompt that only the user can answer, as `Triage.hasBlockingPrompt` decides.
   public var hasBlockingPrompt: Bool {

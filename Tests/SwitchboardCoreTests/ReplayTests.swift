@@ -181,7 +181,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
 }
 
 /// What a restart rebuilds after claude exited at the trust dialog. Live,
-/// `Service.closeTrust` puts the launch's prompt at the front of `pending`,
+/// `Service.closeStartupDialog` puts the launch's prompt at the front of `pending`,
 /// and later messages go behind it. Replay must build the same queue.
 @Suite struct ReplayTrustTests {
   /// A launch that carried `prompt` and stopped at the trust dialog, a
