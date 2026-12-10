@@ -300,6 +300,15 @@ import Testing
     #expect(refusal.localizedCaseInsensitiveContains("plan mode"))
   }
 
+  /// A session on a host runs Claude under the host's login, so a Codex account doesn't refuse plan mode there.
+  @Test(arguments: accountShapes)
+  func newSessionPlanModeOnAHostStartsOnEveryAccount(_ shape: AccountShape) {
+    let (form, groups, parent) = Self.planModeForm(shape)
+    form.host = "devbox"
+
+    #expect(form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
+  }
+
   @Test(arguments: accountShapes)
   func newSessionWithoutPlanModeStartsOnEveryAccount(_ shape: AccountShape) {
     let (form, groups, parent) = Self.planModeForm(shape)
@@ -374,6 +383,10 @@ import Testing
     #expect(request.branch == "haacked/x")
     #expect(request.worktree == nil)
     #expect(form.hostRefusal(Self.hosts) == nil)
+
+    let toggleOff = try #require(form.request(worktree: false, groups: [], hosts: Self.hosts))
+    #expect(toggleOff.branch == "haacked/x")
+    #expect(toggleOff.worktree == nil)
   }
 
   @Test func aHostWithoutReposCantStartASession() {
@@ -390,9 +403,10 @@ import Testing
     form.startOn(parentHost: "devbox")
 
     #expect(form.host == "devbox")
+    #expect(form.hostRefusal([]) == "Switchboard is reading the hosts…")
   }
 
-  /// sbd starts a session that names no host on its parent's host, so This Mac must say so.
+  /// sbd refuses a request from this Mac that names no host under a parent on a host, so This Mac must say so.
   @Test func thisMacUnderAParentOnAHostNamesThisMac() throws {
     let form = NewSessionView.Form()
     form.pick(Self.alpha)

@@ -38,7 +38,8 @@ struct NewSessionView: View {
     @Published var host: String?
     /// The checkout on `host` that the user picked: a folder that the host's `repos` name.
     @Published var hostRepo: String?
-    /// The host of the parent, or nil for this Mac. sbd starts a session that names no host on its parent's host.
+    /// The host of the parent, or nil for this Mac. sbd refuses a request from this Mac that names no host under a
+    /// parent on a host.
     private(set) var parentHost: String?
     /// The owner/name that the sheet starts with, which wins over the group's preferred repository.
     private let repoName: String?
@@ -98,7 +99,7 @@ struct NewSessionView: View {
     /// The checkouts of the chosen host, by owner/name.
     func hostRepos(_ hosts: [HostStatus]) -> [(name: String, path: String)] {
       let repos = chosenHost(hosts)?.repos ?? [:]
-      return repos.keys.sorted().map { ($0, repos[$0]!) }
+      return repos.sorted { $0.key < $1.key }.map { (name: $0.key, path: $0.value) }
     }
 
     /// The checkout that Start sends: the one the user picked, else the host's first.
@@ -150,13 +151,13 @@ struct NewSessionView: View {
       return "Codex has no plan mode, so a session on \(Account.name(ofFolder: folder)) can't start in it."
     }
 
-    /// What Start sends, or nil before a repository is chosen or while `hostRefusal` refuses. The branch goes
-    /// only with a worktree. A group with an account gets no account, because sbd refuses one that differs from
-    /// the group's.
+    /// What Start sends, or nil before a repository is chosen or while `hostRefusal` refuses. The branch goes with a
+    /// worktree, or to a perSession host, where it names the session's devbox. A group with an account gets no
+    /// account, because sbd refuses one that differs from the group's.
     ///
     /// A session on a host gets no account, because it runs under the host's Claude login. On a perSession host it
     /// runs in its own devbox's checkout on the branch, so it gets no worktree. A session on this Mac whose parent
-    /// runs on a host names this Mac, because sbd starts it on the parent's host otherwise.
+    /// runs on a host names this Mac, because sbd refuses a request from this Mac that names no host there.
     func request(
       worktree: Bool, groups: [GroupSummary], hosts: [HostStatus] = [], accounts: [AccountInfo] = []
     ) -> NewSession? {
@@ -165,7 +166,7 @@ struct NewSessionView: View {
         return t.isEmpty ? nil : t
       }
       let path: String
-      var sentWorktree: Bool? = worktree
+      var onOwnBox = false
       var sentAccount: String?
       let sessionHost: String?
       if let host {
@@ -173,7 +174,7 @@ struct NewSessionView: View {
           return nil
         }
         path = checkout
-        if perSession(hosts) { sentWorktree = nil }
+        onOwnBox = perSession(hosts)
         sessionHost = host
       } else {
         guard let repo else { return nil }
@@ -182,8 +183,8 @@ struct NewSessionView: View {
         sessionHost = parentHost == nil ? nil : SessionHost.local
       }
       return NewSession(
-        path: path, branch: sentWorktree != false ? optional(branch) : nil, name: optional(name),
-        worktree: sentWorktree,
+        path: path, branch: worktree || onOwnBox ? optional(branch) : nil, name: optional(name),
+        worktree: onOwnBox ? nil : worktree,
         prompt: optional(prompt), parent: parent, account: sentAccount, group: group, planMode: planMode ? true : nil,
         manualMode: manualMode ? true : nil, host: sessionHost, issue: issue)
     }

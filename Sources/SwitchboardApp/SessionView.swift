@@ -130,9 +130,9 @@ struct SessionView: View {
         }
         terminalPanes(terminals)
       }
-    } else if session.host != nil, !session.linkUp {
+    } else if let host = session.host, !session.linkUp {
       VStack(spacing: 8) {
-        ProgressView("Connecting to \(session.host ?? "")…")
+        ProgressView("Connecting to \(host)…")
         if let error = connection.error { Text(error).secondaryCaption().textSelection(.enabled) }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)

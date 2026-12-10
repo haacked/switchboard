@@ -519,6 +519,8 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
+  /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
+  private let hostsWork = DispatchQueue(label: "switchboard.hosts")
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
@@ -2333,10 +2335,11 @@ final class BoardModel: ObservableObject {
       failed: { _ in self.knownRepos = self.knownRepos ?? [] })
   }
 
+  /// Reads the hosts on `hostsWork` and keeps the old list when the read fails.
   func loadHosts() {
     let send = send
-    worker.async {
-      let hosts = (try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self)) ?? []
+    hostsWork.async {
+      guard let hosts = try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self) else { return }
       Task { @MainActor in if self.hosts != hosts { self.hosts = hosts } }
     }
   }

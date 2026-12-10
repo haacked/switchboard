@@ -106,4 +106,57 @@ import Testing
 
     #expect(model.knownRepos == [Self.beta, Self.alpha])
   }
+
+  static let devbox = HostStatus(
+    name: "devbox", kind: "hogli", layout: "shared", repos: ["PostHog/posthog": "~/posthog"])
+
+  @Test func loadHostsReplacesTheListWithSbdsAnswer() async throws {
+    let model = offlineModel()
+    let answer = try JSON(encoding: [Self.devbox])
+    model.send = { op, _ in op == "hosts" ? answer : .null }
+
+    model.loadHosts()
+    await settle { !model.hosts.isEmpty }
+
+    #expect(model.hosts == [Self.devbox])
+  }
+
+  /// A failed read keeps the hosts that the sheet already offers.
+  @Test func loadHostsKeepsTheListWhenSbdFails() async {
+    let model = offlineModel()
+    model.hosts = [Self.devbox]
+    let asked = Counter()
+    model.send = { op, _ in
+      if op == "hosts" {
+        asked.increment()
+        throw Boom()
+      }
+      return .null
+    }
+
+    model.loadHosts()
+    await settle { asked.value == 1 }
+
+    #expect(model.hosts == [Self.devbox])
+  }
+
+  /// `new` waits on no `hosts` request, which can take as long as sbd's read of `coder list`.
+  @Test func createDoesNotWaitForAHostsRead() async {
+    let model = offlineModel()
+    let release = DispatchSemaphore(value: 0)
+    let created = Counter()
+    model.send = { op, _ in
+      if op == "hosts" { release.wait() }
+      if op == "new" { created.increment() }
+      return .null
+    }
+
+    model.loadHosts()
+    model.create(NewSession(path: Self.alpha.path))
+    await settle { created.value == 1 }
+    let createdWhileHostsWaited = created.value
+    release.signal()
+
+    #expect(createdWhileHostsWaited == 1)
+  }
 }
