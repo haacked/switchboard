@@ -75,6 +75,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
+  /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
+  /// for a new message, because the next start shows the dialog again.
+  public var exitedAtAccountDialog = false
   /// The last launch whose claude refused to resume for Code Mode. sbd reads a launch's refusal once.
   public var codeModeRefusedLaunch: Int64?
   /// Where claude found Code Mode off when it refused a resume that already had Code Mode on, since the last launch.
@@ -220,8 +223,6 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The session's last move to another account. The box keeps `SessionFacts` small enough for the server threads'
   /// stacks.
   public var accountMove: Box<AccountMoveFact>?
-  /// The launch whose claude exited or stopped at the account dialog.
-  public var accountDialogExit: Int64?
   /// When sbd tried to continue a turn that stopped on a failed login, within the last hour. A send that failed
   /// counts too.
   public var loginResumes: [Int64] = []
@@ -394,6 +395,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastLaunchPrompt = d["prompt"]?.string
       lastResumeTrigger = event.kind == "resumed" ? d["trigger"]?.string.flatMap(LaunchTrigger.init) : nil
       exitedAtTrust = false
+      exitedAtAccountDialog = false
       codeModeRefusal = nil
       hookSinceLaunch = false
       promptOnItsWaySince =

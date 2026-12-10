@@ -82,12 +82,7 @@ extension SessionFacts {
     return move.dialogLaunch != launch
   }
 
-  /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
-  /// for a new message, because the next start shows the dialog again.
-  public var exitedAtAccountDialog: Bool { accountDialogExit != nil && accountDialogExit == lastLaunch }
-
-  /// Applies the events that change `accountMove` and `accountDialogExit`. `Box` holds an immutable value, so each
-  /// change boxes a new one.
+  /// Applies the events that change `accountMove`. `Box` holds an immutable value, so each change boxes a new one.
   mutating func applyAccountMove(_ event: Event) {
     let d = event.data
     switch event.kind {
@@ -102,8 +97,6 @@ extension SessionFacts {
       guard var move = accountMove?.value else { return }
       move.dialogLaunch = d["launch"]?.int.map(Int64.init)
       accountMove = Box(move)
-    case "account_closed" where d["left"]?.bool != true:
-      accountDialogExit = lastLaunch
     default:
       break
     }

@@ -158,7 +158,8 @@ public final class Service {
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
-  /// resume, and a start that the live cap queued waits for its slot.
+  /// resume, and a start that the live cap queued waits for its slot. A claude that exited at the account dialog
+  /// waits for a new message, because the next start shows the dialog again.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
     guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000,
       !e.facts.exitedAtAccountDialog

@@ -19,6 +19,9 @@ extension Service {
         guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch else { continue }
         let dialog = ClaudeScreen.accountDialog(s.screen)
         if let card = f.accountCard {
+          // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
+          // prompt back, and a miss after SessionEnd would close it without the prompt.
+          guard f.live else { continue }
           let shown = dialog.map { ClaudeScreen.shows(card, $0) } ?? false
           if entries[s.id]?.accountDialogs.check(card: card.id, shown: shown) == true {
             record(s.id, "account_closed", ["card": .number(Double(card.id)), "left": true])

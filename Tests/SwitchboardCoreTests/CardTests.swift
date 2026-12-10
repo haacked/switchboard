@@ -893,6 +893,20 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
     #expect(!facts(accountLaunch() + [accountClosed(5)]).exitedAtTrust)
   }
 
+  @Test func accountClosedWithoutLeftIsAnExitAtTheDialog() {
+    #expect(facts(accountLaunch() + [accountClosed(5)]).exitedAtAccountDialog)
+  }
+
+  /// A dialog that left the screen was answered in the terminal, so claude still runs.
+  @Test func accountClosedWithLeftIsNoExitAtTheDialog() {
+    #expect(!facts(accountLaunch() + [accountClosed(5, prompt: nil, left: true)]).exitedAtAccountDialog)
+  }
+
+  @Test(arguments: ["started", "resumed"])
+  func aLaterLaunchClearsTheExitAtTheDialog(_ launch: String) {
+    #expect(!facts(accountLaunch() + [accountClosed(5), event("exited", 7), event(launch, 8)]).exitedAtAccountDialog)
+  }
+
   @Test(arguments: [
     ["card": 5, "behavior": "deny"] as [String: JSON], ["card": 5, "behavior": "allow"],
     ["card": 5, "behavior": "deny", "message": "no"], ["card": 5, "behavior": "deny", "interrupted": true],

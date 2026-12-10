@@ -298,3 +298,33 @@ import Testing
     #expect(built.options.map(\.label) == ["Copy and continue", "Exit"])
   }
 }
+
+/// `AccountDialogWatch`, which decides when an account card's dialog has left the screen.
+@Suite struct AccountDialogWatchChecks {
+  /// What each check in turn returns, for checks of (card, shown).
+  func checks(_ checks: [(Int64, Bool)]) -> [Bool] {
+    var watch = AccountDialogWatch()
+    return checks.map { watch.check(card: $0.0, shown: $0.1) }
+  }
+
+  @Test func aShownDialogStays() {
+    #expect(checks([(5, true), (5, true)]) == [false, false])
+  }
+
+  @Test func oneMissStays() {
+    #expect(checks([(5, true), (5, false)]) == [false, false])
+  }
+
+  @Test func theSecondMissInARowLeaves() {
+    #expect(checks([(5, true), (5, false), (5, false)]) == [false, false, true])
+  }
+
+  /// A redraw, such as when a terminal attaches and resizes the pane, can hide the dialog for one check.
+  @Test func aSightingBetweenTwoMissesIsARedraw() {
+    #expect(checks([(5, false), (5, true), (5, false)]) == [false, false, false])
+  }
+
+  @Test func aMissOnAnEarlierCardDoesNotCountForALaterOne() {
+    #expect(checks([(5, false), (8, false), (8, false)]) == [false, false, true])
+  }
+}

@@ -469,7 +469,10 @@ extension SessionFacts {
       if accountCard == nil { cards.append(Card(accountDialog: event)) }
     case "account_closed":
       // A dialog that left the screen after an answer in the terminal moved no message to the queue.
-      if d["left"]?.bool != true { promptOnItsWaySince = nil }
+      if d["left"]?.bool != true {
+        exitedAtAccountDialog = true
+        promptOnItsWaySince = nil
+      }
       if let card { cards.remove(at: card) }
     case "SessionStart":
       // The account dialog shows after SessionStart, so its card stays.

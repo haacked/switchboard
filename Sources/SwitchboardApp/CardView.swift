@@ -106,19 +106,22 @@ struct CardView: View {
   }
 
   private var account: some View {
-    let dialog = card.accountDialog
+    let copies = card.accountDialog?.copyItem != nil
     return VStack(alignment: .leading, spacing: 8) {
       Text("Claude Code asks which account continues this session").font(.headline)
       Self.textBox("Logged in as \(card.summary)", maxHeight: 40)
       HStack {
-        if dialog?.copyItem != nil {
+        if copies {
           Button("Copy and continue") { model.answer(card, behavior: "allow") }
             .buttonStyle(.borderedProminent)
         }
         Button("Exit") { model.answer(card, behavior: "deny") }
       }
       Text(
-        "Copy and continue copies the session to this login. Exit stops Claude Code and keeps your message for the next start. To sign in as another account, choose Change login in the terminal."
+        verbatim: (copies
+          ? "Copy and continue copies the session to this login. "
+          : "The prompt offers no copy to this login that Switchboard can pick. ")
+          + "Exit stops Claude Code and keeps your message for the next start. To sign in as another account, choose Change login in the terminal."
       )
       .secondaryCaption()
     }
