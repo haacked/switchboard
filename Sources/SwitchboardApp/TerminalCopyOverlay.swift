@@ -213,12 +213,19 @@ final class TerminalCopyOverlay: NSResponder {
     shown = nil
   }
 
+  /// Copies a quote of transcript Markdown as rich text. A code block, or a quote of the screen's text, copies its
+  /// exact text as plain text.
+  static func copy(_ block: TerminalBlock, to pasteboard: NSPasteboard) {
+    if block.kind == .quote, block.isMarkdown {
+      DraftCopy.copy(block.copyText, to: pasteboard)
+    } else {
+      DraftCopy.copyPlain(block.copyText, to: pasteboard)
+    }
+  }
+
   @objc private func copyBlock() {
     guard let shown else { return }
-    switch shown.kind {
-    case .quote: DraftCopy.copy(shown.copyText, to: pasteboard)
-    case .code: DraftCopy.copyPlain(shown.copyText, to: pasteboard)
-    }
+    Self.copy(shown, to: pasteboard)
     button.title = "Copied"
     button.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
     button.setAccessibilityLabel("Copied")

@@ -168,6 +168,18 @@ private func count(of fragment: String, in text: String) -> Int {
       body("![alt text](https://example.com/a.png)").contains(#"<a href="https://example.com/a.png">alt text</a>"#))
   }
 
+  /// A link cannot hold a link, so an image inside one becomes its alt text.
+  @Test func rendersAnImageInsideALinkAsItsAltText() {
+    #expect(
+      body("[![badge](https://example.com/b.svg)](https://example.com)").contains(
+        #"<a href="https://example.com">badge</a>"#))
+  }
+
+  /// A single newline inside a paragraph stays a line break, as the app's own view shows it.
+  @Test func rendersANewlineInAParagraphAsALineBreak() {
+    #expect(body("line one\nline two").contains("<p>line one<br />\nline two</p>"))
+  }
+
   /// Importing the HTML must never load a remote resource, so no shape of image may become an `<img>`.
   @Test(arguments: [
     "![alt](https://example.com/a.png)",
@@ -226,9 +238,10 @@ private func count(of fragment: String, in text: String) -> Int {
   @Test func linksEveryReferenceInAParagraph() {
     let html = body("PostHog/posthog#1 and PostHog/posthog-js#2, also haacked/switchboard#3.")
 
-    #expect(html.contains(reference("PostHog", "posthog", 1)))
-    #expect(html.contains(reference("PostHog", "posthog-js", 2)))
-    #expect(html.contains(reference("haacked", "switchboard", 3)))
+    #expect(
+      html.contains(
+        "<p>\(reference("PostHog", "posthog", 1)) and \(reference("PostHog", "posthog-js", 2)), also "
+          + "\(reference("haacked", "switchboard", 3)).</p>"))
   }
 
   /// A reference is plain text wherever it sits, so the containers around it don't stop the link.
@@ -310,6 +323,7 @@ private func count(of fragment: String, in text: String) -> Int {
     ("> quoted line\n>\n> second paragraph", "quoted line\n\nsecond paragraph"),
     ("> > inner", "inner"),
     ("Line one\n\nLine two", "Line one\n\nLine two"),
+    ("line one\nline two", "line one\nline two"),
     (
       "[a link](https://github.com/PostHog/posthog/pull/131397)",
       "a link (https://github.com/PostHog/posthog/pull/131397)"
@@ -318,6 +332,9 @@ private func count(of fragment: String, in text: String) -> Int {
     (#"[t](https://example.com/x "title")"#, "t (https://example.com/x)"),
     ("<https://example.com/x>", "https://example.com/x"),
     ("see https://example.com/x now", "see https://example.com/x now"),
+    ("see www.example.com now", "see www.example.com now"),
+    ("mail me@example.com now", "mail me@example.com now"),
+    ("<me@example.com>", "me@example.com"),
     ("[https://example.com/x](https://example.com/x)", "https://example.com/x"),
     ("Blocked on PostHog/posthog-private#2107.", "Blocked on PostHog/posthog-private#2107."),
     ("emoji 👋🏽 and é", "emoji 👋🏽 and é"),

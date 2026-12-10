@@ -14,6 +14,9 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
   public var copyText: String
+  /// Whether `copyText` is the transcript's Markdown. A quote with no transcript match holds the screen's text.
+  /// Claude Code has already rendered that text, so parsing it as Markdown again would drop characters such as `__`.
+  public var isMarkdown = true
 }
 
 /// The quotes and code blocks of a session's recent assistant messages, with the keys that matching compares.
@@ -68,7 +71,8 @@ public enum TerminalBlocks {
       let key = quoteKey(quoteRows.map(afterBar).joined(separator: " "))
       guard !key.isEmpty else { continue }
       let text = matchQuote(key, run: run, lastRow: rows.count - 1, quotes: sources.quotes)
-      found.append(TerminalBlock(kind: .quote, rows: run, copyText: text ?? screenQuoteText(quoteRows)))
+      found.append(
+        TerminalBlock(kind: .quote, rows: run, copyText: text ?? screenQuoteText(quoteRows), isMarkdown: text != nil))
       for row in run { taken[row] = true }
     }
 

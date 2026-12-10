@@ -43,14 +43,14 @@ public enum MarkdownCopy {
         return (span.range, ref)
       }
       guard !references.isEmpty else { continue }
-      func text(_ range: Range<Int>) -> Node? { Self.text(String(String.UnicodeScalarView(scalars[range]))) }
+      func slice(_ range: Range<Int>) -> Node? { text(String(String.UnicodeScalarView(scalars[range]))) }
       var rest = 0
       for (range, ref) in references {
-        if rest < range.lowerBound { insert(text(rest..<range.lowerBound), before: node) }
+        if rest < range.lowerBound { insert(slice(rest..<range.lowerBound), before: node) }
         let link = cmark_node_new(CMARK_NODE_LINK)
         cmark_node_set_url(link, ref.url.absoluteString)
-        cmark_node_append_child(link, text(range))
-        if !insert(link, before: node) { insert(text(range), before: node) }
+        cmark_node_append_child(link, slice(range))
+        if !insert(link, before: node) { insert(slice(range), before: node) }
         rest = range.upperBound
       }
       cmark_node_set_literal(node, String(String.UnicodeScalarView(scalars[rest...])))
@@ -129,7 +129,8 @@ public enum MarkdownCopy {
       guard type == CMARK_NODE_LINK || type == CMARK_NODE_IMAGE else { continue }
       let url = MarkdownBlock.string(cmark_node_get_url(node))
       let label = nodes(in: node, ofType: nil).map { MarkdownBlock.string(cmark_node_get_literal($0)) }.joined()
-      guard !url.isEmpty, url != label, url != "mailto:" + label else { continue }
+      // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
+      guard !url.isEmpty, url != label, url != "mailto:" + label, url != "http://" + label else { continue }
       insert(text(" (\(url))"), after: node)
     }
   }

@@ -190,6 +190,13 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
     }
   }
 
+  /// A Mermaid diagram's source copies exactly, like code. A draft and a quote copy as rich text.
+  @Test func onlyTheDiagramButtonCopiesPlainText() {
+    #expect(DraftCopyButton.diagram("flowchart TD").plainOnly)
+    #expect(!DraftCopyButton.quote("x").plainOnly)
+    #expect(!DraftCopyButton(text: "x").plainOnly)
+  }
+
   @Test func copyPlainClearsTheRichTypesOfAnEarlierCopy() {
     withPasteboard { board in
       DraftCopy.copy("a [link](https://example.com/x)", to: board)

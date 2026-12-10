@@ -31,6 +31,11 @@ extension TerminalBlock {
     TerminalBlock(kind: .quote, rows: rows, copyText: copyText)
   }
 
+  /// A quote with no transcript match, which copies the screen's text.
+  fileprivate static func screenQuote(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
+    TerminalBlock(kind: .quote, rows: rows, copyText: copyText, isMarkdown: false)
+  }
+
   fileprivate static func code(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
     TerminalBlock(kind: .code, rows: rows, copyText: copyText)
   }
@@ -190,19 +195,19 @@ private let exampleRows =
 
   @Test func quoteOnAMessageFirstRowIsDetected() {
     let rows = ["\(Screen.dot) \(Screen.bar) Quoted opening line", Screen.quote("second line"), "", "  After."]
-    #expect(TerminalBlocks.find(rows: rows, messages: []) == [.quote(0...1, "Quoted opening line second line")])
+    #expect(TerminalBlocks.find(rows: rows, messages: []) == [.screenQuote(0...1, "Quoted opening line second line")])
   }
 
   @Test func blankQuoteRowsStayInsideTheQuote() {
     let rows = ["", Screen.quote("One."), Screen.blankQuote, "  \(Screen.bar)   ", Screen.quote("Two."), ""]
-    #expect(TerminalBlocks.find(rows: rows, messages: []) == [.quote(1...4, "One.\n\nTwo.")])
+    #expect(TerminalBlocks.find(rows: rows, messages: []) == [.screenQuote(1...4, "One.\n\nTwo.")])
   }
 
   @Test func quoteBarsAtDifferentColumnsAreSeparateQuotes() {
     let rows = ["\(Screen.dot) Text:", "", Screen.quote("outer quote line"), "    \(Screen.bar) inner quote line", ""]
     #expect(
       TerminalBlocks.find(rows: rows, messages: []) == [
-        .quote(2...2, "outer quote line"), .quote(3...3, "inner quote line"),
+        .screenQuote(2...2, "outer quote line"), .screenQuote(3...3, "inner quote line"),
       ])
   }
 
@@ -213,7 +218,7 @@ private let exampleRows =
 
   @Test func unmatchedQuoteCopiesTheScreenText() {
     let rows = ["", Screen.quote("Nobody wrote this."), ""]
-    #expect(TerminalBlocks.find(rows: rows, messages: ["Plain answer."]) == [.quote(1...1, "Nobody wrote this.")])
+    #expect(TerminalBlocks.find(rows: rows, messages: ["Plain answer."]) == [.screenQuote(1...1, "Nobody wrote this.")])
   }
 
   // MARK: - find: code detection
@@ -281,14 +286,14 @@ private let exampleRows =
   @Test func quoteRowsAreNotAlsoReportedAsCode() {
     let rows = ["", Screen.quote("alpha beta"), Screen.quote("gamma delta"), ""]
     let message = "```\n\(Screen.bar) alpha beta\n\(Screen.bar) gamma delta\n```"
-    #expect(TerminalBlocks.find(rows: rows, messages: [message]) == [.quote(1...2, "alpha beta gamma delta")])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]) == [.screenQuote(1...2, "alpha beta gamma delta")])
   }
 
   @Test func codeBlockTextIsNotUsedAsAQuoteCopy() {
     let rows = ["", Screen.quote("hello there general kenobi"), ""]
     #expect(
       TerminalBlocks.find(rows: rows, messages: ["```\nhello **there** general kenobi\n```"]) == [
-        .quote(1...1, "hello there general kenobi")
+        .screenQuote(1...1, "hello there general kenobi")
       ])
   }
 
@@ -359,13 +364,14 @@ private let exampleRows =
     let rows = ["\(Screen.dot) And a quote:", "", quoteRows[0], "", "  More text."]
     #expect(
       TerminalBlocks.find(rows: rows, messages: [quoteOnlyMarkdown]) == [
-        .quote(2...2, "First paragraph of the quote with bold and code and a link in it, long enough to wrap")
+        .screenQuote(2...2, "First paragraph of the quote with bold and code and a link in it, long enough to wrap")
       ])
   }
 
   @Test func quoteSuffixAwayFromTheTopFallsBackToScreenText() {
     let rows = ["\(Screen.dot) Text.", "", quoteRows[3], "", "  More text."]
-    #expect(TerminalBlocks.find(rows: rows, messages: [quoteOnlyMarkdown]) == [.quote(2...2, "Second paragraph.")])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [quoteOnlyMarkdown]) == [.screenQuote(2...2, "Second paragraph.")])
   }
 
   @Test func partialQuoteNeedsTwelveLettersAndDigits() {
@@ -377,7 +383,7 @@ private let exampleRows =
     let rows11 = [Screen.quote("abcdef ghijk."), "", "  After."]
     #expect(
       TerminalBlocks.find(rows: rows11, messages: ["> Intro words go here.\n>\n> **abcdef** ghijk."]) == [
-        .quote(0...0, "abcdef ghijk.")
+        .screenQuote(0...0, "abcdef ghijk.")
       ])
   }
 
@@ -385,7 +391,7 @@ private let exampleRows =
     let rows = [Screen.quote("a.b.c.d.e -- (f-g-h)!"), "", "  After."]
     #expect(
       TerminalBlocks.find(rows: rows, messages: ["> Intro words go here.\n>\n> **a.b.c.d.e** -- (f-g-h)!"]) == [
-        .quote(0...0, "a.b.c.d.e -- (f-g-h)!")
+        .screenQuote(0...0, "a.b.c.d.e -- (f-g-h)!")
       ])
   }
 
@@ -403,7 +409,8 @@ private let exampleRows =
 
   @Test func tmuxMarkerDoesNotLeakIntoFallbackText() {
     let rows = [Screen.withMarker(Screen.quote("Unmatched quote text here"), "[3/120]"), Screen.quote("and more."), ""]
-    #expect(TerminalBlocks.find(rows: rows, messages: []) == [.quote(0...1, "Unmatched quote text here and more.")])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: []) == [.screenQuote(0...1, "Unmatched quote text here and more.")])
   }
 
   @Test func bracketedFractionInsideRowZeroIsKept() {

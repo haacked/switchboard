@@ -97,8 +97,19 @@ private let markdown = """
         == TerminalBlock(
           kind: .quote, rows: 9...12,
           copyText:
-            "First paragraph of the quote with bold and code and a link in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
-        ))
+            "First paragraph of the quote with bold and code and a link in it, long enough to wrap around the terminal edge.\n\nSecond paragraph.",
+          isMarkdown: false))
+  }
+
+  @Test func aQuoteOfTheScreensTextCopiesItExactlyAsPlainText() {
+    let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    let text = #"override the __init__ method, keep a*b*c, wrap it in a <div>, and escape \."#
+
+    TerminalCopyOverlay.copy(TerminalBlock(kind: .quote, rows: 0...0, copyText: text, isMarkdown: false), to: board)
+
+    #expect(board.string(forType: .string) == text)
+    #expect(board.string(forType: .html) == nil)
   }
 
   @Test func hoveringABlockShowsTheButtonOnItsFirstRowAndClickingCopiesIt() async throws {
