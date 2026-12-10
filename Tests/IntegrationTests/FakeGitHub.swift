@@ -1078,7 +1078,10 @@ final class FakeGitHub {
             let found = mine.filter { $0["headRefName"]?.string == branch }
               .sorted { ($0["number"]?.int ?? 0) > ($1["number"]?.int ?? 0) }
               .map { pr -> JSON in
-                ["id": pr["id"]!, "state": pr["state"]!, "headRepositoryOwner": ["login": .string(owner)]]
+                [
+                  "id": pr["id"]!, "state": pr["state"]!,
+                  "headRepositoryOwner": pr["headRepositoryOwner"] ?? ["login": .string(owner)],
+                ]
               }
             data["q\(i)"] = ["pullRequests": ["nodes": .array(found)]]
           } else if let number = variables["k\(i)"]?.int {

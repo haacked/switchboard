@@ -296,6 +296,8 @@ extension Instance {
   }
 
   private static let mergedBranch = "haacked/cdp-dlq-breaker-counts-lookups"
+  /// The head branch of the recorded PR 122896 in PostHog/posthog.
+  private static let switchedBranch = "haacked/mcp-experiment-condition-ids"
 
   /// After the worktree is gone, the branch fails a safety check. The worktree and the session
   /// go, because the session's folder is missing, and the branch stays.
@@ -590,14 +592,15 @@ extension Instance {
   @Test func deletesTheRemoteBranchOfTheRemoteTheBranchTracks() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    let fork = "\(sbd.home.path)/fork.git"
-    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
-    try sbd.git(repo, "remote", "add", "fork", fork)
-    try sbd.git(repo, "config", "url.\(fork).insteadOf", "fork:")
-    try sbd.git(s.cwd, "push", "-q", "-u", "fork", Self.mergedBranch)
+    let mirror = "\(sbd.home.path)/mirror.git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", mirror)
+    // The remote is the PR's repo under another name and URL form, so the delete may reach it.
+    try sbd.git(repo, "remote", "add", "mirror", "git@github.com:PostHog/posthog.git")
+    try sbd.git(repo, "config", "url.\(mirror).insteadOf", "git@github.com:PostHog/posthog.git")
+    try sbd.git(s.cwd, "push", "-q", "-u", "mirror", Self.mergedBranch)
     let r = try sbd.deleteDoneSession(s.id)
     #expect(r.status == 0, Comment(rawValue: r.stderr))
-    #expect(try remoteBranch(fork) == "")
+    #expect(try remoteBranch(mirror) == "")
     #expect(try remoteBranch(origin) != "")
   }
 
@@ -716,27 +719,111 @@ extension Instance {
     #expect(try placed(sbd, repo, s, origin) == before)
   }
 
-  /// `sb get` shows the other branch once the poller reads it. The delete still reads the
-  /// session's own branch, so it deletes neither branch.
-  @Test func refusesAnotherBranchThatThePollerRecorded() throws {
+  /// Checks out `switchedBranch` in the session's folder, as `gh pr checkout` does, and pushes it to `remote`.
+  /// GitHub then reports #122896, whose head it is, as merged at its tip with its head in `headOwner`'s repo.
+  private func switchToMergedHead(
+    _ github: FakeGitHub, _ sbd: Instance, _ s: SessionSummary, remote: String = "origin", headOwner: String? = nil
+  ) throws {
+    try sbd.git(s.cwd, "checkout", "-q", "-b", Self.switchedBranch)
+    try sbd.git(s.cwd, "push", "-q", "-u", remote, Self.switchedBranch)
+    try setPRAtTip(github, sbd, s.cwd, number: 122896)
+    if let headOwner { github.change(122896) { $0["headRepositoryOwner"] = ["login": .string(headOwner)] } }
+    try sbd.poll(all: true)
+    #expect(try sbd.get(s.id).branch == Self.switchedBranch)
+    #expect(try sbd.get(s.id).pr?.number == 122896)
+  }
+
+  /// The folder switched to the head of #122896, which merged at its tip, as `gh pr checkout` does. The delete
+  /// removes that branch, locally and on origin. The branch that sbd made the worktree on stays.
+  @Test func deletesTheMergedBranchThatTheFolderSwitchedTo() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    // The other branch is the head of #122896, which merged at its tip. So the only check that
-    // refuses is whether the folder has the session's starting branch checked out.
-    let other = "haacked/mcp-experiment-condition-ids"
-    try sbd.git(s.cwd, "checkout", "-q", "-b", other)
-    try setPRAtTip(github, sbd, s.cwd, number: 122896)
+    try switchToMergedHead(github, sbd, s)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// The folder switched to the head of #122896 and then went away. The repo's worktree record still lists that
+  /// branch, so the delete removes it, and the branch that sbd made the worktree on stays.
+  @Test func deletesTheMergedBranchThatTheGoneFolderHadCheckedOut() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try FileManager.default.removeItem(atPath: s.cwd)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// A branch on a contributor's fork is not the delete's to remove, even when it is the merged PR's head.
+  @Test func keepsTheRemoteBranchOfASwitchedBranchThatTracksAFork() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    let forkURL = "https://github.com/contributor/posthog.git"
+    let fork = "\(sbd.home.path)/fork.git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
+    try sbd.git(repo, "remote", "add", "contributor", forkURL)
+    try sbd.git(repo, "config", "url.\(fork).insteadOf", forkURL)
+    try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(
+      r.stderr.contains("kept the remote branch: contributor is contributor/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The folder switched to a branch that no merged PR has as its head, so it may hold the only copy of the work.
+  @Test func refusesASwitchedBranchWithNoMergedPR() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try sbd.git(s.cwd, "checkout", "-q", "-b", "haacked/other")
     try sbd.poll(all: true)
-    #expect(try sbd.get(s.id).branch == other)
-    #expect(try sbd.get(s.id).pr?.number == 122896)
+    #expect(try sbd.get(s.id).branch == "haacked/other")
     let before = try placed(sbd, repo, s, origin)
 
     let r = try sbd.deleteDoneSession(s.id)
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("checked out"), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("has haacked/other checked out"), Comment(rawValue: r.stderr))
     #expect(try placed(sbd, repo, s, origin) == before)
-    #expect(try sbd.git(repo, "branch", "--list", other) != "")
+    #expect(try sbd.git(repo, "branch", "--list", "haacked/other") != "")
+  }
+
+  /// The folder switched to the head of #122896 and committed after the merge, so the commit is in no PR.
+  @Test func refusesASwitchedBranchWithACommitAfterTheMerge() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.commit(s.cwd, "later.txt")
+    try sbd.git(s.cwd, "push", "-q", "origin", Self.switchedBranch)
+    try sbd.poll(all: true)
+    let before = try placed(sbd, repo, s, origin)
+    let tip = try sbd.git(repo, "rev-parse", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("not in its merged PR"), Comment(rawValue: r.stderr))
+    #expect(try placed(sbd, repo, s, origin) == before)
+    #expect(try sbd.git(repo, "rev-parse", Self.switchedBranch) == tip)
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
   }
 
   @Test func deletesADoneSessionWhoseWorktreeAndBranchesExist() throws {
