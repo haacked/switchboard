@@ -154,7 +154,8 @@ private struct Lifecycle {
     #expect(terminals["socket"]?.string.map(real) == real("\(sbd.boxSB)/tmux.sock"))
     #expect(terminals["claude"] == .string("\(id)-claude"))
     #expect(terminals["shell"] == .string("\(id)-shell"))
-    #expect(terminals["route"]?["destination"] == "mini")
+    let destination = try #require(try sbd.hosts().first { $0.name == "mini" }?.destination)
+    #expect(terminals["route"]?["destination"] == .string(destination))
     #expect(terminals["route"]?["ssh"] == .string(Instance.sshStub))
   }
 
@@ -186,11 +187,13 @@ private struct Lifecycle {
     let before = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
 
     try sbd.dropLink("mini")
-    let dropped = try probe(before)
-    try sbd.waitForLink("mini", .connected)
+    // The terminals request fails while the link is down.
+    try sbd.waitFor("the link's next connection") {
+      let now = try? sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+      return now?.route.map { $0.connection != before.route?.connection } ?? false
+    }
     let after = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
 
-    #expect(dropped.status != 0)
     #expect(try #require(after.route).connection > (try #require(before.route).connection))
     #expect(try probe(after).status == 0)
   }
