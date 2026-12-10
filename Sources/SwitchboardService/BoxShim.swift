@@ -13,7 +13,8 @@ enum BoxShim {
   /// `sb-shim cli <argv…>` sends the argv in one `cli` request to `$SB_HOME/sbd.sock`, writes the bytes of the
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
-  /// can't reach sbd or sbd fails the request.
+  /// can't reach sbd or sbd fails the request. Until the answer arrives, a child of the shim runs with
+  /// `HostPlacement.mark` of the request's `place` in its argv, so sbd can find the shim's place on the host.
   static let source = #"""
     #!/usr/bin/env python3
     # Written by Switchboard's sbd on each connect. Changes here are overwritten.
@@ -24,6 +25,7 @@ enum BoxShim {
     import os
     import re
     import socket
+    import subprocess
     import sys
     import time
 
@@ -207,11 +209,41 @@ enum BoxShim {
             chunks.append(more)
 
 
+    def start_holder():
+        """Starts a child that runs until its stdin closes, and returns it with the request's place, or Nones.
+
+        The child's argv holds the SHA-256 of the place. Every process on the host can read that argv, but only this
+        shim knows the place. sbd finds the child by the hash and places the request in the session whose pane the
+        child runs below.
+        """
+        place = os.urandom(16).hex()
+        mark = "sb-place-" + hashlib.sha256(place.encode("ascii")).hexdigest()
+        try:
+            holder = subprocess.Popen(
+                ["/bin/sh", "-c", "read line", mark],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return None, None
+        return holder, place
+
+
     def cli(argv):
         """Runs argv as sb on the Mac and returns the exit status."""
+        holder, place = start_holder()
+        try:
+            return send_cli(argv, place)
+        finally:
+            if holder is not None:
+                holder.stdin.close()
+                holder.wait()
+
+
+    def send_cli(argv, place):
         # The shim sits at <home>/bin/sb-shim, as spool-drop finds it.
         home = os.environ.get("SB_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         args = {"argv": argv, "cwd": os.getcwd()}
+        if place:
+            args["place"] = place
         if os.environ.get("SB_SESSION_ID"):
             args["session"] = os.environ["SB_SESSION_ID"]
         # sb on the Mac reads CLAUDECODE as sb on this host would, so it goes as set, even when empty.

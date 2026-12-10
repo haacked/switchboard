@@ -872,7 +872,7 @@ private func ids(_ answer: Response) -> [String] {
   @Test(
     .timeLimit(.minutes(2)),
     arguments: [
-      ("send", ["session": "m1", "text": "hello", "from": "m2"]), ("events", ["sessions": ["m1", "m2"]]),
+      ("events", ["sessions": ["m1", "m2"]]),
       ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
     ] as [(String, [String: JSON])])
   func anOpWhoseOtherSessionLeftTheHostAfterTheCheckFailsAndChangesNothing(op: String, args: [String: JSON]) throws {
@@ -890,6 +890,25 @@ private func ids(_ answer: Response) -> [String] {
       #expect(answer.error?.contains("that session is not on mini") == true, "\(answer.error ?? "")")
       #expect(try service.logged() == before)
       #expect(service.queue.sync { service.entries["m1"]!.session.waits ?? [] }.isEmpty)
+    }
+  }
+
+  /// A request on a host's socket names its sender only through a `cli` run that sbd started and placed. Any other
+  /// client, such as a process on the host that writes to the forward, runs as no session, so the `caller` and
+  /// `from` that it names are dropped.
+  @Test(.timeLimit(.minutes(1)))
+  func aClientOnAHostsSocketThatIsNoCliRunRunsAsNoSession() throws {
+    try withSessions { service in
+      let origin = RequestOrigin.remote(.host("mini"))
+      let me = Caller.client(pid: Int(getpid()), auditToken: try ownAuditToken())
+      let named = Request(op: "send", args: ["session": "m1", "text": "hi", "from": "m1", "caller": "m1"])
+
+      #expect(try service.sender(of: "send", origin: origin, caller: me) == .unverified)
+      #expect(try service.sender(of: "send", origin: origin, caller: .inProcess) == .unverified)
+      let attributed = try service.attributed(named, by: .unverified)
+      #expect(attributed.args["from"] == nil)
+      #expect(attributed.args["caller"] == nil)
+      #expect(attributed.args["insideClaude"] == true)
     }
   }
 

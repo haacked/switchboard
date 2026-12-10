@@ -53,6 +53,44 @@ private let refusal = "ssh: connect to host mini.local port 22: Connection refus
     #expect(down.stderr.contains("can't reach Switchboard on the Mac"), "\(down.stderr)")
   }
 
+  /// sbd takes the box's `sb` as the session whose pane it runs below, whatever `SB_SESSION_ID` says. A command that
+  /// runs outside every pane, and a request that a box process writes to the socket itself, run as no session.
+  @Test func theBoxsSbActsOnlyAsTheSessionWhosePaneItRunsIn() throws {
+    let sbd = try Instance.remote(config: Instance.shortHostWait)
+    let a = try sbd.startOnHost()
+    let b = try sbd.startOnHost("sb-box-repo-2")
+    let url = { (label: String) in "https://example.com/rfcs/\(label)-\(UUID().uuidString)" }
+    let (own, asB, outside, raw) = (url("own"), url("as-b"), url("outside"), url("raw"))
+    let claude = { (id: String) in ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
+
+    let added = try sbd.boxSbInPane(a.id, ["link", "add", a.id, own], env: claude(a.id))
+    let forged = try sbd.boxSbInPane(a.id, ["link", "add", b.id, asB], env: claude(b.id))
+    let unplaced = try sbd.boxSb(["link", "add", a.id, outside], env: claude(a.id))
+    let written = try sbd.sendLine(
+      Instance.requestLine(
+        "link-add", ["session": .string(a.id), "url": .string(raw), "by": "claude", "caller": .string(a.id)]),
+      to: sbd.boxSocket)
+    let sentAsB = try sbd.boxSbInPane(a.id, ["send", b.id, "as-b"], env: claude(b.id))
+    let sentAsA = try sbd.boxSbInPane(a.id, ["send", b.id, "from-a"], env: claude(a.id))
+
+    #expect(added.status == 0, "\(text(added))")
+    #expect(forged.status == 1, "\(text(forged))")
+    #expect(forged.stderr.contains("as its caller, but it runs inside"), "\(forged.stderr)")
+    #expect(unplaced.status == 1, "\(text(unplaced))")
+    #expect(unplaced.stderr.contains("only from inside its own session"), "\(unplaced.stderr)")
+    #expect(written?["ok"] == false, "\(written?.text ?? "no answer")")
+    #expect(
+      written?["error"]?.string?.contains("only from inside its own session") == true,
+      "\(written?.text ?? "no answer")")
+    #expect(sentAsB.status == 1, "\(text(sentAsB))")
+    #expect(sentAsB.stderr.contains("but it runs inside"), "\(sentAsB.stderr)")
+    #expect(try sbd.sessionLinks(a.id)?.compactMap { $0["url"]?.string } == [own])
+    #expect(try sbd.sessionLinks(b.id) == nil)
+    #expect(sentAsA.status == 0, "\(text(sentAsA))")
+    let sent = try sbd.events(b.id, kind: "sent")
+    #expect(sent.map { $0.data["from"]?.string } == [a.id], "\(sent.map(\.data))")
+  }
+
   /// A child that a session on the box starts runs on the box, with that session as its parent, whether `sb spawn`
   /// or `sb new` starts it. It is the one end-to-end proof of host inheritance through the shim.
   @Test func aChildStartedFromTheBoxRunsOnTheBox() throws {
