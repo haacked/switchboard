@@ -90,6 +90,9 @@
 # in a window 1024 pt wide. Through the app's ShellSelfTest commands it checks that the header shows the chip inside it
 # and stays at most 80 pt tall, that the chip reads 2 of 4, that its popover lists the four rows with a session button
 # only on the other session's row, and that the button selects that session.
+# The you check shows the Inbox in a window 1024 pt wide and checks through the app's ShellSelfTest commands that the
+# toolbar shows the You button outside its overflow menu, that pressing it opens its popover with the Stats and Profile
+# picker inside it, and that a second press closes it.
 # The codex check restarts sbd with a Claude account and a Codex account that runs Tests/IntegrationTests/Fixtures/codex-stub,
 # and starts a Codex session with the header check's long name in a group on the Codex account. In a window 1024 pt wide,
 # through the app's ShellSelfTest commands, it checks that the session header shows the agent inside it and stays at most
@@ -107,7 +110,7 @@
 # same item on the Manager conversation's row, checks that the app asks first, presses the confirmation's button, and
 # checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect,
-# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, inboxadvance, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
+# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder
 # in /tmp when it exits, whether or not the checks passed. It keeps the app's
 # log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
@@ -122,9 +125,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | codex | inboxadvance | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | you | codex | inboxadvance | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, inboxadvance, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -1290,7 +1293,7 @@ check_header() {
   toolbar_lists() { toolbar_matches "$lists_suffix" "$@"; }
   # The click anchors name the view picker and the filter, whose toolbar items have no label.
   main_items=("view-picker" "session-filter")
-  session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session")
+  session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session" "You")
   # Fails when the view picker starts left of the Recent Places button's right edge. Each rect is "minX minY maxX maxY"
   # in the window, with y up.
   nav_clear() { # <where>
@@ -1683,6 +1686,38 @@ check_stack() {
 }
 
 if wants stack; then check_stack; fi
+
+check_you() {
+  check=you
+  local shots="$home/shots/you"
+  mkdir "$shots"
+  echo "Checking the You button and its popover…"
+  # On macOS 26 at 1024 pt the overflow menu can hold the trailing items, as the header check allows.
+  local suffix=":in,"
+  [ "$(sw_vers -productVersion | cut -d. -f1)" -gt 26 ] || suffix=":"
+  you_listed() { result=$(app toolbar); [[ ",$result," == *",You$suffix"* ]]; }
+  popover_open() { result=$(app anchors you-tabs); [ "$result" = "you-tabs:in" ]; }
+  popover_closed() { result=$(app anchors you-tabs); [ "$result" = none ]; }
+
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  in_inbox() { [[ "$(app where)" == inbox\(* ]]; }
+  wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
+  pinned
+  wait_for 10 you_listed || fail "the toolbar does not show the You button at 1024 pt: $result"
+  you_pressed() { result=$(app toolbar-press You); [ "$result" = "pressed You" ]; }
+  wait_for 10 you_pressed || fail "the app could not press the You button: $result"
+  wait_for 10 popover_open || fail "the You popover does not show its Stats and Profile picker: $result"
+  app snapshot "$shots/popover.png" >/dev/null
+  wait_for 10 you_pressed || fail "the app could not press the You button again: $result"
+  wait_for 10 popover_closed || fail "the You popover stayed open after a second press: $result"
+  app width restore >/dev/null
+  end_app
+  save_shots
+  echo "ok: you (the button shows at 1024 pt and opens and closes its popover)"
+}
+
+if wants you; then check_you; fi
 
 check_codex() {
   check=codex

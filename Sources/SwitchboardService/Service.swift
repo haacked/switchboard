@@ -397,6 +397,7 @@ public final class Service {
   /// The open issues from `issueSettings.sources`, as issues.json holds them.
   var issueCache = IssueCache()
   let references = ReferenceFetches()
+  let userStatsReads = UserStatsReads()
   var quota: any QuotaBudget = UnlimitedBudget()
   var groups: [String: SessionGroup] = [:]
   var plans: [String: PlanDocument] = [:]
@@ -488,6 +489,7 @@ public final class Service {
       entries[session.id] = e
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
+    try store.backfillSessionStarts(entries.values.map(\.session))
     resumeBoxSessions()
     for r in try store.removedSessions() { removedNames[r.id] = r.name }
     for s in try store.claudeSessions() { remembered[s.id] = s }
@@ -760,6 +762,9 @@ public final class Service {
       return .success(
         try JSON(encoding: github?.sources(recheck: request.args["recheck"]?.bool ?? false) ?? PRSources(providers: []))
       )
+    case "stats":
+      // The GitHub counts wait on GitHub, so the request runs off the state queue.
+      return .success(try JSON(encoding: userStats(request.args)))
     case "ref-details":
       // A fetch waits on GitHub, so it runs off the state queue.
       return .success(try JSON(encoding: referenceDetails(request.args)))
@@ -980,6 +985,8 @@ public final class Service {
       return try managerPin(args)
     case "manager-hint":
       return try managerHint(args)
+    case "profile":
+      return try profileRequest(args)
     case "manager-model":
       if args["model"] != nil {
         try requireUser(
@@ -1839,10 +1846,10 @@ public final class Service {
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
   /// sessions, so each kind that `Manager.systemPrompt(for:)` names gets its own prompt instead. A work session in a
-  /// group also gets the group's block.
+  /// group also gets the group's block. Every session gets the user's profile last.
   func appendedSystemPrompt(for session: Session) -> String? {
     let text = Manager.systemPrompt(for: session.kind) ?? config.triage.systemPrompt(for: session.runningAgent)
-    let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session)].compactMap { $0 }
+    let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session), profile.promptBlock].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
   }
 
@@ -1924,7 +1931,14 @@ public final class Service {
         name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
     }
     markStarting(name)
-    if !session.started { try update(id) { $0.started = true } }
+    if !session.started {
+      try update(id) { $0.started = true }
+      do {
+        try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
+      } catch {
+        logLine("can't record the start of \(id): \(error)")
+      }
+    }
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
