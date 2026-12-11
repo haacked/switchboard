@@ -121,6 +121,20 @@ extension FakeGitHub {
     #expect(try sessions(stats(sbd)) == Self.one)
   }
 
+  /// A session that started before sbd recorded starts has no `session_starts` row. The load's backfill gives it one.
+  @Test func aRestartCountsAStartedSessionThatHasNoRecordedStart() throws {
+    let github = try FakeGitHub()
+    let sbd = try Self.instance(github)
+    let s = try sbd.idleSession()
+
+    sbd.stopSbd()
+    let r = try sbd.sqlite("DELETE FROM session_starts WHERE id = '\(s.id)'")
+    try #require(r.status == 0, Comment(rawValue: r.stderr))
+    try sbd.startSbd()
+
+    #expect(try sessions(stats(sbd)) == Self.one)
+  }
+
   /// An imported session started outside Switchboard. It has `started` set, so the load's backfill must not count
   /// it either.
   @Test func anImportedSessionDoesNotCountEvenAfterARestart() throws {
@@ -224,7 +238,7 @@ extension FakeGitHub {
       #expect(built.allSatisfy { $0.merged == nil && $0.reviewed == nil }, "\(period): \(built)")
     }
     let error = try #require(answer.githubError)
-    #expect(!error.isEmpty)
+    #expect(error.contains("Resource not accessible by integration"), "\(error)")
   }
 
   // MARK: sb stats
@@ -244,13 +258,21 @@ extension FakeGitHub {
     #expect(try buckets(printed, .day).last?.merged == 3)
   }
 
+  /// Without GitHub's counts the table prints "-" rather than 0, which would read as no PRs.
   @Test func sbStatsPrintsATable() throws {
     let github = try FakeGitHub()
+    github.failUserStats("Resource not accessible by integration")
     let sbd = try Self.instance(github)
 
     let r = try sbd.run(["stats"])
 
     #expect(r.status == 0, "\(text(r))")
-    #expect(!r.stdout.isEmpty)
+    let lines = r.stdout.split(separator: "\n").map(String.init)
+    #expect(lines.filter { $0.hasSuffix(":") && !$0.hasPrefix(" ") } == ["day:", "week:", "month:"])
+    let rows = lines.filter { $0.hasPrefix("  ") && !$0.contains("sessions") }
+    #expect(rows.count == 14 + 8 + 6, "\(r.stdout)")
+    #expect(rows.allSatisfy { $0.split(separator: " ").suffix(2) == ["-", "-"] }, "\(r.stdout)")
+    #expect(lines.contains("streak: 0 days"))
+    #expect(lines.contains { $0.hasPrefix("no PR counts: ") })
   }
 }

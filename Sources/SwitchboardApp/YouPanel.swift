@@ -97,9 +97,11 @@ struct YouStats: View {
       }
       if let stats = you.stats {
         let buckets = stats[period]
-        MetricRow(title: "Sessions started", values: buckets.map { Optional($0.sessions) }, period: period)
-        MetricRow(title: "PRs merged", values: buckets.map(\.merged), period: period)
-        MetricRow(title: "PRs reviewed", values: buckets.map(\.reviewed), period: period)
+        let starts = buckets.map(\.start)
+        MetricRow(
+          title: "Sessions started", starts: starts, values: buckets.map { Optional($0.sessions) }, period: period)
+        MetricRow(title: "PRs merged", starts: starts, values: buckets.map(\.merged), period: period)
+        MetricRow(title: "PRs reviewed", starts: starts, values: buckets.map(\.reviewed), period: period)
         Divider()
         footer(stats)
       } else if let error = you.statsError {
@@ -113,15 +115,17 @@ struct YouStats: View {
 
   @ViewBuilder private func footer(_ stats: UserStats) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(Self.streakText(stats.streak(), window: StatsPeriod.day.count))
+      Text(Self.streakText(stats.streak(), window: stats.streakWindow))
       if let since = stats.since {
         Text(
           "Counting sessions since \(Date(timeIntervalSince1970: Double(since) / 1000).formatted(date: .abbreviated, time: .omitted))"
         )
         .foregroundStyle(.secondary)
       }
-      if let error = stats.githubError ?? you.statsError {
+      if let error = stats.githubError {
         Text("No PR counts: \(error)").foregroundStyle(.secondary).lineLimit(3)
+      } else if let error = you.statsError {
+        Text("Couldn't refresh: \(error)").foregroundStyle(.secondary).lineLimit(3)
       }
     }
     .font(.caption)
@@ -140,6 +144,8 @@ struct YouStats: View {
 /// One metric's current count, the previous bucket's count, and a bar for each bucket, the current one last.
 private struct MetricRow: View {
   let title: String
+  /// Each bucket's start in milliseconds since the epoch, in the order of `values`.
+  let starts: [Int64]
   let values: [Int?]
   let period: StatsPeriod
 
@@ -156,6 +162,10 @@ private struct MetricRow: View {
       Chart(Array(values.enumerated()), id: \.offset) { i, value in
         BarMark(x: .value("Bucket", String(i)), y: .value("Count", value ?? 0))
           .foregroundStyle(i == values.count - 1 ? Color.accentColor : Color.secondary.opacity(0.4))
+          .accessibilityLabel(
+            Date(timeIntervalSince1970: Double(starts[i]) / 1000).formatted(date: .abbreviated, time: .omitted)
+          )
+          .accessibilityValue(value.map(String.init) ?? "no count")
       }
       .chartXAxis(.hidden)
       .chartYAxis(.hidden)
@@ -178,20 +188,25 @@ struct YouProfileForm: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      TextField("Name", text: text(\.name))
-      TextField("Pronouns", text: text(\.pronouns), prompt: Text("Pronouns, such as she/her"))
-      TextField("Role", text: text(\.role), prompt: Text("Role, such as staff engineer"))
-      TextField("Time zone", text: text(\.timeZone), prompt: Text(TimeZone.current.identifier))
-      Text("How I like to work").font(.caption).foregroundStyle(.secondary)
-      TextEditor(text: text(\.notes))
-        .font(.body)
-        .frame(height: 110)
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+      // sbd's first answer replaces the draft, so the fields wait for it instead of taking text that it would drop.
+      Group {
+        TextField("Name", text: text(\.name))
+        TextField("Pronouns", text: text(\.pronouns), prompt: Text("Pronouns, such as she/her"))
+        TextField("Role", text: text(\.role), prompt: Text("Role, such as staff engineer"))
+        TextField("Time zone", text: text(\.timeZone), prompt: Text(TimeZone.current.identifier))
+        Text("How I like to work").font(.caption).foregroundStyle(.secondary)
+        TextEditor(text: text(\.notes))
+          .font(.body)
+          .frame(height: 110)
+          .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+          .accessibilityLabel("How I like to work")
+      }
+      .disabled(you.profile == nil)
       if let error = you.profileError {
         Text(error).font(.caption).foregroundStyle(.red)
       }
       HStack {
-        Text("Sessions see this the next time claude starts in them. It stays on this Mac.")
+        Text("Sessions see this the next time claude starts in them. Switchboard doesn't send it anywhere else.")
           .font(.caption)
           .foregroundStyle(.secondary)
         Spacer()
@@ -204,6 +219,10 @@ struct YouProfileForm: View {
     .onAppear { model.loadProfile() }
     .onChange(of: you.profile, initial: true) {
       if let profile = you.profile { draft = profile }
+    }
+    // A refused save leaves the focus and the fields as they were. Without this announcement, VoiceOver says nothing.
+    .onChange(of: you.profileError) {
+      if let error = you.profileError { AccessibilityNotification.Announcement(error).post() }
     }
   }
 }

@@ -1,7 +1,8 @@
 import Foundation
 
 /// What the user wrote about themselves in the You panel. config.json's `profile` holds it, and every session's agent
-/// gets it in its launch prompt. It never leaves this Mac in any other way.
+/// gets it in its launch prompt. A session on a remote host gets it in the launcher that sbd writes on that host. sbd
+/// doesn't send it anywhere else.
 public struct UserProfile: Codable, Equatable, Sendable {
   public var name: String?
   public var role: String?

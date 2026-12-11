@@ -43,7 +43,7 @@ extension BoardModel {
 
   private func profileRequest(_ args: [String: JSON]) {
     perform(
-      "profile", args, on: youWork,
+      "profile", args, on: profileWork,
       then: { reply in
         do {
           self.you.profile = try JSONCoding.convert(reply, to: UserProfile.self)

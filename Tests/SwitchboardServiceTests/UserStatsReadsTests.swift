@@ -9,10 +9,13 @@ import os
 @Suite struct UserStatsReadsTests {
   private let zone = TimeZone(identifier: "America/Los_Angeles")!
 
-  private var buckets: [StatsPeriod: [DateInterval]] {
+  private var buckets: [StatsPeriod: [DateInterval]] { buckets(daysLater: 0) }
+
+  /// The buckets on a Wednesday afternoon in Los Angeles, `days` later.
+  private func buckets(daysLater days: Int) -> [StatsPeriod: [DateInterval]] {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = zone
-    let now = Date(timeIntervalSince1970: 1_765_400_000)
+    let now = Date(timeIntervalSince1970: 1_765_400_000 + Double(days) * 86_400)
     return Dictionary(
       uniqueKeysWithValues: StatsPeriod.allCases.map { ($0, StatsBuckets.buckets($0, calendar: calendar, now: now)) })
   }
@@ -64,6 +67,28 @@ import os
 
     #expect(calls.withLock { $0 } == 6)
     #expect(refreshed[.day]?.allSatisfy { $0.merged > 3 } == true)
+  }
+
+  /// Cached counts match their buckets by position, so a period whose first bucket moves, or a new time zone, reads
+  /// GitHub again instead of showing counts shifted by a bucket.
+  @Test func aMovedFirstBucketOrANewZoneMissesTheCache() throws {
+    let reads = UserStatsReads()
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let read: @Sendable (String) throws -> JSON = { query in
+      let n = calls.withLock { c in
+        c += 1
+        return c
+      }
+      return Self.answer(query, n)
+    }
+
+    let first = try reads.counts(buckets, timeZone: zone, refresh: false, read: read)
+    let aDayLater = try reads.counts(buckets(daysLater: 1), timeZone: zone, refresh: false, read: read)
+    let berlin = try reads.counts(buckets, timeZone: TimeZone(identifier: "Europe/Berlin")!, refresh: false, read: read)
+
+    #expect(aDayLater[.day]?.map(\.merged) != first[.day]?.map(\.merged))
+    #expect(aDayLater[.month]?.map(\.merged) == first[.month]?.map(\.merged))
+    #expect(berlin[.month]?.map(\.merged) != first[.month]?.map(\.merged))
   }
 
   @Test func aFailedReadThrowsAndIsNotCached() throws {

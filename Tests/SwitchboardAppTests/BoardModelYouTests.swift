@@ -48,6 +48,23 @@ import Testing
     #expect(model.you.stats == nil)
   }
 
+  @Test func loadProfileKeepsSbdsAnswer() async throws {
+    let (model, sent) = recordingModel()
+    let profile = UserProfile(name: "Sam", pronouns: "they/them")
+    let answer = try JSON(encoding: profile)
+    model.send = { op, args in
+      sent.append(op, args)
+      return op == "profile" ? answer : .null
+    }
+
+    model.loadProfile()
+    await settle { model.you.profile != nil }
+
+    #expect(model.you.profile == profile)
+    #expect(model.you.profileError == nil)
+    #expect(sent.value.first { $0.op == "profile" }?.args["profile"] == nil)
+  }
+
   @Test func saveProfileSendsEveryFieldSoAnEmptyOneClears() async {
     let (model, sent) = recordingModel()
 

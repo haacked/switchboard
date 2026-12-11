@@ -172,9 +172,16 @@ public struct UserStats: Codable, Equatable, Sendable {
   /// The run of days, ending today or yesterday, with at least one session started, PR merged, or PR reviewed. A
   /// quiet today doesn't break the run, because the day isn't over.
   public func streak() -> Int {
+    streakDays.reversed().prefix { $0.active }.count
+  }
+
+  /// The longest run that `streak()` can report.
+  public var streakWindow: Int { streakDays.count }
+
+  private var streakDays: [StatsBucket] {
     var days = self[.day]
     if let today = days.last, !today.active { days.removeLast() }
-    return days.reversed().prefix { $0.active }.count
+    return days
   }
 
   private static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }

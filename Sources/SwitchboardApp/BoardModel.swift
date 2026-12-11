@@ -518,8 +518,10 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
-  /// The You panel's reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
+  /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
   let youWork = DispatchQueue(label: "switchboard.you")
+  /// The profile's reads and saves. sbd answers them at once, so they don't wait behind a stats read on `youWork`.
+  let profileWork = DispatchQueue(label: "switchboard.you.profile")
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")

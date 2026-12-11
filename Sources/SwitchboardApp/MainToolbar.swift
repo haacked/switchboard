@@ -29,8 +29,8 @@ extension View {
   }
 }
 
-/// The filter, the Manager, account, and You group, Import, and New Session, with a gap between each group. They sit in their own
-/// `ToolbarContent` because the macOS 26 SDK's toolbar builder takes at most 10 items in one block.
+/// The filter, the Manager, account, and You group, Import, and New Session, with a gap between each group. They sit
+/// in their own `ToolbarContent` because the macOS 26 SDK's toolbar builder takes at most 10 items in one block.
 @available(macOS 26, *)
 private struct TrailingItems: ToolbarContent {
   let showsImport: Bool

@@ -123,7 +123,7 @@ enum HostScope {
       "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
       "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
       "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "headless-usage",
-      "draft-post", "draft-check", "issues",
+      "stats", "draft-post", "draft-check", "issues",
       "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm", "issues-settings",
       "issues-dismiss", "link-open",
       // They read the PostHog key from this Mac's Keychain. selfdriving-key writes it there. selfdriving-run starts a
@@ -138,8 +138,7 @@ enum HostScope {
       refused[op] = "the ArgoCD login runs on the Mac, in its browser"
     }
     refused["answer"] = "only you can answer a card, from the Switchboard app"
-    refused["profile"] = "the profile stays on this Mac"
-    refused["stats"] = "the stats are this Mac's user's own"
+    refused["profile"] = "only this Mac's user reads or changes the profile"
     return refused
   }()
 

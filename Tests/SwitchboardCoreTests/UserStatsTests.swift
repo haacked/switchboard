@@ -212,4 +212,15 @@ import Testing
 
     #expect(stats.streak() == 1)
   }
+
+  @Test(arguments: [
+    Named("an active today", (active: Set(0..<14), window: 14)),
+    Named("a quiet today", (active: Set(1..<14), window: 13)),
+  ])
+  func theStreakWindowLeavesOutAQuietToday(_ c: Named<(active: Set<Int>, window: Int)>) {
+    let stats = stats(active: c.value.active, through: .sessions)
+
+    #expect(stats.streakWindow == c.value.window)
+    #expect(stats.streak() == stats.streakWindow)
+  }
 }

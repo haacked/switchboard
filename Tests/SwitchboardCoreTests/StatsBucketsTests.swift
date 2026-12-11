@@ -163,6 +163,28 @@ func statsAnswer(to query: String, merged: (Int) -> Int, reviewed: (Int) -> Int)
     }
   }
 
+  @Test func theRequestsCalendarHasTheCallersZoneAndFirstWeekday() {
+    let calendar = StatsBuckets.calendar(timeZone: "Pacific/Kiritimati", firstWeekday: 2)
+
+    #expect(calendar.timeZone.identifier == "Pacific/Kiritimati")
+    #expect(calendar.firstWeekday == 2)
+  }
+
+  @Test(
+    arguments: [
+      Named("an unknown zone and weekday", (timeZone: "Mars/Olympus", firstWeekday: 9)),
+      Named("no zone or weekday", (timeZone: nil, firstWeekday: nil)),
+      Named("a weekday of 0", (timeZone: nil, firstWeekday: 0)),
+    ] as [Named<(timeZone: String?, firstWeekday: Int?)>])
+  func aRequestsCalendarKeepsThisProcesssZoneAndWeekdayForAMissingOrBadValue(
+    _ c: Named<(timeZone: String?, firstWeekday: Int?)>
+  ) {
+    let calendar = StatsBuckets.calendar(timeZone: c.value.timeZone, firstWeekday: c.value.firstWeekday)
+
+    #expect(calendar.timeZone == .current)
+    #expect(calendar.firstWeekday == Calendar.current.firstWeekday)
+  }
+
   @Test func eightWeeksFromSundayStartEightWeeksBack() {
     let buckets = StatsBuckets.buckets(.week, calendar: la, now: StatsClock.date(2026, 12, 10, 15))
 
