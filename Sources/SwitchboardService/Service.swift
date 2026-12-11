@@ -2338,7 +2338,11 @@ public final class Service {
     entries[id]?.heldText = nil
     // The removal job can take the session after `deliverPending` let the paste start.
     // A pause that came after the paste was queued keeps the message for the resume.
-    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil {
+    // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
+    // dialog.
+    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil
+      || entries[id]?.facts.accountCard != nil
+    {
       requeue(id, message)
       return false
     }

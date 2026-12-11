@@ -385,6 +385,33 @@ extension LoginFailureTests {
       #expect(!summary.contains("move"))
     }
 
+    /// The log of an older sbd names no account on the failure, and the session still names its host.
+    @Test func aHostSessionsSummaryOffersNoMoveAfterAnUnstampedLimit() {
+      var s = session()
+      s.host = "mini"
+
+      let summary = Attention.evaluate(s, facts(failedTurn(limit(account: nil))), now: 20).summary ?? ""
+
+      #expect(summary.contains("Send it a message once the limit resets."))
+      #expect(!summary.contains("move"))
+    }
+
+    /// Copy gives the conversation to the account that the session moved to. A turn that claude starts without a
+    /// prompt then fails under that account, and a move away and back reaches no other account.
+    @Test func aMoveAwayAndBackAfterACopyAndAnUnstampedLimitAddsNoMovedSentence() throws {
+      let third = "/accounts/.claude-third"
+      let events = [
+        event("account-moved", 0, ["from": .string(otherFolder), "to": .string(failedFolder)]), event("resumed", 1),
+        event("SessionStart", 2, ["source": "resume"]), event("SessionEnd", 3, ["reason": "resume"]),
+        event("SessionStart", 4, ["source": "fork"]), limit(5, account: nil), event("stopped", 10),
+        event("account-moved", 11, ["from": .string(failedFolder), "to": .string(third)]),
+        event("account-moved", 12, ["from": .string(third), "to": .string(failedFolder)]),
+      ]
+      try #require(facts(events).turnFailure != nil)
+
+      #expect(verdict(events).summary?.contains("moved") == false)
+    }
+
     /// The session's own summary leads the item, so the rule's callout must carry the reset time and what to do.
     @Test func aSessionSummaryKeepsTheLimitsMessageInTheCallout() throws {
       var f = facts(movedAfter(limit()))

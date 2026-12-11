@@ -1501,6 +1501,67 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
     #expect(!ClaudeScreen.isPastAccountDialog(screen))
   }
 
+  /// A narrow pane wraps the footer. Enter still picks the dialog's highlighted item under an old prompt box.
+  @Test(arguments: [
+    ["  enter to confirm ·", "  esc to exit"], ["  enter to", "  confirm · esc", "  to exit"],
+    ["  Enter to confirm ·", "  Esc to exit"],
+  ])
+  func anEmptyPromptBoxAboveADialogWithAWrappedFooterDoesNotReadEmpty(_ footer: [String]) throws {
+    let prompt = try screenFixture("prompt-empty").components(separatedBy: "\n")
+    let row = try #require(prompt.firstIndex { $0.contains("❯\u{A0}") })
+    let box = Array(prompt[(row - 1)...(row + 1)])
+    var lines = try screenFixture("account-open-color").components(separatedBy: "\n")
+    let rule = try #require(lines.firstIndex { $0.contains("▔▔▔▔▔▔▔▔▔▔") })
+    let last = try #require(lines.lastIndex { $0.contains("enter to confirm") })
+    lines.replaceSubrange(last...last, with: footer)
+    lines.insert(contentsOf: box, at: rule)
+    let screen = lines.joined(separator: "\n")
+
+    #expect(!ClaudeScreen.promptIsEmpty(screen))
+    #expect(!ClaudeScreen.isPastAccountDialog(screen))
+  }
+
+  /// The dialog's rule tops a menu whose footer the screen doesn't show whole, as when Claude Code cuts it short.
+  @Test func anEmptyPromptBoxAboveTheDialogsRuleDoesNotReadEmpty() throws {
+    let rule = String(repeating: "─", count: 120)
+    let dialogRule = try accountRuleLine()
+    let screen = try redrawnAccountScreen([
+      (dialogRule, [rule, "❯\u{A0}", rule, dialogRule]), (accountFooterLine, ["  enter to confirm · esc to…"]),
+    ])
+    try #require(ClaudeScreen.promptIsEmpty([rule, "❯\u{A0}", rule].joined(separator: "\n")))
+
+    #expect(!ClaudeScreen.promptIsEmpty(screen))
+    #expect(!ClaudeScreen.isPastAccountDialog(screen))
+  }
+
+  /// A dialog whose footer wraps doesn't read, and it has not left.
+  @Test func aDialogWithAWrappedFooterHasNotLeft() throws {
+    let screen = try redrawnAccountScreen(accountFooterLine, ["  enter to confirm ·", "  esc to exit"])
+    try #require(ClaudeScreen.accountDialog(screen) == nil)
+
+    #expect(ClaudeScreen.accountDialogShows(accountCard(), screen) == nil)
+  }
+
+  /// A narrow pane wraps a long login onto the next row, where it reads as a menu item.
+  @Test(arguments: [
+    ["  Logged in as  long.office.account.name@", "  example.com"],
+    ["  Logged in as  long.office.account.name@", "                example.com"],
+  ])
+  func aDialogWithAWrappedLoginIsNoDialogAndHasNotLeft(_ rows: [String]) throws {
+    let screen = try redrawnAccountScreen(accountLoggedInLine, rows)
+    let card = accountCard(loggedInAs: "long.office.account.name@example.com")
+
+    #expect(readAccountChoice(screen) == nil)
+    #expect(ClaudeScreen.accountDialogShows(card, screen) == nil)
+  }
+
+  @Test func aDialogWithAWrappedStartedAsRowIsNoDialog() throws {
+    let screen = try redrawnAccountScreen(
+      accountStartedLine, ["  Started as    long.office.account.name@", "  example.com"])
+
+    #expect(readAccountChoice(screen) == nil)
+  }
+
   // MARK: The highlighted item that sbd may confirm
 
   @Test func theCapturedDialogsHighlightedItemIsWhole() throws {
@@ -1526,11 +1587,38 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
       (accountCopyLine, ["    Copy to \(capturedAccountLogin) and continue"]),
     ],
   ])
-  func aHighlightedItemBeforeAnUnknownLineIsNotRead(_ rows: [(String, [String])]) throws {
+  func aHighlightedItemBeforeAnUnknownLineMatchesNoItem(_ rows: [(String, [String])]) throws {
     let dialog = try #require(ClaudeScreen.accountDialog(try redrawnAccountScreen(rows)))
     try #require(ClaudeScreen.highlighted(dialog) != nil)
 
-    #expect(ClaudeScreen.accountHighlighted(dialog) == nil)
+    let item = try #require(ClaudeScreen.accountHighlighted(dialog))
+
+    #expect(item != ClaudeScreen.accountCopyItem(capturedAccountLogin))
+    #expect(!ClaudeScreen.isAccountExit(item))
+  }
+
+  /// sbd moves the highlight off an item that it can't read whole, so the reader must tell that item from no
+  /// highlight.
+  @Test func aWrappedHighlightedCopyStillReadsAsAHighlight() throws {
+    let screen = try redrawnAccountScreen(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and", "    continue"])
+
+    let item = try #require(ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountHighlighted))
+
+    #expect(item != ClaudeScreen.accountCopyItem(capturedAccountLogin))
+    #expect(!ClaudeScreen.isAccountExit(item))
+  }
+
+  /// A redraw can leave the marker of the item that the highlight left, and Enter runs only one of the two.
+  @Test(arguments: [
+    [(accountExitLine, ["  ❯ Exit Claude Code"])],
+    [(accountChangeLine, ["  ❯ Change login"])],
+  ])
+  func aDialogWithTwoMarkersIsNoDialog(_ rows: [(String, [String])]) throws {
+    let screen = try redrawnAccountScreen(rows)
+
+    #expect(readAccountChoice(screen) == nil)
+    #expect(ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountHighlighted) == nil)
+    #expect(ClaudeScreen.accountDialogShows(accountCard(), screen) == nil)
   }
 
   @Test func aDialogWithoutAHighlightReadsNoHighlightedItem() throws {
@@ -1665,6 +1753,7 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
     ["  ❯ Copy to \(capturedAccountLogin) and continue now"],
     ["  ❯ Copy to \(capturedAccountLogin) and continue", "    now"],
     ["  ❯ Copy to \(capturedAccountLogin) and continue", "    Sign out everywhere"],
+    ["  ❯ Copy to \(capturedAccountLogin) and continue", "    Continue without asking again"],
   ]
 
   @Test(arguments: notCopyItems)

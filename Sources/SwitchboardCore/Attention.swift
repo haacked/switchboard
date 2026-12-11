@@ -895,7 +895,7 @@ public enum Attention {
     }
     if let ask { return ask }
     // No wait, PR rule, or held wait may hide a turn that a failed login or a usage limit stopped.
-    if !facts.turnRunning, let v = loginFailureVerdict(facts) ?? usageLimitVerdict(facts) { return v }
+    if !facts.turnRunning, let v = loginFailureVerdict(facts) ?? usageLimitVerdict(session, facts) { return v }
     if let v = finishedPR(session, facts, now: now) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }
     var idle = idleRules(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)

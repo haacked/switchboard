@@ -86,12 +86,12 @@ extension Attention {
 
   /// Needs you for a turn that stopped on the account's usage limit. The reason holds no time, because an
   /// acknowledgment and `Verdict ==` compare reasons. Claude's message holds the reset time, so the summary quotes it.
-  static func usageLimitVerdict(_ facts: SessionFacts) -> Verdict? {
+  static func usageLimitVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
     guard let failure = facts.turnFailure, failure.isUsageLimit else { return nil }
     let account = failure.account.map { "its Claude account \(TurnFailure.accountName($0))" } ?? "its Claude account"
     var verdict = Verdict(state: .needsYou, reason: "\(account) hit a usage limit")
-    // sbd moves no session on a host to another account.
-    let onHost = failure.account.flatMap(Account.host(ofKey:)) != nil
+    // sbd moves no session on a host to another account. A failure that an older sbd recorded names no account.
+    let onHost = session.host != nil || failure.account.flatMap(Account.host(ofKey:)) != nil
     let next =
       facts.usageLimitBeforeMove.map {
         "Switchboard moved the session to \(TurnFailure.accountName($0.to)) since then. Send it a message to continue the turn there."

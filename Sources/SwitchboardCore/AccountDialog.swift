@@ -3,12 +3,13 @@ import Foundation
 /// The session's last move to another account, from its `account-moved` event. Claude Code 2.1.345 stops a resume
 /// of a moved conversation at a dialog that asks which account continues it.
 public struct AccountMoveFact: Codable, Equatable, Sendable {
-  /// The account folder that owns the conversation, and the folder that the session moved to. A second move before
-  /// any prompt keeps the first move's `from`.
+  /// The account folder that owns the conversation, and the folder that the session moved to. A second move
+  /// keeps the first move's `from` while `prompted` is false.
   public var from: String
   public var to: String
   public var at: Int64
-  /// Whether claude took a main-session prompt since the move. Claude takes none while the dialog shows.
+  /// Whether the conversation went to the account that the session moved to: claude took a main-session prompt
+  /// since the move, or the dialog's Copy forked the conversation. Claude does neither while the dialog shows.
   public var prompted = false
   /// The launch whose account dialog opened a card. sbd opens one card per launch.
   public var dialogLaunch: Int64?
@@ -94,7 +95,8 @@ extension SessionFacts {
       guard let from = d["from"]?.string, let to = d["to"]?.string else { return }
       let owner = accountMove.flatMap { $0.value.prompted ? nil : $0.value.from } ?? from
       accountMove = Box(AccountMoveFact(from: owner, to: to, at: event.t))
-    case "UserPromptSubmit" where !event.fromSubagent:
+    case "UserPromptSubmit" where !event.fromSubagent,
+      "SessionStart" where !event.fromSubagent && d["source"]?.string == "fork":
       guard var move = accountMove?.value, !move.prompted else { return }
       move.prompted = true
       accountMove = Box(move)

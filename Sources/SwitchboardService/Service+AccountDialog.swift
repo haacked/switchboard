@@ -16,27 +16,31 @@ extension Service {
     }
     guard !screens.isEmpty else { return }
     queue.sync {
-      for s in screens {
-        guard let e = entries[s.id], e.facts.lastLaunch == s.launch else { continue }
-        let f = e.facts
-        let choice = ClaudeScreen.accountDialog(s.screen).flatMap(ClaudeScreen.accountChoice)
-        if let card = f.accountCard {
-          // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
-          // prompt back, and a miss after SessionEnd would close it without the prompt.
-          guard f.live, let shown = ClaudeScreen.accountDialogShows(card, s.screen) else { continue }
-          if entries[s.id]?.accountDialogs.check(card: card.id, shown: shown) == true {
-            record(s.id, "account_closed", ["card": .number(Double(card.id)), "left": true])
-          } else if shown, let choice, choice.items != card.accountDialog?.items {
-            record(s.id, "account_dialog", .object(accountDialogData(s.id, f, choice)))
-          }
-        } else if f.accountDialogDue(passed: e.accountDialogPassed.passed) {
-          if let choice {
-            record(s.id, "account_dialog", .object(accountDialogData(s.id, f, choice)))
-          } else {
-            entries[s.id]?.accountDialogPassed.check(
-              launch: s.launch, promptBox: ClaudeScreen.isPastAccountDialog(s.screen))
-          }
-        }
+      for s in screens { noteAccountDialog(s.id, launch: s.launch, screen: s.screen) }
+    }
+  }
+
+  /// Takes one capture of the session's Claude pane, which `launch` showed. It runs on the state queue.
+  func noteAccountDialog(_ id: String, launch: Int64?, screen: String) {
+    guard let e = entries[id], e.facts.lastLaunch == launch else { return }
+    let f = e.facts
+    let choice = ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountChoice)
+    if let card = f.accountCard {
+      // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
+      // prompt back, and a miss after SessionEnd would close it without the prompt.
+      guard f.live, let shown = ClaudeScreen.accountDialogShows(card, screen) else { return }
+      if entries[id]?.accountDialogs.check(card: card.id, shown: shown) == true {
+        record(id, "account_closed", ["card": .number(Double(card.id)), "left": true])
+        // The open card held each paste that was due, and such a paste schedules no other.
+        deliverPending(id, after: 0)
+      } else if shown, let choice, choice.items != card.accountDialog?.items {
+        record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
+      }
+    } else if f.accountDialogDue(passed: e.accountDialogPassed.passed) {
+      if let choice {
+        record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
+      } else {
+        entries[id]?.accountDialogPassed.check(launch: launch, promptBox: ClaudeScreen.isPastAccountDialog(screen))
       }
     }
   }
@@ -63,9 +67,10 @@ extension Service {
 
   /// Picks Copy and continue for allow, or Exit Claude Code for deny, in the account card's dialog. sbd picks Copy
   /// only when the dialog lists it for the login that the card shows, and never Change login, which starts a login
-  /// in the terminal. It presses Enter only on an item that `ClaudeScreen.accountHighlighted` reads whole. It does
-  /// not wait for the dialog to leave: claude runs its SessionEnd hook before it leaves the
-  /// dialog, and that hook waits for the state queue, which the answer holds.
+  /// in the terminal. It presses Enter only on an item that `ClaudeScreen.accountHighlighted` reads whole, and it
+  /// moves the highlight off an item that reads otherwise. It does not wait for the dialog to leave: claude runs
+  /// its SessionEnd hook before it leaves the dialog, and that hook waits for the state queue, which the answer
+  /// holds.
   func typeAccount(_ copy: Bool, _ card: Card) throws {
     if copy {
       guard let item = card.accountDialog?.copyItem else {

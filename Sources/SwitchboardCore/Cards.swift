@@ -77,6 +77,9 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// reviewer in auto mode. Such a request opens no card and no prompt.
   public static let releasedKey = "sb_released"
 
+  /// The key in an account card's input that marks a message sent after claude's session ended at the dialog.
+  static let sentWhileExitingKey = "sentWhileExiting"
+
   /// The message that a deferred question's hook answers with.
   public static let deferMessage =
     "Switchboard recorded your question and shows it to the user. End your turn now. The user's answer arrives in a later message."
@@ -486,10 +489,17 @@ extension SessionFacts {
     case "sent" where d["resends"] == nil:
       // The exit holds back a launch for the messages that waited at the dialog, not for a later one.
       exitedAtAccountDialog = false
+      // Exit in the terminal ends claude's session before the tick closes the card. A message that arrives
+      // between the two did not wait at the dialog.
+      if !live, let open = cards.firstIndex(where: { $0.kind == .account }) {
+        var input = cards[open].input.object ?? [:]
+        input[Card.sentWhileExitingKey] = true
+        cards[open].input = .object(input)
+      }
     case "account_closed":
       // A dialog that left the screen after an answer in the terminal moved no message to the queue.
       if d["left"]?.bool != true {
-        exitedAtAccountDialog = true
+        exitedAtAccountDialog = card.map { cards[$0].input[Card.sentWhileExitingKey]?.bool != true } ?? true
         promptOnItsWaySince = nil
       }
       if let card { cards.remove(at: card) }

@@ -152,12 +152,18 @@ public enum ClaudeScreen {
     return last
   }
 
+  /// Whether the account dialog's footer ends the screen, on one line or on the lines that a narrow pane wraps
+  /// it onto.
+  private static func accountFooterEnds(_ lines: [String]) -> Bool {
+    squeezed(lines.joined()).lowercased().hasSuffix(squeezed(accountFooter))
+  }
+
   /// Whether the screen shows the account card's dialog. It is nil when the dialog's footer ends the screen and
-  /// the lines above it don't read as the dialog, as when a short pane cuts the dialog's rule or a narrow pane
-  /// wraps its rows. Such a screen doesn't show that the dialog left.
+  /// the screen doesn't read as the dialog, as when a short pane cuts the dialog's rule or a narrow pane wraps
+  /// its rows or its footer. Such a screen doesn't show that the dialog left.
   public static func accountDialogShows(_ card: Card, _ screen: String) -> Bool? {
     if let dialog = accountDialog(screen), accountChoice(dialog) != nil { return shows(card, dialog) }
-    return accountFooterIndex(plainLines(screen)) == nil ? false : nil
+    return accountFooterEnds(plainLines(screen)) ? nil : false
   }
 
   /// Whether the screen shows that claude got past the account dialog: claude's prompt box shows, and the
@@ -179,7 +185,11 @@ public enum ClaudeScreen {
   /// dialog's top rule, and one "Started as" row and one "Logged in as" row
   /// follow it. The items are the lines after the "Logged in as" row, up to
   /// the footer. It returns nil for any other shape, so sbd types into no
-  /// dialog that it can't read.
+  /// dialog that it can't read. The "Logged in as" row follows the
+  /// "Started as" row and a blank line follows it. A narrow pane wraps a long
+  /// account onto the next line, which breaks that shape. A redraw can show
+  /// the ❯ marker on two items, and such a menu doesn't show which item Enter
+  /// runs.
   public static func accountChoice(_ dialog: [String]) -> AccountChoice? {
     let lines = dialog.map { $0.trimmingCharacters(in: .whitespaces) }
     guard lines.count > 3, isUpperRule(lines[0]), lines[1] == "This session belongs to another account",
@@ -193,35 +203,36 @@ public enum ClaudeScreen {
     }
     let started = rows("Started as")
     let loggedIn = rows("Logged in as")
-    guard started.count == 1, loggedIn.count == 1, started[0].index < loggedIn[0].index else { return nil }
+    guard started.count == 1, loggedIn.count == 1, started[0].index + 1 == loggedIn[0].index,
+      lines[loggedIn[0].index + 1].isEmpty
+    else { return nil }
     let rows = lines[(loggedIn[0].index + 1)..<(lines.count - 1)].filter { !$0.isEmpty }
-    guard !rows.isEmpty else { return nil }
+    guard !rows.isEmpty, rows.filter({ $0.hasPrefix("❯ ") }).count <= 1 else { return nil }
     return AccountChoice(
       startedAs: started[0].value, loggedInAs: loggedIn[0].value,
       items: rows.map { $0.replacingOccurrences(of: "^❯ ", with: "", options: .regularExpression) },
       highlighted: rows.lastIndex { $0.hasPrefix("❯ ") })
   }
 
-  /// How the items of the account dialog start in Claude Code 2.1.345.
-  static let accountItemStarts = ["Exit Claude Code", "Change login", "Copy to ", "Continue"]
+  /// The items of the account dialog in Claude Code 2.1.345 that name no login.
+  static let accountFixedItems = ["Exit Claude Code", "Change login"]
 
-  /// Whether the menu item at `index` ends on its own line: no line follows it, or the next line starts an item
-  /// that the account dialog is known to list. A narrow pane wraps a long item onto the next line, and the
-  /// menu's lines don't show whether a line continues the item above it. sbd picks no item that may be longer
-  /// than the line it read.
+  /// Whether the menu item at `index` ends on its own line: no line follows it, or the next line is one of
+  /// `accountFixedItems`. A narrow pane wraps a long item onto the next line, and the menu's lines don't show
+  /// whether a line continues the item above it. A line that only starts like an item can be the rest of the
+  /// item above it. sbd picks no item that may be longer than the line it read.
   public static func accountItemIsWhole(_ items: [String], at index: Int) -> Bool {
     guard items.indices.contains(index) else { return false }
     guard index + 1 < items.count else { return true }
-    return accountItemStarts.contains { items[index + 1].hasPrefix($0) }
+    return accountFixedItems.contains { isItem(items[index + 1], $0) }
   }
 
-  /// The account dialog's highlighted item, without its ❯ marker, or nil when `accountItemIsWhole` can't show
-  /// that the item ends on its line.
+  /// The account dialog's highlighted item, without its ❯ marker, or nil when the dialog shows no highlight. An
+  /// item that `accountItemIsWhole` can't show whole reads with an ellipsis after it, which equals no item's
+  /// name. sbd can then move the highlight off that item, and never presses Enter on it.
   public static func accountHighlighted(_ dialog: [String]) -> String? {
-    guard let choice = accountChoice(dialog), let index = choice.highlighted,
-      accountItemIsWhole(choice.items, at: index)
-    else { return nil }
-    return choice.items[index]
+    guard let choice = accountChoice(dialog), let index = choice.highlighted else { return nil }
+    return accountItemIsWhole(choice.items, at: index) ? choice.items[index] : choice.items[index] + "…"
   }
 
   /// The account dialog's item that copies the session to the login and continues it.
@@ -268,14 +279,15 @@ public enum ClaudeScreen {
   }
 
   /// The lines of the prompt box on a screen without colors, from the line that starts with ❯ and a no-break
-  /// space up to the box's bottom rule. It is nil while the account dialog's footer ends the screen, because
-  /// Enter then picks the dialog's highlighted item, even when a short pane still shows a box above the dialog.
+  /// space up to the box's bottom rule. It is nil while the account dialog's footer ends the screen, or the
+  /// dialog's rule shows below the box. Enter then picks the dialog's highlighted item, even when a short pane
+  /// still shows a box above the dialog.
   private static func promptBox(_ plain: [String]) -> Range<Int>? {
-    guard accountFooterIndex(plain) == nil,
+    guard !accountFooterEnds(plain),
       let top = plain.indices.dropLast().last(where: {
         plain[$0 + 1].hasPrefix("❯\u{A0}") && isLabeledRule(plain[$0])
       }),
-      let bottom = plain[(top + 1)...].firstIndex(where: isRule)
+      let bottom = plain[(top + 1)...].firstIndex(where: isRule), !plain[bottom...].contains(where: isUpperRule)
     else { return nil }
     return (top + 1)..<bottom
   }

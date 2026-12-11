@@ -75,6 +75,35 @@ import Testing
     #expect(f.accountMove?.at == 5)
   }
 
+  /// Copy forks the conversation under the account that the session moved to, with no prompt. The fork belongs
+  /// to that account, so the next move leaves it.
+  @Test func aMoveAfterACopyLeavesTheAccountThatTheCopyWentTo() {
+    let other = "/accounts/.claude-personal"
+    let f = facts([
+      accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": "resume"]),
+      event("SessionEnd", 3, ["reason": "resume"]), event("SessionStart", 4, ["source": "fork"]),
+      event("stopped", 5), accountMoved(6, from: movedTo, to: other),
+    ])
+
+    #expect(f.accountMove?.from == movedTo)
+    #expect(f.accountMove?.to == other)
+  }
+
+  @Test func aSubagentsForkLeavesTheMoveUnprompted() {
+    let f = facts([
+      accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": "fork", "agent_id": "a1"]),
+    ])
+
+    #expect(f.accountMove?.prompted == false)
+  }
+
+  @Test(arguments: ["resume", "startup", "clear", "compact"])
+  func aSessionStartThatIsNoForkLeavesTheMoveUnprompted(_ source: String) {
+    let f = facts([accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": .string(source)])])
+
+    #expect(f.accountMove?.prompted == false)
+  }
+
   /// sbd stores the facts in snapshots.
   @Test func theFactSurvivesEncoding() throws {
     let f = facts(accountLaunch())

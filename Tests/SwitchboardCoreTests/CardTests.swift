@@ -916,6 +916,19 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
     #expect(f.exitedAtAccountDialog)
   }
 
+  /// Exit in the terminal runs claude's SessionEnd hook, and the tick records `account_closed` only once claude
+  /// is gone. A message sent between the two is new, so the tick may start claude for it.
+  @Test func aSendWhileClaudeExitsAtTheDialogDoesNotHoldTheLaunch() {
+    let f = facts(
+      accountLaunch() + [
+        event("SessionEnd", 6, ["reason": "prompt_input_exit"]), event("sent", 7, ["text": "next"]),
+        accountClosed(5, t: 8),
+      ])
+
+    #expect(f.cards.isEmpty)
+    #expect(!f.exitedAtAccountDialog)
+  }
+
   /// A narrow pane wraps the Copy item, and a wider pane draws it whole again.
   @Test func aLaterReadOfTheDialogReplacesTheCardsItems() throws {
     let wrapped = ["Exit Claude Code", "Change login", "Copy to \(capturedAccountLogin) and", "continue"]
