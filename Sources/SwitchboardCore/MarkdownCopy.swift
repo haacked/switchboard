@@ -70,18 +70,39 @@ public enum MarkdownCopy {
   /// destination instead.
   private static func html(_ text: MarkdownText) -> String {
     let runs = InlineMentions(names: .empty, repo: nil).pieces(text).map(\.run)
+    var previous: Character?
     return groups(runs).map { target, runs in
       let blank = target != nil && runs.allSatisfy { $0.text.allSatisfy(\.isWhitespace) }
-      let content = blank ? escaped(target ?? "") : runs.map(html).joined()
+      let content: String
+      if blank, let target {
+        content = escaped(target)
+        previous = target.last
+      } else {
+        content = runs.map { run in
+          defer { previous = run.text.last ?? previous }
+          return html(run, after: previous)
+        }.joined()
+      }
       guard let target = target.flatMap(safe) else { return content }
       return #"<a href="\#(escaped(target))">\#(content)</a>"#
     }.joined()
   }
 
-  private static func html(_ run: MarkdownText.Run) -> String {
-    // HTML shows a run of spaces as one space, while the view shows each one.
-    var html = escaped(run.text).replacingOccurrences(of: "  ", with: " &nbsp;")
-      .replacingOccurrences(of: "\n", with: "<br>\n")
+  /// The run as HTML. `previous` is the character the view shows before the run, or nil at the start of the text.
+  private static func html(_ run: MarkdownText.Run, after previous: Character?) -> String {
+    var html = ""
+    var previous = previous
+    for character in run.text {
+      switch character {
+      // HTML drops a space at the start of a line and joins a space to the space before it, while the view shows
+      // each one. HTML also shows a tab as one space, so a tab becomes four spaces that HTML keeps.
+      case " " where previous.map { $0.isWhitespace } ?? true: html += "&nbsp;"
+      case "\t": html += String(repeating: "&nbsp;", count: 4)
+      case "\n": html += "<br>\n"
+      default: html += escaped(String(character))
+      }
+      previous = character
+    }
     let tags: [(MarkdownText.Style, String)] = [
       (.code, "code"), (.emphasis, "em"), (.strong, "strong"), (.strikethrough, "del"), (.footnote, "sup"),
     ]
@@ -135,13 +156,13 @@ public enum MarkdownCopy {
   }
 
   /// The runs as text. Runs that share a destination read as `text (url)`, unless the text is the URL as written.
+  /// Every destination stays, because plain text cannot open a link.
   /// A footnote reference reads as its number in brackets.
   private static func plainText(_ text: MarkdownText) -> String {
     groups(text.runs).map { target, runs in
       let text = runs.map { $0.style.contains(.footnote) ? "[\($0.text)]" : $0.text }.joined()
       guard let target else { return text }
       if text.allSatisfy(\.isWhitespace) { return target }
-      guard safe(target) != nil else { return text }
       // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
       let written =
         target == text || (text.hasPrefix("www.") && target == "http://" + text)
