@@ -45,13 +45,32 @@ private func count(of fragment: String, in text: String) -> Int {
     ("[t](https://example.com/?a=1&b=2)", #"<p><a href="https://example.com/?a=1&amp;b=2">t</a></p>"#),
     ("[**a** b](https://example.com/x)", #"<p><a href="https://example.com/x"><strong>a</strong> b</a></p>"#),
     ("mail me@example.com", #"<p>mail <a href="mailto:me@example.com">me@example.com</a></p>"#),
+    (
+      "[fix-cache](switchboard://session/swb_eb4ec)",
+      #"<p><a href="switchboard://session/swb_eb4ec">fix-cache</a></p>"#
+    ),
+    (
+      "[fix cache](switchboard://session/fix%20cache)",
+      #"<p><a href="switchboard://session/fix%20cache">fix cache</a></p>"#
+    ),
+    (
+      "see switchboard://session/swb_eb4ec now",
+      #"<p>see <a href="switchboard://session/swb_eb4ec">switchboard://session/swb_eb4ec</a> now</p>"#
+    ),
+    (
+      "[**one**](https://example.org/\u{E9})[two](https://example.org/e\u{301})",
+      "<p><a href=\"https://example.org/\u{E9}\"><strong>one</strong></a><a href=\"https://example.org/e\u{301}\">two</a></p>"
+    ),
   ])
   func rendersLinksAsAnchors(_ markdown: String, _ expected: String) {
     #expect(body(markdown) == expected + "\n")
   }
 
-  @Test(arguments: ["[x](javascript:alert(1))", "[x](file:///etc/passwd)", "[x](relative/path)"])
-  func dropsALinkThatIsNotHTTPOrMail(_ markdown: String) {
+  @Test(arguments: [
+    "[x](javascript:alert(1))", "[x](file:///etc/passwd)", "[x](relative/path)", "[x](switchboard://other/swb_eb4ec)",
+    "[x](switchboard://session/swb_eb4ec/more)", "[x](SWITCHBOARD://session/swb_eb4ec)", "[x]()",
+  ])
+  func dropsALinkThatIsNotHTTPMailOrASession(_ markdown: String) {
     #expect(body(markdown) == "<p>x</p>\n")
   }
 
@@ -64,6 +83,7 @@ private func count(of fragment: String, in text: String) -> Int {
     ("line one\nline two", "<p>line one<br>\nline two</p>"),
     ("hard  \nbreak", "<p>hard<br>\nbreak</p>"),
     ("---", "<hr>"),
+    ("a[ ]()b", "<p>a b</p>"),
   ])
   func rendersInlineStylesAndSimpleBlocks(_ markdown: String, _ expected: String) {
     #expect(body(markdown) == expected + "\n")
@@ -132,6 +152,12 @@ private func count(of fragment: String, in text: String) -> Int {
       #"<p><a href="https://example.org/chart.png">see docs here</a></p>"#
     ),
     ("![](chart.png)", "<p>chart.png</p>"),
+    ("[![chart](https://example.org/a.png)]()", #"<p><a href="https://example.org/a.png">chart</a></p>"#),
+    (
+      "see [![chart](https://example.org/a.png)]() here",
+      #"<p>see <a href="https://example.org/a.png">chart</a> here</p>"#
+    ),
+    ("[![chart]()](https://example.org)", #"<p><a href="https://example.org">chart</a></p>"#),
     (
       #"<img alt="a chart" src="https://example.org/c.png">"#,
       #"<p><a href="https://example.org/c.png">a chart</a></p>"#
@@ -275,6 +301,13 @@ private func count(of fragment: String, in text: String) -> Int {
     ("[f](docs/a.md)", "f (docs/a.md)"),
     ("[x]()", "x"),
     ("see ![a]() here", "see a here"),
+    ("[![a]()]()", "a"),
+    ("[![chart](https://example.org/a.png)]()", "chart (https://example.org/a.png)"),
+    ("see [![chart](https://example.org/a.png)]() here", "see chart (https://example.org/a.png) here"),
+    (
+      "[**one**](https://example.org/\u{E9})[two](https://example.org/e\u{301})",
+      "one (https://example.org/\u{E9})two (https://example.org/e\u{301})"
+    ),
     ("Blocked on PostHog/posthog-private#2107.", "Blocked on PostHog/posthog-private#2107."),
     ("emoji 👋🏽 and é", "emoji 👋🏽 and é"),
     ("a < b & c", "a < b & c"),

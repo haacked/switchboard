@@ -161,7 +161,7 @@ public enum MarkdownCopy {
   private static func plainText(_ text: MarkdownText) -> String {
     groups(text.runs).map { target, runs in
       let text = runs.map { $0.style.contains(.footnote) ? "[\($0.text)]" : $0.text }.joined()
-      guard let target, !target.isEmpty else { return text }
+      guard let target else { return text }
       if text.allSatisfy(\.isWhitespace) { return target }
       // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
       let written =
@@ -185,12 +185,16 @@ public enum MarkdownCopy {
     return MarkdownText(runs)
   }
 
-  /// The runs in order, split where the destination changes. An image's destination is its link, else its source.
+  /// The runs in order, split where the destination changes. A run's destination is its link, else its image
+  /// source. An empty destination is no destination.
   private static func groups(_ runs: [MarkdownText.Run]) -> [(target: String?, runs: [MarkdownText.Run])] {
     var groups: [(target: String?, runs: [MarkdownText.Run])] = []
     for run in runs {
-      let target = run.link ?? run.image
-      if let last = groups.last, last.target == target {
+      let target = [run.link, run.image].compactMap { $0 }.first { !$0.isEmpty }
+      // String equality joins two URLs whose bytes differ, such as `é` as one scalar and as `e` with an accent.
+      if let last = groups.last,
+        last.target.map({ Array($0.unicodeScalars) }) == target.map({ Array($0.unicodeScalars) })
+      {
         groups[groups.count - 1].runs.append(run)
       } else {
         groups.append((target, [run]))
@@ -199,9 +203,10 @@ public enum MarkdownCopy {
     return groups
   }
 
-  /// The URL when a paste may link to it: an http, https, or mailto URL.
+  /// The URL when a paste may link to it: an http, https, or mailto URL, or a link to a session.
   private static func safe(_ url: String) -> String? {
     guard let colon = url.firstIndex(of: ":") else { return nil }
-    return ["http", "https", "mailto"].contains(url[..<colon].lowercased()) ? url : nil
+    if ["http", "https", "mailto"].contains(url[..<colon].lowercased()) { return url }
+    return URL(string: url).flatMap(SessionLink.target(from:)) == nil ? nil : url
   }
 }
