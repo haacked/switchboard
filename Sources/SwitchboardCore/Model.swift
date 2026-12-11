@@ -139,6 +139,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var pause: Pause?
   /// Set while sbd's removal job holds the session, and after it failed.
   public var removal: Removal?
+  /// Set from the moment a reclaim deletes the session's rebuildable files until a restore puts them back.
+  public var reclaim: Reclaim?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?
@@ -578,6 +580,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// The session's place in sbd's removal job, or nil when no removal is
   /// queued, running, or failed.
   public var removal: Removal?
+  /// The session's reclaim, or nil when its rebuildable files are in place.
+  public var reclaim: Reclaim?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?

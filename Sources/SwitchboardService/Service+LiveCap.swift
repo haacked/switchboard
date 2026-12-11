@@ -65,6 +65,10 @@ extension Service {
     if let blocker = Pause.blocker(session) {
       throw APIError("\(id) is \(session.pause?.line ?? blocker). Resume it with: sb resume \(id)")
     }
+    if session.reclaim != nil {
+      throw APIError(
+        "\(mention(id)) is reclaimed, so its files come back before claude starts. Restore it with: sb restore \(id)")
+    }
     try requireRead(id)
     try requireFolder(session)
     guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
@@ -83,6 +87,11 @@ extension Service {
     _ id: String, prompt: String?, by author: MessageAuthor = .you, from: String? = nil, trigger: LaunchTrigger
   ) throws {
     if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
+    if entries[id]?.session.reclaim != nil {
+      if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author, from: from) }
+      holdForRestore(id, trigger: trigger)
+      return
+    }
     // A prompt that the dead pane's launch never delivered goes ahead of this launch's prompt.
     settleExitedLaunch(id)
     let host = entries[id]?.session.host
@@ -169,7 +178,7 @@ extension Service {
   private func plannedStarts(onHost host: String?) -> [LivePlan.Start] {
     entries.values.filter {
       $0.session.host == host && claudeState($0.session.id) != .unknown && !removing.contains($0.session.id)
-        && Pause.blocker($0.session) == nil
+        && $0.session.startHold == nil
         && $0.session.removal?.holdsSession != true
     }.compactMap(liveStart)
   }
@@ -236,7 +245,8 @@ extension Service {
   /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
   /// `autoStart` says, and starts a box creation that stopped again.
   func openSession(_ id: String) throws {
-    let paused = entries[id].flatMap { Pause.blocker($0.session) } != nil
+    // A reclaimed session restores only when something asks for claude, because a restore can take minutes.
+    let paused = entries[id]?.session.startHold != nil
     let stopped = claudeState(id) == .stopped && !paused
     let held = claudeState(id) == .unknown && !paused && boxHoldsStart(id)
     if stopped { _ = try requireStartable(id) }

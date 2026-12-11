@@ -855,6 +855,8 @@ public enum Attention {
     if let removal = session.removal, removal.state == .failed {
       return Verdict(state: .needsYou, reason: oneLine("Delete failed: \(removal.error ?? "")"), removalFailed: true)
     }
+    // A restore runs or failed only because something asked for claude, so it outranks Done too.
+    if let reclaim = session.reclaim, let verdict = restoreVerdict(reclaim, now: now) { return verdict }
     if session.done { return Verdict(state: .done, reason: "marked done") }
     if session.kind == .operator { return operatorRules(session, facts, now: now) }
     if let verdict = followupVerdict(session) { return verdict }
@@ -923,6 +925,22 @@ public enum Attention {
     let reason = refusal.reason(account: ClaudeAccount(folder: folder))
     // The Inbox item shows only a short title of the reason above the last reply, so the summary carries all of it.
     return Verdict(state: .needsYou, reason: reason, summary: reason + ".")
+  }
+
+  /// Working while the restore of a reclaimed session runs or waits for a slot, and Needs you once it failed. Nil
+  /// while the reclaim holds nothing that waits for claude.
+  static func restoreVerdict(_ reclaim: Reclaim, now: Int64) -> Verdict? {
+    switch reclaim.state {
+    case .restoring:
+      guard let since = reclaim.restoreSince else {
+        return Verdict(state: .working, reason: "waiting for a restore slot")
+      }
+      return Verdict(state: .working, reason: "restoring dependencies (\(minutes(now - since)))")
+    case .failed:
+      return Verdict(state: .needsYou, reason: oneLine("Restore failed: \(reclaim.failure ?? "")"))
+    case .reclaiming, .reclaimed:
+      return nil
+    }
   }
 
   static let trustExitVerdict = Verdict(

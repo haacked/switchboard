@@ -38,9 +38,9 @@ private func isDeleteSelection(_ a: SessionMenuAction) -> Bool {
 
 private func isDestructive(_ a: SessionMenuAction) -> Bool {
   switch a {
-  case .cleanUp, .delete, .deleteSelection: true
+  case .reclaim, .cleanUp, .delete, .deleteSelection: true
   case .highlight, .snooze, .copyLink, .notes, .rename, .pause, .resume, .startNow, .stop, .moveToAccount,
-    .unlinkParent, .releaseReport, .divider:
+    .unlinkParent, .releaseReport, .restore, .startWithoutRestore, .divider:
     false
   }
 }
@@ -719,5 +719,61 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     let release = try #require(actions.firstIndex(of: .releaseReport))
     #expect(release < (actions.firstIndex(of: .divider) ?? actions.endIndex))
+  }
+}
+
+/// Free Disk Space… deletes files, so it sits after the divider. The restore items keep the session, so they come
+/// before it.
+@Suite struct SessionMenuReclaim {
+  private func reclaimed(_ state: Reclaim.State) -> SessionSummary {
+    var s = stoppedWork()
+    s.reclaim = Reclaim(state: state, at: 0, repository: "o/r", paths: ["node_modules/"])
+    return s
+  }
+
+  @Test func offersFreeDiskSpaceAfterTheDividerForAStoppedWorkSession() {
+    let actions = SessionMenu.actions(for: stoppedWork(), selectionCount: nil)
+
+    let reclaim = actions.firstIndex(of: .reclaim)
+    #expect(reclaim.map { $0 > actions.firstIndex(of: .divider)! } == true, "\(actions)")
+  }
+
+  @Test func offersNoFreeDiskSpaceWhileClaudeRuns() {
+    #expect(!SessionMenu.actions(for: liveWork(), selectionCount: nil).contains(.reclaim))
+  }
+
+  @Test(arguments: [CleanupStatus.State.ready, .removed])
+  func offersNoFreeDiskSpaceWhenCleanupIsReadyOrDone(_ state: CleanupStatus.State) {
+    #expect(
+      !SessionMenu.actions(for: cleanupSession(CleanupStatus(state: state)), selectionCount: nil).contains(.reclaim))
+  }
+
+  @Test func offersFreeDiskSpaceWhenCleanupIsBlocked() {
+    #expect(
+      SessionMenu.actions(for: cleanupSession(CleanupStatus(state: .blocked)), selectionCount: nil).contains(.reclaim))
+  }
+
+  @Test func offersRestoreAndNoFreeDiskSpaceForAReclaimedSession() {
+    let actions = SessionMenu.actions(for: reclaimed(.reclaimed), selectionCount: nil)
+
+    #expect(actions.contains(.restore))
+    #expect(!actions.contains(.startWithoutRestore))
+    #expect(!actions.contains(.reclaim))
+    #expect(actions.firstIndex(of: .restore)! < (actions.firstIndex(of: .divider) ?? actions.count))
+  }
+
+  @Test func offersRestoreAndStartWithoutRestoringAfterAFailedRestore() {
+    let actions = SessionMenu.actions(for: reclaimed(.failed), selectionCount: nil)
+
+    #expect(actions.contains(.restore))
+    #expect(actions.contains(.startWithoutRestore))
+  }
+
+  @Test(arguments: [Reclaim.State.reclaiming, .restoring])
+  func offersNoRestoreWhileFilesMoveOrTheRestoreRuns(_ state: Reclaim.State) {
+    let actions = SessionMenu.actions(for: reclaimed(state), selectionCount: nil)
+
+    #expect(!actions.contains(.restore))
+    #expect(!actions.contains(.startWithoutRestore))
   }
 }

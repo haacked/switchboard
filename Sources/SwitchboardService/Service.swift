@@ -113,6 +113,9 @@ public final class Service {
     /// queued resume message once that claude exits, even when it exited before its SessionStart. It stays set
     /// until a launch starts claude or the running claude reports SessionStart.
     var resumeLaunch: LaunchTrigger?
+    /// The trigger of the launch that the end of the session's restore makes, set when something asked for claude
+    /// while a reclaim held it.
+    var restoreLaunch: LaunchTrigger?
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
     /// The user's `sb send --run-here` for a work skill in a manager-kind session.
@@ -150,7 +153,7 @@ public final class Service {
       if starting || now - sent < Service.inFlightMs { return true }
     }
     guard !e.pending.isEmpty else { return false }
-    return e.queuedSince != nil || Pause.blocker(e.session) != nil || claudeState(e.session.id) != .stopped
+    return e.queuedSince != nil || e.session.startHold != nil || claudeState(e.session.id) != .stopped
   }
 
   /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
@@ -159,7 +162,7 @@ public final class Service {
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
   /// resume, and a start that the live cap queued waits for its slot.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -216,6 +219,10 @@ public final class Service {
   let scheduleRunQueue = DispatchQueue(label: "sbd.schedule-run", attributes: .concurrent)
   /// Each headless or script run in flight, keyed by the schedule's id. Only the state queue reads and writes it.
   var runsInFlight: [String: RunInFlight] = [:]
+  /// The ids of the reclaimed sessions whose restore runs. Only the state queue reads and writes it.
+  var restoresInFlight: Set<String> = []
+  /// The reclaimed sessions whose restore waits for a slot, oldest first. Only the state queue reads and writes it.
+  var restoreQueue: [String] = []
   /// The schedules whose run in flight sbd cancels. The lock guards it, because each run reads it on
   /// `scheduleRunQueue`.
   let cancelledRuns = OSAllocatedUnfairLock(initialState: Set<String>())
@@ -535,6 +542,7 @@ public final class Service {
       }
       superviseSites(now: nowMs())
       purgeUnnamedTrash()
+      recoverReclaims()
       resumeRemovals()
       loadSbdMerges()
       resumeActions()
@@ -644,6 +652,8 @@ public final class Service {
       return .success(try managerEnd(request.args, caller: caller))
     case "cleanup":
       return .success(try cleanup(request.args, caller: caller))
+    case "reclaim":
+      return .success(try reclaimRequest(request.args))
     case "rm-done":
       return .success(try removeDone(request.args, caller: caller))
     case "rm-plan":
@@ -1014,6 +1024,8 @@ public final class Service {
       return try onOffRequest(
         args, "openShell", \.openShellByDefault, refusal: "open shell is on or off", on: "new sessions open a shell",
         off: "new sessions open without a shell")
+    case "restore":
+      return try restoreRequest(args)
     case "auto-remove":
       if args["days"] != nil {
         try requireUser(args, "only you can change when Done sessions are removed, from the Switchboard app")
@@ -1830,11 +1842,11 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
     if paneRow(id, .claude) == nil {
-      if let pause = session.pause {
-        // A pane whose command exits at once shows the pause, and a keystroke in it starts nothing.
+      // A pane whose command exits at once shows the hold, and a keystroke in it starts nothing. Showing a
+      // reclaimed session starts no restore, which can take minutes.
+      if let held = Service.heldPaneMessage(session) {
         try site(for: session).terminals().create(
-          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true",
-          deadMessage: Service.pausedPaneMessage(pause))
+          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: held)
       } else {
         try launch(id, prompt: nil, trigger: .open)
       }
@@ -2089,8 +2101,8 @@ public final class Service {
     if author == .you { recordSendActivity(id, typed, via: Self.sendVia(args["via"]?.string), delivery) }
     if let request { record(id, InboxRequest.event, try JSON(encoding: request)) }
     var reply: [String: JSON] = ["delivery": .string(delivery.rawValue)]
-    if let session = entries[id]?.session, let pause = session.pause {
-      reply["held"] = .string(pause.line)
+    if let session = entries[id]?.session, let held = session.pause?.line ?? session.startHold {
+      reply["held"] = .string(held)
       reply["name"] = .string(session.name)
     }
     return .object(reply)
@@ -2120,9 +2132,11 @@ public final class Service {
     if let refusal = removalRefusal(id) { throw refusal }
     var extra = extra
     if runHere { extra["runHere"] = true }
-    if Pause.blocker(e.session) != nil {
+    if e.session.startHold != nil {
       let sent = try recordSent(id, text, .queued, by: by, from: from, extra: extra.merging(["held": true]) { $1 })
       entries[id]?.pending.append(QueuedMessage(text: text, sent: sent))
+      // A reclaimed session that isn't paused restores its files. The restore's end starts claude.
+      if e.session.pause == nil { holdForRestore(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
     // The launch below replaces a dead pane whose prompt claude never read, so that prompt goes first.
@@ -3120,7 +3134,7 @@ public final class Service {
   /// ignored path without what is inside it, and `-z` leaves names unquoted.
   /// A rename or copy entry is followed by its source path, which has no
   /// status of its own.
-  private func readStatus(
+  func readStatus(
     _ cwd: String, listingIgnored: Bool, at site: any SessionSite
   ) throws -> (changed: Int, ignored: [String]) {
     // The flag keeps status from taking the index lock while claude commits.
@@ -3533,6 +3547,7 @@ public final class Service {
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal
+    out.reclaim = s.reclaim
     // A follow-up has been Not started since it was added, which for an
     // imported one is the date of its line.
     if verdict.state == .notStarted { out.since = s.created }

@@ -60,6 +60,11 @@ sb rm --done --worktree       # deletes every Done session that passes the check
 sb auto-remove 7             # sbd deletes each session Done for 7 days, as rm --done --worktree does; off turns it off
 sb rm --keep <session>       # cancels the session's failed delete and keeps the session, as Keep does
 sb cleanup <session>         # removes a merged PR's worktree and local branch; the session stays in Done
+sb reclaim <session> --dry-run  # lists the ignored files a reclaim would delete, keep, and leave
+sb reclaim <session>         # deletes a stopped session's rebuildable files; they come back before claude next starts
+sb reclaim --list --project api  # lists each work session with what a reclaim would free, or why it can't
+sb restore <session>         # runs a reclaimed session's restore command now, then starts claude
+sb restore <session> --skip-command  # ends the reclaim without the restore command and starts claude
 sb merge <session|#N|MR URL> # merges or enqueues a Ready to merge session's pull request, or merges a GitLab merge request from its URL, then resumes the session. A project with a merge train is refused. An MR URL does not merge a GitHub pull request with the same path and number, and a bare #N names only a GitHub pull request, so merge a merge request by its session or its URL.
 sb review <session|#N>       # lists the suggested reviewers of a PR that shows the review card
 sb review <session> ann @copilot  # requests a review from them with gh

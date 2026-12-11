@@ -1,0 +1,155 @@
+import Foundation
+
+/// How a reclaim sorts a path that `git status --ignored=matching` lists.
+public enum IgnoredPath {
+  public enum Kind: String, Codable, Sendable {
+    /// The path matches a keep glob, so a reclaim never deletes it.
+    case keep
+    /// A tool makes the path again, so a reclaim may delete it.
+    case rebuildable
+    /// Neither, so a reclaim leaves it in place.
+    case unknown
+  }
+
+  /// Sorts `path`, which is relative to the worktree's root and ends in a slash when it is a folder. The keep check
+  /// runs first. A keep glob matches the path or one of the folders above it, from the root, with `fnmatch` rules in
+  /// which `*` does not cross a slash. So `.notes` keeps only the top-level folder. A folder that a longer keep glob
+  /// may reach into is kept too, because git lists a wholly ignored folder as one path. A path is rebuildable when
+  /// `BuildOutput.rebuildable` says so with `rebuildable` as its extra names.
+  public static func classify(_ path: String, keep: [String], rebuildable: Set<String>) -> Kind {
+    let parts = path.split(separator: "/").map(String.init)
+    guard !parts.isEmpty else { return .unknown }
+    for end in 1...parts.count {
+      let prefix = parts[..<end].joined(separator: "/")
+      if keep.contains(where: { fnmatch($0, prefix, FNM_PATHNAME) == 0 }) { return .keep }
+    }
+    if keep.contains(where: { reaches($0, into: parts) }) { return .keep }
+    return BuildOutput.rebuildable(path, also: rebuildable) ? .rebuildable : .unknown
+  }
+
+  /// Whether `glob` has more parts than `parts` and its first parts match them, so it may name a path inside them.
+  private static func reaches(_ glob: String, into parts: [String]) -> Bool {
+    let globParts = glob.split(separator: "/").map(String.init)
+    guard globParts.count > parts.count else { return false }
+    return zip(globParts, parts).allSatisfy { fnmatch($0, $1, FNM_PATHNAME) == 0 }
+  }
+}
+
+/// A slim reclaim of a session's worktree: sbd deleted the ignored paths that a tool makes again, and the session's
+/// next start of claude first runs the repo's restore command.
+public struct Reclaim: Codable, Equatable, Sendable {
+  public enum State: String, Codable, Sendable {
+    /// sbd recorded the paths and is moving them to the trash.
+    case reclaiming
+    /// The paths are gone. Nothing has asked for claude since.
+    case reclaimed
+    /// The restore command runs.
+    case restoring
+    /// The restore command failed, timed out, or stopped when sbd did. `failure` says how.
+    case failed
+  }
+
+  public var state: State
+  /// When the reclaim started, in ms since the epoch.
+  public var at: Int64
+  /// The GitHub `owner/name` whose `reclaim.repos` entry names the restore command, read again at each restore.
+  public var repository: String
+  /// The paths that the reclaim moves to the trash, relative to the session's folder, as git listed them. The record
+  /// drops them once the moves end.
+  public var paths: [String]
+  /// How much free space the volume gained once the trash's copy of the paths was deleted, or nil until then.
+  public var freedBytes: Int64?
+  /// When the running restore started.
+  public var restoreSince: Int64?
+  /// The pid of the restore's first process, which leads the restore's process group, and that process's start time.
+  /// A restart of sbd stops the group by them.
+  public var restorePid: Int?
+  public var restoreStart: Int64?
+  /// Why the last restore failed.
+  public var failure: String?
+
+  /// Forgets the restore that ran, so the record names no process and no start time.
+  public mutating func endRestoreRun() {
+    restoreSince = nil
+    restorePid = nil
+    restoreStart = nil
+  }
+
+  public init(state: State, at: Int64, repository: String, paths: [String]) {
+    self.state = state
+    self.at = at
+    self.repository = repository
+    self.paths = paths
+  }
+}
+
+/// config.json's `reclaim` section: which ignored paths a reclaim keeps or may delete, and the command that puts the
+/// deleted paths back.
+public struct ReclaimSettings: Codable, Equatable, Sendable {
+  /// One repository's settings, keyed by its GitHub `owner/name`.
+  public struct Repo: Codable, Equatable, Sendable {
+    /// The command that a login shell runs in the session's folder before claude starts, such as a dependency
+    /// install. A repo without one can't be reclaimed.
+    public var restore: String?
+    /// Keep globs that apply besides the section's `keep`.
+    public var keep: [String] = []
+    /// Names that count as rebuildable besides `BuildOutput`'s.
+    public var rebuildable: [String] = []
+
+    public init(restore: String? = nil, keep: [String] = [], rebuildable: [String] = []) {
+      self.restore = restore
+      self.keep = keep
+      self.rebuildable = rebuildable
+    }
+  }
+
+  public var restoreTimeoutSeconds = 1800.0
+  public var maxConcurrentRestores = 2
+  public var keep = [".notes", ".env", ".env.*", ".claude/settings.local.json"]
+  public var repos: [String: Repo] = [:]
+
+  static let maxRestoreTimeout = 86_400.0
+  static let maxRestores = 16
+
+  public init() {}
+
+  public init(from decoder: Decoder) throws {
+    self.init(parsing: try JSON(from: decoder))
+  }
+
+  /// Reads the section and never fails, as `SettingsSection` describes. A repo whose value is not an object is
+  /// skipped with a logged line.
+  public init(parsing json: JSON?) {
+    guard let section = SettingsSection(json, name: "reclaim") else { return }
+    restoreTimeoutSeconds =
+      section.field("restoreTimeoutSeconds", must: "a number of seconds from 1 to \(Int(Self.maxRestoreTimeout))") {
+        $0.double.flatMap { (1...Self.maxRestoreTimeout).contains($0) ? $0 : nil }
+      } ?? restoreTimeoutSeconds
+    maxConcurrentRestores =
+      section.field("maxConcurrentRestores", must: "a whole number from 1 to \(Self.maxRestores)") {
+        $0.int.flatMap { (1...Self.maxRestores).contains($0) ? $0 : nil }
+      } ?? maxConcurrentRestores
+    keep = section.field("keep", must: "a list of globs", \.strings) ?? keep
+    let repoFields = section.field("repos", must: "an object of owner/name keys") { $0.object } ?? [:]
+    for (name, value) in repoFields {
+      guard let repo = SettingsSection(value, name: "reclaim.repos.\(name)") else { continue }
+      repos[name] = Repo(
+        restore: repo.field("restore", must: "a command") { $0.string.flatMap { $0.isEmpty ? nil : $0 } },
+        keep: repo.field("keep", must: "a list of globs", \.strings) ?? [],
+        rebuildable: repo.field("rebuildable", must: "a list of names", \.strings) ?? [])
+    }
+  }
+
+  /// The settings of `repository`, an `owner/name` compared without case.
+  public func repo(_ repository: String) -> Repo? {
+    repos.first { Dependencies.sameRepo($0.key, repository) }?.value
+  }
+
+}
+
+extension Session {
+  /// Why claude can't start now, or nil: a pause, or a reclaim whose files come back first.
+  public var startHold: String? {
+    Pause.blocker(self) ?? reclaim.map { _ in "reclaimed; its files come back before claude starts" }
+  }
+}

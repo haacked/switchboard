@@ -15,7 +15,12 @@ enum SessionMenuAction: Hashable {
   case moveToAccount
   case unlinkParent(String)
   case releaseReport
+  /// Runs a reclaimed session's restore, then starts claude.
+  case restore
+  /// Ends a reclaimed session's failed restore without its command, then starts claude.
+  case startWithoutRestore
   case divider
+  case reclaim
   case cleanUp
   case delete(String)
   case deleteSelection(count: Int)
@@ -51,7 +56,10 @@ enum SessionMenu {
     if movesAccount { safe.append(.moveToAccount) }
     if let parentName { safe.append(.unlinkParent("Unlink from \(parentName)")) }
     if s.selfDrivingReport != nil { safe.append(.releaseReport) }
+    if [.reclaimed, .failed].contains(s.reclaim?.state) { safe.append(.restore) }
+    if s.reclaim?.state == .failed { safe.append(.startWithoutRestore) }
     var destructive: [SessionMenuAction] = []
+    if ReclaimOffer.canReclaim(s) { destructive.append(.reclaim) }
     if CleanupOffer.canCleanUp(s) { destructive.append(.cleanUp) }
     if let selectionCount {
       destructive.append(.deleteSelection(count: selectionCount))
@@ -126,8 +134,19 @@ struct SessionMenuItems<Extra: View>: View {
     case .releaseReport:
       Button("Release the PostHog Claim") { model.releaseReport(session: id) }
         .help("Release the report's claim in PostHog and keep the session")
+    case .restore:
+      Button("Restore Files and Start") { model.restore(id, skipCommand: false) }
+        .disabled(model.restoring.contains(id))
+        .help(ReclaimOffer.restoreHelp)
+    case .startWithoutRestore:
+      Button("Start Without Restoring") { model.restore(id, skipCommand: true) }
+        .disabled(model.restoring.contains(id))
+        .help(ReclaimOffer.skipHelp)
     case .divider:
       Divider()
+    case .reclaim:
+      Button("Free Disk Space…") { model.confirmingReclaim = id }
+        .disabled(model.reclaiming.contains(id))
     case .cleanUp:
       Button("Clean Up: Delete the Worktree and Branch…") { model.confirmingCleanup = id }
         .disabled(model.cleaningUp.contains(id))

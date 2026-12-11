@@ -31,7 +31,13 @@ The app's Settings window (Switchboard ▸ Settings…, or ⌘,) changes the mos
   "recheckSeconds": {"ci": 7200, "review": 86400, "acknowledged": 3600},
   "removalDelaySeconds": 5,
   "removeDoneAfterDays": 7,
-  "conversationHintTokens": 120000
+  "conversationHintTokens": 120000,
+  "reclaim": {
+    "restoreTimeoutSeconds": 1800,
+    "maxConcurrentRestores": 2,
+    "keep": [".notes", ".env", ".env.*", ".claude/settings.local.json"],
+    "repos": {"PostHog/posthog": {"restore": "flox activate -- pnpm install", "keep": [], "rebuildable": [".turbo"]}}
+  }
 }
 ```
 
@@ -46,6 +52,8 @@ The app's Settings window (Switchboard ▸ Settings…, or ⌘,) changes the mos
 `removalDelaySeconds` (default 5, from 0 to 86400) sets how long the removal job waits after a delete from the app or `sb rm --done` before it starts a session, which is how long the Removing row offers Undo. 0 starts each session at once and turns Undo off. `sbd` logs a value that isn't a whole number from 0 to 86400 (1 d), and keeps the default. Retry starts a failed delete again with no wait.
 
 `removeDoneAfterDays` (default 0, from 0 to 365) makes `sbd` remove each work session that has been Done for that many days. 0 turns it off, so a Done session stays until you remove it. `sbd` logs a value that isn't a whole number from 0 to 365, and keeps the default, so it removes nothing. The age counts from the moment the session last entered Done, so a session that leaves Done, such as one marked not done, starts over when it is Done again. `sbd` keeps that moment with the session, so a restart doesn't change it. A session that was already Done when you installed this version counts from the first start of the new `sbd`. A Done session whose folder count fails moves out of Done for a while, and that starts its age over too. `sbd` sweeps once an hour, and right after the setting changes. A sweep runs the checks of `sb rm --done --worktree` on each session past the age and hands the ones that pass to the removal job, so each goes with its worktree when sbd made the worktree, and with its local branch when its PR merged. The remote branch stays. The sweep skips a session whose worktree has uncommitted files, files that git status skips, or commits on no remote branch (unless its PR merged), a session with an open to-do, a session whose turn runs or that has a message on its way, a session on a remote host, and a session that is starting, merging, or being deleted. It never forces a removal. The Removing row's Undo works for these deletes too, and a session that you bring back with Undo stays until it leaves Done and has been Done for the age again. When the removal job reaches a session that the sweep queued and finds that it left Done or that its turn runs, it keeps the session and logs why, unless an earlier run already moved its folder to the trash, in which case the job finishes the delete. A session that fails any other check in the job comes back to the Inbox as "Delete failed" with Retry and Keep, as it does for the trash icon. `sb auto-remove` prints the setting and the last sweep, with each session that it skipped and why, and `sbd` logs each skip once until its reason changes. Settings ▸ General changes the setting without a restart. sbd takes a change only from the Switchboard app, so `sb auto-remove 7` and `sb auto-remove off` are refused.
+
+`reclaim` sets how `sb reclaim` frees disk space (see [Freeing disk space](sessions.md#freeing-disk-space)). `repos` holds an entry for each GitHub repository, named `owner/name` as GitHub spells it, in any case. Its `restore` is the shell command that puts the deleted files back, and a repo without one can't be reclaimed. Its `keep` adds to the global `keep`, and its `rebuildable` names more file or folder names that a tool makes again, beyond the ones sbd knows. Each `keep` entry is a glob matched against the path from the worktree's root, so `.notes` keeps only the top-level folder. `restoreTimeoutSeconds` (default 1800, from 1 to 86400) stops a restore that runs longer, which then fails. `maxConcurrentRestores` (default 2, from 1 to 16) caps how many restores run at once. `sbd` logs a value out of range and keeps the default.
 
 `conversationHintTokens` (default 120000, from 0 to 10,000,000) sets the context size in tokens at which a Manager conversation suggests ending it. 0 turns that suggestion off. `sbd` logs a value that isn't a whole number from 0 to 10,000,000, and keeps the default.
 
