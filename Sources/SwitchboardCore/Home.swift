@@ -232,6 +232,8 @@ public struct Config: Codable, Equatable, Sendable {
   public var issues = IssueSettings()
   /// The PostHog self-driving inbox reports that the Self-driving view lists.
   public var selfDriving = SelfDrivingSettings()
+  /// What the user wrote about themselves, which every session's launch prompt ends with.
+  public var profile = UserProfile()
 
   public init() {}
 
@@ -249,7 +251,7 @@ public struct Config: Codable, Equatable, Sendable {
       slack, planUpdates,
       quickAsk, managerSkills, sessionNames
     case manager, operatorChat
-    case issues, `operator`, selfDriving
+    case issues, `operator`, selfDriving, profile
     case recheck = "recheckSeconds"
     case testTrashOtherVolume
   }
@@ -390,6 +392,11 @@ public struct Config: Codable, Equatable, Sendable {
       selfDriving = try c.decodeIfPresent(SelfDrivingSettings.self, forKey: .selfDriving) ?? d.selfDriving
     } catch {
       logLine("skipping selfDriving: \(error)")
+    }
+    do {
+      profile = try c.decodeIfPresent(UserProfile.self, forKey: .profile) ?? d.profile
+    } catch {
+      logLine("skipping profile: \(error)")
     }
   }
 }

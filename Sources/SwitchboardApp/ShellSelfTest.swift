@@ -51,7 +51,7 @@ import SwitchboardCore
   /// posts a ? press to the main window, or to its sheet, through the app's event queue, so the press passes through the
   /// app's key monitors as a typed ? does. `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
   /// commas. `toolbar` reports the window toolbar's titled items in order, each followed by `:in` when the toolbar shows
-  /// it or `:out` when its overflow menu holds it, joined by commas. `frame <anchor>` reports the width and height of the
+  /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the button of the toolbar item with that title and reports `pressed <title>`. `frame <anchor>` reports the width and height of the
   /// view with that click anchor in the main window, as `<width>x<height>`, or `none`. `stack` reports `none` when the
   /// selected session's PR has no stack, else the stack chip's text and the popover's PR numbers, top first, as in
   /// `2 of 4 | 104,103,102,101`. `context-menu <anchor>|<item>[|<item>…]` runs the item at that path in the context
@@ -228,6 +228,8 @@ import SwitchboardCore
         return click(anchor: rest, throughWindow: false)
       case "press-anchor":
         return click(anchor: rest, throughWindow: true, firstMouse: true)
+      case "toolbar-press":
+        return pressToolbarItem(rest)
       case "fill", "submit":
         let parts = rest.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return "\(words[0]) needs <placeholder>|<text>" }
@@ -605,6 +607,15 @@ import SwitchboardCore
         guard let title = item.title, !title.isEmpty else { return nil }
         return "\(title):\(item.visible ? "in" : "out")"
       }.joined(separator: ",")
+    }
+
+    /// Clicks the button of the toolbar item whose title is `label`. A button in a SwiftUI `ToolbarItemGroup` lies
+    /// outside the views that a click anchor can reach.
+    private static func pressToolbarItem(_ label: String) -> String {
+      guard let item = window?.toolbar?.items.first(where: { title(of: $0) == label }) else { return "no \(label)" }
+      guard let button = item.view?.firstDescendant(NSButton.self) else { return "no button in \(label)" }
+      button.performClick(nil)
+      return "pressed \(label)"
     }
 
     /// SwiftUI leaves some items' labels empty, and then only the hosted view's accessibility label or a click anchor

@@ -70,6 +70,9 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS removal_notices (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS removed_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, removed INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS selfdriving_claims (report TEXT PRIMARY KEY, json TEXT NOT NULL)",
+    // `delete(session:)` leaves a session's start, so the You panel's counts outlive the session.
+    "CREATE TABLE IF NOT EXISTS session_starts (id TEXT PRIMARY KEY, t INTEGER NOT NULL, kind TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS session_starts_t ON session_starts (t)",
   ]
 
   deinit { sqlite3_close(db) }
@@ -576,6 +579,37 @@ public final class Store {
 
   public func clearActivity() throws {
     try run("DELETE FROM activity", [])
+  }
+
+  // MARK: Session starts
+
+  /// Records the first time sbd started claude in the session. A later call for the same session keeps the first time.
+  public func recordSessionStart(id: String, t: Int64, kind: SessionKind) throws {
+    try run("INSERT OR IGNORE INTO session_starts (id, t, kind) VALUES (?, ?, ?)", [id, t, kind.rawValue])
+  }
+
+  /// Records a start for each started session that has none, at the time the session was made. It covers the
+  /// sessions that started before sbd recorded starts. A session with an `imported` event started outside
+  /// Switchboard, so it never gets a row.
+  public func backfillSessionStarts(_ sessions: [Session]) throws {
+    try transaction {
+      let recorded = Set(try query("SELECT id FROM session_starts", []) { $0.text(0) })
+      for s in sessions where s.started && !recorded.contains(s.id) {
+        let imported = try query(
+          "SELECT 1 FROM events WHERE session = ? AND kind = 'imported' LIMIT 1", [s.id], { _ in true })
+        if imported.isEmpty { try recordSessionStart(id: s.id, t: s.created, kind: s.kind) }
+      }
+    }
+  }
+
+  /// The start times of the sessions of `kind` at or after `since`, oldest first.
+  public func sessionStarts(since: Int64, kind: SessionKind) throws -> [Int64] {
+    try query("SELECT t FROM session_starts WHERE kind = ? AND t >= ? ORDER BY t", [kind.rawValue, since]) { $0.int(0) }
+  }
+
+  public func oldestSessionStart(kind: SessionKind) throws -> Int64? {
+    try query("SELECT min(t) FROM session_starts WHERE kind = ?", [kind.rawValue]) { $0.optionalInt(0).map(Int64.init) }
+      .first ?? nil
   }
 
   // MARK: SQLite

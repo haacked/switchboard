@@ -138,6 +138,8 @@ enum HostScope {
       refused[op] = "the ArgoCD login runs on the Mac, in its browser"
     }
     refused["answer"] = "only you can answer a card, from the Switchboard app"
+    refused["profile"] = "the profile stays on this Mac"
+    refused["stats"] = "the stats are this Mac's user's own"
     return refused
   }()
 

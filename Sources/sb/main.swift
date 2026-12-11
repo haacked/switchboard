@@ -732,6 +732,12 @@ let usage = """
                                   keeps \(ActivityLog.retentionMs / Attention.dayMs) days. Off by default
     activity report [--since 3d]  summarize the activity log
     activity clear                delete the activity log
+    profile                       print what you told Switchboard about yourself,
+                                  which every session's prompt ends with
+    profile set [--name X] [--pronouns X] [--role X] [--time-zone X] [--notes X]
+                                  change your profile. An empty value clears a field
+    stats [--refresh]             sessions started, PRs merged, and PRs reviewed
+                                  by day, week, and month
     live [--set N | --unlimited | --next <session>]
                                   list the sessions whose claude runs and the
                                   starts that queue behind the cap, for this Mac
@@ -811,6 +817,7 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again",
+      "--pronouns", "--role", "--time-zone", "--notes",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -1536,6 +1543,10 @@ case "auto-remove":
   autoRemove(a)
 case "activity":
   activity(a)
+case "profile":
+  profile(a)
+case "stats":
+  stats(a)
 case "live":
   live(a)
 case _ where projectCommands.contains(command):

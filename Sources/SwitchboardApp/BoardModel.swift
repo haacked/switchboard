@@ -104,6 +104,7 @@ final class BoardModel: ObservableObject {
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
+  let you = YouStore()
   /// Why sbd can't be reached, or nil while it answers.
   @Published var unreachable: String?
   /// The last failed action, shown until the next one succeeds.
@@ -468,6 +469,7 @@ final class BoardModel: ObservableObject {
   /// A move of one session to another account that waits for the user to confirm it.
   @Published var confirmingAccountMove: SessionAccountMove?
   @Published var showingAccounts = false
+  @Published var showingYou = false
   /// The sessions that could move to the active account, read when the
   /// account menu opens.
   @Published var movable: AccountMove?
@@ -516,6 +518,8 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
+  /// The You panel's reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
+  let youWork = DispatchQueue(label: "switchboard.you")
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
