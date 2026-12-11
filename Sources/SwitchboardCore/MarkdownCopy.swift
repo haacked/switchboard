@@ -165,8 +165,8 @@ public enum MarkdownCopy {
       if text.allSatisfy(\.isWhitespace) { return target }
       // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
       let written =
-        target == text || (text.hasPrefix("www.") && target == "http://" + text)
-        || (text.contains("@") && target == "mailto:" + text)
+        same(target, text) || (text.hasPrefix("www.") && same(target, "http://" + text))
+        || (text.contains("@") && same(target, "mailto:" + text))
       return written ? text : "\(text) (\(target))"
     }.joined()
   }
@@ -191,10 +191,7 @@ public enum MarkdownCopy {
     var groups: [(target: String?, runs: [MarkdownText.Run])] = []
     for run in runs {
       let target = [run.link, run.image].compactMap { $0 }.first { !$0.isEmpty }
-      // String equality joins two URLs whose bytes differ, such as `é` as one scalar and as `e` with an accent.
-      if let last = groups.last,
-        last.target.map({ Array($0.unicodeScalars) }) == target.map({ Array($0.unicodeScalars) })
-      {
+      if let last = groups.last, same(last.target, target) {
         groups[groups.count - 1].runs.append(run)
       } else {
         groups.append((target, [run]))
@@ -203,10 +200,18 @@ public enum MarkdownCopy {
     return groups
   }
 
-  /// The URL when a paste may link to it: an http, https, or mailto URL, or a link to a session.
-  private static func safe(_ url: String) -> String? {
-    guard let colon = url.firstIndex(of: ":") else { return nil }
-    if ["http", "https", "mailto"].contains(url[..<colon].lowercased()) { return url }
-    return URL(string: url).flatMap(SessionLink.target(from:)) == nil ? nil : url
+  /// Whether two destinations hold the same Unicode scalars. String equality calls two URLs equal when their bytes
+  /// differ, such as `é` as one scalar and as `e` with an accent.
+  private static func same(_ a: String?, _ b: String?) -> Bool {
+    a.map { Array($0.unicodeScalars) } == b.map { Array($0.unicodeScalars) }
+  }
+
+  /// The URL that the view opens for the destination, when a paste may link to it: an http, https, or mailto URL,
+  /// or a link to a session. `URL(string:)` percent-encodes a character that no URL may hold, such as a trailing
+  /// space, which an HTML reader would drop.
+  private static func safe(_ destination: String) -> String? {
+    guard let url = URL(string: destination) else { return nil }
+    let web = url.scheme.map { ["http", "https", "mailto"].contains($0.lowercased()) } ?? false
+    return web || SessionLink.target(from: url) != nil ? url.absoluteString : nil
   }
 }

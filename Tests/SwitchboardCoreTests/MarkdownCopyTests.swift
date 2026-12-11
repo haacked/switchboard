@@ -59,8 +59,12 @@ private func count(of fragment: String, in text: String) -> Int {
     ),
     (
       "[**one**](https://example.org/\u{E9})[two](https://example.org/e\u{301})",
-      "<p><a href=\"https://example.org/\u{E9}\"><strong>one</strong></a><a href=\"https://example.org/e\u{301}\">two</a></p>"
+      #"<p><a href="https://example.org/%C3%A9"><strong>one</strong></a><a href="https://example.org/e%CC%81">two</a></p>"#
     ),
+    ("[open](switchboard://session/fix&#32;)", #"<p><a href="switchboard://session/fix%20">open</a></p>"#),
+    ("[x](https://example.org/a&#32;)", #"<p><a href="https://example.org/a%20">x</a></p>"#),
+    ("[x](<https://example.org/a b>)", #"<p><a href="https://example.org/a%20b">x</a></p>"#),
+    ("[x](mailto:me@example.org&#32;)", #"<p><a href="mailto:me@example.org%20">x</a></p>"#),
   ])
   func rendersLinksAsAnchors(_ markdown: String, _ expected: String) {
     #expect(body(markdown) == expected + "\n")
@@ -69,6 +73,7 @@ private func count(of fragment: String, in text: String) -> Int {
   @Test(arguments: [
     "[x](javascript:alert(1))", "[x](file:///etc/passwd)", "[x](relative/path)", "[x](switchboard://other/swb_eb4ec)",
     "[x](switchboard://session/swb_eb4ec/more)", "[x](SWITCHBOARD://session/swb_eb4ec)", "[x]()",
+    "[x](<https://exa mple.org/>)",
   ])
   func dropsALinkThatIsNotHTTPMailOrASession(_ markdown: String) {
     #expect(body(markdown) == "<p>x</p>\n")
@@ -158,6 +163,7 @@ private func count(of fragment: String, in text: String) -> Int {
       #"<p>see <a href="https://example.org/a.png">chart</a> here</p>"#
     ),
     ("[![chart]()](https://example.org)", #"<p><a href="https://example.org">chart</a></p>"#),
+    ("![chart](https://example.org/a.png&#32;)", #"<p><a href="https://example.org/a.png%20">chart</a></p>"#),
     (
       #"<img alt="a chart" src="https://example.org/c.png">"#,
       #"<p><a href="https://example.org/c.png">a chart</a></p>"#
@@ -308,6 +314,17 @@ private func count(of fragment: String, in text: String) -> Int {
       "[**one**](https://example.org/\u{E9})[two](https://example.org/e\u{301})",
       "one (https://example.org/\u{E9})two (https://example.org/e\u{301})"
     ),
+    (
+      "[**https://example.org/\u{E9}**](https://example.org/e\u{301})[two](https://example.org/\u{E9})",
+      "https://example.org/\u{E9} (https://example.org/e\u{301})two (https://example.org/\u{E9})"
+    ),
+    ("[https://example.org/\u{E9}](https://example.org/\u{E9})", "https://example.org/\u{E9}"),
+    (
+      "[www.example.org/\u{E9}](http://www.example.org/e\u{301})",
+      "www.example.org/\u{E9} (http://www.example.org/e\u{301})"
+    ),
+    ("[m\u{E9}@example.org](mailto:me\u{301}@example.org)", "m\u{E9}@example.org (mailto:me\u{301}@example.org)"),
+    ("[open](switchboard://session/fix&#32;)", "open (switchboard://session/fix )"),
     ("Blocked on PostHog/posthog-private#2107.", "Blocked on PostHog/posthog-private#2107."),
     ("emoji 👋🏽 and é", "emoji 👋🏽 and é"),
     ("a < b & c", "a < b & c"),

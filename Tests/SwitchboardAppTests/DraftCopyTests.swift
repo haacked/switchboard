@@ -142,6 +142,8 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
       "[fix-cache](switchboard://session/swb_eb4ec)",
       RichLink(text: "fix-cache", url: "switchboard://session/swb_eb4ec")
     ),
+    ("[open](switchboard://session/fix&#32;)", RichLink(text: "open", url: "switchboard://session/fix%20")),
+    ("[x](https://example.org/a&#32;)", RichLink(text: "x", url: "https://example.org/a%20")),
     ("![a chart](https://example.com/chart.png)", RichLink(text: "a chart", url: "https://example.com/chart.png")),
     (
       "![](https://example.com/chart.png)",
