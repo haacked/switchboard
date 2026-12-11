@@ -10,7 +10,7 @@ extension Service {
   /// change it, so a session can't rewrite the text that every session's prompt holds.
   func profileRequest(_ args: JSON) throws -> JSON {
     if let change = args["profile"] {
-      try requireUser(args, "only you can change your profile, from the You panel or `sb profile set` in a terminal")
+      try requireUser(args, "only you can change your profile, from the You panel in the Switchboard app")
       let keys = Set(UserProfile.CodingKeys.allCases.map(\.stringValue))
       guard let fields = change.object,
         fields.allSatisfy({ keys.contains($0.key) && ($0.value.string != nil || $0.value == .null) })

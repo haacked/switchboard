@@ -2,18 +2,14 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// `sb profile` and the `profile` op read and set config.json's `profile`. A set changes only the fields it names,
-/// keeps every other key of config.json, and needs the user. Every session that claude starts after a set, without an
-/// sbd restart, ends its `--append-system-prompt` with the profile's block. The profile goes nowhere else.
+/// `sb profile` and the `profile` op read config.json's `profile`, and the app's `profile` op sets it. A set changes
+/// only the fields it names and keeps every other key of config.json. Every session that claude starts after a set,
+/// without an sbd restart, ends its `--append-system-prompt` with the profile's block. The profile goes nowhere else.
+/// `CallerCheckTests` covers who may set it.
 @Suite(.blocking(timeLimit: .seconds(120))) struct ProfileTests {
   static let fields: [String: JSON] = [
     "name": "Robin Kim", "pronouns": "they/them", "role": "Staff engineer", "timeZone": "America/Los_Angeles",
     "notes": "Short PRs.\nAsk before deleting branches.",
-  ]
-
-  static let setArgs = [
-    "profile", "set", "--name", "Robin Kim", "--pronouns", "they/them", "--role", "Staff engineer", "--time-zone",
-    "America/Los_Angeles", "--notes", "Short PRs.\nAsk before deleting branches.",
   ]
 
   let conversations = ManagerConversationsTests()
@@ -37,13 +33,19 @@ import Testing
 
   func profileKey(_ sbd: Instance) throws -> JSON? { try sbd.config()["profile"] }
 
+  /// Sets the fields as the app's You panel does. `sbd` must be an instance made with `besideApp: true`.
+  @discardableResult
+  func set(_ sbd: Instance, _ fields: [String: JSON] = fields) throws -> JSON {
+    try sbd.appCall("profile", ["profile": .object(fields)])
+  }
+
   // MARK: Setting
 
   @Test func aSetWritesTheProfileToConfigAndKeepsTheOtherKeys() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     var before = try sbd.config()
 
-    try sbd.sb(Self.setArgs)
+    try set(sbd)
 
     var after = try sbd.config()
     #expect(after["profile"] == .object(Self.fields))
@@ -53,25 +55,25 @@ import Testing
   }
 
   @Test func aSecondSetChangesOnlyTheFieldsItNames() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
 
-    try sbd.sb("profile", "set", "--name", "Robin Kim")
-    try sbd.sb("profile", "set", "--role", "Staff engineer")
+    try set(sbd, ["name": "Robin Kim"])
+    try set(sbd, ["role": "Staff engineer"])
 
     #expect(try profileKey(sbd) == ["name": "Robin Kim", "role": "Staff engineer"])
   }
 
-  @Test func aSetPrintsTheProfileWithJSON() throws {
-    let sbd = try Instance()
+  @Test func aSetAnswersTheProfile() throws {
+    let sbd = try Instance(besideApp: true)
 
-    let printed = try decode(UserProfile.self, try sbd.sb(Self.setArgs + ["--json"]))
+    let answer = try JSONCoding.convert(try set(sbd), to: UserProfile.self)
 
-    #expect(printed == (try Self.profile(Self.fields)))
+    #expect(answer == (try Self.profile(Self.fields)))
   }
 
   @Test func aReadPrintsTheProfileAndChangesNothing() throws {
-    let sbd = try Instance()
-    try sbd.sb(Self.setArgs)
+    let sbd = try Instance(besideApp: true)
+    try set(sbd)
     let before = try configText(sbd)
 
     let profile = try shown(sbd)
@@ -87,27 +89,9 @@ import Testing
     #expect(try sbd.run(["profile"]).status == 0)
   }
 
-  /// A session could otherwise rewrite the profile after reading text that an attacker put in its context.
-  @Test(arguments: ["Claude Code", "a session", "Codex"])
-  func aSetFromInsideAnAgentIsRefused(_ caller: String) throws {
-    let sbd = try Instance()
-    let env: [String: String]
-    switch caller {
-    case "a session": env = inside(try sbd.new(name: "writer").id)
-    case "Codex": env = ["CODEX_THREAD_ID": "019a0000-0000-7000-8000-000000000001"]
-    default: env = ["CLAUDECODE": "1"]
-    }
-    let before = try configText(sbd)
-
-    let r = try sbd.run(["profile", "set", "--name", "Mallory"], env: env)
-
-    #expect(r.status != 0, "\(text(r))")
-    #expect(try configText(sbd) == before)
-  }
-
   @Test func aReadFromInsideAnAgentIsAllowed() throws {
-    let sbd = try Instance()
-    try sbd.sb(Self.setArgs)
+    let sbd = try Instance(besideApp: true)
+    try set(sbd)
 
     let r = try sbd.run(["profile", "--json"], env: ["CLAUDECODE": "1"])
 
@@ -117,8 +101,8 @@ import Testing
   // MARK: The launch prompt
 
   @Test func aSessionAfterASetLaunchesWithTheBlockWithoutARestart() throws {
-    let sbd = try Instance()
-    try sbd.sb(Self.setArgs)
+    let sbd = try Instance(besideApp: true)
+    try set(sbd)
 
     let s = try sbd.idleSession()
 
@@ -148,7 +132,7 @@ import Testing
 
   @Test func aManagerConversationLaunchesWithTheBlockToo() throws {
     let sbd = try Instance()
-    try sbd.sb(Self.setArgs)
+    try sbd.set("profile", to: .object(Self.fields))
 
     let c = try idleConversation(sbd)
 
@@ -159,13 +143,13 @@ import Testing
   /// claude.sh passes the prompt through `shellQuote`. Notes that hold shell syntax must reach claude as one
   /// argument, byte for byte, and must never run.
   @Test func notesWithShellSyntaxArriveUnchangedAndNeverRun() throws {
-    let sbd = try Instance()
+    let sbd = try Instance(besideApp: true)
     let substituted = "\(sbd.home.path)/ran-substitution"
     let backticked = "\(sbd.home.path)/ran-backticks"
     let notes =
       "it's \"quoted\" $(touch \(substituted)) `touch \(backticked)` $HOME \\n back\\slash\nsecond line; exit 1\n'single' \"double\""
 
-    try sbd.sb("profile", "set", "--notes", notes)
+    try set(sbd, ["notes": .string(notes)])
     let s = try sbd.idleSession()
 
     #expect(try profileKey(sbd)?["notes"]?.string == notes)
@@ -183,9 +167,9 @@ import Testing
   /// The profile goes to config.json and the launch prompt, and never to sbd.log or a GitHub request.
   @Test func theProfileReachesNeitherSbdsLogNorGitHub() throws {
     let github = try FakeGitHub()
-    let sbd = try Instance.withGitHub(github)
+    let sbd = try Instance.withGitHub(github, besideApp: true)
     let marker = "profile-marker-\(UUID().uuidString)"
-    try sbd.sb("profile", "set", "--name", marker, "--notes", "Notes \(marker)")
+    try set(sbd, ["name": .string(marker), "notes": .string("Notes \(marker)")])
 
     _ = try sbd.idleSession()
     _ = try sbd.client.call("stats", ["timeZone": "America/Los_Angeles", "firstWeekday": 1])

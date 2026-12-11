@@ -734,8 +734,6 @@ let usage = """
     activity clear                delete the activity log
     profile                       print what you told Switchboard about yourself,
                                   which every session's prompt ends with
-    profile set [--name X] [--pronouns X] [--role X] [--time-zone X] [--notes X]
-                                  change your profile. An empty value clears a field
     stats [--refresh]             sessions started, PRs merged, and PRs reviewed
                                   by day, week, and month
     live [--set N | --unlimited | --next <session>]
@@ -817,7 +815,6 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again",
-      "--pronouns", "--role", "--time-zone", "--notes",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
