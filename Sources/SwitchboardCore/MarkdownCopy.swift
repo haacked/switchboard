@@ -161,7 +161,7 @@ public enum MarkdownCopy {
   private static func plainText(_ text: MarkdownText) -> String {
     groups(text.runs).map { target, runs in
       let text = runs.map { $0.style.contains(.footnote) ? "[\($0.text)]" : $0.text }.joined()
-      guard let target else { return text }
+      guard let target, !target.isEmpty else { return text }
       if text.allSatisfy(\.isWhitespace) { return target }
       // The autolink extension links `www.x` to `http://www.x` and `me@x` to `mailto:me@x`.
       let written =

@@ -273,6 +273,8 @@ private func count(of fragment: String, in text: String) -> Int {
     ("[x](javascript:alert(1))", "x (javascript:alert(1))"),
     ("[session](switchboard://session/swb_1)", "session (switchboard://session/swb_1)"),
     ("[f](docs/a.md)", "f (docs/a.md)"),
+    ("[x]()", "x"),
+    ("see ![a]() here", "see a here"),
     ("Blocked on PostHog/posthog-private#2107.", "Blocked on PostHog/posthog-private#2107."),
     ("emoji 👋🏽 and é", "emoji 👋🏽 and é"),
     ("a < b & c", "a < b & c"),
