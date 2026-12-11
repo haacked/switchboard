@@ -77,6 +77,10 @@ struct ContentView: View {
     }
   }
 
+  private var reclaimOffer: SessionSummary? {
+    model.confirmingReclaim.flatMap { id in model.board.first { $0.id == id } }
+  }
+
   private var confirmingCleanupOffer: CleanupOffer? {
     model.board.first { $0.id == model.confirmingCleanup }.flatMap(CleanupOffer.init)
   }
@@ -141,6 +145,17 @@ struct ContentView: View {
     }
     .onChange(of: model.showsListDetail) { fitSidebar() }
     .onChange(of: sidebar.userHidden, initial: true) { sidebar.save(to: .standard) }
+    // An alert, because a second confirmation dialog on one view can hide the first.
+    .alert(
+      "Free the disk space of \(reclaimOffer?.name ?? "this session")?",
+      isPresented: model.isPresent(\.confirmingReclaim),
+      presenting: reclaimOffer
+    ) { offer in
+      Button("Free Disk Space", role: .destructive) { model.reclaim(offer.id) }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(ReclaimOffer.message)
+    }
     .confirmationDialog(
       deleteConfirmation?.title ?? "Delete this session?", isPresented: model.isPresent(\.confirmingDelete),
       presenting: deleteConfirmation
@@ -1225,6 +1240,7 @@ struct BoardCard: View {
             if let holder = s.holderBadge { HolderBadge(holder: holder) }
             if let until = s.snoozedUntil { SnoozeMark(until: until) }
             if let pause = s.pause { PausedBadge(pause: pause, due: s.pauseDue) }
+            if let reclaim = s.reclaim { ReclaimedBadge(reclaim: reclaim) }
             Text(statusLine)
               .font(.caption2).foregroundStyle(.secondary)
           }

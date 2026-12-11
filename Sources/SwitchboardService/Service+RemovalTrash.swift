@@ -84,14 +84,17 @@ extension Service {
   func trashFolder(for session: Session) -> String? {
     let id = session.id
     guard session.host == nil, session.cwd.hasPrefix("/"), !id.isEmpty, !id.contains("/"),
-      id != ".", id != "..", let folder = linkStatus(session.cwd), isFolder(folder)
-    else { return nil }
-    try? FileManager.default.createDirectory(
-      atPath: home.trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    guard let trash = linkStatus(home.trash), isFolder(trash), trash.st_dev == folder.st_dev,
-      !(config.testClock && config.testTrashOtherVolume)
+      id != ".", id != "..", let folder = linkStatus(session.cwd), isFolder(folder), trashShares(volumeOf: folder)
     else { return nil }
     return "\(home.trash)/\(id)"
+  }
+
+  /// Whether the trash is on the volume of `folder`, so a rename moves a path into it. It creates the trash.
+  func trashShares(volumeOf folder: stat) -> Bool {
+    try? FileManager.default.createDirectory(
+      atPath: home.trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    guard let trash = linkStatus(home.trash), isFolder(trash) else { return false }
+    return trash.st_dev == folder.st_dev && !(config.testClock && config.testTrashOtherVolume)
   }
 
   /// Records `trash` in the session's removal, then renames `cwd` to it, so a
@@ -247,7 +250,7 @@ extension Service {
 }
 
 /// The file's status without following a final symlink, or nil when nothing is at the path.
-private func linkStatus(_ path: String) -> stat? {
+func linkStatus(_ path: String) -> stat? {
   var status = stat()
   return lstat(path, &status) == 0 ? status : nil
 }
@@ -255,6 +258,6 @@ private func linkStatus(_ path: String) -> stat? {
 private func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
 
 /// Renames `from` to `to`, and refuses when `to` exists. Returns 0, or the errno of the failure.
-private func rename(_ from: String, to: String) -> Int32 {
+func rename(_ from: String, to: String) -> Int32 {
   renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
 }

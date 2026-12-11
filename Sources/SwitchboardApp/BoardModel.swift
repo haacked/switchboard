@@ -142,6 +142,12 @@ final class BoardModel: ObservableObject {
   @Published var confirmingCleanup: String?
   /// The ids of the sessions whose cleanup is running.
   @Published var cleaningUp: Set<String> = []
+  /// The id of the session whose reclaim the alert in ContentView asks about.
+  @Published var confirmingReclaim: String?
+  /// The ids of the sessions whose reclaim request runs.
+  @Published var reclaiming: Set<String> = []
+  /// The ids of the sessions whose restore request runs.
+  @Published var restoring: Set<String> = []
   /// The Delete All sheet's confirmation, or nil while the sheet doesn't ask.
   @Published var doneRemoval: DoneRemoval?
   /// The branches that sbd's removal job kept after it forgot their sessions, read with `removal-notices` in a
@@ -2296,6 +2302,16 @@ final class BoardModel: ObservableObject {
   /// first. A refusal shows in the banner.
   func cleanup(_ s: SessionSummary) {
     performOnce(s.id, in: \.cleaningUp, "cleanup", ["session": .string(s.id)])
+  }
+
+  /// Deletes the rebuildable files of a stopped session's worktree. sbd checks first. A refusal shows in the banner.
+  func reclaim(_ id: String) {
+    performOnce(id, in: \.reclaiming, "reclaim", ["session": .string(id)])
+  }
+
+  /// Starts a reclaimed session's restore, or with `skipCommand` ends the reclaim without it. Claude starts after.
+  func restore(_ id: String, skipCommand: Bool) {
+    performOnce(id, in: \.restoring, "restore", ["session": .string(id), "skipCommand": .bool(skipCommand)])
   }
 
   /// Removes the session and its worktree. sbd refuses, and removes nothing,

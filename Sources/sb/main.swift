@@ -401,6 +401,16 @@ let usage = """
     cleanup <session>             remove the worktree and the local branch of a session whose PR merged,
                                   and keep the session in Done. Refuses uncommitted files, commits
                                   after the merge, a running turn, and a folder sbd didn't make.
+    reclaim <session> [--dry-run] free disk space: delete the ignored files of a stopped session's worktree
+                                  that a tool makes again, such as node_modules, and keep the checkout,
+                                  .notes, and .env. The repo needs a restore command in config.json's
+                                  reclaim.repos. Messages wait until the restore puts the files back.
+                                  --dry-run lists what it would delete, keep, and leave
+    reclaim --list [--project <p>]
+                                  list the work sessions with what a reclaim would free, or why it can't
+    restore <session> [--skip-command]
+                                  run a reclaimed session's restore command now, then start claude.
+                                  --skip-command ends the reclaim without the command
     merge <session|PR> [--dismiss]
                                   merge a Ready to merge session's PR with a merge commit, then resume
                                   the session. In a repo with GitHub's merge queue or Trunk, add it to
@@ -760,7 +770,7 @@ let usage = """
   On a remote host, ~/.sb/bin/sb runs this Mac's sb through the host's link, in
   a sandbox that reaches only that host's socket. It sees and acts on only the
   host's sessions, and new sessions start on the host. It refuses attach, hook,
-  mcp-server, service, rm, cleanup, projects, chats, the Manager, and the commands
+  mcp-server, service, rm, cleanup, reclaim, restore, projects, chats, the Manager, and the commands
   that act on this Mac or with its GitHub login. Its output arrives when the
   command ends, which is at most 600 s.
 
@@ -1462,6 +1472,10 @@ case "highlight":
 case "cleanup":
   let result = call("cleanup", ["session": .string(a.session("cleanup"))], timeout: 300)
   if a.json { printJSON(result) } else { print("cleaned up \(result["cleaned"]?.string ?? "")") }
+case "reclaim":
+  reclaimCommand(a)
+case "restore":
+  restoreCommand(a)
 case "import":
   do {
     let repo = a.values["--repo"]
