@@ -6,9 +6,10 @@ import SwitchboardCore
 extension Service {
   /// Reads the Claude pane of each session whose launch may show the account dialog, as
   /// `SessionFacts.accountDialogDue` decides, and of each live session with an open account card. A dialog opens a card
-  /// with `account_dialog`. An open card whose dialog two checks in a row don't find closes with `account_closed`,
-  /// as an answer in the terminal leaves it. A screen that `ClaudeScreen.accountDialogShows` can't read is no check.
-  /// An open card whose dialog shows another menu, as after a resize, gets the menu with a second `account_dialog`.
+  /// with `account_dialog`. An open card closes with `account_closed` at the second check in a row that shows
+  /// claude's prompt box and no part of the dialog, as an answer in the terminal leaves it. A screen that shows a
+  /// part of the dialog starts that count again, and a screen that shows neither is no check. An open card whose
+  /// dialog shows another menu, as after a resize, gets the menu with a second `account_dialog`.
   func noteAccountDialogs() {
     let screens = claudeScreens { e in
       (e.facts.accountCard == nil ? e.facts.accountDialogDue(passed: e.accountDialogPassed.passed) : e.facts.live)
@@ -24,25 +25,38 @@ extension Service {
   func noteAccountDialog(_ id: String, launch: Int64?, screen: String) {
     guard let e = entries[id], e.facts.lastLaunch == launch else { return }
     let f = e.facts
+    let shows = ClaudeScreen.showsAccountDialog(screen)
+    let past = ClaudeScreen.isPastAccountDialog(screen)
     let choice = ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountChoice)
     if let card = f.accountCard {
       // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
       // prompt back, and a miss after SessionEnd would close it without the prompt.
-      guard f.live, let shown = ClaudeScreen.accountDialogShows(card, screen) else { return }
-      if entries[id]?.accountDialogs.check(card: card.id, shown: shown) == true {
+      guard f.live, shows || past else { return }
+      if entries[id]?.accountDialogs.check(card: card.id, shown: shows) == true {
         record(id, "account_closed", ["card": .number(Double(card.id)), "left": true])
         // The open card held each paste that was due, and such a paste schedules no other.
         deliverPending(id, after: 0)
-      } else if shown, let choice, choice.items != card.accountDialog?.items {
+      } else if let choice, choice.loggedInAs == card.summary, choice.items != card.accountDialog?.items {
         record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
       }
     } else if f.accountDialogDue(passed: e.accountDialogPassed.passed) {
       if let choice {
         record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
       } else {
-        entries[id]?.accountDialogPassed.check(launch: launch, promptBox: ClaudeScreen.isPastAccountDialog(screen))
+        entries[id]?.accountDialogPassed.check(launch: launch, promptBox: past)
+        // `accountDialogHoldsPaste` held each paste that was due until now, and such a paste schedules no other.
+        if e.accountDialogPassed.passed != launch, entries[id]?.accountDialogPassed.passed == launch {
+          deliverPending(id, after: 0)
+        }
       }
     }
+  }
+
+  /// Whether a paste to the session must wait for the account dialog, as `SessionFacts.accountDialogHoldsPaste`
+  /// decides. sbd reads the pane only of a session whose agent supports dialog typing, so no other session's
+  /// launch would ever show as past the dialog.
+  func accountDialogHoldsPaste(_ e: Entry) -> Bool {
+    supports(.dialogTyping, e.session) && e.facts.accountDialogHoldsPaste(passed: e.accountDialogPassed.passed)
   }
 
   /// The data of an `account_dialog` event: what the dialog shows, the move that led to it, the launch's prompt,
@@ -65,24 +79,19 @@ extension Service {
     return data
   }
 
-  /// Picks Copy and continue for allow, or Exit Claude Code for deny, in the account card's dialog. sbd picks Copy
-  /// only when the dialog lists it for the login that the card shows, and never Change login, which starts a login
-  /// in the terminal. It presses Enter only on an item that `ClaudeScreen.accountHighlighted` reads whole, and it
-  /// moves the highlight off an item that reads otherwise. It does not wait for the dialog to leave: claude runs
-  /// its SessionEnd hook before it leaves the dialog, and that hook waits for the state queue, which the answer
-  /// holds.
+  /// Picks Copy and continue for allow, or Exit Claude Code for deny, in the account card's dialog. It refuses a
+  /// card whose menu did not read as `ClaudeScreen.accountMenu`, and it never picks Change login, which starts a
+  /// login in the terminal. It presses Enter only when `ClaudeScreen.accountHighlighted` reads the wanted item
+  /// in that menu. It does not wait for the dialog to leave: claude runs its SessionEnd hook before it leaves the
+  /// dialog, and that hook waits for the state queue, which the answer holds.
   func typeAccount(_ copy: Bool, _ card: Card) throws {
-    if copy {
-      guard let item = card.accountDialog?.copyItem else {
-        throw APIError("card \(card.id)'s dialog offers no Copy. Answer it in the terminal")
-      }
-      try typeStartupChoice(
-        card, "Copy and continue", { $0 == item }, key: "Down", waits: false,
-        highlighted: ClaudeScreen.accountHighlighted)
-    } else {
-      try typeStartupChoice(
-        card, "Exit", ClaudeScreen.isAccountExit, key: "Up", waits: false,
-        highlighted: ClaudeScreen.accountHighlighted)
+    guard let dialog = card.accountDialog, dialog.canPick else {
+      throw APIError(
+        "card \(card.id)'s dialog offers no \(copy ? "Copy" : "Exit") that sbd can pick. Answer it in the terminal")
     }
+    let item = copy ? ClaudeScreen.accountCopyItem(dialog.loggedInAs) : ClaudeScreen.accountExitItem
+    try typeStartupChoice(
+      card, copy ? "Copy and continue" : "Exit", { $0 == item }, key: copy ? "Down" : "Up", waits: false,
+      highlighted: ClaudeScreen.accountHighlighted)
   }
 }

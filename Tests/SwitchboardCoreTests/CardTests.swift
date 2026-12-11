@@ -938,7 +938,7 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
     #expect(f.cards.count == 1)
     #expect(card.id == 5)
     #expect(card.accountDialog?.items == accountItems())
-    #expect(card.accountDialog?.copyItem != nil)
+    #expect(card.accountDialog?.canPick == true)
   }
 
   @Test(arguments: ["started", "resumed"])

@@ -127,72 +127,88 @@ public enum ClaudeScreen {
     return folder.hasPrefix("/") ? folder : nil
   }
 
-  /// The lines of Claude Code's account dialog at the bottom of the screen, or
-  /// nil when none shows. The dialog starts at the last full-width rule of ▔
-  /// and ends with a footer that offers Enter to confirm and Esc to exit.
+  /// The lines of Claude Code's account dialog at the bottom of the screen, or nil when none shows. The dialog
+  /// starts at the last full-width rule of ▔ and ends with the screen's last line with text, which
+  /// `accountChoice` requires to be the dialog's footer.
   public static func accountDialog(_ screen: String) -> [String]? {
     let lines = plainLines(screen)
-    guard let footer = accountFooterIndex(lines), let start = lines[..<footer].lastIndex(where: isUpperRule)
+    guard let last = lines.lastIndex(where: { !trimmed($0).isEmpty }),
+      let start = lines[..<last].lastIndex(where: { isUpperRule(trimmed($0)) })
     else { return nil }
-    return Array(lines[start...footer])
+    return Array(lines[start...last])
   }
 
-  /// The account dialog's footer, in lowercase.
+  static let accountTitle = "This session belongs to another account"
+
+  /// The account dialog's footer.
   static let accountFooter = "enter to confirm · esc to exit"
 
-  private static func plainLines(_ screen: String) -> [String] {
-    screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+  /// The screen's lines without their SGR and OSC sequences.
+  private static func plainLines(_ screen: String) -> [String] { styledLines(screen).map { String($0.map(\.char)) } }
+
+  private static func trimmed(_ line: String) -> String { line.trimmingCharacters(in: .whitespaces) }
+
+  /// Whether any line of the screen shows a part of the account dialog: its title, its rule of ▔, its
+  /// "Started as" or "Logged in as" row, or the start of either half of its footer. A pane that cuts or wraps
+  /// the dialog still shows one of them. The screen may hold colors. The match keeps the footer's lowercase,
+  /// because other dialogs of Claude Code end with "Enter to confirm".
+  public static func showsAccountDialog(_ screen: String) -> Bool {
+    plainLines(screen).contains { line in
+      let text = trimmed(line)
+      return text == accountTitle || isUpperRule(text)
+        || text.range(of: "^(Started as|Logged in as) {2,}\\S", options: .regularExpression) != nil
+        || text.hasPrefix("enter to confirm") || text.hasPrefix("esc to exit")
+    }
   }
 
-  /// The index of the account dialog's footer, or nil when the footer is not the screen's last line with text.
-  private static func accountFooterIndex(_ lines: [String]) -> Int? {
-    guard let last = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
-      lines[last].trimmingCharacters(in: .whitespaces).lowercased() == accountFooter
-    else { return nil }
-    return last
+  /// Whether the screen shows that claude got past the account dialog: claude's prompt box shows, and no line
+  /// shows a part of the dialog. A screen that shows neither, such as a blank one, tells nothing.
+  public static func isPastAccountDialog(_ screen: String) -> Bool {
+    promptBox(plainLines(screen)) != nil && !showsAccountDialog(screen)
   }
 
-  /// Whether the account dialog's footer ends the screen, on one line or on the lines that a narrow pane wraps
-  /// it onto.
-  private static func accountFooterEnds(_ lines: [String]) -> Bool {
-    squeezed(lines.joined()).lowercased().hasSuffix(squeezed(accountFooter))
+  /// Whether a paste, which ends with Enter, may go to the screen that `capture-pane -e -J` captured: the prompt
+  /// box holds no typed text. In a launch that follows a move to another account, the screen must also show no
+  /// part of the account dialog, because Enter picks that dialog's highlighted item.
+  public static func takesPaste(_ coloredScreen: String, launchFollowsMove: Bool) -> Bool {
+    promptIsEmpty(coloredScreen) && !(launchFollowsMove && showsAccountDialog(coloredScreen))
   }
-
-  /// Whether the screen shows the account card's dialog. It is nil when the dialog's footer ends the screen and
-  /// the screen doesn't read as the dialog, as when a short pane cuts the dialog's rule or a narrow pane wraps
-  /// its rows or its footer. Such a screen doesn't show that the dialog left.
-  public static func accountDialogShows(_ card: Card, _ screen: String) -> Bool? {
-    if let dialog = accountDialog(screen), accountChoice(dialog) != nil { return shows(card, dialog) }
-    return accountFooterEnds(plainLines(screen)) ? nil : false
-  }
-
-  /// Whether the screen shows that claude got past the account dialog: claude's prompt box shows, and the
-  /// dialog's footer does not end the screen. The screen needs no colors.
-  public static func isPastAccountDialog(_ screen: String) -> Bool { promptBox(plainLines(screen)) != nil }
 
   /// What the account dialog shows: the account that started the session,
   /// the login that claude runs under, and the menu.
   public struct AccountChoice: Equatable, Sendable {
     public var startedAs: String
     public var loggedInAs: String
-    /// The menu items, without the ❯ marker.
+    /// The menu's items without the ❯ marker, or none when the menu is not `accountMenu`'s with one marker.
     public var items: [String]
-    /// The index in `items` of the item that the ❯ marker is on.
-    public var highlighted: Int?
+    /// The item that the ❯ marker is on, or nil when `items` is empty.
+    public var highlighted: String?
+  }
+
+  /// The account dialog's item that exits claude.
+  public static let accountExitItem = "Exit Claude Code"
+
+  /// The account dialog's item that copies the session to the login and continues it.
+  public static func accountCopyItem(_ loggedInAs: String) -> String { "Copy to \(loggedInAs) and continue" }
+
+  /// The menu of Claude Code 2.1.345's account dialog for the login, in the dialog's order.
+  public static func accountMenu(_ loggedInAs: String) -> [String] {
+    [accountExitItem, "Change login", accountCopyItem(loggedInAs)]
   }
 
   /// Reads the lines that `accountDialog` returns. The title follows the
   /// dialog's top rule, and one "Started as" row and one "Logged in as" row
-  /// follow it. The items are the lines after the "Logged in as" row, up to
-  /// the footer. It returns nil for any other shape, so sbd types into no
-  /// dialog that it can't read. The "Logged in as" row follows the
-  /// "Started as" row and a blank line follows it. A narrow pane wraps a long
-  /// account onto the next line, which breaks that shape. A redraw can show
-  /// the ❯ marker on two items, and such a menu doesn't show which item Enter
-  /// runs.
+  /// follow it. The "Logged in as" row follows the "Started as" row and a
+  /// blank line follows it. The footer is the last line. It returns nil for
+  /// any other shape, as when a narrow pane wraps a long account onto the
+  /// next line. The menu is the lines with text between the "Logged in as"
+  /// row and the footer. It reads only when those lines are exactly
+  /// `accountMenu`'s three items and exactly one of them starts with ❯.
+  /// A wrapped item, another item, a ❯ on a line of its own, or a second ❯
+  /// that a redraw left gives no items, so sbd picks nothing in such a menu.
   public static func accountChoice(_ dialog: [String]) -> AccountChoice? {
-    let lines = dialog.map { $0.trimmingCharacters(in: .whitespaces) }
-    guard lines.count > 3, isUpperRule(lines[0]), lines[1] == "This session belongs to another account",
+    let lines = dialog.map(trimmed)
+    guard lines.count > 3, isUpperRule(lines[0]), lines[1] == accountTitle,
       lines.last?.lowercased() == accountFooter
     else { return nil }
     func rows(_ label: String) -> [(index: Int, value: String)] {
@@ -207,39 +223,16 @@ public enum ClaudeScreen {
       lines[loggedIn[0].index + 1].isEmpty
     else { return nil }
     let rows = lines[(loggedIn[0].index + 1)..<(lines.count - 1)].filter { !$0.isEmpty }
-    guard !rows.isEmpty, rows.filter({ $0.hasPrefix("❯ ") }).count <= 1 else { return nil }
+    let marked = rows.indices.filter { rows[$0].hasPrefix("❯") }
+    let items = rows.map { $0.hasPrefix("❯ ") ? trimmed(String($0.dropFirst(2))) : $0 }
+    let reads = marked.count == 1 && items == accountMenu(loggedIn[0].value)
     return AccountChoice(
-      startedAs: started[0].value, loggedInAs: loggedIn[0].value,
-      items: rows.map { $0.replacingOccurrences(of: "^❯ ", with: "", options: .regularExpression) },
-      highlighted: rows.lastIndex { $0.hasPrefix("❯ ") })
+      startedAs: started[0].value, loggedInAs: loggedIn[0].value, items: reads ? items : [],
+      highlighted: reads ? items[marked[0]] : nil)
   }
 
-  /// The items of the account dialog in Claude Code 2.1.345 that name no login.
-  static let accountFixedItems = ["Exit Claude Code", "Change login"]
-
-  /// Whether the menu item at `index` ends on its own line: no line follows it, or the next line is one of
-  /// `accountFixedItems`. A narrow pane wraps a long item onto the next line, and the menu's lines don't show
-  /// whether a line continues the item above it. A line that only starts like an item can be the rest of the
-  /// item above it. sbd picks no item that may be longer than the line it read.
-  public static func accountItemIsWhole(_ items: [String], at index: Int) -> Bool {
-    guard items.indices.contains(index) else { return false }
-    guard index + 1 < items.count else { return true }
-    return accountFixedItems.contains { isItem(items[index + 1], $0) }
-  }
-
-  /// The account dialog's highlighted item, without its ❯ marker, or nil when the dialog shows no highlight. An
-  /// item that `accountItemIsWhole` can't show whole reads with an ellipsis after it, which equals no item's
-  /// name. sbd can then move the highlight off that item, and never presses Enter on it.
-  public static func accountHighlighted(_ dialog: [String]) -> String? {
-    guard let choice = accountChoice(dialog), let index = choice.highlighted else { return nil }
-    return accountItemIsWhole(choice.items, at: index) ? choice.items[index] : choice.items[index] + "…"
-  }
-
-  /// The account dialog's item that copies the session to the login and continues it.
-  public static func accountCopyItem(_ loggedInAs: String) -> String { "Copy to \(loggedInAs) and continue" }
-
-  /// Whether a menu item is the account dialog's Exit.
-  public static func isAccountExit(_ item: String) -> Bool { isItem(item, "Exit Claude Code") }
+  /// The account dialog's highlighted item, without its ❯ marker, or nil when `accountChoice` reads no menu.
+  public static func accountHighlighted(_ dialog: [String]) -> String? { accountChoice(dialog)?.highlighted }
 
   /// Whether a menu item is the trust dialog's Yes.
   public static func isTrustYes(_ item: String) -> Bool { isItem(item, "Yes, I trust this folder") }
@@ -279,15 +272,13 @@ public enum ClaudeScreen {
   }
 
   /// The lines of the prompt box on a screen without colors, from the line that starts with ❯ and a no-break
-  /// space up to the box's bottom rule. It is nil while the account dialog's footer ends the screen, or the
-  /// dialog's rule shows below the box. Enter then picks the dialog's highlighted item, even when a short pane
-  /// still shows a box above the dialog.
+  /// space up to the box's bottom rule.
   private static func promptBox(_ plain: [String]) -> Range<Int>? {
-    guard !accountFooterEnds(plain),
+    guard
       let top = plain.indices.dropLast().last(where: {
         plain[$0 + 1].hasPrefix("❯\u{A0}") && isLabeledRule(plain[$0])
       }),
-      let bottom = plain[(top + 1)...].firstIndex(where: isRule), !plain[bottom...].contains(where: isUpperRule)
+      let bottom = plain[(top + 1)...].firstIndex(where: isRule)
     else { return nil }
     return (top + 1)..<bottom
   }

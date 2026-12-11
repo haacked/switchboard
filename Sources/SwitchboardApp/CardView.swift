@@ -107,26 +107,27 @@ struct CardView: View {
 
   private var account: some View {
     let dialog = card.accountDialog
-    let copies = dialog?.copyItem != nil
+    let picks = dialog?.canPick == true
     return VStack(alignment: .leading, spacing: 8) {
       Text("Claude Code asks which account continues this session").font(.headline)
       Self.textBox("Logged in as \(card.summary)", maxHeight: 40)
-      HStack {
-        if copies {
+      if picks {
+        HStack {
           Button("Copy and continue") { model.answer(card, behavior: "allow") }
             .buttonStyle(.borderedProminent)
+          Button("Exit") { model.answer(card, behavior: "deny") }
         }
-        Button("Exit") { model.answer(card, behavior: "deny") }
       }
       HStack(alignment: .firstTextBaseline) {
         Text(
-          verbatim: (copies
+          verbatim: picks
             ? "Copy and continue copies the session to this login. "
-            : "The prompt offers no copy to this login that Switchboard can pick. ")
-            + (dialog?.keepsMessage == true
-              ? "Exit stops Claude Code and keeps your message for the next start. "
-              : "Exit stops Claude Code. ")
-            + "To sign in as another account, choose Change login in the terminal."
+              + (dialog?.keepsMessage == true
+                ? "Exit stops Claude Code and keeps your message for the next start. "
+                : "Exit stops Claude Code. ")
+              + "To sign in as another account, choose Change login in the terminal."
+            : "Switchboard can't read the prompt's menu, as when the terminal is too narrow for it. "
+              + "Answer it in the terminal."
         )
         .secondaryCaption()
         if offersTerminal {

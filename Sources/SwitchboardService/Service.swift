@@ -2013,11 +2013,10 @@ public final class Service {
   /// message is on its way. A claude that shows a dialog at startup, such as
   /// the workspace trust dialog, has not reported SessionStart. A paused session takes no paste.
   /// A session that `awaitsFirstThread` counts from the launch once the tick marks it running.
-  /// Claude Code draws the account dialog after SessionStart, and a paste's Enter picks its highlighted item, so
-  /// an open account card holds the paste.
+  /// A session takes no paste while `accountDialogHoldsPaste` holds it.
   func readyForPaste(_ id: String, now: Int64) -> Bool {
     guard let e = entries[id], Pause.blocker(e.session) == nil, e.facts.live, !e.facts.turnRunning,
-      e.facts.openPermission == nil, e.facts.openQuestion == nil, e.facts.accountCard == nil
+      e.facts.openPermission == nil, e.facts.openQuestion == nil, !accountDialogHoldsPaste(e)
     else {
       return false
     }
@@ -2279,10 +2278,14 @@ public final class Service {
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
+    let followsMove = entries[id]?.facts.launchFollowsMove == true
     pasteQueue.async { [self] in
       waitAtGate("hold-paste")
       guard let site, let terminals,
-        !readsPromptBox || (try? site.screen(name, colors: true)).map(ClaudeScreen.promptIsEmpty) == true
+        !readsPromptBox
+          || (try? site.screen(name, colors: true)).map({
+            ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove)
+          }) == true
       else {
         queue.async { [self] in
           if entries[id]?.heldText != text {
@@ -2341,7 +2344,7 @@ public final class Service {
     // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
     // dialog.
     if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil
-      || entries[id]?.facts.accountCard != nil
+      || entries[id].map(accountDialogHoldsPaste) == true
     {
       requeue(id, message)
       return false

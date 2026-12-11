@@ -249,6 +249,64 @@ import Testing
 
     #expect(f.accountDialogDue(passed: nil))
   }
+
+  // MARK: When a paste waits for the dialog
+
+  static let bareResume = [accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": "resume"])]
+
+  @Test func aSessionThatWasNeverMovedHoldsNoPaste() {
+    let f = facts([event("started", 1), event("SessionStart", 2)])
+
+    #expect(!f.accountDialogHoldsPaste(passed: nil))
+    #expect(!f.launchFollowsMove)
+  }
+
+  /// Claude Code draws the dialog after SessionStart, so the launch holds each paste until its pane showed claude
+  /// past the dialog.
+  @Test func aLaunchAfterAMoveHoldsAPasteUntilItsPaneShowedClaudePastTheDialog() {
+    let f = facts(Self.bareResume)
+
+    #expect(f.launchFollowsMove)
+    #expect(f.accountDialogHoldsPaste(passed: nil))
+    #expect(!f.accountDialogHoldsPaste(passed: 1))
+  }
+
+  @Test func anEarlierLaunchThatGotPastTheDialogDoesNotLetThisLaunchPaste() {
+    let f = facts(Self.bareResume + [event("stopped", 3), event("resumed", 4), event("SessionStart", 5)])
+
+    #expect(f.accountDialogHoldsPaste(passed: 1))
+  }
+
+  @Test func anOpenCardHoldsAPasteWhateverThePaneShowed() {
+    #expect(facts(accountLaunch()).accountDialogHoldsPaste(passed: 1))
+  }
+
+  /// The card of this launch closed, by an answer in the terminal or by sbd's own.
+  @Test(arguments: [
+    accountClosed(5, prompt: nil, left: true), event("answered", 6, ["card": 5, "behavior": "allow"]),
+  ])
+  func aLaunchWhoseCardClosedHoldsNoPaste(_ close: Event) {
+    let f = facts(accountLaunch() + [close])
+
+    #expect(f.accountCard == nil)
+    #expect(!f.accountDialogHoldsPaste(passed: nil))
+  }
+
+  @Test(arguments: [
+    event("UserPromptSubmit", 3, ["prompt": "go"]), event("SessionStart", 3, ["source": "fork"]),
+  ])
+  func aLaunchWhoseClaudeTookAPromptOrForkedHoldsNoPaste(_ taken: Event) {
+    let f = facts(Self.bareResume + [taken])
+
+    #expect(!f.launchFollowsMove)
+    #expect(!f.accountDialogHoldsPaste(passed: nil))
+  }
+
+  @Test func aLaunchBeforeTheMoveHoldsNoPaste() {
+    let f = facts([event("resumed", 1), event("SessionStart", 2), accountMoved(3)])
+
+    #expect(!f.accountDialogHoldsPaste(passed: nil))
+  }
 }
 
 /// The Inbox item of an account card.
@@ -257,8 +315,8 @@ import Testing
 
   func item(_ card: Card = accountCard()) -> TriageItem { Triage.cardItem(card) }
 
-  /// A card whose dialog lists no Copy item for its login.
-  func cardWithoutCopy() -> Card { accountCard(items: ["Exit Claude Code", "Change login"]) }
+  /// A card whose dialog showed a menu that sbd did not read.
+  func cardWithoutAMenu() -> Card { accountCard(items: []) }
 
   func limitCard(account: String? = movedFrom, message: String? = Self.limitMessage) -> Card {
     facts([accountMoved(0), event("resumed", 1), accountDialog(limitAccount: account, limitMessage: message)])
@@ -284,22 +342,22 @@ import Testing
     #expect(item.options.map(\.recommended) == [true, false])
   }
 
-  /// sbd never picks Change login or an item that saves a setting, so a dialog without the Copy item offers Exit
-  /// alone.
-  @Test func aDialogWithoutCopyOffersOnlyExit() {
-    let item = item(cardWithoutCopy())
-
-    #expect(item.options.map(\.label) == ["Exit"])
-    #expect(item.options.map(\.action) == [.deny])
-  }
-
+  /// sbd presses Enter only in the menu that it reads, so a card with any other menu offers neither Copy nor
+  /// Exit, and no offered answer can fail on the menu.
   @Test(arguments: [
+    [], ["Exit Claude Code", "Change login"],
     ["Exit Claude Code", "Change login", "Copy to other@example.com and continue"],
     ["Exit Claude Code", "Change login", "Continue, and don't ask again for user@example.com"],
     ["Exit Claude Code", "Change login", "Copy to user@example.com and", "continue"],
+    ["Change login", "Exit Claude Code", "Copy to user@example.com and continue"],
+    ["Exit Claude Code", "Copy to user@example.com and continue"],
   ])
-  func aDialogWithoutTheExactCopyItemOffersNoAllow(_ items: [String]) {
-    #expect(!item(accountCard(items: items)).options.contains { $0.action == .allow })
+  func aCardWithAnotherMenuOffersNoOption(_ items: [String]) {
+    let item = item(accountCard(items: items))
+
+    #expect(item.options.isEmpty)
+    #expect(item.summary.contains("Answer it in the terminal"))
+    #expect(!item.summary.contains("Exit stops"))
   }
 
   @Test func theSummaryNamesTheAccountsOfTheMove() {
@@ -314,10 +372,10 @@ import Testing
   }
 
   @Test(arguments: [true, false])
-  func theSummarySaysToPickChangeLoginInTheTerminal(_ copy: Bool) {
-    let summary = item(copy ? accountCard() : cardWithoutCopy()).summary
+  func theSummarySendsTheUserToTheTerminal(_ copy: Bool) {
+    let summary = item(copy ? accountCard() : cardWithoutAMenu()).summary
 
-    #expect(summary.contains("Change login"))
+    #expect(summary.contains("Change login") == copy)
     #expect(summary.contains("terminal"))
   }
 
@@ -402,7 +460,7 @@ import Testing
     #expect(checks([(5, true), (5, false), (5, false)]) == [false, false, true])
   }
 
-  /// A redraw, such as when a terminal attaches and resizes the pane, can hide the dialog for one check.
+  /// A redraw, such as when a terminal attaches and resizes the pane, can show the prompt box for one check.
   @Test func aSightingBetweenTwoMissesIsARedraw() {
     #expect(checks([(5, false), (5, true), (5, false)]) == [false, false, false])
   }

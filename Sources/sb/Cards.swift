@@ -37,12 +37,12 @@ func cards(_ a: Args) {
       guard let dialog = card.accountDialog else { break }
       let started = dialog.from.map(TurnFailure.accountName) ?? dialog.startedAs
       out("\(head)  account: started as \(started), logged in as \(dialog.loggedInAs)")
-      if dialog.copyItem != nil {
+      if dialog.canPick {
         out("      allow copies the session to \(dialog.loggedInAs) and continues, deny exits claude")
+        out("      pick Change login in the terminal to sign in as another account")
       } else {
-        out("      deny exits claude; the dialog offers no copy that sb can pick")
+        out("      sbd can't read the dialog's menu; answer it in the terminal")
       }
-      out("      pick Change login in the terminal to sign in as another account")
     case .send:
       // `allow` sends exactly this text to exactly these sessions, so both print in full.
       out("\(head)  send \(card.summary)")

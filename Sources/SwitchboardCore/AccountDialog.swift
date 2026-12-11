@@ -28,7 +28,7 @@ public struct AccountDialogCard: Equatable, Sendable {
   public var startedAs: String
   /// The login that the dialog says claude runs under now.
   public var loggedInAs: String
-  /// The dialog's menu items, without the ❯ marker.
+  /// The dialog's menu items, without the ❯ marker, or none when `ClaudeScreen.accountChoice` read no menu.
   public var items: [String]
   /// The account folders of the move that led to the dialog.
   public var from: String?
@@ -40,14 +40,9 @@ public struct AccountDialogCard: Equatable, Sendable {
   /// Whether the card holds a launch's prompt, which Exit puts back in the queue.
   public var keepsMessage = false
 
-  /// The dialog's Copy item, or nil when the dialog lists none for the login it shows, or when
-  /// `ClaudeScreen.accountItemIsWhole` can't show that the item ends on its line. sbd picks no other item that
-  /// continues the session.
-  public var copyItem: String? {
-    let item = ClaudeScreen.accountCopyItem(loggedInAs)
-    guard let index = items.firstIndex(of: item), ClaudeScreen.accountItemIsWhole(items, at: index) else { return nil }
-    return item
-  }
+  /// Whether sbd can pick Copy or Exit: the menu is `ClaudeScreen.accountMenu`'s for the login that the dialog
+  /// shows. sbd picks nothing in another menu, and the card then offers only the terminal.
+  public var canPick: Bool { items == ClaudeScreen.accountMenu(loggedInAs) }
 }
 
 extension Card {
@@ -75,16 +70,34 @@ extension SessionFacts {
   /// The open card for Claude Code's account dialog.
   public var accountCard: Card? { cards.first { $0.kind == .account } }
 
+  /// The current launch and the move before it, when claude took no prompt after the move. Claude Code can show
+  /// the account dialog in such a launch.
+  private var launchAfterMove: (move: AccountMoveFact, launch: Int64)? {
+    guard let move = accountMove?.value, !move.prompted, let launch = lastLaunch, launch >= move.at else { return nil }
+    return (move, launch)
+  }
+
+  /// Whether the current launch follows a move that claude took no prompt after.
+  public var launchFollowsMove: Bool { launchAfterMove != nil }
+
   /// Whether sbd reads the pane for the account dialog: the current launch follows a move that claude took no
   /// prompt after, claude reported SessionStart, and no account card opened for the launch. `passed` is the
   /// launch whose pane showed claude past the dialog, as `AccountDialogPassed` decides. sbd stops reading that
   /// launch's pane, except while a prompt is on its way, because Claude Code can draw the dialog when a message
   /// arrives.
   public func accountDialogDue(passed: Int64?) -> Bool {
-    guard let move = accountMove?.value, !move.prompted, let launch = lastLaunch, launch >= move.at,
-      startedSinceLaunch, move.dialogLaunch != launch
-    else { return false }
+    guard let (move, launch) = launchAfterMove, startedSinceLaunch, move.dialogLaunch != launch else { return false }
     return passed != launch || promptOnItsWaySince != nil
+  }
+
+  /// Whether a paste must wait for the account dialog. Claude Code draws the dialog after SessionStart, and a
+  /// paste's Enter picks its highlighted item. An open account card holds the paste. A launch that follows a move
+  /// holds it until the launch's pane showed claude past the dialog, as `passed` says, or the launch's card
+  /// closed.
+  public func accountDialogHoldsPaste(passed: Int64?) -> Bool {
+    if accountCard != nil { return true }
+    guard let (move, launch) = launchAfterMove else { return false }
+    return move.dialogLaunch != launch && passed != launch
   }
 
   /// Applies the events that change `accountMove`. `Box` holds an immutable value, so each change boxes a new one.
@@ -110,9 +123,10 @@ extension SessionFacts {
   }
 }
 
-/// Decides when an account card's dialog has left the screen: at the second check in a row that doesn't show it. The
-/// second check keeps the card through a redraw, such as when a terminal attaches and resizes the pane. The count
-/// belongs to one card, so a count from an earlier card never closes a later one.
+/// Decides when an account card's dialog has left the screen: at the second check in a row that shows claude past
+/// it, as `ClaudeScreen.isPastAccountDialog` reads. The second check keeps the card through a redraw, such as
+/// when a terminal attaches and resizes the pane. A check that shows any part of the dialog starts the count
+/// again. The count belongs to one card, so a count from an earlier card never closes a later one.
 public struct AccountDialogWatch: Equatable, Sendable {
   private var card: Int64?
   private var misses = 0
@@ -131,7 +145,7 @@ public struct AccountDialogWatch: Equatable, Sendable {
 }
 
 /// Decides when sbd stops reading a launch's pane for the account dialog: at the second check in a row that shows
-/// claude's prompt box and no dialog. One sighting is not enough, because claude can draw its prompt box before it
+/// claude's prompt box and no part of the dialog. One sighting is not enough, because claude can draw its prompt box before it
 /// draws the dialog over it.
 public struct AccountDialogPassed: Equatable, Sendable {
   private var launch: Int64?

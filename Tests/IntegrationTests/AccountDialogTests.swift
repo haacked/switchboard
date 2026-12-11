@@ -84,7 +84,7 @@ import Testing
     let dialog = try #require(card.accountDialog)
     #expect(dialog.loggedInAs == Self.login)
     #expect(dialog.items.contains(Self.copyItem))
-    #expect(dialog.copyItem == Self.copyItem)
+    #expect(dialog.canPick)
     #expect(dialog.from.map(ClaudeAccount.normalize) == ClaudeAccount.normalize(sbd.account("A")))
     #expect(dialog.to.map(ClaudeAccount.normalize) == ClaudeAccount.normalize(sbd.account("B")))
     #expect(card.input["prompt"]?.string == "hello")

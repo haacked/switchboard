@@ -887,10 +887,13 @@ public enum Triage {
         allow: "Trust", deny: "Exit", recommended: true)
     case .account:
       let dialog = card.accountDialog
-      let exit = TriageOption(label: "Exit", action: .deny)
+      // sbd picks nothing in a menu that it can't read, so such a card offers only the terminal.
       let options =
-        dialog?.copyItem == nil
-        ? [exit] : [TriageOption(label: "Copy and continue", action: .allow, recommended: true), exit]
+        dialog?.canPick == true
+        ? [
+          TriageOption(label: "Copy and continue", action: .allow, recommended: true),
+          TriageOption(label: "Exit", action: .deny),
+        ] : []
       return TriageItem(
         title: title(card.reason), kind: .approval, summary: dialog.map(accountSummary) ?? "", options: options,
         source: .card, ref: card.ref)
@@ -932,7 +935,8 @@ public enum Triage {
   }
 
   /// The Summary of an account card: why Claude Code asks, what each option does, and the usage limit that led to the
-  /// move. It says that Exit keeps a message only when the card holds one. The login and Claude's message are screen
+  /// move. It says that Exit keeps a message only when the card holds one. A card whose menu sbd can't read names
+  /// no option and sends the user to the terminal. The login and Claude's message are screen
   /// text, so they are escaped.
   static func accountSummary(_ dialog: AccountDialogCard) -> String {
     let login = codeSpan(dialog.loggedInAs)
@@ -949,13 +953,15 @@ public enum Triage {
       let said = dialog.limitMessage.map { " with \u{201C}\(MarkdownText.escaped($0))\u{201D}" } ?? ""
       parts.append("Its last turn stopped on the \(TurnFailure.accountName(account)) account's usage limit\(said).")
     }
-    if dialog.copyItem != nil {
+    guard dialog.canPick else {
       parts.append(
-        "Copy and continue copies the session to \(login) and goes on there. The original stays with the account that started it."
+        "Switchboard can't read the prompt's menu, as when the terminal is too narrow for it. Answer it in the terminal."
       )
-    } else {
-      parts.append("The prompt offers no copy to \(login) that Switchboard can pick.")
+      return parts.joined(separator: " ")
     }
+    parts.append(
+      "Copy and continue copies the session to \(login) and goes on there. The original stays with the account that started it."
+    )
     let exit =
       dialog.keepsMessage ? "Exit stops claude and keeps your message for the next start." : "Exit stops claude."
     parts.append("\(exit) To sign in as another account, choose Change login in the terminal.")

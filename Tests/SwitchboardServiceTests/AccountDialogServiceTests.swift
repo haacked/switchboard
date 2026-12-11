@@ -52,12 +52,12 @@ import Testing
         return Self.accountCard(service)
       }
 
-      #expect(card?.accountDialog?.copyItem == Self.copyItem)
+      #expect(card?.accountDialog?.canPick == true)
     }
   }
 
-  /// A narrow pane wraps the Copy item, so the card offers no Copy. A wider pane draws the item whole, and the
-  /// next capture must give the card that menu.
+  /// A narrow pane wraps the Copy item, so the card offers neither Copy nor Exit. A wider pane draws the item
+  /// whole, and the next capture must give the card that menu.
   @Test func aWiderCaptureGivesTheOpenCardItsCopyItem() throws {
     try withService { service, _ in
       let launch = try Self.movedAndResumed(service)
@@ -70,9 +70,9 @@ import Testing
       let narrow = try #require(cards[0])
       let wide = try #require(cards[1])
 
-      #expect(narrow.accountDialog?.copyItem == nil)
+      #expect(narrow.accountDialog?.canPick == false)
       #expect(wide.id == narrow.id)
-      #expect(wide.accountDialog?.copyItem == Self.copyItem)
+      #expect(wide.accountDialog?.canPick == true)
     }
   }
 
@@ -117,6 +117,190 @@ import Testing
       #expect(!result.started)
       #expect(result.pending == ["next"])
       #expect(!result.pasting)
+    }
+  }
+
+  /// A redraw can show the ❯ marker on two items. That capture shows the dialog, so the prompt-box captures
+  /// before and after it are not two misses in a row.
+  @Test func aDialogWithTwoMarkersBetweenTwoMissesKeepsTheCard() throws {
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+      let twoMarkers = Self.dialogScreen().replacingOccurrences(
+        of: "    Exit Claude Code", with: "  ❯ Exit Claude Code")
+      let card = service.queue.sync { () -> Card? in
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
+        service.noteAccountDialog("s1", launch: launch, screen: Self.promptScreen)
+        service.noteAccountDialog("s1", launch: launch, screen: twoMarkers)
+        service.noteAccountDialog("s1", launch: launch, screen: Self.promptScreen)
+        return Self.accountCard(service)
+      }
+
+      #expect(card != nil)
+    }
+  }
+
+  /// One capture of the open card's dialog, then the given captures. It returns whether the card is still open.
+  static func cardStaysOpen(_ service: Service, after screens: [String]) throws -> Bool {
+    let launch = try movedAndResumed(service)
+    return service.queue.sync {
+      service.noteAccountDialog("s1", launch: launch, screen: dialogScreen())
+      for screen in screens { service.noteAccountDialog("s1", launch: launch, screen: screen) }
+      return accountCard(service) != nil
+    }
+  }
+
+  /// Captures that show a part of the dialog and that the menu reader can't read.
+  static let unreadDialogs: [String] = [
+    dialogScreen().replacingOccurrences(of: "  enter to confirm · esc to exit", with: "  enter to confirm · esc to…"),
+    dialogScreen().replacingOccurrences(
+      of: "  enter to confirm · esc to exit", with: "  enter to confirm ·\n  esc to exit"),
+    dialogScreen().replacingOccurrences(of: "  Logged in as  \(login)", with: "  Logged in as  other@example.com"),
+    dialogScreen().components(separatedBy: "\n").suffix(6).joined(separator: "\n"),
+  ]
+
+  /// A resize can cut or wrap the dialog for as long as the pane stays small. The dialog has not left.
+  @Test(arguments: unreadDialogs)
+  func capturesThatShowAPartOfTheDialogNeverCloseTheCard(_ screen: String) throws {
+    try withService { service, _ in
+      let stays = try Self.cardStaysOpen(service, after: [screen, screen, screen])
+
+      #expect(stays)
+    }
+  }
+
+  /// A blank capture and another dialog's capture show neither the prompt box nor the dialog, so they are no check.
+  @Test(arguments: ["", "\n\n", "──────────────\n  Do you trust this folder?\n  Enter to confirm · Esc to cancel"])
+  func capturesThatShowNeitherThePromptBoxNorTheDialogNeverCloseTheCard(_ screen: String) throws {
+    try withService { service, _ in
+      let stays = try Self.cardStaysOpen(service, after: [screen, screen, Self.promptScreen, screen])
+
+      #expect(stays)
+    }
+  }
+
+  @Test func twoPromptBoxCapturesInARowCloseTheCard() throws {
+    try withService { service, _ in
+      let stays = try Self.cardStaysOpen(service, after: [Self.promptScreen, Self.promptScreen])
+
+      #expect(!stays)
+    }
+  }
+
+  /// A prompt box above a part of the dialog is no miss: Enter still picks the dialog's item.
+  @Test func aPromptBoxAboveTheDialogNeverClosesTheCard() throws {
+    try withService { service, _ in
+      let screen = Self.promptScreen + "\n" + Self.unreadDialogs[0]
+
+      let stays = try Self.cardStaysOpen(service, after: [screen, screen, screen])
+
+      #expect(stays)
+    }
+  }
+
+  /// A capture whose menu sbd can't read still opens the card, which then offers only the terminal.
+  @Test func aCaptureWithAnUnreadMenuOpensACardThatPicksNothing() throws {
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+
+      let card = service.queue.sync {
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen(copy: Self.wrappedCopy))
+        return Self.accountCard(service)
+      }
+
+      #expect(card?.accountDialog?.items == [])
+      #expect(card?.accountDialog?.canPick == false)
+    }
+  }
+
+  // MARK: The paste gate
+
+  static func ready(_ service: Service) -> Bool { service.readyForPaste("s1", now: nowMs() + 60_000) }
+
+  /// The second prompt-box capture settles the launch, lets a paste through, and schedules the queued messages,
+  /// which no other event would deliver.
+  @Test func twoPromptBoxCapturesLetAMovedLaunchPasteAndScheduleTheQueue() throws {
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+      let result = service.queue.sync { () -> (ready: [Bool], generations: [Int?]) in
+        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "next", sent: nil)]
+        var ready = [Self.ready(service)]
+        var generations = [service.entries["s1"]?.deliveryGeneration]
+        for _ in 0..<2 {
+          service.noteAccountDialog("s1", launch: launch, screen: Self.promptScreen)
+          ready.append(Self.ready(service))
+          generations.append(service.entries["s1"]?.deliveryGeneration)
+        }
+        // The scheduled delivery would paste into a pane that the test never made.
+        service.entries["s1"]?.pending = []
+        return (ready, generations)
+      }
+      let before = try #require(result.generations[0])
+
+      #expect(result.ready == [false, false, true])
+      #expect(result.generations == [before, before, before + 1])
+    }
+  }
+
+  /// A part of the dialog between two prompt-box captures starts the count again.
+  @Test func aPartOfTheDialogBetweenPromptBoxCapturesKeepsHoldingThePaste() throws {
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+      let ready = service.queue.sync { () -> Bool in
+        for screen in [Self.promptScreen, Self.unreadDialogs[1], Self.promptScreen] {
+          service.noteAccountDialog("s1", launch: launch, screen: screen)
+        }
+        return Self.ready(service)
+      }
+
+      #expect(!ready)
+    }
+  }
+
+  @Test func aMovedLaunchWhoseCardLeftTakesAPaste() throws {
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+      let ready = service.queue.sync { () -> [Bool] in
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
+        let open = Self.ready(service)
+        service.noteAccountDialog("s1", launch: launch, screen: Self.promptScreen)
+        service.noteAccountDialog("s1", launch: launch, screen: Self.promptScreen)
+        return [open, Self.ready(service)]
+      }
+
+      #expect(ready == [false, true])
+    }
+  }
+
+  /// The paste queue reads the prompt box before the state queue starts the paste, and a new launch can come
+  /// between the two.
+  @Test func aPasteThatStartsBeforeTheLaunchSettledGoesBackToTheQueue() throws {
+    try withService { service, _ in
+      _ = try Self.movedAndResumed(service)
+      let result = service.queue.sync { () -> (started: Bool, pending: [String]) in
+        let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil))
+        let pending = service.entries["s1"]?.pending.map(\.text) ?? []
+        service.entries["s1"]?.pending = []
+        return (started, pending)
+      }
+
+      #expect(!result.started)
+      #expect(result.pending == ["next"])
+    }
+  }
+
+  /// A session that never moved keeps the paste rule that it had before the account dialog's card.
+  @Test func aSessionThatNeverMovedTakesAPasteWithNoCapture() throws {
+    try withService { service, _ in
+      let s = Session(id: "s1", name: "t", cwd: "/tmp", branch: nil, claudeSessionId: "c-s1", model: nil, created: 0)
+      try service.store.save(s)
+      let ready = service.queue.sync { () -> Bool in
+        service.entries["s1"] = Service.Entry(session: s)
+        service.record("s1", "resumed", ["trigger": .string(LaunchTrigger.send.rawValue)])
+        service.record("s1", "SessionStart", ["source": "resume"])
+        return Self.ready(service)
+      }
+
+      #expect(ready)
     }
   }
 }

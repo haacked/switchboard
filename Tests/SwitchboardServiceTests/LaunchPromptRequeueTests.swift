@@ -390,21 +390,22 @@ import Testing
     }
   }
 
-  /// sbd never picks Change login or an item that saves a setting, so a dialog without the Copy item offers no
-  /// allow (D9).
+  /// sbd picks nothing in a menu that is not exactly the one it reads, so neither answer reaches the typing.
   @Test(arguments: [
-    ["Exit Claude Code", "Change login"],
+    [], ["Exit Claude Code", "Change login"],
     ["Exit Claude Code", "Change login", "Copy to other@example.com and continue"],
     ["Exit Claude Code", "Change login", "Continue, and don't ask again for \(accountLogin)"],
     ["Exit Claude Code", "Change login", "Copy to \(accountLogin) and", "continue"],
   ])
-  func allowOnADialogWithoutCopyIsRefusedBeforeTyping(_ items: [String]) throws {
+  func anAnswerOnAnotherMenuIsRefusedBeforeTyping(_ items: [String]) throws {
     try withService { service, _ in
       let card = try Self.accountCardWithoutAPane(service, items: items)
 
-      let refusal = Self.refusal(service, Self.answerArgs(card, "allow"))
+      let allow = Self.refusal(service, Self.answerArgs(card, "allow"))
+      let deny = Self.refusal(service, Self.answerArgs(card, "deny"))
 
-      #expect(refusal?.contains("card \(card.id)'s dialog offers no Copy") == true)
+      #expect(allow?.contains("card \(card.id)'s dialog offers no Copy") == true)
+      #expect(deny?.contains("card \(card.id)'s dialog offers no Exit") == true)
       #expect(try Self.answered(service).isEmpty)
       #expect(service.queue.sync { service.entries["s1"]?.facts.cards.map(\.id) } == [card.id])
     }
@@ -422,17 +423,6 @@ import Testing
       #expect(refusal == "the terminal doesn't show card \(card.id)'s dialog. Answer it in the terminal")
       #expect(try Self.answered(service).isEmpty)
       #expect(service.queue.sync { service.entries["s1"]?.facts.cards.map(\.id) } == [card.id])
-    }
-  }
-
-  /// Exit on a dialog without Copy still reaches the typing.
-  @Test func denyOnADialogWithoutCopyFailsAtTheTyping() throws {
-    try withService { service, _ in
-      let card = try Self.accountCardWithoutAPane(service, items: ["Exit Claude Code", "Change login"])
-
-      let refusal = Self.refusal(service, Self.answerArgs(card, "deny"))
-
-      #expect(refusal == "the terminal doesn't show card \(card.id)'s dialog. Answer it in the terminal")
     }
   }
 
