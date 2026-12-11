@@ -16,8 +16,7 @@ import os
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = zone
     let now = Date(timeIntervalSince1970: 1_765_400_000 + Double(days) * 86_400)
-    return Dictionary(
-      uniqueKeysWithValues: StatsPeriod.allCases.map { ($0, StatsBuckets.buckets($0, calendar: calendar, now: now)) })
+    return StatsBuckets.all(calendar: calendar, now: now)
   }
 
   /// A GitHub answer that gives every alias of `query` the count `n`.

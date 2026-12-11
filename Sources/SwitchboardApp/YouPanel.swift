@@ -97,11 +97,9 @@ struct YouStats: View {
       }
       if let stats = you.stats {
         let buckets = stats[period]
-        let starts = buckets.map(\.start)
-        MetricRow(
-          title: "Sessions started", starts: starts, values: buckets.map { Optional($0.sessions) }, period: period)
-        MetricRow(title: "PRs merged", starts: starts, values: buckets.map(\.merged), period: period)
-        MetricRow(title: "PRs reviewed", starts: starts, values: buckets.map(\.reviewed), period: period)
+        MetricRow(title: "Sessions started", buckets: buckets, count: { $0.sessions }, period: period)
+        MetricRow(title: "PRs merged", buckets: buckets, count: \.merged, period: period)
+        MetricRow(title: "PRs reviewed", buckets: buckets, count: \.reviewed, period: period)
         Divider()
         footer(stats)
       } else if let error = you.statsError {
@@ -122,10 +120,10 @@ struct YouStats: View {
         )
         .foregroundStyle(.secondary)
       }
-      if let error = stats.githubError {
-        Text("No PR counts: \(error)").foregroundStyle(.secondary).lineLimit(3)
-      } else if let error = you.statsError {
-        Text("Couldn't refresh: \(error)").foregroundStyle(.secondary).lineLimit(3)
+      if let line = stats.githubError.map({ "No PR counts: \($0)" })
+        ?? you.statsError.map({ "Couldn't refresh: \($0)" })
+      {
+        Text(line).foregroundStyle(.secondary).lineLimit(3)
       }
     }
     .font(.caption)
@@ -144,12 +142,12 @@ struct YouStats: View {
 /// One metric's current count, the previous bucket's count, and a bar for each bucket, the current one last.
 private struct MetricRow: View {
   let title: String
-  /// Each bucket's start in milliseconds since the epoch, in the order of `values`.
-  let starts: [Int64]
-  let values: [Int?]
+  let buckets: [StatsBucket]
+  let count: (StatsBucket) -> Int?
   let period: StatsPeriod
 
   var body: some View {
+    let values = buckets.map(count)
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.caption).foregroundStyle(.secondary)
@@ -159,11 +157,12 @@ private struct MetricRow: View {
           .foregroundStyle(.secondary)
       }
       .frame(width: 150, alignment: .leading)
-      Chart(Array(values.enumerated()), id: \.offset) { i, value in
+      Chart(Array(zip(buckets, values).enumerated()), id: \.offset) { i, item in
+        let (bucket, value) = item
         BarMark(x: .value("Bucket", String(i)), y: .value("Count", value ?? 0))
           .foregroundStyle(i == values.count - 1 ? Color.accentColor : Color.secondary.opacity(0.4))
           .accessibilityLabel(
-            Date(timeIntervalSince1970: Double(starts[i]) / 1000).formatted(date: .abbreviated, time: .omitted)
+            Date(timeIntervalSince1970: Double(bucket.start) / 1000).formatted(date: .abbreviated, time: .omitted)
           )
           .accessibilityValue(value.map(String.init) ?? "no count")
       }
@@ -181,6 +180,9 @@ struct YouProfileForm: View {
   @EnvironmentObject var model: BoardModel
   @ObservedObject var you: YouStore
   @State private var draft = UserProfile()
+  /// The profile that the draft started from. An answer from sbd replaces the draft only while the draft still
+  /// equals it, so text typed while a save is in flight stays.
+  @State private var seeded = UserProfile()
 
   private func text(_ field: WritableKeyPath<UserProfile, String?>) -> Binding<String> {
     Binding(get: { draft[keyPath: field] ?? "" }, set: { draft[keyPath: field] = $0 })
@@ -218,7 +220,9 @@ struct YouProfileForm: View {
     .textFieldStyle(.roundedBorder)
     .onAppear { model.loadProfile() }
     .onChange(of: you.profile, initial: true) {
-      if let profile = you.profile { draft = profile }
+      guard let profile = you.profile else { return }
+      if draft.normalized() == seeded.normalized() { draft = profile }
+      seeded = profile
     }
     // A refused save leaves the focus and the fields as they were. Without this announcement, VoiceOver says nothing.
     .onChange(of: you.profileError) {
