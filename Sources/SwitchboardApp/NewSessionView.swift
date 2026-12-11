@@ -35,11 +35,12 @@ struct NewSessionView: View {
     /// The id of the group that the session joins, or nil for none.
     @Published private(set) var group: String?
     /// The host that the session runs on, by its name in config.json, or nil for this Mac. Another host forgets
-    /// `hostRepo`, because the same folder can hold another repository there.
+    /// `hostRepo`, so the sheet selects the request's repository there.
     @Published var host: String? {
       didSet { if host != oldValue { hostRepo = nil } }
     }
-    /// The checkout on `host` that the user picked: a folder that the host's `repos` name.
+    /// The repository on `host` that the user picked, by its owner/name in the host's `repos`. A newer list of the
+    /// host can give its folder to another repository, so the pick is not the folder.
     @Published var hostRepo: String?
     /// True from Start on a host until sbd answers.
     @Published private(set) var starting = false
@@ -109,15 +110,18 @@ struct NewSessionView: View {
       return repos.sorted { $0.key < $1.key }.map { (name: $0.key, path: $0.value) }
     }
 
-    /// The checkout that the sheet selects: the one the user picked, else the one of the repository that the
-    /// request names, else the host's first. A named repository that the host has no checkout of selects none, so
-    /// Start waits for the user's pick.
-    func hostCheckout(_ hosts: [HostStatus]) -> String? {
+    /// The checkout that the sheet selects: the one of the repository that the user picked, else the one of the
+    /// repository that the request names, else the host's first. A named repository that the host has no checkout
+    /// of selects none, so Start waits for the user's pick.
+    func hostSelection(_ hosts: [HostStatus]) -> (name: String, path: String)? {
       let repos = hostRepos(hosts)
-      if let picked = repos.first(where: { $0.path == hostRepo }) { return picked.path }
-      if let repoName { return repos.first { Dependencies.sameRepo($0.name, repoName) }?.path }
-      return repos.first?.path
+      if let picked = repos.first(where: { $0.name == hostRepo }) { return picked }
+      if let repoName { return repos.first { Dependencies.sameRepo($0.name, repoName) } }
+      return repos.first
     }
+
+    /// The folder of `hostSelection`.
+    func hostCheckout(_ hosts: [HostStatus]) -> String? { hostSelection(hosts)?.path }
 
     /// A shared host's checkout as sbd's `new` takes it: absolute, or below `~`. `sb spawn` resolves a relative
     /// `repos` folder in the host's home, so this puts it below `~`.
@@ -265,8 +269,10 @@ struct NewSessionView: View {
         if form.host != nil {
           let repos = form.hostRepos(hosts)
           if !repos.isEmpty {
-            Picker("Repository", selection: Binding(get: { form.hostCheckout(hosts) }, set: { form.hostRepo = $0 })) {
-              ForEach(repos, id: \.path) { Text($0.name).tag(Optional($0.path)) }
+            Picker(
+              "Repository", selection: Binding(get: { form.hostSelection(hosts)?.name }, set: { form.hostRepo = $0 })
+            ) {
+              ForEach(repos, id: \.name) { Text($0.name).tag(Optional($0.name)) }
             }
           }
         } else {

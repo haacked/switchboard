@@ -2333,7 +2333,7 @@ final class BoardModel: ObservableObject {
     perform(
       "new", json,
       then: { value in
-        guard let id = value["id"]?.string else {
+        guard let id = value["id"]?.string, !id.isEmpty else {
           self.actionError = "new: sbd's answer names no session"
           return
         }

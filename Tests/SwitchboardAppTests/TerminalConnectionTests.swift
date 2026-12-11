@@ -156,6 +156,41 @@ private func makeConnection(
     #expect(connection.error != nil)
   }
 
+  /// sbd refuses the terminals of a session on its own box while it checks out the branch, which can take longer
+  /// than the first 10 tries.
+  @Test func aSessionOnAHostWhoseLinkIsUpAsksEveryFiveSecondsAfterTenFailedRequests() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(
+      log,
+      answer: { n in
+        if n <= 12 { throw Boom() }
+        return sample
+      })
+    var failures = 0
+
+    await connection.connect("a", live: false, onHost: true, observer: .init(failed: { _ in failures += 1 }))
+
+    #expect(log.requests.count == 13)
+    #expect(
+      log.entries.suffix(6) == [
+        .sleep(.seconds(5)), .request("a"), .sleep(.seconds(5)), .request("a"), .sleep(.seconds(5)), .request("a"),
+      ])
+    #expect(connection.terminals == sample)
+    #expect(connection.error == nil)
+    #expect(failures == 10)
+  }
+
+  /// An open of a session whose link is down asks sbd to start its box.
+  @Test func aSessionOnAHostWhoseLinkIsDownGivesUpAfterTenFailedRequests() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log, answer: { _ in throw Boom() })
+
+    await connection.connect("a", live: false, linkUp: false, onHost: true)
+
+    #expect(log.requests.count == 10)
+    #expect(connection.error != nil)
+  }
+
   /// An open of a session whose host's link is down would start the host's stopped box.
   @Test func aDownLinkAsksNothingOnceTheTerminalsArrived() async {
     let log = ConnectionLog()
@@ -211,5 +246,24 @@ private func makeConnection(
     #expect(connection.terminals == nil)
     #expect(connection.error?.contains("no ssh route to box") == true)
     #expect(heard.count == 1 && heard[0].contains("no ssh route to box"))
+  }
+
+  /// The view shows the terminals that the connection holds before it shows the connection's error.
+  @Test func aRefreshOnAHostWithoutARouteRemovesThePanes() async {
+    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "box", controlPath: "/p", connection: "c1")
+    let routed = Terminals(
+      tmux: "/usr/bin/tmux", socket: "/home/a/.sb/tmux.sock", claude: "c", shell: "s", host: "box", route: route)
+    let old = Terminals(
+      tmux: routed.tmux, socket: routed.socket, claude: routed.claude, shell: routed.shell, host: routed.host)
+    let log = ConnectionLog()
+    let connection = makeConnection(log, answer: { n in n == 1 ? routed : old })
+    await connection.connect("a", live: true)
+    #expect(connection.terminals == routed)
+
+    await connection.connect("a", live: true)
+
+    #expect(log.refreshes == ["a"])
+    #expect(connection.terminals == nil)
+    #expect(connection.error?.contains("no ssh route to box") == true)
   }
 }

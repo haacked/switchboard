@@ -375,20 +375,37 @@ import Testing
     #expect(form.request(worktree: false, groups: [], hosts: Self.hosts) == nil)
     #expect(form.hostRefusal(Self.hosts)?.contains("Acme/Ledger") == true)
 
-    form.hostRepo = "~/charts"
+    form.hostRepo = "PostHog/charts"
 
     #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).path == "~/charts")
     #expect(form.hostRefusal(Self.hosts) == nil)
   }
 
-  /// The same folder can hold another repository on another host.
-  @Test func anotherHostForgetsTheCheckoutThatTheUserPicked() throws {
-    let a = HostStatus(name: "a", kind: "ssh", layout: "shared", repos: ["Acme/Ledger": "~/src"])
-    let b = HostStatus(
-      name: "b", kind: "ssh", layout: "shared", repos: ["Acme/Charts": "~/src", "Acme/Ledger": "~/ledger"])
+  /// The sheet reads the hosts again when sbd answers again, and config.json can give the folder to another
+  /// repository by then.
+  @Test func aNewerListOfTheHostResolvesThePickByItsName() throws {
+    let before = HostStatus(
+      name: "devbox", kind: "ssh", layout: "shared", repos: ["Acme/Charts": "~/charts", "Acme/Ledger": "~/src"])
+    let after = HostStatus(
+      name: "devbox", kind: "ssh", layout: "shared", repos: ["Acme/Charts": "~/src", "Acme/Ledger": "~/ledger"])
+    let form = NewSessionView.Form()
+    form.host = "devbox"
+    form.hostRepo = "Acme/Ledger"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [before])).path == "~/src")
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [after])).path == "~/ledger")
+    #expect(form.hostSelection([after])?.name == "Acme/Ledger")
+  }
+
+  /// The pick was made among the first host's repositories, so the next host selects the request's repository.
+  @Test func anotherHostForgetsTheRepositoryThatTheUserPicked() throws {
+    let repos = ["Acme/Charts": "~/charts", "Acme/Ledger": "~/ledger"]
+    let a = HostStatus(name: "a", kind: "ssh", layout: "shared", repos: repos)
+    let b = HostStatus(name: "b", kind: "ssh", layout: "shared", repos: repos)
     let form = NewSessionView.Form(request: NewSessionRequest(repo: "Acme/Ledger"))
     form.host = "a"
-    form.hostRepo = "~/src"
+    form.hostRepo = "Acme/Charts"
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [a, b])).path == "~/charts")
 
     form.host = "b"
 
@@ -458,7 +475,7 @@ import Testing
   @Test func aSharedHostSendsTheRepoThatTheUserPicked() throws {
     let form = NewSessionView.Form()
     form.host = "devbox"
-    form.hostRepo = "~/posthog"
+    form.hostRepo = "PostHog/posthog"
 
     #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).path == "~/posthog")
   }

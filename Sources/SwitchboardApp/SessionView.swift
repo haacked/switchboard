@@ -19,25 +19,18 @@ final class SessionViewState: ObservableObject {
 }
 
 /// What the session view's terminal task runs again for: another session, the link to its host coming up or going
-/// down, claude starting or stopping on a host, the end of a box's checkout, or a lost ssh connection.
+/// down, claude starting or stopping on a host, or a lost ssh connection.
 struct TerminalOpen: Hashable {
   var session: String
   var linkUp: Bool
-  /// Whether claude runs in a session on a host. sbd refuses the terminals of a session on a perSession host while
-  /// it checks out the branch, with the link already connected, and claude starts once the checkout ends.
+  /// Whether claude runs in a session on a host.
   var started: Bool
-  /// The reason line of a session on its own box whose terminals have not arrived, while the link is up and claude
-  /// doesn't run. The live cap can keep claude from starting when the checkout ends. Only this line then changes,
-  /// from the box's start to the place in the queue.
-  var boxReason: String?
   var retry: Int
 
-  /// `arrived` says whether the view's connection holds the session's terminals.
-  init(_ session: SessionSummary, retry: Int, arrived: Bool) {
+  init(_ session: SessionSummary, retry: Int) {
     self.session = session.id
     linkUp = session.linkUp
     started = session.host != nil && session.live
-    boxReason = session.box != nil && linkUp && !session.live && !arrived ? session.reason : nil
     self.retry = retry
   }
 }
@@ -117,11 +110,12 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
-    .task(id: TerminalOpen(session, retry: ui.terminalRetry, arrived: connection.session == session.id)) {
+    .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
       // `open` refuses a session whose folder cleanup removed.
       if session.hasTerminals {
         await connection.connect(
-          session.id, live: session.live, linkUp: session.linkUp, observer: model.terminalObserver(session.id))
+          session.id, live: session.live, linkUp: session.linkUp, onHost: session.host != nil,
+          observer: model.terminalObserver(session.id))
       }
     }
     .toolbar {

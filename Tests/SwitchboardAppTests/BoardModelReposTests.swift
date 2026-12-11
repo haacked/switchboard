@@ -175,9 +175,11 @@ import Testing
   }
 
   /// An answer without the session's id shows no session, so the sheet keeps its form.
-  @Test func createTakesAnAnswerWithoutASessionIdAsNoSession() async {
+  @Test(arguments: [JSON.null, ["id": .string("")]]) func createTakesAnAnswerWithoutASessionIdAsNoSession(answer: JSON)
+    async
+  {
     let model = offlineModel()
-    model.send = { _, _ in .null }
+    model.send = { _, _ in answer }
     var answers: [Bool] = []
 
     model.create(NewSession(path: Self.alpha.path)) { answers.append($0) }
@@ -185,6 +187,7 @@ import Testing
 
     #expect(answers == [false])
     #expect(model.actionError != nil)
+    #expect(model.selection == nil)
   }
 
   /// A New Session sheet that opened while sbd didn't answer gave up on its hosts after its tries.
