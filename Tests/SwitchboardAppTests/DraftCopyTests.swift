@@ -1,8 +1,8 @@
 import AppKit
-import SwitchboardCore
 import Testing
 
 @testable import SwitchboardApp
+@testable import SwitchboardCore
 
 /// A link in rich text: the text it covers and the URL it opens.
 struct RichLink: Equatable, Sendable, CustomStringConvertible {
@@ -229,5 +229,15 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
       #expect(board.string(forType: .html) == nil)
       #expect(board.data(forType: .rtf) == nil)
     }
+  }
+
+  @Test(
+    arguments: [
+      ("https://github.com/PostHog/charts/pull/18303#discussion_r1001", true),
+      (nil, false),
+    ] as [(String?, Bool)])
+  func aReplyToAGitHubCommentCopiesItsMarkdown(_ replyTo: String?, _ markdown: Bool) {
+    let draft = InboxDraft(TriageDraft(label: nil, text: "Use `x`.", replyTo: replyTo), number: 1)
+    #expect(DraftView.copiesMarkdown(draft) == markdown)
   }
 }

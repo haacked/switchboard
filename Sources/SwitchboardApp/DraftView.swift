@@ -92,12 +92,17 @@ struct DraftView: View {
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       DraftQuote(text: draft.text)
-        .overlay(alignment: .topTrailing) { DraftCopyButton(text: draft.text).padding(6) }
+        .overlay(alignment: .topTrailing) {
+          DraftCopyButton(text: draft.text, plainOnly: Self.copiesMarkdown(draft)).padding(6)
+        }
       if let caption = DraftReplyView.mode(for: draft).caption { DraftCaption(text: caption) }
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(draft.label.map { "Draft: \($0)" } ?? "Draft")
   }
+
+  /// A reply to a GitHub comment pastes into GitHub, which renders Markdown, so its copy keeps the source.
+  static func copiesMarkdown(_ draft: InboxDraft) -> Bool { draft.replyTo != nil }
 }
 
 /// A draft reply to a GitHub comment: the comment it answers, the user's edit of the session's text, and the
@@ -234,7 +239,7 @@ struct DraftReplyView: View {
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       DraftQuote(text: text)
-        .overlay(alignment: .topTrailing) { DraftCopyButton(text: text).padding(6) }
+        .overlay(alignment: .topTrailing) { DraftCopyButton(text: text, plainOnly: true).padding(6) }
       if let destination = URL(string: url) {
         Link(destination: destination) { Label("Posted to GitHub", systemImage: "checkmark.circle.fill") }
           .font(.callout)
@@ -249,7 +254,7 @@ struct DraftReplyView: View {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       if let target { targetLine(target) }
       DraftEditor(
-        text: $field.text, editable: mode.fieldEditable,
+        text: $field.text, editable: mode.fieldEditable, copiesMarkdown: true,
         accessibilityLabel: target.map { "Reply to @\($0.author)" } ?? "Reply")
       if let error = shownError {
         Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
@@ -348,6 +353,7 @@ struct DraftEditor: View {
 
   @Binding var text: String
   let editable: Bool
+  var copiesMarkdown = false
   let accessibilityLabel: String
 
   var body: some View {
@@ -366,7 +372,7 @@ struct DraftEditor: View {
     }
     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
     .clipShape(RoundedRectangle(cornerRadius: 6))
-    .overlay(alignment: .topTrailing) { DraftCopyButton(text: text).padding(6) }
+    .overlay(alignment: .topTrailing) { DraftCopyButton(text: text, plainOnly: copiesMarkdown).padding(6) }
   }
 }
 
