@@ -185,6 +185,19 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
     }
   }
 
+  @Test func setsTheRTFFonts() throws {
+    try withPasteboard { board in
+      DraftCopy.copy("Use `x`.", to: board)
+
+      let text = try #require(richText(board))
+      let fonts = (0..<text.length).compactMap {
+        (text.attribute(.font, at: $0, effectiveRange: nil) as? NSFont)?.familyName
+      }
+      #expect(fonts.contains("Helvetica Neue"))
+      #expect(fonts.contains("Menlo"))
+    }
+  }
+
   @Test func leavesNoMarkdownSyntaxInTheRTFText() {
     withPasteboard { board in
       DraftCopy.copy("**bold** and `code` and [a link](https://example.com/x)", to: board)
@@ -230,16 +243,6 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
       #expect(board.string(forType: .html) == nil)
       #expect(board.data(forType: .rtf) == nil)
     }
-  }
-
-  @Test(
-    arguments: [
-      ("https://github.com/PostHog/charts/pull/18303#discussion_r1001", true),
-      (nil, false),
-    ] as [(String?, Bool)])
-  func aReplyToAGitHubCommentCopiesItsMarkdown(_ replyTo: String?, _ plain: Bool) {
-    let draft = InboxDraft(TriageDraft(label: nil, text: "Use `x`.", replyTo: replyTo), number: 1)
-    #expect(DraftView.copiesPlain(draft) == plain)
   }
 
   /// A reply pastes into GitHub, so its button copies the source and no HTML. Another draft copies rich text.

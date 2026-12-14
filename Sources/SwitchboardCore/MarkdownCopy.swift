@@ -22,14 +22,14 @@ public enum MarkdownCopy {
   }
 
   /// A quote's source keeps an alert's `[!KIND]` line, and the parser reads that line as an alert only inside a
-  /// quote. The source is parsed again inside a quote to find the alert.
+  /// quote. The source is parsed inside a quote to find the alert.
   private static func parse(_ markdown: String, quote: Bool) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
-    let blocks = MarkdownBlock.parse(markdown)
-    guard quote else { return (nil, blocks) }
-    let quoted = markdown.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
-    let parsed = MarkdownBlock.parse(quoted.joined(separator: "\n"))
-    guard parsed.count == 1, case .quote(let body, let alert?, _) = parsed[0] else { return (nil, blocks) }
-    return (alert, body)
+    if quote {
+      let quoted = markdown.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
+      let parsed = MarkdownBlock.parse(quoted.joined(separator: "\n"))
+      if parsed.count == 1, case .quote(let body, let alert?, _) = parsed[0] { return (alert, body) }
+    }
+    return (nil, MarkdownBlock.parse(markdown))
   }
 
   // MARK: HTML
