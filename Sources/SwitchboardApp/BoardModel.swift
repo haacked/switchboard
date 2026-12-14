@@ -2412,4 +2412,30 @@ struct AccountSwitch: Identifiable {
   var switches: Bool
   var id: String { folder }
   var name: String { Account.name(ofFolder: folder) }
+  var title: String { switches ? "Switch to \(name)?" : "Move sessions to \(name)?" }
+  /// Whether confirming can move sessions.
+  var moves: Bool { !plan.moved.isEmpty }
+
+  /// The names of the sessions that stay on their account for one reason.
+  struct StayGroup: Identifiable, Equatable {
+    var reason: String
+    var names: [String]
+    var id: String { reason }
+    /// The reason as a sentence. sbd writes a reason as a clause without a capital or a final period.
+    var sentence: String { reason.prefix(1).uppercased() + reason.dropFirst() + (reason.hasSuffix(".") ? "" : ".") }
+  }
+
+  /// The sessions that stay on their account, one group for each reason, in the order that the plan first gives
+  /// each reason. A reason names its project and account, so sessions of different projects fall in separate groups.
+  var stays: [StayGroup] {
+    var groups: [StayGroup] = []
+    for blocked in plan.blocked {
+      if let i = groups.firstIndex(where: { $0.reason == blocked.reason }) {
+        groups[i].names.append(blocked.name)
+      } else {
+        groups.append(StayGroup(reason: blocked.reason, names: [blocked.name]))
+      }
+    }
+    return groups
+  }
 }
