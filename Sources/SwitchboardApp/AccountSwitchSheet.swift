@@ -55,17 +55,16 @@ private struct StayGroupView: View {
   let group: AccountSwitch.StayGroup
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(verbatim: group.sentence).textSelection(.enabled)
-      if group.names.count == 1 {
-        Text(verbatim: group.names[0]).foregroundStyle(.secondary).textSelection(.enabled)
-      } else {
-        DisclosureGroup("\(group.names.count) sessions") {
-          Text(verbatim: englishList(group.names))
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+    if group.names.count == 1 {
+      Text(verbatim: group.summary).textSelection(.enabled)
+    } else {
+      DisclosureGroup {
+        Text(verbatim: englishList(group.names))
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      } label: {
+        Text(verbatim: group.summary)
       }
     }
   }

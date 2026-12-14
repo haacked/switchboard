@@ -452,17 +452,23 @@ final class OpLog: Sendable {
         == "Move sessions to \(name)?")
   }
 
-  @Test func aReasonReadsAsASentence() {
+  @Test func aGroupOfOneNamesTheSessionBeforeItsReason() {
     #expect(
-      AccountSwitch.StayGroup(reason: Self.running, names: []).sentence == "Its claude is running. Stop it first.")
-    #expect(AccountSwitch.StayGroup(reason: "Done.", names: []).sentence == "Done.")
+      AccountSwitch.StayGroup(reason: Self.running, names: ["api-fix"]).summary
+        == "api-fix: its claude is running. Stop it first.")
   }
 
-  @Test func aReasonThatStartsWithAnIdentifierKeepsItsCase() {
+  @Test func aLargerGroupCountsItsSessionsBeforeTheReason() {
     #expect(
-      AccountSwitch.StayGroup(reason: "a1b2c3 is being deleted", names: []).sentence == "a1b2c3 is being deleted.")
+      AccountSwitch.StayGroup(reason: Self.running, names: ["a", "b", "c"]).summary
+        == "3 sessions: its claude is running. Stop it first.")
+  }
+
+  @Test func theReasonKeepsItsCaseAndGetsOnePeriod() {
     #expect(
-      AccountSwitch.StayGroup(reason: "work is a Codex account", names: []).sentence == "work is a Codex account.")
+      AccountSwitch.StayGroup(reason: "work is a Codex account", names: ["a"]).summary
+        == "a: work is a Codex account.")
+    #expect(AccountSwitch.StayGroup(reason: "Done.", names: ["a"]).summary == "a: Done.")
   }
 
   @Test func aChangeMovesOnlyWhenThePlanMovesASession() {

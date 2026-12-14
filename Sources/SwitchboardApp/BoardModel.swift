@@ -2421,15 +2421,12 @@ struct AccountSwitch: Identifiable {
     var reason: String
     var names: [String]
     var id: String { reason }
-    /// The reason as a sentence. sbd writes a reason as a clause without a final period. Most reasons start with a
-    /// lowercase word. Some start with a session id or an account name, which keeps its case.
-    var sentence: String {
-      let lead = reason.prefix { $0 != " " }
-      return Wait.sentence(Self.lowercaseLeads.contains(String(lead)) ? Triage.capitalized(reason) : reason)
+    /// The session's name, or the count of sessions, then the reason. sbd writes a reason as a clause that can start
+    /// with a lowercase word or an identifier. The reason follows a colon and keeps its case.
+    var summary: String {
+      let label = names.count == 1 ? names[0] : "\(names.count) sessions"
+      return "\(label): \(Wait.sentence(reason))"
     }
-
-    /// The lowercase English words that start sbd's move refusals.
-    private static let lowercaseLeads: Set<String> = ["a", "it", "its", "no", "the"]
   }
 
   /// The sessions that stay on their account, one group for each reason, in the order that the plan first gives
