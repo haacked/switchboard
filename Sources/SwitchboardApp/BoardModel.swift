@@ -173,7 +173,7 @@ final class BoardModel: ObservableObject {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
       || loopEditor != nil
-      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil
+      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
     newSession = NewSessionRequest(group: group, parent: parent)

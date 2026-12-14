@@ -398,6 +398,19 @@ final class OpLog: Sendable {
 
     #expect(model.activeAccountChoices.map(\.folder) == ["/a", "/b"])
   }
+
+  /// A sheet does not block the menu bar, so the menu commands that open a sheet check `presentingSheet`.
+  @Test(arguments: [true, false])
+  func theAccountSwitchSheetCountsAsASheet(switches: Bool) throws {
+    let model = offlineModel()
+    try #require(!model.presentingSheet)
+
+    model.switchingAccount = AccountSwitch(folder: "/a", plan: plan, switches: switches)
+    #expect(model.presentingSheet)
+
+    model.switchingAccount = nil
+    #expect(!model.presentingSheet)
+  }
 }
 
 @Suite struct AccountSwitchStays {
