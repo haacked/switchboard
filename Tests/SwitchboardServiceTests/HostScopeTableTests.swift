@@ -117,6 +117,7 @@ enum PlannedScope {
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
+    "profile", "stats",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and

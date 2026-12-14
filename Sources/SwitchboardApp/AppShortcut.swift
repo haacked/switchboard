@@ -38,7 +38,7 @@ enum ShortcutKind: Equatable {
 enum AppShortcut: CaseIterable, Identifiable {
   // Navigation
   case showInbox, showBoard, showIssues, showLoops, showSelfDriving, filterSessions
-  case back, forward, showRecentPlaces, nextNeedingYou, nextSession, previousSession
+  case back, forward, showRecentPlaces, nextNeedingYou, nextSession, previousSession, nextInboxItem, previousInboxItem
   case searchSessions, quickAsk, focusList, keyboardShortcuts
   case listNext, listPrevious, listOpen
   case searchResultMove, searchResultOpen, searchClose
@@ -74,8 +74,8 @@ enum AppShortcut: CaseIterable, Identifiable {
   var area: ShortcutArea {
     switch self {
     case .showInbox, .showBoard, .showIssues, .showLoops, .showSelfDriving, .filterSessions, .back, .forward,
-      .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .searchSessions, .quickAsk, .focusList,
-      .keyboardShortcuts,
+      .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
+      .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose:
       .navigation
     case .newSession, .newSessionInGroup, .newConversation, .importSessions, .openManager, .openOperatorTranscript,
@@ -107,6 +107,8 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .nextNeedingYou: "Next session that needs you"
     case .nextSession: "Next session"
     case .previousSession: "Previous session"
+    case .nextInboxItem: "Next Inbox session"
+    case .previousInboxItem: "Previous Inbox session"
     case .searchSessions: "Search sessions"
     case .quickAsk: "Ask Switchboard"
     case .focusList: "Move focus to the list"
@@ -173,6 +175,8 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .nextNeedingYou: ["Next Needing You"]
     case .nextSession: ["Next Session"]
     case .previousSession: ["Previous Session"]
+    case .nextInboxItem: ["Next Inbox Item"]
+    case .previousInboxItem: ["Previous Inbox Item"]
     case .searchSessions: ["Search Sessions…"]
     case .quickAsk: ["Ask Switchboard…"]
     case .focusList: ["Move Focus to List"]
@@ -212,6 +216,8 @@ enum AppShortcut: CaseIterable, Identifiable {
     // event, so these store the shifted characters, as Safari's Show Next Tab does.
     case .nextSession: [Self.command("}")]
     case .previousSession: [Self.command("{")]
+    case .nextInboxItem: [Self.command("]", .option)]
+    case .previousInboxItem: [Self.command("[", .option)]
     case .searchSessions: [Self.command("k")]
     case .quickAsk: [Self.command("k", .shift)]
     case .focusList: [Self.command("l")]

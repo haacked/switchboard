@@ -84,6 +84,10 @@ struct SwitchboardApp: App {
             .shortcut(.nextSession)
           Button("Previous Session") { model.track(.previousSession) { model.selectAdjacentSession(by: -1) } }
             .shortcut(.previousSession)
+          Button("Next Inbox Item") { model.track(.nextInboxItem) { model.selectAdjacentInboxItem(by: 1) } }
+            .shortcut(.nextInboxItem)
+          Button("Previous Inbox Item") { model.track(.previousInboxItem) { model.selectAdjacentInboxItem(by: -1) } }
+            .shortcut(.previousInboxItem)
         }
         .disabled(model.presentingSheet)
         Divider()

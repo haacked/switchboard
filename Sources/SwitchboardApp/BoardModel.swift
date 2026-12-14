@@ -104,6 +104,7 @@ final class BoardModel: ObservableObject {
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
+  let you = YouStore()
   /// Why sbd can't be reached, or nil while it answers.
   @Published var unreachable: String?
   /// The last failed action, shown until the next one succeeds.
@@ -172,7 +173,7 @@ final class BoardModel: ObservableObject {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
       || loopEditor != nil
-      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil
+      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
     newSession = NewSessionRequest(group: group, parent: parent)
@@ -468,6 +469,7 @@ final class BoardModel: ObservableObject {
   /// A move of one session to another account that waits for the user to confirm it.
   @Published var confirmingAccountMove: SessionAccountMove?
   @Published var showingAccounts = false
+  @Published var showingYou = false
   /// The sessions that could move to the active account, read when the
   /// account menu opens.
   @Published var movable: AccountMove?
@@ -516,6 +518,10 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
+  /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
+  let youWork = DispatchQueue(label: "switchboard.you")
+  /// The profile's reads and saves. sbd answers them at once, so they don't wait behind a stats read on `youWork`.
+  let profileWork = DispatchQueue(label: "switchboard.you.profile")
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
@@ -2406,4 +2412,34 @@ struct AccountSwitch: Identifiable {
   var switches: Bool
   var id: String { folder }
   var name: String { Account.name(ofFolder: folder) }
+  var title: String { switches ? "Switch to \(name)?" : "Move sessions to \(name)?" }
+  /// Whether confirming can move sessions.
+  var moves: Bool { !plan.moved.isEmpty }
+
+  /// The names of the sessions that stay on their account for one reason.
+  struct StayGroup: Identifiable, Equatable {
+    var reason: String
+    var names: [String]
+    var id: String { reason }
+    /// The session's name, or the count of sessions, then the reason. sbd writes a reason as a clause that can start
+    /// with a lowercase word or an identifier. The reason follows a colon and keeps its case.
+    var summary: String {
+      let label = names.count == 1 ? names[0] : "\(names.count) sessions"
+      return "\(label): \(Wait.sentence(reason))"
+    }
+  }
+
+  /// The sessions that stay on their account, one group for each reason, in the order that the plan first gives
+  /// each reason. A reason names its project and account, so sessions of different projects fall in separate groups.
+  var stays: [StayGroup] {
+    var groups: [StayGroup] = []
+    for blocked in plan.blocked {
+      if let i = groups.firstIndex(where: { $0.reason == blocked.reason }) {
+        groups[i].names.append(blocked.name)
+      } else {
+        groups.append(StayGroup(reason: blocked.reason, names: [blocked.name]))
+      }
+    }
+    return groups
+  }
 }
