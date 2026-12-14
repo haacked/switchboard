@@ -1,8 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Asks to switch the account for new sessions, or to move sessions to the active account. The text scrolls inside a
-/// fixed height, so the buttons stay on screen however many sessions stay on their account.
+/// Asks to switch the account for new sessions, or to move sessions to the active account. The text scrolls once it
+/// is taller than 360 pt, so the buttons stay on screen however many sessions stay on their account.
 struct AccountSwitchSheet: View {
   @EnvironmentObject var model: BoardModel
   let change: AccountSwitch
@@ -28,11 +28,8 @@ struct AccountSwitchSheet: View {
         Spacer()
         Button("Cancel", role: .cancel) { model.switchingAccount = nil }
           .keyboardShortcut(.cancelAction)
-        // The first button that confirms takes Return, the way the first button of a system dialog does.
-        if change.switches {
-          Button("New Sessions Only") { model.confirmAccountSwitch(change, move: false) }
-            .keyboardShortcut(.defaultAction)
-        }
+        // The button that takes Return sits last, at the trailing edge, where macOS puts a dialog's default button.
+        // When the change switches, that button is New Sessions Only, so a habitual click moves no session.
         if change.moves {
           let n = change.plan.moved.count
           let s = n == 1 ? "" : "s"
@@ -40,6 +37,10 @@ struct AccountSwitchSheet: View {
             model.confirmAccountSwitch(change, move: true)
           }
           .keyboardShortcut(change.switches ? nil : .defaultAction)
+        }
+        if change.switches {
+          Button("New Sessions Only") { model.confirmAccountSwitch(change, move: false) }
+            .keyboardShortcut(.defaultAction)
         }
       }
     }

@@ -432,7 +432,7 @@ final class OpLog: Sendable {
       ])
   }
 
-  @Test func projectsWithDifferentAccountsFallInSeparateGroups() {
+  @Test func sessionsOfDifferentProjectsFallInSeparateGroups() {
     let other = Self.project.replacingOccurrences(of: "project api", with: "project web")
     let stays = change([("a", Self.project), ("b", other)]).stays
 
@@ -456,6 +456,13 @@ final class OpLog: Sendable {
     #expect(
       AccountSwitch.StayGroup(reason: Self.running, names: []).sentence == "Its claude is running. Stop it first.")
     #expect(AccountSwitch.StayGroup(reason: "Done.", names: []).sentence == "Done.")
+  }
+
+  @Test func aReasonThatStartsWithAnIdentifierKeepsItsCase() {
+    #expect(
+      AccountSwitch.StayGroup(reason: "a1b2c3 is being deleted", names: []).sentence == "a1b2c3 is being deleted.")
+    #expect(
+      AccountSwitch.StayGroup(reason: "work is a Codex account", names: []).sentence == "work is a Codex account.")
   }
 
   @Test func aChangeMovesOnlyWhenThePlanMovesASession() {
