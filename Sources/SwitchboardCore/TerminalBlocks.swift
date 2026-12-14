@@ -190,12 +190,21 @@ public enum TerminalBlocks {
 
   /// The rich copy of a screen quote whose transcript matches are `matches`, or nil when the screen's text is the
   /// copy. Nothing on the screen says which match the quote shows, so the copy is rich only when every match has
-  /// the same parsed blocks and alert, and those hold text.
+  /// parsed blocks that write the same HTML and plain text, and that text is not empty.
   private static func richCopy(_ matches: [SourceBlock]) -> TerminalBlock.Copy? {
-    guard let first = matches.first, let blocks = first.blocks,
-      matches.allSatisfy({ $0.blocks == blocks && $0.alert == first.alert }),
-      !MarkdownCopy.plainText(.quote(blocks, alert: first.alert)).isEmpty
-    else { return nil }
+    guard let first = matches.first, let blocks = first.blocks else { return nil }
+    let source = MarkdownCopy.Source.quote(blocks, alert: first.alert)
+    let html = MarkdownCopy.html(source)
+    let plain = MarkdownCopy.plainText(source)
+    // String equality calls two link destinations equal when their percent-encoded URLs differ, so the copies are
+    // compared by Unicode scalars.
+    let agree = matches.dropFirst().allSatisfy { match in
+      guard let blocks = match.blocks else { return false }
+      let other = MarkdownCopy.Source.quote(blocks, alert: match.alert)
+      return MarkdownCopy.html(other).unicodeScalars.elementsEqual(html.unicodeScalars)
+        && MarkdownCopy.plainText(other).unicodeScalars.elementsEqual(plain.unicodeScalars)
+    }
+    guard agree, !plain.isEmpty else { return nil }
     return .quote(blocks, alert: first.alert)
   }
 

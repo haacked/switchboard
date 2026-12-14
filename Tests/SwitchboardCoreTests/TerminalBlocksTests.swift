@@ -255,6 +255,54 @@ private let exampleRows =
     }
   }
 
+  /// The limit can fall on a quote inside the quote, which then reads its HTML as text.
+  @Test(arguments: 24...36)
+  func aQuoteWhoseInnerQuoteMeetsTheDepthLimitNeverCopiesWithoutItsHTML(_ containers: Int) {
+    let markdown = String(repeating: "<details>", count: containers) + "\n\n> Start\n>\n> > <div>Ready</div>"
+    let rows = ["  \(Screen.bar) Start", "  \(Screen.bar)", "  \(Screen.bar) \(Screen.bar) <div>Ready</div>"]
+
+    let copies = TerminalBlocks.find(rows: rows, messages: [markdown]).map(\.copy)
+
+    #expect(copies.count == 1)
+    for copy in copies {
+      let text: String
+      switch copy {
+      case .text(let screen): text = screen
+      case .quote(let blocks, let alert): text = MarkdownCopy.plainText(.quote(blocks, alert: alert))
+      }
+      #expect(text.contains("Start") && text.contains("Ready"))
+    }
+  }
+
+  /// The limit can fall on a `<details>` tag inside the quote, which then reads its summary and body as one line.
+  @Test(arguments: 24...36)
+  func aQuoteWhoseDetailsTagMeetsTheDepthLimitNeverCopiesItsSummaryJoinedToItsBody(_ containers: Int) {
+    let markdown =
+      String(repeating: "<details>", count: containers) + "\n\n> <details><summary>Title</summary>Body</details>"
+    let rows = [Screen.quote("<details><summary>Title</summary>Body</details>")]
+
+    let copies = TerminalBlocks.find(rows: rows, messages: [markdown]).map(\.copy)
+
+    #expect(copies.count == 1)
+    for copy in copies {
+      if case .quote(let blocks, let alert) = copy {
+        #expect(MarkdownCopy.plainText(.quote(blocks, alert: alert)) == "Title\nBody")
+      }
+    }
+  }
+
+  /// String equality calls `é` as one scalar and `e` with a combining accent equal, though their URLs differ.
+  @Test(arguments: [
+    ["> Read [doc](https://example.org/\u{E9})", "> Read [doc](https://example.org/e\u{301})"],
+    ["> Read [doc](https://example.org/e\u{301})", "> Read [doc](https://example.org/\u{E9})"],
+    ["> Read [doc](https://example.org/\u{E9})\n\n> Read [doc](https://example.org/e\u{301})"],
+  ])
+  func quotesWhoseLinksDifferOnlyInUnicodeFormCopyTheScreenText(_ messages: [String]) {
+    let copies = TerminalBlocks.find(rows: [Screen.quote("Read doc")], messages: messages).map(\.copy)
+
+    #expect(copies == [.text("Read doc")])
+  }
+
   @Test func sourceBlocksRemovesOnlyOneLevelOfQuoteMarker() {
     #expect(
       sourceBlocks(in: "> outer\n> > inner") == [SourceBlock(kind: .quote, text: "outer\n> inner")])

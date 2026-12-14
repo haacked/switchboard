@@ -211,6 +211,7 @@ public enum MarkdownBlock: Equatable, Sendable {
         if let block = block(node, depth: builder.depth, lines: lines, sources: sources) { builder.append(block) }
       }
     }
+    if builder.skippedDetails, let sources { sources.flattened = true }
     var blocks = builder.finish()
     if !footnotes.isEmpty { blocks.append(.footnotes(footnotes)) }
     return blocks
@@ -272,6 +273,8 @@ public enum MarkdownBlock: Equatable, Sendable {
       // are part of the quote, so they are not source blocks.
       let inside = sources.map { _ in Sources() }
       let blocks = blocks(of: node, depth: depth + 1, lines: lines, sources: inside)
+      // A quote that holds a flattened quote is flattened too.
+      if inside?.flattened == true { sources?.flattened = true }
       let source = quoteSource(node, lines: lines)
       // GitHub reads an alert only at the top level of the document.
       let topLevel = cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT
@@ -562,6 +565,8 @@ private struct BlockBuilder {
   private var frames = [Frame()]
   /// The `<details>` tags that went past the depth limit and opened no frame.
   private var skipped = 0
+  /// Whether a `<details>` tag went past the depth limit, which reads its summary and body as one paragraph.
+  private(set) var skippedDetails = false
   private let base: Int
 
   init(depth: Int) { base = depth }
@@ -596,6 +601,7 @@ private struct BlockBuilder {
           frames.append(Frame(open: tag.attributes["open"] != nil))
         } else {
           skipped += 1
+          skippedDetails = true
         }
       case ("details", true):
         flush()
