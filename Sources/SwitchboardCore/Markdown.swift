@@ -149,6 +149,8 @@ public enum MarkdownBlock: Equatable, Sendable {
   /// Collects the quotes and code blocks that a parse reads, for `sourceBlocks`.
   private final class Sources {
     var found: [SourceBlock] = []
+    /// Whether the parse read a container past the depth limit as text.
+    var flattened = false
   }
 
   /// Parses `markdown` and passes the document to `body`, or returns nil when cmark-gfm fails.
@@ -188,7 +190,10 @@ public enum MarkdownBlock: Equatable, Sendable {
     of parent: Node, depth: Int, lines: [Substring], sources: Sources?
   ) -> [MarkdownBlock] {
     guard depth <= maxDepth else {
-      if let sources { collect(under: parent, lines: lines, into: sources) }
+      if let sources {
+        sources.flattened = true
+        collect(under: parent, lines: lines, into: sources)
+      }
       return flattened(parent)
     }
     var builder = BlockBuilder(depth: depth)
@@ -218,7 +223,7 @@ public enum MarkdownBlock: Equatable, Sendable {
   }
 
   /// Adds the code blocks and outermost quotes under a container past the depth limit. Claude Code draws them at
-  /// any depth. The walk uses cmark's iterator, so it needs no recursion.
+  /// any depth. Such a quote has no parsed blocks. The walk uses cmark's iterator, so it needs no recursion.
   private static func collect(under parent: Node, lines: [Substring], into sources: Sources) {
     guard let iterator = cmark_iter_new(parent) else { return }
     defer { cmark_iter_free(iterator) }
@@ -232,7 +237,7 @@ public enum MarkdownBlock: Equatable, Sendable {
       } else if quote == nil, kind(node) == "block_quote" {
         quote = node
         if let source = quoteSource(node, lines: lines) {
-          sources.found.append(SourceBlock(kind: .quote, text: source, topLevel: false, blocks: flattened(node)))
+          sources.found.append(SourceBlock(kind: .quote, text: source))
         }
       }
     }
@@ -263,7 +268,10 @@ public enum MarkdownBlock: Equatable, Sendable {
       sources?.found.append(SourceBlock(kind: .code, text: text))
       return .code(language: info, text: text)
     case "block_quote":
-      let blocks = blocks(of: node, depth: depth + 1, lines: lines, sources: nil)
+      // The quote's own collector finds a container inside the quote that is past the depth limit. Its blocks
+      // are part of the quote, so they are not source blocks.
+      let inside = sources.map { _ in Sources() }
+      let blocks = blocks(of: node, depth: depth + 1, lines: lines, sources: inside)
       let source = quoteSource(node, lines: lines)
       // GitHub reads an alert only at the top level of the document.
       let topLevel = cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT
@@ -272,7 +280,7 @@ public enum MarkdownBlock: Equatable, Sendable {
         ? quote(alerting: blocks, source: source ?? "") : .quote(blocks, source: source ?? "")
       if let source, case .quote(let blocks, let alert, _) = parsed {
         sources?.found.append(
-          SourceBlock(kind: .quote, text: source, topLevel: topLevel, blocks: blocks, alert: alert))
+          SourceBlock(kind: .quote, text: source, blocks: inside?.flattened == true ? nil : blocks, alert: alert))
       }
       return parsed
     case "thematic_break":

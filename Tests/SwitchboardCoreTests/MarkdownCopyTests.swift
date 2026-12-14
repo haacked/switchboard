@@ -21,7 +21,7 @@ private func reference(_ owner: String, _ repo: String, _ number: Int) -> String
 /// The first quote of `markdown` that no other quote encloses, as a quote's copy button copies it.
 private func firstQuote(_ markdown: String) throws -> MarkdownCopy.Source {
   let quote = try #require(MarkdownBlock.sourceBlocks(in: markdown).first { $0.kind == .quote })
-  return .quote(quote.blocks, alert: quote.alert)
+  return .quote(try #require(quote.blocks), alert: quote.alert)
 }
 
 private func count(of fragment: String, in text: String) -> Int {

@@ -6,22 +6,20 @@ public struct SourceBlock: Equatable, Sendable {
   public var kind: Kind
   /// A code block's content, or a quote's Markdown without one level of `>`.
   public var text: String
-  /// Whether a quote sits at the top level of its message. Claude Code draws the bar of such a quote at the
-  /// message's margin.
-  public var topLevel = true
-  /// A quote's blocks and alert, as `MarkdownBlock.parse` reads them in the message.
-  public var blocks: [MarkdownBlock] = []
+  /// A quote's blocks and alert, as `MarkdownBlock.parse` reads them in the message. `blocks` is nil for a code
+  /// block, and for a quote that the parser's depth limit turns into text in whole or in part.
+  public var blocks: [MarkdownBlock]?
   public var alert: MarkdownBlock.AlertKind?
 }
 
 /// A block quote or code block that Claude Code drew on the terminal screen.
 public struct TerminalBlock: Equatable, Sendable {
   public enum Copy: Equatable, Sendable {
-    /// A code block's content, or the screen's text of a quote with no transcript match. It copies exactly.
-    /// Claude Code has already rendered the screen's text, so parsing it as Markdown would drop characters such
-    /// as `__`.
+    /// A code block's content, or the screen's text of a quote that no one transcript parse stands for. It copies
+    /// exactly. Claude Code has already rendered the screen's text, so parsing it as Markdown would drop
+    /// characters such as `__`.
     case text(String)
-    /// The transcript quote that a screen quote shows, which copies as rich text.
+    /// The blocks and alert that every transcript quote with the screen quote's text has. They copy as rich text.
     case quote([MarkdownBlock], alert: MarkdownBlock.AlertKind?)
   }
 
@@ -68,9 +66,6 @@ public enum TerminalBlocks {
   /// A visible part of a block at the screen's edge has at least this many compared characters.
   static let minimumPartial = 12
 
-  /// The column where Claude Code starts a message's text, and the bar of a quote at the message's top level.
-  static let margin = 2
-
   /// The blocks on the screen, ordered by their first row. `messages` are assistant message texts, newest first.
   static func find(rows: [String], messages: [String]) -> [TerminalBlock] {
     find(rows: rows, sources: BlockSources(messages: messages))
@@ -86,12 +81,9 @@ public enum TerminalBlocks {
       let quoteRows = Array(rows[run])
       let key = quoteKey(quoteRows.map(afterBar).joined(separator: " "))
       guard !key.isEmpty else { continue }
-      let quote = matchQuote(
-        key, run: run, lastRow: rows.count - 1, topLevel: barColumn(quoteRows[0]) == margin, quotes: sources.quotes)
+      let matches = matchQuote(key, run: run, lastRow: rows.count - 1, quotes: sources.quotes)
       found.append(
-        TerminalBlock(
-          kind: .quote, rows: run,
-          copy: quote.map { .quote($0.blocks, alert: $0.alert) } ?? .text(screenQuoteText(quoteRows))))
+        TerminalBlock(kind: .quote, rows: run, copy: richCopy(matches) ?? .text(screenQuoteText(quoteRows))))
       for row in run { taken[row] = true }
     }
 
@@ -108,7 +100,7 @@ public enum TerminalBlocks {
     return found.sorted { $0.rows.lowerBound < $1.rows.lowerBound }
   }
 
-  /// The copy text of a screen quote with no transcript match. `rows` are the quote's rows as the screen shows them.
+  /// The copy text of a screen quote that has no rich copy. `rows` are the quote's rows as the screen shows them.
   static func screenQuoteText(_ rows: [String]) -> String {
     var paragraphs: [String] = []
     var current: String?
@@ -183,20 +175,28 @@ public enum TerminalBlocks {
     return String(linkless.lowercased().filter { $0.isLetter || $0.isNumber })
   }
 
-  /// The transcript quote that the screen quote shows. A whole match in any message wins over a part cut by the
+  /// Every transcript quote that the screen quote can show. Whole matches in any message win over parts cut by the
   /// screen's edge. Several quotes can match, because the key leaves out a quote's markup and its place in the
-  /// message. `topLevel` says whether the screen quote's bar is at the margin, and the first match at the same
-  /// level wins. The first match wins when none is at that level.
+  /// message.
   private static func matchQuote(
-    _ key: String, run: ClosedRange<Int>, lastRow: Int, topLevel: Bool, quotes: [BlockSources.Keyed]
-  ) -> SourceBlock? {
-    var matches = quotes.filter { $0.key == key }
-    if matches.isEmpty, key.count >= minimumPartial {
-      matches = quotes.filter { quote in
-        (run.lowerBound == 0 && quote.key.hasSuffix(key)) || (run.upperBound == lastRow && quote.key.hasPrefix(key))
-      }
-    }
-    return (matches.first { $0.block.topLevel == topLevel } ?? matches.first)?.block
+    _ key: String, run: ClosedRange<Int>, lastRow: Int, quotes: [BlockSources.Keyed]
+  ) -> [SourceBlock] {
+    let whole = quotes.filter { $0.key == key }
+    guard whole.isEmpty, key.count >= minimumPartial else { return whole.map(\.block) }
+    return quotes.filter { quote in
+      (run.lowerBound == 0 && quote.key.hasSuffix(key)) || (run.upperBound == lastRow && quote.key.hasPrefix(key))
+    }.map(\.block)
+  }
+
+  /// The rich copy of a screen quote whose transcript matches are `matches`, or nil when the screen's text is the
+  /// copy. Nothing on the screen says which match the quote shows, so the copy is rich only when every match has
+  /// the same parsed blocks and alert, and those hold text.
+  private static func richCopy(_ matches: [SourceBlock]) -> TerminalBlock.Copy? {
+    guard let first = matches.first, let blocks = first.blocks,
+      matches.allSatisfy({ $0.blocks == blocks && $0.alert == first.alert }),
+      !MarkdownCopy.plainText(.quote(blocks, alert: first.alert)).isEmpty
+    else { return nil }
+    return .quote(blocks, alert: first.alert)
   }
 
   /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
