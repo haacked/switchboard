@@ -7,14 +7,29 @@ import Foundation
 public enum MarkdownCopy {
   /// The draft as a full HTML page. An image becomes a link to its source, so importing the page never loads a
   /// remote resource. An owner/repo#N reference links to its issue or pull request, as the view links it.
-  public static func html(_ markdown: String) -> String {
-    let body = MarkdownBlock.parse(markdown).map(html).joined()
+  /// `quote` marks the source of a quote, which shows an alert's title as the view draws it.
+  public static func html(_ markdown: String, quote: Bool = false) -> String {
+    let (alert, blocks) = parse(markdown, quote: quote)
+    let body = html(title: alert) + blocks.map(html).joined()
     return #"<html><head><meta charset="utf-8"></head><body>"# + "\n" + body + "</body></html>"
   }
 
   /// The draft without Markdown syntax. A link or image whose text is not its URL becomes `text (url)`.
-  public static func plainText(_ markdown: String) -> String {
-    plainText(MarkdownBlock.parse(markdown))
+  /// `quote` marks the source of a quote, which shows an alert's title as the view draws it.
+  public static func plainText(_ markdown: String, quote: Bool = false) -> String {
+    let (alert, blocks) = parse(markdown, quote: quote)
+    return plainText(blocks, alert: alert)
+  }
+
+  /// A quote's source keeps an alert's `[!KIND]` line, and the parser reads that line as an alert only inside a
+  /// quote. The source is parsed again inside a quote to find the alert.
+  private static func parse(_ markdown: String, quote: Bool) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
+    let blocks = MarkdownBlock.parse(markdown)
+    guard quote else { return (nil, blocks) }
+    let quoted = markdown.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
+    let parsed = MarkdownBlock.parse(quoted.joined(separator: "\n"))
+    guard parsed.count == 1, case .quote(let body, let alert?, _) = parsed[0] else { return (nil, blocks) }
+    return (alert, body)
   }
 
   // MARK: HTML
@@ -34,8 +49,7 @@ public enum MarkdownCopy {
     case .code(_, let text):
       return "<pre><code>\(escaped(text))</code></pre>\n"
     case .quote(let blocks, let alert, _):
-      let title = alert.map { "<p><strong>\($0.title)</strong></p>\n" } ?? ""
-      return "<blockquote>\n" + title + blocks.map(html).joined() + "</blockquote>\n"
+      return "<blockquote>\n" + html(title: alert) + blocks.map(html).joined() + "</blockquote>\n"
     case .table(let header, let alignments, let rows):
       func row(_ cells: [MarkdownText], _ tag: String) -> String {
         let cells = zip(cells, alignments).map { cell, alignment in
@@ -57,6 +71,10 @@ public enum MarkdownCopy {
     case .footnotes(let notes):
       return "<hr>\n<ol>\n" + notes.map { "<li>\(html(item: $0.blocks))</li>\n" }.joined() + "</ol>\n"
     }
+  }
+
+  private static func html(title alert: MarkdownBlock.AlertKind?) -> String {
+    alert.map { "<p><strong>\($0.title)</strong></p>\n" } ?? ""
   }
 
   /// A list item's or footnote's blocks. A first paragraph shows as text, so a tight list keeps one line per item.
@@ -83,7 +101,7 @@ public enum MarkdownCopy {
           return html(run, after: previous)
         }.joined()
       }
-      guard let target = target.flatMap(safe) else { return content }
+      guard let target = target.flatMap(href(for:)) else { return content }
       return #"<a href="\#(escaped(target))">\#(content)</a>"#
     }.joined()
   }
@@ -121,6 +139,10 @@ public enum MarkdownCopy {
     blocks.map(plainText).filter { !$0.isEmpty }.joined(separator: "\n\n")
   }
 
+  private static func plainText(_ blocks: [MarkdownBlock], alert: MarkdownBlock.AlertKind?) -> String {
+    ([alert?.title].compactMap { $0 } + [plainText(blocks)]).joined(separator: "\n")
+  }
+
   private static func plainText(_ block: MarkdownBlock) -> String {
     switch block {
     case .heading(_, let text), .paragraph(let text):
@@ -135,7 +157,7 @@ public enum MarkdownCopy {
     case .code(_, let text):
       return text
     case .quote(let blocks, let alert, _):
-      return ([alert?.title].compactMap { $0 } + [plainText(blocks)]).joined(separator: "\n")
+      return plainText(blocks, alert: alert)
     case .table(let header, _, let rows):
       return ([header] + rows).map { $0.map(plainText).joined(separator: "\t") }.joined(separator: "\n")
     case .rule:
@@ -209,7 +231,7 @@ public enum MarkdownCopy {
   /// The URL that the view opens for the destination, when a paste may link to it: an http, https, or mailto URL,
   /// or a link to a session. `URL(string:)` percent-encodes a character that no URL may hold, such as a trailing
   /// space, which an HTML reader would drop.
-  private static func safe(_ destination: String) -> String? {
+  private static func href(for destination: String) -> String? {
     guard let url = URL(string: destination) else { return nil }
     let web = url.scheme.map { ["http", "https", "mailto"].contains($0.lowercased()) } ?? false
     return web || SessionLink.target(from: url) != nil ? url.absoluteString : nil

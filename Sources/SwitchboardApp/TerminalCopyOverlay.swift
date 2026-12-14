@@ -218,7 +218,7 @@ final class TerminalCopyOverlay: NSResponder {
   @discardableResult
   static func copy(_ block: TerminalBlock, to pasteboard: NSPasteboard) -> Bool {
     if block.kind == .quote, block.isMarkdown {
-      DraftCopy.copy(block.copyText, to: pasteboard)
+      DraftCopy.copy(block.copyText, quote: true, to: pasteboard)
     } else {
       DraftCopy.copyPlain(block.copyText, to: pasteboard)
     }

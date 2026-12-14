@@ -65,6 +65,7 @@ private func count(of fragment: String, in text: String) -> Int {
     ("[x](https://example.org/a&#32;)", #"<p><a href="https://example.org/a%20">x</a></p>"#),
     ("[x](<https://example.org/a b>)", #"<p><a href="https://example.org/a%20b">x</a></p>"#),
     ("[x](mailto:me@example.org&#32;)", #"<p><a href="mailto:me@example.org%20">x</a></p>"#),
+    ("[x](HTTPS://example.org/a)", #"<p><a href="HTTPS://example.org/a">x</a></p>"#),
   ])
   func rendersLinksAsAnchors(_ markdown: String, _ expected: String) {
     #expect(body(markdown) == expected + "\n")
@@ -111,6 +112,16 @@ private func count(of fragment: String, in text: String) -> Int {
     #expect(
       body("> [!WARNING]\n> careful")
         == "<blockquote>\n<p><strong>Warning</strong></p>\n<p>careful</p>\n</blockquote>\n")
+  }
+
+  /// A quote's source keeps an alert's `[!KIND]` line. A copy of the quote shows the alert's title in its place.
+  @Test func rendersTheAlertTitleOfAQuoteSource() {
+    let html = MarkdownCopy.html("[!WARNING]\ncareful", quote: true)
+    #expect(html.contains("<body>\n<p><strong>Warning</strong></p>\n<p>careful</p>\n</body>"))
+  }
+
+  @Test func rendersAQuoteSourceWithoutAnAlertAsItsBlocks() {
+    #expect(MarkdownCopy.html("**hi**", quote: true) == MarkdownCopy.html("**hi**"))
   }
 
   @Test func rendersListsWithOneLinePerTightItem() {
@@ -285,6 +296,7 @@ private func count(of fragment: String, in text: String) -> Int {
     ("> quoted line\n>\n> second paragraph", "quoted line\n\nsecond paragraph"),
     ("> > inner", "inner"),
     ("> [!NOTE]\n> look", "Note\nlook"),
+    ("<details><summary>More</summary>\n\nhidden **text**\n\n</details>", "More\nhidden text"),
     ("## Title", "Title"),
     ("Line one\n\nLine two", "Line one\n\nLine two"),
     ("line one\nline two", "line one\nline two"),
@@ -351,6 +363,15 @@ private func count(of fragment: String, in text: String) -> Int {
     #expect(
       MarkdownCopy.plainText("- one\n- two\n  - nested\n\n3. three\n4. four\n\n- [x] done")
         == "- one\n- two\n  - nested\n\n3. three\n4. four\n\n- ☑ done")
+  }
+
+  @Test(arguments: [
+    ("[!WARNING]\ncareful", "Warning\ncareful"),
+    ("[!NOTE]\nlook\n\nmore", "Note\nlook\n\nmore"),
+    ("plain quote", "plain quote"),
+  ])
+  func showsTheAlertTitleOfAQuoteSource(_ source: String, _ expected: String) {
+    #expect(MarkdownCopy.plainText(source, quote: true) == expected)
   }
 
   @Test func separatesTableCellsWithTabs() {

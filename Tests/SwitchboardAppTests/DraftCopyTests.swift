@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
@@ -236,8 +237,27 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
       ("https://github.com/PostHog/charts/pull/18303#discussion_r1001", true),
       (nil, false),
     ] as [(String?, Bool)])
-  func aReplyToAGitHubCommentCopiesItsMarkdown(_ replyTo: String?, _ markdown: Bool) {
+  func aReplyToAGitHubCommentCopiesItsMarkdown(_ replyTo: String?, _ plain: Bool) {
     let draft = InboxDraft(TriageDraft(label: nil, text: "Use `x`.", replyTo: replyTo), number: 1)
-    #expect(DraftView.copiesMarkdown(draft) == markdown)
+    #expect(DraftView.copiesPlain(draft) == plain)
+  }
+
+  /// A reply pastes into GitHub, so its button copies the source and no HTML. Another draft copies rich text.
+  @Test(
+    arguments: [
+      ("https://github.com/PostHog/charts/pull/18303#discussion_r1001", "Use `x`.", false),
+      (nil, "Use x.", true),
+    ] as [(String?, String, Bool)])
+  func theDraftButtonCopiesRichTextUnlessTheDraftIsAReply(_ replyTo: String?, _ text: String, _ rich: Bool) throws {
+    try withPasteboard { board in
+      let draft = InboxDraft(TriageDraft(label: nil, text: "Use `x`.", replyTo: replyTo), number: 1)
+      let hosted = HostedView(DraftView(draft: draft).environment(\.copyPasteboard, board.name))
+      let button = try #require(hosted.elements.first { $0.role == "AXButton" && $0.label == "Copy draft" })
+
+      #expect(button.press())
+
+      #expect(board.string(forType: .string) == text)
+      #expect((board.string(forType: .html) != nil) == rich)
+    }
   }
 }
