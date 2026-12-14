@@ -553,7 +553,7 @@ public enum Triage {
   /// wait for the user's decision.
   static func blocks(_ kind: Card.Kind) -> Bool {
     switch kind {
-    case .permission, .question, .trust, .mcp, .script: true
+    case .permission, .question, .trust, .mcp, .script, .account: true
     case .send: false
     }
   }
@@ -885,6 +885,15 @@ public enum Triage {
       return approval(
         "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there. Exit stops it and keeps your message for the next start.",
         allow: "Trust", deny: "Exit", recommended: true)
+    case .account:
+      let dialog = card.accountDialog
+      let exit = TriageOption(label: "Exit", action: .deny)
+      let options =
+        dialog?.copyItem == nil
+        ? [exit] : [TriageOption(label: "Copy and continue", action: .allow, recommended: true), exit]
+      return TriageItem(
+        title: title(card.reason), kind: .approval, summary: dialog.map(accountSummary) ?? "", options: options,
+        source: .card, ref: card.ref)
     case .mcp:
       return approval(
         card.mcpRequest?.effect ?? "", recommended: true,
@@ -920,6 +929,36 @@ public enum Triage {
         summary: card.questions.map(\.question).joined(separator: " "), options: options,
         multiSelect: only?.multiSelect ?? false, source: .card, ref: card.ref)
     }
+  }
+
+  /// The Summary of an account card: why Claude Code asks, what each option does, and the usage limit that led to the
+  /// move. The login and Claude's message are screen text, so they are escaped.
+  static func accountSummary(_ dialog: AccountDialogCard) -> String {
+    let login = codeSpan(dialog.loggedInAs)
+    let started = dialog.from.map { "the \(TurnFailure.accountName($0)) account" } ?? "another account"
+    let moved =
+      dialog.to.map {
+        " Switchboard moved it to the \(TurnFailure.accountName($0)) account, where claude runs as \(login)."
+      }
+      ?? " Claude runs as \(login) now."
+    var parts = [
+      "Claude Code stopped at a prompt that asks which account continues this session. It started under \(started).\(moved)"
+    ]
+    if let account = dialog.limitAccount {
+      let said = dialog.limitMessage.map { " with \u{201C}\(MarkdownText.escaped($0))\u{201D}" } ?? ""
+      parts.append("Its last turn stopped on the \(TurnFailure.accountName(account)) account's usage limit\(said).")
+    }
+    if dialog.copyItem != nil {
+      parts.append(
+        "Copy and continue copies the session to \(login) and goes on there. The original stays with the account that started it."
+      )
+    } else {
+      parts.append("The prompt offers no copy to \(login) that Switchboard can pick.")
+    }
+    parts.append(
+      "Exit stops claude and keeps your message for the next start. To sign in as another account, choose Change login in the terminal."
+    )
+    return parts.joined(separator: " ")
   }
 
   /// The title of a plan's approval, which names the plan's file when the call writes one.

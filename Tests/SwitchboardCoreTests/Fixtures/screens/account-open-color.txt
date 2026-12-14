@@ -1,0 +1,87 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+␛[38;5;16m⏺␛[39m Review rerun still going (~20 min in, 60-minute budget).
+
+  ␛[38;5;241mRan ␛[1m1␛[0m␛[38;5;241m shell command 
+  ⎿  ␛[38;5;131mYou've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+␛[39m     ␛[38;5;241m/usage-credits to finish what you’re working on.
+
+␛[38;5;65m⏺␛[39m Background command "Rerun review-code with a 60-minute timeout" completed (exit code 0)
+␛[38;5;241m  ⎿  ␛[38;5;131mYou've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+␛[39m     ␛[38;5;241m/usage-credits to finish what you’re working on.
+
+␛[38;5;65m⏺␛[39m Background command "Keep waiting for the review rerun" completed (exit code 0)
+␛[38;5;241m  ⎿  ␛[38;5;131mYou've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+␛[39m     ␛[38;5;241m/usage-credits to finish what you’re working on.
+
+␛[38;5;65m⏺␛[39m Background command "Wait for the review rerun" completed (exit code 0)
+␛[38;5;241m  ⎿  ␛[38;5;131mYou've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+␛[39m     ␛[38;5;241m/usage-credits to finish what you’re working on.
+
+␛[38;5;65m⏺␛[39m Background command "Keep waiting for the review rerun" completed (exit code 0)
+␛[38;5;241m  ⎿  ␛[38;5;131mYou've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+␛[39m     ␛[38;5;241m/usage-credits to finish what you’re working on.
+␛[38;5;137m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+␛[39m  ␛[1m␛[38;5;137mThis session belongs to another account
+
+␛[0m  ␛[38;5;241mStarted as    ␛[39manother account
+  ␛[38;5;241mLogged in as  ␛[39muser@example.com
+
+    ␛[38;5;241mExit Claude Code
+␛[39m    ␛[38;5;241mChange login
+␛[39m  ␛[38;5;105m❯␛[39m ␛[38;5;241mCopy to user@example.com and continue
+
+
+␛[39m  ␛[38;5;241menter to confirm · esc to exit

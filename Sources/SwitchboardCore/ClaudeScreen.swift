@@ -1,7 +1,8 @@
 import Foundation
 
 /// Reads the text of Claude Code's screen, as the terminal host captures it.
-/// The rules come from Claude Code 2.1.317's permission and question dialogs.
+/// The rules come from Claude Code 2.1.317's permission and question dialogs,
+/// and from 2.1.345's account dialog, which has its own rule and footer.
 public enum ClaudeScreen {
   /// The lines of the dialog at the bottom of the screen, or nil when none
   /// shows. Claude Code hides the prompt box while a dialog shows, and every
@@ -29,6 +30,7 @@ public enum ClaudeScreen {
   /// its rows, so a question card never claims a dialog with a dashed rule.
   public static func shows(_ card: Card, _ dialog: [String]) -> Bool {
     if card.kind == .trust { return card.cwd != nil && trustFolder(dialog) == card.cwd }
+    if card.kind == .account { return accountChoice(dialog)?.loggedInAs == card.summary }
     guard card.kind == .permission else {
       if dialog.contains(where: isDashedRule) { return false }
       return card.marks.contains { mark in dialog.contains { $0.contains(mark) } }
@@ -58,6 +60,10 @@ public enum ClaudeScreen {
   public static func typingDialog(_ card: Card, screen: String?) throws -> [String] {
     func notShown() -> APIError {
       APIError("the terminal doesn't show card \(card.id)'s dialog. Answer it in the terminal")
+    }
+    if card.kind == .account {
+      guard let screen, let dialog = accountDialog(screen), shows(card, dialog) else { throw notShown() }
+      return dialog
     }
     guard let screen, let dialog = dialog(screen) else { throw notShown() }
     if shows(card, dialog) { return dialog }
@@ -120,6 +126,61 @@ public enum ClaudeScreen {
     let folder = lines[2...].drop { $0.isEmpty }.prefix { !$0.isEmpty }.joined()
     return folder.hasPrefix("/") ? folder : nil
   }
+
+  /// The lines of Claude Code's account dialog at the bottom of the screen, or
+  /// nil when none shows. The dialog starts at the last full-width rule of ▔
+  /// and ends with a footer that offers Enter to confirm and Esc to exit.
+  public static func accountDialog(_ screen: String) -> [String]? {
+    let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    guard let footer = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+      lines[footer].trimmingCharacters(in: .whitespaces).lowercased() == accountFooter,
+      let start = lines[..<footer].lastIndex(where: isUpperRule)
+    else { return nil }
+    return Array(lines[start...footer])
+  }
+
+  /// The account dialog's footer, in lowercase.
+  static let accountFooter = "enter to confirm · esc to exit"
+
+  /// What the account dialog shows: the account that started the session,
+  /// the login that claude runs under, and the menu.
+  public struct AccountChoice: Equatable, Sendable {
+    public var startedAs: String
+    public var loggedInAs: String
+    /// The menu items, without the ❯ marker.
+    public var items: [String]
+  }
+
+  /// Reads the lines that `accountDialog` returns. The title follows the
+  /// dialog's top rule, and one "Started as" row and one "Logged in as" row
+  /// follow it. The items are the lines after the "Logged in as" row, up to
+  /// the footer. It returns nil for any other shape, so sbd types into no
+  /// dialog that it can't read.
+  public static func accountChoice(_ dialog: [String]) -> AccountChoice? {
+    let lines = dialog.map { $0.trimmingCharacters(in: .whitespaces) }
+    guard lines.count > 3, isUpperRule(lines[0]), lines[1] == "This session belongs to another account",
+      lines.last?.lowercased() == accountFooter
+    else { return nil }
+    func rows(_ label: String) -> [(index: Int, value: String)] {
+      lines.indices.compactMap { i in
+        guard let match = lines[i].range(of: "^\(label) {2,}\\S", options: .regularExpression) else { return nil }
+        return (i, String(lines[i][lines[i].index(before: match.upperBound)...]))
+      }
+    }
+    let started = rows("Started as")
+    let loggedIn = rows("Logged in as")
+    guard started.count == 1, loggedIn.count == 1, started[0].index < loggedIn[0].index else { return nil }
+    let items = lines[(loggedIn[0].index + 1)..<(lines.count - 1)].filter { !$0.isEmpty }
+      .map { $0.replacingOccurrences(of: "^❯ ", with: "", options: .regularExpression) }
+    guard !items.isEmpty else { return nil }
+    return AccountChoice(startedAs: started[0].value, loggedInAs: loggedIn[0].value, items: items)
+  }
+
+  /// The account dialog's item that copies the session to the login and continues it.
+  public static func accountCopyItem(_ loggedInAs: String) -> String { "Copy to \(loggedInAs) and continue" }
+
+  /// Whether a menu item is the account dialog's Exit.
+  public static func isAccountExit(_ item: String) -> Bool { isItem(item, "Exit Claude Code") }
 
   /// Whether a menu item is the trust dialog's Yes.
   public static func isTrustYes(_ item: String) -> Bool { isItem(item, "Yes, I trust this folder") }
@@ -222,6 +283,9 @@ public enum ClaudeScreen {
   }
 
   static func isRule(_ line: String) -> Bool { line.range(of: "^─{10,}$", options: .regularExpression) != nil }
+
+  /// Whether the line is a full-width rule of ▔, which tops the account dialog.
+  static func isUpperRule(_ line: String) -> Bool { line.range(of: "^▔{10,}$", options: .regularExpression) != nil }
 
   /// Whether the line starts or ends with a rule character, as a rule with a
   /// label of any length at any position does. The bottom rule of the prompt

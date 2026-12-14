@@ -12,9 +12,16 @@ public struct TurnFailure: Codable, Equatable, Sendable {
   public var at: Int64
 
   public static let authenticationFailed = "authentication_failed"
+  public static let rateLimit = "rate_limit"
 
   /// Whether claude's login failed, so the turn can go on only once the login works.
   public var isLogin: Bool { error == Self.authenticationFailed }
+
+  /// Whether the account hit a usage limit.
+  public var isUsageLimit: Bool { error == Self.rateLimit }
+
+  /// The sentence that quotes Claude's message, with a trailing space, or "" when the event has none.
+  var quote: String { message.map { "Claude stopped the turn with \u{201C}\($0)\u{201D}. " } ?? "" }
 
   /// Whether sbd can tell when the failed login works again. A host's login is not one of this Mac's accounts, and
   /// an event that an older sbd recorded names no account.
@@ -68,14 +75,38 @@ extension Attention {
     guard let failure = facts.turnFailure, failure.isLogin else { return nil }
     let login = failure.account.map { "its Claude login for \(TurnFailure.accountName($0))" } ?? "its Claude login"
     var verdict = Verdict(state: .needsYou, reason: "\(login) expired; run /login")
-    let said = failure.message.map { "Claude stopped the turn with \u{201C}\($0)\u{201D}. " } ?? ""
     let next =
       failure.resumable
       ? "Run /login in the session. Switchboard continues the turn once the login works again."
       : "Run /login in the session, then send it a message to continue the turn."
-    verdict.summary = "\(said)\(next)"
+    verdict.summary = failure.quote + next
     verdict.loginFailed = true
     return verdict
+  }
+
+  /// Needs you for a turn that stopped on the account's usage limit. The reason holds no time, because an
+  /// acknowledgment and `Verdict ==` compare reasons. Claude's message holds the reset time, so the summary quotes it.
+  static func usageLimitVerdict(_ facts: SessionFacts) -> Verdict? {
+    guard let failure = facts.turnFailure, failure.isUsageLimit else { return nil }
+    let account = failure.account.map { "its Claude account \(TurnFailure.accountName($0))" } ?? "its Claude account"
+    var verdict = Verdict(state: .needsYou, reason: "\(account) hit a usage limit")
+    let next =
+      facts.usageLimitBeforeMove.map {
+        "Switchboard moved the session to \(TurnFailure.accountName($0.to)) since then. Send it a message to continue the turn there."
+      } ?? "Send it a message once the limit resets, or move it to another account."
+    verdict.summary = failure.quote + next
+    return verdict
+  }
+}
+
+extension SessionFacts {
+  /// The move that followed the usage limit that stopped the last turn, when the move went to another account than
+  /// the one that hit the limit. A failure that names no account counts as another account's.
+  public var usageLimitBeforeMove: AccountMoveFact? {
+    guard let failure = turnFailure?.value, failure.isUsageLimit, let move = accountMove?.value, move.at >= failure.at,
+      failure.account.map({ !TurnFailure.sameAccount($0, move.to) }) ?? true
+    else { return nil }
+    return move
   }
 }
 

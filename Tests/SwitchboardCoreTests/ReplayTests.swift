@@ -181,7 +181,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
 }
 
 /// What a restart rebuilds after claude exited at the trust dialog. Live,
-/// `Service.closeTrust` puts the launch's prompt at the front of `pending`,
+/// `Service.closeStartupDialog` puts the launch's prompt at the front of `pending`,
 /// and later messages go behind it. Replay must build the same queue.
 @Suite struct ReplayTrustTests {
   /// A launch that carried `prompt` and stopped at the trust dialog, a
@@ -231,6 +231,66 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
 
   /// The kept prompt reaches claude by a paste after the next launch, so
   /// its `delivered` takes it out like any other message.
+  @Test func theKeptPromptLeavesPendingWhenItsPasteIsDelivered() {
+    let r = replay(
+      exitAtTheDialog("hello") + [
+        event("resumed", 8, ["prompt": .null]), event("SessionStart", 9), after("pasting", "hello", 10),
+        after("delivered", "hello", 11),
+      ])
+
+    #expect(r.pending == ["queued before the exit", "queued after the exit"])
+    #expect(r.uncertain.isEmpty)
+  }
+
+  @Test func theKeptPromptSurvivesEncoding() throws {
+    let r = replay(exitAtTheDialog("hello"))
+
+    let decoded = try JSONCoding.decode(SessionReplay.self, from: try JSONCoding.encode(r))
+
+    #expect(decoded.pending == r.pending)
+  }
+}
+
+/// What a restart rebuilds after Exit, a stop, or a crash at the account dialog. Live, `Service.closeStartupDialog`
+/// puts the launch's prompt at the front of `pending`, and later messages go behind it. Replay must build the same
+/// queue.
+@Suite struct ReplayAccountTests {
+  /// A moved session's launch that carried `prompt` and stopped at the account dialog, a message queued while the
+  /// card was open, the exit, and a message queued after it.
+  private func exitAtTheDialog(_ prompt: String) -> [Event] {
+    [
+      accountMoved(0), sent(prompt, .resumed, 1), event("resumed", 1, ["prompt": .string(prompt)]),
+      event("SessionStart", 2, ["source": "resume"]), accountDialog(prompt: prompt),
+      sent("queued before the exit", .queued, 4), accountClosed(5, prompt: prompt),
+      sent("queued after the exit", .queued, 7),
+    ]
+  }
+
+  @Test(arguments: ["hello", "null", "  42  ", "Say \"hi\"\nthen\tstop", "queued before the exit"])
+  func accountClosedPutsThePromptFirst(_ prompt: String) {
+    let r = replay(exitAtTheDialog(prompt))
+
+    #expect(r.pending == [prompt, "queued before the exit", "queued after the exit"])
+    #expect(r.uncertain.isEmpty)
+  }
+
+  /// A dialog that left the screen after an answer in the terminal moved no message to the queue.
+  @Test func accountClosedWithLeftAndNoPromptChangesNothing() {
+    let r = replay([
+      accountMoved(0), sent("hello", .resumed, 1), event("resumed", 1, ["prompt": "hello"]), accountDialog(),
+      sent("queued", .queued, 4), accountClosed(5, prompt: nil, left: true),
+    ])
+
+    #expect(r.pending == ["queued"])
+  }
+
+  @Test(arguments: [nil, ""] as [String?])
+  func accountClosedWithoutAPromptAddsNothing(_ prompt: String?) {
+    let r = replay([accountDialog(prompt: nil), sent("queued", .queued, 4), accountClosed(5, prompt: prompt)])
+
+    #expect(r.pending == ["queued"])
+  }
+
   @Test func theKeptPromptLeavesPendingWhenItsPasteIsDelivered() {
     let r = replay(
       exitAtTheDialog("hello") + [

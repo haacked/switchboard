@@ -87,7 +87,7 @@ public enum ChatMark: Equatable, Sendable {
 
   static func needsMe(_ kind: Card.Kind) -> Bool {
     switch kind {
-    case .permission, .question, .trust, .send, .mcp, .script: true
+    case .permission, .question, .trust, .send, .mcp, .script, .account: true
     }
   }
 
