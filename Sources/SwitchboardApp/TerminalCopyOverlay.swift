@@ -213,14 +213,13 @@ final class TerminalCopyOverlay: NSResponder {
     shown = nil
   }
 
-  /// Copies a quote of transcript Markdown as rich text. A code block, or a quote of the screen's text, copies its
-  /// exact text as plain text. Returns whether the pasteboard took the write.
+  /// Copies a transcript quote as rich text. A code block, or a quote of the screen's text, copies its exact
+  /// text as plain text. Returns whether the pasteboard took the write.
   @discardableResult
   static func copy(_ block: TerminalBlock, to pasteboard: NSPasteboard) -> Bool {
-    if let source = block.markdown {
-      DraftCopy.copy(block.copyText, as: source, to: pasteboard)
-    } else {
-      DraftCopy.copyPlain(block.copyText, to: pasteboard)
+    switch block.copy {
+    case .quote(let blocks, let alert): DraftCopy.copy(.quote(blocks, alert: alert), to: pasteboard)
+    case .text(let text): DraftCopy.copyPlain(text, to: pasteboard)
     }
   }
 

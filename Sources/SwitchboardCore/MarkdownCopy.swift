@@ -5,54 +5,38 @@ import Foundation
 /// view draws, so a copy reads as the view shows the draft. Slack pastes the plain text when it looks like Markdown,
 /// so the plain text holds no backticks and no `[text](url)`.
 public enum MarkdownCopy {
-  /// What the copied Markdown is.
+  /// What a copy shows.
   public enum Source: Equatable, Sendable {
-    case draft
-    /// A quote's Markdown without one level of `>`, which keeps an alert's `[!KIND]` line. `alert` says whether
-    /// the quote can be an alert: the view drew it as one, or it sits at the top level of its message. The copy
-    /// shows an alert's title in place of its `[!KIND]` line, and shows the line as text in any other quote.
-    case quote(alert: Bool)
+    case markdown(String)
+    /// The blocks and the alert of one quote, as `MarkdownBlock.parse` gave them in the quote's own document. The
+    /// copy never parses a quote's Markdown again, because the quote's lines read differently outside the
+    /// document: a link definition, a tab's column, and the quote's place in a list all change the blocks.
+    case quote([MarkdownBlock], alert: MarkdownBlock.AlertKind?)
   }
 
-  /// The Markdown as a full HTML page. An image becomes a link to its source, so importing the page never loads a
+  /// The source as a full HTML page. An image becomes a link to its source, so importing the page never loads a
   /// remote resource. An owner/repo#N reference links to its issue or pull request, as the view links it.
-  public static func html(_ markdown: String, as source: Source = .draft) -> String {
-    let (alert, blocks) = parse(markdown, as: source)
+  public static func html(_ source: Source) -> String {
+    let (alert, blocks) = parts(source)
     let body = html(title: alert) + blocks.map(html).joined()
     return #"<html><head><meta charset="utf-8"></head><body>"# + "\n" + body + "</body></html>"
   }
 
-  /// The Markdown without its syntax. A link or image whose text is not its URL becomes `text (url)`.
-  public static func plainText(_ markdown: String, as source: Source = .draft) -> String {
-    let (alert, blocks) = parse(markdown, as: source)
+  public static func html(_ markdown: String) -> String { html(.markdown(markdown)) }
+
+  /// The source without Markdown syntax. A link or image whose text is not its URL becomes `text (url)`.
+  public static func plainText(_ source: Source) -> String {
+    let (alert, blocks) = parts(source)
     return plainText(blocks, alert: alert)
   }
 
-  /// A quote's source is parsed inside one quote, as the view parsed it. At the top level of a document the parser
-  /// would read a first line `mermaid` as a diagram. The parser reads an alert in any quote at the top level. When
-  /// it reads one in a quote that cannot be an alert, the source is parsed again inside a second quote, where the
-  /// `[!KIND]` line stays text.
-  private static func parse(_ markdown: String, as source: Source) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
-    guard case .quote(let alert) = source else { return (nil, MarkdownBlock.parse(markdown)) }
-    let quote = parse(markdown, quotes: 1)
-    return alert || quote.0 == nil ? quote : parse(markdown, quotes: 2)
-  }
+  public static func plainText(_ markdown: String) -> String { plainText(.markdown(markdown)) }
 
-  /// The blocks of `markdown` inside `quotes` nested quotes, and the alert kind of the innermost quote. cmark-gfm
-  /// moves a footnote definition out of the quotes, and it stays after the quote's blocks.
-  private static func parse(_ markdown: String, quotes: Int) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
-    let marker = String(repeating: "> ", count: quotes)
-    let lines = markdown.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
-    var blocks = MarkdownBlock.parse(lines.map { marker + $0 }.joined(separator: "\n"))
-    var kind: MarkdownBlock.AlertKind?
-    var moved: [MarkdownBlock] = []
-    for _ in 0..<quotes {
-      guard case .quote(let body, let alert, _)? = blocks.first else { break }
-      kind = alert
-      moved = Array(blocks.dropFirst()) + moved
-      blocks = body
+  private static func parts(_ source: Source) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
+    switch source {
+    case .markdown(let markdown): (nil, MarkdownBlock.parse(markdown))
+    case .quote(let blocks, let alert): (alert, blocks)
     }
-    return (kind, blocks + moved)
   }
 
   // MARK: HTML

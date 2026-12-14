@@ -227,9 +227,11 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
 
   /// A Mermaid diagram's source copies exactly, like code. A draft and a quote copy as rich text.
   @Test func onlyTheDiagramButtonCopiesPlainText() {
-    #expect(DraftCopyButton.diagram("flowchart TD").plainOnly)
-    #expect(!DraftCopyButton.quote("x", alert: false).plainOnly)
-    #expect(!DraftCopyButton(text: "x").plainOnly)
+    #expect(DraftCopyButton.diagram("flowchart TD").content == .exact("flowchart TD"))
+    #expect(
+      DraftCopyButton.quote([.paragraph("x")], alert: nil).content == .rich(.quote([.paragraph("x")], alert: nil)))
+    #expect(DraftCopyButton(text: "x").content == .rich(.markdown("x")))
+    #expect(DraftCopyButton(text: "x", plainOnly: true).content == .exact("x"))
   }
 
   @Test func copyPlainClearsTheRichTypesOfAnEarlierCopy() {
@@ -280,14 +282,25 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
     }
   }
 
+  /// The view draws a footnote's definition at the end of the text, outside the quote that holds its line.
   @Test(arguments: [
     ("- > [!WARNING]\n  > careful", "[!WARNING]\ncareful"),
     ("> [!WARNING]\n> careful", "Warning\ncareful"),
-    ("> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot", "Note\nsee this[1]\n\n[1] foot"),
+    ("> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot", "Note\nsee this[1]"),
+    ("one[^a]\n\n> two[^b]\n\n[^a]: A\n\n[^b]: B", "two[2]"),
     ("> mermaid\n> this has **bold**", "mermaid\nthis has bold"),
     ("- > mermaid\n  > this has **bold**", "mermaid\nthis has bold"),
+    ("> Read [guide].\n\n[guide]: https://example.org/path", "Read guide (https://example.org/path)."),
+    ("> plain **quote**", "plain quote"),
+    ("> [!NOTE]\n> foo\n===", "Note\nfoo\n==="),
+    ("> foo\nlazy **bold**", "foo\nlazy bold"),
+    ("  > \t**x**", "**x**"),
+    (">\t**x**", "x"),
+    ("- > [!NOTE]\n  >\n  >\t**x**", "[!NOTE]\n\nx"),
+    ("- > [!NOTE]\n  >\n  > \t**x**", "[!NOTE]\n\n**x**"),
+    ("<details open>\n\n> [!TIP]\n> inside\n\n</details>", "Tip\ninside"),
   ])
-  func theQuoteButtonCopiesTheAlertTitleThatTheViewDraws(_ markdown: String, _ expected: String) throws {
+  func theQuoteButtonCopiesTheBlocksAndTitleThatTheViewDraws(_ markdown: String, _ expected: String) throws {
     try withPasteboard { board in
       let view = MarkdownView(text: markdown).environment(\.markdownQuoteCopy, true)
       let hosted = HostedView(view.environment(\.copyPasteboard, board.name))

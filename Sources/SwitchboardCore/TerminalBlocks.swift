@@ -4,31 +4,39 @@ import Foundation
 public struct SourceBlock: Equatable, Sendable {
   public enum Kind: Sendable { case quote, code }
   public var kind: Kind
-  /// What the copy button copies: a quote's Markdown without one level of `>`, or a code block's content.
+  /// A code block's content, or a quote's Markdown without one level of `>`.
   public var text: String
-  /// Whether a quote sits at the top level of its message. GitHub reads an alert only there.
+  /// Whether a quote sits at the top level of its message. Claude Code draws the bar of such a quote at the
+  /// message's margin.
   public var topLevel = true
+  /// A quote's blocks and alert, as `MarkdownBlock.parse` reads them in the message.
+  public var blocks: [MarkdownBlock] = []
+  public var alert: MarkdownBlock.AlertKind?
 }
 
 /// A block quote or code block that Claude Code drew on the terminal screen.
 public struct TerminalBlock: Equatable, Sendable {
+  public enum Copy: Equatable, Sendable {
+    /// A code block's content, or the screen's text of a quote with no transcript match. It copies exactly.
+    /// Claude Code has already rendered the screen's text, so parsing it as Markdown would drop characters such
+    /// as `__`.
+    case text(String)
+    /// The transcript quote that a screen quote shows, which copies as rich text.
+    case quote([MarkdownBlock], alert: MarkdownBlock.AlertKind?)
+  }
+
   public var kind: SourceBlock.Kind
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
-  public var copyText: String
-  /// How a copy reads `copyText` as Markdown, or nil when the copy is the exact text. A quote from the transcript
-  /// holds Markdown. A quote with no transcript match holds the screen's text. Claude Code has already rendered
-  /// that text, so parsing it as Markdown again would drop characters such as `__`. A code block copies exactly.
-  public var markdown: MarkdownCopy.Source?
+  public var copy: Copy
 }
 
 /// The quotes and code blocks of a session's recent assistant messages, with the keys that matching compares.
 /// Building it parses the messages, so a caller that matches many screens builds it once per transcript read.
 public struct BlockSources: Equatable, Sendable {
   struct Keyed: Equatable, Sendable {
-    var text: String
+    var block: SourceBlock
     var key: String
-    var topLevel = true
   }
   var quotes: [Keyed]
   var codes: [Keyed]
@@ -40,11 +48,10 @@ public struct BlockSources: Equatable, Sendable {
     for block in messages.flatMap(MarkdownBlock.sourceBlocks) {
       switch block.kind {
       case .quote:
-        quotes.append(
-          Keyed(text: block.text, key: TerminalBlocks.quoteKey(block.text), topLevel: block.topLevel))
+        quotes.append(Keyed(block: block, key: TerminalBlocks.quoteKey(block.text)))
       case .code:
         let key = ClaudeScreen.squeezed(block.text)
-        if !key.isEmpty { codes.append(Keyed(text: block.text, key: key)) }
+        if !key.isEmpty { codes.append(Keyed(block: block, key: key)) }
       }
     }
     self.quotes = quotes
@@ -61,6 +68,9 @@ public enum TerminalBlocks {
   /// A visible part of a block at the screen's edge has at least this many compared characters.
   static let minimumPartial = 12
 
+  /// The column where Claude Code starts a message's text, and the bar of a quote at the message's top level.
+  static let margin = 2
+
   /// The blocks on the screen, ordered by their first row. `messages` are assistant message texts, newest first.
   static func find(rows: [String], messages: [String]) -> [TerminalBlock] {
     find(rows: rows, sources: BlockSources(messages: messages))
@@ -76,11 +86,12 @@ public enum TerminalBlocks {
       let quoteRows = Array(rows[run])
       let key = quoteKey(quoteRows.map(afterBar).joined(separator: " "))
       guard !key.isEmpty else { continue }
-      let quote = matchQuote(key, run: run, lastRow: rows.count - 1, quotes: sources.quotes)
+      let quote = matchQuote(
+        key, run: run, lastRow: rows.count - 1, topLevel: barColumn(quoteRows[0]) == margin, quotes: sources.quotes)
       found.append(
         TerminalBlock(
-          kind: .quote, rows: run, copyText: quote?.text ?? screenQuoteText(quoteRows),
-          markdown: quote.map { .quote(alert: $0.topLevel) }))
+          kind: .quote, rows: run,
+          copy: quote.map { .quote($0.blocks, alert: $0.alert) } ?? .text(screenQuoteText(quoteRows))))
       for row in run { taken[row] = true }
     }
 
@@ -88,7 +99,7 @@ public enum TerminalBlocks {
     var start = 0
     while start < rows.count {
       if let match = matchCode(at: start, keys: keys, taken: taken, codes: sources.codes) {
-        found.append(TerminalBlock(kind: .code, rows: match.rows, copyText: match.text))
+        found.append(TerminalBlock(kind: .code, rows: match.rows, copy: .text(match.text)))
         start = match.rows.upperBound + 1
       } else {
         start += 1
@@ -136,9 +147,7 @@ public enum TerminalBlocks {
     var runs: [ClosedRange<Int>] = []
     var current: (start: Int, column: Int)?
     for (index, row) in rows.enumerated() {
-      let column = row.firstIndex { $0 != " " }.flatMap {
-        row[$0] == "▎" ? row.distance(from: row.startIndex, to: $0) : nil
-      }
+      let column = barColumn(row)
       if let open = current, open.column != column {
         runs.append(open.start...(index - 1))
         current = nil
@@ -147,6 +156,11 @@ public enum TerminalBlocks {
     }
     if let open = current { runs.append(open.start...(rows.count - 1)) }
     return runs
+  }
+
+  /// The column of the row's `▎`, or nil when another character comes first after the row's leading spaces.
+  static func barColumn(_ row: String) -> Int? {
+    row.firstIndex { $0 != " " }.flatMap { row[$0] == "▎" ? row.distance(from: row.startIndex, to: $0) : nil }
   }
 
   /// A quote row's text after the bar and the one space that follows it, without trailing spaces.
@@ -169,16 +183,20 @@ public enum TerminalBlocks {
     return String(linkless.lowercased().filter { $0.isLetter || $0.isNumber })
   }
 
-  /// The text of the transcript quote that the screen quote shows. A whole match in any message wins over a part
-  /// cut by the screen's edge.
+  /// The transcript quote that the screen quote shows. A whole match in any message wins over a part cut by the
+  /// screen's edge. Several quotes can match, because the key leaves out a quote's markup and its place in the
+  /// message. `topLevel` says whether the screen quote's bar is at the margin, and the first match at the same
+  /// level wins. The first match wins when none is at that level.
   private static func matchQuote(
-    _ key: String, run: ClosedRange<Int>, lastRow: Int, quotes: [BlockSources.Keyed]
-  ) -> BlockSources.Keyed? {
-    if let whole = quotes.first(where: { $0.key == key }) { return whole }
-    guard key.count >= minimumPartial else { return nil }
-    return quotes.first { quote in
-      (run.lowerBound == 0 && quote.key.hasSuffix(key)) || (run.upperBound == lastRow && quote.key.hasPrefix(key))
+    _ key: String, run: ClosedRange<Int>, lastRow: Int, topLevel: Bool, quotes: [BlockSources.Keyed]
+  ) -> SourceBlock? {
+    var matches = quotes.filter { $0.key == key }
+    if matches.isEmpty, key.count >= minimumPartial {
+      matches = quotes.filter { quote in
+        (run.lowerBound == 0 && quote.key.hasSuffix(key)) || (run.upperBound == lastRow && quote.key.hasPrefix(key))
+      }
     }
+    return (matches.first { $0.block.topLevel == topLevel } ?? matches.first)?.block
   }
 
   /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
@@ -202,14 +220,14 @@ public enum TerminalBlocks {
         let prefix = code.key.hasPrefix(shown)
         if !prefix, start != 0 || shown.utf8.count > code.key.utf8.count { break }
         if shown == code.key, endsBlock(row) {
-          candidates.append((start...row, code.text, true))
+          candidates.append((start...row, code.block.text, true))
           break
         }
         if start == 0, shown.count >= minimumPartial, code.key.hasSuffix(shown), endsBlock(row) {
-          candidates.append((start...row, code.text, false))
+          candidates.append((start...row, code.block.text, false))
         }
         if row == last, prefix, shown.count >= minimumPartial {
-          candidates.append((start...row, code.text, false))
+          candidates.append((start...row, code.block.text, false))
         }
       }
     }

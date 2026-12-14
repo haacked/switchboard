@@ -33,7 +33,7 @@ struct DecisionCard: View {
           if let line = text.split(separator: "\n").first {
             HStack(alignment: .top, spacing: 8) {
               MarkdownView(text: String(line))
-              if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.source, alert: quote.alert) }
+              if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.blocks, alert: quote.alert) }
             }
           }
         case .columns:

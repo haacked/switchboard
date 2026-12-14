@@ -18,6 +18,12 @@ private func reference(_ owner: String, _ repo: String, _ number: Int) -> String
   #"<a href="https://github.com/\#(owner)/\#(repo)/issues/\#(number)">\#(owner)/\#(repo)#\#(number)</a>"#
 }
 
+/// The first quote of `markdown` that no other quote encloses, as a quote's copy button copies it.
+private func firstQuote(_ markdown: String) throws -> MarkdownCopy.Source {
+  let quote = try #require(MarkdownBlock.sourceBlocks(in: markdown).first { $0.kind == .quote })
+  return .quote(quote.blocks, alert: quote.alert)
+}
+
 private func count(of fragment: String, in text: String) -> Int {
   text.components(separatedBy: fragment).count - 1
 }
@@ -118,28 +124,31 @@ private func count(of fragment: String, in text: String) -> Int {
         == "<blockquote>\n<p><strong>Warning</strong></p>\n<p>careful</p>\n</blockquote>\n")
   }
 
-  /// A quote's source keeps an alert's `[!KIND]` line. `alert` says whether the quote can be an alert.
+  /// A quote's copy shows the blocks and the alert title that the parser gives the quote in its document.
   @Test(
     arguments: [
-      ("[!WARNING]\ncareful", true, "<p><strong>Warning</strong></p>\n<p>careful</p>\n"),
-      ("[!WARNING]\ncareful", false, "<p>[!WARNING]<br>\ncareful</p>\n"),
+      ("> [!WARNING]\n> careful", "<p><strong>Warning</strong></p>\n<p>careful</p>\n"),
+      ("- > [!WARNING]\n  > careful", "<p>[!WARNING]<br>\ncareful</p>\n"),
+      ("> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot", "<p><strong>Note</strong></p>\n<p>see this<sup>1</sup></p>\n"),
+      ("> mermaid\n> this has **bold**", "<p>mermaid<br>\nthis has <strong>bold</strong></p>\n"),
+      ("- > mermaid\n  > this has **bold**", "<p>mermaid<br>\nthis has <strong>bold</strong></p>\n"),
+      ("> **hi**", "<p><strong>hi</strong></p>\n"),
+      (">\t**x**", "<p><strong>x</strong></p>\n"),
+      ("> [!NOTE]\n> foo\n===", "<p><strong>Note</strong></p>\n<p>foo<br>\n===</p>\n"),
+      ("  > \t**x**", "<pre><code>**x**</code></pre>\n"),
+      ("- > [!NOTE]\n  >\n  >\t**x**", "<p>[!NOTE]</p>\n<p><strong>x</strong></p>\n"),
       (
-        "[!NOTE]\nsee this[^1]\n\n[^1]: foot", true,
-        "<p><strong>Note</strong></p>\n<p>see this<sup>1</sup></p>\n<hr>\n<ol>\n<li>foot</li>\n</ol>\n"
+        "> Read [guide].\n\n[guide]: https://example.org/path",
+        #"<p>Read <a href="https://example.org/path">guide</a>.</p>"# + "\n"
       ),
-      ("mermaid\nthis has **bold**", true, "<p>mermaid<br>\nthis has <strong>bold</strong></p>\n"),
-      ("mermaid\nthis has **bold**", false, "<p>mermaid<br>\nthis has <strong>bold</strong></p>\n"),
-      ("**hi**", true, "<p><strong>hi</strong></p>\n"),
-      ("**hi**", false, "<p><strong>hi</strong></p>\n"),
-      ("\t**x**", false, "<p><strong>x</strong></p>\n"),
       (
-        String(repeating: "> ", count: 31) + "**x**", false,
+        String(repeating: "> ", count: 32) + "**x**",
         String(repeating: "<blockquote>\n", count: 31) + "<p><strong>x</strong></p>\n"
           + String(repeating: "</blockquote>\n", count: 31)
       ),
-    ] as [(String, Bool, String)])
-  func rendersAQuoteSourceAsTheBlocksOfTheQuote(_ source: String, _ alert: Bool, _ expected: String) {
-    #expect(MarkdownCopy.html(source, as: .quote(alert: alert)).contains("<body>\n\(expected)</body>"))
+    ] as [(String, String)])
+  func rendersAQuoteAsTheBlocksThatTheParserGivesIt(_ markdown: String, _ expected: String) throws {
+    #expect(MarkdownCopy.html(try firstQuote(markdown)).contains("<body>\n\(expected)</body>"))
   }
 
   @Test func rendersListsWithOneLinePerTightItem() {
@@ -426,28 +435,38 @@ private func count(of fragment: String, in text: String) -> Int {
         == "- one\n- two\n  - nested\n\n3. three\n4. four\n\n- ☑ done")
   }
 
-  /// A quote's source keeps an alert's `[!KIND]` line. `alert` says whether the quote can be an alert.
+  /// A quote's copy shows the blocks and the alert title that the parser gives the quote in its document.
   @Test(
     arguments: [
-      ("[!WARNING]\ncareful", true, "Warning\ncareful"),
-      ("[!WARNING]\ncareful", false, "[!WARNING]\ncareful"),
-      ("[!NOTE]\nlook\n\nmore", true, "Note\nlook\n\nmore"),
-      ("[!NOTE]\nsee this[^1]\n\n[^1]: foot", true, "Note\nsee this[1]\n\n[1] foot"),
-      ("[!NOTE]\nsee this[^1]\n\n[^1]: foot", false, "[!NOTE]\nsee this[1]\n\n[1] foot"),
-      ("see this[^1]\n\n[^1]: foot", true, "see this[1]\n\n[1] foot"),
-      ("mermaid\nthis has **bold**", true, "mermaid\nthis has bold"),
-      ("mermaid\nthis has **bold**", false, "mermaid\nthis has bold"),
-      ("plain quote", true, "plain quote"),
-      ("plain quote", false, "plain quote"),
-      ("one\r\ntwo\n\n- item\n\n> inner", false, "one\ntwo\n\n- item\n\ninner"),
-      ("Read [guide].\n\n[guide]: https://example.org/path", true, "Read guide (https://example.org/path)."),
-      ("\t**x**", true, "x"),
-      ("\t**x**", false, "x"),
-      ("", true, ""),
-      ("", false, ""),
-    ] as [(String, Bool, String)])
-  func copiesAQuoteSourceAsTheBlocksOfTheQuote(_ source: String, _ alert: Bool, _ expected: String) {
-    #expect(MarkdownCopy.plainText(source, as: .quote(alert: alert)) == expected)
+      ("> [!WARNING]\n> careful", "Warning\ncareful"),
+      ("- > [!WARNING]\n  > careful", "[!WARNING]\ncareful"),
+      ("1. item\n\n   > [!WARNING]\n   > careful", "[!WARNING]\ncareful"),
+      ("> [!NOTE]\n> look\n>\n> more", "Note\nlook\n\nmore"),
+      ("> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot", "Note\nsee this[1]"),
+      ("- > [!NOTE]\n  > see this[^1]\n  >\n  > [^1]: foot", "[!NOTE]\nsee this[1]"),
+      ("> see this[^1]\n>\n> [^1]: foot", "see this[1]"),
+      ("one[^a]\n\n> two[^b]\n\n[^a]: A\n\n[^b]: B", "two[2]"),
+      ("> mermaid\n> this has **bold**", "mermaid\nthis has bold"),
+      ("- > mermaid\n  > this has **bold**", "mermaid\nthis has bold"),
+      ("> plain quote", "plain quote"),
+      ("- > plain quote", "plain quote"),
+      ("> one\r\n> two\n>\n> - item\n>\n> > inner", "one\ntwo\n\n- item\n\ninner"),
+      ("> Read [guide].\n>\n> [guide]: https://example.org/path", "Read guide (https://example.org/path)."),
+      ("> Read [guide].\n\n[guide]: https://example.org/path", "Read guide (https://example.org/path)."),
+      (">\t**x**", "x"),
+      ("- >\t**x**", "x"),
+      ("> [!NOTE]\n> foo\n===", "Note\nfoo\n==="),
+      ("> foo\n===", "foo\n==="),
+      ("- > foo\n===", "foo\n==="),
+      ("> foo\nlazy **bold**", "foo\nlazy bold"),
+      ("  > \t**x**", "**x**"),
+      ("- > [!NOTE]\n  >\n  >\t**x**", "[!NOTE]\n\nx"),
+      ("- > [!NOTE]\n  >\n  > \t**x**", "[!NOTE]\n\n**x**"),
+      ("<details>\n\n> [!TIP]\n> inside\n\n</details>", "Tip\ninside"),
+      ("Text[^1]\n\n[^1]: > [!WARNING]\n    > careful", "[!WARNING]\ncareful"),
+    ] as [(String, String)])
+  func copiesAQuoteAsTheBlocksThatTheParserGivesIt(_ markdown: String, _ expected: String) throws {
+    #expect(MarkdownCopy.plainText(try firstQuote(markdown)) == expected)
   }
 
   @Test func separatesTableCellsWithTabs() {

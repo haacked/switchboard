@@ -27,17 +27,39 @@ private enum Screen {
 }
 
 extension TerminalBlock {
-  fileprivate static func quote(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
-    TerminalBlock(kind: .quote, rows: rows, copyText: copyText, markdown: .quote(alert: true))
+  /// A quote that matched the transcript quote with the Markdown `text` at the top level of its message.
+  fileprivate static func quote(_ rows: ClosedRange<Int>, _ text: String) -> TerminalBlock {
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
+    let source = MarkdownBlock.sourceBlocks(in: lines.joined(separator: "\n"))[0]
+    return TerminalBlock(kind: .quote, rows: rows, copy: .quote(source.blocks, alert: source.alert))
   }
 
   /// A quote with no transcript match, which copies the screen's text.
   fileprivate static func screenQuote(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
-    TerminalBlock(kind: .quote, rows: rows, copyText: copyText)
+    TerminalBlock(kind: .quote, rows: rows, copy: .text(copyText))
   }
 
   fileprivate static func code(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
-    TerminalBlock(kind: .code, rows: rows, copyText: copyText)
+    TerminalBlock(kind: .code, rows: rows, copy: .text(copyText))
+  }
+}
+
+/// The source blocks of `markdown` without each quote's parsed blocks and alert, so a test can name a block by
+/// its kind, text, and level.
+private func sourceBlocks(in markdown: String) -> [SourceBlock] {
+  MarkdownBlock.sourceBlocks(in: markdown).map { SourceBlock(kind: $0.kind, text: $0.text, topLevel: $0.topLevel) }
+}
+
+/// Each quote that no other quote encloses, in document order, as the parser reads it.
+private func outermostQuotes(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
+  blocks.flatMap { block -> [MarkdownBlock] in
+    switch block {
+    case .quote: [block]
+    case .list(_, let items): items.flatMap { outermostQuotes($0.blocks) }
+    case .details(_, _, let inner): outermostQuotes(inner)
+    case .footnotes(let notes): notes.flatMap { outermostQuotes($0.blocks) }
+    default: []
+    }
   }
 }
 
@@ -110,25 +132,12 @@ private let exampleRows =
     "    indented line",
   ]).map(Screen.padded)
 
-/// Whether the parser reads each quote that no other quote encloses as an alert, in document order.
-private func outermostQuoteAlerts(_ blocks: [MarkdownBlock]) -> [Bool] {
-  blocks.flatMap { block -> [Bool] in
-    switch block {
-    case .quote(_, let alert, _): [alert != nil]
-    case .list(_, let items): items.flatMap { outermostQuoteAlerts($0.blocks) }
-    case .details(_, _, let inner): outermostQuoteAlerts(inner)
-    case .footnotes(let notes): notes.flatMap { outermostQuoteAlerts($0.blocks) }
-    default: []
-    }
-  }
-}
-
 @Suite struct TerminalBlocksTests {
   // MARK: - sourceBlocks
 
   @Test func sourceBlocksReturnsCodeAndQuotesInOrder() {
     #expect(
-      MarkdownBlock.sourceBlocks(in: exampleMarkdown) == [
+      sourceBlocks(in: exampleMarkdown) == [
         SourceBlock(kind: .code, text: greetCode),
         SourceBlock(kind: .quote, text: exampleQuote),
         SourceBlock(kind: .code, text: plainCode),
@@ -136,22 +145,22 @@ private func outermostQuoteAlerts(_ blocks: [MarkdownBlock]) -> [Bool] {
   }
 
   @Test func sourceBlocksOfEmptyMarkdownIsEmpty() {
-    #expect(MarkdownBlock.sourceBlocks(in: "") == [])
-    #expect(MarkdownBlock.sourceBlocks(in: "Just a paragraph.\n\n- and a list") == [])
+    #expect(sourceBlocks(in: "") == [])
+    #expect(sourceBlocks(in: "Just a paragraph.\n\n- and a list") == [])
   }
 
   @Test func sourceBlocksFindsCodeNestedInAList() {
     let md = "1. Run:\n\n   ```sh\n   ls -la\n   echo hi\n   ```\n2. Done."
-    #expect(MarkdownBlock.sourceBlocks(in: md) == [SourceBlock(kind: .code, text: "ls -la\necho hi")])
+    #expect(sourceBlocks(in: md) == [SourceBlock(kind: .code, text: "ls -la\necho hi")])
   }
 
   @Test func sourceBlocksFindsAnIndentedQuoteInAList() {
     let md = "- item\n\n  > quoted inside a list"
     #expect(
-      MarkdownBlock.sourceBlocks(in: md) == [SourceBlock(kind: .quote, text: "quoted inside a list", topLevel: false)])
+      sourceBlocks(in: md) == [SourceBlock(kind: .quote, text: "quoted inside a list", topLevel: false)])
   }
 
-  /// GitHub reads an alert only in a quote at the top level, so a quote's copy needs to know where the quote sat.
+  /// GitHub reads an alert only in a quote at the top level.
   @Test(arguments: [
     ("> [!WARNING]\n> careful", true),
     ("text\n\n> [!WARNING]\n> careful", true),
@@ -161,54 +170,101 @@ private func outermostQuoteAlerts(_ blocks: [MarkdownBlock]) -> [Bool] {
     ("Text[^1]\n\n[^1]: > [!WARNING]\n    > careful", false),
   ])
   func sourceBlocksSaysWhetherAQuoteSitsAtTheTopLevel(_ markdown: String, _ topLevel: Bool) {
-    #expect(
-      MarkdownBlock.sourceBlocks(in: markdown)
-        == [SourceBlock(kind: .quote, text: "[!WARNING]\ncareful", topLevel: topLevel)])
-    #expect(outermostQuoteAlerts(MarkdownBlock.parse(markdown)) == [topLevel])
+    #expect(sourceBlocks(in: markdown) == [SourceBlock(kind: .quote, text: "[!WARNING]\ncareful", topLevel: topLevel)])
+    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.alert) == [topLevel ? .warning : nil])
   }
 
-  @Test(arguments: [("> [!WARNING]\n> careful", true), ("- > [!WARNING]\n  > careful", false)])
-  func aTranscriptQuoteCopiesAsAnAlertOnlyFromTheTopLevel(_ message: String, _ alert: Bool) {
+  /// A quote's lines read differently outside its message: a lazy line, a tab's column, a link definition, and
+  /// the quote's place in a list all change the blocks. So a source block holds the parser's blocks.
+  @Test(arguments: [
+    "> plain **bold**",
+    "> [!WARNING]\n> careful",
+    "- > [!WARNING]\n  > careful",
+    "> [!NOTE]\n> foo\n===",
+    "  > \t**x**",
+    "- > [!NOTE]\n  >\n  >\t**x**",
+    "> Read [guide].\n\n[guide]: https://example.org/path",
+    "> mermaid\n> this has **bold**",
+    "one[^a]\n\n> two[^b]\n>\n> [^b]: B\n\n[^a]: A",
+    "<details>\n\n> [!TIP]\n> inside\n\n</details>",
+    "Text[^1]\n\n[^1]: > in a note",
+    "> one\n\n- > two\n\n> three",
+    "> outer\n> > inner",
+  ])
+  func aQuoteSourceBlockHoldsTheBlocksAndAlertThatParseGives(_ markdown: String) {
+    let quotes = outermostQuotes(MarkdownBlock.parse(markdown))
+
+    let sources = MarkdownBlock.sourceBlocks(in: markdown).filter { $0.kind == .quote }
+
+    #expect(!quotes.isEmpty)
+    #expect(sources.map { MarkdownBlock.quote($0.blocks, alert: $0.alert, source: $0.text) } == quotes)
+  }
+
+  @Test(arguments: [
+    ("> [!WARNING]\n> careful", TerminalBlock.Copy.quote([.paragraph("careful")], alert: .warning)),
+    ("- > [!WARNING]\n  > careful", .quote([.paragraph("[!WARNING]\ncareful")], alert: nil)),
+  ])
+  func aTranscriptQuoteCopiesAsAnAlertOnlyFromTheTopLevel(_ message: String, _ copy: TerminalBlock.Copy) {
     let rows = [Screen.quote("[!WARNING]"), Screen.quote("careful")]
 
-    #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.markdown) == [.quote(alert: alert)])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.copy) == [copy])
+  }
+
+  /// The parser draws a container past its depth limit as one paragraph. The terminal still shows the blocks.
+  @Test(arguments: [String(repeating: "<details>\n\n", count: 31), ""])
+  func sourceBlocksFindsBlocksPastTheDepthLimit(_ prefix: String) {
+    let markdown =
+      prefix
+      + "- a\n  - b\n\n    ```\n    code\n    ```\n\n    > quoted **text**\n    >\n    > ```\n    > inner\n    > ```"
+
+    #expect(
+      sourceBlocks(in: markdown) == [
+        SourceBlock(kind: .code, text: "code"),
+        SourceBlock(kind: .quote, text: "quoted **text**\n\n```\ninner\n```", topLevel: false),
+      ])
+  }
+
+  @Test func aQuotePastTheDepthLimitCopiesAsOneParagraphOfItsText() {
+    let markdown = String(repeating: "<details>\n\n", count: 31) + "- a\n  - b\n\n    > quoted **text**"
+
+    #expect(MarkdownBlock.sourceBlocks(in: markdown).map(\.blocks) == [[.paragraph("quoted text")]])
   }
 
   @Test func sourceBlocksRemovesOnlyOneLevelOfQuoteMarker() {
     #expect(
-      MarkdownBlock.sourceBlocks(in: "> outer\n> > inner") == [SourceBlock(kind: .quote, text: "outer\n> inner")])
+      sourceBlocks(in: "> outer\n> > inner") == [SourceBlock(kind: .quote, text: "outer\n> inner")])
   }
 
   @Test func sourceBlocksAcceptsAQuoteMarkerWithoutASpace() {
-    #expect(MarkdownBlock.sourceBlocks(in: ">tight\n> loose") == [SourceBlock(kind: .quote, text: "tight\nloose")])
+    #expect(sourceBlocks(in: ">tight\n> loose") == [SourceBlock(kind: .quote, text: "tight\nloose")])
   }
 
   @Test func sourceBlocksReadsAQuoteWithWindowsLineEndings() {
     #expect(
-      MarkdownBlock.sourceBlocks(in: "> one\r\n> two\r\n\r\nafter") == [SourceBlock(kind: .quote, text: "one\ntwo")])
+      sourceBlocks(in: "> one\r\n> two\r\n\r\nafter") == [SourceBlock(kind: .quote, text: "one\ntwo")])
   }
 
   @Test func sourceBlocksKeepsALazyContinuationLineInTheQuote() {
-    #expect(MarkdownBlock.sourceBlocks(in: "> one\ntwo") == [SourceBlock(kind: .quote, text: "one\ntwo")])
+    #expect(sourceBlocks(in: "> one\ntwo") == [SourceBlock(kind: .quote, text: "one\ntwo")])
   }
 
   @Test func sourceBlocksFindsAQuoteThatOpensAListItem() {
     #expect(
-      MarkdownBlock.sourceBlocks(in: "- > one\n  > two") == [
+      sourceBlocks(in: "- > one\n  > two") == [
         SourceBlock(kind: .quote, text: "one\ntwo", topLevel: false)
       ])
   }
 
   @Test func sourceBlocksSplitsQuotesAtABlankLine() {
     #expect(
-      MarkdownBlock.sourceBlocks(in: "> one\n\n> two") == [
+      sourceBlocks(in: "> one\n\n> two") == [
         SourceBlock(kind: .quote, text: "one"), SourceBlock(kind: .quote, text: "two"),
       ])
   }
 
   @Test func sourceBlocksIgnoresQuoteMarkersInsideFences() {
     #expect(
-      MarkdownBlock.sourceBlocks(in: "```\n> not a quote\n```") == [SourceBlock(kind: .code, text: "> not a quote")])
+      sourceBlocks(in: "```\n> not a quote\n```") == [SourceBlock(kind: .code, text: "> not a quote")])
   }
 
   // MARK: - find: the example screen

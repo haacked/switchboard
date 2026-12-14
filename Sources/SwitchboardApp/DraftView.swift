@@ -6,19 +6,22 @@ import SwitchboardCore
 /// RTF runs only on the main thread.
 @MainActor
 enum DraftCopy {
+  @discardableResult
+  static func copy(_ markdown: String, to pasteboard: NSPasteboard = .general) -> Bool {
+    copy(.markdown(markdown), to: pasteboard)
+  }
+
   /// Writes Markdown as rich text: an HTML page, RTF made from that page, and plain text without Markdown syntax.
   /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`. Returns whether the
   /// pasteboard took the write.
   @discardableResult
-  static func copy(
-    _ markdown: String, as source: MarkdownCopy.Source = .draft, to pasteboard: NSPasteboard = .general
-  ) -> Bool {
-    let html = MarkdownCopy.html(markdown, as: source)
+  static func copy(_ source: MarkdownCopy.Source, to pasteboard: NSPasteboard = .general) -> Bool {
+    let html = MarkdownCopy.html(source)
     // The HTML import takes time, so the pasteboard gets the three types in one write after it.
     let item = NSPasteboardItem()
     item.setString(html, forType: .html)
     if let rtf = rtf(fromHTML: html) { item.setData(rtf, forType: .rtf) }
-    item.setString(MarkdownCopy.plainText(markdown, as: source), forType: .string)
+    item.setString(MarkdownCopy.plainText(source), forType: .string)
     pasteboard.clearContents()
     return pasteboard.writeObjects([item])
   }
@@ -394,35 +397,49 @@ struct DraftCopyButton: View {
   /// The label of the button on a quote, in the terminal and in Markdown.
   static let quoteLabel = "Copy quote"
 
-  let text: String
+  enum Content: Equatable {
+    /// Text that copies as written, without rich text, as a code block's copy does.
+    case exact(String)
+    case rich(MarkdownCopy.Source)
+  }
+
+  let content: Content
   var help = "Copy the draft's text"
   var accessibilityLabel = "Copy draft"
-  /// Copies the text as written, without rich text, as a code block's copy does.
-  var plainOnly = false
-  var source = MarkdownCopy.Source.draft
   @Environment(\.copyPasteboard) private var pasteboardName
   @State private var copied = false
   /// Counts the clicks, so that only the latest click's timer ends the "Copied" label.
   @State private var clicks = 0
 
-  /// The button on a Markdown quote. `alert` says whether the view draws the quote as an alert.
-  static func quote(_ source: String, alert: Bool) -> Self {
-    Self(text: source, help: "Copy the quote's text", accessibilityLabel: quoteLabel, source: .quote(alert: alert))
+  /// The button on a draft's Markdown. `plainOnly` copies the text as written.
+  init(text: String, plainOnly: Bool = false) {
+    content = plainOnly ? .exact(text) : .rich(.markdown(text))
+  }
+
+  private init(_ content: Content, help: String, accessibilityLabel: String) {
+    self.content = content
+    self.help = help
+    self.accessibilityLabel = accessibilityLabel
+  }
+
+  /// The button on a Markdown quote, which copies the blocks and the alert that the view draws for the quote.
+  static func quote(_ blocks: [MarkdownBlock], alert: MarkdownBlock.AlertKind?) -> Self {
+    Self(.rich(.quote(blocks, alert: alert)), help: "Copy the quote's text", accessibilityLabel: quoteLabel)
   }
 
   /// The button beside a Markdown Mermaid diagram, which copies its source.
   static func diagram(_ source: String) -> Self {
-    Self(
-      text: source, help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source",
-      plainOnly: true)
+    Self(.exact(source), help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
   }
 
   var body: some View {
     Button {
       let pasteboard = NSPasteboard(name: pasteboardName)
       copied =
-        plainOnly
-        ? DraftCopy.copyPlain(text, to: pasteboard) : DraftCopy.copy(text, as: source, to: pasteboard)
+        switch content {
+        case .exact(let text): DraftCopy.copyPlain(text, to: pasteboard)
+        case .rich(let source): DraftCopy.copy(source, to: pasteboard)
+        }
       guard copied else { return }
       clicks += 1
       let click = clicks

@@ -47,6 +47,91 @@ private let markdown = """
   ```
   """
 
+/// Assistant messages, newest first, the quote rows that Claude Code draws for them, and the plain text that each
+/// screen quote copies. A row is the column of its bar and the text after the bar. A row at column 0 with no text
+/// is a blank row between quotes.
+struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
+  struct Row: Sendable {
+    var column: Int
+    var text: String
+  }
+
+  let name: String
+  let messages: [String]
+  let screen: [Row]
+  let copies: [String]
+
+  var testDescription: String { name }
+
+  func row(_ row: Row) -> String { String(repeating: " ", count: row.column) + "\u{258E} " + row.text }
+
+  static func top(_ text: String) -> Row { Row(column: TerminalBlocks.margin, text: text) }
+  static func nested(_ text: String) -> Row { Row(column: TerminalBlocks.margin + 2, text: text) }
+  static let blank = Row(column: 0, text: "")
+
+  static let nestedWarning = "- item\n\n  > [!WARNING]\n  > careful"
+  static let topWarning = "> [!WARNING]\n> careful"
+  static let warningRows = ["[!WARNING]", "careful"]
+  static let longNote = "[!NOTE]\n> abcdefghijkl mnop"
+
+  static let all: [TranscriptQuoteCopy] = [
+    .init(
+      name: "alert at the top level", messages: [topWarning], screen: warningRows.map(top),
+      copies: ["Warning\ncareful"]),
+    .init(
+      name: "alert marker in a list item", messages: [nestedWarning], screen: warningRows.map(nested),
+      copies: ["[!WARNING]\ncareful"]),
+    .init(
+      name: "the same quote in a list item, then at the top level",
+      messages: [nestedWarning + "\n\n" + topWarning], screen: warningRows.map(nested) + [blank] + warningRows.map(top),
+      copies: ["[!WARNING]\ncareful", "Warning\ncareful"]),
+    .init(
+      name: "the same quote at the top level, then in a list item",
+      messages: [topWarning + "\n\n" + nestedWarning], screen: warningRows.map(top) + [blank] + warningRows.map(nested),
+      copies: ["Warning\ncareful", "[!WARNING]\ncareful"]),
+    .init(
+      name: "only the top-level one of two same quotes on screen",
+      messages: [nestedWarning + "\n\n" + topWarning], screen: warningRows.map(top), copies: ["Warning\ncareful"]),
+    .init(
+      name: "only the nested one of two same quotes on screen",
+      messages: [topWarning + "\n\n" + nestedWarning], screen: warningRows.map(nested),
+      copies: ["[!WARNING]\ncareful"]),
+    .init(
+      name: "the same quote nested in the newest message and at the top level of an older one",
+      messages: [nestedWarning, topWarning], screen: warningRows.map(top), copies: ["Warning\ncareful"]),
+    .init(
+      name: "a nested quote drawn at the margin, with no quote at the top level",
+      messages: [nestedWarning], screen: warningRows.map(top), copies: ["[!WARNING]\ncareful"]),
+    .init(
+      name: "a top-level quote drawn right of the margin, with no nested quote",
+      messages: [topWarning], screen: warningRows.map(nested), copies: ["Warning\ncareful"]),
+    .init(
+      name: "two same quotes cut by the top of the screen",
+      messages: ["- item\n\n  > \(longNote.replacingOccurrences(of: "\n", with: "\n  "))\n\n> \(longNote)"],
+      screen: [top("abcdefghijkl mnop")], copies: ["Note\nabcdefghijkl mnop"]),
+    .init(
+      name: "lazy continuation line", messages: ["> [!NOTE]\n> foo\n==="],
+      screen: ["[!NOTE]", "foo", "==="].map(top), copies: ["Note\nfoo\n==="]),
+    .init(
+      name: "tab after an indented marker", messages: ["  > \t**x**"], screen: [top("**x**")], copies: ["**x**"]),
+    .init(
+      name: "tab after a marker in a list item", messages: ["- > [!NOTE]\n  >\n  >\t**x**"],
+      screen: ["[!NOTE]", "", "x"].map(nested), copies: ["[!NOTE]\n\nx"]),
+    .init(
+      name: "link definition outside the quote", messages: ["> Read [guide].\n\n[guide]: https://example.org/path"],
+      screen: [top("Read guide.")], copies: ["Read guide (https://example.org/path)."]),
+    .init(
+      name: "first line mermaid", messages: ["> mermaid\n> this has **bold**"],
+      screen: ["mermaid", "this has bold"].map(top), copies: ["mermaid\nthis has bold"]),
+    .init(
+      name: "footnote definition in the quote", messages: ["> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot"],
+      screen: ["[!NOTE]", "see this[^1]", "", "[^1]: foot"].map(top), copies: ["Note\nsee this[1]"]),
+    .init(
+      name: "no transcript quote", messages: ["Plain answer."], screen: [top("Nobody __wrote__ this.")],
+      copies: ["plain only"]),
+  ]
+}
+
 @MainActor
 @Suite struct TerminalCopyOverlayTests {
   /// SwiftTerm parses fed bytes on another thread, so this waits until the last row shows.
@@ -71,19 +156,22 @@ private let markdown = """
       blocks == [
         TerminalBlock(
           kind: .code, rows: 2...5,
-          copyText: """
+          copy: .text(
+            """
             func greet(name: String) -> String {
                 return "Hello, \\(name)! This is a deliberately long line so that it has to wrap in a narrow terminal window somewhere."
             }
-            """),
+            """)),
         TerminalBlock(
           kind: .quote, rows: 9...12,
-          copyText: """
-            First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.
+          copy: .quote(
+            MarkdownBlock.parse(
+              """
+              First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.
 
-            Second paragraph.
-            """, markdown: .quote(alert: true)),
-        TerminalBlock(kind: .code, rows: 14...15, copyText: "plain block\n  indented line"),
+              Second paragraph.
+              """), alert: nil)),
+        TerminalBlock(kind: .code, rows: 14...15, copy: .text("plain block\n  indented line")),
       ])
   }
 
@@ -96,9 +184,9 @@ private let markdown = """
       quote
         == TerminalBlock(
           kind: .quote, rows: 9...12,
-          copyText:
+          copy: .text(
             "First paragraph of the quote with bold and code and a link in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
-        ))
+          )))
   }
 
   @Test func aQuoteOfTheScreensTextCopiesItExactlyAsPlainText() {
@@ -106,23 +194,24 @@ private let markdown = """
     defer { board.releaseGlobally() }
     let text = #"override the __init__ method, keep a*b*c, wrap it in a <div>, and escape \."#
 
-    TerminalCopyOverlay.copy(TerminalBlock(kind: .quote, rows: 0...0, copyText: text), to: board)
+    TerminalCopyOverlay.copy(TerminalBlock(kind: .quote, rows: 0...0, copy: .text(text)), to: board)
 
     #expect(board.string(forType: .string) == text)
     #expect(board.string(forType: .html) == nil)
   }
 
-  @Test(arguments: [(true, "Warning\ncareful"), (false, "[!WARNING]\ncareful")])
-  func aTranscriptQuoteCopiesAnAlertTitleOnlyWhenItCanBeAnAlert(_ alert: Bool, _ expected: String) {
+  @Test(arguments: TranscriptQuoteCopy.all)
+  func aTranscriptQuoteCopiesTheBlocksAndAlertOfTheQuoteItShows(_ shape: TranscriptQuoteCopy) {
     let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
-    let block = TerminalBlock(
-      kind: .quote, rows: 0...1, copyText: "[!WARNING]\ncareful", markdown: .quote(alert: alert))
+    let rows = shape.screen.map { $0.text.isEmpty && $0.column == 0 ? "" : shape.row($0) }
 
-    TerminalCopyOverlay.copy(block, to: board)
+    let copies = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: shape.messages)).map { block in
+      TerminalCopyOverlay.copy(block, to: board)
+      return board.string(forType: .html) == nil ? "plain only" : board.string(forType: .string)
+    }
 
-    #expect(board.string(forType: .string) == expected)
-    #expect(board.string(forType: .html) != nil)
+    #expect(copies == shape.copies)
   }
 
   @Test func hoveringABlockShowsTheButtonOnItsFirstRowAndClickingCopiesIt() async throws {
