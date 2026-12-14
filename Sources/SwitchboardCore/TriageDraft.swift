@@ -1,9 +1,10 @@
 import Foundation
 
 /// A message that the session wrote for the user to send to someone else,
-/// such as a review request. The Inbox shows its text as written and copies
-/// it as Markdown source. `replyTo` is the `html_url` of the GitHub comment
-/// that the message answers, as the session's card wrote it.
+/// such as a review request. The Inbox shows its text as written. It copies
+/// a reply to a GitHub comment as Markdown source and any other draft as rich
+/// text. `replyTo` is the `html_url` of the GitHub comment that the message
+/// answers, as the session's card wrote it.
 public struct TriageDraft: Codable, Equatable, Sendable {
   public var label: String?
   public var text: String

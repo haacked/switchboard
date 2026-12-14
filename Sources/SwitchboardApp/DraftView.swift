@@ -2,12 +2,53 @@ import AppKit
 import SwiftUI
 import SwitchboardCore
 
+/// Tests pass a named pasteboard so that they leave the user's clipboard alone. The HTML import that makes the
+/// RTF runs only on the main thread.
+@MainActor
 enum DraftCopy {
-  /// Writes the draft's Markdown source as plain text. Tests pass a named
-  /// pasteboard so that they leave the user's clipboard alone.
-  static func copy(_ text: String, to pasteboard: NSPasteboard = .general) {
+  @discardableResult
+  static func copy(_ markdown: String, to pasteboard: NSPasteboard = .general) -> Bool {
+    copy(.markdown(markdown), to: pasteboard)
+  }
+
+  /// Writes Markdown as rich text: an HTML page, RTF made from that page, and plain text without Markdown syntax.
+  /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`. Returns whether the
+  /// pasteboard took the write.
+  @discardableResult
+  static func copy(_ source: MarkdownCopy.Source, to pasteboard: NSPasteboard = .general) -> Bool {
+    let html = MarkdownCopy.html(source)
+    // The HTML import takes time, so the pasteboard gets the three types in one write after it.
+    let item = NSPasteboardItem()
+    item.setString(html, forType: .html)
+    if let rtf = rtf(fromHTML: html) { item.setData(rtf, forType: .rtf) }
+    item.setString(MarkdownCopy.plainText(source), forType: .string)
     pasteboard.clearContents()
-    pasteboard.setString(text, forType: .string)
+    return pasteboard.writeObjects([item])
+  }
+
+  /// Writes the text as written, as plain text only. Code and session links copy this way, because a person
+  /// pastes them into a session or a file. Returns whether the pasteboard took the write.
+  @discardableResult
+  static func copyPlain(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
+    pasteboard.clearContents()
+    return pasteboard.setString(text, forType: .string)
+  }
+
+  /// The HTML import otherwise sets Times Roman and Courier, which an app such as TextEdit pastes from the RTF.
+  /// Only the RTF gets the fonts, so a paste of the HTML takes the destination's fonts. Named families keep a private
+  /// system font name out of the RTF's font table.
+  private static let rtfStyle =
+    #"<style>body{font-family:"Helvetica Neue",Helvetica,sans-serif;font-size:13px}"#
+    + #"code{font-family:Menlo,monospace}</style>"#
+
+  private static func rtf(fromHTML html: String) -> Data? {
+    let html = html.replacingOccurrences(of: "</head>", with: rtfStyle + "</head>")
+    let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
+      .documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue,
+    ]
+    guard let text = try? NSAttributedString(data: Data(html.utf8), options: options, documentAttributes: nil)
+    else { return nil }
+    return text.rtf(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
   }
 }
 
@@ -64,12 +105,17 @@ struct DraftView: View {
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       DraftQuote(text: draft.text)
-        .overlay(alignment: .topTrailing) { DraftCopyButton(text: draft.text).padding(6) }
+        .overlay(alignment: .topTrailing) {
+          DraftCopyButton(text: draft.text, plainOnly: Self.copiesPlain(draft)).padding(6)
+        }
       if let caption = DraftReplyView.mode(for: draft).caption { DraftCaption(text: caption) }
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(draft.label.map { "Draft: \($0)" } ?? "Draft")
   }
+
+  /// A reply to a GitHub comment pastes into GitHub, which renders Markdown, so its copy keeps the source.
+  static func copiesPlain(_ draft: InboxDraft) -> Bool { draft.replyTo != nil }
 }
 
 /// A draft reply to a GitHub comment: the comment it answers, the user's edit of the session's text, and the
@@ -206,7 +252,9 @@ struct DraftReplyView: View {
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       DraftQuote(text: text)
-        .overlay(alignment: .topTrailing) { DraftCopyButton(text: text).padding(6) }
+        .overlay(alignment: .topTrailing) {
+          DraftCopyButton(text: text, plainOnly: DraftView.copiesPlain(draft)).padding(6)
+        }
       if let destination = URL(string: url) {
         Link(destination: destination) { Label("Posted to GitHub", systemImage: "checkmark.circle.fill") }
           .font(.callout)
@@ -221,7 +269,7 @@ struct DraftReplyView: View {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       if let target { targetLine(target) }
       DraftEditor(
-        text: $field.text, editable: mode.fieldEditable,
+        text: $field.text, editable: mode.fieldEditable, plainOnly: DraftView.copiesPlain(draft),
         accessibilityLabel: target.map { "Reply to @\($0.author)" } ?? "Reply")
       if let error = shownError {
         Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
@@ -320,6 +368,8 @@ struct DraftEditor: View {
 
   @Binding var text: String
   let editable: Bool
+  /// Copies the text as written, without rich text.
+  var plainOnly = false
   let accessibilityLabel: String
 
   var body: some View {
@@ -338,7 +388,7 @@ struct DraftEditor: View {
     }
     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
     .clipShape(RoundedRectangle(cornerRadius: 6))
-    .overlay(alignment: .topTrailing) { DraftCopyButton(text: text).padding(6) }
+    .overlay(alignment: .topTrailing) { DraftCopyButton(text: text, plainOnly: plainOnly).padding(6) }
   }
 }
 
@@ -347,27 +397,50 @@ struct DraftCopyButton: View {
   /// The label of the button on a quote, in the terminal and in Markdown.
   static let quoteLabel = "Copy quote"
 
-  let text: String
+  enum Content: Equatable {
+    /// Text that copies as written, without rich text, as a code block's copy does.
+    case exact(String)
+    case rich(MarkdownCopy.Source)
+  }
+
+  let content: Content
   var help = "Copy the draft's text"
   var accessibilityLabel = "Copy draft"
+  @Environment(\.copyPasteboard) private var pasteboardName
   @State private var copied = false
   /// Counts the clicks, so that only the latest click's timer ends the "Copied" label.
   @State private var clicks = 0
 
-  /// The button on a Markdown quote.
-  static func quote(_ source: String) -> Self {
-    Self(text: source, help: "Copy the quote's text", accessibilityLabel: quoteLabel)
+  /// The button on a draft's Markdown. `plainOnly` copies the text as written.
+  init(text: String, plainOnly: Bool = false) {
+    content = plainOnly ? .exact(text) : .rich(.markdown(text))
+  }
+
+  private init(_ content: Content, help: String, accessibilityLabel: String) {
+    self.content = content
+    self.help = help
+    self.accessibilityLabel = accessibilityLabel
+  }
+
+  /// The button on a Markdown quote, which copies the blocks and the alert that the view draws for the quote.
+  static func quote(_ blocks: [MarkdownBlock], alert: MarkdownBlock.AlertKind?) -> Self {
+    Self(.rich(.quote(blocks, alert: alert)), help: "Copy the quote's text", accessibilityLabel: quoteLabel)
   }
 
   /// The button beside a Markdown Mermaid diagram, which copies its source.
   static func diagram(_ source: String) -> Self {
-    Self(text: source, help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
+    Self(.exact(source), help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
   }
 
   var body: some View {
     Button {
-      DraftCopy.copy(text)
-      copied = true
+      let pasteboard = NSPasteboard(name: pasteboardName)
+      copied =
+        switch content {
+        case .exact(let text): DraftCopy.copyPlain(text, to: pasteboard)
+        case .rich(let source): DraftCopy.copy(source, to: pasteboard)
+        }
+      guard copied else { return }
       clicks += 1
       let click = clicks
       DispatchQueue.main.asyncAfter(deadline: .now() + Self.copiedSeconds) {
@@ -388,4 +461,9 @@ struct DraftCopyButton: View {
     .help(help)
     .accessibilityLabel(copied ? "Copied" : accessibilityLabel)
   }
+}
+
+extension EnvironmentValues {
+  /// The pasteboard that a draft's copy button writes to. Tests name their own, so they leave the clipboard alone.
+  @Entry var copyPasteboard = NSPasteboard.Name.general
 }
