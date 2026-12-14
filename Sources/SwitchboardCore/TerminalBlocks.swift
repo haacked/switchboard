@@ -6,6 +6,8 @@ public struct SourceBlock: Equatable, Sendable {
   public var kind: Kind
   /// What the copy button copies: a quote's Markdown without one level of `>`, or a code block's content.
   public var text: String
+  /// Whether a quote sits at the top level of its message. GitHub reads an alert only there.
+  public var topLevel = true
 }
 
 /// A block quote or code block that Claude Code drew on the terminal screen.
@@ -14,10 +16,10 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
   public var copyText: String
-  /// Whether a quote's `copyText` is the transcript's Markdown. A quote with no transcript match holds the screen's
-  /// text. Claude Code has already rendered that text, so parsing it as Markdown again would drop characters such
-  /// as `__`. A code block ignores this field.
-  public var isMarkdown = true
+  /// How a copy reads `copyText` as Markdown, or nil when the copy is the exact text. A quote from the transcript
+  /// holds Markdown. A quote with no transcript match holds the screen's text. Claude Code has already rendered
+  /// that text, so parsing it as Markdown again would drop characters such as `__`. A code block copies exactly.
+  public var markdown: MarkdownCopy.Source?
 }
 
 /// The quotes and code blocks of a session's recent assistant messages, with the keys that matching compares.
@@ -26,6 +28,7 @@ public struct BlockSources: Equatable, Sendable {
   struct Keyed: Equatable, Sendable {
     var text: String
     var key: String
+    var topLevel = true
   }
   var quotes: [Keyed]
   var codes: [Keyed]
@@ -36,7 +39,9 @@ public struct BlockSources: Equatable, Sendable {
     var codes: [Keyed] = []
     for block in messages.flatMap(MarkdownBlock.sourceBlocks) {
       switch block.kind {
-      case .quote: quotes.append(Keyed(text: block.text, key: TerminalBlocks.quoteKey(block.text)))
+      case .quote:
+        quotes.append(
+          Keyed(text: block.text, key: TerminalBlocks.quoteKey(block.text), topLevel: block.topLevel))
       case .code:
         let key = ClaudeScreen.squeezed(block.text)
         if !key.isEmpty { codes.append(Keyed(text: block.text, key: key)) }
@@ -71,9 +76,11 @@ public enum TerminalBlocks {
       let quoteRows = Array(rows[run])
       let key = quoteKey(quoteRows.map(afterBar).joined(separator: " "))
       guard !key.isEmpty else { continue }
-      let text = matchQuote(key, run: run, lastRow: rows.count - 1, quotes: sources.quotes)
+      let quote = matchQuote(key, run: run, lastRow: rows.count - 1, quotes: sources.quotes)
       found.append(
-        TerminalBlock(kind: .quote, rows: run, copyText: text ?? screenQuoteText(quoteRows), isMarkdown: text != nil))
+        TerminalBlock(
+          kind: .quote, rows: run, copyText: quote?.text ?? screenQuoteText(quoteRows),
+          markdown: quote.map { .quote(alert: $0.topLevel) }))
       for row in run { taken[row] = true }
     }
 
@@ -166,12 +173,12 @@ public enum TerminalBlocks {
   /// cut by the screen's edge.
   private static func matchQuote(
     _ key: String, run: ClosedRange<Int>, lastRow: Int, quotes: [BlockSources.Keyed]
-  ) -> String? {
-    if let whole = quotes.first(where: { $0.key == key }) { return whole.text }
+  ) -> BlockSources.Keyed? {
+    if let whole = quotes.first(where: { $0.key == key }) { return whole }
     guard key.count >= minimumPartial else { return nil }
     return quotes.first { quote in
       (run.lowerBound == 0 && quote.key.hasSuffix(key)) || (run.upperBound == lastRow && quote.key.hasPrefix(key))
-    }?.text
+    }
   }
 
   /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge

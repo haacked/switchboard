@@ -58,6 +58,10 @@ private func count(of fragment: String, in text: String) -> Int {
       #"<p>see <a href="switchboard://session/swb_eb4ec">switchboard://session/swb_eb4ec</a> now</p>"#
     ),
     (
+      "<div>[fix-cache](switchboard://session/swb_eb4ec)</div>",
+      #"<p><a href="switchboard://session/swb_eb4ec">fix-cache</a></p>"#
+    ),
+    (
       "[**one**](https://example.org/\u{E9})[two](https://example.org/e\u{301})",
       #"<p><a href="https://example.org/%C3%A9"><strong>one</strong></a><a href="https://example.org/e%CC%81">two</a></p>"#
     ),
@@ -114,14 +118,28 @@ private func count(of fragment: String, in text: String) -> Int {
         == "<blockquote>\n<p><strong>Warning</strong></p>\n<p>careful</p>\n</blockquote>\n")
   }
 
-  /// A quote's source keeps an alert's `[!KIND]` line. A copy of the quote shows the alert's title in its place.
-  @Test func rendersTheAlertTitleOfAQuoteSource() {
-    let html = MarkdownCopy.html("[!WARNING]\ncareful", quote: true)
-    #expect(html.contains("<body>\n<p><strong>Warning</strong></p>\n<p>careful</p>\n</body>"))
-  }
-
-  @Test func rendersAQuoteSourceWithoutAnAlertAsItsBlocks() {
-    #expect(MarkdownCopy.html("**hi**", quote: true) == MarkdownCopy.html("**hi**"))
+  /// A quote's source keeps an alert's `[!KIND]` line. `alert` says whether the quote can be an alert.
+  @Test(
+    arguments: [
+      ("[!WARNING]\ncareful", true, "<p><strong>Warning</strong></p>\n<p>careful</p>\n"),
+      ("[!WARNING]\ncareful", false, "<p>[!WARNING]<br>\ncareful</p>\n"),
+      (
+        "[!NOTE]\nsee this[^1]\n\n[^1]: foot", true,
+        "<p><strong>Note</strong></p>\n<p>see this<sup>1</sup></p>\n<hr>\n<ol>\n<li>foot</li>\n</ol>\n"
+      ),
+      ("mermaid\nthis has **bold**", true, "<p>mermaid<br>\nthis has <strong>bold</strong></p>\n"),
+      ("mermaid\nthis has **bold**", false, "<p>mermaid<br>\nthis has <strong>bold</strong></p>\n"),
+      ("**hi**", true, "<p><strong>hi</strong></p>\n"),
+      ("**hi**", false, "<p><strong>hi</strong></p>\n"),
+      ("\t**x**", false, "<p><strong>x</strong></p>\n"),
+      (
+        String(repeating: "> ", count: 31) + "**x**", false,
+        String(repeating: "<blockquote>\n", count: 31) + "<p><strong>x</strong></p>\n"
+          + String(repeating: "</blockquote>\n", count: 31)
+      ),
+    ] as [(String, Bool, String)])
+  func rendersAQuoteSourceAsTheBlocksOfTheQuote(_ source: String, _ alert: Bool, _ expected: String) {
+    #expect(MarkdownCopy.html(source, as: .quote(alert: alert)).contains("<body>\n\(expected)</body>"))
   }
 
   @Test func rendersListsWithOneLinePerTightItem() {
@@ -174,6 +192,27 @@ private func count(of fragment: String, in text: String) -> Int {
       #"<p>see <a href="https://example.org/a.png">chart</a> here</p>"#
     ),
     ("[![chart]()](https://example.org)", #"<p><a href="https://example.org">chart</a></p>"#),
+    (
+      "[See ![](https://example.org/chart.png)](https://example.org/report)",
+      #"<p><a href="https://example.org/report">See https://example.org/chart.png</a></p>"#
+    ),
+    (
+      "[![](https://example.org/chart.png)](https://example.org/report)",
+      #"<p><a href="https://example.org/report">https://example.org/chart.png</a></p>"#
+    ),
+    (
+      "[![](https://example.org/chart.png) there](https://example.org/report)",
+      #"<p><a href="https://example.org/report">https://example.org/chart.png there</a></p>"#
+    ),
+    (
+      "see ![](https://example.org/chart.png) here",
+      #"<p>see <a href="https://example.org/chart.png">https://example.org/chart.png</a> here</p>"#
+    ),
+    (
+      "[![](https://example.org/chart.png)]()",
+      #"<p><a href="https://example.org/chart.png">https://example.org/chart.png</a></p>"#
+    ),
+    ("[see ![]()](https://example.org/report)", #"<p><a href="https://example.org/report">see </a></p>"#),
     ("![chart](https://example.org/a.png&#32;)", #"<p><a href="https://example.org/a.png%20">chart</a></p>"#),
     (
       #"<img alt="a chart" src="https://example.org/c.png">"#,
@@ -344,6 +383,28 @@ private func count(of fragment: String, in text: String) -> Int {
     ("![a chart](https://example.com/c.png)", "a chart (https://example.com/c.png)"),
     ("![](https://example.com/c.png)", "https://example.com/c.png"),
     ("[![badge](https://example.com/b.svg)](https://example.com)", "badge (https://example.com)"),
+    (
+      "[See ![](https://example.org/chart.png)](https://example.org/report)",
+      "See https://example.org/chart.png (https://example.org/report)"
+    ),
+    (
+      "[![](https://example.org/chart.png)](https://example.org/report)",
+      "https://example.org/chart.png (https://example.org/report)"
+    ),
+    (
+      "[![](https://example.org/chart.png) there](https://example.org/report)",
+      "https://example.org/chart.png there (https://example.org/report)"
+    ),
+    ("see ![](https://example.org/chart.png) here", "see https://example.org/chart.png here"),
+    ("[![](https://example.org/chart.png)]()", "https://example.org/chart.png"),
+    ("[see ![]()](https://example.org/report)", "see  (https://example.org/report)"),
+    ("<div>[fix-cache](switchboard://session/swb_eb4ec)</div>", "fix-cache (switchboard://session/swb_eb4ec)"),
+    ("<div>see switchboard://session/swb_eb4ec now</div>", "see switchboard://session/swb_eb4ec now"),
+    ("<div>Blocked on PostHog/posthog#12.</div>", "Blocked on PostHog/posthog#12."),
+    (
+      "[PostHog/posthog#12](https://github.com/PostHog/posthog/issues/12)",
+      "PostHog/posthog#12 (https://github.com/PostHog/posthog/issues/12)"
+    ),
     ("Use Array<T> here", "Use Array<T> here"),
     ("some <b>bold</b> text<!-- note -->", "some bold text"),
     ("x[^n]\n\n[^n]: note", "x[1]\n\n[1] note"),
@@ -365,13 +426,28 @@ private func count(of fragment: String, in text: String) -> Int {
         == "- one\n- two\n  - nested\n\n3. three\n4. four\n\n- ☑ done")
   }
 
-  @Test(arguments: [
-    ("[!WARNING]\ncareful", "Warning\ncareful"),
-    ("[!NOTE]\nlook\n\nmore", "Note\nlook\n\nmore"),
-    ("plain quote", "plain quote"),
-  ])
-  func showsTheAlertTitleOfAQuoteSource(_ source: String, _ expected: String) {
-    #expect(MarkdownCopy.plainText(source, quote: true) == expected)
+  /// A quote's source keeps an alert's `[!KIND]` line. `alert` says whether the quote can be an alert.
+  @Test(
+    arguments: [
+      ("[!WARNING]\ncareful", true, "Warning\ncareful"),
+      ("[!WARNING]\ncareful", false, "[!WARNING]\ncareful"),
+      ("[!NOTE]\nlook\n\nmore", true, "Note\nlook\n\nmore"),
+      ("[!NOTE]\nsee this[^1]\n\n[^1]: foot", true, "Note\nsee this[1]\n\n[1] foot"),
+      ("[!NOTE]\nsee this[^1]\n\n[^1]: foot", false, "[!NOTE]\nsee this[1]\n\n[1] foot"),
+      ("see this[^1]\n\n[^1]: foot", true, "see this[1]\n\n[1] foot"),
+      ("mermaid\nthis has **bold**", true, "mermaid\nthis has bold"),
+      ("mermaid\nthis has **bold**", false, "mermaid\nthis has bold"),
+      ("plain quote", true, "plain quote"),
+      ("plain quote", false, "plain quote"),
+      ("one\r\ntwo\n\n- item\n\n> inner", false, "one\ntwo\n\n- item\n\ninner"),
+      ("Read [guide].\n\n[guide]: https://example.org/path", true, "Read guide (https://example.org/path)."),
+      ("\t**x**", true, "x"),
+      ("\t**x**", false, "x"),
+      ("", true, ""),
+      ("", false, ""),
+    ] as [(String, Bool, String)])
+  func copiesAQuoteSourceAsTheBlocksOfTheQuote(_ source: String, _ alert: Bool, _ expected: String) {
+    #expect(MarkdownCopy.plainText(source, as: .quote(alert: alert)) == expected)
   }
 
   @Test func separatesTableCellsWithTabs() {

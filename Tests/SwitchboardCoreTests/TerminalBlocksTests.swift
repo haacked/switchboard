@@ -28,12 +28,12 @@ private enum Screen {
 
 extension TerminalBlock {
   fileprivate static func quote(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
-    TerminalBlock(kind: .quote, rows: rows, copyText: copyText)
+    TerminalBlock(kind: .quote, rows: rows, copyText: copyText, markdown: .quote(alert: true))
   }
 
   /// A quote with no transcript match, which copies the screen's text.
   fileprivate static func screenQuote(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
-    TerminalBlock(kind: .quote, rows: rows, copyText: copyText, isMarkdown: false)
+    TerminalBlock(kind: .quote, rows: rows, copyText: copyText)
   }
 
   fileprivate static func code(_ rows: ClosedRange<Int>, _ copyText: String) -> TerminalBlock {
@@ -110,6 +110,19 @@ private let exampleRows =
     "    indented line",
   ]).map(Screen.padded)
 
+/// Whether the parser reads each quote that no other quote encloses as an alert, in document order.
+private func outermostQuoteAlerts(_ blocks: [MarkdownBlock]) -> [Bool] {
+  blocks.flatMap { block -> [Bool] in
+    switch block {
+    case .quote(_, let alert, _): [alert != nil]
+    case .list(_, let items): items.flatMap { outermostQuoteAlerts($0.blocks) }
+    case .details(_, _, let inner): outermostQuoteAlerts(inner)
+    case .footnotes(let notes): notes.flatMap { outermostQuoteAlerts($0.blocks) }
+    default: []
+    }
+  }
+}
+
 @Suite struct TerminalBlocksTests {
   // MARK: - sourceBlocks
 
@@ -134,7 +147,31 @@ private let exampleRows =
 
   @Test func sourceBlocksFindsAnIndentedQuoteInAList() {
     let md = "- item\n\n  > quoted inside a list"
-    #expect(MarkdownBlock.sourceBlocks(in: md) == [SourceBlock(kind: .quote, text: "quoted inside a list")])
+    #expect(
+      MarkdownBlock.sourceBlocks(in: md) == [SourceBlock(kind: .quote, text: "quoted inside a list", topLevel: false)])
+  }
+
+  /// GitHub reads an alert only in a quote at the top level, so a quote's copy needs to know where the quote sat.
+  @Test(arguments: [
+    ("> [!WARNING]\n> careful", true),
+    ("text\n\n> [!WARNING]\n> careful", true),
+    ("<details>\n\n> [!WARNING]\n> careful\n\n</details>", true),
+    ("- > [!WARNING]\n  > careful", false),
+    ("1. item\n\n   > [!WARNING]\n   > careful", false),
+    ("Text[^1]\n\n[^1]: > [!WARNING]\n    > careful", false),
+  ])
+  func sourceBlocksSaysWhetherAQuoteSitsAtTheTopLevel(_ markdown: String, _ topLevel: Bool) {
+    #expect(
+      MarkdownBlock.sourceBlocks(in: markdown)
+        == [SourceBlock(kind: .quote, text: "[!WARNING]\ncareful", topLevel: topLevel)])
+    #expect(outermostQuoteAlerts(MarkdownBlock.parse(markdown)) == [topLevel])
+  }
+
+  @Test(arguments: [("> [!WARNING]\n> careful", true), ("- > [!WARNING]\n  > careful", false)])
+  func aTranscriptQuoteCopiesAsAnAlertOnlyFromTheTopLevel(_ message: String, _ alert: Bool) {
+    let rows = [Screen.quote("[!WARNING]"), Screen.quote("careful")]
+
+    #expect(TerminalBlocks.find(rows: rows, messages: [message]).map(\.markdown) == [.quote(alert: alert)])
   }
 
   @Test func sourceBlocksRemovesOnlyOneLevelOfQuoteMarker() {
@@ -156,7 +193,10 @@ private let exampleRows =
   }
 
   @Test func sourceBlocksFindsAQuoteThatOpensAListItem() {
-    #expect(MarkdownBlock.sourceBlocks(in: "- > one\n  > two") == [SourceBlock(kind: .quote, text: "one\ntwo")])
+    #expect(
+      MarkdownBlock.sourceBlocks(in: "- > one\n  > two") == [
+        SourceBlock(kind: .quote, text: "one\ntwo", topLevel: false)
+      ])
   }
 
   @Test func sourceBlocksSplitsQuotesAtABlankLine() {

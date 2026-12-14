@@ -228,7 +228,7 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
   /// A Mermaid diagram's source copies exactly, like code. A draft and a quote copy as rich text.
   @Test func onlyTheDiagramButtonCopiesPlainText() {
     #expect(DraftCopyButton.diagram("flowchart TD").plainOnly)
-    #expect(!DraftCopyButton.quote("x").plainOnly)
+    #expect(!DraftCopyButton.quote("x", alert: false).plainOnly)
     #expect(!DraftCopyButton(text: "x").plainOnly)
   }
 
@@ -261,6 +261,41 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
 
       #expect(board.string(forType: .string) == text)
       #expect((board.string(forType: .html) != nil) == rich)
+    }
+  }
+
+  @Test(arguments: [
+    "Could you review #7 (Show <br> in the preview)? https://github.com/o/r/pull/7",
+    "Review these:\n\n- #1: Handle __init__ https://github.com/o/r/pull/1",
+  ])
+  func theNudgeButtonCopiesItsTextExactly(_ text: String) throws {
+    try withPasteboard { board in
+      let hosted = HostedView(NudgeDraftView(title: "Nudge", generated: text).environment(\.copyPasteboard, board.name))
+      let button = try #require(hosted.elements.first { $0.role == "AXButton" && $0.label == "Copy draft" })
+
+      #expect(button.press())
+
+      #expect(board.string(forType: .string) == text)
+      #expect(board.string(forType: .html) == nil)
+    }
+  }
+
+  @Test(arguments: [
+    ("- > [!WARNING]\n  > careful", "[!WARNING]\ncareful"),
+    ("> [!WARNING]\n> careful", "Warning\ncareful"),
+    ("> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot", "Note\nsee this[1]\n\n[1] foot"),
+    ("> mermaid\n> this has **bold**", "mermaid\nthis has bold"),
+    ("- > mermaid\n  > this has **bold**", "mermaid\nthis has bold"),
+  ])
+  func theQuoteButtonCopiesTheAlertTitleThatTheViewDraws(_ markdown: String, _ expected: String) throws {
+    try withPasteboard { board in
+      let view = MarkdownView(text: markdown).environment(\.markdownQuoteCopy, true)
+      let hosted = HostedView(view.environment(\.copyPasteboard, board.name))
+      let button = try #require(hosted.buttons(naming: DraftCopyButton.quoteLabel).first)
+
+      #expect(button.press())
+
+      #expect(board.string(forType: .string) == expected)
     }
   }
 }

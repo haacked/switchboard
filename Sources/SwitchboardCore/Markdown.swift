@@ -371,7 +371,9 @@ extension MarkdownBlock {
         case "code_block":
           found.append(SourceBlock(kind: .code, text: codeText(node)))
         case "block_quote":
-          if let text = quoteSource(node, lines: lines) { found.append(SourceBlock(kind: .quote, text: text)) }
+          if let text = quoteSource(node, lines: lines) {
+            found.append(SourceBlock(kind: .quote, text: text, topLevel: depth == 0))
+          }
         default:
           walk(node, depth: depth + 1)
         }

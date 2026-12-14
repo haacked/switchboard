@@ -82,7 +82,7 @@ private let markdown = """
             First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.
 
             Second paragraph.
-            """),
+            """, markdown: .quote(alert: true)),
         TerminalBlock(kind: .code, rows: 14...15, copyText: "plain block\n  indented line"),
       ])
   }
@@ -97,8 +97,8 @@ private let markdown = """
         == TerminalBlock(
           kind: .quote, rows: 9...12,
           copyText:
-            "First paragraph of the quote with bold and code and a link in it, long enough to wrap around the terminal edge.\n\nSecond paragraph.",
-          isMarkdown: false))
+            "First paragraph of the quote with bold and code and a link in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
+        ))
   }
 
   @Test func aQuoteOfTheScreensTextCopiesItExactlyAsPlainText() {
@@ -106,10 +106,23 @@ private let markdown = """
     defer { board.releaseGlobally() }
     let text = #"override the __init__ method, keep a*b*c, wrap it in a <div>, and escape \."#
 
-    TerminalCopyOverlay.copy(TerminalBlock(kind: .quote, rows: 0...0, copyText: text, isMarkdown: false), to: board)
+    TerminalCopyOverlay.copy(TerminalBlock(kind: .quote, rows: 0...0, copyText: text), to: board)
 
     #expect(board.string(forType: .string) == text)
     #expect(board.string(forType: .html) == nil)
+  }
+
+  @Test(arguments: [(true, "Warning\ncareful"), (false, "[!WARNING]\ncareful")])
+  func aTranscriptQuoteCopiesAnAlertTitleOnlyWhenItCanBeAnAlert(_ alert: Bool, _ expected: String) {
+    let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    let block = TerminalBlock(
+      kind: .quote, rows: 0...1, copyText: "[!WARNING]\ncareful", markdown: .quote(alert: alert))
+
+    TerminalCopyOverlay.copy(block, to: board)
+
+    #expect(board.string(forType: .string) == expected)
+    #expect(board.string(forType: .html) != nil)
   }
 
   @Test func hoveringABlockShowsTheButtonOnItsFirstRowAndClickingCopiesIt() async throws {

@@ -76,7 +76,7 @@ struct QuoteCopyViewCase: CustomTestStringConvertible, Sendable {
   }
 
   @Test func aQuoteCopyButtonIsLabeledCopyQuote() {
-    let hosted = HostedView(DraftCopyButton.quote("x"))
+    let hosted = HostedView(DraftCopyButton.quote("x", alert: false))
 
     #expect(hosted.elements.filter { $0.role == "AXButton" }.map(\.label) == ["Copy quote"])
   }
@@ -84,27 +84,32 @@ struct QuoteCopyViewCase: CustomTestStringConvertible, Sendable {
   // MARK: - first-line layout
 
   @Test func theFirstLineCopiesTheWholeOpeningQuote() {
-    #expect(MarkdownView.firstQuoteSource("> a\n> b\n\nrest") == "a\nb")
+    #expect(MarkdownView.firstQuote("> a\n> b\n\nrest")?.source == "a\nb")
   }
 
   @Test func theFirstLineCopiesTheTaskExampleQuoteWithoutItsMarkers() {
     let summary = "> Could someone from feature flags review [#146157](https://x.example) `flags`?\n> Thanks."
 
     #expect(
-      MarkdownView.firstQuoteSource(summary)
+      MarkdownView.firstQuote(summary)?.source
         == "Could someone from feature flags review [#146157](https://x.example) `flags`?\nThanks.")
   }
 
   @Test func theFirstLineCopiesAQuoteWithACombiningMarkAfterItsMarker() {
-    #expect(MarkdownView.firstQuoteSource(">\u{301}a") == "\u{301}a")
+    #expect(MarkdownView.firstQuote(">\u{301}a")?.source == "\u{301}a")
   }
 
   @Test func theFirstLineCopiesAQuoteAfterAByteOrderMark() {
-    #expect(MarkdownView.firstQuoteSource("\u{FEFF}> a\n> b") == "a\nb")
+    #expect(MarkdownView.firstQuote("\u{FEFF}> a\n> b")?.source == "a\nb")
+  }
+
+  @Test(arguments: [("> [!NOTE]\n> look", true), ("> [!NOTE]", false), ("> look", false)])
+  func theFirstLineSaysWhetherTheOpeningQuoteIsAnAlert(_ summary: String, _ alert: Bool) {
+    #expect(MarkdownView.firstQuote(summary)?.alert == alert)
   }
 
   @Test(arguments: ["text\n\n> q", "- > q", "", "Just a paragraph."])
   func theFirstLineHasNoQuoteToCopyWhenAnotherBlockOpensTheText(_ summary: String) {
-    #expect(MarkdownView.firstQuoteSource(summary) == nil)
+    #expect(MarkdownView.firstQuote(summary) == nil)
   }
 }

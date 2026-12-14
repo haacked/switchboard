@@ -45,14 +45,15 @@ struct MarkdownView: View {
     init(_ rows: [Row]) { self.rows = rows }
   }
 
-  /// The `source` of the quote that opens `text`, or nil when another block opens it.
-  static func firstQuoteSource(_ text: String) -> String? {
+  /// The `source` of the quote that opens `text` and whether the quote is an alert, or nil when another block
+  /// opens it.
+  static func firstQuote(_ text: String) -> (source: String, alert: Bool)? {
     // Most summaries open with no quote. The check skips their parse.
     // The check reads scalars, because a combining mark after `>` joins it into one Swift character.
     guard text.unicodeScalars.first(where: { !$0.properties.isWhitespace && $0 != "\u{FEFF}" }) == ">",
-      case .quote(_, _, let source)? = rows(text).first?.block, !source.isEmpty
+      case .quote(_, let alert, let source)? = rows(text).first?.block, !source.isEmpty
     else { return nil }
-    return source
+    return (source, alert != nil)
   }
 
   private static func rows(_ text: String) -> [Row] {
@@ -193,7 +194,7 @@ private struct MarkdownQuoteView: View {
       }
       .frame(maxWidth: copyable ? .infinity : nil, alignment: .leading)
       if copyable {
-        DraftCopyButton.quote(source).frame(maxHeight: .infinity, alignment: .top)
+        DraftCopyButton.quote(source, alert: alert != nil).frame(maxHeight: .infinity, alignment: .top)
       }
     }
     .fixedSize(horizontal: false, vertical: true)

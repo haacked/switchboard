@@ -8,15 +8,17 @@ import SwitchboardCore
 enum DraftCopy {
   /// Writes Markdown as rich text: an HTML page, RTF made from that page, and plain text without Markdown syntax.
   /// An app such as Slack that pastes rich text then gets links instead of `[text](url)`. Returns whether the
-  /// pasteboard took the write. `quote` marks the source of a quote, which keeps an alert's `[!KIND]` line.
+  /// pasteboard took the write.
   @discardableResult
-  static func copy(_ markdown: String, quote: Bool = false, to pasteboard: NSPasteboard = .general) -> Bool {
-    let html = MarkdownCopy.html(markdown, quote: quote)
+  static func copy(
+    _ markdown: String, as source: MarkdownCopy.Source = .draft, to pasteboard: NSPasteboard = .general
+  ) -> Bool {
+    let html = MarkdownCopy.html(markdown, as: source)
     // The HTML import takes time, so the pasteboard gets the three types in one write after it.
     let item = NSPasteboardItem()
     item.setString(html, forType: .html)
     if let rtf = rtf(fromHTML: html) { item.setData(rtf, forType: .rtf) }
-    item.setString(MarkdownCopy.plainText(markdown, quote: quote), forType: .string)
+    item.setString(MarkdownCopy.plainText(markdown, as: source), forType: .string)
     pasteboard.clearContents()
     return pasteboard.writeObjects([item])
   }
@@ -397,16 +399,15 @@ struct DraftCopyButton: View {
   var accessibilityLabel = "Copy draft"
   /// Copies the text as written, without rich text, as a code block's copy does.
   var plainOnly = false
-  /// Copies the source of a quote, which keeps an alert's `[!KIND]` line.
-  var isQuote = false
+  var source = MarkdownCopy.Source.draft
   @Environment(\.copyPasteboard) private var pasteboardName
   @State private var copied = false
   /// Counts the clicks, so that only the latest click's timer ends the "Copied" label.
   @State private var clicks = 0
 
-  /// The button on a Markdown quote.
-  static func quote(_ source: String) -> Self {
-    Self(text: source, help: "Copy the quote's text", accessibilityLabel: quoteLabel, isQuote: true)
+  /// The button on a Markdown quote. `alert` says whether the view draws the quote as an alert.
+  static func quote(_ source: String, alert: Bool) -> Self {
+    Self(text: source, help: "Copy the quote's text", accessibilityLabel: quoteLabel, source: .quote(alert: alert))
   }
 
   /// The button beside a Markdown Mermaid diagram, which copies its source.
@@ -421,7 +422,7 @@ struct DraftCopyButton: View {
       let pasteboard = NSPasteboard(name: pasteboardName)
       copied =
         plainOnly
-        ? DraftCopy.copyPlain(text, to: pasteboard) : DraftCopy.copy(text, quote: isQuote, to: pasteboard)
+        ? DraftCopy.copyPlain(text, to: pasteboard) : DraftCopy.copy(text, as: source, to: pasteboard)
       guard copied else { return }
       clicks += 1
       let click = clicks

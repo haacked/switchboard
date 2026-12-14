@@ -5,31 +5,54 @@ import Foundation
 /// view draws, so a copy reads as the view shows the draft. Slack pastes the plain text when it looks like Markdown,
 /// so the plain text holds no backticks and no `[text](url)`.
 public enum MarkdownCopy {
-  /// The draft as a full HTML page. An image becomes a link to its source, so importing the page never loads a
+  /// What the copied Markdown is.
+  public enum Source: Equatable, Sendable {
+    case draft
+    /// A quote's Markdown without one level of `>`, which keeps an alert's `[!KIND]` line. `alert` says whether
+    /// the quote can be an alert: the view drew it as one, or it sits at the top level of its message. The copy
+    /// shows an alert's title in place of its `[!KIND]` line, and shows the line as text in any other quote.
+    case quote(alert: Bool)
+  }
+
+  /// The Markdown as a full HTML page. An image becomes a link to its source, so importing the page never loads a
   /// remote resource. An owner/repo#N reference links to its issue or pull request, as the view links it.
-  /// `quote` marks the source of a quote, which shows an alert's title as the view draws it.
-  public static func html(_ markdown: String, quote: Bool = false) -> String {
-    let (alert, blocks) = parse(markdown, quote: quote)
+  public static func html(_ markdown: String, as source: Source = .draft) -> String {
+    let (alert, blocks) = parse(markdown, as: source)
     let body = html(title: alert) + blocks.map(html).joined()
     return #"<html><head><meta charset="utf-8"></head><body>"# + "\n" + body + "</body></html>"
   }
 
-  /// The draft without Markdown syntax. A link or image whose text is not its URL becomes `text (url)`.
-  /// `quote` marks the source of a quote, which shows an alert's title as the view draws it.
-  public static func plainText(_ markdown: String, quote: Bool = false) -> String {
-    let (alert, blocks) = parse(markdown, quote: quote)
+  /// The Markdown without its syntax. A link or image whose text is not its URL becomes `text (url)`.
+  public static func plainText(_ markdown: String, as source: Source = .draft) -> String {
+    let (alert, blocks) = parse(markdown, as: source)
     return plainText(blocks, alert: alert)
   }
 
-  /// A quote's source keeps an alert's `[!KIND]` line, and the parser reads that line as an alert only inside a
-  /// quote. The source is parsed inside a quote to find the alert.
-  private static func parse(_ markdown: String, quote: Bool) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
-    if quote {
-      let quoted = markdown.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
-      let parsed = MarkdownBlock.parse(quoted.joined(separator: "\n"))
-      if parsed.count == 1, case .quote(let body, let alert?, _) = parsed[0] { return (alert, body) }
+  /// A quote's source is parsed inside one quote, as the view parsed it. At the top level of a document the parser
+  /// would read a first line `mermaid` as a diagram. The parser reads an alert in any quote at the top level. When
+  /// it reads one in a quote that cannot be an alert, the source is parsed again inside a second quote, where the
+  /// `[!KIND]` line stays text.
+  private static func parse(_ markdown: String, as source: Source) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
+    guard case .quote(let alert) = source else { return (nil, MarkdownBlock.parse(markdown)) }
+    let quote = parse(markdown, quotes: 1)
+    return alert || quote.0 == nil ? quote : parse(markdown, quotes: 2)
+  }
+
+  /// The blocks of `markdown` inside `quotes` nested quotes, and the alert kind of the innermost quote. cmark-gfm
+  /// moves a footnote definition out of the quotes, and it stays after the quote's blocks.
+  private static func parse(_ markdown: String, quotes: Int) -> (MarkdownBlock.AlertKind?, [MarkdownBlock]) {
+    let marker = String(repeating: "> ", count: quotes)
+    let lines = markdown.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
+    var blocks = MarkdownBlock.parse(lines.map { marker + $0 }.joined(separator: "\n"))
+    var kind: MarkdownBlock.AlertKind?
+    var moved: [MarkdownBlock] = []
+    for _ in 0..<quotes {
+      guard case .quote(let body, let alert, _)? = blocks.first else { break }
+      kind = alert
+      moved = Array(blocks.dropFirst()) + moved
+      blocks = body
     }
-    return (nil, MarkdownBlock.parse(markdown))
+    return (kind, blocks + moved)
   }
 
   // MARK: HTML
@@ -87,9 +110,8 @@ public enum MarkdownCopy {
   /// The runs as HTML. Runs that share a destination become one anchor. Runs without visible text show the
   /// destination instead.
   private static func html(_ text: MarkdownText) -> String {
-    let runs = InlineMentions(names: .empty, repo: nil).pieces(text).map(\.run)
     var previous: Character?
-    return groups(runs).map { target, runs in
+    return groups(runs(text, linkingReferences: true)).map { target, runs in
       let blank = target != nil && runs.allSatisfy { $0.text.allSatisfy(\.isWhitespace) }
       let content: String
       if blank, let target {
@@ -178,10 +200,10 @@ public enum MarkdownCopy {
   }
 
   /// The runs as text. Runs that share a destination read as `text (url)`, unless the text is the URL as written.
-  /// Every destination stays, because plain text cannot open a link.
+  /// Every destination stays, because plain text cannot open a link. An owner/repo#N reference stays as written.
   /// A footnote reference reads as its number in brackets.
   private static func plainText(_ text: MarkdownText) -> String {
-    groups(text.runs).map { target, runs in
+    groups(runs(text, linkingReferences: false)).map { target, runs in
       let text = runs.map { $0.style.contains(.footnote) ? "[\($0.text)]" : $0.text }.joined()
       guard let target else { return text }
       if text.allSatisfy(\.isWhitespace) { return target }
@@ -207,11 +229,28 @@ public enum MarkdownCopy {
     return MarkdownText(runs)
   }
 
+  /// The runs that the view draws for the text: a session link written as `[label](URL)` in text that the parser
+  /// left unlinked is a run with the label and the link. Without `linkingReferences`, an owner/repo#N reference
+  /// keeps the link of the run it came from, which is none unless the Markdown linked it.
+  private static func runs(_ text: MarkdownText, linkingReferences: Bool) -> [MarkdownText.Run] {
+    let pieces = InlineMentions(names: .empty, repo: nil).piecesByRun(text)
+    return zip(text.runs, pieces).flatMap { run, pieces in
+      pieces.map { piece in
+        guard !linkingReferences, case .reference = piece.mention else { return piece.run }
+        var unlinked = piece.run
+        unlinked.link = run.link
+        return unlinked
+      }
+    }
+  }
+
   /// The runs in order, split where the destination changes. A run's destination is its link, else its image
-  /// source. An empty destination is no destination.
+  /// source. An empty destination is no destination. An image without alt text reads as its source, as the view
+  /// shows it.
   private static func groups(_ runs: [MarkdownText.Run]) -> [(target: String?, runs: [MarkdownText.Run])] {
     var groups: [(target: String?, runs: [MarkdownText.Run])] = []
-    for run in runs {
+    for var run in runs {
+      if run.text.isEmpty, let image = run.image { run.text = image }
       let target = [run.link, run.image].compactMap { $0 }.first { !$0.isEmpty }
       if let last = groups.last, same(last.target, target) {
         groups[groups.count - 1].runs.append(run)

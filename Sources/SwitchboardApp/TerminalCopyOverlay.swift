@@ -217,8 +217,8 @@ final class TerminalCopyOverlay: NSResponder {
   /// exact text as plain text. Returns whether the pasteboard took the write.
   @discardableResult
   static func copy(_ block: TerminalBlock, to pasteboard: NSPasteboard) -> Bool {
-    if block.kind == .quote, block.isMarkdown {
-      DraftCopy.copy(block.copyText, quote: true, to: pasteboard)
+    if let source = block.markdown {
+      DraftCopy.copy(block.copyText, as: source, to: pasteboard)
     } else {
       DraftCopy.copyPlain(block.copyText, to: pasteboard)
     }
