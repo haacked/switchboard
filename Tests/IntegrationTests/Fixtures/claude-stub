@@ -1463,16 +1463,21 @@ exec 3<&0
 # process group of its own and lives as long as claude. The watchdog kills its
 # group when its stdin reaches EOF. Its stdin is a FIFO whose write end the
 # stub holds on fd 5. The helper therefore lives until the stub exits. The
-# helper also ends within 1 s of the stub's exit. Its last argument names the
-# home, which lets reap end a helper that a test leaves behind.
+# helper also ends within 1 s of the stub's exit. A script named git under the
+# home stands in for git, because sbd skips the helper only when the watchdog
+# runs a program named git. Its path puts the home in the helper's command,
+# which lets reap end a helper that a test leaves behind.
 start_fsmonitor() {
-  local fifo="$SB_HOME/fsmonitor-$$.fifo"
-  rm -f "$fifo"
+  local dir="$SB_HOME/fsmonitor-$$"
+  local fifo="$dir/stdin"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$$" >"$dir/git"
+  chmod +x "$dir/git"
   mkfifo "$fifo"
   set -m
   /bin/sh -c 'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper' \
-    sh /bin/sh -c "while kill -0 $$ 2>/dev/null; do sleep 1; done" git fsmonitor--daemon run "$SB_HOME" \
-    <"$fifo" >/dev/null 2>&1 &
+    sh "$dir/git" fsmonitor--daemon run <"$fifo" >/dev/null 2>&1 &
   printf '%s' "$!" >"$SB_HOME/fsmonitor.pid"
   set +m
   exec 5>"$fifo"

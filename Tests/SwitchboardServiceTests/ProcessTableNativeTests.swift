@@ -103,11 +103,16 @@ import Testing
   /// Claude Code runs `git fsmonitor--daemon run` under a watchdog wrapper that leads its own process group and kills
   /// that group once its stdin reaches EOF. The test holds the write end of the shell's stdin. The wrapper therefore
   /// lives through both reads. The shell copies its stdin to fd 4 first, because an async command can get the null device
-  /// as its stdin.
+  /// as its stdin. A script named `git` stands in for git.
   @Test func claudeCodesFsmonitorHelperMatchesPsAndCountsAsNoJobInBothTables() throws {
-    let script =
-      #"exec 4<&0; set -m; /bin/sh -c "$1" sh /bin/sh -c 'exec /bin/sleep 120' git fsmonitor--daemon run <&4 4<&- & wait"#
-    let sh = try Child("/bin/sh", ["-c", script, "sh", BackgroundJobCountTests.watchdog], input: Pipe())
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-git-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let git = folder.appendingPathComponent("git").path
+    try "#!/bin/sh\nexec /bin/sleep 120\n".write(toFile: git, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: git)
+    let script = #"exec 4<&0; set -m; /bin/sh -c "$1" sh "$2" fsmonitor--daemon run <&4 4<&- & wait"#
+    let sh = try Child("/bin/sh", ["-c", script, "sh", BackgroundJobCountTests.watchdog, git], input: Pipe())
     defer { sh.stop() }
     var wrapper = 0
     try waitForPs("the watchdog wrapper, its sleep, and its stopper below \(sh.pid)") { ps in

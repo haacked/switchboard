@@ -75,10 +75,33 @@ import Testing
     #expect(count == 1)
   }
 
+  /// Each command leads its own group as a child of claude. It runs the watchdog around a program named git, the
+  /// options that Claude Code passes, and `fsmonitor--daemon run`.
+  static let theHelper: [Named<String>] = [
+    Named("theWatchdogRunningFsmonitorAfterClaudeCodesGitOptionsIsNoJob", wrapped(fsmonitor)),
+    Named("theWatchdogRunningFsmonitorDirectlyAfterGitIsNoJob", wrapped("/usr/bin/git fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterOneGitOptionIsNoJob", wrapped("git -c core.fsmonitor= fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterLiteralPathspecsIsNoJob",
+      wrapped("/usr/bin/git --literal-pathspecs -c core.fsmonitor= fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningAScriptNamedGitAsTheTestsStandInDoesIsNoJob",
+      wrapped("/tmp/sbt.Ab12Cd/fsmonitor-123/git fsmonitor--daemon run")),
+  ]
+
+  @Test(arguments: theHelper)
+  func aGroupLeaderThatIsTheFsmonitorHelperIsNoJob(_ leader: Named<String>) throws {
+    let count = try Self.jobs([(300, Self.claude, 300, leader.value)])
+
+    #expect(count == 0)
+  }
+
   // MARK: Group leaders that are not the helper
 
-  /// Each command leads its own group as a child of claude. The helper's rule needs both the watchdog script after
-  /// `-c` as the second word and the word `fsmonitor--daemon`. Each of these breaks one of them and stays a job.
+  /// Each command leads its own group as a child of claude. The helper's rule needs the whole watchdog script after
+  /// `-c` as the second word, then `sh`, a program named git, only options that Claude Code passes, and
+  /// `fsmonitor--daemon run` at the end. Each of these breaks one of them and stays a job.
   static let notTheHelper: [Named<String>] = [
     Named("theWatchdogRunningAProgramOtherThanFsmonitorIsAJob", wrapped("/bin/sleep 600")),
     Named(
@@ -94,6 +117,54 @@ import Testing
     Named("aScriptThatHoldsTheWatchdogAfterOtherCommandsIsAJob", "/bin/sh -c echo hi; \(watchdog) sh \(fsmonitor)"),
     Named("aBashToolShellThatQuotesTheWatchdogIsAJob", bashTool("\(watchdog) sh \(fsmonitor)")),
     Named("theWatchdogWhoseSecondWordIsNotDashCIsAJob", "/bin/sh -x -c \(watchdog) sh \(fsmonitor)"),
+    Named(
+      "theWatchdogFetchingABranchNamedFsmonitorDaemonIsAJob",
+      wrapped("/usr/bin/git \(gitOptions) fetch origin fsmonitor--daemon")),
+    Named(
+      "theWatchdogFetchingBranchesNamedFsmonitorDaemonAndRunIsAJob",
+      wrapped("/usr/bin/git \(gitOptions) fetch origin fsmonitor--daemon run")),
+    Named(
+      "theWatchdogCheckingOutANewBranchNamedFsmonitorDaemonIsAJob",
+      wrapped("/usr/bin/git checkout -b fsmonitor--daemon run")),
+    Named(
+      "theWatchdogSwitchingToANewBranchNamedFsmonitorDaemonIsAJob",
+      wrapped("/usr/bin/git switch -c fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorWithWordsAfterRunIsAJob",
+      wrapped("/usr/bin/git \(gitOptions) fsmonitor--daemon run /tmp/x")),
+    Named(
+      "theWatchdogRunningAnotherFsmonitorDaemonActionIsAJob",
+      wrapped("/usr/bin/git \(gitOptions) fsmonitor--daemon start")),
+    Named(
+      "theWatchdogRunningAProgramOtherThanGitWithFsmonitorWordsIsAJob", wrapped("/bin/echo fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningAProgramOtherThanGitWithAnOptionAndFsmonitorWordsIsAJob",
+      wrapped("/bin/echo -c a=b fsmonitor--daemon run")),
+    Named(
+      "theWatchdogSwitchingToANewBranchFromFsmonitorDaemonIsAJob",
+      wrapped("/usr/bin/git switch -c a=b fsmonitor--daemon run")),
+    Named(
+      "theWatchdogFetchingFromAPathThatEndsInGitIsAJob",
+      wrapped("/usr/bin/git fetch /srv/repos/git fsmonitor--daemon run")),
+    Named(
+      "theWatchdogFetchingAfterAGitOptionIsAJob", wrapped("/usr/bin/git -c a=b fetch origin fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionClaudeCodeDoesNotPassIsAJob",
+      wrapped("/usr/bin/git --namespace fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionWithoutAValueIsAJob", wrapped("/usr/bin/git -c fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterTwoSpacesIsAJob", wrapped("/usr/bin/git -c a=b  fsmonitor--daemon run")),
+    Named(
+      "theWatchdogWithAnotherEndingIsAJob",
+      #"/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & wait sh /usr/bin/git fsmonitor--daemon run"#),
+    Named(
+      "theWatchdogWhoseNameArgumentIsNotShIsAJob", "/bin/sh -c \(watchdog) zsh /usr/bin/git fsmonitor--daemon run"),
+    Named("theWatchdogWithNoProgramBeforeFsmonitorIsAJob", wrapped("fsmonitor--daemon run")),
+    Named(
+      "theWatchdogWithAnExtraSpaceBetweenItsStatementsIsAJob",
+      "/bin/sh -c "
+        + watchdog.replacingOccurrences(of: "watcher=$!; (read", with: "watcher=$!;  (read") + " sh \(fsmonitor)"),
   ]
 
   @Test(arguments: notTheHelper)
