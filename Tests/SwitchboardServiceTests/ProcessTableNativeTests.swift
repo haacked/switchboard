@@ -100,6 +100,41 @@ import Testing
     }
   }
 
+  /// Claude Code runs `git fsmonitor--daemon run` under a watchdog wrapper that leads its own process group and kills
+  /// that group once its stdin reaches EOF. The test holds the write end of the shell's stdin. The wrapper therefore
+  /// lives through both reads. The shell copies its stdin to fd 4 first, because an async command can get the null device
+  /// as its stdin. A script named `git` stands in for git.
+  @Test func claudeCodesFsmonitorHelperMatchesPsAndCountsAsNoJobInBothTables() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-git-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let git = folder.appendingPathComponent("git").path
+    try "#!/bin/sh\nexec /bin/sleep 120\n".write(toFile: git, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: git)
+    let script = #"exec 4<&0; set -m; /bin/sh -c "$1" sh "$2" fsmonitor--daemon run <&4 4<&- & wait"#
+    let sh = try Child("/bin/sh", ["-c", script, "sh", BackgroundJobCountTests.watchdog, git], input: Pipe())
+    defer { sh.stop() }
+    var wrapper = 0
+    try waitForPs("the watchdog wrapper, its sleep, and its stopper below \(sh.pid)") { ps in
+      guard let leader = ps.children(of: sh.pid).first(where: { $0.pgid == $0.pid }),
+        let command = ps.command(of: leader.pid), command.hasPrefix("/bin/sh -c exec 3<&0;")
+      else { return false }
+      wrapper = leader.pid
+      let below = ps.children(of: leader.pid)
+      return below.contains { ps.command(of: $0.pid) == "/bin/sleep 120" }
+        && below.contains { ps.command(of: $0.pid) == command }
+    }
+
+    let (native, ps) = try readBoth()
+
+    try #require(kill(pid_t(wrapper), 0) == 0, "the watchdog wrapper \(wrapper) exited before the reads")
+    try expectSameRows(below: sh.pid, native: native, ps: ps)
+    try withService { service, _ in
+      #expect(service.backgroundJobs(sh.pid, in: native) == 0)
+      #expect(service.backgroundJobs(sh.pid, in: ps) == 0)
+    }
+  }
+
   /// The `true` exits and its parent never waits for it. Without `set -m` the zombie stays in the shell's process
   /// group. With it, the zombie led its own group, which `backgroundJobs` counts.
   static let zombieScripts = ["/usr/bin/true & exec /bin/sleep 120", "set -m; /usr/bin/true & exec /bin/sleep 120"]
@@ -355,16 +390,19 @@ import Testing
 
 // MARK: Helpers
 
-/// A process that a test starts, with stdin, stdout, and stderr on the null device.
+/// A process that a test starts, with stdout and stderr on the null device. Its stdin is `input`, or the null device
+/// without one. The child holds `input`. The pipe's write end therefore stays open until the child is released.
 private final class Child {
   let process = Process()
+  let input: Pipe?
   var pid: Int { Int(process.processIdentifier) }
 
-  init(_ executable: String, _ arguments: [String], environment: [String: String]? = nil) throws {
+  init(_ executable: String, _ arguments: [String], environment: [String: String]? = nil, input: Pipe? = nil) throws {
+    self.input = input
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
     if let environment { process.environment = environment }
-    process.standardInput = FileHandle.nullDevice
+    process.standardInput = input ?? FileHandle.nullDevice
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     try process.run()

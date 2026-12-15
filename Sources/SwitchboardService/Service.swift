@@ -3263,14 +3263,52 @@ public final class Service {
   /// own process group, as a background Bash job does. An agent's own helper is no job.
   func backgroundJobs(_ pid: Int, in processes: ProcessTable) -> Int {
     processes.children(of: pid).filter { kid in
-      kid.pgid == kid.pid
-        && !Self.agentHelpers.contains { Self.runs(processes.command(of: kid.pid) ?? "", program: $0) }
+      kid.pgid == kid.pid && !Self.isAgentHelper(processes.command(of: kid.pid) ?? "")
     }.count
   }
 
-  /// The programs that an agent starts in their own process groups for its whole life. Codex runs
-  /// codex-code-mode-host.
-  static let agentHelpers = ["codex-code-mode-host"]
+  /// Whether the command is a helper that an agent starts in its own process group for its whole life. Codex runs
+  /// codex-code-mode-host. Claude Code has `sh` run `git fsmonitor--daemon run` under `claudeWatchdog`. The words
+  /// after the watchdog must be a program named git, then only options that Claude Code passes to git, then
+  /// `fsmonitor--daemon run`. A command joins its arguments with spaces. A word that the rule cannot place therefore
+  /// makes the command a job, because it could be another git command's argument. A command with a byte outside
+  /// ASCII is a job too, because Swift joins a combining mark to the space or `=` before it, which git reads alone.
+  static func isAgentHelper(_ command: String) -> Bool {
+    if runs(command, program: "codex-code-mode-host") { return true }
+    guard command.utf8.allSatisfy({ $0 < 0x80 }) else { return false }
+    let head = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+    guard head.count == 3, (head[0] as NSString).lastPathComponent == "sh", head[1] == "-c",
+      head[2].hasPrefix(claudeWatchdog)
+    else { return false }
+    let words = head[2].dropFirst(claudeWatchdog.count).split(separator: " ", omittingEmptySubsequences: false)
+    guard let program = words.first, (program as NSString).lastPathComponent == "git",
+      words.count >= 3, words.suffix(2) == ["fsmonitor--daemon", "run"]
+    else { return false }
+    var options = words.dropFirst().dropLast(2)
+    while let option = options.popFirst() {
+      if option == "--literal-pathspecs" { continue }
+      guard option == "-c" else { return false }
+      if options.starts(with: claudeAlternateRefsCommand) {
+        options = options.dropFirst(claudeAlternateRefsCommand.count)
+      } else {
+        // Git rejects an option whose name, the text before the first `=`, is empty.
+        guard let pair = options.popFirst(), let equals = pair.firstIndex(of: "="), equals != pair.startIndex
+        else { return false }
+      }
+    }
+    return true
+  }
+
+  /// The `sh -c` script that Claude Code wraps around its git fsmonitor daemon, and the `sh` that names the script.
+  /// The script ends the daemon's process group when claude closes the script's stdin. The daemon therefore lives as
+  /// long as claude.
+  static let claudeWatchdog =
+    #"exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh "#
+
+  /// The one `-c` value with spaces that Claude Code passes to git, as the words of the command.
+  static let claudeAlternateRefsCommand =
+    #"core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f"#
+    .split(separator: " ")
 
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {

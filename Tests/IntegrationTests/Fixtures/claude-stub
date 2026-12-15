@@ -258,6 +258,9 @@
 # While $SB_HOME/ask-trust exists, it shows Claude Code's workspace trust
 # dialog before SessionStart, unless the account's .claude.json trusts the
 # folder. See trust_dialog.
+# When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
+# before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
+# See start_fsmonitor.
 # With STUB_HOOKS=off it runs no hooks, as when every hook fails.
 # A `claude -p` run whose environment holds SB_SCHEDULE_RUN is a headless
 # schedule's run. sbd passes its prompt after `--` and nothing on stdin, so the
@@ -1455,6 +1458,32 @@ fi
 trap 'trap "" TERM; [ -n "${slow_pid-}" ] && kill "$slow_pid" 2>/dev/null; [ -n "$onterm" ] && echo stopped >"$onterm"; play sigterm; sleep "$linger"; exit 143' TERM
 # The dialog's reader runs in the background, where stdin would be /dev/null.
 exec 3<&0
+# start_fsmonitor: starts a stand-in for `git fsmonitor--daemon run` under the
+# watchdog wrapper that Claude Code uses, which is a child of claude in a
+# process group of its own and lives as long as claude. The watchdog kills its
+# group when its stdin reaches EOF. Its stdin is a FIFO whose write end the
+# stub holds on fd 5. The helper therefore lives until the stub exits. The
+# helper also ends within 1 s of the stub's exit. A script named git under the
+# home stands in for git, because sbd skips the helper only when the watchdog
+# runs a program named git. Its path puts the home in the helper's command,
+# which lets reap end a helper that a test leaves behind.
+start_fsmonitor() {
+  local dir="$SB_HOME/fsmonitor-$$"
+  local fifo="$dir/stdin"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$$" >"$dir/git"
+  chmod +x "$dir/git"
+  mkfifo "$fifo"
+  set -m
+  /bin/sh -c 'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper' \
+    sh "$dir/git" fsmonitor--daemon run <"$fifo" >/dev/null 2>&1 &
+  printf '%s' "$!" >"$SB_HOME/fsmonitor.pid"
+  set +m
+  exec 5>"$fifo"
+  rm -f "$fifo"
+}
+[ -e "$SB_HOME/fsmonitor" ] && start_fsmonitor
 printf '\033[?2004h'
 play "$source"
 echo "claude-stub $session ($source)"
