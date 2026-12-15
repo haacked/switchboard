@@ -124,8 +124,10 @@ extension Triage {
   /// rule item for an exit at the trust dialog, a resume that claude refused for Code Mode, or a `notify` outcome
   /// (Decision 43 in the notes repo's `plans/410-invisible-operator.md`).
   static func operatorItem(_ facts: SessionFacts, _ verdict: Verdict) -> TriageItem? {
-    if let item = promptItem(facts, verdict) ?? operatorSourcedItem(facts, verdict) { return item }
-    guard verdict.state == .needsYou, verdict.byWaitRule || verdict.claudeBlocked else { return nil }
+    if let item = promptItem(facts, verdict) ?? operatorSourcedItem(facts, verdict) ?? blockedItem(verdict) {
+      return item
+    }
+    guard verdict.state == .needsYou, verdict.byWaitRule else { return nil }
     return ruleItem(verdict)
   }
 

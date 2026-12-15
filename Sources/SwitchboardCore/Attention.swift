@@ -870,12 +870,16 @@ public enum Attention {
       return unreadVerdict(session, facts, unread, stateOf: stateOf, requestedMs: requestedMs)
     }
     let ask = askVerdict(facts.operatorItems)
-    // An ask outranks a card that doesn't block, which a conversation's Inbox would not show (Decision 55 in the
-    // notes repo's `plans/410-invisible-operator.md`).
-    if let card = facts.cards.first, ask == nil || facts.hasBlockingPrompt {
+    let launchRefusal = launchRefusalVerdict(session, facts)
+    let loginFailure = facts.turnRunning ? nil : loginFailureVerdict(facts)
+    // An ask and a blocked claude outrank a card that doesn't block, which a conversation's Inbox would not show
+    // (Decision 55 in the notes repo's `plans/410-invisible-operator.md`, and #647).
+    if let card = facts.cards.first,
+      facts.hasBlockingPrompt || (ask == nil && launchRefusal == nil && loginFailure == nil)
+    {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
-    if let v = launchRefusalVerdict(session, facts) { return v }
+    if let launchRefusal { return launchRefusal }
     if let v = openPromptVerdict(facts) { return v }
     if facts.threadAmbiguous {
       return Verdict(state: .needsYou, reason: "can't tell which Codex thread is this session's")
@@ -890,7 +894,7 @@ public enum Attention {
     }
     if let ask { return ask }
     // No wait, PR rule, or held wait may hide a turn that a failed login stopped.
-    if !facts.turnRunning, let v = loginFailureVerdict(facts) { return v }
+    if let loginFailure { return loginFailure }
     if let v = finishedPR(session, facts, now: now) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }
     var idle = idleRules(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
