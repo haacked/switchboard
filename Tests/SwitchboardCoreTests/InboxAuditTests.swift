@@ -105,6 +105,27 @@ private func checks(_ s: SessionSummary) -> [InboxAudit.Check] { InboxAudit.chec
     #expect(checks(summary(state: .needsYou, reply: "Pushed.", item: told)).isEmpty)
   }
 
+  /// A conversation's and the Operator's blocked-claude item is a bare rule item, because their replies stay out of
+  /// the Inbox (#647).
+  @Test(arguments: [SessionKind.manager, .chat, .operatorChat, .operator])
+  func aBlockedClaudesItemWithoutTheReplyIsNoFindingOnAConversation(_ kind: SessionKind) {
+    let verdict = Attention.trustExitVerdict
+    let s = summary(state: .needsYou, reason: verdict.reason, reply: "Pushed.", item: Triage.ruleItem(verdict)) {
+      $0.kind = kind
+      $0.claudeBlocked = true
+    }
+
+    #expect(!checks(s).contains(.summaryRepeatsTitle))
+  }
+
+  /// A work session's rule item carries the last reply, so the same bare item is still a finding there.
+  @Test func aBareRuleItemWithAReplyIsAFindingOnAWorkSession() {
+    let verdict = Attention.trustExitVerdict
+    let s = summary(state: .needsYou, reason: verdict.reason, reply: "Pushed.", item: Triage.ruleItem(verdict))
+
+    #expect(checks(s).contains(.summaryRepeatsTitle))
+  }
+
   /// The reply asks, so its item should come from the turn. A rule item leads in its place.
   @Test func aRuleItemWhileTheReplyAsksIsAFinding() {
     let item = ruleItem(summary: "Last reply: The review is done.")

@@ -1058,7 +1058,7 @@ enum SilentTurnEnd: String, CaseIterable, Sendable, CustomTestStringConvertible 
       ])
     let v = Attention.evaluate(session(), a.facts, now: 400)
 
-    let (built, list, _) = Triage.itemAndDecisions(a.facts, v, kind: .work)
+    let (built, list, _, _) = Triage.itemAndDecisions(a.facts, v, kind: .work)
 
     let decisions = try #require(list, "the list closed")
     #expect(decisions.newer.isEmpty, "\(decisions.newer.map(\.header))")

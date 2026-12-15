@@ -354,10 +354,10 @@ public enum SessionKind: String, Codable, Sendable, CaseIterable {
 
 public enum InboxItems: Sendable {
   case all
-  /// Only a prompt that stops the conversation until the user answers it.
-  /// The conversation's replies and group messages repeat or name the
-  /// sessions it manages, and those sessions have their own items. A reply
-  /// waits on the user's next message in the conversation's own view.
+  /// Only a prompt that stops the conversation until the user answers it, or a claude that can't go on until the user
+  /// fixes something: an exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed
+  /// login stopped. The conversation's replies and group messages repeat or name the sessions it manages, and those
+  /// sessions have their own items. A reply waits on the user's next message in the conversation's own view.
   case blockingPrompts
   /// A blocking prompt, then an exit at the trust dialog, then an open permission or question dialog, then the
   /// asks that no other session owns, then a `notify` outcome, then the overdue waits that no other session owns.
@@ -525,6 +525,10 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True while the session works on a message that the user sent to answer
   /// its rule's Inbox item, which holds it in Waiting.
   public var requested: Bool?
+  /// True while the session's claude can't go on until the user fixes something outside the conversation, as
+  /// `Verdict.claudeBlocked` lists, and the user hasn't set the session aside. A Manager conversation or a chat then
+  /// gets the item and the Needs you mark that a blocking prompt gives.
+  public var claudeBlocked: Bool?
   /// When the user's snooze of the session ends, while the snooze holds. It is
   /// set whatever the state, so a working snoozed session has it too.
   public var snoozedUntil: Int64?
