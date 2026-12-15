@@ -770,13 +770,7 @@ public enum Triage {
     let lines = rule.callouts.map { $0.body.isEmpty ? $0.title : "\($0.title): \($0.body)" }
     // The title cuts a long reason short, and the reason can end with why a request's hold ended.
     let reason = rule.reason.count > ruleTitleLength ? [capitalized(rule.reason)] : []
-    return ruleCallout(rule, body: (reason + lines + nextStep(rule)).joined(separator: "\n"))
-  }
-
-  /// What a rule's callout beside another item's summary adds to the rule's reason. A failed login's summary gives
-  /// the steps that continue the turn, and its reason gives only the first.
-  private static func nextStep(_ rule: Verdict) -> [String] {
-    rule.loginFailed ? [rule.summary].compactMap { $0 } : []
+    return ruleCallout(rule, body: (reason + lines).joined(separator: "\n"))
   }
 
   /// The callout that gives a rule's reason. It is a warning when the rule needs the user.
@@ -825,8 +819,7 @@ public enum Triage {
   /// becomes the item's.
   static func addRule(_ verdict: Verdict, to item: inout TriageItem) {
     if let review = verdict.review { item.review = review }
-    item.callouts.insert(
-      contentsOf: [ruleCallout(verdict, body: nextStep(verdict).joined())] + verdict.callouts, at: 0)
+    item.callouts.insert(contentsOf: [ruleCallout(verdict)] + verdict.callouts, at: 0)
     item.details.overdueWaits = verdict.overdueWaits
     let lead = item.primary
     let added = verdict.options.filter { !item.offers($0) }

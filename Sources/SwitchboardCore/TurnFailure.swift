@@ -69,16 +69,10 @@ extension Attention {
     let login = failure.account.map { "its Claude login for \(TurnFailure.accountName($0))" } ?? "its Claude login"
     var verdict = Verdict(state: .needsYou, reason: "\(login) expired; run /login")
     let said = failure.message.map { "Claude stopped the turn with \u{201C}\($0)\u{201D}. " } ?? ""
-    // `LoginResume.blocker` holds back the continue while a card is open.
     let next =
-      if !failure.resumable {
-        "Run /login in the session, then send it a message to continue the turn."
-      } else if PromptGuard.openCard(facts) == nil {
-        "Run /login in the session. Switchboard continues the turn once the login works again."
-      } else {
-        "Run /login in the session, and answer each open card. Switchboard continues the turn once the login works "
-          + "again and no card is open."
-      }
+      failure.resumable
+      ? "Run /login in the session. Switchboard continues the turn once the login works again."
+      : "Run /login in the session, then send it a message to continue the turn."
     verdict.summary = "\(said)\(next)"
     verdict.loginFailed = true
     verdict.claudeBlocked = true
@@ -129,7 +123,8 @@ public enum LoginResume {
     if input.session.done { return "marked done" }
     if let pause = Pause.blocker(input.session) { return pause }
     if input.session.removal?.holdsSession == true { return "being removed" }
-    if let card = PromptGuard.openCard(f) { return card }
+    // A send card stays open through a new turn, so it does not hold back the continue.
+    if f.hasBlockingPrompt { return "an open card" }
     if let turn = PromptGuard.turn(f, process: input.process, messageWaiting: input.busy) { return turn }
     if TurnFailure.sameAccount(input.account, failed), !input.loginWorks {
       return "its Claude login for \(TurnFailure.accountName(failed)) still fails"
