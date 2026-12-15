@@ -8,10 +8,11 @@ func stop(_ id: Int64, _ t: Int64, _ reply: String) -> Event {
 }
 
 func triageEvent(
-  _ stop: Int64, title: String = "Pick a database", options: [JSON] = [], seen: TriageSeen? = nil
+  _ stop: Int64, title: String = "Pick a database", summary: String = "It asks which one.", options: [JSON] = [],
+  seen: TriageSeen? = nil
 ) -> Event {
   var data: [String: JSON] = [
-    "stop": .number(Double(stop)), "title": .string(title), "kind": "decision", "summary": "It asks which one.",
+    "stop": .number(Double(stop)), "title": .string(title), "kind": "decision", "summary": .string(summary),
     "options": .array(options),
   ]
   if let seen { data["seen"] = try? JSON(encoding: seen) }

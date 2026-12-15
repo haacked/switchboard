@@ -256,6 +256,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The first ask about a decision of the open list, while that list is open and fresh. `Attention.rules`
   /// returns its verdict and `Triage.liveItem` its item, so the clarifying turns change neither.
   public var heldAsk: Box<DecisionAsk>?
+  /// The ask that `applyKeptAsk` keeps. `askReply` reads it.
+  public var keptAsk: Box<KeptAsk>?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
   /// The `GroupContext.fingerprint` of the group context that the session last heard, from its launch or from a
@@ -575,6 +577,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
+    applyKeptAsk(event)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
@@ -913,7 +916,7 @@ public enum Attention {
     _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?, requestedMs: Int64
   ) -> Verdict {
     holds(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs).lazy.compactMap(\.verdict).first
-      ?? replyVerdict(facts.lastReply ?? "")
+      ?? replyVerdict(facts.askReply ?? "")
   }
 
   /// Needs you with the reason when claude refused a resume that already had Code Mode on. A host session's claude

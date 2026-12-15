@@ -451,10 +451,8 @@ extension SessionFacts {
       sessionSummaryStopped = !turnRunning
     case "triage":
       countSummaryCall(event)
-      guard lastStop != 0, event.data["stop"]?.int.map(Int64.init) == lastStop, event.data["error"] == nil,
-        event.data["skipped"] == nil
-      else { return }
-      triage = (try? JSONCoding.convert(event.data, to: TriageSummary.self)).map(Box.init)
+      guard let summary = Triage.summary(event, forStop: lastStop) else { return }
+      triage = Box(summary)
     default:
       break
     }
@@ -694,7 +692,7 @@ public enum Triage {
       if verdict.source != .reply { addRule(verdict, to: &item) }
       for rule in verdict.also { addRule(rule, to: &item) }
     } else if fromReply(facts, verdict) || replyAsks(facts, verdict) {
-      item = turnItem(facts, verdict.source == .reply ? verdict : Attention.replyVerdict(facts.lastReply ?? ""))
+      item = turnItem(facts, verdict.source == .reply ? verdict : Attention.replyVerdict(facts.askReply ?? ""))
       addHolds(rulesBesideAsk(facts, verdict), to: &item)
     } else {
       item = ruleItem(verdict)
@@ -703,10 +701,17 @@ public enum Triage {
     return item
   }
 
-  /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply.
+  /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply. A kept
+  /// ask's item leads instead, with the last turn's summary as its summary.
   private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
-    var item =
-      facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
+    var item: TriageItem
+    if let kept = facts.keptAsk?.value {
+      item = kept.triage.map { TriageItem($0, source: .summary) } ?? fallbackItem(kept.reply, verdict())
+      if let newer = lastTurnSummary(facts) { item.summary = newer }
+    } else {
+      item =
+        facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
+    }
     item.ref = "stop:\(facts.lastStop)"
     addPRChange(to: &item, pr: facts.pr)
     return item
@@ -716,7 +721,7 @@ public enum Triage {
   /// item then leads, and the rule adds a callout. A failed removal's item offers Retry and Keep, so it leads.
   static func replyAsks(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
     !verdict.removalFailed && !verdict.savedAtAsk && !facts.turnRunning && !facts.promptSinceReply
-      && !facts.promptOpen && facts.sessionSummary == nil && replyAsk(facts.lastReply ?? "") != nil
+      && !facts.promptOpen && facts.sessionSummary == nil && replyAsk(facts.askReply ?? "") != nil
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
@@ -764,15 +769,19 @@ public enum Triage {
   /// Puts the turn's summary under `lastReplyLabel`, after the rule's own summary when it has one, so the item says
   /// what the turn found and doesn't repeat its title. A running turn's reply belongs to an earlier turn.
   private static func addLastReply(_ facts: SessionFacts, _ verdict: Verdict, to item: inout TriageItem) {
-    let reply = facts.lastReply ?? ""
-    guard !facts.turnRunning, !facts.promptSinceReply else { return }
-    let turn = facts.triage?.value.summary ?? closingSection(reply)
-    guard !turn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    guard !facts.turnRunning, !facts.promptSinceReply, let turn = lastTurnSummary(facts) else { return }
     item.summary = (verdict.summary.map { $0 + "\n" } ?? "") + lastReplyLabel + "\n" + turn
     guard let summary = facts.triage?.value else { return }
     // A held ask recomputes the callout from `seen`.
     item.seen = summary.seen
     if let pr = facts.pr, let callout = prChangedCallout(item, pr: PRSummary(pr)) { item.callouts.append(callout) }
+  }
+
+  /// The model's summary of the turn that ended at the last Stop, else the reply's closing section, or nil when it is
+  /// blank.
+  private static func lastTurnSummary(_ facts: SessionFacts) -> String? {
+    let turn = facts.triage?.value.summary ?? closingSection(facts.lastReply ?? "")
+    return turn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : turn
   }
 
   /// Puts the callout that says that the PR changed ahead of the item's own callouts. A rule's callouts go ahead of it.
@@ -850,6 +859,15 @@ public enum Triage {
 
   /// The question or the offer that the reply ends with, as `Attention.classify` finds it, or nil.
   public static func replyAsk(_ reply: String) -> String? { Attention.classify(reply).ask }
+
+  /// The summary that a `triage` event gives for the turn that ended at Stop `stop`, or nil when the event names
+  /// another turn, failed, or was skipped.
+  static func summary(_ event: Event, forStop stop: Int64) -> TriageSummary? {
+    guard stop != 0, event.data["stop"]?.int.map(Int64.init) == stop, event.data["error"] == nil,
+      event.data["skipped"] == nil
+    else { return nil }
+    return try? JSONCoding.convert(event.data, to: TriageSummary.self)
+  }
 
   /// Whether the turn that just ended needs a summary: the session is in the Inbox, no prompt answered the reply,
   /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
