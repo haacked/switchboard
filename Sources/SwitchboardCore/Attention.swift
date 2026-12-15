@@ -934,17 +934,12 @@ public enum Attention {
     let folder = (session.host == nil ? session.claudeConfigDir : nil) ?? ClaudeAccount.defaultFolder
     let reason = refusal.reason(account: ClaudeAccount(folder: folder))
     // The Inbox item shows only a short title of the reason above the last reply, so the summary carries all of it.
-    var verdict = Verdict(state: .needsYou, reason: reason, summary: reason + ".")
-    verdict.claudeBlocked = true
-    return verdict
+    return Verdict(state: .needsYou, reason: reason, summary: reason + ".", claudeBlocked: true)
   }
 
-  static let trustExitVerdict = {
-    var verdict = Verdict(
-      state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again")
-    verdict.claudeBlocked = true
-    return verdict
-  }()
+  static let trustExitVerdict = Verdict(
+    state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again",
+    claudeBlocked: true)
 
   /// Working, with the running tool or the turn's age.
   static func workingVerdict(_ facts: SessionFacts, now: Int64) -> Verdict {

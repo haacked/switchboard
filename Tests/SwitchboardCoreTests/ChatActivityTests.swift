@@ -559,6 +559,9 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
       summary: blockedChatSummary(activity: ChatActivity(replies: 3, unread: 2, lastMessageAt: 50)),
       expected: .needsMe(Attention.trustExitVerdict.reason)),
     ChatMarkRow(
+      name: "a blocked claude beside a send card", summary: blockedChatSummary(cards: [send]),
+      expected: .needsMe(Attention.trustExitVerdict.reason)),
+    ChatMarkRow(
       name: "a blocked claude with activity nil", summary: blockedChatSummary(activity: nil),
       expected: .needsMe(Attention.trustExitVerdict.reason)),
     ChatMarkRow(
