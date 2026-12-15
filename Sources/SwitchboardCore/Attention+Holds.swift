@@ -175,7 +175,8 @@ extension Attention {
       rule.busyHold = .ended
       return nil
     }
-    var v = Verdict(state: .waiting, reason: oneLine("\(rule.reason); \(work)", max: 200))
+    let suffix = "; \(work)"
+    var v = Verdict(state: .waiting, reason: oneLine(rule.reason, max: 200 - suffix.count) + suffix)
     v.holdKinds = [kind, .pr]
     v.busyHold = .holds
     return Hold(kind: kind, verdict: v)

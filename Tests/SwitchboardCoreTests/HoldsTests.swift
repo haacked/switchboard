@@ -286,6 +286,27 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
 /// A PR whose rule the busy hold holds back, for each kind of rule: one that only sends, and Ready to merge.
 private let heldPRs = [conflictingPR, readyToMergePR]
 
+/// A subagent's result and another session's message, which arrive as prompts that the user did not send.
+private let automatedPrompts = [
+  "<task-notification>The agent finished.</task-notification>",
+  "<cross-session-message from=\"s2\">The build is done.</cross-session-message>",
+]
+
+/// Running work after the turn of `prFacts` ended, with the words that the busy hold's reason gives it.
+private let runningWork: [([Event], String)] = [
+  ([jobEvent(3)], "1 background job running"),
+  ([jobEvent(3), event("job", 4, ["count": 0])], "claude has yet to report its background job"),
+  ([subagentEvent(3)], "1 subagent running"),
+]
+
+/// A Ready to merge PR whose reason fills the 200 characters that `readyToMerge` allows.
+private func manyApproversPR() -> PullRequest {
+  let approvals = (1...5).map {
+    sampleVerdict(String(repeating: "a", count: 34) + "\($0)", "APPROVED", on: samplePRHead)
+  }
+  return readyPR(reviewDecision: .approved, verdicts: approvals, checks: "SUCCESS")
+}
+
 @Suite struct HoldsBusyLeads {
   @Test(arguments: sendOnlyPRs + [readyToMergePR])
   func aRunningJobLeadsTheRule(_ pr: PullRequest) throws {
@@ -361,10 +382,11 @@ private let heldPRs = [conflictingPR, readyToMergePR]
   }
 
   /// A prompt answered the question, and the turn that it started ended without a Stop.
-  @Test func anAnsweredQuestionWaitsBesideARunningJob() throws {
-    let rule = try ruleVerdict(conflictingPR)
+  @Test(arguments: heldPRs)
+  func anAnsweredQuestionWaitsBesideARunningJob(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
     let f = try prFacts(
-      conflictingPR, reply: proseQuestion,
+      pr, reply: proseQuestion,
       then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": "Yes"]), event("idle", 5)])
     try #require(!f.turnRunning)
     try #require(f.promptSinceReply)
@@ -372,6 +394,54 @@ private let heldPRs = [conflictingPR, readyToMergePR]
     let v = Attention.evaluate(session(), f, now: 10)
 
     #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+  }
+
+  /// Any prompt after the question counts as its answer, as it does for `leadByReply`. So the busy hold applies, and
+  /// Ready to merge offers no Merge while the work runs.
+  @Test(arguments: heldPRs, automatedPrompts)
+  func anAutomatedPromptAfterAQuestionLetsTheWorkHoldTheRule(_ pr: PullRequest, _ prompt: String) throws {
+    let rule = try ruleVerdict(pr)
+    let f = try prFacts(
+      pr, reply: proseQuestion,
+      then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": .string(prompt)]), event("idle", 5)])
+    try #require(!f.turnRunning)
+
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+    #expect(v.busyHold == .holds)
+  }
+
+  /// An automated prompt after a reply that asks no question changes nothing.
+  @Test(arguments: heldPRs, automatedPrompts)
+  func anAutomatedPromptAfterAReplyThatAsksNothingLeavesTheHold(_ pr: PullRequest, _ prompt: String) throws {
+    let f = try prFacts(
+      pr, then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": .string(prompt)]), event("idle", 5)])
+
+    #expect(Attention.evaluate(session(), f, now: 10).busyHold == .holds)
+  }
+
+  @Test(arguments: runningWork)
+  func aReasonAtTheLengthLimitStillNamesTheWork(_ events: [Event], _ work: String) throws {
+    let pr = manyApproversPR()
+    let rule = try ruleVerdict(pr)
+    try #require(rule.state == .readyToMerge && rule.reason.count == 200, "\(rule.state): \(rule.reason)")
+
+    let v = Attention.evaluate(session(), try prFacts(pr, then: events), now: 10)
+
+    #expect(v.state == .waiting)
+    #expect(v.reason.hasPrefix("#42 is ready to merge, approved by "))
+    #expect(v.reason.hasSuffix("; \(work)"))
+    #expect(v.reason.count <= 200)
+  }
+
+  @Test(arguments: runningWork)
+  func aShortReasonKeepsItsWholeTextBesideTheWork(_ events: [Event], _ work: String) throws {
+    let rule = try ruleVerdict(readyToMergePR)
+
+    let v = Attention.evaluate(session(), try prFacts(readyToMergePR, then: events), now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); \(work)"))
   }
 
   /// A Stop hook continued the turn, and the turn ended again at its last Stop.
@@ -468,6 +538,22 @@ private let heldPRs = [conflictingPR, readyToMergePR]
     #expect(auditChecks(f, now: 10).isEmpty)
     // The Board's holder beside the job's line is D6, which Stage 4 fixes.
     #expect(!auditChecks(f, now: busyEnd).contains(.sendWhileBusy))
+  }
+
+  /// The hold takes the rule's item and its buttons out of the Inbox, and the end of the hold brings them back.
+  @Test(arguments: heldPRs)
+  func theRulesItemLeavesTheInboxUntilTheHoldEnds(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+    let f = try prFacts(pr, then: [jobEvent(3)])
+
+    var held = auditSummary(f, now: busyEnd - 1)
+    held.pr?.mergeMethod = f.mergeMethod
+    #expect(held.triage == nil)
+    #expect(!held.canMerge)
+    var ended = auditSummary(f, now: busyEnd)
+    ended.pr?.mergeMethod = f.mergeMethod
+    #expect(ended.triage?.options.map(\.action) == rule.options.map(\.action))
+    #expect(ended.canMerge == (rule.state == .readyToMerge))
   }
 }
 
