@@ -7,7 +7,10 @@ private let jobReport = "<task-notification>\n<status>completed</status>\n</task
 private let subagentResult = "<agent-message from=\"reviewer\">\nNo findings.\n</agent-message>"
 private let databaseOptions: [JSON] = [postgres, ["label": "SQLite", "message": "Use SQLite."]]
 
-private func prompt(_ text: String, _ t: Int64) -> Event { event("UserPromptSubmit", t, ["prompt": .string(text)]) }
+/// A main prompt. Its id is `t`, because a kept ask's message key is the id of a report's prompt.
+private func prompt(_ text: String, _ t: Int64) -> Event {
+  Event(id: t, session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": .string(text)])
+}
 
 /// A turn that asks which database to use, with the model's summary of it.
 private let asked: [Event] = [
@@ -101,11 +104,41 @@ private func verdict(_ f: SessionFacts) -> Verdict { Attention.evaluate(session(
     #expect(try #require(item(f)).title != "Pick a database")
   }
 
-  @Test func aReportAfterTheUserAnsweredKeepsNothing() {
-    // The user's prompt ends without a Stop, as Escape does. The question is still the last reply.
+  @Test func aReportAfterTheUsersPromptKeepsNothing() {
+    // The user's prompt ends without a Stop, as Escape does. The prompt itself settles the question.
     let f = facts(asked + [prompt("Use Postgres.", 3), event("idle", 4)] + turn(jobReport, 5, "The job finished."))
-    #expect(f.keptAsk == nil)
+    #expect(f.lastAsk == nil)
     #expect(f.askReply == "The job finished.")
+  }
+
+  /// A report's reply is no reply to another session's message or to sbd's message, so the ask stays for it to keep.
+  @Test(arguments: [
+    [prompt(peerMessage, 3)], [event("sent", 2, ["by": "sbd", "text": "Continue."]), prompt("Continue.", 3)],
+  ])
+  func aReportAfterAPromptThatIsNotTheUsersKeepsTheAsk(_ sent: [Event]) {
+    let f = facts(asked + sent + [event("idle", 4)] + turn(jobReport, 5, "The job finished."))
+    #expect(f.keptAsk != nil)
+    #expect(f.askReply == proseQuestion)
+  }
+
+  @Test func anImportedReplyThatAsksIsKeptAfterAReport() throws {
+    let imported = event("imported", 0, ["lastReply": .string(proseQuestion), "hasReplies": true])
+    let before = facts([imported])
+    let f = facts([imported] + turn(jobReport, 5, "The job finished."))
+    #expect(f.askReply == proseQuestion)
+    #expect(try #require(item(f)).ref == (try #require(item(before)).ref))
+    #expect(
+      facts([event("imported", 0, ["lastReply": "Done."])] + turn(jobReport, 5, "The job finished.")).lastAsk == nil)
+    #expect(facts(reported + [event("imported", 9, ["lastReply": "Done."])]).lastAsk == nil)
+  }
+
+  /// The user acknowledged the item that showed the kept ask, so a later report does not bring it back.
+  @Test func anAcknowledgmentDropsTheAsk() {
+    let f = facts(reported + [event("ack", 6)] + turn(jobReport, 7, "The tests passed."))
+    #expect(f.lastAsk == nil)
+    #expect(f.askReply == "The tests passed.")
+    let plain = facts(asked + [event("ack", 3)] + turn(jobReport, 5, "The job finished."))
+    #expect(plain.lastAsk == nil)
   }
 
   @Test func aMessageFromAnotherSessionKeepsNothing() {
@@ -192,6 +225,20 @@ private func subagentPrompt(_ t: Int64, _ text: String = "Look up the PR.") -> E
 private func ranTool(_ t: Int64) -> Event { event("PreToolUse", t, tool("Bash", ["command": "ls"], id: "t1")) }
 
 private let regionQuestion = "Which region should I deploy to?"
+
+/// A main Stop that carries no reply text.
+struct EmptyStop: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  var fields: [String: JSON]
+
+  func at(_ id: Int64) -> Event { Event(id: id, session: "s1", t: id, kind: "Stop", data: .object(fields)) }
+
+  static let all: [EmptyStop] = [
+    EmptyStop(testDescription: "no message", fields: [:]),
+    EmptyStop(testDescription: "a null message", fields: ["last_assistant_message": .null]),
+    EmptyStop(testDescription: "an empty message", fields: ["last_assistant_message": ""]),
+  ]
+}
 private let testsOffer = "Want me to run the tests?"
 
 /// One sequence of events, and the reply and item ref that the Inbox then reads.
@@ -212,10 +259,6 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + [prompt(jobReport, 3), reconciled(4, "Next, I'll check the logs."), stop(5, 5, "Done.")],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
-      testDescription: "an ask reconciled in a report's turn that ends without a Stop replaces the kept ask",
-      events: asked + [prompt(jobReport, 3), reconciled(4, regionQuestion), event("idle", 5)],
-      askReply: regionQuestion, ref: "stop:0"),
-    KeptAskSequence(
       testDescription: "the kept reply reconciled in a report's turn that ends without a Stop stays",
       events: asked + [prompt(jobReport, 3), reconciled(4, proseQuestion), event("idle", 5)],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
@@ -224,21 +267,21 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + turn(jobReport, 5, "Done.") + [reconciled(6, regionQuestion)],
       askReply: regionQuestion, ref: "stop:5"),
     KeptAskSequence(
-      testDescription: "a peer's turn that ends without a Stop drops the ask before a report",
+      testDescription: "a peer's turn that ends without a Stop leaves the ask for a report to keep",
       events: asked + [prompt(peerMessage, 3), event("idle", 4)] + turn(jobReport, 5, "The tests passed."),
-      askReply: "The tests passed.", ref: "stop:5"),
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
-      testDescription: "sbd's own turn that ends without a Stop drops the ask before a report",
+      testDescription: "sbd's own turn that ends without a Stop leaves the ask for a report to keep",
       events: asked + [event("sent", 2, ["by": "sbd", "text": "Continue."]), prompt("Continue.", 3), event("idle", 4)]
         + turn(jobReport, 5, "The tests passed."),
-      askReply: "The tests passed.", ref: "stop:5"),
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
       testDescription: "a report's turn that ends without a Stop keeps the ask for the next report",
       events: asked + [prompt(jobReport, 3), event("idle", 4)] + turn(jobReport, 5, "The tests passed."),
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
-      testDescription: "an ask that no Stop recorded keeps its ref after a report",
-      events: [prompt("go", 0), reconciled(1, testsOffer), event("idle", 2)]
+      testDescription: "an ask reconciled after a turn ended without a Stop keeps its ref after a report",
+      events: [prompt("go", 0), event("idle", 1), reconciled(2, testsOffer)]
         + turn(subagentResult, 5, "The reviewer found nothing."),
       askReply: testsOffer, ref: "stop:0"),
     KeptAskSequence(
@@ -246,17 +289,9 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), ranTool(5), event("idle", 6)],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
-      testDescription: "an ask reconciled before a subagent's Stop, in a turn that ends without a Stop, replaces it",
-      events: asked + [
-        prompt(jobReport, 3), reconciled(4, regionQuestion), subagentStop(5, testsOffer), ranTool(6), event("idle", 7),
-      ],
-      askReply: regionQuestion, ref: "stop:0"),
-    KeptAskSequence(
-      testDescription: "an ask reconciled after a subagent's ask, in a turn that ends without a Stop, replaces it",
-      events: asked + [
-        prompt(jobReport, 3), subagentStop(4, testsOffer), ranTool(5), reconciled(6, regionQuestion), event("idle", 7),
-      ],
-      askReply: regionQuestion, ref: "stop:0"),
+      testDescription: "a subagent's ask in a later report's turn that ends without a Stop replaces nothing",
+      events: reported + [prompt(jobReport, 7), subagentStop(8, regionQuestion), ranTool(9), event("idle", 10)],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
       testDescription: "a subagent's ask as the last hook of a report's turn replaces nothing",
       events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), event("idle", 5)],
@@ -291,6 +326,11 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + [prompt("Use Postgres.", 3), subagentStop(4, regionQuestion), event("idle", 5)]
         + turn(jobReport, 6, "The tests passed."),
       askReply: "The tests passed.", ref: "stop:6"),
+    KeptAskSequence(
+      testDescription: "a subagent's ask after a peer's prompt is not the ask that a report keeps",
+      events: asked + [prompt(peerMessage, 3), subagentStop(4, regionQuestion), event("idle", 5)]
+        + turn(jobReport, 6, "The tests passed."),
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
       testDescription: "activity alone after a subagent's Stop, in a turn with a reconciled offer, replaces nothing",
       events: asked + [
@@ -338,13 +378,13 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + turn(jobReport, 5, "The job finished.") + [subagentPrompt(6)],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
-      testDescription: "a subagent's prompt that looks like a report keeps no ask of its own",
-      events: asked + [prompt("Use Postgres.", 3), event("idle", 4), subagentPrompt(5, jobReport)]
-        + turn(jobReport, 6, "The tests passed."),
-      askReply: "The tests passed.", ref: "stop:6"),
+      testDescription: "a subagent's prompt that looks like a report shows no kept ask after a peer's prompt",
+      events: reported + [peerPrompt, subagentPrompt(7, jobReport), event("idle", 8)],
+      askReply: "The job finished.", ref: "stop:0"),
   ]
 
   static let userAnswer = prompt("Use Postgres.", 6)
+  static let peerPrompt = prompt(peerMessage, 6)
   static let sbdMessage = [event("sent", 6, ["by": "sbd", "text": "Continue."]), prompt("Continue.", 6)]
   static let nextReport = turn(jobReport, 11, "The tests passed.")
 
@@ -352,8 +392,33 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
   static let afterAPrompt: [KeptAskSequence] =
     EndWithoutStop.all.map { end in
       KeptAskSequence(
-        testDescription: "a report after the user's prompt and \(end.testDescription) keeps the ask again",
+        testDescription: "a report after a peer's prompt and \(end.testDescription) keeps the ask again",
+        events: reported + [peerPrompt, end.at(7)] + nextReport,
+        askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"])
+    }
+    + EmptyStop.all.map { empty in
+      KeptAskSequence(
+        testDescription:
+          "a report after a peer's prompt and a Stop with \(empty.testDescription) keeps the ask again",
+        events: reported + [peerPrompt, empty.at(7)] + nextReport,
+        askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"])
+    }
+    + EndWithoutStop.all.map { end in
+      KeptAskSequence(
+        testDescription: "a report after the user's prompt and \(end.testDescription) keeps nothing",
         events: reported + [userAnswer, end.at(7)] + nextReport,
+        askReply: "The tests passed.", ref: "stop:11")
+    }
+    + EmptyStop.all.map { empty in
+      KeptAskSequence(
+        testDescription: "a report after the user's prompt and a Stop with \(empty.testDescription) keeps nothing",
+        events: reported + [userAnswer, empty.at(7)] + nextReport,
+        askReply: "The tests passed.", ref: "stop:11")
+    }
+    + EmptyStop.all.map { empty in
+      KeptAskSequence(
+        testDescription: "a report's turn that ends at a Stop with \(empty.testDescription) keeps the ask",
+        events: asked + [prompt(jobReport, 3), empty.at(5)],
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"])
     } + [
       KeptAskSequence(
@@ -361,29 +426,37 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
         events: reported + [userAnswer, event("idle", 7)],
         askReply: "The job finished.", ref: "stop:0"),
       KeptAskSequence(
-        testDescription: "a report after a peer's prompt without a reply keeps the ask again",
-        events: reported + [prompt(peerMessage, 6), event("idle", 7)] + nextReport,
-        askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+        testDescription: "a report's prompt after the user's prompt keeps nothing at that turn's Stop",
+        events: reported + [userAnswer, prompt(jobReport, 7), stop(8, 8, "Switched to Postgres.")],
+        askReply: "Switched to Postgres.", ref: "stop:8"),
+      KeptAskSequence(
+        testDescription: "an acknowledgment of the kept ask lets no later report bring it back",
+        events: reported + [event("ack", 6)] + nextReport,
+        askReply: "The tests passed.", ref: "stop:11"),
+      KeptAskSequence(
+        testDescription: "a peer's prompt without a reply shows the report's reply",
+        events: reported + [peerPrompt, event("idle", 7)],
+        askReply: "The job finished.", ref: "stop:0"),
       KeptAskSequence(
         testDescription: "a report after sbd's prompt without a reply keeps the ask again",
         events: reported + sbdMessage + [event("idle", 7)] + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
         testDescription:
-          "a report during the user's turn, which ends without a Stop, leaves the ask to the next report",
-        events: reported + [userAnswer, prompt(jobReport, 7), event("idle", 8)] + nextReport,
+          "a report during a peer's turn, which ends without a Stop, leaves the ask to the next report",
+        events: reported + [peerPrompt, prompt(jobReport, 7), event("idle", 8)] + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "a report during the user's turn, which ends without a Stop, shows the ask",
-        events: reported + [userAnswer, prompt(jobReport, 7), event("idle", 8)],
+        testDescription: "a report during a peer's turn, which ends without a Stop, shows the ask",
+        events: reported + [peerPrompt, prompt(jobReport, 7), event("idle", 8)],
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "two turns without a Stop, the user's and a report's, leave the ask to the next report",
-        events: reported + [userAnswer, event("idle", 7), prompt(jobReport, 8), event("idle", 9)] + nextReport,
+        testDescription: "two turns without a Stop, a peer's and a report's, leave the ask to the next report",
+        events: reported + [peerPrompt, event("idle", 7), prompt(jobReport, 8), event("idle", 9)] + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "a report's turn without a Stop after the user's turn without a Stop shows the ask",
-        events: reported + [userAnswer, event("idle", 7), prompt(jobReport, 8), event("idle", 9)],
+        testDescription: "a report's turn without a Stop after a peer's turn without a Stop shows the ask",
+        events: reported + [peerPrompt, event("idle", 7), prompt(jobReport, 8), event("idle", 9)],
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
         testDescription: "a reply to the user's prompt drops the kept ask before the next report",
@@ -395,65 +468,60 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
           + nextReport,
         askReply: "The tests passed.", ref: "stop:11"),
       KeptAskSequence(
-        testDescription: "a report's prompt after the user's prompt keeps the ask again before that turn's Stop",
-        events: reported + [userAnswer, prompt(jobReport, 7), stop(8, 8, "Switched to Postgres.")],
+        testDescription: "a report's prompt after a peer's prompt keeps the ask again before that turn's Stop",
+        events: reported + [peerPrompt, prompt(jobReport, 7), stop(8, 8, "Switched to Postgres.")],
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "a report's prompt after the user's prompt keeps the ask through the next report",
-        events: reported + [userAnswer, prompt(jobReport, 7), stop(8, 8, "Switched to Postgres.")] + nextReport,
+        testDescription: "a report's prompt after a peer's prompt keeps the ask through the next report",
+        events: reported + [peerPrompt, prompt(jobReport, 7), stop(8, 8, "Switched to Postgres.")] + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "a Stop that asks, in a turn with the user's prompt and a report, is the new ask",
-        events: reported + [userAnswer, prompt(jobReport, 7), stop(8, 8, regionQuestion)],
+        testDescription: "a Stop that asks, in a turn with a peer's prompt and a report, is the new ask",
+        events: reported + [peerPrompt, prompt(jobReport, 7), stop(8, 8, regionQuestion)],
         askReply: regionQuestion, ref: "stop:8"),
       KeptAskSequence(
-        testDescription:
-          "an ask reconciled in the user's turn before a report's prompt is the ask that the report keeps",
-        events: reported + [userAnswer, reconciled(7, regionQuestion), prompt(jobReport, 8), stop(9, 9, "Done.")],
-        askReply: regionQuestion, ref: "stop:0"),
-      KeptAskSequence(
-        testDescription: "the kept reply reconciled in the user's turn before a report's prompt stays the kept ask",
-        events: reported + [userAnswer, reconciled(7, proseQuestion), prompt(jobReport, 8), stop(9, 9, "Done.")],
+        testDescription: "the kept reply reconciled in a peer's turn before a report's prompt stays the kept ask",
+        events: reported + [peerPrompt, reconciled(7, proseQuestion), prompt(jobReport, 8), stop(9, 9, "Done.")],
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "text reconciled in the user's turn before a report's prompt leaves the kept ask",
+        testDescription: "text reconciled in a peer's turn before a report's prompt leaves the kept ask",
         events: reported + [
-          userAnswer, reconciled(7, "Reading the schema."), prompt(jobReport, 8), stop(9, 9, "Done."),
+          peerPrompt, reconciled(7, "Reading the schema."), prompt(jobReport, 8), stop(9, 9, "Done."),
         ],
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
-        testDescription: "text reconciled in the user's turn, then that turn's Stop, drops the kept ask",
-        events: reported + [userAnswer, reconciled(7, "Reading the schema."), stop(8, 8, "Switched to Postgres.")]
+        testDescription: "text reconciled in a peer's turn, then that turn's Stop, drops the kept ask",
+        events: reported + [peerPrompt, reconciled(7, "Reading the schema."), stop(8, 8, "Switched to Postgres.")]
           + nextReport,
         askReply: "The tests passed.", ref: "stop:11"),
       KeptAskSequence(
         testDescription:
-          "activity alone after text reconciled in the user's turn, which ends without a Stop, drops nothing",
-        events: reported + [userAnswer, reconciled(7, "Reading the schema."), event("idle", 8), activityOnly(9)]
+          "activity alone after text reconciled in a peer's turn, which ends without a Stop, drops nothing",
+        events: reported + [peerPrompt, reconciled(7, "Reading the schema."), event("idle", 8), activityOnly(9)]
           + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
         testDescription:
-          "a reply reconciled after text reconciled in the user's turn, which ended without a Stop, drops it",
+          "a reply reconciled after text reconciled in a peer's turn, which ended without a Stop, drops it",
         events: reported + [
-          userAnswer, reconciled(7, "Reading the schema."), event("idle", 8), reconciled(9, "Switched to Postgres."),
+          peerPrompt, reconciled(7, "Reading the schema."), event("idle", 8), reconciled(9, "Switched to Postgres."),
         ] + nextReport,
         askReply: "The tests passed.", ref: "stop:11"),
       KeptAskSequence(
-        testDescription: "a reply reconciled after the user's turn ended without a Stop drops the kept ask",
-        events: reported + [userAnswer, event("idle", 7), reconciled(8, "Switched to Postgres.")] + nextReport,
+        testDescription: "a reply reconciled after a peer's turn ended without a Stop drops the kept ask",
+        events: reported + [peerPrompt, event("idle", 7), reconciled(8, "Switched to Postgres.")] + nextReport,
         askReply: "The tests passed.", ref: "stop:11"),
       KeptAskSequence(
-        testDescription: "text reconciled in the user's turn, which ends without a Stop, leaves the ask to a report",
-        events: reported + [userAnswer, reconciled(7, "Reading the schema."), event("idle", 8)] + nextReport,
+        testDescription: "text reconciled in a peer's turn, which ends without a Stop, leaves the ask to a report",
+        events: reported + [peerPrompt, reconciled(7, "Reading the schema."), event("idle", 8)] + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
       KeptAskSequence(
         testDescription: "a reply to the user's prompt that asks is the new ask",
         events: reported + turn("Use Postgres.", 7, regionQuestion),
         askReply: regionQuestion, ref: "stop:7"),
       KeptAskSequence(
-        testDescription: "a subagent's Stop in the user's turn, which ends without a Stop, leaves the ask to a report",
-        events: reported + [userAnswer, subagentStop(7, "Searched."), event("idle", 8)] + nextReport,
+        testDescription: "a subagent's Stop in a peer's turn, which ends without a Stop, leaves the ask to a report",
+        events: reported + [peerPrompt, subagentStop(7, "Searched."), event("idle", 8)] + nextReport,
         askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     ]
 }
@@ -464,7 +532,7 @@ struct EndWithoutStop: CustomTestStringConvertible, Sendable {
   var kind: String
   var fields: [String: JSON] = [:]
 
-  func at(_ t: Int64) -> Event { event(kind, t, fields) }
+  func at(_ t: Int64) -> Event { Event(id: t, session: "s1", t: t, kind: kind, data: .object(fields)) }
 
   static let all: [EndWithoutStop] = [
     EndWithoutStop(testDescription: "Escape", kind: "idle"),
@@ -484,6 +552,16 @@ struct EndWithoutStop: CustomTestStringConvertible, Sendable {
     let built = try #require(item(f))
     #expect(built.ref == row.ref)
     if let options = row.options { #expect(built.options.map(\.label) == options) }
+  }
+
+  /// No report follows the question, so the facts read as they do without a kept ask.
+  @Test(arguments: EmptyStop.all)
+  func aStopWithoutTextAfterAPlainQuestionOpensNoAsk(_ empty: EmptyStop) {
+    let f = facts(asked + [prompt("Use Postgres.", 3), empty.at(4)])
+    #expect(f.openAsk == nil)
+    #expect(f.keptAsk == nil)
+    #expect(f.askReply == f.lastReply)
+    #expect(f.askReply != proseQuestion)
   }
 
   @Test func anAskThatNoStopRecordedHasTheSameRefBeforeTheReport() throws {
@@ -540,7 +618,7 @@ struct BeforeSubagentStop: CustomTestStringConvertible, Sendable {
     #expect(after.userPromptSinceReply == before.userPromptSinceReply)
     #expect(after.lastStop == before.lastStop)
     #expect(after.triage == before.triage)
-    #expect(after.keptAsk == before.keptAsk)
+    #expect(after.lastAsk == before.lastAsk)
   }
 
   /// The user answered, and the turn that their prompt started still runs when a subagent ends.
@@ -638,7 +716,12 @@ struct UnansweredPrompt: CustomTestStringConvertible, Sendable {
 /// A prompt that is neither a job's report nor a subagent's result, sent while an ask is kept, whose turn ends without
 /// a main Stop.
 struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
-  enum Source: String, CaseIterable, Sendable { case sbd, user, peer }
+  enum Source: String, CaseIterable, Sendable {
+    case sbd, user, peer
+
+    /// The user's own prompt drops the ask outright, so only these leave it for a later report.
+    static let notTheUser: [Source] = [.sbd, .peer]
+  }
 
   var source: Source
   /// A report's prompt arrives while the prompt's turn still runs.
@@ -651,7 +734,7 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
       + "then a report that ends \(nextReportStops ? "with" : "without") a Stop"
   }
 
-  static let all: [ReplylessPrompt] = Source.allCases.flatMap { source in
+  static let all: [ReplylessPrompt] = Source.notTheUser.flatMap { source in
     [
       ReplylessPrompt(source: source),
       ReplylessPrompt(source: source, reportBeforeTheEnd: true),
@@ -759,7 +842,8 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
     input.verdict = Attention.evaluate(session(), input.facts, now: 13)
     let unanswered = MergeGuard.check(input)
     #expect(unanswered.holds, "\(unanswered)")
-    // The report's prompt keeps the ask again at once, because sbd records an Escape as `idle` only later.
+    // The report's prompt shows the kept ask again at once, because sbd records an Escape as `idle` only later. The
+    // turn's end after a report's prompt keeps the ask, so the message goes again.
     #expect(unanswered.holdMessage == (row.reportBeforeTheEnd ? message : nil), "\(unanswered)")
     #expect(unanswered.holdMessageKey == (row.reportBeforeTheEnd ? "kept:11" : nil), "\(unanswered)")
     #expect(input.facts.askReply == (row.reportBeforeTheEnd ? proseQuestion : Self.report))
@@ -767,7 +851,7 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
     if row.nextReportStops {
       for e in turn(jobReport, 14, "All tests passed.") { input.facts.apply(e) }
     } else {
-      for e in [prompt(jobReport, 14), event("idle", 15)] { input.facts.apply(e) }
+      for e in [prompt(jobReport, 14), EndWithoutStop.all[0].at(15)] { input.facts.apply(e) }
     }
     input.verdict = Attention.evaluate(session(), input.facts, now: 16)
     #expect(input.verdict?.state == .readyToMerge, "\(String(describing: input.verdict))")
@@ -776,7 +860,7 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
 
     #expect(verdict.holdMessage == message, "\(verdict)")
     #expect(key == "kept:5")
-    #expect(verdict.holdMessageKey == (row.reportBeforeTheEnd ? "kept:11" : "kept:14"), "\(verdict)")
+    #expect(verdict.holdMessageKey == "kept:14", "\(verdict)")
     #expect(MergeGuard.checkFacts(mergeRepos: input.mergeRepos, verdict: input.verdict, facts: input.facts) == verdict)
     #expect(input.facts.askReply == proseQuestion)
   }
@@ -808,9 +892,144 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
     #expect(input.facts.askReply == "All tests passed.")
   }
 
+  /// A Stop without text is no reply to the prompt, so the kept ask stays. The merge holds and sends nothing until a
+  /// report's reply leaves the ask in place again.
+  @Test(arguments: ReplylessPrompt.Source.notTheUser, EmptyStop.all)
+  func aStopWithoutTextIsNoReplyToAPrompt(_ source: ReplylessPrompt.Source, _ empty: EmptyStop) throws {
+    var input = try Self.input(
+      KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
+    let message = try #require(MergeGuard.check(input).holdMessage)
+    for e in Self.prompted(by: source, message) + [empty.at(12)] { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 13)
+    #expect(input.verdict?.state == .readyToMerge, "\(String(describing: input.verdict))")
+    let unanswered = MergeGuard.check(input)
+    #expect(unanswered.holds, "\(unanswered)")
+    #expect(unanswered.holdMessage == nil, "\(unanswered)")
+
+    for e in turn(jobReport, 14, "All tests passed.") { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 16)
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(verdict.holdMessage == message, "\(verdict)")
+    #expect(verdict.holdMessageKey == "kept:14", "\(verdict)")
+    #expect(MergeGuard.checkFacts(mergeRepos: input.mergeRepos, verdict: input.verdict, facts: input.facts) == verdict)
+    #expect(input.facts.askReply == proseQuestion)
+  }
+
+  /// A report's turn that ends at a Stop without text replaces the last reply, and the question before it still holds
+  /// the merge.
+  @Test(arguments: EmptyStop.all)
+  func aReportsStopWithoutTextHoldsTheMergeOnTheQuestion(_ empty: EmptyStop) throws {
+    var f = try MergeGuardTests.readyFacts(reply: proseQuestion)
+    for e in [prompt(jobReport, 5), empty.at(6)] { f.apply(e) }
+    let verdict = Attention.evaluate(session(), f, now: 8)
+    #expect(verdict.state == .readyToMerge, "\(verdict)")
+
+    let checked = MergeGuard.checkFacts(
+      mergeRepos: try MergeGuardTests.passing().mergeRepos, verdict: verdict, facts: f)
+
+    #expect(checked?.holdMessage == MergeGuard.keptAskMessage(42), "\(String(describing: checked))")
+    #expect(checked?.holdMessageKey == "kept:5", "\(String(describing: checked))")
+  }
+
+  /// A report's turn that ends without a Stop leaves the question as the last reply, and nobody answered it.
+  @Test(arguments: EndWithoutStop.all)
+  func aReportsTurnThatEndsWithoutAStopHoldsTheMergeOnTheQuestion(_ end: EndWithoutStop) throws {
+    var f = try MergeGuardTests.readyFacts(reply: proseQuestion)
+    for e in [prompt(jobReport, 5), end.at(6)] { f.apply(e) }
+    let verdict = Attention.evaluate(session(), f, now: 8)
+    #expect(verdict.state == .readyToMerge, "\(verdict)")
+    #expect(f.openAsk?.reply == proseQuestion)
+
+    let checked = MergeGuard.checkFacts(
+      mergeRepos: try MergeGuardTests.passing().mergeRepos, verdict: verdict, facts: f)
+
+    #expect(checked?.holdMessage == MergeGuard.keptAskMessage(42), "\(String(describing: checked))")
+    #expect(checked?.holdMessageKey == "kept:5", "\(String(describing: checked))")
+  }
+
+  /// A Stop hook blocks the report's Stop, so claude continues and sends a second Stop with `stop_hook_active`. Both
+  /// Stops answer one report's prompt, so the key stays and no second message goes.
+  @Test func aStopThatAStopHookContinuedLeavesTheKey() throws {
+    var input = try Self.input(Self.keptQuestion)
+    #expect(MergeGuard.check(input).holdMessageKey == "kept:5")
+
+    let continued = Event(
+      id: 8, session: "s1", t: 8, kind: "Stop",
+      data: ["last_assistant_message": "The hook passed too.", "stop_hook_active": true])
+    input.facts.apply(continued)
+    input.verdict = Attention.evaluate(session(), input.facts, now: 9)
+
+    #expect(input.verdict?.state == .readyToMerge, "\(String(describing: input.verdict))")
+    #expect(MergeGuard.check(input).holdMessageKey == "kept:5")
+    #expect(input.facts.askReply == proseQuestion)
+  }
+
+  /// A remote host's `idle` ends the report's turn and keeps the ask. The report's spooled Stop arrives after it.
+  @Test func aReportsStopThatArrivesAfterIdleLeavesTheKey() throws {
+    var f = try MergeGuardTests.readyFacts(reply: proseQuestion)
+    let repos = try MergeGuardTests.passing().mergeRepos
+    for e in [prompt(jobReport, 5), EndWithoutStop.all[0].at(6)] { f.apply(e) }
+    let first = MergeGuard.checkFacts(mergeRepos: repos, verdict: Attention.evaluate(session(), f, now: 7), facts: f)
+    #expect(first?.holdMessageKey == "kept:5", "\(String(describing: first))")
+
+    f.apply(stop(8, 8, Self.report))
+    let verdict = Attention.evaluate(session(), f, now: 9)
+    #expect(verdict.state == .readyToMerge, "\(verdict)")
+    let second = MergeGuard.checkFacts(mergeRepos: repos, verdict: verdict, facts: f)
+
+    #expect(second?.holdMessage == MergeGuard.keptAskMessage(42), "\(String(describing: second))")
+    #expect(second?.holdMessageKey == "kept:5", "\(String(describing: second))")
+  }
+
+  /// The user's own prompt settles the kept ask, even when its turn ends without a reply. A later report's reply goes
+  /// to the reply check.
+  @Test(arguments: EndWithoutStop.all)
+  func theUsersPromptEndsTheHoldOnTheKeptAsk(_ end: EndWithoutStop) throws {
+    var input = try Self.input(
+      KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
+    for e in [prompt("Use Postgres.", 10), end.at(12)] + turn(jobReport, 14, "All tests passed.") {
+      input.facts.apply(e)
+    }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 16)
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(input.facts.lastAsk == nil)
+    #expect(verdict.asksForJudgment, "\(verdict)")
+  }
+
+  /// The user acknowledged the kept ask. A later report's reply goes to the reply check.
+  @Test func anAcknowledgmentEndsTheHoldOnTheKeptAsk() throws {
+    var input = try Self.input(
+      KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
+    for e in [event("ack", 10)] + turn(jobReport, 14, "All tests passed.") { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 16)
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(input.facts.lastAsk == nil)
+    #expect(input.facts.askReply == "All tests passed.")
+    #expect(verdict.asksForJudgment, "\(verdict)")
+  }
+
+  /// The report's Stop ended the turn and kept the ask. An event that would end a turn, arriving after it, ends none,
+  /// so the key stays and no second message goes.
+  @Test(arguments: EndWithoutStop.all)
+  func aLateEndAfterAReportsStopLeavesTheKey(_ end: EndWithoutStop) throws {
+    var input = try Self.input(Self.keptQuestion)
+    #expect(MergeGuard.check(input).holdMessageKey == "kept:5")
+
+    input.facts.apply(end.at(7))
+
+    #expect(input.facts.keptAsk?.keptBy == 5)
+    #expect(input.facts.askReply == proseQuestion)
+  }
+
   /// Escape ends the prompt's turn, and Claude sends no event for it. sbd records `idle` 10 to 60 s later, so a
   /// report's prompt and its Stop can come first. That Stop is no reply to the prompt.
-  @Test(arguments: ReplylessPrompt.Source.allCases)
+  @Test(arguments: ReplylessPrompt.Source.notTheUser)
   func aReportsStopBeforeSbdRecordsAnEscapeHoldsTheMerge(_ source: ReplylessPrompt.Source) throws {
     var input = try Self.input(
       KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
@@ -830,7 +1049,7 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
 
   /// Text that a `reconciled` event carries while the prompt's turn runs is no reply to the prompt. The turn ends
   /// without a Stop, so the merge holds, and the next report keeps the ask again.
-  @Test(arguments: ReplylessPrompt.Source.allCases, EndWithoutStop.all)
+  @Test(arguments: ReplylessPrompt.Source.notTheUser, EndWithoutStop.all)
   func textReconciledInAPromptsTurnIsNoReplyToIt(_ source: ReplylessPrompt.Source, _ end: EndWithoutStop) throws {
     var input = try Self.input(
       KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
@@ -856,14 +1075,15 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
   static let keptQuestion = KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .nothing, result: .acts)
 
   /// `Service.finish` sends a hold's message when its key differs from the key of the last message sent. The key is
-  /// the time of the report's prompt that kept the ask.
-  @Test func theMessageHasOneKeyPerKeptAsk() throws {
+  /// the id of the newest report's prompt whose turn left the ask in place.
+  @Test func theMessageHasOneKeyPerReplyThatLeavesTheAskInPlace() throws {
     var input = try Self.input(Self.keptQuestion)
     let key = try #require(MergeGuard.check(input).holdMessageKey)
+    #expect(key == "kept:5")
 
     for e in turn(jobReport, 9, "The second job finished.") { input.facts.apply(e) }
     input.verdict = Attention.evaluate(session(), input.facts, now: 10)
-    #expect(MergeGuard.check(input).holdMessageKey == key)
+    #expect(MergeGuard.check(input).holdMessageKey == "kept:9")
 
     // The user's prompt drops the kept ask, and its turn asks again. The next report keeps that ask.
     for e in turn("Use Postgres.", 11, regionQuestion) + turn(jobReport, 13, Self.report) { input.facts.apply(e) }
@@ -873,14 +1093,14 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
     #expect(next == "kept:13")
   }
 
-  /// A reconciliation recovers the same offer twice, each time in a turn that ends without a Stop, and a report keeps
-  /// each one.
+  /// A reconciliation recovers the same offer twice, each time after a turn that ended without a Stop, and a report
+  /// keeps each one.
   @Test func twoKeptAsksWithTheSameTextThatNoStopRecordedHaveTwoKeys() throws {
     var input = try Self.input(KeptAskMerge(testDescription: "", approved: .nothing, result: .acts))
     var keys: [String] = []
     for t: Int64 in [20, 40] {
       let events =
-        turn("Go on.", t, "Done.") + [prompt("go", t + 2), reconciled(t + 3, testsOffer), event("idle", t + 4)]
+        turn("Go on.", t, "Done.") + [prompt("go", t + 2), event("idle", t + 3), reconciled(t + 4, testsOffer)]
         + turn(jobReport, t + 6, Self.report)
       for e in events { input.facts.apply(e) }
       input.verdict = Attention.evaluate(session(), input.facts, now: t + 7)
@@ -893,8 +1113,8 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
     #expect(keys == ["kept:26", "kept:46"])
   }
 
-  /// sbd's message starts a turn whose prompt is no job report, so the kept ask goes, and the merge's checks reach the
-  /// question about the reply to that message.
+  /// sbd's message starts a turn whose prompt is no job report, so its reply drops the kept ask, and the merge's checks
+  /// reach the question about that reply.
   @Test func sbdsMessageDropsTheKeptAskAndTheNextReplyGoesToTheReplyCheck() throws {
     var input = try Self.input(Self.keptQuestion)
     let message = try #require(MergeGuard.check(input).holdMessage)

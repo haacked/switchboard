@@ -36,7 +36,8 @@ import Testing
   @Test func theHostsFactsKeepTheAskWithoutItsSummary() {
     var facts = SessionFacts()
     let summary = TriageSummary(title: "Pick a database", kind: .decision, summary: "It asks which one.")
-    facts.keptAsk = Box(KeptAsk(reply: "Postgres or SQLite?", triage: summary, stop: 1, since: 2))
+    facts.lastAsk = Box(
+      LastAsk(reply: "Postgres or SQLite?", triage: summary, stop: 1, keptBy: 2, reportPrompt: 2))
 
     let shown = facts.withoutGitHub
 

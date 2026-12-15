@@ -256,8 +256,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The first ask about a decision of the open list, while that list is open and fresh. `Attention.rules`
   /// returns its verdict and `Triage.liveItem` its item, so the clarifying turns change neither.
   public var heldAsk: Box<DecisionAsk>?
-  /// The ask that `applyKeptAsk` keeps. `openAsk` and `askReply` read it.
-  public var keptAsk: Box<KeptAsk>?
+  /// The newest reply that asked something, which `applyLastAsk` tracks. `keptAsk`, `openAsk`, and `askReply` read it.
+  public var lastAsk: Box<LastAsk>?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
   /// The `GroupContext.fingerprint` of the group context that the session last heard, from its launch or from a
@@ -349,8 +349,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
-    let promptedBefore = promptSinceReply
-    let replyBefore = lastReply
+    let reply = mainReply(event)
     // Only an acknowledgment needs the snapshot. Startup replay applies every event, so most events skip it.
     let promptsBefore = acknowledgment == nil ? nil : openPrompts
     let snoozeBefore = snooze?.isActive(at: event.t) == true ? SnoozeTriggers(self) : nil
@@ -580,7 +579,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
-    applyKeptAsk(event, promptedBefore: promptedBefore, turnWasRunning: turnWasRunning, replyBefore: replyBefore)
+    applyLastAsk(event, reply: reply, turnEnded: turnWasRunning && !turnRunning, userPrompt: userPrompt)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
