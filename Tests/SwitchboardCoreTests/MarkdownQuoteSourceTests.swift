@@ -186,8 +186,8 @@ struct NonBreakingNewline: CustomTestStringConvertible, Sendable {
 
   // MARK: - parity with sourceBlocks
 
-  /// The card's copy button and the terminal's copy button give the same text for the same quote. Both paths
-  /// share one line split, so this test cannot catch a wrong split. The separator tests below catch that.
+  /// The terminal's source blocks hold every outermost quote that the parser reads, in order. Both read one
+  /// parse, so this test cannot catch a wrong line split. The separator tests below catch that.
   @Test(arguments: QuoteSourceShape.all)
   func parsedQuoteSourcesMatchTheTerminalsQuoteTexts(_ shape: QuoteSourceShape) {
     let terminal = terminalQuoteTexts(shape.markdown)
