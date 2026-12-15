@@ -15,8 +15,8 @@ extension SessionFacts {
   public var askReply: String? { keptAsk?.reply ?? lastReply }
 
   /// Keeps an unanswered ask when a job's report or a subagent's result starts a turn. Any other prompt drops it. A
-  /// reply that asks something replaces it. It runs before `applyTriage`, which drops the turn's summary and Stop at
-  /// a prompt.
+  /// reply that asks something replaces it. It runs before `applyTriage`, which sets `triage` to nil and `lastStop`
+  /// to 0 at a prompt, so it can copy both first.
   mutating func applyKeptAsk(_ event: Event) {
     switch event.kind {
     case "UserPromptSubmit":
@@ -28,7 +28,10 @@ extension SessionFacts {
       else { return }
       keptAsk = Box(KeptAsk(reply: reply, triage: triage?.value, stop: lastStop))
     case "Stop" where !event.fromSubagent, "reconciled":
-      if keptAsk != nil, Attention.classify(lastReply ?? "") != .other { keptAsk = nil }
+      // A `reconciled` event in the report's turn can carry the kept reply itself, which must not drop the ask.
+      if let kept = keptAsk?.value, lastReply != kept.reply, Attention.classify(lastReply ?? "") != .other {
+        keptAsk = nil
+      }
     case "triage":
       guard var kept = keptAsk?.value, kept.triage == nil, let summary = Triage.summary(event, forStop: kept.stop)
       else { return }

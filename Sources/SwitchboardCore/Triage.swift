@@ -650,10 +650,11 @@ public enum Triage {
     }
   }
 
-  /// The open decision list, with the decisions of a later item in `newer`.
+  /// The open decision list, with the decisions of a later item in `newer`. A kept ask's item moves to the newest
+  /// Stop and keeps the list's decisions. Those decisions are not newer.
   private static func decisionList(_ facts: SessionFacts, live: TriageItem?) -> DecisionList? {
     guard var list = facts.decisionList else { return nil }
-    if let live, live.ref != list.ref { list.newer = live.decisions }
+    if let live, live.ref != list.ref, live.decisions != list.decisions { list.newer = live.decisions }
     return list
   }
 

@@ -323,7 +323,8 @@ extension SessionFacts {
   /// The facts without what this Mac's GitHub login read, and without what sbd derived from it: the PR, its
   /// comments, dependencies, merge and review-request attempts, the model's briefs, the drafts' targets, the
   /// cleanup checks, the board moves, and the outcome of a wait that the GitHub poller resolved. The turn summary
-  /// goes too, because its model call read the session's summary with its PR. The hold of a question about a
+  /// and the kept ask's summary go too, because their model calls read the session's summary with its PR. The
+  /// kept ask's reply stays, so the host's item falls back to that reply. The hold of a question about a
   /// decision goes too, because its saved verdict and item can come from the PR. The host then sees the verdict and
   /// the item of the clarifying turn.
   var withoutGitHub: SessionFacts {
@@ -343,6 +344,10 @@ extension SessionFacts {
     f.boardBack = nil
     f.triage = nil
     f.heldAsk = nil
+    if var kept = f.keptAsk?.value, kept.triage != nil {
+      kept.triage = nil
+      f.keptAsk = Box(kept)
+    }
     if var card = f.sessionSummary?.value, card.seen != nil {
       card.seen = nil
       f.sessionSummary = Box(card)

@@ -110,6 +110,39 @@ private func verdict(_ f: SessionFacts) -> Verdict { Attention.evaluate(session(
     #expect(f.keptAsk == nil)
   }
 
+  @Test func aMessageFromAnotherSessionDropsTheKeptAsk() throws {
+    let reported = asked + turn(jobReport, 5, "The job finished.")
+    try #require(facts(reported).keptAsk != nil)
+    #expect(facts(reported + turn(peerMessage, 7, "Rebased.")).keptAsk == nil)
+  }
+
+  /// The second job still runs, so the busy hold would hide a reply that asks nothing.
+  @Test func aJobThatStillRunsAfterTheReportLeavesTheQuestionLeading() {
+    let f = facts(asked + turn(jobReport, 5, "The first job finished.") + [event("job", 6, ["count": 1])])
+    let v = verdict(f)
+    #expect(v.state == .needsYou)
+    #expect(v.reason == "answer: Which database should I use, Postgres or SQLite?")
+  }
+
+  /// A reconnected host's transcript can still end at the question while the report's turn runs.
+  @Test func aReconciledEventWithTheKeptReplyKeepsTheAsk() {
+    let reconciled = event("reconciled", 4, ["lastReply": .string(proseQuestion), "lastActivity": 4])
+    let f = facts(asked + [prompt(jobReport, 3), reconciled, stop(5, 5, "The job finished.")])
+    #expect(f.askReply == proseQuestion)
+  }
+
+  /// The kept item moves to the newest Stop with the same decisions, which are not newer than the open list's.
+  @Test func anOpenListOfTheKeptAskGetsNoNewerDecisionsFromAReport() throws {
+    var summary = try #require(decisionSummaryJSON.object)
+    summary["stop"] = 1
+    let summarized = Event(id: 2, session: "s1", t: 100, kind: "triage", data: .object(summary))
+    let f = facts(
+      [prompt("go", 0), stop(1, 1, proseQuestion), summarized, decisionsOpened(3, ref: "stop:1")]
+        + turn(jobReport, 5, "The job finished."))
+    let list = try #require(Triage.itemAndDecisions(f, verdict(f), kind: .work).decisions)
+    #expect(list.newer.isEmpty, "\(list.newer.map(\.header))")
+  }
+
   @Test func aReplyThatAskedNothingIsNotKept() {
     let f = facts([prompt("go", 0), stop(1, 1, "Started the job.")] + turn(jobReport, 5, "The job finished."))
     #expect(f.keptAsk == nil)

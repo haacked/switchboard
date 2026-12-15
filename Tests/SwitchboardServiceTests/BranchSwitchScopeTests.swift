@@ -29,3 +29,18 @@ import Testing
     #expect(facts.withoutGitHub.earlierPRNumbers.isEmpty)
   }
 }
+
+/// The model read the PR when it wrote the kept ask's summary. A host that may not read the PR gets only the kept
+/// reply.
+@Suite struct KeptAskScopeTests {
+  @Test func theHostsFactsKeepTheAskWithoutItsSummary() {
+    var facts = SessionFacts()
+    let summary = TriageSummary(title: "Pick a database", kind: .decision, summary: "It asks which one.")
+    facts.keptAsk = Box(KeptAsk(reply: "Postgres or SQLite?", triage: summary, stop: 1))
+
+    let shown = facts.withoutGitHub
+
+    #expect(shown.keptAsk?.reply == "Postgres or SQLite?")
+    #expect(shown.keptAsk?.triage == nil)
+  }
+}
