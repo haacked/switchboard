@@ -721,13 +721,14 @@ public struct Verdict: Equatable, Sendable {
   /// gave. An acknowledgment matches them in place of the reason.
   public var holdKinds: [Hold.Kind]?
   /// Whether a running background job or subagent holds back the PR rule of this verdict or runs past its hold. Nil
-  /// when no job or subagent runs beside a rule that only sends.
+  /// when no job or subagent runs beside a rule that only sends or beside Ready to merge.
   public var busyHold: BusyHold?
 
   public static func == (a: Verdict, b: Verdict) -> Bool { a.state == b.state && a.reason == b.reason }
 }
 
-/// How a session's running background job or subagent holds back a PR rule whose only buttons send it a message.
+/// How a session's running background job or subagent holds back a PR rule whose only buttons send it a message, or
+/// Ready to merge, which the session may still push to.
 public enum BusyHold: Equatable, Sendable {
   /// The job or subagent leads, so the session is Waiting.
   case holds
