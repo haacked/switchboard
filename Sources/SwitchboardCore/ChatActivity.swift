@@ -59,7 +59,7 @@ public enum ChatMark: Equatable, Sendable {
       self = .none
       return
     }
-    if let s = chats.first(where: { ChatMark.needsMe(cards: $0.cards, openPrompt: $0.openPrompt) }) {
+    if let s = chats.first(where: ChatMark.needsMe) {
       self = .needsMe(s.cards.first { ChatMark.needsMe($0.kind) }?.reason ?? s.reason)
       return
     }
@@ -79,7 +79,12 @@ public enum ChatMark: Equatable, Sendable {
     chats.compactMap { $0.activity?.lastMessageAt }.max()
   }
 
-  /// Whether the chat waits on the user. It counts send cards, which
+  /// Whether the conversation waits on the user. Every surface that marks a conversation reads this.
+  public static func needsMe(_ s: SessionSummary) -> Bool {
+    needsMe(cards: s.cards, openPrompt: s.openPrompt)
+  }
+
+  /// Whether the chat waits on a prompt. It counts send cards, which
   /// `Triage.hasBlockingPrompt` leaves out to keep them out of the Inbox.
   public static func needsMe(cards: [Card], openPrompt: Bool) -> Bool {
     openPrompt || cards.contains { needsMe($0.kind) }

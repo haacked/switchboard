@@ -75,6 +75,7 @@ extension Attention {
       : "Run /login in the session, then send it a message to continue the turn."
     verdict.summary = "\(said)\(next)"
     verdict.loginFailed = true
+    verdict.claudeBlocked = true
     return verdict
   }
 }

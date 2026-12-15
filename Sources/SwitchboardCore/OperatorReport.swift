@@ -125,8 +125,7 @@ extension Triage {
   /// (Decision 43 in the notes repo's `plans/410-invisible-operator.md`).
   static func operatorItem(_ facts: SessionFacts, _ verdict: Verdict) -> TriageItem? {
     if let item = promptItem(facts, verdict) ?? operatorSourcedItem(facts, verdict) { return item }
-    guard verdict.state == .needsYou, verdict.byWaitRule || facts.exitedAtTrust || facts.codeModeRefusal != nil
-    else { return nil }
+    guard verdict.state == .needsYou, verdict.byWaitRule || verdict.claudeBlocked else { return nil }
     return ruleItem(verdict)
   }
 

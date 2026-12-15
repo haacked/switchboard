@@ -714,6 +714,9 @@ public struct Verdict: Equatable, Sendable {
   public var fromOperator = false
   /// True for the Needs you of a turn that a failed login stopped. An acknowledgment does not move it to Waiting.
   public var loginFailed = false
+  /// True for the Needs you of a claude that can't go on until the user fixes something outside the conversation: an
+  /// exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed login stopped.
+  public var claudeBlocked = false
   /// The verdicts of the rules that a reply which asks something leads, in the order of `Attention.holds`. Each adds
   /// a callout and its button to the reply's item.
   public var also: [Verdict] = []
@@ -872,8 +875,7 @@ public enum Attention {
     if let card = facts.cards.first, ask == nil || facts.hasBlockingPrompt {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
-    if facts.exitedAtTrust { return trustExitVerdict }
-    if let v = codeModeRefusalVerdict(session, facts) { return v }
+    if let v = launchRefusalVerdict(session, facts) { return v }
     if let v = openPromptVerdict(facts) { return v }
     if facts.threadAmbiguous {
       return Verdict(state: .needsYou, reason: "can't tell which Codex thread is this session's")
@@ -916,6 +918,11 @@ public enum Attention {
       ?? replyVerdict(facts.lastReply ?? "")
   }
 
+  /// Needs you for a claude that exited at the trust dialog or refused a resume for Code Mode.
+  static func launchRefusalVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
+    facts.exitedAtTrust ? trustExitVerdict : codeModeRefusalVerdict(session, facts)
+  }
+
   /// Needs you with the reason when claude refused a resume that already had Code Mode on. A host session's claude
   /// uses `~/.claude` there.
   static func codeModeRefusalVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
@@ -923,11 +930,17 @@ public enum Attention {
     let folder = (session.host == nil ? session.claudeConfigDir : nil) ?? ClaudeAccount.defaultFolder
     let reason = refusal.reason(account: ClaudeAccount(folder: folder))
     // The Inbox item shows only a short title of the reason above the last reply, so the summary carries all of it.
-    return Verdict(state: .needsYou, reason: reason, summary: reason + ".")
+    var verdict = Verdict(state: .needsYou, reason: reason, summary: reason + ".")
+    verdict.claudeBlocked = true
+    return verdict
   }
 
-  static let trustExitVerdict = Verdict(
-    state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again")
+  static let trustExitVerdict = {
+    var verdict = Verdict(
+      state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again")
+    verdict.claudeBlocked = true
+    return verdict
+  }()
 
   /// Working, with the running tool or the turn's age.
   static func workingVerdict(_ facts: SessionFacts, now: Int64) -> Verdict {
