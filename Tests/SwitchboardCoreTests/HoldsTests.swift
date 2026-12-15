@@ -339,6 +339,17 @@ private let heldPRs = [conflictingPR, readyToMergePR]
     #expect(v.also == [rule])
   }
 
+  /// An offer never leads Ready to merge, so Ready to merge itself leads once the hold ends.
+  @Test func anOfferWaitsBesideReadyToMergeAndARunningJobUntilTheHoldEnds() throws {
+    let rule = try ruleVerdict(readyToMergePR)
+    let f = try prFacts(readyToMergePR, reply: offerReply, then: [jobEvent(3)])
+
+    #expect(Attention.evaluate(session(), f, now: 10).state == .waiting)
+    let v = Attention.evaluate(session(), f, now: busyEnd)
+    #expect(v == rule)
+    #expect(v.source == .rule)
+  }
+
   @Test func aQuestionLeadsARunningJob() throws {
     let f = try prFacts(conflictingPR, reply: proseQuestion, then: [jobEvent(3)])
 
