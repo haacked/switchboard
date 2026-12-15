@@ -340,18 +340,25 @@ public struct Wait: Codable, Equatable, Sendable {
     return text
   }
 
+  /// Whether the holder can read all of `reply`, the text that an approval's digest covers, before it approves: the
+  /// judgment message quotes it, or `sb reply` prints it. `sb reply` prints only `lastReply`, the session's last reply,
+  /// so it does not print a text that also holds a kept ask's reply.
+  public func holderCanRead(_ reply: String?, lastReply: String?) -> Bool {
+    guard let reply else { return false }
+    return reply.count <= Wait.maxQuotedReply || (actionSubject != nil && reply == lastReply)
+  }
+
   /// The message that asks `holder` about the wait's action.
   ///
   /// With `approvable` and a reply, the holder may answer with `sb operator approve`, and the message ends with the
-  /// whole last reply, which the approval's digest covers, in a fence that the reply can't close. A reply longer than
+  /// whole reply, which the approval's digest covers, in a fence that the reply can't close. A reply longer than
   /// `maxQuotedReply` is not quoted, because a cut reply would let the holder approve text it never saw. The message
-  /// names `sb reply` instead. A message without a reply, or without a session to name in `sb reply`, offers no
-  /// approval.
+  /// names `sb reply` instead. A message offers no approval when `holderCanRead` is false: without a reply, without a
+  /// session to name in `sb reply`, or with a long reply that is not `lastReply`.
   public func judgmentMessage(
-    question: String, holder: SessionTarget, byOperator: Bool, approvable: Bool, reply: String?
+    question: String, holder: SessionTarget, byOperator: Bool, approvable: Bool, reply: String?, lastReply: String?
   ) -> String {
     let (text, report) = judgmentHeader(question: question, byOperator: byOperator)
-    let about = actionSubject?.id
     let name = byOperator ? holder.name : holder.id
     let decline = report + ", and clear the wait with `sb wait \(name) --clear --id \(id)`."
     let declined = " " + Triage.capitalized(decline)
@@ -359,7 +366,10 @@ public struct Wait: Codable, Equatable, Sendable {
     guard let reply else { return text + " The session has no last reply, so don't approve." + declined }
     let offer = " If it shows finished work and nothing open, run `sb operator approve \(id)`. Otherwise \(decline)"
     guard reply.count <= Wait.maxQuotedReply else {
-      guard let about else { return text + " Its last reply is too long to quote here, so don't approve." + declined }
+      guard holderCanRead(reply, lastReply: lastReply), let about = actionSubject?.id else {
+        let long = reply == lastReply ? "Its last reply is" : "The replies that an approval would cover are"
+        return text + " \(long) too long to quote here, so don't approve." + declined
+      }
       return text + " Its last reply is too long to quote here. Read all of it first with `sb reply \(about)`." + offer
     }
     let fence = String(repeating: "`", count: max(3, Triage.longestBacktickRun(reply) + 1))

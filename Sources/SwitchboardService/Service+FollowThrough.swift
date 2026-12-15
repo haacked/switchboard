@@ -18,6 +18,11 @@ extension Service {
     /// The holder must decide. `approval` is what `sb operator approve` approves, for a question about the reply,
     /// and `reply` is the last reply whose digest it covers.
     case judgment(question: String, approval: MergeGuard.Approval? = nil, reply: String? = nil)
+
+    /// A question about the replies of the session with `facts`, with the text that `approval`'s digest covers.
+    static func replyJudgment(question: String, approval: MergeGuard.Approval?, facts: SessionFacts?) -> ActionOutcome {
+      .judgment(question: question, approval: approval, reply: approval == nil ? nil : facts?.mergeReply)
+    }
   }
 
   /// config.json as sbd read it last. sbd reads it again when its modification date changes, so an edit takes effect
@@ -295,14 +300,16 @@ extension Service {
         status.since = now
         status.reason = question
         status.retryAt = nil
-        status.asked = approval
+        // `approveWait` starts the merge with `asked`, so it holds only an approval that the message offers.
+        let lastReply = subject.flatMap { entries[$0]?.facts.lastReply }
+        status.asked = wait.holderCanRead(reply, lastReply: lastReply) ? approval : nil
         status.subjectSince = nil
         try setActionStatus(holder, waitId, status)
         do {
           let session = entries[holder]!.session
           let text = wait.judgmentMessage(
             question: question, holder: Wait.SessionTarget(id: holder, name: session.name),
-            byOperator: session.kind == .operator, approvable: approval != nil, reply: reply)
+            byOperator: session.kind == .operator, approvable: approval != nil, reply: reply, lastReply: lastReply)
           _ = try deliver(holder, text, by: .sbd, trigger: .wait, extra: handedFromData(holder, wait))
         } catch {
           logLine("can't ask about wait \(waitId) of \(holder): \(error)")
@@ -487,10 +494,10 @@ extension Service {
     }
     let digest = MergeGuard.replyDigest(e.facts.mergeReply)
     guard digest == approval.replyDigest else {
-      return .judgment(
+      return .replyJudgment(
         question: MergeGuard.replyQuestion(
           "\(e.session.name) replied again while sbd checked #\(pr.number) at \(pr.headSha.prefix(7))."),
-        approval: MergeGuard.Approval(head: pr.headSha, replyDigest: digest), reply: e.facts.mergeReply)
+        approval: MergeGuard.Approval(head: pr.headSha, replyDigest: digest), facts: e.facts)
     }
     merging.insert(subject)
     return nil
@@ -557,8 +564,8 @@ extension Service {
     case .rearm:
       return .rearm
     case .judgment(let question):
-      let approval = input.flatMap(MergeGuard.replyGate)
-      return .judgment(question: question, approval: approval, reply: approval == nil ? nil : input?.facts.mergeReply)
+      return .replyJudgment(
+        question: question, approval: input.flatMap(MergeGuard.replyGate), facts: input?.facts)
     }
   }
 

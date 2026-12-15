@@ -244,6 +244,60 @@ extension JudgeFallbackTests {
     #expect(prompt.contains(WaitActionTests.target), Comment(rawValue: prompt))
   }
 
+  static let keptQuestion = "Which database should I use, Postgres or SQLite?"
+  static let jobReport = "The job finished."
+
+  /// A Ready to merge target whose turn asked `question`, and whose next turn reported a job with `jobReport`, so
+  /// its facts keep the question.
+  func targetWithAKeptQuestion(_ github: FakeGitHub, _ sbd: Instance, question: String = keptQuestion) throws
+    -> SessionSummary
+  {
+    let s = try readyTarget(github, sbd)
+    try question.write(toFile: "\(sbd.home.path)/ask.md", atomically: true, encoding: .utf8)
+    try sbd.sb("send", s.id, "background 100 held ask")
+    try sbd.waitFor(s.id, "the question", timeout: 30) { $0.lastReply == question }
+    try sbd.endJob()
+    FileManager.default.createFile(atPath: "\(sbd.home.path)/report", contents: nil)
+    return try sbd.waitFor(s.id, "the job's report", timeout: 30) {
+      $0.lastReply == Self.jobReport && $0.state == .readyToMerge
+    }
+  }
+
+  /// A question that a job report's turn left unanswered stays in the Inbox, and the approval's digest covers it.
+  /// The judge reads it with the report, so a `merge` answer never approves a question that the judge did not read.
+  @Test func theJudgeReadsAKeptQuestionWithTheReportAfterIt() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let s = try targetWithAKeptQuestion(github, sbd)
+
+    _ = try arm(sbd, s)
+
+    try waitForJudgeCalls(sbd, 1)
+    let prompt = sbd.judgeInput()
+    #expect(prompt.contains(Self.keptQuestion), Comment(rawValue: prompt))
+    #expect(prompt.contains(Self.jobReport), Comment(rawValue: prompt))
+  }
+
+  /// `sb reply` prints only the report, so the Operator can't read a kept question that is too long to quote. The
+  /// message offers no approval, and `sb operator approve` merges nothing.
+  @Test func aKeptQuestionTooLongToQuoteCanNotBeApproved() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let question = Self.reply(length: Wait.maxQuotedReply) + "\n\n" + Self.keptQuestion
+    let s = try targetWithAKeptQuestion(github, sbd, question: question)
+
+    let wait = try arm(sbd, s)
+
+    let text = try follow.operatorMessage(sbd, holding: "so don't approve")
+    #expect(!text.contains("sb operator approve"), Comment(rawValue: text))
+    #expect(!text.contains("sb reply"), Comment(rawValue: text))
+    #expect(try status(sbd, wait)?.asked == nil)
+    let r = try follow.approve(sbd, wait)
+    #expect(r.status != 0, Comment(rawValue: r.stdout))
+    try follow.tick(sbd, 2)
+    #expect(sbd.ghMerges().isEmpty, "\(sbd.ghCalls())")
+  }
+
   /// sbd reads `operator.model` from config.json on each call, so an edit after sbd started applies.
   @Test func theJudgeRunsTheModelThatOperatorModelNamesWhenItRuns() throws {
     let github = try FakeGitHub()

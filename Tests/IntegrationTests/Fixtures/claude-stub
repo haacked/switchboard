@@ -28,7 +28,8 @@
 #   background <n> held ask
 #                    starts the job as background held does, but the turn
 #                    that starts it asks a question, and the turn that
-#                    reports it replies "The job finished."
+#                    reports it replies "The job finished." The question
+#                    is the text of $SB_HOME/ask.md when that file exists
 #   background <n> free
 #                    starts the job as background does, but reports it from
 #                    a subshell, so the stub reads the next prompt while the
@@ -1316,6 +1317,7 @@ turn() {
     [ "$held" = held ] && before="$before; until [ -e '$SB_HOME/report' ]; do sleep 0.05; done"
     if [ -n "$report" ]; then
       reply="Which database should I use, Postgres or SQLite?"
+      [ -e "$SB_HOME/ask.md" ] && reply=$(cat "$SB_HOME/ask.md")
       before="$before; reply_line '$report'"
     fi
     ;;

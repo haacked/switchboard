@@ -159,6 +159,13 @@ private func reconciled(_ t: Int64, _ reply: String) -> Event {
   event("reconciled", t, ["lastReply": .string(reply), "lastActivity": .number(Double(t))])
 }
 
+/// A Stop that a subagent sent, which the reducer also records as `lastReply`.
+private func subagentStop(_ t: Int64, _ reply: String) -> Event {
+  event("Stop", t, ["last_assistant_message": .string(reply), "agent_id": "a1"])
+}
+
+private func ranTool(_ t: Int64) -> Event { event("PreToolUse", t, tool("Bash", ["command": "ls"], id: "t1")) }
+
 private let regionQuestion = "Which region should I deploy to?"
 private let testsOffer = "Want me to run the tests?"
 
@@ -209,6 +216,30 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: [prompt("go", 0), reconciled(1, testsOffer), event("idle", 2)]
         + turn(subagentResult, 5, "The reviewer found nothing."),
       askReply: testsOffer, ref: "stop:0"),
+    KeptAskSequence(
+      testDescription: "a subagent's ask in a report's turn that ends without a Stop replaces nothing",
+      events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), ranTool(5), event("idle", 6)],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's ask after a reconciled ask, in a turn that ends without a Stop, replaces nothing",
+      events: asked + [
+        prompt(jobReport, 3), reconciled(4, regionQuestion), subagentStop(5, testsOffer), ranTool(6), event("idle", 7),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "an ask reconciled after a subagent's ask, in a turn that ends without a Stop, replaces it",
+      events: asked + [
+        prompt(jobReport, 3), subagentStop(4, testsOffer), ranTool(5), reconciled(6, regionQuestion), event("idle", 7),
+      ],
+      askReply: regionQuestion, ref: "stop:0"),
+    KeptAskSequence(
+      testDescription: "a subagent's ask that ends a report's turn replaces nothing",
+      events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion)],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's ask, then the report's own Stop that asks nothing, replaces nothing",
+      events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), ranTool(5), stop(6, 6, "Done.")],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
   ]
 }
 
@@ -286,4 +317,58 @@ struct KeptAskMerge: CustomTestStringConvertible, Sendable {
   @Test func withoutAKeptAskAMergeChecksTheLastReply() throws {
     #expect(try Self.input(kept: false).facts.mergeReply == Self.report)
   }
+
+  @Test(arguments: KeptAskApproval.all)
+  func theHolderApprovesOnlyTextThatItCanRead(_ row: KeptAskApproval) throws {
+    var wait = WaitActionTests.actionWait(.session, .merge, state: .readyToMerge)
+    if !row.session {
+      wait.session = nil
+      wait.subject = nil
+    }
+    var facts = try Self.input(kept: row.kept).facts
+    if row.long { facts.lastReply = String(repeating: "a", count: Wait.maxQuotedReply) + " " + Self.report }
+    let reply = try #require(facts.mergeReply)
+    #expect(reply.contains(proseQuestion) == row.kept)
+
+    #expect(wait.holderCanRead(reply, lastReply: facts.lastReply) == row.offered)
+    let text = wait.judgmentMessage(
+      question: "Does the reply leave anything for the user?", holder: WaitActionTests.JudgmentMessage.op,
+      byOperator: true, approvable: true, reply: reply, lastReply: facts.lastReply)
+    #expect(text.contains("sb operator approve") == row.offered, Comment(rawValue: text))
+    #expect(text.contains("so don't approve") == !row.offered, Comment(rawValue: text))
+    // The message quotes the whole text, or names `sb reply` only when that command prints the whole text.
+    #expect(text.contains("`sb reply ") == (row.offered && row.long), Comment(rawValue: text))
+    #expect((WaitActionTests.JudgmentMessage.block(text)?.body == reply) == !row.long, Comment(rawValue: text))
+  }
+
+  @Test func theHolderApprovesNothingWithoutAReply() {
+    let wait = WaitActionTests.actionWait(.session, .merge, state: .readyToMerge)
+    #expect(!wait.holderCanRead(nil, lastReply: nil))
+  }
+}
+
+/// What the holder of a merge wait can approve: whether a report's turn kept a question, whether the text that the
+/// approval covers is longer than `Wait.maxQuotedReply`, and whether the wait names a session for `sb reply`.
+struct KeptAskApproval: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  var kept: Bool
+  var long: Bool
+  var session = true
+  var offered: Bool
+
+  static let all: [KeptAskApproval] = [
+    KeptAskApproval(testDescription: "no kept ask, a short reply", kept: false, long: false, offered: true),
+    KeptAskApproval(testDescription: "no kept ask, a long reply", kept: false, long: true, offered: true),
+    KeptAskApproval(
+      testDescription: "no kept ask, a long reply, no session to name", kept: false, long: true, session: false,
+      offered: false),
+    KeptAskApproval(testDescription: "a kept ask, short replies", kept: true, long: false, offered: true),
+    KeptAskApproval(
+      testDescription: "a kept ask, short replies, no session to name", kept: true, long: false, session: false,
+      offered: true),
+    KeptAskApproval(testDescription: "a kept ask, a long report", kept: true, long: true, offered: false),
+    KeptAskApproval(
+      testDescription: "a kept ask, a long report, no session to name", kept: true, long: true, session: false,
+      offered: false),
+  ]
 }
