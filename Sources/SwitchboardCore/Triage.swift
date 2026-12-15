@@ -707,7 +707,7 @@ public enum Triage {
   private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
     var item: TriageItem
     var stop = facts.lastStop
-    if let kept = facts.keptAsk?.value {
+    if let kept = facts.openAsk {
       item = kept.triage.map { TriageItem($0, source: .summary) } ?? fallbackItem(kept.reply, verdict())
       if let newer = lastTurnSummary(facts) { item.summary = newer }
       stop = kept.stop

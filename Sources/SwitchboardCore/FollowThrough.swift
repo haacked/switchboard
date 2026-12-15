@@ -217,11 +217,13 @@ public enum MergeGuard {
   /// ask, a prompt without a reply, the merge method, and the review threads. It returns nil when they all pass.
   ///
   /// A kept ask is a question or an offer that nobody answered, so it holds the merge, and its message asks the
-  /// subject to settle it. The message starts a turn, which drops the kept ask. A reply that asks does not take an
-  /// approved PR out of Ready to merge, so this check is the one that stops the merge.
+  /// subject to settle it. The reply to the message drops the kept ask. A reply that asks does not take an approved
+  /// PR out of Ready to merge, so this check is the one that stops the merge.
   ///
   /// A turn can end without a Stop, as after Escape or an API error. `lastReply` then came before the turn's prompt,
-  /// so the merge holds until a reply follows the prompt.
+  /// so the merge holds until a reply follows the prompt. A kept ask that `openAsk` leaves out waits for such a reply
+  /// too. A report's reply is no reply to the message, so the kept ask holds the merge again after it, and its
+  /// message goes again.
   public static func checkFacts(mergeRepos: [String], verdict: SwitchboardCore.Verdict?, facts: SessionFacts)
     -> Verdict?
   {
@@ -235,13 +237,13 @@ public enum MergeGuard {
     guard verdict.state == .readyToMerge else {
       return .rearm(reason: "the session is \(verdict.state.title), not Ready to merge")
     }
-    if let kept = facts.keptAsk?.value {
+    if let kept = facts.openAsk {
       return .hold(
         reason: "nobody answered what the session asked before its last job report or subagent result",
         message: keptAskMessage(pr.number),
-        messageKey: "kept:\(kept.stop):\(replyDigest(kept.reply).prefix(12))")
+        messageKey: "kept:\(kept.since)")
     }
-    guard !facts.promptSinceReply else {
+    guard !facts.promptSinceReply, facts.keptAsk == nil else {
       return .hold(reason: "the session has not replied to its last prompt", message: nil)
     }
     guard facts.mergeMethod != .unknown else {

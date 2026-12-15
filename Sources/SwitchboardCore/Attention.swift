@@ -256,7 +256,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The first ask about a decision of the open list, while that list is open and fresh. `Attention.rules`
   /// returns its verdict and `Triage.liveItem` its item, so the clarifying turns change neither.
   public var heldAsk: Box<DecisionAsk>?
-  /// The ask that `applyKeptAsk` keeps. `askReply` reads it.
+  /// The ask that `applyKeptAsk` keeps. `openAsk` and `askReply` read it.
   public var keptAsk: Box<KeptAsk>?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
@@ -350,6 +350,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
     let promptedBefore = promptSinceReply
+    let replyBefore = lastReply
     // Only an acknowledgment needs the snapshot. Startup replay applies every event, so most events skip it.
     let promptsBefore = acknowledgment == nil ? nil : openPrompts
     let snoozeBefore = snooze?.isActive(at: event.t) == true ? SnoozeTriggers(self) : nil
@@ -579,7 +580,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
-    applyKeptAsk(event, promptedBefore: promptedBefore, turnWasRunning: turnWasRunning)
+    applyKeptAsk(event, promptedBefore: promptedBefore, turnWasRunning: turnWasRunning, replyBefore: replyBefore)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
