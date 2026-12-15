@@ -349,6 +349,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
+    let promptedBefore = promptSinceReply
     // Only an acknowledgment needs the snapshot. Startup replay applies every event, so most events skip it.
     let promptsBefore = acknowledgment == nil ? nil : openPrompts
     let snoozeBefore = snooze?.isActive(at: event.t) == true ? SnoozeTriggers(self) : nil
@@ -577,7 +578,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
-    applyKeptAsk(event)
+    applyKeptAsk(event, promptedBefore: promptedBefore, turnWasRunning: turnWasRunning)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)

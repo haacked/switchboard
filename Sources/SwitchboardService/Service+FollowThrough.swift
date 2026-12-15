@@ -152,7 +152,7 @@ extension Service {
       }
       // The subject replied after the run read its facts, so its `stateSince` already reflects that reply. A park would
       // store that value, and no later change of state would retry the park. So sbd runs the checks again.
-      guard MergeGuard.replyDigest(e.facts.lastReply) == approval.replyDigest else {
+      guard MergeGuard.replyDigest(e.facts.mergeReply) == approval.replyDigest else {
         do { try startAction(holder, wait) } catch { finish(holder, waitId, toHolder) }
         return nil
       }
@@ -485,12 +485,12 @@ extension Service {
     {
       return outcome(of: changed, input: nil)
     }
-    let digest = MergeGuard.replyDigest(e.facts.lastReply)
+    let digest = MergeGuard.replyDigest(e.facts.mergeReply)
     guard digest == approval.replyDigest else {
       return .judgment(
         question: MergeGuard.replyQuestion(
           "\(e.session.name) replied again while sbd checked #\(pr.number) at \(pr.headSha.prefix(7))."),
-        approval: MergeGuard.Approval(head: pr.headSha, replyDigest: digest), reply: e.facts.lastReply)
+        approval: MergeGuard.Approval(head: pr.headSha, replyDigest: digest), reply: e.facts.mergeReply)
     }
     merging.insert(subject)
     return nil
@@ -558,7 +558,7 @@ extension Service {
       return .rearm
     case .judgment(let question):
       let approval = input.flatMap(MergeGuard.replyGate)
-      return .judgment(question: question, approval: approval, reply: approval == nil ? nil : input?.facts.lastReply)
+      return .judgment(question: question, approval: approval, reply: approval == nil ? nil : input?.facts.mergeReply)
     }
   }
 

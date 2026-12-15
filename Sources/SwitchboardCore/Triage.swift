@@ -710,7 +710,7 @@ public enum Triage {
     if let kept = facts.keptAsk?.value {
       item = kept.triage.map { TriageItem($0, source: .summary) } ?? fallbackItem(kept.reply, verdict())
       if let newer = lastTurnSummary(facts) { item.summary = newer }
-      if kept.stop != 0 { stop = kept.stop }
+      stop = kept.stop
     } else {
       item =
         facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())

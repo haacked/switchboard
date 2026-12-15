@@ -343,10 +343,10 @@ public enum MergeGuard {
     return nil
   }
 
-  /// The last check, after `checkFiles`: the holder approved the last reply at the live head.
+  /// The last check, after `checkFiles`: the holder approved `SessionFacts.mergeReply` at the live head.
   public static func checkReply(_ input: Input) -> Verdict {
     guard let pr = input.facts.pr, let live = input.live else { return hold("sbd has not read the PR live") }
-    let digest = replyDigest(input.facts.lastReply)
+    let digest = replyDigest(input.facts.mergeReply)
     guard let approval = input.approval, approval.head == live.head, approval.replyDigest == digest else {
       return .judgment(question: replyQuestion("Every check passed for #\(pr.number) at \(short(live.head))."))
     }
@@ -368,7 +368,7 @@ public enum MergeGuard {
   public static func replyGate(_ input: Input) -> Approval? {
     guard let live = input.live else { return nil }
     var approved = input
-    approved.approval = Approval(head: live.head, replyDigest: replyDigest(input.facts.lastReply))
+    approved.approval = Approval(head: live.head, replyDigest: replyDigest(input.facts.mergeReply))
     return check(approved) == .act ? approved.approval : nil
   }
 
