@@ -3268,10 +3268,17 @@ public final class Service {
   }
 
   /// Whether the command is a helper that an agent starts in its own process group for its whole life. Codex runs
-  /// codex-code-mode-host.
+  /// codex-code-mode-host. Claude Code runs `git fsmonitor--daemon run` under `claudeWatchdog`.
   static func isAgentHelper(_ command: String) -> Bool {
-    runs(command, program: "codex-code-mode-host")
+    if runs(command, program: "codex-code-mode-host") { return true }
+    let head = command.split(separator: " ", maxSplits: 2)
+    return head.count == 3 && head[1] == "-c" && head[2].hasPrefix(claudeWatchdog)
+      && head[2].split(separator: " ").contains("fsmonitor--daemon")
   }
+
+  /// The start of the `sh -c` script that Claude Code wraps around its git fsmonitor daemon. The script ends the
+  /// daemon's process group when claude closes the script's stdin. The daemon therefore lives as long as claude.
+  static let claudeWatchdog = #"exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) &"#
 
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
