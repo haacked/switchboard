@@ -51,9 +51,9 @@ extension Attention {
     holds(kind: session.kind, waits: session.waits ?? [], facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
   }
 
-  /// The busy hold of a running job or subagent goes ahead of a PR rule that only sends, unless the reply asks a
-  /// question or a request of the user's covers the rule, for `requestedMs` after the turn ended. `leadByReply`
-  /// then puts an unanswered ask ahead of the holds that it leads.
+  /// The busy hold of a running job or subagent goes ahead of a PR rule that only sends and of Ready to merge, unless
+  /// the reply asks a question or a request of the user's covers the rule, for `requestedMs` after the turn ended.
+  /// `leadByReply` then puts an unanswered ask ahead of the holds that it leads.
   static func holds(
     kind: SessionKind, waits: [Wait], _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?,
     requestedMs: Int64 = RecheckSettings().requestedMs
@@ -74,7 +74,7 @@ extension Attention {
     if let v = finishedWithoutPR(kind: kind, facts, now: now) { out.append(Hold(kind: .finished, verdict: v)) }
     if let v = blockedPR(facts, stateOf: stateOf) { out.append(Hold(kind: .dependency, verdict: v)) }
     if var v = openPR(facts) {
-      if onlySends(v), !reply.isQuestion || facts.promptSinceReply,
+      if onlySends(v) || v.state == .readyToMerge, !reply.isQuestion || facts.promptSinceReply,
         let busy = busyHold(beside: &v, facts, now: now, requestedMs: requestedMs)
       {
         out.append(busy)
