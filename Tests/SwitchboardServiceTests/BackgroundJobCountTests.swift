@@ -86,6 +86,8 @@ import Testing
       "theWatchdogRunningFsmonitorAfterLiteralPathspecsIsNoJob",
       wrapped("/usr/bin/git --literal-pathspecs -c core.fsmonitor= fsmonitor--daemon run")),
     Named(
+      "aShellFoundOnThePathRunningTheWatchdogIsNoJob", "sh -c \(watchdog) sh /usr/bin/git fsmonitor--daemon run"),
+    Named(
       "theWatchdogRunningAScriptNamedGitAsTheTestsStandInDoesIsNoJob",
       wrapped("/tmp/sbt.Ab12Cd/fsmonitor-123/git fsmonitor--daemon run")),
   ]
@@ -100,7 +102,7 @@ import Testing
   // MARK: Group leaders that are not the helper
 
   /// Each command leads its own group as a child of claude. The helper's rule needs the whole watchdog script after
-  /// `-c` as the second word, then `sh`, a program named git, only options that Claude Code passes, and
+  /// `-c` as the second word of a command that `sh` runs, then `sh`, a program named git, only options that Claude Code passes, and
   /// `fsmonitor--daemon run` at the end. Each of these breaks one of them and stays a job.
   static let notTheHelper: [Named<String>] = [
     Named("theWatchdogRunningAProgramOtherThanFsmonitorIsAJob", wrapped("/bin/sleep 600")),
@@ -162,6 +164,26 @@ import Testing
       "theWatchdogWhoseNameArgumentIsNotShIsAJob", "/bin/sh -c \(watchdog) zsh /usr/bin/git fsmonitor--daemon run"),
     Named("theWatchdogWithNoProgramBeforeFsmonitorIsAJob", wrapped("fsmonitor--daemon run")),
     Named(
+      "aProgramOtherThanAShellWithTheWatchdogAsItsArgumentsIsAJob",
+      "/usr/bin/yes -c \(watchdog) sh /usr/bin/git fsmonitor--daemon run"),
+    Named(
+      "aShellOtherThanShRunningTheWatchdogIsAJob", "/bin/zsh -c \(watchdog) sh /usr/bin/git fsmonitor--daemon run"),
+    Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionWithAnEmptyNameIsAJob",
+      wrapped("/usr/bin/git -c =foo fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionThatIsOnlyAnEqualsSignIsAJob",
+      wrapped("/usr/bin/git -c = fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionThatStartsWithTwoEqualsSignsIsAJob",
+      wrapped("/usr/bin/git -c ==foo fsmonitor--daemon run")),
+    Named(
+      "aShellWhoseSecondWordIsEmptyBeforeTheWatchdogIsAJob",
+      "/bin/sh  -c \(watchdog) sh /usr/bin/git fsmonitor--daemon run"),
+    Named(
+      "theWatchdogRunningAGitWhosePathHoldsASpaceIsAJob",
+      wrapped("/Applications/GitHub Desktop.app/Contents/Resources/app/git/bin/git fsmonitor--daemon run")),
+    Named(
       "theWatchdogWithAnExtraSpaceBetweenItsStatementsIsAJob",
       "/bin/sh -c "
         + watchdog.replacingOccurrences(of: "watcher=$!; (read", with: "watcher=$!;  (read") + " sh \(fsmonitor)"),
@@ -172,6 +194,11 @@ import Testing
     let count = try Self.jobs([(300, Self.claude, 300, leader.value)])
 
     #expect(count == 1)
+  }
+
+  /// The native table keeps an empty first argument, so the command starts with a space. The ps table cannot show it.
+  @Test func aCommandWithAnEmptyFirstWordBeforeTheWatchdogIsNoHelper() {
+    #expect(!Service.isAgentHelper(" sh -c \(Self.watchdog) sh /usr/bin/git fsmonitor--daemon run"))
   }
 
   /// The rule reads the leader's own command. A job whose child runs fsmonitor is still a job.

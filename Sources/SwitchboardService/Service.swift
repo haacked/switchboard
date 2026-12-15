@@ -3268,14 +3268,16 @@ public final class Service {
   }
 
   /// Whether the command is a helper that an agent starts in its own process group for its whole life. Codex runs
-  /// codex-code-mode-host. Claude Code runs `git fsmonitor--daemon run` under `claudeWatchdog`. The words after the
-  /// watchdog must be a program named git, then only options that Claude Code passes to git, then
+  /// codex-code-mode-host. Claude Code has `sh` run `git fsmonitor--daemon run` under `claudeWatchdog`. The words
+  /// after the watchdog must be a program named git, then only options that Claude Code passes to git, then
   /// `fsmonitor--daemon run`. A command joins its arguments with spaces. A word that the rule cannot place therefore
   /// makes the command a job, because it could be another git command's argument.
   static func isAgentHelper(_ command: String) -> Bool {
     if runs(command, program: "codex-code-mode-host") { return true }
-    let head = command.split(separator: " ", maxSplits: 2)
-    guard head.count == 3, head[1] == "-c", head[2].hasPrefix(claudeWatchdog) else { return false }
+    let head = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+    guard head.count == 3, (head[0] as NSString).lastPathComponent == "sh", head[1] == "-c",
+      head[2].hasPrefix(claudeWatchdog)
+    else { return false }
     let words = head[2].dropFirst(claudeWatchdog.count).split(separator: " ", omittingEmptySubsequences: false)
     guard let program = words.first, (program as NSString).lastPathComponent == "git",
       words.count >= 3, words.suffix(2) == ["fsmonitor--daemon", "run"]
@@ -3286,8 +3288,10 @@ public final class Service {
       guard option == "-c" else { return false }
       if options.starts(with: claudeAlternateRefsCommand) {
         options = options.dropFirst(claudeAlternateRefsCommand.count)
-      } else if options.popFirst()?.contains("=") != true {
-        return false
+      } else {
+        // Git rejects an option whose name, the text before the first `=`, is empty.
+        guard let pair = options.popFirst(), let equals = pair.firstIndex(of: "="), equals != pair.startIndex
+        else { return false }
       }
     }
     return true
