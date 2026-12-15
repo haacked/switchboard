@@ -3271,9 +3271,11 @@ public final class Service {
   /// codex-code-mode-host. Claude Code has `sh` run `git fsmonitor--daemon run` under `claudeWatchdog`. The words
   /// after the watchdog must be a program named git, then only options that Claude Code passes to git, then
   /// `fsmonitor--daemon run`. A command joins its arguments with spaces. A word that the rule cannot place therefore
-  /// makes the command a job, because it could be another git command's argument.
+  /// makes the command a job, because it could be another git command's argument. A command with a byte outside
+  /// ASCII is a job too, because Swift joins a combining mark to the space or `=` before it, which git reads alone.
   static func isAgentHelper(_ command: String) -> Bool {
     if runs(command, program: "codex-code-mode-host") { return true }
+    guard command.utf8.allSatisfy({ $0 < 0x80 }) else { return false }
     let head = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
     guard head.count == 3, (head[0] as NSString).lastPathComponent == "sh", head[1] == "-c",
       head[2].hasPrefix(claudeWatchdog)

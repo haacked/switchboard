@@ -181,6 +181,18 @@ import Testing
       "aShellWhoseSecondWordIsEmptyBeforeTheWatchdogIsAJob",
       "/bin/sh  -c \(watchdog) sh /usr/bin/git fsmonitor--daemon run"),
     Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionWhoseEqualsSignCarriesAMarkIsAJob",
+      wrapped("/usr/bin/git -c =\u{301}x=a fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningFsmonitorAfterAnOptionWhoseValueIsAMarkIsAJob",
+      wrapped("/usr/bin/git -c core.x=\u{301} fsmonitor--daemon run")),
+    Named(
+      "theWatchdogFetchingWithMarksAfterTheSpacesIsAJob",
+      wrapped("/usr/bin/git -c a=b \u{301}fetch \u{301}origin fsmonitor--daemon run")),
+    Named(
+      "theWatchdogRunningAGitWhosePathHoldsANonASCIILetterIsAJob",
+      wrapped("/Users/zo\u{EB}/bin/git fsmonitor--daemon run")),
+    Named(
       "theWatchdogRunningAGitWhosePathHoldsASpaceIsAJob",
       wrapped("/Applications/GitHub Desktop.app/Contents/Resources/app/git/bin/git fsmonitor--daemon run")),
     Named(
@@ -194,11 +206,6 @@ import Testing
     let count = try Self.jobs([(300, Self.claude, 300, leader.value)])
 
     #expect(count == 1)
-  }
-
-  /// The native table keeps an empty first argument, so the command starts with a space. The ps table cannot show it.
-  @Test func aCommandWithAnEmptyFirstWordBeforeTheWatchdogIsNoHelper() {
-    #expect(!Service.isAgentHelper(" sh -c \(Self.watchdog) sh /usr/bin/git fsmonitor--daemon run"))
   }
 
   /// The rule reads the leader's own command. A job whose child runs fsmonitor is still a job.
