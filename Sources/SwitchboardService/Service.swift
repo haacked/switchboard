@@ -3263,14 +3263,15 @@ public final class Service {
   /// own process group, as a background Bash job does. An agent's own helper is no job.
   func backgroundJobs(_ pid: Int, in processes: ProcessTable) -> Int {
     processes.children(of: pid).filter { kid in
-      kid.pgid == kid.pid
-        && !Self.agentHelpers.contains { Self.runs(processes.command(of: kid.pid) ?? "", program: $0) }
+      kid.pgid == kid.pid && !Self.isAgentHelper(processes.command(of: kid.pid) ?? "")
     }.count
   }
 
-  /// The programs that an agent starts in their own process groups for its whole life. Codex runs
+  /// Whether the command is a helper that an agent starts in its own process group for its whole life. Codex runs
   /// codex-code-mode-host.
-  static let agentHelpers = ["codex-code-mode-host"]
+  static func isAgentHelper(_ command: String) -> Bool {
+    runs(command, program: "codex-code-mode-host")
+  }
 
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
