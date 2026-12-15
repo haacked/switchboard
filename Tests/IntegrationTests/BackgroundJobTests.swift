@@ -37,13 +37,14 @@ extension Instance {
   }
 
   /// Requires that the stub's fsmonitor helper runs and leads its own process group. The helper's watchdog kills its
-  /// own process group once its stdin reaches EOF. A dead helper counts as no job with or without the rule.
+  /// own process group once its stdin reaches EOF. A dead helper counts as no job whether or not `backgroundJobs` skips
+  /// the helper. Without this check, the tests would pass even if `backgroundJobs` counted the helper.
   func requireFsmonitorHelperRuns(sourceLocation: SourceLocation = #_sourceLocation) throws {
     let helper = try #require(
       stubPid("fsmonitor.pid"), "the stub wrote no fsmonitor.pid", sourceLocation: sourceLocation)
     try #require(kill(helper, 0) == 0, "the fsmonitor helper \(helper) exited", sourceLocation: sourceLocation)
     try #require(
-      getpgid(helper) == helper, "the stub's fsmonitor helper leads its own process group",
+      getpgid(helper) == helper, "the stub's fsmonitor helper \(helper) does not lead its own process group",
       sourceLocation: sourceLocation)
   }
 }
