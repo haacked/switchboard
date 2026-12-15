@@ -29,7 +29,7 @@ extension SessionFacts {
       keptAsk = Box(KeptAsk(reply: reply, triage: triage?.value, stop: lastStop))
     case "Stop" where !event.fromSubagent, "reconciled":
       // A `reconciled` event in the report's turn can carry the kept reply itself, which must not drop the ask.
-      if let kept = keptAsk?.value, lastReply != kept.reply, Attention.classify(lastReply ?? "") != .other {
+      if let kept = keptAsk?.reply, lastReply != kept, Attention.classify(lastReply ?? "") != .other {
         keptAsk = nil
       }
     case "triage":

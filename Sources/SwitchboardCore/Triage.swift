@@ -650,11 +650,10 @@ public enum Triage {
     }
   }
 
-  /// The open decision list, with the decisions of a later item in `newer`. A kept ask's item moves to the newest
-  /// Stop and keeps the list's decisions. Those decisions are not newer.
+  /// The open decision list, with the decisions of a later item in `newer`.
   private static func decisionList(_ facts: SessionFacts, live: TriageItem?) -> DecisionList? {
     guard var list = facts.decisionList else { return nil }
-    if let live, live.ref != list.ref, live.decisions != list.decisions { list.newer = live.decisions }
+    if let live, live.ref != list.ref { list.newer = live.decisions }
     return list
   }
 
@@ -703,17 +702,20 @@ public enum Triage {
   }
 
   /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply. A kept
-  /// ask's item leads instead, with the last turn's summary as its summary.
+  /// ask's item leads instead, with the last turn's summary as its summary. It keeps the ref of the ask's Stop, so an
+  /// answer, a draft, or an open decision list that the user started on the ask still matches the item.
   private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
     var item: TriageItem
+    var stop = facts.lastStop
     if let kept = facts.keptAsk?.value {
       item = kept.triage.map { TriageItem($0, source: .summary) } ?? fallbackItem(kept.reply, verdict())
       if let newer = lastTurnSummary(facts) { item.summary = newer }
+      if kept.stop != 0 { stop = kept.stop }
     } else {
       item =
         facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
     }
-    item.ref = "stop:\(facts.lastStop)"
+    item.ref = "stop:\(stop)"
     addPRChange(to: &item, pr: facts.pr)
     return item
   }

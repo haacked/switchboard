@@ -36,7 +36,7 @@ private func verdict(_ f: SessionFacts) -> Verdict { Attention.evaluate(session(
     #expect(built.title == "Pick a database")
     #expect(built.options.map(\.label) == ["Postgres", "SQLite"])
     #expect(built.summary == "The job finished cleanly.")
-    #expect(built.ref == "stop:5")
+    #expect(built.ref == "stop:1")
   }
 
   @Test func aSubagentsResultKeepsTheQuestionToo() throws {
@@ -131,7 +131,7 @@ private func verdict(_ f: SessionFacts) -> Verdict { Attention.evaluate(session(
     #expect(f.askReply == proseQuestion)
   }
 
-  /// The kept item moves to the newest Stop with the same decisions, which are not newer than the open list's.
+  /// The kept item keeps the ref of the ask's Stop, so the list that the user opened on it gets no newer decisions.
   @Test func anOpenListOfTheKeptAskGetsNoNewerDecisionsFromAReport() throws {
     var summary = try #require(decisionSummaryJSON.object)
     summary["stop"] = 1
