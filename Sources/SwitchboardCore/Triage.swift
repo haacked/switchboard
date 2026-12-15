@@ -589,7 +589,7 @@ public enum Triage {
     }
     if let pr = facts.pr {
       item.review?.attach(drafts: item.drafts, repo: pr.repo, number: pr.number)
-      if item.source == .session, item.ref == sessionSummaryRef(facts),
+      if item.source == .session, item.ref == sessionSummaryRef(facts, verdict),
         let calls = facts.sessionSummary?.value.reviewCalls
       {
         item.review?.attach(calls: calls, repo: pr.repo, number: pr.number)
@@ -638,13 +638,14 @@ public enum Triage {
 
   /// The number of drafts in the session's own summary that can post, or may post after a check, and that GitHub
   /// doesn't have yet.
-  static func unpostedDrafts(_ facts: SessionFacts) -> Int {
-    sessionDrafts(facts).filter { blocksReviewThreadOptions($0.post) }.count
+  static func unpostedDrafts(_ facts: SessionFacts, _ verdict: Verdict) -> Int {
+    sessionDrafts(facts, verdict).filter { blocksReviewThreadOptions($0.post) }.count
   }
 
   /// The drafts of the session's own summary, each with the `post` that the summary's item shows.
-  public static func sessionDrafts(_ facts: SessionFacts) -> [InboxDraft] {
-    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts) else {
+  public static func sessionDrafts(_ facts: SessionFacts, _ verdict: Verdict) -> [InboxDraft] {
+    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts, verdict)
+    else {
       return []
     }
     return TriageItem(own, source: .session, ref: ref).drafts.map { draft in
@@ -680,9 +681,16 @@ public enum Triage {
 
   /// The ref of the item that the session's own summary gives, or nil when a
   /// card, an open permission, or an open question gives the item instead.
-  static func sessionSummaryRef(_ facts: SessionFacts) -> String? {
-    guard facts.sessionSummary != nil, !facts.promptOpen else { return nil }
+  static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
+    guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
     return "summary:\(facts.sessionSummaryId)"
+  }
+
+  /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of
+  /// the session's own summary or its reply. A blocked claude's verdict leads a card that doesn't block, so that card
+  /// decides nothing.
+  static func promptLeads(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    verdict.claudeBlocked ? facts.hasBlockingPrompt : facts.promptOpen
   }
 
   /// The item that the session's card, summary, rule, or reply gives.
@@ -700,7 +708,7 @@ public enum Triage {
     } else if !verdict.claudeBlocked, let card = facts.cards.first {
       // A blocked claude's verdict leads only a card that doesn't block, which the item leaves to the session's view.
       item = cardItem(card, brief: facts.planBrief(for: card))
-    } else if let own = facts.sessionSummary?.value, let ref = sessionSummaryRef(facts) {
+    } else if let own = facts.sessionSummary?.value, let ref = sessionSummaryRef(facts, verdict) {
       item = TriageItem(own, source: .session, ref: ref)
       addPRChange(to: &item, pr: facts.pr)
       if verdict.source != .reply { addRule(verdict, to: &item) }
@@ -728,7 +736,7 @@ public enum Triage {
   /// item then leads, and the rule adds a callout. A failed removal's item offers Retry and Keep, so it leads.
   static func replyAsks(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
     !verdict.removalFailed && !verdict.savedAtAsk && !facts.turnRunning && !facts.promptSinceReply
-      && !facts.promptOpen && facts.sessionSummary == nil && replyAsk(facts.lastReply ?? "") != nil
+      && !promptLeads(facts, verdict) && facts.sessionSummary == nil && replyAsk(facts.lastReply ?? "") != nil
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
@@ -868,7 +876,7 @@ public enum Triage {
   /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
     facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
-      && AttentionState.inbox.contains(verdict.state) && !facts.promptOpen && !verdict.savedAtAsk
+      && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict) && !verdict.savedAtAsk
       && !verdict.fromOperator && verdict.pauseDue == nil
   }
 

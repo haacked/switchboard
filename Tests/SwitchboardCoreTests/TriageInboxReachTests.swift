@@ -45,6 +45,60 @@ func stoppedTurn(error: String = "authentication_failed") -> [Event] {
   ]
 }
 
+/// What a work session's last turn left before its claude was blocked, and the item that the session then shows.
+struct BlockedWorkShape: CustomTestStringConvertible, Sendable {
+  enum Left: String, CaseIterable, Sendable { case nothing, summaryCard, replyThatAsks, plainReply }
+
+  var blocked: BlockedClaude
+  var left: Left
+  /// The source of the session's item.
+  var source: TriageSource
+  var testDescription: String { "\(left.rawValue), then \(blocked)" }
+
+  /// `sessionCard` with a reply that the session drafted to a review comment.
+  static let draftedCard: TriageSummary = {
+    var card = sessionCard
+    card.drafts = [
+      TriageDraft(
+        label: "Reply to ann", text: "Good catch, fixed.",
+        replyTo: "https://github.com/a/b/pull/42#discussion_r1")
+    ]
+    return card
+  }()
+
+  func facts(sendCard: Bool) throws -> SessionFacts {
+    let prompt = event("UserPromptSubmit", 0, ["prompt": "go"])
+    let turn: [Event] =
+      switch left {
+      case .nothing: []
+      case .summaryCard: [prompt, try summaryEvent(22, 1, Self.draftedCard), stop(23, 2, "Opened #42.")]
+      case .replyThatAsks: [prompt, stop(23, 2, proseQuestion)]
+      case .plainReply: [prompt, stop(23, 2, "Pushed.")]
+      }
+    // A failed login's own prompt would drop what the turn before it left.
+    let block = blocked == .loginFailure && left != .nothing ? Array(blocked.events.dropFirst()) : blocked.events
+    return SwitchboardCoreTests.facts((sendCard ? [TriageConversations.earlySend] : []) + turn + block)
+  }
+}
+
+/// The item with the next step that a failed login's summary gives without an open card. Only that sentence of a
+/// blocked claude's item names the card.
+func withoutTheCardsStep(_ item: TriageItem?) -> TriageItem? {
+  guard var item else { return nil }
+  item.summary = item.summary.replacingOccurrences(
+    of: LoginFailureTests.continuesAfterCard, with: LoginFailureTests.continuesAlone)
+  return item
+}
+
+let blockedWorkShapes: [BlockedWorkShape] = BlockedClaude.allCases.flatMap { blocked in
+  [
+    BlockedWorkShape(blocked: blocked, left: .nothing, source: .rule),
+    BlockedWorkShape(blocked: blocked, left: .summaryCard, source: .session),
+    BlockedWorkShape(blocked: blocked, left: .replyThatAsks, source: .fallback),
+    BlockedWorkShape(blocked: blocked, left: .plainReply, source: .rule),
+  ]
+}
+
 /// A claude that can't go on until the user fixes something (#647), and the event after which it runs again.
 enum BlockedClaude: String, CaseIterable, Sendable, CustomTestStringConvertible {
   case trustExit, codeModeRefusal, loginFailure
@@ -281,18 +335,59 @@ extension TriageInboxReach {
     let s = summary(kind, facts([TriageConversations.earlySend] + blocked.events), done: false)
 
     #expect(s.reason == alone.reason)
-    #expect(s.triage == alone.triage)
+    #expect(withoutTheCardsStep(s.triage) == alone.triage)
+    #expect(s.triage?.summary.contains(LoginFailureTests.continuesAfterCard) == (blocked == .loginFailure))
     #expect(s.claudeBlocked == true)
   }
 
   /// A work session with a send card and a blocked claude shows the item that it would show without the send card.
-  @Test(arguments: BlockedClaude.allCases)
-  func aWorkSessionsSendCardDoesNotChangeItsBlockedItem(_ blocked: BlockedClaude) throws {
-    let alone = summary(.work, facts(blocked.events), done: false)
-    let s = summary(.work, facts([TriageConversations.earlySend] + blocked.events), done: false)
+  @Test(arguments: blockedWorkShapes)
+  func aWorkSessionsSendCardDoesNotChangeItsBlockedItem(_ shape: BlockedWorkShape) throws {
+    let alone = try shape.facts(sendCard: false)
+    let carded = try shape.facts(sendCard: true)
+    let aloneVerdict = Attention.evaluate(session(.work, done: false), alone, now: 1000)
+    let verdict = Attention.evaluate(session(.work, done: false), carded, now: 1000)
+    let expected = Triage.itemAndDecisions(alone, aloneVerdict, kind: .work)
 
-    #expect(s.triage != nil)
-    #expect(s.triage == alone.triage)
+    let built = Triage.itemAndDecisions(carded, verdict, kind: .work)
+
+    #expect(expected.item?.source == shape.source)
+    #expect(withoutTheCardsStep(built.item) == expected.item)
+    #expect(
+      built.item?.summary.contains(LoginFailureTests.continuesAfterCard)
+        == (shape.blocked == .loginFailure && shape.source == .rule))
+    #expect(built.decisions == expected.decisions)
+    #expect(Triage.needsSummary(carded, verdict) == Triage.needsSummary(alone, aloneVerdict))
+    #expect(Triage.needsSummary(carded, verdict) == (shape.left != .nothing))
+    #expect(Triage.rulesBesideAsk(carded, verdict) == Triage.rulesBesideAsk(alone, aloneVerdict))
+    #expect(Triage.sessionDrafts(carded, verdict).map(\.number) == (shape.left == .summaryCard ? [1] : []))
+    #expect(DraftReplies.mayBeChecking(carded, verdict) == (shape.left == .summaryCard))
+  }
+
+  /// A card that blocks keeps its item, whatever the verdict says.
+  @Test(arguments: BlockedClaude.allCases)
+  func aBlockingCardStillGivesNoSessionSummaryRef(_ blocked: BlockedClaude) throws {
+    let shape = BlockedWorkShape(blocked: blocked, left: .summaryCard, source: .session)
+    let alone = try shape.facts(sendCard: false)
+    let verdict = Attention.evaluate(session(.work, done: false), alone, now: 1000)
+    var f = alone
+    f.cards = [TriageConversations.card(.permission)]
+
+    #expect(Triage.sessionSummaryRef(alone, verdict) != nil)
+    #expect(Triage.sessionSummaryRef(f, verdict) == nil)
+  }
+
+  /// A verdict that is not a blocked claude's leaves a send card its item and its hold on the session's summary.
+  @Test func aSendCardStillLeadsAVerdictThatIsNotABlockedClaudes() throws {
+    let f = facts([
+      TriageConversations.earlySend, event("UserPromptSubmit", 0, ["prompt": "go"]),
+      try summaryEvent(22, 1, sessionCard), stop(23, 2, "Opened #42."),
+    ])
+    let verdict = Attention.evaluate(session(.work, done: false), f, now: 1000)
+
+    #expect(!verdict.claudeBlocked)
+    #expect(Triage.sessionSummaryRef(f, verdict) == nil)
+    #expect(Triage.item(f, verdict, kind: .work)?.source == .card)
   }
 
   /// `Triage.blockedItem` reads the shown state, so a verdict that a layer moved to Waiting gives no item.

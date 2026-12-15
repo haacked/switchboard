@@ -801,7 +801,7 @@ public enum Attention {
     guard Triage.summarizes(session.kind), [.waiting, .readyForReview, .stale].contains(verdict.state) else {
       return verdict
     }
-    let count = Triage.unpostedDrafts(facts)
+    let count = Triage.unpostedDrafts(facts, verdict)
     guard count > 0 else { return verdict }
     let drafts = count == 1 ? "a drafted reply" : "\(count) drafted replies"
     var out = Verdict(state: .needsYou, reason: oneLine("post \(drafts); \(verdict.reason)", max: 200))
