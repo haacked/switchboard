@@ -428,17 +428,17 @@ extension SessionFacts {
   /// prompt, so the second main Stop after the card's turn drops the card.
   mutating func applyTriage(_ event: Event) {
     switch event.kind {
-    case "Stop":
+    case "Stop" where !event.fromSubagent:
       lastStop = event.id
       triage = nil
       // A Stop with `stop_hook_active` continues the turn that a Stop hook blocked.
-      guard sessionSummary != nil, !event.fromSubagent, event.data["stop_hook_active"]?.bool != true else { return }
+      guard sessionSummary != nil, event.data["stop_hook_active"]?.bool != true else { return }
       if sessionSummaryStopped {
         dropSessionSummary()
       } else {
         sessionSummaryStopped = true
       }
-    case "UserPromptSubmit":
+    case "UserPromptSubmit" where !event.fromSubagent:
       // A summary of the earlier turn that arrives later keys to no turn.
       lastStop = 0
       triage = nil

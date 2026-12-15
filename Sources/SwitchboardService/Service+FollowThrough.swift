@@ -18,11 +18,6 @@ extension Service {
     /// The holder must decide. `approval` is what `sb operator approve` approves, for a question about the reply,
     /// and `reply` is the last reply whose digest it covers.
     case judgment(question: String, approval: MergeGuard.Approval? = nil, reply: String? = nil)
-
-    /// A question about the replies of the session with `facts`, with the text that `approval`'s digest covers.
-    static func replyJudgment(question: String, approval: MergeGuard.Approval?, facts: SessionFacts?) -> ActionOutcome {
-      .judgment(question: question, approval: approval, reply: approval == nil ? nil : facts?.mergeReply)
-    }
   }
 
   /// config.json as sbd read it last. sbd reads it again when its modification date changes, so an edit takes effect
@@ -157,7 +152,7 @@ extension Service {
       }
       // The subject replied after the run read its facts, so its `stateSince` already reflects that reply. A park would
       // store that value, and no later change of state would retry the park. So sbd runs the checks again.
-      guard MergeGuard.replyDigest(e.facts.mergeReply) == approval.replyDigest else {
+      guard MergeGuard.replyDigest(e.facts.lastReply) == approval.replyDigest else {
         do { try startAction(holder, wait) } catch { finish(holder, waitId, toHolder) }
         return nil
       }
@@ -300,16 +295,14 @@ extension Service {
         status.since = now
         status.reason = question
         status.retryAt = nil
-        // `approveWait` starts the merge with `asked`, so it holds only an approval that the message offers.
-        let lastReply = subject.flatMap { entries[$0]?.facts.lastReply }
-        status.asked = wait.holderCanRead(reply, lastReply: lastReply) ? approval : nil
+        status.asked = approval
         status.subjectSince = nil
         try setActionStatus(holder, waitId, status)
         do {
           let session = entries[holder]!.session
           let text = wait.judgmentMessage(
             question: question, holder: Wait.SessionTarget(id: holder, name: session.name),
-            byOperator: session.kind == .operator, approvable: approval != nil, reply: reply, lastReply: lastReply)
+            byOperator: session.kind == .operator, approvable: approval != nil, reply: reply)
           _ = try deliver(holder, text, by: .sbd, trigger: .wait, extra: handedFromData(holder, wait))
         } catch {
           logLine("can't ask about wait \(waitId) of \(holder): \(error)")
@@ -492,12 +485,12 @@ extension Service {
     {
       return outcome(of: changed, input: nil)
     }
-    let digest = MergeGuard.replyDigest(e.facts.mergeReply)
+    let digest = MergeGuard.replyDigest(e.facts.lastReply)
     guard digest == approval.replyDigest else {
-      return .replyJudgment(
+      return .judgment(
         question: MergeGuard.replyQuestion(
           "\(e.session.name) replied again while sbd checked #\(pr.number) at \(pr.headSha.prefix(7))."),
-        approval: MergeGuard.Approval(head: pr.headSha, replyDigest: digest), facts: e.facts)
+        approval: MergeGuard.Approval(head: pr.headSha, replyDigest: digest), reply: e.facts.lastReply)
     }
     merging.insert(subject)
     return nil
@@ -552,20 +545,20 @@ extension Service {
         commit: liveCommit ?? pr.mergeCommit ?? mergeCommit(of: pr)))
   }
 
-  /// The action's outcome for a verdict that does not act. A hold's message goes once per head and base tip. A
-  /// question about the reply carries the approval that would let `input` act.
+  /// The action's outcome for a verdict that does not act. A hold's message goes once per the hold's own key, or
+  /// else once per head and base tip. A question about the reply carries the approval that would let `input` act.
   private func outcome(of verdict: MergeGuard.Verdict, input: MergeGuard.Input?) -> ActionOutcome {
     switch verdict {
     case .act:
       return .judgment(question: "sbd could not decide whether to merge")
-    case .hold(let reason, let message):
-      let key = input.map { "\($0.live?.head ?? "")@\($0.baseTip ?? "")" }
+    case .hold(let reason, let message, let ownKey):
+      let key = ownKey ?? input.map { "\($0.live?.head ?? "")@\($0.baseTip ?? "")" }
       return .hold(reason: reason, message: message, messageKey: message == nil ? nil : key)
     case .rearm:
       return .rearm
     case .judgment(let question):
-      return .replyJudgment(
-        question: question, approval: input.flatMap(MergeGuard.replyGate), facts: input?.facts)
+      let approval = input.flatMap(MergeGuard.replyGate)
+      return .judgment(question: question, approval: approval, reply: approval == nil ? nil : input?.facts.lastReply)
     }
   }
 

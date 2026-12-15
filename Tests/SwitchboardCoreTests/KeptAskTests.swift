@@ -159,9 +159,31 @@ private func reconciled(_ t: Int64, _ reply: String) -> Event {
   event("reconciled", t, ["lastReply": .string(reply), "lastActivity": .number(Double(t))])
 }
 
-/// A Stop that a subagent sent, which the reducer also records as `lastReply`.
+/// Stands for the `reconciled` event that `Service.applyTail` records for a transcript tail with newer activity and no
+/// reply. `applyTail` fills that event's reply from the session's facts, so `folded` does the same.
+private func activityOnly(_ t: Int64) -> Event { event("test-activity-only", t) }
+
+private func folded(_ events: [Event]) -> SessionFacts {
+  var f = SessionFacts()
+  for e in events {
+    guard e.kind == "test-activity-only" else {
+      f.apply(e)
+      continue
+    }
+    var data: [String: JSON] = ["lastActivity": .number(Double(e.t))]
+    data["lastReply"] = f.lastReply.map(JSON.string) ?? .null
+    f.apply(Event(id: e.id, session: e.session, t: e.t, kind: "reconciled", data: .object(data)))
+  }
+  return f
+}
+
+/// A Stop that a subagent sent.
 private func subagentStop(_ t: Int64, _ reply: String) -> Event {
   event("Stop", t, ["last_assistant_message": .string(reply), "agent_id": "a1"])
+}
+
+private func subagentPrompt(_ t: Int64, _ text: String = "Look up the PR.") -> Event {
+  event("UserPromptSubmit", t, ["prompt": .string(text), "agent_id": "a1"])
 }
 
 private func ranTool(_ t: Int64) -> Event { event("PreToolUse", t, tool("Bash", ["command": "ls"], id: "t1")) }
@@ -221,11 +243,11 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), ranTool(5), event("idle", 6)],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
-      testDescription: "a subagent's ask after a reconciled ask, in a turn that ends without a Stop, replaces nothing",
+      testDescription: "an ask reconciled before a subagent's Stop, in a turn that ends without a Stop, replaces it",
       events: asked + [
         prompt(jobReport, 3), reconciled(4, regionQuestion), subagentStop(5, testsOffer), ranTool(6), event("idle", 7),
       ],
-      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+      askReply: regionQuestion, ref: "stop:0"),
     KeptAskSequence(
       testDescription: "an ask reconciled after a subagent's ask, in a turn that ends without a Stop, replaces it",
       events: asked + [
@@ -233,20 +255,97 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       ],
       askReply: regionQuestion, ref: "stop:0"),
     KeptAskSequence(
-      testDescription: "a subagent's ask that ends a report's turn replaces nothing",
-      events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion)],
+      testDescription: "a subagent's ask as the last hook of a report's turn replaces nothing",
+      events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), event("idle", 5)],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
     KeptAskSequence(
       testDescription: "a subagent's ask, then the report's own Stop that asks nothing, replaces nothing",
       events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), ranTool(5), stop(6, 6, "Done.")],
       askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent that repeats an ask reconciled in an earlier report's turn replaces nothing",
+      events: asked + [prompt(jobReport, 3), reconciled(4, regionQuestion), stop(5, 5, "Done.")] + [
+        prompt(jobReport, 6), subagentStop(7, regionQuestion), ranTool(8), event("idle", 9),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a reconciliation of activity alone after a subagent's ask replaces nothing",
+      events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), activityOnly(5), event("idle", 6)],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's ask before the report leaves the parent's ask to keep",
+      events: asked + [subagentStop(2, regionQuestion)] + turn(jobReport, 5, "Done."),
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's Stop without a kept ask leaves the parent's ask and its late summary",
+      events: [
+        prompt("go", 0), stop(1, 1, proseQuestion), subagentStop(2, "The reviewer found nothing."),
+        triageEvent(1, title: "Pick a database", options: databaseOptions),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's ask after the user's answer lets no report keep an ask",
+      events: asked + [prompt("Use Postgres.", 3), subagentStop(4, regionQuestion), event("idle", 5)]
+        + turn(jobReport, 6, "The tests passed."),
+      askReply: "The tests passed.", ref: "stop:6"),
+    KeptAskSequence(
+      testDescription: "activity alone after a subagent's Stop, in a turn with a reconciled offer, replaces nothing",
+      events: asked + [
+        prompt(jobReport, 3), reconciled(4, testsOffer), subagentStop(5, "Searched."), activityOnly(6),
+        stop(7, 7, "The job finished."),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "an offer reconciled after a subagent's Stop, while the report's turn runs, replaces nothing",
+      events: asked + [
+        prompt(jobReport, 3), subagentStop(4, "Searched."), reconciled(5, testsOffer), stop(6, 6, "The job finished."),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a job count and activity alone after a subagent's Stop, before the next tool, replace nothing",
+      events: asked + [
+        prompt(jobReport, 3), reconciled(4, testsOffer), subagentStop(5, "Searched."), event("job", 6, ["count": 1]),
+        activityOnly(7), ranTool(8), stop(9, 9, "The job finished."),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription:
+        "activity alone after a subagent's StopFailure, in a turn with a reconciled offer, replaces nothing",
+      events: asked + [
+        prompt(jobReport, 3), reconciled(4, testsOffer),
+        event("StopFailure", 5, ["error": "rate_limit", "agent_id": "a1"]), activityOnly(6),
+        stop(7, 7, "The job finished."),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription:
+        "activity alone after a subagent's idle prompt, in a turn with a reconciled offer, replaces nothing",
+      events: asked + [
+        prompt(jobReport, 3), reconciled(4, testsOffer),
+        event("Notification", 5, ["notification_type": "idle_prompt", "agent_id": "a1"]), activityOnly(6),
+        stop(7, 7, "The job finished."),
+      ],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's prompt leaves the parent's ask and its summary",
+      events: asked + [subagentPrompt(2)],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's prompt leaves the kept ask",
+      events: asked + turn(jobReport, 5, "The job finished.") + [subagentPrompt(6)],
+      askReply: proseQuestion, ref: "stop:1", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "a subagent's prompt that looks like a report keeps no ask of its own",
+      events: asked + [prompt("Use Postgres.", 3), event("idle", 4), subagentPrompt(5, jobReport)]
+        + turn(jobReport, 6, "The tests passed."),
+      askReply: "The tests passed.", ref: "stop:6"),
   ]
 }
 
 @Suite struct KeptAskSequenceTests {
   @Test(arguments: KeptAskSequence.all)
   func theInboxReadsTheAsk(_ row: KeptAskSequence) throws {
-    let f = facts(row.events)
+    let f = folded(row.events)
     #expect(f.askReply == row.askReply)
     let built = try #require(item(f))
     #expect(built.ref == row.ref)
@@ -259,116 +358,282 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
   }
 }
 
-/// A merge's reply check over a session whose PR is Ready to merge: whether a report's turn kept a question, whether
-/// a second job still runs after the report, and which text the approval's digest covers.
+/// An event that carries `agent_id`, for `SubagentStopTests`.
+struct SubagentEvent: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  var applied: Event
+
+  static let ends: [SubagentEvent] = [
+    SubagentEvent(testDescription: "Stop", applied: subagentStop(9, regionQuestion)),
+    SubagentEvent(
+      testDescription: "StopFailure", applied: event("StopFailure", 9, ["error": "rate_limit", "agent_id": "a1"])),
+    SubagentEvent(
+      testDescription: "idle prompt",
+      applied: event("Notification", 9, ["notification_type": "idle_prompt", "agent_id": "a1"])),
+  ]
+  static let all = ends + [SubagentEvent(testDescription: "prompt", applied: subagentPrompt(9))]
+}
+
+/// The events before a subagent's Stop, for `aSubagentsStopWritesNoReplyFact`.
+struct BeforeSubagentStop: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  var events: [Event]
+
+  static let all: [BeforeSubagentStop] = [
+    BeforeSubagentStop(testDescription: "nothing", events: []),
+    BeforeSubagentStop(testDescription: "a reply and its summary", events: asked),
+    BeforeSubagentStop(
+      testDescription: "a reply without a summary", events: [prompt("go", 0), stop(1, 1, testsOffer)]),
+    BeforeSubagentStop(
+      testDescription: "the user's prompt after a reply", events: asked + [prompt("Use Postgres.", 3)]),
+    BeforeSubagentStop(testDescription: "a report's prompt after a reply", events: asked + [prompt(jobReport, 3)]),
+    BeforeSubagentStop(
+      testDescription: "a peer's prompt after a reply", events: asked + [prompt(peerMessage, 3), ranTool(4)]),
+    BeforeSubagentStop(
+      testDescription: "a reconciled reply", events: [prompt("go", 0), reconciled(1, testsOffer), event("idle", 2)]),
+  ]
+}
+
+@Suite struct SubagentStopTests {
+  @Test(arguments: BeforeSubagentStop.all, SubagentEvent.all)
+  func aSubagentsStopWritesNoReplyFact(_ row: BeforeSubagentStop, _ sent: SubagentEvent) {
+    let before = facts(row.events)
+    var after = before
+    after.apply(sent.applied)
+
+    #expect(after.lastReply == before.lastReply)
+    #expect(after.promptSinceReply == before.promptSinceReply)
+    #expect(after.userPromptSinceReply == before.userPromptSinceReply)
+    #expect(after.lastStop == before.lastStop)
+    #expect(after.triage == before.triage)
+    #expect(after.keptAsk == before.keptAsk)
+  }
+
+  /// The user answered, and the turn that their prompt started still runs when a subagent ends.
+  @Test(arguments: SubagentEvent.ends)
+  func aSubagentsEndLeavesTheMainTurnRunning(_ sent: SubagentEvent) {
+    var f = facts(asked + [prompt("Use Postgres.", 3)])
+    let before = verdict(f)
+    f.apply(sent.applied)
+
+    #expect(f.turnRunning)
+    #expect(verdict(f) == before)
+  }
+}
+
+/// A merge's checks over a session with an approved PR: whether a report's turn kept an ask, whether a second job
+/// still runs after the report, whether the next turn runs, and which text the stored approval's digest covers.
 struct KeptAskMerge: CustomTestStringConvertible, Sendable {
-  enum Approved: Sendable { case lastReply, mergeReply }
+  enum Approved: Sendable { case nothing, lastReply, bothReplies }
+  enum Result: Sendable { case acts, asks, holdsWithMessage, rearms }
 
   var testDescription: String
-  var kept: Bool
+  var ask: String?
   var jobRuns = false
+  var turnRuns = false
   var approved: Approved
-  var acts: Bool
+  var result: Result
 
   static let all: [KeptAskMerge] = [
+    KeptAskMerge(testDescription: "no kept ask, the last reply approved", approved: .lastReply, result: .acts),
+    KeptAskMerge(testDescription: "no kept ask, nothing approved", approved: .nothing, result: .asks),
     KeptAskMerge(
-      testDescription: "no kept ask, the last reply approved", kept: false, approved: .lastReply, acts: true),
+      testDescription: "a kept question, nothing approved", ask: proseQuestion, approved: .nothing,
+      result: .holdsWithMessage),
     KeptAskMerge(
-      testDescription: "a kept ask, only the report approved", kept: true, approved: .lastReply, acts: false),
+      testDescription: "a kept question, the report approved", ask: proseQuestion, approved: .lastReply,
+      result: .holdsWithMessage),
     KeptAskMerge(
-      testDescription: "a kept ask and a running job, only the report approved", kept: true, jobRuns: true,
-      approved: .lastReply, acts: false),
-    KeptAskMerge(testDescription: "a kept ask, both replies approved", kept: true, approved: .mergeReply, acts: true),
+      testDescription: "a kept question, both replies approved", ask: proseQuestion, approved: .bothReplies,
+      result: .holdsWithMessage),
     KeptAskMerge(
-      testDescription: "a kept ask and a running job, both replies approved", kept: true, jobRuns: true,
-      approved: .mergeReply, acts: true),
+      testDescription: "a kept question and a running job, the report approved", ask: proseQuestion, jobRuns: true,
+      approved: .lastReply, result: .holdsWithMessage),
+    KeptAskMerge(
+      testDescription: "a kept question and a running job, both replies approved", ask: proseQuestion, jobRuns: true,
+      approved: .bothReplies, result: .holdsWithMessage),
+    KeptAskMerge(
+      testDescription: "a kept offer, nothing approved", ask: testsOffer, approved: .nothing,
+      result: .holdsWithMessage),
+    KeptAskMerge(
+      testDescription: "a kept offer, both replies approved", ask: testsOffer, approved: .bothReplies,
+      result: .holdsWithMessage),
+    KeptAskMerge(
+      testDescription: "a kept question while the next report's turn runs", ask: proseQuestion, turnRuns: true,
+      approved: .bothReplies, result: .rearms),
+  ]
+}
+
+/// A prompt after the approved reply, and how its turn ended.
+struct UnansweredPrompt: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  var ask: String?
+  var fromSbd = false
+  var prompt: String?
+  var end: [Event]
+  var acts = false
+
+  static let stopFailure = event("StopFailure", 11, ["error": "rate_limit"])
+  static let all: [UnansweredPrompt] = [
+    UnansweredPrompt(
+      testDescription: "sbd's message about a kept ask, then StopFailure", ask: proseQuestion, fromSbd: true,
+      end: [stopFailure]),
+    UnansweredPrompt(
+      testDescription: "sbd's message about a kept ask, then Escape", ask: proseQuestion, fromSbd: true,
+      end: [event("idle", 11)]),
+    UnansweredPrompt(
+      testDescription: "sbd's message about a kept ask, then Interrupt", ask: proseQuestion, fromSbd: true,
+      end: [event("Interrupt", 11)]),
+    UnansweredPrompt(
+      testDescription: "sbd's message about a kept ask, then claude exits", ask: proseQuestion, fromSbd: true,
+      end: [event("exited", 11)]),
+    UnansweredPrompt(
+      testDescription: "sbd's message about a kept ask, then the idle prompt", ask: proseQuestion, fromSbd: true,
+      end: [event("Notification", 11, ["notification_type": "idle_prompt"])]),
+    UnansweredPrompt(testDescription: "the user's prompt, then Escape", prompt: "Wait.", end: [event("idle", 11)]),
+    UnansweredPrompt(testDescription: "the user's prompt, then StopFailure", prompt: "Wait.", end: [stopFailure]),
+    UnansweredPrompt(testDescription: "a peer's prompt, then Escape", prompt: peerMessage, end: [event("idle", 11)]),
+    UnansweredPrompt(testDescription: "a job's report, then Escape", prompt: jobReport, end: [event("idle", 11)]),
+    UnansweredPrompt(
+      testDescription: "a subagent's prompt and its Stop", end: [subagentPrompt(10), subagentStop(11, "Searched.")],
+      acts: true),
+    UnansweredPrompt(testDescription: "no prompt", end: [], acts: true),
   ]
 }
 
 @Suite struct KeptAskMergeTests {
   static let report = "The tests passed."
 
-  static func input(kept: Bool, jobRuns: Bool = false) throws -> MergeGuard.Input {
+  static func input(_ row: KeptAskMerge) throws -> MergeGuard.Input {
     var input = try MergeGuardTests.passing()
-    var f = try MergeGuardTests.readyFacts(reply: kept ? proseQuestion : "Started the jobs.")
-    for e in turn(jobReport, 5, report) + (jobRuns ? [event("job", 6, ["count": 1])] : []) { f.apply(e) }
+    var f = try MergeGuardTests.readyFacts(reply: row.ask ?? "Started the jobs.")
+    var events = turn(jobReport, 5, report)
+    if row.jobRuns { events.append(event("job", 6, ["count": 1])) }
+    if row.turnRuns { events.append(prompt(jobReport, 7)) }
+    for e in events { f.apply(e) }
     input.facts = f
-    input.verdict = Attention.evaluate(session(), f, now: 7)
+    input.verdict = Attention.evaluate(session(), f, now: 8)
+    let text: String? =
+      switch row.approved {
+      case .nothing: nil
+      case .lastReply: report
+      case .bothReplies: (row.ask.map { $0 + "\n\n" } ?? "") + report
+      }
+    input.approval = text.map {
+      MergeGuard.Approval(head: MergeGuardTests.head, replyDigest: MergeGuard.replyDigest($0))
+    }
     return input
   }
 
+  /// A reply that asks leaves an approved PR Ready to merge, so the merge's checks reach the kept ask.
   @Test(arguments: KeptAskMerge.all)
-  func theMergeActsOnlyOnAnApprovalThatCoversTheKeptAsk(_ row: KeptAskMerge) throws {
-    var input = try Self.input(kept: row.kept, jobRuns: row.jobRuns)
-    #expect((input.facts.keptAsk != nil) == row.kept)
-    let text = row.approved == .lastReply ? input.facts.lastReply : input.facts.mergeReply
-    input.approval = MergeGuard.Approval(head: MergeGuardTests.head, replyDigest: MergeGuard.replyDigest(text))
-    #expect(MergeGuard.check(input).acts == row.acts, "\(MergeGuard.check(input)) \(String(describing: input.verdict))")
-  }
+  func aMergeHoldsWhileAnAskIsKept(_ row: KeptAskMerge) throws {
+    let input = try Self.input(row)
+    #expect((input.facts.keptAsk != nil) == (row.ask != nil))
+    #expect((input.verdict?.state == .readyToMerge) == !row.turnRuns, "\(String(describing: input.verdict))")
 
-  @Test func theReplyThatAMergeChecksHoldsTheKeptAskAndTheReport() throws {
-    let input = try Self.input(kept: true)
-    let reply = try #require(input.facts.mergeReply)
-    #expect(reply.contains(proseQuestion))
-    #expect(reply.contains(Self.report))
-    #expect(MergeGuard.replyGate(input)?.replyDigest == MergeGuard.replyDigest(reply))
-  }
+    let verdict = MergeGuard.check(input)
 
-  @Test func withoutAKeptAskAMergeChecksTheLastReply() throws {
-    #expect(try Self.input(kept: false).facts.mergeReply == Self.report)
-  }
-
-  @Test(arguments: KeptAskApproval.all)
-  func theHolderApprovesOnlyTextThatItCanRead(_ row: KeptAskApproval) throws {
-    var wait = WaitActionTests.actionWait(.session, .merge, state: .readyToMerge)
-    if !row.session {
-      wait.session = nil
-      wait.subject = nil
+    let result: KeptAskMerge.Result? =
+      if verdict.acts {
+        .acts
+      } else if verdict.asksForJudgment {
+        .asks
+      } else if verdict.rearms {
+        .rearms
+      } else if verdict.holdMessage != nil {
+        .holdsWithMessage
+      } else {
+        nil
+      }
+    #expect(result == row.result, "\(verdict)")
+    // The checks that read no live PR give the same hold, so `runMerge` makes no live read for it.
+    if row.result == .holdsWithMessage {
+      #expect(
+        MergeGuard.checkFacts(mergeRepos: input.mergeRepos, verdict: input.verdict, facts: input.facts) == verdict)
+      #expect(verdict.holdMessage == MergeGuard.keptAskMessage(42))
+      let stop = try #require(input.facts.keptAsk?.stop)
+      #expect(verdict.holdMessageKey?.hasPrefix("kept:\(stop):") == true, "\(verdict)")
     }
-    var facts = try Self.input(kept: row.kept).facts
-    if row.long { facts.lastReply = String(repeating: "a", count: Wait.maxQuotedReply) + " " + Self.report }
-    let reply = try #require(facts.mergeReply)
-    #expect(reply.contains(proseQuestion) == row.kept)
-
-    #expect(wait.holderCanRead(reply, lastReply: facts.lastReply) == row.offered)
-    let text = wait.judgmentMessage(
-      question: "Does the reply leave anything for the user?", holder: WaitActionTests.JudgmentMessage.op,
-      byOperator: true, approvable: true, reply: reply, lastReply: facts.lastReply)
-    #expect(text.contains("sb operator approve") == row.offered, Comment(rawValue: text))
-    #expect(text.contains("so don't approve") == !row.offered, Comment(rawValue: text))
-    // The message quotes the whole text, or names `sb reply` only when that command prints the whole text.
-    #expect(text.contains("`sb reply ") == (row.offered && row.long), Comment(rawValue: text))
-    #expect((WaitActionTests.JudgmentMessage.block(text)?.body == reply) == !row.long, Comment(rawValue: text))
   }
 
-  @Test func theHolderApprovesNothingWithoutAReply() {
-    let wait = WaitActionTests.actionWait(.session, .merge, state: .readyToMerge)
-    #expect(!wait.holderCanRead(nil, lastReply: nil))
+  /// The last reply is approved, and a later prompt's turn ended without a main Stop, so no reply answers that
+  /// prompt. The merge holds and sends nothing.
+  @Test(arguments: UnansweredPrompt.all)
+  func aMergeHoldsWhileAPromptHasNoReply(_ row: UnansweredPrompt) throws {
+    var input = try Self.input(KeptAskMerge(testDescription: "", ask: row.ask, approved: .lastReply, result: .acts))
+    var events: [Event] = []
+    if row.fromSbd {
+      let message = try #require(MergeGuard.check(input).holdMessage)
+      events = [event("sent", 9, ["by": "sbd", "text": .string(message)]), prompt(message, 10)]
+    } else if let text = row.prompt {
+      events = [prompt(text, 10)]
+    }
+    for e in events + row.end { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 20)
+    #expect(input.facts.lastReply == Self.report)
+    #expect(input.verdict?.state == .readyToMerge, "\(String(describing: input.verdict))")
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(verdict.acts == row.acts, "\(verdict)")
+    if !row.acts {
+      #expect(verdict.holds, "\(verdict)")
+      #expect(verdict.holdMessage == nil, "\(verdict)")
+      #expect(
+        MergeGuard.checkFacts(mergeRepos: input.mergeRepos, verdict: input.verdict, facts: input.facts) == verdict)
+    }
   }
-}
 
-/// What the holder of a merge wait can approve: whether a report's turn kept a question, whether the text that the
-/// approval covers is longer than `Wait.maxQuotedReply`, and whether the wait names a session for `sb reply`.
-struct KeptAskApproval: CustomTestStringConvertible, Sendable {
-  var testDescription: String
-  var kept: Bool
-  var long: Bool
-  var session = true
-  var offered: Bool
+  static let keptQuestion = KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .nothing, result: .acts)
 
-  static let all: [KeptAskApproval] = [
-    KeptAskApproval(testDescription: "no kept ask, a short reply", kept: false, long: false, offered: true),
-    KeptAskApproval(testDescription: "no kept ask, a long reply", kept: false, long: true, offered: true),
-    KeptAskApproval(
-      testDescription: "no kept ask, a long reply, no session to name", kept: false, long: true, session: false,
-      offered: false),
-    KeptAskApproval(testDescription: "a kept ask, short replies", kept: true, long: false, offered: true),
-    KeptAskApproval(
-      testDescription: "a kept ask, short replies, no session to name", kept: true, long: false, session: false,
-      offered: true),
-    KeptAskApproval(testDescription: "a kept ask, a long report", kept: true, long: true, offered: false),
-    KeptAskApproval(
-      testDescription: "a kept ask, a long report, no session to name", kept: true, long: true, session: false,
-      offered: false),
-  ]
+  /// `Service.finish` sends a hold's message when its key differs from the key of the last message sent.
+  @Test func theMessageHasOneKeyPerKeptAsk() throws {
+    var input = try Self.input(Self.keptQuestion)
+    let key = try #require(MergeGuard.check(input).holdMessageKey)
+
+    for e in turn(jobReport, 9, "The second job finished.") { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 10)
+    #expect(MergeGuard.check(input).holdMessageKey == key)
+
+    // The user's prompt drops the kept ask, and its turn asks again. The next report keeps that ask.
+    for e in turn("Use Postgres.", 11, regionQuestion) + turn(jobReport, 13, Self.report) { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 14)
+    let next = try #require(MergeGuard.check(input).holdMessageKey)
+    #expect(next != key)
+    #expect(next.hasPrefix("kept:11:"))
+  }
+
+  @Test func twoKeptAsksThatNoStopRecordedHaveTwoKeys() throws {
+    var first = try Self.input(Self.keptQuestion)
+    var second = first
+    first.facts.keptAsk = Box(KeptAsk(reply: proseQuestion, triage: nil, stop: 0))
+    second.facts.keptAsk = Box(KeptAsk(reply: regionQuestion, triage: nil, stop: 0))
+
+    let keys = [first, second].map { MergeGuard.check($0).holdMessageKey }
+
+    #expect(keys[0] != nil)
+    #expect(keys[0] != keys[1])
+  }
+
+  /// sbd's message starts a turn whose prompt is no job report, so the kept ask goes, and the merge's checks reach the
+  /// question about the reply to that message.
+  @Test func sbdsMessageDropsTheKeptAskAndTheNextReplyGoesToTheReplyCheck() throws {
+    var input = try Self.input(Self.keptQuestion)
+    let message = try #require(MergeGuard.check(input).holdMessage)
+    #expect(!Attention.isSubagentResult(message))
+    #expect(!message.contains("\u{2014}") && !message.contains("\u{2013}"))
+
+    input.facts.apply(event("sent", 9, ["by": "sbd", "text": .string(message)]))
+    input.facts.apply(prompt(message, 10))
+    #expect(input.facts.keptAsk == nil)
+    input.verdict = Attention.evaluate(session(), input.facts, now: 11)
+    #expect(MergeGuard.check(input).rearms)
+
+    input.facts.apply(stop(12, 12, "That question no longer applies. Nothing is open."))
+    input.verdict = Attention.evaluate(session(), input.facts, now: 13)
+    #expect(input.verdict?.state == .readyToMerge)
+    #expect(MergeGuard.check(input).asksForJudgment)
+    #expect(MergeGuard.replyGate(input)?.replyDigest == MergeGuard.replyDigest(input.facts.lastReply))
+  }
 }

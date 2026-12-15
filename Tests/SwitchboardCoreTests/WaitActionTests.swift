@@ -683,7 +683,7 @@ extension WaitActionTests {
     static func message(_ reply: String?, approvable: Bool = true) -> String {
       WaitActionTests.actionWait(.session, .merge, state: .readyToMerge).judgmentMessage(
         question: "Does the reply leave anything for the user?", holder: op, byOperator: true, approvable: approvable,
-        reply: reply, lastReply: reply)
+        reply: reply)
     }
 
     /// The opening fence of the quoted reply and the text between it and the message's last line, which must be
@@ -757,11 +757,10 @@ extension WaitActionTests {
       var wait = WaitActionTests.actionWait(.session, .merge, state: .readyToMerge)
       wait.session = nil
       wait.subject = nil
-      let long = String(repeating: "a", count: Wait.maxQuotedReply + 1)
 
       let text = wait.judgmentMessage(
         question: "Does the reply leave anything for the user?", holder: Self.op, byOperator: true, approvable: true,
-        reply: long, lastReply: long)
+        reply: String(repeating: "a", count: Wait.maxQuotedReply + 1))
 
       #expect(!text.contains("sb reply"), Comment(rawValue: text))
       #expect(!text.contains("sb operator approve"), Comment(rawValue: text))
@@ -795,8 +794,7 @@ extension WaitActionTests {
       wait.handedFrom = nil
 
       let text = wait.judgmentMessage(
-        question: "sbd could not remove flag-cache", holder: cacheFix, byOperator: false, approvable: false, reply: nil,
-        lastReply: nil)
+        question: "sbd could not remove flag-cache", holder: cacheFix, byOperator: false, approvable: false, reply: nil)
 
       #expect(text.contains("`sb wait \(cacheFix.id) --clear --id w7`"), Comment(rawValue: text))
       #expect(!text.contains("sb operator"), Comment(rawValue: text))

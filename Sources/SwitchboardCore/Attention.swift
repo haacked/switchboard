@@ -422,10 +422,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if !SlashCommand.isBuiltIn(prompt: d["text"]?.string ?? "") { promptOnItsWaySince = event.t }
     case "requeued", "rollout-turn-ended":
       promptOnItsWaySince = nil
-    case "UserPromptSubmit":
+    case "UserPromptSubmit" where !fromSubagent:
       promptOnItsWaySince = nil
       if userPrompt { prompts += 1 }
-      if !fromSubagent { turnsSinceReset += 1 }
+      turnsSinceReset += 1
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
       startTurn(event.t)
@@ -469,14 +469,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
           openPermission = ToolCall(
             tool: Attention.notificationPromptTool, summary: d["message"]?.string ?? "a prompt", since: event.t)
         }
-      case "idle_prompt":
+      case "idle_prompt" where !fromSubagent:
         // Claude Code reports the idle prompt 60 s after a Stop. It sends none
         // after Escape.
         endTurn()
       default:
         break
       }
-    case "Stop":
+    // A subagent's Stop carries the subagent's text, and the main session's turn still runs.
+    case "Stop" where !fromSubagent:
       endTurn()
       jobsEndedAt = nil
       lastReply = d["last_assistant_message"]?.string
@@ -498,7 +499,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if openPermission?.tool == Attention.notificationPromptTool {
         openPermission = nil
       }
-    case "StopFailure", "idle", "Interrupt":
+    case "StopFailure" where !fromSubagent, "idle", "Interrupt":
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
