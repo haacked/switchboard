@@ -35,13 +35,13 @@ func codeModeRefusedResume(retry: Bool = false) -> [Event] {
 }
 
 /// A turn that claude stopped with a StopFailure of `error`. sbd stamps the session's account folder on the event.
-func stoppedTurn(error: String = "authentication_failed") -> [Event] {
+func stoppedTurn(error: String = "authentication_failed", account: String = "/accounts/.claude-orchid") -> [Event] {
   let message = error == "authentication_failed" ? "Login reached its time limit · Please run /login" : "API Error: 429"
   return [
     event("UserPromptSubmit", 0, ["prompt": "go"]),
     event(
       "StopFailure", 1,
-      ["error": .string(error), "last_assistant_message": .string(message), "account": "/accounts/.claude-orchid"]),
+      ["error": .string(error), "last_assistant_message": .string(message), "account": .string(account)]),
   ]
 }
 
@@ -66,7 +66,8 @@ struct BlockedWorkShape: CustomTestStringConvertible, Sendable {
     return card
   }()
 
-  func facts(sendCard: Bool) throws -> SessionFacts {
+  /// `account` is the account of a failed login.
+  func facts(sendCard: Bool, account: String = "/accounts/.claude-orchid") throws -> SessionFacts {
     let prompt = event("UserPromptSubmit", 0, ["prompt": "go"])
     let turn: [Event] =
       switch left {
@@ -76,18 +77,50 @@ struct BlockedWorkShape: CustomTestStringConvertible, Sendable {
       case .plainReply: [prompt, stop(23, 2, "Pushed.")]
       }
     // A failed login's own prompt would drop what the turn before it left.
-    let block = blocked == .loginFailure && left != .nothing ? Array(blocked.events.dropFirst()) : blocked.events
+    let events = blocked == .loginFailure ? stoppedTurn(account: account) : blocked.events
+    let block = blocked == .loginFailure && left != .nothing ? Array(events.dropFirst()) : events
     return SwitchboardCoreTests.facts((sendCard ? [TriageConversations.earlySend] : []) + turn + block)
   }
 }
 
-/// The item with the next step that a failed login's summary gives without an open card. Only that sentence of a
-/// blocked claude's item names the card.
+/// The item with the next step that a failed login gives without an open card. Only that sentence of a blocked
+/// claude's item names the card. The rule item gives it in its summary, and the login's callout beside a session's
+/// summary or a reply's ask gives it in its body.
 func withoutTheCardsStep(_ item: TriageItem?) -> TriageItem? {
   guard var item else { return nil }
-  item.summary = item.summary.replacingOccurrences(
-    of: LoginFailureTests.continuesAfterCard, with: LoginFailureTests.continuesAlone)
+  let alone = { (text: String) in
+    text.replacingOccurrences(of: LoginFailureTests.continuesAfterCard, with: LoginFailureTests.continuesAlone)
+  }
+  item.summary = alone(item.summary)
+  for i in item.callouts.indices { item.callouts[i].body = alone(item.callouts[i].body) }
   return item
+}
+
+/// The item's own text and its callouts' bodies that end with `step`.
+func texts(of item: TriageItem?, endingWith step: String) -> [String] {
+  guard let item else { return [] }
+  return ([item.summary.components(separatedBy: "\n")[0]] + item.callouts.map(\.body)).filter { $0.hasSuffix(step) }
+}
+
+/// A failed login on a work session, and the next step that its item gives.
+struct LoginStepShape: CustomTestStringConvertible, Sendable {
+  var left: BlockedWorkShape.Left
+  var sendCard: Bool
+  var host: Bool
+  var testDescription: String {
+    "\(left.rawValue), \(host ? "a host's account" : "a local account"), \(sendCard ? "a send card" : "no card")"
+  }
+
+  var next: String {
+    if host { return LoginFailureTests.sendAMessage }
+    return sendCard ? LoginFailureTests.continuesAfterCard : LoginFailureTests.continuesAlone
+  }
+}
+
+let loginStepShapes: [LoginStepShape] = BlockedWorkShape.Left.allCases.flatMap { left in
+  [false, true].flatMap { host in
+    [false, true].map { LoginStepShape(left: left, sendCard: $0, host: host) }
+  }
 }
 
 let blockedWorkShapes: [BlockedWorkShape] = BlockedClaude.allCases.flatMap { blocked in
@@ -354,14 +387,34 @@ extension TriageInboxReach {
     #expect(expected.item?.source == shape.source)
     #expect(withoutTheCardsStep(built.item) == expected.item)
     #expect(
-      built.item?.summary.contains(LoginFailureTests.continuesAfterCard)
-        == (shape.blocked == .loginFailure && shape.source == .rule))
+      texts(of: built.item, endingWith: LoginFailureTests.continuesAfterCard).count
+        == (shape.blocked == .loginFailure ? 1 : 0))
     #expect(built.decisions == expected.decisions)
     #expect(Triage.needsSummary(carded, verdict) == Triage.needsSummary(alone, aloneVerdict))
     #expect(Triage.needsSummary(carded, verdict) == (shape.left != .nothing))
     #expect(Triage.rulesBesideAsk(carded, verdict) == Triage.rulesBesideAsk(alone, aloneVerdict))
     #expect(Triage.sessionDrafts(carded, verdict).map(\.number) == (shape.left == .summaryCard ? [1] : []))
     #expect(DraftReplies.mayBeChecking(carded, verdict) == (shape.left == .summaryCard))
+  }
+
+  /// Every item that shows a failed login gives its next step once, whichever of the session's summary, the reply's
+  /// ask, or the rule leads the item.
+  @Test(arguments: loginStepShapes)
+  func aFailedLoginsItemGivesItsNextStep(_ shape: LoginStepShape) throws {
+    let work = BlockedWorkShape(blocked: .loginFailure, left: shape.left, source: .rule)
+    let account = shape.host ? Account.key(ofHost: "devbox") : "/accounts/.claude-orchid"
+    let f = try work.facts(sendCard: shape.sendCard, account: account)
+    let verdict = Attention.evaluate(session(.work, done: false), f, now: 1000)
+
+    let item = Triage.itemAndDecisions(f, verdict, kind: .work).item
+
+    #expect(verdict.loginFailed)
+    let steps = [
+      LoginFailureTests.continuesAlone, LoginFailureTests.continuesAfterCard, LoginFailureTests.sendAMessage,
+    ]
+    for step in steps {
+      #expect(texts(of: item, endingWith: step).count == (step == shape.next ? 1 : 0), "\(step)")
+    }
   }
 
   /// A card that blocks keeps its item, whatever the verdict says.

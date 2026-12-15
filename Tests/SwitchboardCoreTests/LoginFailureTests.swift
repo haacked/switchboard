@@ -268,39 +268,56 @@ extension LoginFailureTests {
   struct NextStepShape: CustomTestStringConvertible, Sendable {
     var name: String
     var account: String?
-    var sendCard = false
+    var sends = 0
     var next: String
     var testDescription: String { name }
   }
 
   static let continuesAlone = "Run /login in the session. Switchboard continues the turn once the login works again."
   static let continuesAfterCard =
-    "Run /login in the session, and answer its open card. Switchboard continues the turn once the login works "
-    + "again and the card closes."
+    "Run /login in the session, and answer each open card. Switchboard continues the turn once the login works "
+    + "again and no card is open."
   static let sendAMessage = "Run /login in the session, then send it a message to continue the turn."
 
   @Suite struct NextStep {
     @Test(arguments: [
       NextStepShape(name: "a local account", account: failedFolder, next: continuesAlone),
       NextStepShape(
-        name: "a local account and a send card", account: failedFolder, sendCard: true,
-        next: continuesAfterCard),
+        name: "a local account and a send card", account: failedFolder, sends: 1, next: continuesAfterCard),
+      NextStepShape(
+        name: "a local account and two send cards", account: failedFolder, sends: 2, next: continuesAfterCard),
       NextStepShape(name: "a host's account", account: Account.key(ofHost: "devbox"), next: sendAMessage),
       NextStepShape(
-        name: "a host's account and a send card", account: Account.key(ofHost: "devbox"), sendCard: true,
+        name: "a host's account and a send card", account: Account.key(ofHost: "devbox"), sends: 1,
+        next: sendAMessage),
+      NextStepShape(
+        name: "a host's account and two send cards", account: Account.key(ofHost: "devbox"), sends: 2,
         next: sendAMessage),
       NextStepShape(name: "no account", account: nil, next: sendAMessage),
-      NextStepShape(name: "no account and a send card", account: nil, sendCard: true, next: sendAMessage),
+      NextStepShape(name: "no account and a send card", account: nil, sends: 1, next: sendAMessage),
     ])
     func theSummaryPromisesOnlyWhatLoginResumeDoes(_ shape: NextStepShape) throws {
-      let f = facts(
-        (shape.sendCard ? [TriageConversations.earlySend] : []) + failedTurn(stopFailure(4, account: shape.account)))
+      let sends = Array([TriageConversations.earlySend, sendPending()].prefix(shape.sends))
+      let f = facts(sends + failedTurn(stopFailure(4, account: shape.account)))
 
       let v = Attention.evaluate(session(), f, now: 1000)
 
       #expect(v.loginFailed)
       #expect(try #require(v.summary).hasSuffix(shape.next), "\(v.summary ?? "")")
-      #expect((PromptGuard.openCard(f) != nil) == shape.sendCard)
+      #expect(f.cards.count == shape.sends)
+      #expect((PromptGuard.openCard(f) != nil) == (shape.sends > 0))
+    }
+
+    /// One closed card of two leaves the other holding back the continue, and the summary still says so.
+    @Test func closingOneOfTwoCardsKeepsTheCardsStep() throws {
+      let events = [TriageConversations.earlySend, sendPending()] + failedTurn(stopFailure(4))
+      let f = facts(events + [sendDecided(7, "cancel", t: 5)])
+
+      let v = Attention.evaluate(session(), f, now: 1000)
+
+      #expect(f.cards.count == 1)
+      #expect(PromptGuard.openCard(f) != nil)
+      #expect(try #require(v.summary).hasSuffix(LoginFailureTests.continuesAfterCard), "\(v.summary ?? "")")
     }
   }
 

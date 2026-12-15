@@ -76,8 +76,8 @@ extension Attention {
       } else if PromptGuard.openCard(facts) == nil {
         "Run /login in the session. Switchboard continues the turn once the login works again."
       } else {
-        "Run /login in the session, and answer its open card. Switchboard continues the turn once the login works "
-          + "again and the card closes."
+        "Run /login in the session, and answer each open card. Switchboard continues the turn once the login works "
+          + "again and no card is open."
       }
     verdict.summary = "\(said)\(next)"
     verdict.loginFailed = true
