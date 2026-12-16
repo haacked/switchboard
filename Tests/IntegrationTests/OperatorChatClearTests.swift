@@ -24,13 +24,29 @@ import Testing
     try MCPClient(sbd, env: inside(id)).call("finish_task", ["summary": .string(summary)])
   }
 
+  /// Starts the session `name` from the chat, then ends the task with `summary` through `finish_task`. It returns
+  /// the session.
+  @discardableResult
+  func finishedTask(
+    _ sbd: Instance, _ chat: SessionSummary, name: String = "kid", summary: String = "Started kid", wait: String? = nil
+  ) throws -> SessionSummary {
+    let kid = try spawnKid(sbd, from: chat, name: name, wait: wait)
+    let result = try finishTask(sbd, in: chat.id, summary)
+    try #require(!result.isError, "\(result.text)")
+    return kid
+  }
+
   /// A chat that started `kid` and whose model called `finish_task`.
   func finishedChat(_ sbd: Instance, summary: String = "Started kid") throws -> (SessionSummary, SessionSummary) {
     let chat = try chats.idleChat(sbd)
-    let kid = try spawnKid(sbd, from: chat)
-    let result = try finishTask(sbd, in: chat.id, summary)
-    try #require(!result.isError, "\(result.text)")
-    return (chat, kid)
+    return (chat, try finishedTask(sbd, chat, summary: summary))
+  }
+
+  /// Sends the chat a message, which starts its new conversation, and returns that conversation's start digest.
+  func nextDigest(_ sbd: Instance, _ id: String) throws -> String {
+    try sbd.sb("operator", "next")
+    try sbd.waitFor(id, "the new conversation's reply", timeout: 30) { $0.lastReply == "Done: next" }
+    return try #require(try sbd.events(id, kind: "digest").last?.data["text"]?.string)
   }
 
   func resets(_ sbd: Instance, _ id: String) throws -> [Event] { try sbd.events(id, kind: ConversationReset.event) }
@@ -75,8 +91,7 @@ import Testing
 
     try sbd.sb("operator", "clear")
     try waitForReset(sbd, chat.id)
-    let second = try spawnKid(sbd, from: chat, name: "second")
-    try #require(!(try finishTask(sbd, in: chat.id, "Started second")).isError)
+    let second = try finishedTask(sbd, chat, name: "second", summary: "Started second")
 
     let next = try #require(try sbd.events(chat.id, kind: TaskDone.event).last)
     #expect(TaskDone(next)?.sessions == [TaskSession(id: second.id, name: "second")])
@@ -210,9 +225,7 @@ import Testing
     #expect(cleared.endHint == nil)
     #expect(cleared.contextTokens == nil)
 
-    try sbd.sb("operator", "next")
-    try sbd.waitFor(chat.id, "the new conversation's reply", timeout: 30) { $0.lastReply == "Done: next" }
-    let digest = try #require(try sbd.events(chat.id, kind: "digest").last?.data["text"]?.string)
+    let digest = try nextDigest(sbd, chat.id)
     #expect(digest.contains("Recent tasks, newest first:"), "\(digest)")
     #expect(digest.contains("- Started kid: kid (\(kid.id))"), "\(digest)")
   }
@@ -221,29 +234,25 @@ import Testing
     let sbd = try Instance()
     try setChat(sbd, ["recentTasks": 1])
     let (chat, _) = try finishedChat(sbd)
-    _ = try spawnKid(sbd, from: chat, name: "second")
-    try #require(!(try finishTask(sbd, in: chat.id, "Started second")).isError)
+    try finishedTask(sbd, chat, name: "second", summary: "Started second")
 
     try sbd.sb("operator", "clear")
     try waitForReset(sbd, chat.id)
-    try sbd.sb("operator", "next")
-    try sbd.waitFor(chat.id, "the new conversation's reply", timeout: 30) { $0.lastReply == "Done: next" }
-
-    let digest = try #require(try sbd.events(chat.id, kind: "digest").last?.data["text"]?.string)
+    let digest = try nextDigest(sbd, chat.id)
     #expect(digest.contains("- Started second"), "\(digest)")
     #expect(!digest.contains("- Started kid"), "\(digest)")
   }
 
-  /// `clear` followed by words reads as a message that starts with "clear", so it clears nothing and sends nothing.
-  @Test func clearWithWordsIsRefusedAndKeepsTheConversation() throws {
+  /// `sb` refuses `clear` or `tasks` followed by words before it sends sbd anything, because the user may mean a
+  /// message that starts with that word.
+  @Test(arguments: ["clear", "tasks"])
+  func aReservedWordWithMoreWordsIsRefused(_ word: String) throws {
     let sbd = try Instance()
-    let (chat, _) = try finishedChat(sbd)
 
-    let r = try sbd.run(["operator", "clear", "the", "cache"])
+    let r = try sbd.run(["operator", word, "the", "cache"])
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("quote it: sb operator 'clear the cache'"), "\(r.stderr)")
-    try expectNoReset(sbd, chat.id)
+    #expect(r.stderr.contains("quote it: sb operator '\(word) the cache'"), "\(r.stderr)")
   }
 
   /// A clear while claude is stopped gives the new id at once, with no tick.
@@ -314,8 +323,7 @@ import Testing
   @Test func aHandedWaitStillResolvesAfterTheClear() throws {
     let sbd = try Instance()
     let chat = try chats.idleChat(sbd)
-    let kid = try spawnKid(sbd, from: chat, wait: "done")
-    try finishTask(sbd, in: chat.id, "Started kid")
+    let kid = try finishedTask(sbd, chat, wait: "done")
 
     try sbd.sb("operator", "clear")
     try waitForReset(sbd, chat.id)
@@ -393,8 +401,7 @@ import Testing
   @Test func tasksListsNewestFirstWithEachSessionsStateOrRemoved() throws {
     let sbd = try Instance()
     let (chat, kid) = try finishedChat(sbd)
-    let second = try spawnKid(sbd, from: chat, name: "second")
-    try finishTask(sbd, in: chat.id, "Started second")
+    let second = try finishedTask(sbd, chat, name: "second", summary: "Started second")
     try sbd.sb("rm", kid.id)
 
     let tasks = try decode([OperatorTask].self, sbd.sb("operator", "tasks", "--json"))

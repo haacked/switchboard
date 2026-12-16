@@ -108,12 +108,7 @@ public enum OperatorChat {
   public static func clearDue(_ facts: SessionFacts, now: Int64, settings: OperatorChatSettings) -> ClearReason? {
     guard facts.turnsSinceReset > 0 else { return nil }
     let lastMessage = max(facts.lastTouched, facts.conversationStarted ?? 0)
-    // A limit too large for milliseconds in an Int64 never passes.
-    func passed(_ seconds: Int, since: Int64) -> Bool {
-      guard seconds > 0 else { return false }
-      let limit = Int64(seconds).multipliedReportingOverflow(by: 1000)
-      return !limit.overflow && now - since >= limit.partialValue
-    }
+    func passed(_ seconds: Int, since: Int64) -> Bool { seconds > 0 && (now - since) / 1000 >= Int64(seconds) }
     if let done = facts.taskDone {
       return passed(settings.clearAfterIdleSeconds, since: max(done.t, lastMessage)) ? .idle : nil
     }
