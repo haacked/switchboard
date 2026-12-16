@@ -59,7 +59,7 @@ extension Attention {
     requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> [Hold] {
     var out: [Hold] = []
-    let reply = classify(facts.lastReply ?? "")
+    let reply = classify(facts.askReply ?? "")
     if let v = waitVerdict(waits, facts, now: now) {
       let oldest = waits.min { $0.created < $1.created }
       out.append(Hold(kind: .wait, verdict: v, line: oldest?.line, holder: oldest.flatMap(\.holder)))

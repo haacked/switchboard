@@ -134,6 +134,17 @@ private func blockedChatSummary(
     #expect(f.lastMessageAt == nil)
   }
 
+  /// A Stop whose message is only whitespace counts as a reply, as stored `chat-read` counts assume.
+  @Test func aWhitespaceStopCountsAndAStoredReadCountCoversOnlyTheRepliesBeforeIt() {
+    let f = facts([
+      stopReply(1), event("Stop", 2, ["last_assistant_message": " \n"]), stopReply(3),
+      event(ChatActivity.readEvent, 4, ["replies": 2]),
+    ])
+
+    #expect(f.replies == 3)
+    #expect(f.repliesRead == 2)
+  }
+
   @Test func aReplyToATurnThatAWaitOutcomeStartedCounts() {
     let outcome = "Switchboard: the wait on CI ended. CI passed."
     let f = facts([

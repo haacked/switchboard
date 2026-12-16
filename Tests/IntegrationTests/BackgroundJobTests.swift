@@ -89,6 +89,26 @@ extension Instance {
     #expect(try sbd.get(s.id).state == .needsYou)
   }
 
+  /// The turn that reports the job ends with a reply that asks nothing. The question of the turn before still leads
+  /// the item, and the newer reply's summary becomes the item's summary.
+  @Test func theTurnThatReportsAJobKeepsTheQuestionBeforeIt() throws {
+    let question = "Which database should I use, Postgres or SQLite?"
+    let sbd = try Instance(idleStopSeconds: 600, config: ["tickSeconds": 3600])
+    let s = try sbd.new(prompt: "background 100 held ask")
+    try sbd.waitFor(s.id, "the summary of the question") { $0.lastReply == question && $0.triage?.source == .summary }
+
+    try sbd.endJob()
+    try sbd.reportJob(s.id)
+    try sbd.advanceClock(1)
+    let after = try sbd.waitFor(s.id, "the summary of the report") {
+      $0.lastReply == "The job finished." && $0.triage?.summary == "It finished."
+    }
+    #expect(after.state == .needsYou)
+    #expect(after.reason == "answer: \(question)")
+    #expect(after.triage?.title == "Pick a database")
+    #expect(after.triage?.options.map(\.label) == ["Postgres", "SQLite"])
+  }
+
   @Test func sessionWaitsUntilItsLastBackgroundJobEnds() throws {
     let sbd = try Instance(idleStopSeconds: 600, config: ["tickSeconds": 3600])
     let s = try sbd.new(prompt: "background 100 held two")
