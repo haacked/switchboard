@@ -258,8 +258,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var heldAsk: Box<DecisionAsk>?
   /// The newest reply that asked something, which `applyLastAsk` tracks. `keptAsk`, `openAsk`, and `askReply` read it.
   public var lastAsk: Box<LastAsk>?
-  /// The newest main reply with text that sbd has read, which `applyLastAsk` tracks. A Stop without text leaves it, so
-  /// `mainReply` can tell that a `reconciled` event carries it again.
+  /// The newest main reply with text that sbd has read, which `applyLastAsk` tracks. A Stop without text leaves it.
+  /// `mainReply` and the reducer's `reconciled` case read it through `hasRead`, which tells that a `reconciled` event
+  /// carries it again.
   public var readReply: String?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
@@ -415,7 +416,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       let count = d["count"]?.int ?? 0
       if count == 0, jobs > 0 { jobsEndedAt = event.t }
       jobs = count
-    case "SessionEnd" where !fromSubagent, "stopped", "exited":
+    case "SessionEnd", "stopped", "exited":
       live = false
       lastExit = event.t
       jobs = 0
@@ -502,8 +503,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if openPermission?.tool == Attention.notificationPromptTool {
         openPermission = nil
       }
-    case "StopFailure" where !fromSubagent, "idle",
-      "Interrupt" where !fromSubagent:
+    case "StopFailure" where !fromSubagent, "idle", "Interrupt":
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
@@ -528,7 +528,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       box = BoxFact(d).map(Box.init)
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
-      if let reply = d["lastReply"]?.string, reply != lastReply {
+      if let reply = d["lastReply"]?.string, !hasRead(reply) {
         lastReply = reply
         promptSinceReply = false
         userPromptSinceReply = nil

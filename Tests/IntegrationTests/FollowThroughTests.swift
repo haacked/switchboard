@@ -809,6 +809,7 @@ extension FollowThroughTests {
     try tick(sbd, 3)
     #expect(try sbd.messagesFromSbd(s.id).filter { $0 == message }.count == 1)
     #expect(!sbd.judgeInput().contains(question), Comment(rawValue: sbd.judgeInput()))
+    #expect(sbd.judgeInput().contains("Done: \(message)"), Comment(rawValue: sbd.judgeInput()))
     // The stub keeps only the last judge's prompt, so the count shows that no judge read the job's report.
     #expect(sbd.judgeCalls().count == 1, "\(sbd.judgeCalls())")
     #expect(sbd.ghMerges().isEmpty, "\(sbd.ghCalls())")

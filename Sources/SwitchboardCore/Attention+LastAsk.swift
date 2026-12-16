@@ -31,8 +31,7 @@ extension SessionFacts {
   /// The text of the main session's reply that `event` carries, or nil. `apply` calls it before it writes `lastReply`.
   ///
   /// A reply is a Stop with text, or text that a `reconciled` event carries while no turn runs and that sbd has not
-  /// read. Text is at least one character that is not whitespace. sbd has read the text that equals `lastReply` or
-  /// `readReply`. A Stop without text clears `lastReply`, and the transcript then still ends at `readReply`. Text that
+  /// read, as `hasRead` says. Text is at least one character that is not whitespace. Text that
   /// a `reconciled` event carries while a turn runs can come from the middle of the turn. A turn's end without a Stop,
   /// as after Escape or an API error, is no reply. Neither is an event that carries `agent_id`, which a subagent sent.
   func mainReply(_ event: Event) -> String? {
@@ -43,19 +42,30 @@ extension SessionFacts {
       text = event.data["last_assistant_message"]?.string
     case "reconciled" where !turnRunning:
       text = event.data["lastReply"]?.string
-      if text == lastReply || text == readReply { return nil }
+      if let text, hasRead(text) { return nil }
     default:
       return nil
     }
     return Self.nonBlank(text)
   }
 
+  /// Whether sbd already read `text` as the last main reply. It equals `lastReply` once the whitespace around each is
+  /// trimmed, because a Stop keeps that whitespace and the transcript's text has none. When `lastReply` has no text,
+  /// it equals `readReply` the same way: a Stop without text clears `lastReply`, and the transcript then still ends
+  /// at `readReply`. When `lastReply` has other text, the session wrote `text` after it. The reducer's `reconciled`
+  /// case writes no reply fact for text that sbd has read, and `Service.applyTail` records no event for it.
+  public func hasRead(_ text: String) -> Bool {
+    func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let last = trimmed(lastReply ?? "")
+    return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
+  }
+
   private static func nonBlank(_ text: String?) -> String? {
     text?.contains { !$0.isWhitespace } == true ? text : nil
   }
 
-  /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running main turn,
-  /// and `userPrompt` is `isUserPrompt(event)`.
+  /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running
+  /// main turn, and `userPrompt` is `isUserPrompt(event)`.
   ///
   /// A reply that asks something becomes the last ask. So does the last reply of an import, when it asks.
   ///
@@ -71,13 +81,19 @@ extension SessionFacts {
   /// the ask, or when no prompt came since. A report's prompt that arrives before that reply keeps the ask in place. A
   /// turn's end without reply text drops no ask. Nothing else drops the ask but an import whose last reply asks
   /// nothing and a conversation reset. An acknowledgment changes nothing, so it covers the verdict that showed the
-  /// ask, and `unack` shows that verdict again. A subagent's event changes nothing.
+  /// ask, and `unack` shows that verdict again.
+  ///
+  /// A subagent's text and prompts change nothing. The reducer counts a subagent's `Interrupt` or `SessionEnd` as the
+  /// end of the main turn, and that end keeps the ask as a main turn's end without a reply does.
   ///
   /// `readReply` becomes each reply, and the last reply of an import when it has text. A conversation reset clears it.
   ///
   /// It runs before `applyTriage`, which sets `triage` and `lastStop` at a Stop.
   mutating func applyLastAsk(_ event: Event, reply: String?, turnEnded: Bool, userPrompt: Bool) {
-    guard !event.fromSubagent else { return }
+    guard !event.fromSubagent else {
+      if turnEnded { keepAtTurnEnd() }
+      return
+    }
     switch event.kind {
     case "imported":
       readReply = Self.nonBlank(event.data["lastReply"]?.string)
@@ -111,14 +127,18 @@ extension SessionFacts {
       lastAsk = asked
       return
     }
-    guard var ask = lastAsk?.value, reply != nil || turnEnded else { return }
-    if let report = ask.reportPrompt {
-      guard ask.keptBy != report else { return }
-      ask.keptBy = report
-      lastAsk = Box(ask)
-    } else if reply != nil {
+    if reply != nil, lastAsk?.value.reportPrompt == nil {
       lastAsk = nil
+    } else if reply != nil || turnEnded {
+      keepAtTurnEnd()
     }
+  }
+
+  /// Sets `keptBy` to the ask's report prompt, when it has one that did not keep it yet.
+  private mutating func keepAtTurnEnd() {
+    guard var ask = lastAsk?.value, let report = ask.reportPrompt, ask.keptBy != report else { return }
+    ask.keptBy = report
+    lastAsk = Box(ask)
   }
 
   /// The ask that `reply` makes, as `event` carried it, or nil when it asks nothing.

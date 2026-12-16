@@ -610,8 +610,6 @@ struct SubagentEvent: CustomTestStringConvertible, Sendable {
     SubagentEvent(
       testDescription: "idle prompt",
       applied: event("Notification", 9, ["notification_type": "idle_prompt", "agent_id": "a1"])),
-    SubagentEvent(testDescription: "Interrupt", applied: event("Interrupt", 9, ["agent_id": "a1"])),
-    SubagentEvent(testDescription: "SessionEnd", applied: event("SessionEnd", 9, ["agent_id": "a1"])),
   ]
   static let all = ends + [SubagentEvent(testDescription: "prompt", applied: subagentPrompt(9))]
 }
@@ -1007,6 +1005,47 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
     #expect(verdict.asksForJudgment, "\(verdict)")
   }
 
+  /// A Stop keeps the whitespace around its text, and the transcript's text has none, so the report's reply read again
+  /// differs from it only in whitespace and is no reply to the prompt.
+  @Test(arguments: ReplylessPrompt.Source.notTheUser, ["The tests passed.\n", "  The tests passed. \n\n"])
+  func aReplyReadAgainWithoutItsWhitespaceIsNoReplyToAPrompt(_ source: ReplylessPrompt.Source, _ stopped: String)
+    throws
+  {
+    var input = try Self.input(
+      KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
+    for e in turn(jobReport, 7, stopped) { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 8)
+    let message = try #require(MergeGuard.check(input).holdMessage)
+    for e in Self.prompted(by: source, message) + [EmptyStop.all[0].at(12), reconciled(13, Self.report)] {
+      input.facts.apply(e)
+    }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 14)
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(verdict.holds, "\(verdict)")
+    #expect(verdict.holdMessage == nil, "\(verdict)")
+    #expect(input.facts.keptAsk?.reply == proseQuestion)
+  }
+
+  /// The approved report is read again after the user's prompt, whose turn ended without a reply. The merge still
+  /// waits for a reply to that prompt.
+  @Test(arguments: EmptyStop.all)
+  func anApprovedReplyReadAgainAfterTheUsersPromptHoldsTheMerge(_ empty: EmptyStop) throws {
+    var input = try Self.input(KeptAskMerge(testDescription: "", approved: .lastReply, result: .acts))
+    let events = [
+      prompt(jobReport, 7), empty.at(8), prompt("Use SQLite. Wait before merging.", 10), event("idle", 11),
+      reconciled(12, Self.report),
+    ]
+    for e in events { input.facts.apply(e) }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 14)
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(verdict.holds, "\(verdict)")
+    #expect(input.facts.promptSinceReply)
+  }
+
   /// A report's turn that ends at a Stop without text replaces the last reply, and the question before it still holds
   /// the merge.
   @Test(arguments: EmptyStop.all)
@@ -1278,5 +1317,112 @@ struct AcknowledgedAsk: CustomTestStringConvertible, Sendable {
       #expect(f.keptAsk?.keptBy == 14)
       if row.pr { #expect(checked?.holdMessageKey == "kept:14", "\(String(describing: checked))") }
     }
+  }
+}
+
+/// The events before a `reconciled` event that carries "The job finished." again.
+struct BeforeReread: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  var events: [Event]
+
+  static let all: [BeforeReread] =
+    EmptyStop.all.flatMap { empty in
+      [
+        BeforeReread(
+          testDescription: "a report's Stop with \(empty.testDescription)",
+          events: reported + [prompt(jobReport, 7), empty.at(8)]),
+        BeforeReread(
+          testDescription: "a report's Stop with \(empty.testDescription), then the user's prompt and Escape",
+          events: reported + [prompt(jobReport, 7), empty.at(8), prompt("Use SQLite.", 9), event("idle", 10)]),
+        BeforeReread(
+          testDescription: "a report's Stop with \(empty.testDescription), then the user's prompt in a running turn",
+          events: reported + [prompt(jobReport, 7), empty.at(8), prompt("Use SQLite.", 9)]),
+      ]
+    } + [
+      BeforeReread(
+        testDescription: "a Stop whose text ends in a newline, then the user's prompt and Escape",
+        events: asked + turn(jobReport, 5, "The job finished.\n") + [prompt("Use SQLite.", 9), event("idle", 10)]),
+      BeforeReread(testDescription: "the same reply", events: reported),
+    ]
+}
+
+@Suite struct RereadReplyTests {
+  /// sbd already read the text as the last main reply, so reading it again writes no reply fact.
+  @Test(arguments: BeforeReread.all)
+  func aReplyReadAgainWritesNoReplyFact(_ row: BeforeReread) {
+    let before = facts(row.events)
+    var after = before
+    after.apply(reconciled(20, "The job finished."))
+
+    #expect(after.lastReply == before.lastReply)
+    #expect(after.promptSinceReply == before.promptSinceReply)
+    #expect(after.userPromptSinceReply == before.userPromptSinceReply)
+    #expect(after.lastAsk == before.lastAsk)
+    #expect(after.readReply == before.readReply)
+  }
+
+  /// A reconciliation in the middle of the next turn wrote newer text to `lastReply`, so the question, read again
+  /// after that turn, is text that the session wrote again.
+  @Test func aReplyRepeatedAfterNewerTextIsWritten() {
+    let question = "Should I merge?"
+    var f = facts([
+      prompt("go", 0), stop(1, 1, question), prompt("Run the tests.", 3), reconciled(4, "Running the tests."),
+      event("idle", 5),
+    ])
+    #expect(f.lastReply == "Running the tests.")
+    f.apply(reconciled(6, question))
+
+    #expect(f.lastReply == question)
+    #expect(!f.promptSinceReply)
+    #expect(f.lastAsk?.value.reply == question)
+  }
+
+  /// Text that sbd has not read is written as the last reply, also while a turn runs.
+  @Test(arguments: [true, false])
+  func textThatSbdHasNotReadIsWritten(_ turnRuns: Bool) {
+    var f = facts(reported + [prompt("Use SQLite.", 9)] + (turnRuns ? [] : [event("idle", 10)]))
+    f.apply(reconciled(20, "Switched to SQLite."))
+
+    #expect(f.lastReply == "Switched to SQLite.")
+    #expect(!f.promptSinceReply)
+    #expect(f.userPromptSinceReply == nil)
+  }
+}
+
+/// A subagent's event that the reducer counts as the end of the main turn, as on the main branch.
+struct SubagentTurnEnd: CustomTestStringConvertible, Sendable {
+  var kind: String
+  /// The report's own Stop arrives after the subagent's event and carries no text.
+  var stopFollows: Bool
+
+  var testDescription: String { "\(kind)\(stopFollows ? ", then the report's Stop without text" : "")" }
+
+  static let all: [SubagentTurnEnd] = ["Interrupt", "SessionEnd"].flatMap { kind in
+    [SubagentTurnEnd(kind: kind, stopFollows: false), SubagentTurnEnd(kind: kind, stopFollows: true)]
+  }
+}
+
+@Suite struct SubagentTurnEndTests {
+  /// The ask follows the main turn's state, whichever event ended the turn.
+  @Test(arguments: SubagentTurnEnd.all)
+  func aReportsTurnThatASubagentsEventEndsKeepsTheAsk(_ row: SubagentTurnEnd) {
+    var events = asked + [prompt(jobReport, 5), event(row.kind, 6, ["agent_id": "a1"])]
+    if row.stopFollows { events.append(EmptyStop.all[0].at(7)) }
+    let f = facts(events)
+
+    #expect(!f.turnRunning)
+    #expect(f.keptAsk?.keptBy == 5)
+    #expect(f.askReply == proseQuestion)
+  }
+
+  /// A subagent's event that ends the turn of a prompt that is no report drops no ask, as a main turn's end without a
+  /// reply drops none.
+  @Test(arguments: ["Interrupt", "SessionEnd"])
+  func aSubagentsEventThatEndsAPeersTurnLeavesTheAsk(_ kind: String) {
+    let before = facts(reported + [prompt(peerMessage, 7)])
+    var after = before
+    after.apply(event(kind, 8, ["agent_id": "a1"]))
+
+    #expect(after.lastAsk == before.lastAsk)
   }
 }
