@@ -20,7 +20,7 @@ struct SessionHeader: View {
           .textSelection(.enabled)
         StateBadge(state: session.state).fixedSize()
         // The host's name truncates before the caption beside it.
-        HostBadge(session: session, showsName: true).secondaryCaption()
+        HostBadge(session: session, showsName: true)
         Text(SessionHeaderLine.caption(for: session))
           .secondaryCaption()
           .fixedSize()

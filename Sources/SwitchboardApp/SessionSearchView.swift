@@ -151,7 +151,7 @@ struct SearchResultRow: View {
       HStack(spacing: 6) {
         Circle().fill(session.state.color).frame(width: 8, height: 8)
         Text(session.name).fontWeight(.medium).lineLimit(1)
-        HostBadge(session: session).font(.caption)
+        HostBadge(session: session)
         Spacer()
         IssueBadge(session: session, linked: false)
         if let pr = session.pr {
