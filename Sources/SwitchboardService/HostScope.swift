@@ -86,7 +86,7 @@ enum HostScope {
   /// own paths in `handleHostRequest`.
   static let refused: [String: String] = {
     var refused: [String: String] = [:]
-    for op in ["rm", "cleanup", "rm-done", "manager-end"] { refused[op] = stops }
+    for op in ["rm", "cleanup", "rm-done", "manager-end", "operator-clear"] { refused[op] = stops }
     for op in [
       "send-group", "send-pending", "group-ls", "group-add", "group-rm", "group-move", "group-note", "group-describe",
       "group-describe-approve", "group-link-add", "group-link-approve", "group-link-rm", "group-account",
@@ -102,7 +102,8 @@ enum HostScope {
       "host-connect", "host-setup", "host-doctor",
       "slash-commands", "removed-ls", "manager-pin", "manager-model", "operator-model", "operator-judge",
       "item-context", "manager-mcp-request", "operator", "operator-chat",
-      "operator-report", "operator-reports", "wait-approve", "wait-check", "quick-ask", "ref-details", "pause",
+      "operator-report", "operator-reports", "operator-tasks", "finish-task", "wait-approve", "wait-check", "quick-ask",
+      "ref-details", "pause",
       "pause-reminder", "pause-keep-waiting", "snooze", "unsnooze",
       "highlight",
       "schedule",

@@ -39,7 +39,11 @@ struct ManagerStatusStrip: View {
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
     // `changed` reads the conversation's log. The task's id leaves out lastActivity, which every tool call changes.
-    // The log reloads only when the reply or the state changes.
-    .task(id: "\(session.lastReply?.count ?? 0)/\(session.state)/\(session.since)") { model.loadChatLog(session.id) }
+    // The log reloads only when the reply, the state, or the conversation changes. A fresh conversation keeps the
+    // reply and the state.
+    .task(id: "\(session.lastReply?.count ?? 0)/\(session.state)/\(session.since)/\(session.conversationStarted ?? 0)")
+    {
+      model.loadChatLog(session.id)
+    }
   }
 }

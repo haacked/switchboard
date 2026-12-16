@@ -138,7 +138,15 @@ let usage = """
                                   manages sessions for you, creating it the first
                                   time. With text, send it a message. Only you
                                   write to it: a session's message is refused
-    operator --log                the last messages of the Operator chat
+    operator --log                the last messages of the Operator chat's
+                                  current task
+    operator clear                start a new task in the Operator chat: its
+                                  claude gets a fresh, empty conversation. It
+                                  fails while a turn, a background job, a
+                                  message, or a card needs the current one.
+                                  Only you run it, outside Claude Code
+    operator tasks                list the Operator chat's tasks, newest first,
+                                  with the state of each session they started
     operator background [<text>]  open Follow-through, the background session
                                   that follows through on the waits that
                                   conversations hand it, creating it the first

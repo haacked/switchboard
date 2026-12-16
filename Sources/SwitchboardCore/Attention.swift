@@ -310,6 +310,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var spawned: Set<String> = []
   /// The key of the end hint that the user dismissed last.
   public var endHintDismissed: String?
+  /// The Operator chat's finished task, from its last `task-done`. The user's next message and a
+  /// `conversation-reset` clear it. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var taskDone: Box<TaskDone>?
   /// The main session's `UserPromptSubmit` events since the last `conversation-reset`, each of which starts a turn.
   public var turnsSinceReset = 0
   /// When sbd last started a fresh conversation for the session, from its last `conversation-reset`.
@@ -1152,6 +1155,15 @@ extension SessionFacts {
       contextTokens = event.data["tokens"]?.int
     case "SessionStart" where ["clear", "compact"].contains(event.data["source"]?.string):
       contextTokens = nil
+    // The new conversation starts empty and holds no task.
+    case ConversationReset.event:
+      contextTokens = nil
+      taskDone = nil
+    case TaskDone.event:
+      taskDone = TaskDone(event).map(Box.init)
+    // The user's message reopens the task.
+    case "sent" where event.data["by"]?.string == MessageAuthor.you.rawValue:
+      taskDone = nil
     // The child's own `linked` and `unlinked` events name its parent and no child.
     case "child", "linked":
       if let child = event.data["child"]?.string { spawned.insert(child) }

@@ -18,9 +18,14 @@ extension Service {
   /// one. A running claude must be quiet, and sbd stops it. When `viewBlocks` is true, a terminal that shows the
   /// session keeps claude running. Once claude has exited, sbd gives the session a new Claude session id and launches
   /// nothing. The next message then starts claude with `--session-id` on the new id. A message that arrives first
-  /// keeps the old conversation until the next quiet tick. It runs on the state queue.
-  func resetConversation(_ id: String, now: Int64, viewBlocks: Bool, due: (Entry) -> Bool) {
-    guard let e = entries[id], e.session.host == nil, e.facts.turnsSinceReset > 0,
+  /// keeps the old conversation until the next quiet tick. A conversation without a turn since its last reset is
+  /// already fresh, unless the user asked. `reason` goes on the `conversation-reset` event. It runs on the state
+  /// queue.
+  func resetConversation(
+    _ id: String, now: Int64, viewBlocks: Bool, reason: OperatorChat.ClearReason? = nil,
+    due: (Entry) -> Bool = { _ in true }
+  ) {
+    guard let e = entries[id], e.session.host == nil, reason == .user || e.facts.turnsSinceReset > 0,
       ConversationReset.blocker(waits: e.session.waits ?? [], facts: e.facts) == nil,
       canTakeNotice(e, now: now), e.pending.isEmpty, e.mcpRelaunch == nil, e.resumeLaunch == nil,
       e.facts.codeModeRetry == nil
@@ -39,30 +44,78 @@ extension Service {
         try stop(id, reason: "its conversation restarts")
       }
     case .stopped:
-      // The new id and the event that keeps the old id owned are stored together, or neither changes.
-      var session = e.session
-      session.claudeSessionId = UUID().uuidString.lowercased()
-      do {
-        try store.save(session)
-        do {
-          try recordStored(
-            id, ConversationReset.event,
-            [
-              "from": .string(e.session.claudeSessionId), "to": .string(session.claudeSessionId),
-              "turns": .number(Double(e.facts.turnsSinceReset)),
-            ])
-        } catch {
-          try? store.save(e.session)
-          throw error
-        }
-      } catch {
-        logLine("can't start a fresh conversation for \(id): \(error)")
-        return
-      }
-      entries[id]?.session = session
+      newConversation(id, reason: reason)
     case .starting, .unknown:
       return
     }
+  }
+
+  /// Gives the stopped session `id` a new Claude session id and records `conversation-reset`. The new id and the event
+  /// that keeps the old id owned are stored together, or neither changes. It clears the session's
+  /// `clearRequestTurns`. It runs on the state queue.
+  private func newConversation(_ id: String, reason: OperatorChat.ClearReason?) {
+    guard let e = entries[id] else { return }
+    var session = e.session
+    session.claudeSessionId = UUID().uuidString.lowercased()
+    var data: [String: JSON] = [
+      "from": .string(e.session.claudeSessionId), "to": .string(session.claudeSessionId),
+      "turns": .number(Double(e.facts.turnsSinceReset)),
+    ]
+    if let reason { data["reason"] = .string(reason.rawValue) }
+    do {
+      try store.save(session)
+      do {
+        try recordStored(id, ConversationReset.event, .object(data))
+      } catch {
+        try? store.save(e.session)
+        throw error
+      }
+    } catch {
+      logLine("can't start a fresh conversation for \(id): \(error)")
+      return
+    }
+    entries[id]?.session = session
+    entries[id]?.clearRequestTurns = nil
+  }
+
+  /// Starts a fresh conversation for the session `id` because the user asked, now when claude is stopped and once it
+  /// has exited otherwise. The request keeps until then, and the tick and the next launch carry it out. It throws the
+  /// reason when something in flight needs the current conversation. It runs on the state queue.
+  func requestFreshConversation(_ id: String, now: Int64) throws {
+    guard let e = entries[id] else { throw APIError("no session \(id)") }
+    if let blocker = OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay)
+      ?? ConversationReset.blocker(waits: e.session.waits ?? [], facts: e.facts)
+    {
+      throw APIError("can't start a new task while \(blocker)")
+    }
+    entries[id]?.clearRequestTurns = e.facts.turnsSinceReset
+    continueRequestedReset(id, now: now)
+  }
+
+  /// Carries out the user's request for a fresh conversation. The user clears from the chat's own view, so a view
+  /// that shows the session does not keep claude running. It runs on the state queue.
+  func continueRequestedReset(_ id: String, now: Int64) {
+    guard clearRequested(id) else { return }
+    resetConversation(id, now: now, viewBlocks: false, reason: .user)
+  }
+
+  /// Carries out the user's request for a fresh conversation before a launch, so the message that starts claude
+  /// starts the fresh conversation. A launch runs only while claude is stopped. It runs on the state queue.
+  func applyRequestedResetBeforeLaunch(_ id: String) {
+    guard clearRequested(id) else { return }
+    newConversation(id, reason: .user)
+  }
+
+  /// Whether the user's request for a fresh conversation still holds. A turn that started after the request ran in
+  /// the current conversation, so the request lapses and the conversation stays. It runs on the state queue.
+  private func clearRequested(_ id: String) -> Bool {
+    guard let turns = entries[id]?.clearRequestTurns else { return false }
+    guard (entries[id]?.facts.turnsSinceReset ?? 0) <= turns else {
+      entries[id]?.clearRequestTurns = nil
+      logLine("dropped the fresh conversation that the user asked for in \(id), because a turn started there since")
+      return false
+    }
+    return true
   }
 
   /// config.json's `operator` settings for the tick. sbd reads the file again only when its modification time

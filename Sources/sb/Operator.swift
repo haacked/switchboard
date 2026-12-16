@@ -3,10 +3,12 @@ import SwitchboardCore
 
 /// `sb operator [<text>] [--log]`. It opens the Operator chat, and creates it when none exists.
 /// `sb operator background [<text>] [--log]` does the same for the background session, Follow-through. `background`,
-/// `report`, `reports`, `approve`, `model`, and `judge` are reserved first words.
+/// `clear`, `tasks`, `report`, `reports`, `approve`, `model`, and `judge` are reserved first words.
 func operatorCommand(_ a: Args) {
   switch a.positional.first {
   case "background": return openOrSend(a, Array(a.positional.dropFirst()), op: "operator", log: ["operator": true])
+  case "clear": return operatorClear(a)
+  case "tasks": return operatorTasks(a)
   case "report": return operatorReport(a)
   case "reports": return operatorReports(a)
   case "approve": return operatorApprove(a)
@@ -27,6 +29,32 @@ private func openOrSend(_ a: Args, _ words: [String], op: String, log: [String: 
   let text = words.joined(separator: " ")
   if !text.isEmpty { args["text"] = .string(text) }
   printOpenOrSend(a, call(op, args, timeout: 300))
+}
+
+/// `sb operator clear`: a new task in the Operator chat. Only the user starts one. It refuses inside Claude Code.
+/// sbd refuses it from a session's pane.
+private func operatorClear(_ a: Args) {
+  refuseInsideAgent(
+    "only you start a new task in the Operator chat, so sb operator clear doesn't run inside Claude Code. "
+      + "Start it from the Switchboard app")
+  guard let result = resultUnlessJSON(a, "operator-clear", [:], timeout: 60) else { return }
+  if result["cleared"]?.bool == true {
+    print("Started a new task in the Operator chat. Its next message starts a fresh conversation.")
+  } else {
+    print("Stopping the Operator chat's claude. Its next message starts a fresh conversation.")
+  }
+}
+
+/// `sb operator tasks`: the Operator chat's tasks, newest first.
+private func operatorTasks(_ a: Args) {
+  guard let tasks = resultUnlessJSON(a, "operator-tasks", as: [OperatorTask].self) else { return }
+  if tasks.isEmpty { return print("The Operator chat has no finished tasks.") }
+  for task in tasks {
+    print("\(Wait.formatTime(task.t))  \(task.summary)".printable)
+    for s in task.sessions {
+      print("    \(sessionMention(name: s.name, id: s.id))  \(s.state?.title ?? "removed")".printable)
+    }
+  }
 }
 
 /// `sb operator report [--needs-you] [--session S] <text>`, which only the operator runs.

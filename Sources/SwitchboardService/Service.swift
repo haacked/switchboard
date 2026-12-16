@@ -60,6 +60,9 @@ public final class Service {
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
     var hasMessageOnItsWay: Bool { !pending.isEmpty || inFlight != nil }
+    /// The session's `turnsSinceReset` when the user asked for a fresh conversation that waits for claude to exit.
+    /// A higher count means that a turn started since. A restart of sbd drops it.
+    var clearRequestTurns: Int?
     /// The text of the last message that a draft in claude's prompt box
     /// held. The log names each held message once.
     var heldText: String?
@@ -547,7 +550,7 @@ public final class Service {
   static let actsOnProcesses: Set<String> = [
     "send", "send-group", "stop", "pause", "resume", "open", "terminals", "shell", "resolve-wait", "answer",
     "account-move",
-    "dependency-resolved", "live-next",
+    "dependency-resolved", "live-next", "operator-clear",
   ]
   static let launches: Set<String> = [
     "send", "resume", "open", "resolve-wait", "answer", "dependency-resolved", "live-next",
@@ -981,6 +984,12 @@ public final class Service {
       return try operatorReport(args)
     case "operator-reports":
       return try operatorReports(args)
+    case "operator-clear":
+      return try operatorClear(args)
+    case "operator-tasks":
+      return try operatorTasks(args)
+    case "finish-task":
+      return try finishTask(args)
     case "manager-pin":
       return try managerPin(args)
     case "manager-hint":
@@ -1255,6 +1264,9 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
+      if kind == "Stop", session.kind == .operatorChat, let started = before.turnStarted {
+        endTaskAfterTurn(id, turnStarted: started)
+      }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:
@@ -1884,6 +1896,7 @@ public final class Service {
       moveToGroupAccount(id)
       trustOwnFolder(id)
     }
+    applyRequestedResetBeforeLaunch(id)
     var session = entries[id]!.session
     let adapter = self.adapter(for: session)
     let resume = try hasTranscript(session)
@@ -3399,6 +3412,7 @@ public final class Service {
       }
       armTopupMerges()
       rotateOperatorIfDue(now: now)
+      clearOperatorChatIfDue(now: now)
       deferDueQuestions(now: now)
       expireGroupMessages(now: now)
       expireScriptProposals(now: now)

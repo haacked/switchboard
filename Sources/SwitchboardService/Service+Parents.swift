@@ -107,9 +107,10 @@ extension Service {
   /// The digest that a Manager conversation or the operator gets when its
   /// conversation starts, which a SessionStart with `source` startup reports.
   /// It is nil for every other kind and source. It leaves out every Manager
-  /// conversation and the operator.
+  /// conversation and the operator. The Operator chat gets its own digest.
   func startDigest(_ id: String, source: String?) -> String? {
     guard let session = entries[id]?.session, session.kind.runsInManagerFolder, source == "startup" else { return nil }
+    if session.kind == .operatorChat { return operatorChatStartDigest(id, session) }
     let all = summaries(for: RequestOrigin(site: session.siteKey)).filter {
       $0.id != id && !$0.kind.runsInManagerFolder
     }

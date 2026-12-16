@@ -49,6 +49,126 @@ extension Service {
     throw APIError(refusal())
   }
 
+  // MARK: Tasks
+
+  /// The sessions that the chat started since its last `conversation-reset`, oldest first. It runs on the state queue.
+  func sessionsSinceClear(_ id: String) throws -> [(t: Int64, session: TaskSession)] {
+    let events = try store.events(session: id, kinds: ["child", ConversationReset.event])
+    let lastClear = events.lastIndex { $0.kind == ConversationReset.event }.map { $0 + 1 } ?? 0
+    return events[lastClear...].compactMap { event in
+      guard let child = event.data["child"]?.string else { return nil }
+      return (event.t, TaskSession(id: child, name: entries[child]?.session.name ?? child))
+    }
+  }
+
+  /// Records `task-done` on the chat with `summary` and the sessions that it started since its last clear. It runs on
+  /// the state queue.
+  @discardableResult
+  func recordTaskDone(_ id: String, summary: String) throws -> TaskDone {
+    let sessions = try sessionsSinceClear(id).map(\.session)
+    let event = try recordStored(id, TaskDone.event, TaskDone.data(summary: summary, sessions: sessions))
+    return TaskDone(t: event.t, summary: summary, sessions: sessions)
+  }
+
+  /// The `finish-task` request, which the chat's `finish_task` tool sends when its task is complete. Only the chat
+  /// sends it, as `caller` names it. It runs on the state queue.
+  func finishTask(_ args: JSON) throws -> JSON {
+    guard let caller = args["caller"]?.string, entries[caller]?.session.kind == .operatorChat else {
+      throw APIError("finish_task works only in the Operator chat")
+    }
+    guard let summary = OperatorChat.summary(args["summary"]?.string ?? "") else {
+      throw APIError("finish_task needs a summary of the task in one line")
+    }
+    return try JSON(encoding: recordTaskDone(caller, summary: summary))
+  }
+
+  /// Ends the chat's task after a turn that started a session, when no card is open and the model did not call
+  /// `finish_task` in the turn. `turnStarted` is the time that the turn started. sbd writes the summary from the
+  /// sessions that the turn started. It runs on the state queue.
+  func endTaskAfterTurn(_ id: String, turnStarted: Int64) {
+    guard let facts = entries[id]?.facts, !facts.promptOpen, (facts.taskDone?.t ?? 0) < turnStarted,
+      facts.spawned.contains(where: { (entries[$0]?.session.created ?? 0) >= turnStarted })
+    else { return }
+    logFailure("can't end the Operator chat's task") {
+      let started = try sessionsSinceClear(id).filter { $0.t >= turnStarted }
+      guard !started.isEmpty else { return }
+      try recordTaskDone(id, summary: OperatorChat.startedSummary(started.map(\.session.name)))
+    }
+  }
+
+  /// The `operator-clear` request, which starts a new task in the chat: a fresh conversation, now or once claude has
+  /// exited. Only the user sends it. It answers the chat's summary and whether the conversation is fresh yet. It runs
+  /// on the state queue.
+  func operatorClear(_ args: JSON) throws -> JSON {
+    try requireUser(args, "only you can start a new task in the Operator chat, from the Switchboard app")
+    guard let id = keptSessionID(.operatorChat) else {
+      throw APIError("there is no Operator chat yet. Open it with: sb operator")
+    }
+    let before = entries[id]?.session.claudeSessionId
+    try requestFreshConversation(id, now: nowMs())
+    let after = summary(id)
+    return ["session": try JSON(encoding: after), "cleared": .bool(after.claudeSessionId != before)]
+  }
+
+  /// The `operator-tasks` request: the chat's tasks, newest first, at most `limit` of them, each with the state of
+  /// its sessions now. It runs on the state queue.
+  func operatorTasks(_ args: JSON) throws -> JSON {
+    try JSON(encoding: recentTasks(limit: args["limit"]?.int ?? Int.max))
+  }
+
+  func recentTasks(limit: Int) throws -> [OperatorTask] {
+    guard limit > 0, let id = keptSessionID(.operatorChat, quiet: true) else { return [] }
+    return try store.events(session: id, kinds: [TaskDone.event], limit: limit, newest: true).reversed()
+      .compactMap(TaskDone.init).map { task in
+        OperatorTask(
+          t: task.t, summary: task.summary,
+          sessions: task.sessions.map { s in
+            let entry = entries[s.id]
+            return OperatorTask.Started(
+              id: s.id, name: entry?.session.name ?? s.name, state: entry.map { $0.facts.lastState ?? .notStarted })
+          })
+      }
+  }
+
+  /// Clears the chat's context when the user asked for it, or when its task has sat without a message for long
+  /// enough, as `OperatorChat.clearDue` decides. Nothing clears while `OperatorChat.clearBlocker` names a reason. A
+  /// terminal that shows the chat keeps its claude running for an automatic clear. It runs on the state queue.
+  func clearOperatorChatIfDue(now: Int64) {
+    guard let id = keptSessionID(.operatorChat, quiet: true), let e = entries[id] else { return }
+    if e.clearRequestTurns != nil { return continueRequestedReset(id, now: now) }
+    guard OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay) == nil,
+      let reason = OperatorChat.clearDue(e.facts, now: now, settings: operatorChatSettings)
+    else { return }
+    resetConversation(id, now: now, viewBlocks: true, reason: reason)
+  }
+
+  /// The digest that a new conversation of the chat starts with, as `OperatorChat.startText` writes it. It runs on
+  /// the state queue.
+  func operatorChatStartDigest(_ id: String, _ session: Session) -> String {
+    let all = summaries(for: RequestOrigin(site: session.siteKey)).filter { !$0.kind.runsInManagerFolder }
+    let settings = currentConfig ?? config
+    var digest = OperatorChat.StartDigest()
+    for s in all { digest.counts[s.state, default: 0] += 1 }
+    digest.inbox = all.count { $0.triage != nil }
+    do {
+      digest.tasks = try recentTasks(limit: operatorChatSettings.recentTasks)
+    } catch {
+      logLine("can't read the Operator chat's tasks for its start digest: \(error)")
+    }
+    var seen = Set<String>()
+    digest.repositories = all.sorted { ($0.created ?? 0) > ($1.created ?? 0) }
+      .compactMap { $0.repository ?? $0.gitlabProject }.filter { seen.insert($0).inserted }
+    let accounts = accountList()
+    let accountNames = Dictionary(accounts.map { ($0.folder, $0.name) }) { first, _ in first }
+    digest.projects = groups.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+      .map { .init(name: $0.name, account: $0.account.map { accountNames[$0] ?? $0 }) }
+    digest.accounts = accounts
+    digest.model = settings.model
+    digest.branchPrefix = settings.branchPrefix
+    digest.autoMode = settings.autoMode
+    return OperatorChat.startText(digest)
+  }
+
   static let operatorChatStays = "because it stays for your next request"
 
   static var operatorChatPauseRefusal: String {
