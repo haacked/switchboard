@@ -52,10 +52,12 @@ extension SessionFacts {
   /// Whether sbd already read `text` as the last main reply. It equals `lastReply` once the whitespace around each is
   /// trimmed, because a Stop keeps that whitespace and the transcript's text has none. When `lastReply` has no text,
   /// it equals `readReply` the same way: a Stop without text clears `lastReply`, and the transcript then still ends
-  /// at `readReply`. When `lastReply` has other text, the session wrote `text` after it. The reducer's `reconciled`
-  /// case writes no reply fact for text that sbd has read, and `Service.applyTail` records no event for it.
+  /// at `readReply`. When `lastReply` has other text, the session wrote `text` after it. Blank text is never a reply,
+  /// so it counts as read. The reducer's `reconciled` case writes no reply fact for text that sbd has read, and
+  /// `Service.applyTail` records no event for it.
   public func hasRead(_ text: String) -> Bool {
     func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    guard Self.nonBlank(text) != nil else { return true }
     let last = trimmed(lastReply ?? "")
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
   }

@@ -1377,6 +1377,27 @@ struct BeforeReread: CustomTestStringConvertible, Sendable {
     #expect(f.lastAsk?.value.reply == question)
   }
 
+  /// Blank text is never a reply, so reading it writes no reply fact whatever the last Stop carried and whether a
+  /// prompt waits for a reply.
+  @Test(arguments: ["", " ", " \n"])
+  func blankTextIsNoReply(_ text: String) {
+    let stops = EmptyStop.all.map { ($0.testDescription, $0.at(1)) } + [("text", stop(1, 1, "Done."))]
+    for (described, last) in stops {
+      for pending in [true, false] {
+        let row = "a Stop with \(described), \(pending ? "a prompt without a reply" : "no prompt")"
+        let start = facts(
+          [prompt("go", 0), last] + (pending ? [prompt("Wait for my confirmation.", 3), event("idle", 4)] : []))
+        var after = start
+        after.apply(reconciled(20, text))
+
+        #expect(start.hasRead(text), "\(row)")
+        #expect(after.lastReply == start.lastReply, "\(row)")
+        #expect(after.promptSinceReply == start.promptSinceReply, "\(row)")
+        #expect(after.lastAsk == start.lastAsk, "\(row)")
+      }
+    }
+  }
+
   /// Text that sbd has not read is written as the last reply, also while a turn runs.
   @Test(arguments: [true, false])
   func textThatSbdHasNotReadIsWritten(_ turnRuns: Bool) {
