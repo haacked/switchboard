@@ -86,6 +86,7 @@ private func chatSummary(
       [:],
       ["last_assistant_message": ""],
       ["last_assistant_message": .null],
+      ["last_assistant_message": " \n"],
     ] as [[String: JSON]])
   func aStopWithoutAMessageCountsNone(_ data: [String: JSON]) {
     let f = facts([event("Stop", 1, data)])

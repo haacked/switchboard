@@ -1398,6 +1398,17 @@ struct BeforeReread: CustomTestStringConvertible, Sendable {
     }
   }
 
+  /// A space before a combining mark shows a glyph, so the text is a reply.
+  @Test func aCombiningMarkAfterASpaceIsText() {
+    let glyph = " \u{20DD}"
+    var f = facts([prompt("go", 0), stop(1, 1, "Working."), prompt("Draw a circle.", 3), event("idle", 4)])
+    #expect(!f.hasRead(glyph))
+    f.apply(reconciled(20, glyph))
+
+    #expect(f.lastReply == glyph)
+    #expect(!f.promptSinceReply)
+  }
+
   /// Text that sbd has not read is written as the last reply, also while a turn runs.
   @Test(arguments: [true, false])
   func textThatSbdHasNotReadIsWritten(_ turnRuns: Bool) {

@@ -313,7 +313,7 @@ extension SessionFacts {
       // A subagent's event leaves the ask open. The main session's own end of the turn closes it, and a main Stop
       // files its reply.
       let reply = event.kind == "Stop" ? event.data["last_assistant_message"]?.string ?? "" : ""
-      endClarifying(reply: reply.isEmpty ? nil : reply, error: reply.isEmpty ? Self.unansweredAsk : nil)
+      endClarifying(reply: reply.isBlank ? nil : reply, error: reply.isBlank ? Self.unansweredAsk : nil)
     }
     switch event.kind {
     case "decisions_opened":

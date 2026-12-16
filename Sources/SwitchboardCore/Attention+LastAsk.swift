@@ -57,13 +57,13 @@ extension SessionFacts {
   /// `Service.applyTail` records no event for it.
   public func hasRead(_ text: String) -> Bool {
     func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
-    guard Self.nonBlank(text) != nil else { return true }
+    guard !text.isBlank else { return true }
     let last = trimmed(lastReply ?? "")
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
   }
 
   private static func nonBlank(_ text: String?) -> String? {
-    text?.contains { !$0.isWhitespace } == true ? text : nil
+    text.flatMap { $0.isBlank ? nil : $0 }
   }
 
   /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running
@@ -149,4 +149,10 @@ extension SessionFacts {
     let stopped = event.kind == "Stop"
     return Box(LastAsk(reply: reply, triage: stopped ? nil : triage?.value, stop: stopped ? event.id : lastStop))
   }
+}
+
+extension String {
+  /// Whether the text has nothing left once whitespace and newline scalars are trimmed. A Stop's, a transcript's,
+  /// or a rollout's blank reply is no reply.
+  var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

@@ -855,6 +855,22 @@ extension DecisionClarifyListTests {
     #expect(a.facts.decisionList?.stale == false)
   }
 
+  /// A Stop whose message is blank files no reply, so it closes the started ask with an error.
+  @Test(arguments: ["", " \n"])
+  func aBlankStopClosesTheStartedAskWithAnError(_ message: String) throws {
+    var a = try Asked(.needsYou)
+    a.send()
+    track(&a.facts, [promptEvent(8, t: 310, askMessage)])
+    try #require(a.facts.clarifying?.started == true)
+
+    track(
+      &a.facts, [Event(id: 9, session: "s1", t: 320, kind: "Stop", data: ["last_assistant_message": .string(message)])])
+
+    let exchange = try #require(a.facts.decisionList?.exchanges.first)
+    #expect(exchange.error == SessionFacts.unansweredAsk)
+    #expect(exchange.reply == nil)
+  }
+
   /// A subagent's end leaves the started ask open, so claude's exit closes it with an error.
   @Test func anExitAfterASubagentsEndClosesTheStartedAsk() throws {
     var a = try Asked(.needsYou)
