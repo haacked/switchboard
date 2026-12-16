@@ -88,13 +88,12 @@ extension Service {
     try eventsSinceConversationChanged(id, kinds: ["child"]).compactMap(taskSession)
   }
 
-  /// Records `task-done` on the chat with `summary` and the sessions that it started since its last clear. `atStop`
-  /// marks the event that sbd writes after a turn's Stop. It runs on the state queue.
+  /// Records `task-done` on the chat with `summary` and the sessions that it started since its last clear. It runs
+  /// on the state queue.
   @discardableResult
-  func recordTaskDone(_ id: String, summary: String, atStop: Bool = false) throws -> TaskDone {
+  func recordTaskDone(_ id: String, summary: String) throws -> TaskDone {
     let sessions = try sessionsSinceClear(id)
-    let data = TaskDone.data(summary: summary, sessions: sessions, atStop: atStop)
-    let event = try recordStored(id, TaskDone.event, data)
+    let event = try recordStored(id, TaskDone.event, TaskDone.data(summary: summary, sessions: sessions))
     return TaskDone(t: event.t, summary: summary, sessions: sessions)
   }
 
@@ -110,24 +109,26 @@ extension Service {
     return try JSON(encoding: recordTaskDone(caller, summary: summary))
   }
 
-  /// Ends the chat's task after a turn that started a session, when no card is open and the model did not call
-  /// `finish_task` in the turn. `stop` is the Stop of the Operator's own turn. The turn is the events after the
-  /// Operator's previous `Stop`, `StopFailure`, or `Interrupt`, or after the conversation last changed when that is
-  /// later. A subagent's Stop ends no turn. The `task-done` that sbd wrote after the previous Stop belongs to the
-  /// turn before it. sbd writes the summary from the sessions that the turn started. It reads the turn from the log,
-  /// because the facts forget when a turn started at a subagent's Stop, a task that the user's next message
-  /// reopened, and a session that left the chat. It runs on the state queue.
-  func endTaskAfterTurn(_ id: String, stop: Event) {
-    guard entries[id]?.facts.promptOpen == false else { return }
+  /// Writes the chat's `task-done` at the Stop of the Operator's own turn, when the chat started a session since
+  /// the Operator's latest prompt, the log holds no `task-done` since that prompt, and no card is open. The caller
+  /// passes no subagent's Stop. The latest prompt is the Operator's last `UserPromptSubmit` in the log since the
+  /// conversation last changed. A subagent's prompt does not count. sbd writes nothing when the log holds no such
+  /// prompt or the store refused the latest one. A session that started before the latest prompt gets no summary:
+  /// one that started between two turns, in a turn that the user interrupted, or before a prompt that the user
+  /// typed in the pane while the turn ran. A `task-done` since the prompt is the chat's `finish_task` or the summary
+  /// that sbd wrote at an earlier Stop, so sbd writes at most one summary for a prompt. The summary names the
+  /// sessions that started since the prompt. sbd reads the log, because the facts forget when a turn started at a
+  /// subagent's Stop, a task that the user's next message reopened, and a session that left the chat. It runs on
+  /// the state queue.
+  func endTaskAfterTurn(_ id: String) {
+    guard let e = entries[id], !e.facts.promptOpen, !e.promptUnstored else { return }
     logFailure("can't end the Operator chat's task") {
-      let turnEnds = ["Stop", "StopFailure", "Interrupt"]
-      let events = try eventsSinceConversationChanged(id, kinds: ["child", TaskDone.event] + turnEnds)
-      let previousEnd = events.lastIndex { turnEnds.contains($0.kind) && !$0.fromSubagent && $0.id != stop.id }
-      let turn = previousEnd.map { events[($0 + 1)...] } ?? events
+      let events = try eventsSinceConversationChanged(id, kinds: ["child", TaskDone.event, "UserPromptSubmit"])
+      guard let prompt = events.lastIndex(where: { $0.kind == "UserPromptSubmit" && !$0.fromSubagent }) else { return }
+      let turn = events[(prompt + 1)...]
       let started = turn.compactMap(taskSession)
-      let finished = turn.contains { $0.kind == TaskDone.event && !TaskDone.writtenAtStop($0) }
-      guard !started.isEmpty, !finished else { return }
-      try recordTaskDone(id, summary: OperatorChat.startedSummary(started.map(\.name)), atStop: true)
+      guard !started.isEmpty, !turn.contains(where: { $0.kind == TaskDone.event }) else { return }
+      try recordTaskDone(id, summary: OperatorChat.startedSummary(started.map(\.name)))
     }
   }
 

@@ -63,6 +63,9 @@ public final class Service {
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
     /// drops it.
     var clearRequest: ConversationMark?
+    /// Whether the store refused the session's latest prompt, so the log does not hold the start of its turn. A
+    /// restart of sbd drops it.
+    var promptUnstored = false
     /// The session's conversation now.
     var conversationMark: ConversationMark {
       ConversationMark(
@@ -1273,6 +1276,7 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
+      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -1294,7 +1298,7 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
-      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat { endTaskAfterTurn(id, stop: event) }
+      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat { endTaskAfterTurn(id) }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:

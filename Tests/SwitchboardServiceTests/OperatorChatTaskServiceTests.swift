@@ -93,11 +93,30 @@ extension Service {
     case subagentStop
     /// A tool call of the Operator's own. After a subagent's Stop, the fold starts the turn again at it.
     case toolCall
+    /// The prompt of a subagent, which starts no turn of the Operator's.
+    case subagentPrompt
+    /// A prompt that the user types in the pane while the turn runs. Claude sends its `UserPromptSubmit` at once
+    /// and ends the turn with one Stop.
+    case typedPrompt
+  }
+
+  enum TurnEnd: Sendable {
+    case stop
+    /// The user's Escape. Claude sends no hook for it, and sbd records `idle` once it sees that the turn ended.
+    case interrupt
+    /// A Stop whose insert the store refuses. The hook folds it and still runs.
+    case refusedStop
   }
 
   struct TurnRow: Sendable, CustomTestStringConvertible {
     let testDescription: String
-    var before: [Step] = []
+    /// The steps of an earlier turn, or nil for no earlier turn.
+    var before: [Step]? = nil
+    var beforeEnd: TurnEnd = .stop
+    /// What happens between the earlier turn's end and the turn's prompt.
+    var between: [Step] = []
+    /// Whether the store refuses the insert of the turn's prompt. The hook folds it and the turn still runs.
+    var promptRefused = false
     let turn: [Step]
     /// The summaries of the chat's `task-done` events after the turn's Stop.
     let summaries: [String]
@@ -150,6 +169,42 @@ extension Service {
     TurnRow(
       testDescription: "a session started in an earlier turn, then finish_task and a session started",
       before: [.child], turn: [.finishTask, .child], summaries: ["Started kid", "Custom"]),
+    TurnRow(
+      testDescription: "a session started in a turn that the user interrupted, then a question", before: [.child],
+      beforeEnd: .interrupt, turn: [], summaries: []),
+    TurnRow(
+      testDescription: "a session started between two turns, then a question", before: [], between: [.child],
+      turn: [], summaries: []),
+    TurnRow(
+      testDescription: "a session started in a turn whose Stop the store refused, then a question",
+      before: [.child], beforeEnd: .refusedStop, turn: [], summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started in a turn whose Stop the store refused, then a session started",
+      before: [.child], beforeEnd: .refusedStop, turn: [.child], summaries: ["Started kid", "Started kid"]),
+    TurnRow(
+      testDescription: "a session started between two turns, then a session started", before: [], between: [.child],
+      turn: [.child], summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started, then a subagent's prompt", turn: [.child, .subagentPrompt],
+      summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started, then a prompt typed in the pane", turn: [.child, .typedPrompt],
+      summaries: []),
+    TurnRow(
+      testDescription: "a prompt typed in the pane, then a session started", turn: [.typedPrompt, .child],
+      summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started in an interrupted turn, then a question whose prompt the store refused",
+      before: [.child], beforeEnd: .interrupt, promptRefused: true, turn: [], summaries: []),
+    TurnRow(
+      testDescription: "a session started in an earlier turn, then a session after a prompt that the store refused",
+      before: [.child], promptRefused: true, turn: [.child], summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started after a prompt that the store refused", promptRefused: true,
+      turn: [.child], summaries: []),
+    TurnRow(
+      testDescription: "finish_task between two turns, then a session started", before: [], between: [.finishTask],
+      turn: [.child], summaries: ["Custom", "Started kid"]),
   ]
 
   private func apply(_ step: Step, at seconds: Int64, to service: Service) throws {
@@ -174,23 +229,48 @@ extension Service {
       try service.chatHook("Stop", ["agent_id": "a1"])
     case .toolCall:
       try service.chatEvent("PreToolUse", at: seconds, ["tool_name": "Bash"])
+    case .subagentPrompt:
+      try service.chatEvent("UserPromptSubmit", at: seconds, ["prompt": "sub", "agent_id": "a1"])
+    case .typedPrompt:
+      try service.chatEvent("UserPromptSubmit", at: seconds, ["prompt": "more"])
     }
   }
 
-  /// sbd reads the `child` and `task-done` events since the Operator's own previous Stop, so a follow-up that
-  /// reopened the task, a session that left the chat, and a subagent's Stop change nothing. Each turn ends with the
+  private func end(_ end: TurnEnd, at seconds: Int64, of service: Service, _ home: Home) throws {
+    switch end {
+    case .stop: try service.chatHook("Stop")
+    case .interrupt: try service.chatEvent("idle", at: seconds)
+    case .refusedStop:
+      try refuseEvents("Stop", home)
+      try service.chatHook("Stop")
+      try sqlite(home, "DROP TRIGGER refuse_event;")
+      #expect(try service.store.events(session: chat, kinds: ["Stop"]).isEmpty)
+    }
+  }
+
+  /// sbd reads the `child` and `task-done` events since the Operator's own latest prompt, so a follow-up that
+  /// reopened the task, a session that left the chat, a subagent's Stop or prompt, a session of an earlier turn or
+  /// of the time between two turns, and an earlier Stop that the store lost change nothing. sbd writes nothing
+  /// after a prompt that the store lost. The turn ends with the
   /// `Stop` hook of the Operator's own turn, so each row has the facts and the events that a real turn's end leaves.
   @Test(arguments: turnRows) func sbdWritesATurnsSummaryExactlyWhenTheTurnStartedASessionAndEndedNoTask(
     _ row: TurnRow
   ) throws {
-    try withChat { service, _ in
+    try withChat { service, home in
       service.addSession(kid, name: "kid", at: turnStart + 10)
-      if !row.before.isEmpty {
+      if let before = row.before {
         try service.chatEvent("UserPromptSubmit", at: 40, ["prompt": "earlier"])
-        for (i, step) in row.before.enumerated() { try apply(step, at: 50 + Int64(i), to: service) }
-        try service.chatHook("Stop")
+        for (i, step) in before.enumerated() { try apply(step, at: 50 + Int64(i), to: service) }
+        try end(row.beforeEnd, at: 70, of: service, home)
       }
-      try service.chatEvent("UserPromptSubmit", at: turnStart, ["prompt": "go"])
+      for (i, step) in row.between.enumerated() { try apply(step, at: 80 + Int64(i), to: service) }
+      if row.promptRefused {
+        try refuseEvents("UserPromptSubmit", home)
+        try service.chatHook("UserPromptSubmit", ["prompt": "go"])
+        try sqlite(home, "DROP TRIGGER refuse_event;")
+      } else {
+        try service.chatEvent("UserPromptSubmit", at: turnStart, ["prompt": "go"])
+      }
       for (i, step) in row.turn.enumerated() { try apply(step, at: turnStart + 10 + Int64(i), to: service) }
 
       try service.chatHook("Stop")
@@ -393,9 +473,13 @@ extension Service {
 
   /// Makes the store refuse each event of `kind` and keep every other write.
   private func refuseEvents(_ kind: String, _ home: Home) throws {
-    let sql =
+    try sqlite(
+      home,
       "CREATE TRIGGER refuse_event BEFORE INSERT ON events WHEN NEW.kind = '\(kind)' "
-      + "BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        + "BEGIN SELECT RAISE(ABORT, 'refused'); END;")
+  }
+
+  private func sqlite(_ home: Home, _ sql: String) throws {
     let made = try runCommand("/usr/bin/sqlite3", [home.database, sql])
     try #require(made.status == 0, "sqlite3 failed: \(made.stderr)")
   }
