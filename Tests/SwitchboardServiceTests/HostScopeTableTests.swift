@@ -275,8 +275,6 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
   @Test(arguments: [
     // `manager-end` stops the conversation's claude, so a host's client could be inside the session it stops.
     Named("managerEndIsRefusedForTheReasonThatRmIs", ("manager-end", "rm")),
-    // `operator-clear` stops the Operator chat's claude. A host's client could run inside the session that it stops.
-    Named("operatorClearIsRefusedForTheReasonThatRmIs", ("operator-clear", "rm")),
     // #504 D15: Check now reads a thread with this Mac's Slack connector and spends this Mac's tokens.
     Named("waitCheckIsRefusedForTheReasonThatWaitApproveIs", ("wait-check", "wait-approve")),
     // `manager-hint` reads and dismisses a conversation's hint on this Mac, as `manager-ls` reads its conversations.

@@ -86,7 +86,7 @@ enum HostScope {
   /// own paths in `handleHostRequest`.
   static let refused: [String: String] = {
     var refused: [String: String] = [:]
-    for op in ["rm", "cleanup", "rm-done", "manager-end", "operator-clear"] { refused[op] = stops }
+    for op in ["rm", "cleanup", "rm-done", "manager-end"] { refused[op] = stops }
     for op in [
       "send-group", "send-pending", "group-ls", "group-add", "group-rm", "group-move", "group-note", "group-describe",
       "group-describe-approve", "group-link-add", "group-link-approve", "group-link-rm", "group-account",
@@ -139,6 +139,8 @@ enum HostScope {
       refused[op] = "the ArgoCD login runs on the Mac, in its browser"
     }
     refused["answer"] = "only you can answer a card, from the Switchboard app"
+    // A terminal on this Mac can't clear the chat either, so the refusal names the app.
+    refused["operator-clear"] = Service.operatorClearRefusal
     refused["profile"] = "only this Mac's user reads or changes the profile"
     return refused
   }()

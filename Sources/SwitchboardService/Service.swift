@@ -60,9 +60,14 @@ public final class Service {
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
     var hasMessageOnItsWay: Bool { !pending.isEmpty || inFlight != nil }
-    /// The session's `turnsSinceReset` when the user asked for a fresh conversation that waits for claude to exit.
-    /// A higher count means that a turn started since. A restart of sbd drops it.
-    var clearRequestTurns: Int?
+    /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
+    /// drops it.
+    var clearRequest: ConversationMark?
+    /// The session's conversation now.
+    var conversationMark: ConversationMark {
+      ConversationMark(
+        conversation: session.claudeSessionId, started: facts.conversationStarted, turns: facts.turnsSinceReset)
+    }
     /// The text of the last message that a draft in claude's prompt box
     /// held. The log names each held message once.
     var heldText: String?
@@ -172,6 +177,21 @@ public final class Service {
 
   /// How long a message counts as in flight without its UserPromptSubmit.
   static let inFlightMs: Int64 = 10_000
+
+  /// A session's conversation at one moment: its Claude session id, when sbd last saw it start fresh, and its turns
+  /// since.
+  struct ConversationMark: Equatable {
+    var conversation: String
+    var started: Int64?
+    var turns: Int
+
+    /// Whether `later` is this conversation with no turn started since. A `/clear` or a `/resume` in the pane gives
+    /// another conversation.
+    func stillHolds(at later: ConversationMark) -> Bool {
+      conversation == later.conversation && started == later.started && later.turns <= turns
+    }
+  }
+
   /// A message that sbd pasted or launched claude with, which claude has not confirmed.
   struct InFlight: Equatable {
     /// When sbd started the paste or the launch. A paste's callback finds its own message by it.
@@ -1264,7 +1284,7 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
-      if kind == "Stop", session.kind == .operatorChat, let started = before.turnStarted {
+      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat, let started = before.turnStarted {
         endTaskAfterTurn(id, turnStarted: started)
       }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
@@ -2149,9 +2169,7 @@ public final class Service {
     {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
       _ = try requireStartable(id)
-      // `resumeMark` names the conversation that the prompt goes to, so a pending clear takes effect first.
-      try applyRequestedResetBeforeLaunch(id)
-      let sent = try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
+      let sent = try recordLaunchSent(id, text, by: by, from: from, extra: extra)
       try startClaude(id, prompt: text, sent: sent, trigger: trigger)
       if runHere { armSkillBypass(id, text) }
       return SentMessage(delivery: .resumed, sent: sent)
@@ -2167,6 +2185,16 @@ public final class Service {
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
       return SentMessage(delivery: .queued, sent: sent)
     }
+  }
+
+  /// Stores the `sent` event of a message that launches claude with it. A pending clear takes effect first, because
+  /// `resumeMark` names the conversation that the prompt goes to. It throws, and stores no event, when the store
+  /// can't keep the fresh conversation. It runs on the state queue.
+  func recordLaunchSent(_ id: String, _ text: String, by: MessageAuthor, from: String?, extra: [String: JSON] = [:])
+    throws -> Event
+  {
+    try applyRequestedResetBeforeLaunch(id)
+    return try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
   }
 
   /// The conversation and the transcript's size before a launch with a prompt. `chat-log` uses them to find a loop

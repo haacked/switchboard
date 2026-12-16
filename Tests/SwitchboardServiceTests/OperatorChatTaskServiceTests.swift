@@ -24,10 +24,49 @@ private func withChat(_ body: (Service, Home) throws -> Void) throws {
 
 extension Service {
   /// Stores an event of the chat at `seconds` after `t0` and folds it into the chat's facts.
-  fileprivate func chatEvent(_ kind: String, at seconds: Int64, _ data: JSON = [:]) throws {
+  @discardableResult
+  fileprivate func chatEvent(_ kind: String, at seconds: Int64, _ data: JSON = [:]) throws -> Event {
     let event = try store.append(Event(session: chat, t: t0 + seconds * 1000, kind: kind, data: data))
     queue.sync { entries[chat]?.facts.apply(event) }
+    return event
   }
+
+  /// Sends the chat's hook `kind` with `fields` through `hook`, as claude's own hook arrives.
+  fileprivate func chatHook(_ kind: String, _ fields: [String: JSON] = [:]) throws {
+    let payload = fields.merging(["hook_event_name": .string(kind)]) { $1 }
+    _ = try queue.sync { try hook(["session": .string(chat), "payload": .object(payload)]) }
+  }
+
+  /// Waits for the context read that a `Stop` hook starts, and for what it queues.
+  fileprivate func settleContextReads() {
+    Service.contextReads.sync {}
+    queue.sync {}
+  }
+
+  /// Sends the chat's `SessionStart` for the Claude session id through `hook`, at `seconds` after `t0`. It carries a
+  /// host's stamp, as `ContextReadRaceTests` does, so the hook starts no skill scan of this Mac's account.
+  fileprivate func chatStart(_ source: String, conversation: String, at seconds: Int64) throws {
+    let t = t0 + seconds * 1000
+    let stamp = try #require(HostEventID(String(format: "%020lld", t) + "-\(seconds)-abcd"))
+    let payload: JSON = [
+      "hook_event_name": "SessionStart", "source": .string(source), "session_id": .string(conversation),
+    ]
+    let recorded = try queue.sync {
+      try hook(
+        ["session": .string(chat), "payload": payload], stamp: HostEventStamp(id: stamp, site: .host("mini"), t: t))
+    }
+    try #require(recorded != nil)
+  }
+
+  /// Makes the user's request for a fresh conversation wait, as it does while claude exits.
+  fileprivate func requestClear() {
+    queue.sync {
+      let mark = entries[chat]?.conversationMark
+      entries[chat]?.clearRequest = mark
+    }
+  }
+
+  fileprivate var chatConversation: String? { queue.sync { entries[chat]?.session.claudeSessionId } }
 
   /// Adds a session that started at `seconds` after `t0`.
   fileprivate func addSession(_ id: String, name: String, at seconds: Int64 = 0) {
@@ -46,7 +85,11 @@ extension Service {
   // MARK: The summary that sbd writes at a turn's end
 
   enum Step: Sendable {
-    case child, finishTask, followUp, unlink, remove, permission
+    case child, finishTask, followUp, unlink, remove
+    /// A question that the user deferred, whose card the turn's Stop keeps.
+    case deferredQuestion
+    /// The Stop of a subagent, which does not end the Operator's turn.
+    case subagentStop
   }
 
   struct TurnRow: Sendable, CustomTestStringConvertible {
@@ -72,7 +115,20 @@ extension Service {
     TurnRow(
       testDescription: "a session started and removed", turn: [.child, .remove], summaries: ["Started kid"]),
     TurnRow(testDescription: "a session started in an earlier turn", before: [.child], turn: [], summaries: []),
-    TurnRow(testDescription: "a session started and a prompt open", turn: [.child, .permission], summaries: []),
+    TurnRow(
+      testDescription: "a session started and a deferred question that the Stop keeps",
+      turn: [.child, .deferredQuestion], summaries: []),
+    // The fold ends the turn at every Stop, a subagent's too, so the Operator's own Stop no longer knows when the
+    // turn started and sbd writes no summary. `finish_task` still ends the task.
+    TurnRow(
+      testDescription: "a session started, then a subagent's Stop", turn: [.child, .subagentStop],
+      summaries: []),
+    TurnRow(
+      testDescription: "a session started and moved, a subagent's Stop, then finish_task",
+      turn: [.child, .unlink, .subagentStop, .finishTask], summaries: ["Custom"]),
+    TurnRow(
+      testDescription: "a session started, a subagent's Stop, then finish_task",
+      turn: [.child, .subagentStop, .finishTask], summaries: ["Custom"]),
     TurnRow(
       testDescription: "an earlier task's finish_task, then a session started", before: [.finishTask], turn: [.child],
       summaries: ["Custom", "Started kid"]),
@@ -94,14 +150,17 @@ extension Service {
         service.entries[kid] = nil
         service.removedNames[kid] = "kid"
       }
-    case .permission:
-      try service.chatEvent(
-        "Notification", at: seconds, ["notification_type": "permission_prompt", "message": "Allow?"])
+    case .deferredQuestion:
+      let asked = try service.chatEvent("PermissionRequest", at: seconds, ["tool_name": "AskUserQuestion"])
+      try service.chatEvent("deferred", at: seconds, ["card": .number(Double(asked.id))])
+    case .subagentStop:
+      try service.chatHook("Stop", ["agent_id": "a1"])
     }
   }
 
   /// sbd reads the turn's `child` and `task-done` events, so a follow-up that reopened the task and a session that
-  /// left the chat change nothing.
+  /// left the chat change nothing. The turn ends with the `Stop` hook of the Operator's own turn, so each row has
+  /// the facts that a real turn's end leaves.
   @Test(arguments: turnRows) func sbdWritesATurnsSummaryExactlyWhenTheTurnStartedASessionAndEndedNoTask(
     _ row: TurnRow
   ) throws {
@@ -111,9 +170,10 @@ extension Service {
       try service.chatEvent("UserPromptSubmit", at: turnStart, ["prompt": "go"])
       for (i, step) in row.turn.enumerated() { try apply(step, at: turnStart + 10 + Int64(i), to: service) }
 
-      service.queue.sync { service.endTaskAfterTurn(chat, turnStarted: t0 + turnStart * 1000) }
+      try service.chatHook("Stop")
 
       #expect(try service.taskSummaries() == row.summaries)
+      service.settleContextReads()
     }
   }
 
@@ -121,8 +181,10 @@ extension Service {
 
   enum Mark: Sendable {
     case child(String)
-    case reset
-    case start(String)
+    /// sbd's reset, which moves the chat to the Claude session id.
+    case reset(String)
+    /// A `SessionStart` with its source and the Claude session id that it names, or nil for an event without one.
+    case start(String, String?)
   }
 
   struct BoundaryRow: Sendable, CustomTestStringConvertible {
@@ -133,33 +195,67 @@ extension Service {
 
   static let boundaryRows: [BoundaryRow] = [
     BoundaryRow(testDescription: "no clear", marks: [.child("a")], sessions: ["a"]),
-    BoundaryRow(testDescription: "sbd's reset", marks: [.child("a"), .reset, .child("b")], sessions: ["b"]),
+    BoundaryRow(testDescription: "sbd's reset", marks: [.child("a"), .reset("c2"), .child("b")], sessions: ["b"]),
     BoundaryRow(
-      testDescription: "the user's /clear", marks: [.child("a"), .start("clear"), .child("b")], sessions: ["b"]),
+      testDescription: "the user's /clear",
+      marks: [.start("startup", "c1"), .child("a"), .start("clear", "c2"), .child("b")], sessions: ["b"]),
     BoundaryRow(
-      testDescription: "the user's /clear and no session since", marks: [.child("a"), .start("clear")], sessions: []),
+      testDescription: "the user's /clear and no session since",
+      marks: [.start("startup", "c1"), .child("a"), .start("clear", "c2")], sessions: []),
     BoundaryRow(
-      testDescription: "a /clear after a reset",
-      marks: [.child("a"), .reset, .child("b"), .start("clear"), .child("c")],
-      sessions: ["c"]),
-    BoundaryRow(
-      testDescription: "a reset after a /clear", marks: [.child("a"), .start("clear"), .child("b"), .reset],
+      testDescription: "a /clear that names no Claude session id", marks: [.child("a"), .start("clear", nil)],
       sessions: []),
     BoundaryRow(
-      testDescription: "a start", marks: [.child("a"), .start("startup"), .child("b")], sessions: ["a", "b"]),
-    BoundaryRow(testDescription: "a resume", marks: [.child("a"), .start("resume")], sessions: ["a"]),
-    BoundaryRow(testDescription: "a compaction", marks: [.child("a"), .start("compact")], sessions: ["a"]),
+      testDescription: "a /clear after a reset",
+      marks: [.child("a"), .reset("c2"), .start("startup", "c2"), .child("b"), .start("clear", "c3"), .child("c")],
+      sessions: ["c"]),
+    BoundaryRow(
+      testDescription: "a reset after a /clear",
+      marks: [.start("startup", "c1"), .child("a"), .start("clear", "c2"), .child("b"), .reset("c3")],
+      sessions: []),
+    BoundaryRow(
+      testDescription: "the chat's first start", marks: [.child("a"), .start("startup", "c1"), .child("b")],
+      sessions: ["a", "b"]),
+    BoundaryRow(
+      testDescription: "a resume of the same conversation",
+      marks: [.start("startup", "c1"), .child("a"), .start("resume", "c1")], sessions: ["a"]),
+    BoundaryRow(
+      testDescription: "a compaction", marks: [.start("startup", "c1"), .child("a"), .start("compact", "c1")],
+      sessions: ["a"]),
+    BoundaryRow(
+      testDescription: "a start that names no Claude session id",
+      marks: [.start("startup", "c1"), .child("a"), .start("resume", nil)], sessions: ["a"]),
+    BoundaryRow(
+      testDescription: "the start after a reset, then a resume of it",
+      marks: [.child("a"), .reset("c2"), .start("startup", "c2"), .child("b"), .start("resume", "c2")],
+      sessions: ["b"]),
+    BoundaryRow(
+      testDescription: "the user's /resume into another conversation",
+      marks: [.start("startup", "c1"), .child("a"), .start("resume", "c0")], sessions: []),
+    BoundaryRow(
+      testDescription: "a /clear, a session, then a /resume back into the first conversation",
+      marks: [.start("startup", "c1"), .start("clear", "c2"), .child("kid"), .start("resume", "c1")], sessions: []),
+    BoundaryRow(
+      testDescription: "a /resume into another conversation, then a session",
+      marks: [.start("startup", "c1"), .child("a"), .start("resume", "c0"), .child("b")], sessions: ["b"]),
+    BoundaryRow(
+      testDescription: "a /resume into another conversation after a reset",
+      marks: [.child("a"), .reset("c2"), .child("b"), .start("resume", "c1")], sessions: []),
   ]
 
-  /// A task's sessions are those of the chat's current conversation, which sbd's reset and the user's `/clear` both
-  /// start.
+  /// A task's sessions are those since the chat's Claude conversation last changed: sbd's reset, the user's `/clear`,
+  /// and the user's `/resume` into another conversation each change it.
   @Test(arguments: boundaryRows) func aTaskListsTheSessionsOfTheCurrentConversation(_ row: BoundaryRow) throws {
     try withChat { service, _ in
       for (i, mark) in row.marks.enumerated() {
         switch mark {
         case .child(let id): try service.chatEvent("child", at: Int64(i), ["child": .string(id)])
-        case .reset: try service.chatEvent(ConversationReset.event, at: Int64(i), ["from": "x", "to": "y", "turns": 1])
-        case .start(let source): try service.chatEvent("SessionStart", at: Int64(i), ["source": .string(source)])
+        case .reset(let to):
+          try service.chatEvent(ConversationReset.event, at: Int64(i), ["from": "x", "to": .string(to), "turns": 1])
+        case .start(let source, let conversation):
+          var data: [String: JSON] = ["source": .string(source)]
+          if let conversation { data["session_id"] = .string(conversation) }
+          try service.chatEvent("SessionStart", at: Int64(i), .object(data))
         }
       }
 
@@ -244,39 +340,56 @@ extension Service {
   enum Clearer: String, Sendable, CaseIterable {
     /// The user's `operator-clear` request on a stopped claude.
     case request
-    /// The user's message that launches claude while the request waits.
+    /// The user's message that launches claude with its text while the request waits.
     case message
+    /// The user's message that launches claude without a prompt while the request waits, as a message with an image
+    /// does. The live cap is full here, so the launch queues and the test starts no claude.
+    case promptlessMessage
+    /// The user's open of the stopped chat while the request waits, with the live cap full.
+    case open
     /// A launch that answers no request, such as a queued start, while the request waits.
     case queuedStart
     /// The tick while the user's request waits.
     case tick
+
+    /// Whether a request of the user's waits for the answer, so a failed clear fails that request.
+    var answersTheUser: Bool { [.request, .message, .promptlessMessage, .open].contains(self) }
+    /// Whether the clear still waits after the store refused it.
+    var keepsARefusedRequest: Bool { [.message, .promptlessMessage, .open, .tick].contains(self) }
+    var sendsAMessage: Bool { [.message, .promptlessMessage].contains(self) }
   }
 
-  /// Makes the store refuse each `conversation-reset` and keep every other write.
-  private func refuseResets(_ home: Home) throws {
+  /// Makes the store refuse each event of `kind` and keep every other write.
+  private func refuseEvents(_ kind: String, _ home: Home) throws {
     let sql =
-      "CREATE TRIGGER refuse_reset BEFORE INSERT ON events WHEN NEW.kind = '\(ConversationReset.event)' "
+      "CREATE TRIGGER refuse_event BEFORE INSERT ON events WHEN NEW.kind = '\(kind)' "
       + "BEGIN SELECT RAISE(ABORT, 'refused'); END;"
     let made = try runCommand("/usr/bin/sqlite3", [home.database, sql])
     try #require(made.status == 0, "sqlite3 failed: \(made.stderr)")
   }
 
-  /// A clear either stores the new conversation or leaves the old one. The request and the user's message report the
-  /// store's error, so no caller takes a failed clear for a fresh conversation. The tick logs it and tries again. A
-  /// launch that answers no request logs it and drops the request, so the launch delivers the messages that wait.
+  /// A clear either stores the new conversation or leaves the old one. A request of the user's that clears or
+  /// launches reports the store's error and stores no message, so no caller takes a failed clear for a fresh
+  /// conversation. The tick logs it and tries again. A launch that answers no request logs it and drops the request,
+  /// so the launch delivers the messages that wait. A message that launches claude with its text names the fresh
+  /// conversation in its `sent` event.
   @Test(arguments: Clearer.allCases, [false, true])
   func aClearStoresTheNewConversationOrReportsTheStoresError(_ clearer: Clearer, _ storeFails: Bool) throws {
     try withChat { service, home in
-      if storeFails { try refuseResets(home) }
-      let old = try #require(service.queue.sync { service.entries[chat]?.session.claudeSessionId })
+      if storeFails { try refuseEvents(ConversationReset.event, home) }
+      let old = try #require(service.chatConversation)
+      if clearer != .request { service.requestClear() }
+      let request = service.queue.sync { service.entries[chat]?.clearRequest }
       var thrown: String?
 
       service.queue.sync {
-        if clearer != .request { service.entries[chat]?.clearRequestTurns = 0 }
+        service.liveCap = 0
         do {
           switch clearer {
           case .request: try service.requestFreshConversation(chat, now: nowMs())
-          case .message: try service.applyRequestedResetBeforeLaunch(chat)
+          case .message: _ = try service.recordLaunchSent(chat, "hello", by: .you, from: nil)
+          case .promptlessMessage: _ = try service.deliver(chat, "hello", by: .you, trigger: .send)
+          case .open: try service.launch(chat, prompt: nil, trigger: .open)
           case .queuedStart: service.applyRequestedResetOrDrop(chat)
           case .tick: service.clearOperatorChatIfDue(now: nowMs())
           }
@@ -287,32 +400,132 @@ extension Service {
 
       let after = try #require(service.queue.sync { service.entries[chat] })
       let stored = try service.store.events(session: chat, kinds: [ConversationReset.event])
+      let sent = try service.store.events(session: chat, kinds: ["sent"])
       #expect((after.session.claudeSessionId == old) == storeFails)
       #expect(stored.map { $0.data["reason"]?.string } == (storeFails ? [] : ["user"]))
-      #expect((thrown != nil) == (storeFails && [.request, .message].contains(clearer)), "\(thrown ?? "no error")")
-      #expect(after.clearRequestTurns == (storeFails && [.message, .tick].contains(clearer) ? 0 : nil))
+      #expect((thrown != nil) == (storeFails && clearer.answersTheUser), "\(thrown ?? "no error")")
+      #expect(after.clearRequest == (storeFails && clearer.keepsARefusedRequest ? request : nil))
+      #expect(sent.count == (clearer.sendsAMessage && !storeFails ? 1 : 0))
+      if clearer == .message, !storeFails {
+        #expect(sent.first?.data["conversation"]?.string == after.session.claudeSessionId)
+        #expect(sent.first?.data["transcript_bytes"]?.int == 0)
+      }
       if storeFails {
         #expect(try service.store.sessions().first { $0.id == chat }?.claudeSessionId == old)
       }
     }
   }
 
+  // MARK: A clear that waits while the conversation changes
+
+  enum Change: Sendable {
+    /// A turn of the conversation: the prompt and its Stop.
+    case turn
+    /// The user's `/clear` in the pane, which starts the Claude session id.
+    case nativeClear(String)
+    /// The user's `/resume` in the pane into the Claude session id.
+    case nativeResume(String)
+    /// A `SessionStart` of the chat's own conversation, as a relaunch sends.
+    case restart
+  }
+
+  struct PendingRow: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    /// What happens between the user's request and the tick that finds claude stopped.
+    let changes: [Change]
+    /// Whether the tick clears the conversation.
+    let clears: Bool
+  }
+
+  static let pendingRows: [PendingRow] = [
+    PendingRow(testDescription: "nothing", changes: [], clears: true),
+    PendingRow(testDescription: "a start of the same conversation", changes: [.restart], clears: true),
+    PendingRow(testDescription: "a turn", changes: [.turn], clears: false),
+    PendingRow(testDescription: "the user's /clear", changes: [.nativeClear("n1")], clears: false),
+    PendingRow(testDescription: "the user's /clear, then a turn", changes: [.nativeClear("n1"), .turn], clears: false),
+    PendingRow(
+      testDescription: "the user's /resume into another conversation", changes: [.nativeResume("n1")], clears: false),
+    PendingRow(
+      testDescription: "the user's /resume into another conversation and back",
+      changes: [.nativeResume("n1"), .nativeResume("c-\(chat)")], clears: true),
+  ]
+
+  /// The user's clear names the conversation as it was at the request. A turn there, the user's `/clear`, and the
+  /// user's `/resume` into another conversation each end the request, so the tick keeps the conversation that the
+  /// pane shows. The request was made after five turns, so a turn count that starts again stays under it.
+  @Test(arguments: pendingRows) func aWaitingClearLapsesWhenTheConversationChanges(_ row: PendingRow) throws {
+    try withChat { service, _ in
+      var seconds: Int64 = 0
+      func turn() throws {
+        try service.chatEvent("UserPromptSubmit", at: seconds + 1, ["prompt": "go"])
+        try service.chatEvent("Stop", at: seconds + 2)
+        seconds += 2
+      }
+      func start(_ source: String, _ conversation: String) throws {
+        seconds += 1
+        try service.chatStart(source, conversation: conversation, at: seconds)
+      }
+      try start("startup", "c-\(chat)")
+      for _ in 0..<5 { try turn() }
+      service.requestClear()
+
+      for change in row.changes {
+        switch change {
+        case .turn: try turn()
+        case .nativeClear(let id): try start("clear", id)
+        case .nativeResume(let id): try start("resume", id)
+        case .restart: try start("resume", "c-\(chat)")
+        }
+      }
+      let shown = try #require(service.chatConversation)
+      // One second on, neither the idle limit nor the stale limit has passed, so only the user's request can clear.
+      let now = t0 + (seconds + 1) * 1000
+      service.queue.sync { service.clearOperatorChatIfDue(now: now) }
+
+      let resets = try service.store.events(session: chat, kinds: [ConversationReset.event])
+      #expect(resets.count == (row.clears ? 1 : 0))
+      #expect((service.chatConversation == shown) == !row.clears)
+      #expect(service.queue.sync { service.entries[chat]?.clearRequest } == nil)
+    }
+  }
+
   // MARK: Who can clear
 
+  enum ClearSender: Sendable, CaseIterable {
+    case app, unverified, host
+  }
+
   /// sbd takes the clear only from the app or its own code. Every other client, a terminal included, reaches sbd
-  /// with the fields that `attributed` sets on an unverified request, so sbd refuses it and keeps the conversation.
-  @Test(arguments: [false, true])
-  func onlyTheAppClearsTheChat(_ unverified: Bool) throws {
+  /// with the fields that `attributed` sets on an unverified request, and a host's client reaches `HostScope`. sbd
+  /// refuses both and keeps the conversation. Each refusal names the app, which is the one place that clears, and
+  /// no terminal command, because a terminal on this Mac gets the same refusal.
+  @Test(arguments: ClearSender.allCases)
+  func onlyTheAppClearsTheChat(_ sender: ClearSender) throws {
     try withChat { service, _ in
-      let old = try #require(service.queue.sync { service.entries[chat]?.session.claudeSessionId })
+      let old = try #require(service.chatConversation)
       let request = Request(op: "operator-clear", args: [:])
-      let sent = unverified ? try service.attributed(request, by: .unverified) : request
 
-      let answer = service.handle(sent)
+      let refusal: String?
+      switch sender {
+      case .app: refusal = service.handle(request).error
+      case .unverified: refusal = service.handle(try service.attributed(request, by: .unverified)).error
+      case .host:
+        let error = #expect(throws: APIError.self) {
+          try HostScope.authorize(request, site: .host("mini"), sessions: [])
+        }
+        refusal = error?.description
+      }
 
-      let after = try #require(service.queue.sync { service.entries[chat]?.session.claudeSessionId })
-      #expect((answer.error == Service.operatorClearRefusal) == unverified, "\(String(describing: answer.error))")
-      #expect((after == old) == unverified)
+      #expect((service.chatConversation == old) == (sender != .app))
+      guard sender != .app else {
+        #expect(refusal == nil)
+        return
+      }
+      let text = try #require(refusal)
+      #expect(text.hasSuffix("only you can start a new task in the Operator chat, from the Switchboard app"), "\(text)")
+      for advice in ["sb operator clear", "terminal", "outside Claude Code", "this Mac", "Run it"] {
+        #expect(!text.localizedCaseInsensitiveContains(advice), "\(text)")
+      }
     }
   }
 }

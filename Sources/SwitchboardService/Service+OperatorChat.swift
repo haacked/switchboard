@@ -51,15 +51,29 @@ extension Service {
 
   // MARK: Tasks
 
-  /// The sessions that the chat started in its current conversation, oldest first. The conversation started at the
-  /// chat's last `conversation-reset` or at the user's last `/clear` in the pane, whichever is later. A removed
-  /// session keeps its name. It runs on the state queue.
+  /// The sessions that the chat started since its Claude conversation last changed, oldest first. The conversation
+  /// changes at a `conversation-reset`, at the user's `/clear` in the pane, and at a `SessionStart` that names another
+  /// Claude session id than the one before it, as a `/resume` in the pane does. A removed session keeps its name. It
+  /// runs on the state queue.
   func sessionsSinceClear(_ id: String) throws -> [(t: Int64, session: TaskSession)] {
     let events = try store.events(session: id, kinds: ["child", ConversationReset.event, "SessionStart"])
-    let lastClear = events.lastIndex {
-      $0.kind == ConversationReset.event || ($0.kind == "SessionStart" && $0.data["source"]?.string == "clear")
+    var conversation: String?
+    var first = 0
+    for (index, event) in events.enumerated() {
+      switch event.kind {
+      case ConversationReset.event:
+        first = index + 1
+        conversation = event.data["to"]?.string
+      case "SessionStart":
+        let started = event.data["session_id"]?.string
+        let moved = started != nil && conversation != nil && started != conversation
+        if moved || event.data["source"]?.string == "clear" { first = index + 1 }
+        conversation = started ?? conversation
+      default:
+        break
+      }
     }
-    return events[(lastClear.map { $0 + 1 } ?? 0)...].compactMap { event in
+    return events[first...].compactMap { event in
       guard event.kind == "child", let child = event.data["child"]?.string else { return nil }
       return (event.t, TaskSession(id: child, name: entries[child]?.session.name ?? removedNames[child] ?? child))
     }
@@ -149,7 +163,7 @@ extension Service {
   func clearOperatorChatIfDue(now: Int64) {
     guard let id = keptSessionID(.operatorChat, quiet: true), let e = entries[id] else { return }
     logFailure("can't start a fresh conversation for \(id)") {
-      if e.clearRequestTurns != nil { return try continueRequestedReset(id, now: now) }
+      if e.clearRequest != nil { return try continueRequestedReset(id, now: now) }
       guard OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay) == nil,
         let reason = OperatorChat.clearDue(e.facts, now: now, settings: operatorChatSettings)
       else { return }

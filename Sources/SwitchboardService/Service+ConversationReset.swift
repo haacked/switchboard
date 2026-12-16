@@ -54,7 +54,7 @@ extension Service {
 
   /// Gives the stopped session `id` a new Claude session id and records `conversation-reset`. The new id and the event
   /// that keeps the old id owned are stored together, or neither changes and it throws the store's error. It clears
-  /// the session's `clearRequestTurns`. It runs on the state queue.
+  /// the session's `clearRequest`. It runs on the state queue.
   private func newConversation(_ id: String, reason: OperatorChat.ClearReason?) throws {
     guard let e = entries[id] else { return }
     var session = e.session
@@ -72,7 +72,7 @@ extension Service {
       throw error
     }
     entries[id]?.session = session
-    entries[id]?.clearRequestTurns = nil
+    entries[id]?.clearRequest = nil
   }
 
   /// Starts a fresh conversation for the session `id` because the user asked, now when claude is stopped and once it
@@ -86,11 +86,11 @@ extension Service {
     {
       throw APIError("can't start a new task while \(blocker)")
     }
-    entries[id]?.clearRequestTurns = e.facts.turnsSinceReset
+    entries[id]?.clearRequest = e.conversationMark
     do {
       try continueRequestedReset(id, now: now)
     } catch {
-      entries[id]?.clearRequestTurns = nil
+      entries[id]?.clearRequest = nil
       throw APIError("can't start a new task: \(error)")
     }
   }
@@ -123,16 +123,19 @@ extension Service {
     let applied = logFailure("dropped the fresh conversation that the user asked for in \(id)") {
       try applyRequestedResetBeforeLaunch(id)
     }
-    if !applied { entries[id]?.clearRequestTurns = nil }
+    if !applied { entries[id]?.clearRequest = nil }
   }
 
-  /// Whether the user's request for a fresh conversation still holds. A turn that started after the request ran in
-  /// the current conversation, so the request lapses and the conversation stays. It runs on the state queue.
+  /// Whether the user's request for a fresh conversation still holds. The request names the conversation as it was.
+  /// A turn that started since ran in that conversation, and a `/clear` or a `/resume` in the pane left it, so the
+  /// request lapses and the current conversation stays. It runs on the state queue.
   private func clearRequested(_ id: String) -> Bool {
-    guard let turns = entries[id]?.clearRequestTurns else { return false }
-    guard (entries[id]?.facts.turnsSinceReset ?? 0) <= turns else {
-      entries[id]?.clearRequestTurns = nil
-      logLine("dropped the fresh conversation that the user asked for in \(id), because a turn started there since")
+    guard let e = entries[id], let request = e.clearRequest else { return false }
+    guard request.stillHolds(at: e.conversationMark) else {
+      entries[id]?.clearRequest = nil
+      logLine(
+        "dropped the fresh conversation that the user asked for in \(id), because a turn started there since or "
+          + "the pane moved to another conversation")
       return false
     }
     return true
