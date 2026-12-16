@@ -210,6 +210,15 @@ let proseQuestion = "I compared both.\n\nWhich database should I use, Postgres o
     #expect(item(f)?.kind == .approval)
   }
 
+  /// A Stop whose message is only whitespace still asks for a summary, as `InboxAudit` expects.
+  @Test func aWhitespaceReplyNeedsASummary() {
+    let f = facts([
+      event("UserPromptSubmit", 0, ["prompt": "go"]),
+      Event(id: 2, session: "s1", t: 1, kind: "Stop", data: ["last_assistant_message": " \n"]),
+    ])
+    #expect(Triage.needsSummary(f, Attention.evaluate(session(), f, now: 5)))
+  }
+
   @Test func aTurnInTheInboxNeedsASummaryWhateverDecidesItsState() {
     let ended = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(2, 1, proseQuestion)])
     let verdict = Attention.evaluate(session(), ended, now: 5)

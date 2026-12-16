@@ -677,6 +677,22 @@ extension DecisionClarifyListTests {
     #expect(a.facts.clarifying == nil)
   }
 
+  /// A Stop whose message is only whitespace files that message as the reply.
+  @Test func aWhitespaceStopFilesItsMessage() throws {
+    var a = try Asked(.needsYou)
+    a.send()
+    track(
+      &a.facts,
+      [
+        promptEvent(8, t: 310, askMessage),
+        Event(id: 9, session: "s1", t: 320, kind: "Stop", data: ["last_assistant_message": " \n"]),
+      ])
+
+    let exchange = try #require(a.facts.decisionList?.exchanges.first)
+    #expect(exchange.reply == " \n")
+    #expect(exchange.error == nil)
+  }
+
   /// Only one ask is pending at a time, so a second one records nothing.
   @Test func anAskWhileAnotherIsPendingRecordsNothing() throws {
     var a = try Asked(.needsYou)
