@@ -256,6 +256,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The first ask about a decision of the open list, while that list is open and fresh. `Attention.rules`
   /// returns its verdict and `Triage.liveItem` its item, so the clarifying turns change neither.
   public var heldAsk: Box<DecisionAsk>?
+  /// The newest reply that asked something, which `applyLastAsk` tracks. `keptAsk`, `openAsk`, and `askReply` read it.
+  public var lastAsk: Box<LastAsk>?
+  /// The newest main reply with text that sbd has read, which `applyLastAsk` tracks. A Stop without text leaves it.
+  /// `mainReply` and the reducer's `reconciled` case read it through `hasRead`, which tells that a `reconciled` event
+  /// carries it again.
+  public var readReply: String?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
   /// The `GroupContext.fingerprint` of the group context that the session last heard, from its launch or from a
@@ -347,6 +353,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
+    let reply = mainReply(event)
     // Only an acknowledgment needs the snapshot. Startup replay applies every event, so most events skip it.
     let promptsBefore = acknowledgment == nil ? nil : openPrompts
     let snoozeBefore = snooze?.isActive(at: event.t) == true ? SnoozeTriggers(self) : nil
@@ -419,10 +426,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if !SlashCommand.isBuiltIn(prompt: d["text"]?.string ?? "") { promptOnItsWaySince = event.t }
     case "requeued", "rollout-turn-ended":
       promptOnItsWaySince = nil
-    case "UserPromptSubmit":
+    case "UserPromptSubmit" where !fromSubagent:
       promptOnItsWaySince = nil
       if userPrompt { prompts += 1 }
-      if !fromSubagent { turnsSinceReset += 1 }
+      turnsSinceReset += 1
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
       startTurn(event.t)
@@ -466,14 +473,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
           openPermission = ToolCall(
             tool: Attention.notificationPromptTool, summary: d["message"]?.string ?? "a prompt", since: event.t)
         }
-      case "idle_prompt":
+      case "idle_prompt" where !fromSubagent:
         // Claude Code reports the idle prompt 60 s after a Stop. It sends none
         // after Escape.
         endTurn()
       default:
         break
       }
-    case "Stop":
+    // A subagent's Stop carries the subagent's text, and the main session's turn still runs.
+    case "Stop" where !fromSubagent:
       endTurn()
       jobsEndedAt = nil
       lastReply = d["last_assistant_message"]?.string
@@ -495,7 +503,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if openPermission?.tool == Attention.notificationPromptTool {
         openPermission = nil
       }
-    case "StopFailure", "idle", "Interrupt":
+    case "StopFailure" where !fromSubagent, "idle", "Interrupt":
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
@@ -520,7 +528,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       box = BoxFact(d).map(Box.init)
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
-      if let reply = d["lastReply"]?.string, reply != lastReply {
+      if let reply = d["lastReply"]?.string, !hasRead(reply) {
         lastReply = reply
         promptSinceReply = false
         userPromptSinceReply = nil
@@ -575,6 +583,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
+    applyLastAsk(event, reply: reply, turnEnded: turnWasRunning && !turnRunning, userPrompt: userPrompt)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
@@ -919,7 +928,7 @@ public enum Attention {
     _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?, requestedMs: Int64
   ) -> Verdict {
     holds(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs).lazy.compactMap(\.verdict).first
-      ?? replyVerdict(facts.lastReply ?? "")
+      ?? replyVerdict(facts.askReply ?? "")
   }
 
   /// Needs you for a claude that exited at the trust dialog or refused a resume for Code Mode.

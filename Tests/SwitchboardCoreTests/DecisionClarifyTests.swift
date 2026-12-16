@@ -677,6 +677,22 @@ extension DecisionClarifyListTests {
     #expect(a.facts.clarifying == nil)
   }
 
+  /// A Stop whose message is only whitespace files that message as the reply.
+  @Test func aWhitespaceStopFilesItsMessage() throws {
+    var a = try Asked(.needsYou)
+    a.send()
+    track(
+      &a.facts,
+      [
+        promptEvent(8, t: 310, askMessage),
+        Event(id: 9, session: "s1", t: 320, kind: "Stop", data: ["last_assistant_message": " \n"]),
+      ])
+
+    let exchange = try #require(a.facts.decisionList?.exchanges.first)
+    #expect(exchange.reply == " \n")
+    #expect(exchange.error == nil)
+  }
+
   /// Only one ask is pending at a time, so a second one records nothing.
   @Test func anAskWhileAnotherIsPendingRecordsNothing() throws {
     var a = try Asked(.needsYou)
@@ -811,7 +827,7 @@ extension DecisionClarifyListTests {
     #expect(a.facts.decisionList?.exchanges.first?.pending == true)
   }
 
-  /// A main Stop after a subagent's Stop still files the reply, although the subagent's Stop ended the turn.
+  /// A main Stop after a subagent's Stop still files the reply.
   @Test func aMainStopAfterASubagentStopFilesTheReply() throws {
     var a = try Asked(.needsYou)
     a.send()
@@ -832,10 +848,10 @@ extension DecisionClarifyListTests {
     #expect(a.facts.clarifying == nil)
   }
 
-  /// A subagent's end clears `turnRunning`, so the main session's later end of the turn ends no turn. It still
-  /// closes the started ask with an error.
+  /// A subagent's end leaves the turn running, and the main session's later end of the turn closes the started ask
+  /// with an error.
   @Test(arguments: ["Stop", "StopFailure"], [TurnEnd.stopFailure, .idlePrompt, .idle])
-  func aMainEndAfterASubagentEndedTheTurnClosesTheStartedAsk(_ subagentKind: String, _ end: TurnEnd) throws {
+  func aMainEndAfterASubagentsEndClosesTheStartedAsk(_ subagentKind: String, _ end: TurnEnd) throws {
     var a = try Asked(.needsYou)
     a.send()
     let subagentEnd = Event(
@@ -843,7 +859,7 @@ extension DecisionClarifyListTests {
       data: ["last_assistant_message": "a subagent's answer", "agent_id": "sub-1"])
     track(&a.facts, [promptEvent(8, t: 310, askMessage), subagentEnd])
     try #require(a.facts.clarifying?.started == true)
-    try #require(!a.facts.turnRunning)
+    try #require(a.facts.turnRunning)
 
     track(&a.facts, [end.event(10, t: 320)])
 
@@ -855,15 +871,15 @@ extension DecisionClarifyListTests {
     #expect(a.facts.decisionList?.stale == false)
   }
 
-  /// A subagent's end of the turn leaves the started ask open, so claude's exit closes it with an error.
-  @Test func anExitAfterASubagentEndedTheTurnClosesTheStartedAsk() throws {
+  /// A subagent's end leaves the started ask open, so claude's exit closes it with an error.
+  @Test func anExitAfterASubagentsEndClosesTheStartedAsk() throws {
     var a = try Asked(.needsYou)
     a.send()
     var subagentEnd = TurnEnd.stopFailure.event(9, t: 315)
     subagentEnd.data = .object((subagentEnd.data.object ?? [:]).merging(["agent_id": "sub-1"]) { $1 })
     track(&a.facts, [promptEvent(8, t: 310, askMessage), subagentEnd])
     try #require(a.facts.clarifying?.started == true)
-    try #require(!a.facts.turnRunning)
+    try #require(a.facts.turnRunning)
 
     track(&a.facts, [TurnEnd.exited.event(10, t: 320)])
 

@@ -136,7 +136,7 @@ extension Attention {
       return "waiting for GitHub to read the PR"
     }
     if let ended = request.ended {
-      if classify(facts.lastReply ?? "").isQuestion { return released("it asked a question") }
+      if classify(facts.askReply ?? "").isQuestion { return released("it asked a question") }
       let idle = !facts.jobsRunning(now: now) && !facts.subagentsRunning(now: now)
       if let since = request.stalled ?? (idle ? ended : nil), now >= since + request.readMs {
         return released("the session stopped without doing it")

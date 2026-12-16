@@ -25,6 +25,10 @@
 #                    job's process exits. With held, the report also waits
 #                    until $SB_HOME/report exists. The job's pid goes to
 #                    $SB_HOME/job.pid
+#   background <n> held ask
+#                    starts the job as background held does, but the turn
+#                    that starts it asks a question, and the turn that
+#                    reports it replies "The job finished."
 #   background <n> free
 #                    starts the job as background does, but reports it from
 #                    a subshell, so the stub reads the next prompt while the
@@ -1240,7 +1244,7 @@ questions='{"questions":[
    "options":[{"label":"red"},{"label":"blue"},{"label":"green"}]}]}'
 
 turn() {
-  local p=$1 step=turn reply cmd='' marker='' before='' n job held free=''
+  local p=$1 step=turn reply cmd='' marker='' before='' n job held free='' report=''
   case $p in
   "lag held") until [ -e "$SB_HOME/report" ]; do sleep 0.05; done ;;
   lag*) sleep 1 ;;
@@ -1291,6 +1295,7 @@ turn() {
     read -r n held two <<<"${p#background }"
     [ "$held" = two ] && two=two held=''
     [ "$held" = free ] && free=1 held=''
+    [ "$two" = ask ] && two='' report="The job finished."
     rm -f "$SB_HOME/job.pid" "$SB_HOME/job2.pid"
     # Claude Code runs each background job in a process group of its own,
     # and its spawn returns after the job is in that group. perl writes the
@@ -1309,6 +1314,10 @@ turn() {
     step=background-job reply="Started a job of $n s." cmd="sleep $n" marker='<task-notification>'
     before="while kill -0 $job 2>/dev/null || kill -0 $job2 2>/dev/null; do sleep 0.05; done; sleep 0.5"
     [ "$held" = held ] && before="$before; until [ -e '$SB_HOME/report' ]; do sleep 0.05; done"
+    if [ -n "$report" ]; then
+      reply="Which database should I use, Postgres or SQLite?"
+      before="$before; reply_line '$report'"
+    fi
     ;;
   interrupt*)
     play interrupt "$(vars "$p" "" "sleep 100")"
@@ -1405,7 +1414,11 @@ turn() {
   echo "⏺ $reply"
   reply_line "$reply"
   # The subshell shares the stub's process group, so sbd doesn't count it as a job.
-  if [ -n "$free" ]; then
+  if [ -n "$report" ]; then
+    emit "$(vars "$p" "$reply" "$cmd")" "$marker" "$before" < <(jq -c --arg r "$report" \
+      'if .hook_event_name == "Stop" and .background_tasks == [] then .last_assistant_message = $r else . end' \
+      "$recordings/$step.jsonl")
+  elif [ -n "$free" ]; then
     play "$step" "$(vars "$p" "$reply" "$cmd")" "$marker" "$before" &
   else
     play "$step" "$(vars "$p" "$reply" "$cmd")" "$marker" "$before"

@@ -310,8 +310,8 @@ extension SessionFacts {
   /// ended the running turn.
   mutating func applyDecisions(_ event: Event, turnEnded: Bool) {
     if let ask = clarifying, ask.started, !event.fromSubagent, turnEnded || Self.endsTurn(event) {
-      // A subagent's end of the turn leaves the ask open. The main session's own end of the turn closes it, and a
-      // main Stop files its reply.
+      // A subagent's event leaves the ask open. The main session's own end of the turn closes it, and a main Stop
+      // files its reply.
       let reply = event.kind == "Stop" ? event.data["last_assistant_message"]?.string ?? "" : ""
       endClarifying(reply: reply.isEmpty ? nil : reply, error: reply.isEmpty ? Self.unansweredAsk : nil)
     }
@@ -385,8 +385,8 @@ extension SessionFacts {
 }
 
 extension SessionFacts {
-  /// Whether the main session's event ends its turn. `turnEnded` is false for one that comes after a subagent's
-  /// end of the turn, because that end already cleared `turnRunning`.
+  /// Whether the main session's event ends its turn. `turnEnded` is false for one that comes after another event
+  /// already cleared `turnRunning`, as a Stop does after a Stop hook continued the turn.
   private static func endsTurn(_ event: Event) -> Bool {
     switch event.kind {
     case "Stop", "StopFailure", "idle": true
