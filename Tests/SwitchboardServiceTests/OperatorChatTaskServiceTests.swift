@@ -44,16 +44,17 @@ extension Service {
   }
 
   /// Sends the chat's `SessionStart` for the Claude session id through `hook`, at `seconds` after `t0`. It carries a
-  /// host's stamp, as `ContextReadRaceTests` does, so the hook starts no skill scan of this Mac's account.
-  fileprivate func chatStart(_ source: String, conversation: String, at seconds: Int64) throws {
+  /// host's stamp, as `ContextReadRaceTests` does, so the hook starts no skill scan of this Mac's account. A nil
+  /// `conversation` sends no `session_id`, so the chat keeps its Claude session id.
+  fileprivate func chatStart(_ source: String, conversation: String?, at seconds: Int64) throws {
     let t = t0 + seconds * 1000
     let stamp = try #require(HostEventID(String(format: "%020lld", t) + "-\(seconds)-abcd"))
-    let payload: JSON = [
-      "hook_event_name": "SessionStart", "source": .string(source), "session_id": .string(conversation),
-    ]
+    var payload: [String: JSON] = ["hook_event_name": "SessionStart", "source": .string(source)]
+    if let conversation { payload["session_id"] = .string(conversation) }
     let recorded = try queue.sync {
       try hook(
-        ["session": .string(chat), "payload": payload], stamp: HostEventStamp(id: stamp, site: .host("mini"), t: t))
+        ["session": .string(chat), "payload": .object(payload)],
+        stamp: HostEventStamp(id: stamp, site: .host("mini"), t: t))
     }
     try #require(recorded != nil)
   }
@@ -90,6 +91,8 @@ extension Service {
     case deferredQuestion
     /// The Stop of a subagent, which does not end the Operator's turn.
     case subagentStop
+    /// A tool call of the Operator's own. After a subagent's Stop, the fold starts the turn again at it.
+    case toolCall
   }
 
   struct TurnRow: Sendable, CustomTestStringConvertible {
@@ -114,15 +117,23 @@ extension Service {
       summaries: ["Started kid"]),
     TurnRow(
       testDescription: "a session started and removed", turn: [.child, .remove], summaries: ["Started kid"]),
-    TurnRow(testDescription: "a session started in an earlier turn", before: [.child], turn: [], summaries: []),
+    TurnRow(
+      testDescription: "a session started in an earlier turn", before: [.child], turn: [], summaries: ["Started kid"]),
     TurnRow(
       testDescription: "a session started and a deferred question that the Stop keeps",
       turn: [.child, .deferredQuestion], summaries: []),
-    // The fold ends the turn at every Stop, a subagent's too, so the Operator's own Stop no longer knows when the
-    // turn started and sbd writes no summary. `finish_task` still ends the task.
     TurnRow(
       testDescription: "a session started, then a subagent's Stop", turn: [.child, .subagentStop],
-      summaries: []),
+      summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started, a subagent's Stop, then a tool call",
+      turn: [.child, .subagentStop, .toolCall], summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started, finish_task, a subagent's Stop, a tool call, then a second session",
+      turn: [.child, .finishTask, .subagentStop, .toolCall, .child], summaries: ["Custom"]),
+    TurnRow(
+      testDescription: "finish_task, a subagent's Stop, then a session started",
+      turn: [.finishTask, .subagentStop, .child], summaries: ["Custom"]),
     TurnRow(
       testDescription: "a session started and moved, a subagent's Stop, then finish_task",
       turn: [.child, .unlink, .subagentStop, .finishTask], summaries: ["Custom"]),
@@ -133,6 +144,12 @@ extension Service {
       testDescription: "an earlier task's finish_task, then a session started", before: [.finishTask], turn: [.child],
       summaries: ["Custom", "Started kid"]),
     TurnRow(testDescription: "finish_task and no session", turn: [.finishTask], summaries: ["Custom"]),
+    TurnRow(
+      testDescription: "a session started in an earlier turn, then a session started", before: [.child],
+      turn: [.child], summaries: ["Started kid", "Started kid"]),
+    TurnRow(
+      testDescription: "a session started in an earlier turn, then finish_task and a session started",
+      before: [.child], turn: [.finishTask, .child], summaries: ["Started kid", "Custom"]),
   ]
 
   private func apply(_ step: Step, at seconds: Int64, to service: Service) throws {
@@ -155,18 +172,24 @@ extension Service {
       try service.chatEvent("deferred", at: seconds, ["card": .number(Double(asked.id))])
     case .subagentStop:
       try service.chatHook("Stop", ["agent_id": "a1"])
+    case .toolCall:
+      try service.chatEvent("PreToolUse", at: seconds, ["tool_name": "Bash"])
     }
   }
 
-  /// sbd reads the turn's `child` and `task-done` events, so a follow-up that reopened the task and a session that
-  /// left the chat change nothing. The turn ends with the `Stop` hook of the Operator's own turn, so each row has
-  /// the facts that a real turn's end leaves.
+  /// sbd reads the `child` and `task-done` events since the Operator's own previous Stop, so a follow-up that
+  /// reopened the task, a session that left the chat, and a subagent's Stop change nothing. Each turn ends with the
+  /// `Stop` hook of the Operator's own turn, so each row has the facts and the events that a real turn's end leaves.
   @Test(arguments: turnRows) func sbdWritesATurnsSummaryExactlyWhenTheTurnStartedASessionAndEndedNoTask(
     _ row: TurnRow
   ) throws {
     try withChat { service, _ in
       service.addSession(kid, name: "kid", at: turnStart + 10)
-      for (i, step) in row.before.enumerated() { try apply(step, at: 50 + Int64(i), to: service) }
+      if !row.before.isEmpty {
+        try service.chatEvent("UserPromptSubmit", at: 40, ["prompt": "earlier"])
+        for (i, step) in row.before.enumerated() { try apply(step, at: 50 + Int64(i), to: service) }
+        try service.chatHook("Stop")
+      }
       try service.chatEvent("UserPromptSubmit", at: turnStart, ["prompt": "go"])
       for (i, step) in row.turn.enumerated() { try apply(step, at: turnStart + 10 + Int64(i), to: service) }
 
@@ -261,7 +284,7 @@ extension Service {
 
       let sessions = try service.queue.sync { try service.sessionsSinceClear(chat) }
 
-      #expect(sessions.map(\.session.id) == row.sessions)
+      #expect(sessions.map(\.id) == row.sessions)
     }
   }
 
@@ -274,7 +297,7 @@ extension Service {
 
       let sessions = try service.queue.sync { try service.sessionsSinceClear(chat) }
 
-      #expect(sessions.map(\.session) == [TaskSession(id: id, name: name)])
+      #expect(sessions == [TaskSession(id: id, name: name)])
     }
   }
 
@@ -342,6 +365,9 @@ extension Service {
     case request
     /// The user's message that launches claude with its text while the request waits.
     case message
+    /// A message that sbd sends on its own and that launches claude with its text while the request waits, as the
+    /// continue after a failed login does. Its sender logs an error and answers no request.
+    case sbdMessage
     /// The user's message that launches claude without a prompt while the request waits, as a message with an image
     /// does. The live cap is full here, so the launch queues and the test starts no claude.
     case promptlessMessage
@@ -351,12 +377,18 @@ extension Service {
     case queuedStart
     /// The tick while the user's request waits.
     case tick
+    /// The tick's relaunch of a stopped claude while the request waits. The launch is the Code Mode retry of the
+    /// user's open, so it has the open's trigger. The live cap is full here, so the launch queues.
+    case tickRelaunch
+
+    /// Whether the clearer launches claude without a prompt, which queues the start here.
+    var queuesAStart: Bool { [.promptlessMessage, .open, .tickRelaunch].contains(self) }
 
     /// Whether a request of the user's waits for the answer, so a failed clear fails that request.
     var answersTheUser: Bool { [.request, .message, .promptlessMessage, .open].contains(self) }
     /// Whether the clear still waits after the store refused it.
     var keepsARefusedRequest: Bool { [.message, .promptlessMessage, .open, .tick].contains(self) }
-    var sendsAMessage: Bool { [.message, .promptlessMessage].contains(self) }
+    var sendsAMessage: Bool { [.message, .sbdMessage, .promptlessMessage].contains(self) }
   }
 
   /// Makes the store refuse each event of `kind` and keep every other write.
@@ -371,13 +403,18 @@ extension Service {
   /// A clear either stores the new conversation or leaves the old one. A request of the user's that clears or
   /// launches reports the store's error and stores no message, so no caller takes a failed clear for a fresh
   /// conversation. The tick logs it and tries again. A launch that answers no request logs it and drops the request,
-  /// so the launch delivers the messages that wait. A message that launches claude with its text names the fresh
+  /// so the launch delivers the messages that wait. The tick's relaunch answers no request, whatever trigger it has. A message that launches claude with its text names the fresh
   /// conversation in its `sent` event.
   @Test(arguments: Clearer.allCases, [false, true])
   func aClearStoresTheNewConversationOrReportsTheStoresError(_ clearer: Clearer, _ storeFails: Bool) throws {
     try withChat { service, home in
       if storeFails { try refuseEvents(ConversationReset.event, home) }
       let old = try #require(service.chatConversation)
+      if clearer == .tickRelaunch {
+        let refused = try service.chatEvent("resumed", at: 1, ["trigger": "open"])
+        try service.chatEvent("code_mode_refused", at: 2, ["launch": .number(Double(refused.t))])
+        #expect(service.queue.sync { service.entries[chat]?.facts.codeModeRetry } == .open)
+      }
       if clearer != .request { service.requestClear() }
       let request = service.queue.sync { service.entries[chat]?.clearRequest }
       var thrown: String?
@@ -387,11 +424,14 @@ extension Service {
         do {
           switch clearer {
           case .request: try service.requestFreshConversation(chat, now: nowMs())
-          case .message: _ = try service.recordLaunchSent(chat, "hello", by: .you, from: nil)
+          case .message: _ = try service.recordLaunchSent(chat, "hello", by: .you, from: nil, trigger: .send)
+          case .sbdMessage:
+            _ = try service.recordLaunchSent(chat, "hello", by: .sbd, from: nil, trigger: .autoContinue)
           case .promptlessMessage: _ = try service.deliver(chat, "hello", by: .you, trigger: .send)
           case .open: try service.launch(chat, prompt: nil, trigger: .open)
           case .queuedStart: service.applyRequestedResetOrDrop(chat)
           case .tick: service.clearOperatorChatIfDue(now: nowMs())
+          case .tickRelaunch: service.relaunchIfDue(chat, now: nowMs())
           }
         } catch {
           thrown = "\(error)"
@@ -405,10 +445,11 @@ extension Service {
       #expect(stored.map { $0.data["reason"]?.string } == (storeFails ? [] : ["user"]))
       #expect((thrown != nil) == (storeFails && clearer.answersTheUser), "\(thrown ?? "no error")")
       #expect(after.clearRequest == (storeFails && clearer.keepsARefusedRequest ? request : nil))
-      #expect(sent.count == (clearer.sendsAMessage && !storeFails ? 1 : 0))
-      if clearer == .message, !storeFails {
-        #expect(sent.first?.data["conversation"]?.string == after.session.claudeSessionId)
-        #expect(sent.first?.data["transcript_bytes"]?.int == 0)
+      #expect(sent.count == (clearer.sendsAMessage && !(storeFails && clearer.answersTheUser) ? 1 : 0))
+      #expect((after.queuedSince != nil) == (clearer.queuesAStart && !(storeFails && clearer.answersTheUser)))
+      if [.message, .sbdMessage].contains(clearer), let event = sent.first {
+        #expect(event.data["conversation"]?.string == after.session.claudeSessionId)
+        #expect(event.data["transcript_bytes"]?.int == 0)
       }
       if storeFails {
         #expect(try service.store.sessions().first { $0.id == chat }?.claudeSessionId == old)
@@ -421,8 +462,9 @@ extension Service {
   enum Change: Sendable {
     /// A turn of the conversation: the prompt and its Stop.
     case turn
-    /// The user's `/clear` in the pane, which starts the Claude session id.
-    case nativeClear(String)
+    /// The user's `/clear` in the pane, which starts the Claude session id. A nil id sends no `session_id`, so the
+    /// chat keeps its Claude session id and only the conversation's start changes.
+    case nativeClear(String?)
     /// The user's `/resume` in the pane into the Claude session id.
     case nativeResume(String)
     /// A `SessionStart` of the chat's own conversation, as a relaunch sends.
@@ -444,6 +486,9 @@ extension Service {
     PendingRow(testDescription: "the user's /clear", changes: [.nativeClear("n1")], clears: false),
     PendingRow(testDescription: "the user's /clear, then a turn", changes: [.nativeClear("n1"), .turn], clears: false),
     PendingRow(
+      testDescription: "a /clear that names no Claude session id, then a turn", changes: [.nativeClear(nil), .turn],
+      clears: false),
+    PendingRow(
       testDescription: "the user's /resume into another conversation", changes: [.nativeResume("n1")], clears: false),
     PendingRow(
       testDescription: "the user's /resume into another conversation and back",
@@ -461,7 +506,7 @@ extension Service {
         try service.chatEvent("Stop", at: seconds + 2)
         seconds += 2
       }
-      func start(_ source: String, _ conversation: String) throws {
+      func start(_ source: String, _ conversation: String?) throws {
         seconds += 1
         try service.chatStart(source, conversation: conversation, at: seconds)
       }

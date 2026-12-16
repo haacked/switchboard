@@ -34,10 +34,16 @@ public struct TaskDone: Codable, Equatable, Sendable {
     self.init(t: event.t, summary: event.data["summary"]?.string ?? "", sessions: sessions ?? [])
   }
 
-  /// The data of the `task-done` event.
-  public static func data(summary: String, sessions: [TaskSession]) -> JSON {
-    ["summary": .string(summary), "sessions": (try? JSON(encoding: sessions)) ?? .array([])]
+  /// The data of the `task-done` event. `atStop` marks an event that sbd writes after a turn's Stop.
+  public static func data(summary: String, sessions: [TaskSession], atStop: Bool = false) -> JSON {
+    var data: [String: JSON] = ["summary": .string(summary), "sessions": (try? JSON(encoding: sessions)) ?? .array([])]
+    if atStop { data["at_stop"] = true }
+    return .object(data)
   }
+
+  /// Whether sbd wrote the `task-done` event after a turn's Stop. The log holds such an event after the Stop of the
+  /// turn that it ends. The log holds the event of the chat's `finish_task` inside its turn.
+  public static func writtenAtStop(_ event: Event) -> Bool { event.data["at_stop"]?.bool == true }
 }
 
 /// A task as `sb operator tasks` lists it, with each session's state now.

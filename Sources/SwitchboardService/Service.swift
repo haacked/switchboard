@@ -175,6 +175,16 @@ public final class Service {
     return e.resumeLaunch ?? .pending
   }
 
+  /// Launches the stopped claude of the session `id` when `relaunchTrigger` names a trigger. The tick calls it and
+  /// answers no request, whatever trigger the launch has. So a fresh conversation that the user asked for and the
+  /// store can't keep is dropped before the launch, which would otherwise throw for a user's trigger on every tick.
+  /// It runs on the state queue.
+  func relaunchIfDue(_ id: String, now: Int64) {
+    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
+    applyRequestedResetOrDrop(id)
+    try? launch(id, prompt: nil, trigger: trigger)
+  }
+
   /// How long a message counts as in flight without its UserPromptSubmit.
   static let inFlightMs: Int64 = 10_000
 
@@ -1284,9 +1294,7 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
-      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat, let started = before.turnStarted {
-        endTaskAfterTurn(id, turnStarted: started)
-      }
+      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat { endTaskAfterTurn(id, stop: event) }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:
@@ -2169,7 +2177,7 @@ public final class Service {
     {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
       _ = try requireStartable(id)
-      let sent = try recordLaunchSent(id, text, by: by, from: from, extra: extra)
+      let sent = try recordLaunchSent(id, text, by: by, from: from, extra: extra, trigger: trigger)
       try startClaude(id, prompt: text, sent: sent, trigger: trigger)
       if runHere { armSkillBypass(id, text) }
       return SentMessage(delivery: .resumed, sent: sent)
@@ -2188,12 +2196,14 @@ public final class Service {
   }
 
   /// Stores the `sent` event of a message that launches claude with it. A pending clear takes effect first, because
-  /// `resumeMark` names the conversation that the prompt goes to. It throws, and stores no event, when the store
-  /// can't keep the fresh conversation. It runs on the state queue.
-  func recordLaunchSent(_ id: String, _ text: String, by: MessageAuthor, from: String?, extra: [String: JSON] = [:])
-    throws -> Event
-  {
-    try applyRequestedResetBeforeLaunch(id)
+  /// `resumeMark` names the conversation that the prompt goes to. When the store can't keep the fresh conversation, a
+  /// message of the user's own request throws and stores no event. A message that sbd sends on its own answers no
+  /// request, so it drops the clear and goes to the current conversation. It runs on the state queue.
+  func recordLaunchSent(
+    _ id: String, _ text: String, by: MessageAuthor, from: String?, extra: [String: JSON] = [:],
+    trigger: LaunchTrigger
+  ) throws -> Event {
+    if trigger.userCaused { try applyRequestedResetBeforeLaunch(id) } else { applyRequestedResetOrDrop(id) }
     return try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
   }
 
@@ -3417,9 +3427,7 @@ public final class Service {
           if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
           // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
           entries[id]?.startedFromQueue = false
-          if let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) {
-            try? launch(id, prompt: nil, trigger: trigger)
-          }
+          relaunchIfDue(id, now: now)
         case .starting:
           entries[id]?.unreportedSince = nil
         case .unknown:

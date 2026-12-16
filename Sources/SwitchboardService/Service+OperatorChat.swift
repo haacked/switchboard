@@ -51,12 +51,12 @@ extension Service {
 
   // MARK: Tasks
 
-  /// The sessions that the chat started since its Claude conversation last changed, oldest first. The conversation
-  /// changes at a `conversation-reset`, at the user's `/clear` in the pane, and at a `SessionStart` that names another
-  /// Claude session id than the one before it, as a `/resume` in the pane does. A removed session keeps its name. It
+  /// The chat's events of `kinds` since its Claude conversation last changed, oldest first, among the events that
+  /// mark a change. The conversation changes at a `conversation-reset`, at the user's `/clear` in the pane, and at a
+  /// `SessionStart` that names another Claude session id than the one before it, as a `/resume` in the pane does. It
   /// runs on the state queue.
-  func sessionsSinceClear(_ id: String) throws -> [(t: Int64, session: TaskSession)] {
-    let events = try store.events(session: id, kinds: ["child", ConversationReset.event, "SessionStart"])
+  private func eventsSinceConversationChanged(_ id: String, kinds: [String]) throws -> ArraySlice<Event> {
+    let events = try store.events(session: id, kinds: kinds + [ConversationReset.event, "SessionStart"])
     var conversation: String?
     var first = 0
     for (index, event) in events.enumerated() {
@@ -73,18 +73,28 @@ extension Service {
         break
       }
     }
-    return events[first...].compactMap { event in
-      guard event.kind == "child", let child = event.data["child"]?.string else { return nil }
-      return (event.t, TaskSession(id: child, name: entries[child]?.session.name ?? removedNames[child] ?? child))
-    }
+    return events[first...]
   }
 
-  /// Records `task-done` on the chat with `summary` and the sessions that it started since its last clear. It runs on
-  /// the state queue.
+  /// The session that a `child` event of the chat names, or nil for another event. A removed session keeps its name.
+  private func taskSession(_ event: Event) -> TaskSession? {
+    guard event.kind == "child", let child = event.data["child"]?.string else { return nil }
+    return TaskSession(id: child, name: entries[child]?.session.name ?? removedNames[child] ?? child)
+  }
+
+  /// The sessions that the chat started since its Claude conversation last changed, oldest first. It runs on the
+  /// state queue.
+  func sessionsSinceClear(_ id: String) throws -> [TaskSession] {
+    try eventsSinceConversationChanged(id, kinds: ["child"]).compactMap(taskSession)
+  }
+
+  /// Records `task-done` on the chat with `summary` and the sessions that it started since its last clear. `atStop`
+  /// marks the event that sbd writes after a turn's Stop. It runs on the state queue.
   @discardableResult
-  func recordTaskDone(_ id: String, summary: String) throws -> TaskDone {
-    let sessions = try sessionsSinceClear(id).map(\.session)
-    let event = try recordStored(id, TaskDone.event, TaskDone.data(summary: summary, sessions: sessions))
+  func recordTaskDone(_ id: String, summary: String, atStop: Bool = false) throws -> TaskDone {
+    let sessions = try sessionsSinceClear(id)
+    let data = TaskDone.data(summary: summary, sessions: sessions, atStop: atStop)
+    let event = try recordStored(id, TaskDone.event, data)
     return TaskDone(t: event.t, summary: summary, sessions: sessions)
   }
 
@@ -101,17 +111,23 @@ extension Service {
   }
 
   /// Ends the chat's task after a turn that started a session, when no card is open and the model did not call
-  /// `finish_task` in the turn. `turnStarted` is the time that the turn started. sbd writes the summary from the
-  /// sessions that the turn started. It reads the turn's `child` and `task-done` events from the log, because the
-  /// facts forget a task that the user's next message reopened and a session that left the chat. It runs on the
-  /// state queue.
-  func endTaskAfterTurn(_ id: String, turnStarted: Int64) {
+  /// `finish_task` in the turn. `stop` is the Stop of the Operator's own turn. The turn is the events after the
+  /// Operator's previous `Stop`, `StopFailure`, or `Interrupt`, or after the conversation last changed when that is
+  /// later. A subagent's Stop ends no turn. The `task-done` that sbd wrote after the previous Stop belongs to the
+  /// turn before it. sbd writes the summary from the sessions that the turn started. It reads the turn from the log,
+  /// because the facts forget when a turn started at a subagent's Stop, a task that the user's next message
+  /// reopened, and a session that left the chat. It runs on the state queue.
+  func endTaskAfterTurn(_ id: String, stop: Event) {
     guard entries[id]?.facts.promptOpen == false else { return }
     logFailure("can't end the Operator chat's task") {
-      let started = try sessionsSinceClear(id).filter { $0.t >= turnStarted }
-      let lastDone = try store.events(session: id, kinds: [TaskDone.event], limit: 1, newest: true).last
-      guard !started.isEmpty, (lastDone?.t ?? 0) < turnStarted else { return }
-      try recordTaskDone(id, summary: OperatorChat.startedSummary(started.map(\.session.name)))
+      let turnEnds = ["Stop", "StopFailure", "Interrupt"]
+      let events = try eventsSinceConversationChanged(id, kinds: ["child", TaskDone.event] + turnEnds)
+      let previousEnd = events.lastIndex { turnEnds.contains($0.kind) && !$0.fromSubagent && $0.id != stop.id }
+      let turn = previousEnd.map { events[($0 + 1)...] } ?? events
+      let started = turn.compactMap(taskSession)
+      let finished = turn.contains { $0.kind == TaskDone.event && !TaskDone.writtenAtStop($0) }
+      guard !started.isEmpty, !finished else { return }
+      try recordTaskDone(id, summary: OperatorChat.startedSummary(started.map(\.name)), atStop: true)
     }
   }
 
