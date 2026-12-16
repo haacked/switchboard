@@ -1,8 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The cloud that marks a session on a remote host. It is crossed out while sbd's link to the host is not connected,
-/// and the session's reason says why. Its help names where the session runs.
+/// The cloud that marks a session on a remote host. It is crossed out while sbd's link to the host is not connected.
+/// Its help names where the session runs and, while the link is down, the link's state.
 struct HostBadge: View {
   let session: SessionSummary
   /// Shows where the session runs beside the cloud, as the session header does: the workspace of the session's own

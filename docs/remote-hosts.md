@@ -10,7 +10,7 @@ sbd runs that `sb` under `/usr/bin/sandbox-exec` with a profile that denies by d
 
 ## The app
 
-The sidebar row, the Board card, the Inbox row, and the search result of a session on a host show a cloud, and the session header shows the cloud and where the session runs. A session in its own box of a perSession host shows the box's workspace, such as `devbox-<user>-<label>`, and any other session on a host shows the host's name. Hovering over the cloud names the place and, for a box, its host. The cloud is crossed out while sbd's link to the host is not connected, and the session's reason line says why. A session on this Mac shows no cloud.
+The sidebar row, the Board card, the Inbox row, and the search result of a session on a host show a cloud, and the session header shows the cloud and where the session runs. A session in its own box of a perSession host shows the box's workspace, such as `devbox-<user>-<label>`, and any other session on a host shows the host's name. Hovering over the cloud names the place and, for a box, its host. The cloud is crossed out while sbd's link to the host is not connected, and hovering over it gives the link's state. A session whose claude ran when the link dropped also reads "<host> is not connected" and the cause, and a session that waits on a hogli box reads the box's state. A session on this Mac shows no cloud.
 
 ## hogli hosts
 

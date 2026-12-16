@@ -33,7 +33,17 @@ import Testing
     #expect(HostBadge.help(s) == "Runs in the cloud on devbox-phil-fix-cache, a box of the host devbox")
   }
 
-  /// A perSession session has no link before its box runs. A missing link counts as down.
+  /// A perSession session has no link before its box runs.
+  @Test func aBoxThatHasNoLinkYetNamesTheBoxAndTheLink() {
+    let s = Self.onHost(nil, box: "devbox-phil-fix-cache")
+
+    #expect(
+      HostBadge.help(s)
+        == "Runs in the cloud on devbox-phil-fix-cache, a box of the host devbox. Its link is disconnected.")
+    #expect(!s.linkUp)
+  }
+
+  /// A missing link counts as down.
   @Test(
     arguments: [(LinkState?, String)]([
       (.connecting, "connecting"), (.unreachable, "unreachable"), (.disconnected, "disconnected"),
