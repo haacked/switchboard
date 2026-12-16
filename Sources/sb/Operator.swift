@@ -40,8 +40,8 @@ private func openOrSend(_ a: Args, _ words: [String], op: String, log: [String: 
 /// sbd refuses it from a session's pane.
 private func operatorClear(_ a: Args) {
   refuseInsideAgent(
-    "only you start a new task in the Operator chat, so sb operator clear doesn't run inside Claude Code. "
-      + "Run it in a terminal outside Claude Code")
+    "only the user starts a new task in the Operator chat, so sb operator clear doesn't run inside Claude Code. "
+      + "Start it from the Switchboard app")
   guard let result = resultUnlessJSON(a, "operator-clear", [:], timeout: 60) else { return }
   if result["cleared"]?.bool == true {
     print("Started a new task in the Operator chat. Its next message starts a fresh conversation.")

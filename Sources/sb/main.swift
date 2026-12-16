@@ -144,7 +144,9 @@ let usage = """
                                   claude gets a fresh, empty conversation. It
                                   fails while a turn, a background job, a
                                   message, or a card needs the current one.
-                                  Only you run it, outside Claude Code
+                                  sbd takes it only from the Switchboard app,
+                                  so this command gets a refusal wherever it
+                                  runs
     operator tasks                list the Operator chat's tasks, newest first,
                                   with the state of each session they started
     operator background [<text>]  open Follow-through, the background session

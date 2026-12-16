@@ -1896,7 +1896,7 @@ public final class Service {
       moveToGroupAccount(id)
       trustOwnFolder(id)
     }
-    applyRequestedResetBeforeLaunch(id)
+    applyRequestedResetOrDrop(id)
     var session = entries[id]!.session
     let adapter = self.adapter(for: session)
     let resume = try hasTranscript(session)
@@ -2149,6 +2149,8 @@ public final class Service {
     {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
       _ = try requireStartable(id)
+      // `resumeMark` names the conversation that the prompt goes to, so a pending clear takes effect first.
+      try applyRequestedResetBeforeLaunch(id)
       let sent = try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
       try startClaude(id, prompt: text, sent: sent, trigger: trigger)
       if runHere { armSkillBypass(id, text) }

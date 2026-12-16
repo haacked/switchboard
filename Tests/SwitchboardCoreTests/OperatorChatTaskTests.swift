@@ -95,6 +95,21 @@ import Testing
     #expect(f.pastConversations == ["a"])
   }
 
+  /// The user's `/clear` in the pane starts an empty conversation, so it ends the task and starts the
+  /// conversation's turn count and age again. Every other start keeps the conversation, and the task with it.
+  @Test(arguments: [("clear", false), ("compact", true), ("startup", true), ("resume", true)])
+  func onlyAStartFromClearEndsTheTask(_ source: String, _ kept: Bool) {
+    let f = Self.folded([
+      Self.event("UserPromptSubmit", ["prompt": "hi"]), Self.taskDone(),
+      Self.event("SessionStart", t: Self.t0 + 1, ["source": .string(source)]),
+    ])
+
+    #expect((f.taskDone != nil) == kept)
+    #expect(f.turnsSinceReset == (kept ? 1 : 0))
+    #expect(f.conversationStarted == (kept ? nil : Self.t0 + 1))
+    #expect((OperatorChat.clearDue(f, now: Self.t0 + 10 * 86_400_000, settings: Self.settings) != nil) == kept)
+  }
+
   // MARK: The summaries
 
   @Test func aSummaryIsOneLineOfAtMost200Characters() throws {
@@ -250,6 +265,48 @@ import Testing
     #expect(Self.due(f, after: 86_400_000 + 1000) == nil)
   }
 
+  /// One case of the time that a limit of 60 seconds counts from. Each time is in seconds after `t0`.
+  struct TimerRow: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    var touched: Int64 = 0
+    var done: Int64? = nil
+    var turnEnd: Int64? = nil
+    var limit = 60
+    let now: Int64
+    let expected: OperatorChat.ClearReason?
+  }
+
+  static let timerRows: [TimerRow] = [
+    TimerRow(testDescription: "an open task, no turn end, at the limit", now: 60, expected: .stale),
+    TimerRow(testDescription: "an open task, 1 s after a 70 s turn", turnEnd: 70, now: 71, expected: nil),
+    TimerRow(testDescription: "an open task, 59 s after a 70 s turn", turnEnd: 70, now: 129, expected: nil),
+    TimerRow(testDescription: "an open task, 60 s after a 70 s turn", turnEnd: 70, now: 130, expected: .stale),
+    TimerRow(
+      testDescription: "a task done early in a 70 s turn, 30 s after the turn", done: 5, turnEnd: 70, now: 100,
+      expected: nil),
+    TimerRow(
+      testDescription: "a task done early in a 70 s turn, 60 s after the turn", done: 5, turnEnd: 70, now: 130,
+      expected: .idle),
+    TimerRow(
+      testDescription: "a message after the last turn's end, 59 s after the message", touched: 100, turnEnd: 50,
+      now: 159, expected: nil),
+    TimerRow(
+      testDescription: "a message after the last turn's end, 60 s after the message", touched: 100, turnEnd: 50,
+      now: 160, expected: .stale),
+    TimerRow(testDescription: "a limit of 0 after a 70 s turn", turnEnd: 70, limit: 0, now: 10_000, expected: nil),
+  ]
+
+  /// The time that a turn ran is not time without a message, so both limits count from the turn's end at the earliest.
+  @Test(arguments: timerRows) func theLimitsCountFromTheLatestOfTheMessageTheTaskAndTheTurnsEnd(_ row: TimerRow) {
+    var f = Self.facts(touched: Self.t0 + row.touched * 1000, done: row.done.map { Self.t0 + $0 * 1000 })
+    f.lastTurnEnd = row.turnEnd.map { Self.t0 + $0 * 1000 }
+    var settings = Self.settings
+    settings.clearAfterIdleSeconds = row.limit
+    settings.staleTaskSeconds = row.limit
+
+    #expect(Self.due(f, after: row.now * 1000, settings: settings) == row.expected)
+  }
+
   // MARK: The offer
 
   static func offer(
@@ -396,6 +453,58 @@ import Testing
       Self.digest(sessions: 100, repositories: 30, projects: 20, tasks: 5, long: long))
 
     #expect(text.count < 6000, "\(text.count) characters")
+  }
+
+  /// The digest fits `digestMax` characters for any number of tasks, and keeps the newest tasks that fit.
+  @Test(arguments: [0, 5, 30, 100], [false, true])
+  func theDigestFitsItsLimitForAnyNumberOfTasks(_ tasks: Int, _ long: Bool) {
+    let text = OperatorChat.startText(
+      Self.digest(sessions: 100, repositories: 30, projects: 20, tasks: tasks, long: long))
+
+    #expect(text.count <= OperatorChat.digestMax, "\(text.count) characters")
+    #expect(text.hasSuffix("Defaults: model opus, branchPrefix haacked/, autoMode on."))
+    let listed = text.split(separator: "\n").count { $0.hasPrefix("- ") }
+    #expect(tasks > 5 ? (5...tasks).contains(listed) : listed == tasks, "\(listed) of \(tasks) tasks")
+  }
+
+  @Test func aDigestWithMoreTasksThanFitDropsTheOldest() {
+    var d = OperatorChat.StartDigest()
+    d.tasks = (0..<30).map { .init(t: 0, summary: "\($0) " + String(repeating: "s", count: 197), sessions: []) }
+
+    let lines = OperatorChat.startText(d).split(separator: "\n").filter { $0.hasPrefix("- ") }
+
+    #expect(OperatorChat.startText(d).count <= OperatorChat.digestMax)
+    #expect(lines.count < 30)
+    #expect(lines.map { $0.dropFirst(2).prefix { $0 != " " } } == (0..<lines.count).map { Substring("\($0)") })
+  }
+
+  /// One case of the accounts line: how many accounts the store holds and which one is active.
+  struct AccountsRow: Sendable, CustomTestStringConvertible {
+    let count: Int
+    let active: Int?
+    let line: String?
+    var testDescription: String { "\(count) accounts, active \(active.map(String.init) ?? "none")" }
+  }
+
+  static let accountsRows: [AccountsRow] = [
+    AccountsRow(count: 0, active: nil, line: nil),
+    AccountsRow(count: 1, active: 0, line: "Accounts: a0 (active)."),
+    AccountsRow(count: 2, active: nil, line: "Accounts: a0, a1."),
+    AccountsRow(count: 10, active: 9, line: "Accounts: a0, a1, a2, a3, a4, a5, a6, a7, a8, a9 (active)."),
+    AccountsRow(count: 11, active: 0, line: "Accounts: a0 (active), a1, a2, a3, a4, a5, a6, a7, a8, a9, and 1 more."),
+    AccountsRow(count: 11, active: 10, line: "Accounts: a0, a1, a2, a3, a4, a5, a6, a7, a8, a10 (active), and 1 more."),
+    AccountsRow(count: 14, active: 12, line: "Accounts: a0, a1, a2, a3, a4, a5, a6, a7, a8, a12 (active), and 4 more."),
+    AccountsRow(count: 12, active: nil, line: "Accounts: a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, and 2 more."),
+  ]
+
+  /// The digest names the active account even when more accounts exist than it lists.
+  @Test(arguments: accountsRows) func theDigestAlwaysNamesTheActiveAccount(_ row: AccountsRow) {
+    var d = OperatorChat.StartDigest()
+    d.accounts = (0..<row.count).map { Self.account("a\($0)", active: $0 == row.active) }
+
+    let line = OperatorChat.startText(d).split(separator: "\n").first { $0.hasPrefix("Accounts:") }
+
+    #expect(line.map(String.init) == row.line)
   }
 
   @Test func theDigestListsEveryPart() {

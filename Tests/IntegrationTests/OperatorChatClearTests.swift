@@ -42,11 +42,14 @@ import Testing
     return (chat, try finishedTask(sbd, chat, summary: summary))
   }
 
-  /// Sends the chat a message, which starts its new conversation, and returns that conversation's start digest.
+  /// Sends the chat a message, which starts its new conversation, and returns the start digest that the new
+  /// conversation's claude got as the answer of its SessionStart hook.
   func nextDigest(_ sbd: Instance, _ id: String) throws -> String {
     try sbd.sb("operator", "next")
-    try sbd.waitFor(id, "the new conversation's reply", timeout: 30) { $0.lastReply == "Done: next" }
-    return try #require(try sbd.events(id, kind: "digest").last?.data["text"]?.string)
+    let chat = try sbd.waitFor(id, "the new conversation's reply", timeout: 30) { $0.lastReply == "Done: next" }
+    let starts = sbd.hookOutputs(chat.claudeSessionId).compactMap { $0["hookSpecificOutput"] }
+      .filter { $0["hookEventName"]?.string == "SessionStart" }
+    return try #require(starts.first?["additionalContext"]?.string)
   }
 
   func resets(_ sbd: Instance, _ id: String) throws -> [Event] { try sbd.events(id, kind: ConversationReset.event) }
@@ -243,6 +246,24 @@ import Testing
     #expect(!digest.contains("- Started kid"), "\(digest)")
   }
 
+  /// The digest's Inbox count is the number of items that `sb triage` lists, which includes a Manager
+  /// conversation's open question.
+  @Test func theDigestCountsAConversationsQuestionInTheInbox() throws {
+    let sbd = try Instance()
+    let chat = try chats.idleChat(sbd)
+    let conversation = try idleConversation(sbd)
+    try sbd.sb("send", conversation.id, "pick fruit")
+    try sbd.waitFor(conversation.id, "the question card", timeout: 30) { !$0.cards.isEmpty }
+    let inbox = try decode([SessionSummary].self, sbd.sb("triage", "--json"))
+    try #require(inbox.map(\.id) == [conversation.id])
+
+    try sbd.sb("operator", "clear")
+    try waitForReset(sbd, chat.id)
+    let digest = try nextDigest(sbd, chat.id)
+
+    #expect(digest.contains("Inbox: 1 item."), "\(digest)")
+  }
+
   /// `sb` refuses `clear` or `tasks` followed by words before it sends sbd anything, because the user may mean a
   /// message that starts with that word.
   @Test(arguments: ["clear", "tasks"])
@@ -411,6 +432,20 @@ import Testing
     #expect(tasks.first?.sessions.first?.state == nil)
     #expect(tasks.first?.sessions.first?.name == "kid")
     #expect(tasks.first?.sessions.last?.state != nil)
+  }
+
+  /// A snooze changes the state that `sb get` shows and not the state that sbd tracks.
+  @Test func tasksGiveASnoozedSessionTheStateThatGetShows() throws {
+    let sbd = try Instance()
+    let (_, kid) = try finishedChat(sbd)
+    try sbd.waitForReply(kid)
+    try sbd.sb("snooze", kid.id)
+
+    let shown = try sbd.get(kid.id).state
+    let tasks = try decode([OperatorTask].self, sbd.sb("operator", "tasks", "--json"))
+
+    #expect(shown == .waiting)
+    #expect(tasks.first?.sessions.map(\.state) == [shown])
   }
 
   @Test func tasksPrintsOneLinePerTaskAndPerSession() throws {

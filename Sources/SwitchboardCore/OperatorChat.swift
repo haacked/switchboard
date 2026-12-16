@@ -103,11 +103,13 @@ public enum OperatorChat {
   }
 
   /// Why sbd clears the chat's context on its own now, or nil when it keeps it. A finished task clears after
-  /// `clearAfterIdleSeconds` without a message, and an unfinished one after `staleTaskSeconds`. A limit of 0 or less
-  /// turns it off. A conversation without a turn has nothing to clear. The caller checks `clearBlocker`.
+  /// `clearAfterIdleSeconds` without a message, and an unfinished one after `staleTaskSeconds`. Both count from the
+  /// latest of the user's last message, the last turn's end, and the conversation's start, so the time that a turn
+  /// ran is not time without a message. A limit of 0 or less turns it off. A conversation without a turn has nothing
+  /// to clear. The caller checks `clearBlocker`.
   public static func clearDue(_ facts: SessionFacts, now: Int64, settings: OperatorChatSettings) -> ClearReason? {
     guard facts.turnsSinceReset > 0 else { return nil }
-    let lastMessage = max(facts.lastTouched, facts.conversationStarted ?? 0)
+    let lastMessage = max(facts.lastTouched, facts.lastTurnEnd ?? 0, facts.conversationStarted ?? 0)
     func passed(_ seconds: Int, since: Int64) -> Bool { seconds > 0 && (now - since) / 1000 >= Int64(seconds) }
     if let done = facts.taskDone {
       return passed(settings.clearAfterIdleSeconds, since: max(done.t, lastMessage)) ? .idle : nil
@@ -154,10 +156,12 @@ public enum OperatorChat {
   static let digestAccounts = 10
   /// The longest name in the digest, in characters.
   static let digestName = 40
+  /// The most characters in the digest.
+  static let digestMax = 6000
 
-  /// The start digest's text. It names a bounded number of sessions per task, repositories, projects, and accounts,
-  /// each cut to a bounded length. Its size grows only with the number of tasks, which `recentTasks` sets. At the
-  /// default of 5 tasks, it stays under 6,000 characters whatever the store holds.
+  /// The start digest's text, of at most `digestMax` characters. It names a bounded number of sessions per task,
+  /// repositories, projects, and accounts, each cut to a bounded length. It lists the newest tasks that fit, so a
+  /// large `recentTasks` drops the oldest ones.
   public static func startText(_ d: StartDigest) -> String {
     var out = ["Switchboard: the state as this task starts."]
     let counts = AttentionState.allCases.compactMap { state in
@@ -165,10 +169,7 @@ public enum OperatorChat {
     }
     out.append(counts.isEmpty ? "Sessions: none." : "Sessions: \(counts.joined(separator: ", ")).")
     out.append("Inbox: \(d.inbox) \(d.inbox == 1 ? "item" : "items").")
-    if !d.tasks.isEmpty {
-      out.append("Recent tasks, newest first:")
-      out += d.tasks.map { "- \(taskLine($0))" }
-    }
+    let tasksAt = out.count
     if !d.repositories.isEmpty {
       let names = d.repositories.prefix(digestRepositories).map { oneLine($0, max: 60) }
       out.append("Repositories, most recently used first: \(names.joined(separator: ", ")).")
@@ -180,14 +181,25 @@ public enum OperatorChat {
       out.append("Projects: \(names.joined(separator: ", "))\(more(d.projects.count, digestProjects)).")
     }
     if !d.accounts.isEmpty {
-      let names = d.accounts.prefix(digestAccounts).map {
-        oneLine($0.name, max: 30) + ($0.active ? " (active)" : "")
-      }
+      var shown = Array(d.accounts.prefix(digestAccounts))
+      if let active = d.accounts.dropFirst(digestAccounts).first(where: \.active) { shown[shown.count - 1] = active }
+      let names = shown.map { oneLine($0.name, max: 30) + ($0.active ? " (active)" : "") }
       out.append("Accounts: \(names.joined(separator: ", "))\(more(d.accounts.count, digestAccounts)).")
     }
     let prefix = d.branchPrefix.isEmpty ? "none" : oneLine(d.branchPrefix, max: 30)
     out.append(
       "Defaults: model \(oneLine(d.model, max: 30)), branchPrefix \(prefix), autoMode \(d.autoMode ? "on" : "off").")
+    let heading = "Recent tasks, newest first:"
+    // Each line takes one more character for its line break.
+    var room = digestMax - out.joined(separator: "\n").count - heading.count - 1
+    var tasks: [String] = []
+    for task in d.tasks {
+      let line = "- \(taskLine(task))"
+      guard line.count < room else { break }
+      room -= line.count + 1
+      tasks.append(line)
+    }
+    if !tasks.isEmpty { out.insert(contentsOf: [heading] + tasks, at: tasksAt) }
     return out.joined(separator: "\n")
   }
 

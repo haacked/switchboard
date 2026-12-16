@@ -51,13 +51,17 @@ extension Service {
 
   // MARK: Tasks
 
-  /// The sessions that the chat started since its last `conversation-reset`, oldest first. It runs on the state queue.
+  /// The sessions that the chat started in its current conversation, oldest first. The conversation started at the
+  /// chat's last `conversation-reset` or at the user's last `/clear` in the pane, whichever is later. A removed
+  /// session keeps its name. It runs on the state queue.
   func sessionsSinceClear(_ id: String) throws -> [(t: Int64, session: TaskSession)] {
-    let events = try store.events(session: id, kinds: ["child", ConversationReset.event])
-    let lastClear = events.lastIndex { $0.kind == ConversationReset.event }.map { $0 + 1 } ?? 0
-    return events[lastClear...].compactMap { event in
-      guard let child = event.data["child"]?.string else { return nil }
-      return (event.t, TaskSession(id: child, name: entries[child]?.session.name ?? child))
+    let events = try store.events(session: id, kinds: ["child", ConversationReset.event, "SessionStart"])
+    let lastClear = events.lastIndex {
+      $0.kind == ConversationReset.event || ($0.kind == "SessionStart" && $0.data["source"]?.string == "clear")
+    }
+    return events[(lastClear.map { $0 + 1 } ?? 0)...].compactMap { event in
+      guard event.kind == "child", let child = event.data["child"]?.string else { return nil }
+      return (event.t, TaskSession(id: child, name: entries[child]?.session.name ?? removedNames[child] ?? child))
     }
   }
 
@@ -84,24 +88,26 @@ extension Service {
 
   /// Ends the chat's task after a turn that started a session, when no card is open and the model did not call
   /// `finish_task` in the turn. `turnStarted` is the time that the turn started. sbd writes the summary from the
-  /// sessions that the turn started. It runs on the state queue.
+  /// sessions that the turn started. It reads the turn's `child` and `task-done` events from the log, because the
+  /// facts forget a task that the user's next message reopened and a session that left the chat. It runs on the
+  /// state queue.
   func endTaskAfterTurn(_ id: String, turnStarted: Int64) {
-    guard let facts = entries[id]?.facts, !facts.promptOpen, (facts.taskDone?.t ?? 0) < turnStarted,
-      facts.spawned.contains(where: { (entries[$0]?.session.created ?? 0) >= turnStarted })
-    else { return }
+    guard entries[id]?.facts.promptOpen == false else { return }
     logFailure("can't end the Operator chat's task") {
       let started = try sessionsSinceClear(id).filter { $0.t >= turnStarted }
-      guard !started.isEmpty else { return }
+      let lastDone = try store.events(session: id, kinds: [TaskDone.event], limit: 1, newest: true).last
+      guard !started.isEmpty, (lastDone?.t ?? 0) < turnStarted else { return }
       try recordTaskDone(id, summary: OperatorChat.startedSummary(started.map(\.session.name)))
     }
   }
+
+  static let operatorClearRefusal = "only you can start a new task in the Operator chat, from the Switchboard app"
 
   /// The `operator-clear` request, which starts a new task in the chat: a fresh conversation, now or once claude has
   /// exited. Only the user sends it. It answers the chat's summary and whether the conversation is fresh yet. It runs
   /// on the state queue.
   func operatorClear(_ args: JSON) throws -> JSON {
-    try requireUser(
-      args, "only you can start a new task in the Operator chat, with sb operator clear outside Claude Code")
+    try requireUser(args, Self.operatorClearRefusal)
     guard let id = keptSessionID(.operatorChat) else {
       throw APIError("there is no Operator chat yet. Open it with: sb operator")
     }
@@ -117,16 +123,22 @@ extension Service {
     try JSON(encoding: recentTasks(limit: args["limit"]?.int ?? Int.max))
   }
 
+  /// The state that `sb get` shows for the session `id`, or nil once sbd no longer holds it. It runs on the state
+  /// queue.
+  func shownState(_ id: String, now: Int64) -> AttentionState? {
+    entries[id].map { shown(id, evaluate($0.session, $0.facts, now: now), now: now).state }
+  }
+
   func recentTasks(limit: Int) throws -> [OperatorTask] {
     guard limit > 0, let id = keptSessionID(.operatorChat, quiet: true) else { return [] }
+    let now = nowMs()
     return try store.events(session: id, kinds: [TaskDone.event], limit: limit, newest: true).reversed()
       .compactMap(TaskDone.init).map { task in
         OperatorTask(
           t: task.t, summary: task.summary,
           sessions: task.sessions.map { s in
-            let entry = entries[s.id]
-            return OperatorTask.Started(
-              id: s.id, name: entry?.session.name ?? s.name, state: entry.map { $0.facts.lastState ?? .notStarted })
+            OperatorTask.Started(
+              id: s.id, name: entries[s.id]?.session.name ?? s.name, state: shownState(s.id, now: now))
           })
       }
   }
@@ -136,21 +148,24 @@ extension Service {
   /// terminal that shows the chat keeps its claude running for an automatic clear. It runs on the state queue.
   func clearOperatorChatIfDue(now: Int64) {
     guard let id = keptSessionID(.operatorChat, quiet: true), let e = entries[id] else { return }
-    if e.clearRequestTurns != nil { return continueRequestedReset(id, now: now) }
-    guard OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay) == nil,
-      let reason = OperatorChat.clearDue(e.facts, now: now, settings: operatorChatSettings)
-    else { return }
-    resetConversation(id, now: now, viewBlocks: true, reason: reason)
+    logFailure("can't start a fresh conversation for \(id)") {
+      if e.clearRequestTurns != nil { return try continueRequestedReset(id, now: now) }
+      guard OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay) == nil,
+        let reason = OperatorChat.clearDue(e.facts, now: now, settings: operatorChatSettings)
+      else { return }
+      try resetConversation(id, now: now, viewBlocks: true, reason: reason)
+    }
   }
 
-  /// The digest that a new conversation of the chat starts with, as `OperatorChat.startText` writes it. It runs on
-  /// the state queue.
+  /// The digest that a new conversation of the chat starts with, as `OperatorChat.startText` writes it. Its Inbox
+  /// count is the number of items that `sb triage` lists. Its defaults are the values that `spawn` gives a new
+  /// session, which sbd read when it started. It runs on the state queue.
   func operatorChatStartDigest(_ id: String, _ session: Session) -> String {
-    let all = summaries(for: RequestOrigin(site: session.siteKey)).filter { !$0.kind.runsInManagerFolder }
-    let settings = currentConfig ?? config
+    let everything = summaries(for: RequestOrigin(site: session.siteKey))
+    let all = everything.filter { !$0.kind.runsInManagerFolder }
     var digest = OperatorChat.StartDigest()
     for s in all { digest.counts[s.state, default: 0] += 1 }
-    digest.inbox = all.count { $0.triage != nil }
+    digest.inbox = Triage.order(everything).count
     do {
       digest.tasks = try recentTasks(limit: operatorChatSettings.recentTasks)
     } catch {
@@ -164,9 +179,9 @@ extension Service {
     digest.projects = groups.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
       .map { .init(name: $0.name, account: $0.account.map { accountNames[$0] ?? $0 }) }
     digest.accounts = accounts
-    digest.model = settings.model
-    digest.branchPrefix = settings.branchPrefix
-    digest.autoMode = settings.autoMode
+    digest.model = config.model
+    digest.branchPrefix = config.branchPrefix
+    digest.autoMode = defaultAutoMode
     return OperatorChat.startText(digest)
   }
 
