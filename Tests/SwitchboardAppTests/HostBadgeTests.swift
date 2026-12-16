@@ -3,56 +3,48 @@ import Testing
 
 @testable import SwitchboardApp
 
+private let box = "devbox-phil-fix-cache"
+
 @Suite struct HostBadgeTests {
-  static func onHost(_ link: LinkState?, box: String? = nil) -> SessionSummary {
+  static func session(host: String? = "devbox", _ link: LinkState?, box: String? = nil) -> SessionSummary {
     var s = needsItem("a")
-    s.host = "devbox"
+    s.host = host
     s.link = link
     s.box = box
     return s
   }
 
-  @Test func aSessionOnThisMacHasNoBadge() {
-    let local = needsItem("a")
-
-    #expect(HostBadge.help(local) == nil)
-    #expect(local.linkUp)
-  }
-
-  @Test func aConnectedHostNamesTheHost() {
-    let s = Self.onHost(.connected)
-
-    #expect(HostBadge.help(s) == "Runs in the cloud on devbox")
-    #expect(s.linkUp)
+  /// A session on this Mac carries no link. The link and box values here show that only the host decides.
+  @Test(arguments: [LinkState?]([nil, .connected, .unreachable]), [String?]([nil, box]))
+  func aSessionOnThisMacHasNoBadge(_ link: LinkState?, _ box: String?) {
+    #expect(HostBadge.shown(Self.session(host: nil, link, box: box)) == nil)
   }
 
   /// Every session of a perSession host has the same host. Only its box's workspace tells two sessions apart.
-  @Test func aSessionWithItsOwnBoxNamesTheBox() {
-    let s = Self.onHost(.connected, box: "devbox-phil-fix-cache")
-
-    #expect(HostBadge.help(s) == "Runs in the cloud on devbox-phil-fix-cache, a box of the host devbox")
+  @Test(
+    arguments: [(String?, HostBadge.Shown)]([
+      (nil, HostBadge.Shown(symbol: "icloud", place: "devbox", help: "Runs in the cloud on devbox")),
+      (
+        box,
+        HostBadge.Shown(symbol: "icloud", place: box, help: "Runs in the cloud on \(box), a box of the host devbox")
+      ),
+    ]))
+  func aConnectedHostShowsTheCloudAndWhereTheSessionRuns(_ box: String?, _ expected: HostBadge.Shown) {
+    #expect(HostBadge.shown(Self.session(.connected, box: box)) == expected)
   }
 
-  /// A perSession session has no link before its box runs.
-  @Test func aBoxThatHasNoLinkYetNamesTheBoxAndTheLink() {
-    let s = Self.onHost(nil, box: "devbox-phil-fix-cache")
-
-    #expect(
-      HostBadge.help(s)
-        == "Runs in the cloud on devbox-phil-fix-cache, a box of the host devbox. Its link is disconnected.")
-    #expect(!s.linkUp)
-  }
-
-  /// A missing link counts as down.
+  /// A missing link counts as down. A perSession session has no link before its box runs.
   @Test(
     arguments: [(LinkState?, String)]([
       (.connecting, "connecting"), (.unreachable, "unreachable"), (.disconnected, "disconnected"),
       (nil, "disconnected"),
-    ]))
-  func aHostWhoseLinkIsDownCrossesTheCloudOut(_ link: LinkState?, _ shown: String) {
-    let s = Self.onHost(link)
+    ]), [String?]([nil, box]))
+  func aHostWhoseLinkIsDownCrossesTheCloudOut(_ link: (LinkState?, String), _ box: String?) {
+    let shown = HostBadge.shown(Self.session(link.0, box: box))
 
-    #expect(HostBadge.help(s) == "Runs in the cloud on devbox. Its link is \(shown).")
-    #expect(!s.linkUp)
+    let ran = "Runs in the cloud on " + (box.map { "\($0), a box of the host devbox" } ?? "devbox")
+    #expect(
+      shown
+        == HostBadge.Shown(symbol: "icloud.slash", place: box ?? "devbox", help: "\(ran). Its link is \(link.1)."))
   }
 }
