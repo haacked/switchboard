@@ -30,10 +30,11 @@ extension SessionFacts {
 
   /// The text of the main session's reply that `event` carries, or nil. `apply` calls it before it writes `lastReply`.
   ///
-  /// A reply is a Stop with text, or text that a `reconciled` event carries while no turn runs and that differs from
-  /// `lastReply`. Text that a `reconciled` event carries while a turn runs can come from the middle of the turn. A
-  /// turn's end without a Stop, as after Escape or an API error, is no reply. Neither is an event that carries
-  /// `agent_id`, which a subagent sent.
+  /// A reply is a Stop with text, or text that a `reconciled` event carries while no turn runs and that sbd has not
+  /// read. Text is at least one character that is not whitespace. sbd has read the text that equals `lastReply` or
+  /// `readReply`. A Stop without text clears `lastReply`, and the transcript then still ends at `readReply`. Text that
+  /// a `reconciled` event carries while a turn runs can come from the middle of the turn. A turn's end without a Stop,
+  /// as after Escape or an API error, is no reply. Neither is an event that carries `agent_id`, which a subagent sent.
   func mainReply(_ event: Event) -> String? {
     guard !event.fromSubagent else { return nil }
     let text: String?
@@ -42,14 +43,18 @@ extension SessionFacts {
       text = event.data["last_assistant_message"]?.string
     case "reconciled" where !turnRunning:
       text = event.data["lastReply"]?.string
-      if text == lastReply { return nil }
+      if text == lastReply || text == readReply { return nil }
     default:
       return nil
     }
-    return text?.isEmpty == false ? text : nil
+    return Self.nonBlank(text)
   }
 
-  /// Tracks `lastAsk`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running main turn,
+  private static func nonBlank(_ text: String?) -> String? {
+    text?.contains { !$0.isWhitespace } == true ? text : nil
+  }
+
+  /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running main turn,
   /// and `userPrompt` is `isUserPrompt(event)`.
   ///
   /// A reply that asks something becomes the last ask. So does the last reply of an import, when it asks.
@@ -61,21 +66,25 @@ extension SessionFacts {
   /// per report's prompt. A second Stop after a Stop hook continued the turn leaves it, and so does a Stop that
   /// arrives after `idle` already ended the turn.
   ///
-  /// The user settles the ask: a prompt that the user wrote drops it, and so does an acknowledgment. A message from
-  /// another session or from sbd can answer the ask but does not settle it. A reply that asks nothing drops the ask
-  /// when such a message is the newest main prompt since the ask, or when no prompt came since. A report's prompt
-  /// that arrives before that reply keeps the ask in place. A turn's end without reply text drops no ask. Nothing
-  /// else drops the ask but an import whose last reply asks nothing and a conversation reset. A subagent's event
-  /// changes nothing.
+  /// A prompt that the user wrote drops the ask. A message from another session or from sbd can answer the ask but
+  /// does not settle it. A reply that asks nothing drops the ask when such a message is the newest main prompt since
+  /// the ask, or when no prompt came since. A report's prompt that arrives before that reply keeps the ask in place. A
+  /// turn's end without reply text drops no ask. Nothing else drops the ask but an import whose last reply asks
+  /// nothing and a conversation reset. An acknowledgment changes nothing, so it covers the verdict that showed the
+  /// ask, and `unack` shows that verdict again. A subagent's event changes nothing.
+  ///
+  /// `readReply` becomes each reply, and the last reply of an import when it has text. A conversation reset clears it.
   ///
   /// It runs before `applyTriage`, which sets `triage` and `lastStop` at a Stop.
   mutating func applyLastAsk(_ event: Event, reply: String?, turnEnded: Bool, userPrompt: Bool) {
     guard !event.fromSubagent else { return }
     switch event.kind {
     case "imported":
+      readReply = Self.nonBlank(event.data["lastReply"]?.string)
       lastAsk = ask(in: event.data["lastReply"]?.string, at: event)
       return
-    case ConversationReset.event, "ack":
+    case ConversationReset.event:
+      readReply = nil
       lastAsk = nil
       return
     case "UserPromptSubmit":
@@ -97,6 +106,7 @@ extension SessionFacts {
     default:
       break
     }
+    if let reply { readReply = reply }
     if let asked = ask(in: reply, at: event) {
       lastAsk = asked
       return

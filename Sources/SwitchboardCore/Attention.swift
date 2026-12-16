@@ -258,6 +258,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var heldAsk: Box<DecisionAsk>?
   /// The newest reply that asked something, which `applyLastAsk` tracks. `keptAsk`, `openAsk`, and `askReply` read it.
   public var lastAsk: Box<LastAsk>?
+  /// The newest main reply with text that sbd has read, which `applyLastAsk` tracks. A Stop without text leaves it, so
+  /// `mainReply` can tell that a `reconciled` event carries it again.
+  public var readReply: String?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
   /// The `GroupContext.fingerprint` of the group context that the session last heard, from its launch or from a
@@ -412,7 +415,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       let count = d["count"]?.int ?? 0
       if count == 0, jobs > 0 { jobsEndedAt = event.t }
       jobs = count
-    case "SessionEnd", "stopped", "exited":
+    case "SessionEnd" where !fromSubagent, "stopped", "exited":
       live = false
       lastExit = event.t
       jobs = 0
@@ -499,7 +502,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if openPermission?.tool == Attention.notificationPromptTool {
         openPermission = nil
       }
-    case "StopFailure" where !fromSubagent, "idle", "Interrupt":
+    case "StopFailure" where !fromSubagent, "idle",
+      "Interrupt" where !fromSubagent:
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.

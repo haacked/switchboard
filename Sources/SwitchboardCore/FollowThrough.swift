@@ -219,7 +219,7 @@ public enum MergeGuard {
   /// A kept ask is a question or an offer that nobody answered, so it holds the merge, and its message asks the
   /// subject to settle it. The message goes once per report's prompt whose turn left the ask in place. A reply to
   /// the message that asks nothing drops the kept ask. A reply that asks does not take an approved PR out of Ready to
-  /// merge, so this check is the one that stops the merge.
+  /// merge, so this check is the one that stops the merge. An acknowledgment of the item leaves the hold.
   ///
   /// A turn can end without a Stop, as after Escape or an API error. `lastReply` then came before the turn's prompt,
   /// so the merge holds until a reply follows the prompt. A kept ask that `openAsk` leaves out waits for a reply to
