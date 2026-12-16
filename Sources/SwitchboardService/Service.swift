@@ -1298,7 +1298,9 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
-      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat { endTaskAfterTurn(id) }
+      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat {
+        endTaskAfterTurn(id, promptID: event.data["prompt_id"]?.string)
+      }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:

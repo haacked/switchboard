@@ -98,6 +98,8 @@ extension Service {
     /// A prompt that the user types in the pane while the turn runs. Claude sends its `UserPromptSubmit` at once
     /// and ends the turn with one Stop.
     case typedPrompt
+    /// The user's Escape, as `TurnEnd.interrupt` records it.
+    case interrupt
   }
 
   enum TurnEnd: Sendable {
@@ -117,6 +119,10 @@ extension Service {
     var between: [Step] = []
     /// Whether the store refuses the insert of the turn's prompt. The hook folds it and the turn still runs.
     var promptRefused = false
+    /// The `prompt_id` of the turn's prompt, or nil for a prompt without one.
+    var promptID: String? = nil
+    /// The `prompt_id` of the turn's Stop, or nil for a Stop without one.
+    var stopPromptID: String? = nil
     let turn: [Step]
     /// The summaries of the chat's `task-done` events after the turn's Stop.
     let summaries: [String]
@@ -205,6 +211,18 @@ extension Service {
     TurnRow(
       testDescription: "finish_task between two turns, then a session started", before: [], between: [.finishTask],
       turn: [.child], summaries: ["Custom", "Started kid"]),
+    TurnRow(
+      testDescription: "a session started, then the Stop of the same prompt_id", promptID: "p1", stopPromptID: "p1",
+      turn: [.child], summaries: ["Started kid"]),
+    TurnRow(
+      testDescription: "a session started in an interrupted turn, then the Stop of a prompt that never reached sbd",
+      promptID: "p1", stopPromptID: "p2", turn: [.child, .interrupt], summaries: []),
+    TurnRow(
+      testDescription: "a session started, then a Stop without the prompt's prompt_id", promptID: "p1",
+      turn: [.child], summaries: []),
+    TurnRow(
+      testDescription: "a session started after a prompt without the Stop's prompt_id", stopPromptID: "p1",
+      turn: [.child], summaries: []),
   ]
 
   private func apply(_ step: Step, at seconds: Int64, to service: Service) throws {
@@ -233,6 +251,8 @@ extension Service {
       try service.chatEvent("UserPromptSubmit", at: seconds, ["prompt": "sub", "agent_id": "a1"])
     case .typedPrompt:
       try service.chatEvent("UserPromptSubmit", at: seconds, ["prompt": "more"])
+    case .interrupt:
+      try service.chatEvent("idle", at: seconds)
     }
   }
 
@@ -269,13 +289,34 @@ extension Service {
         try service.chatHook("UserPromptSubmit", ["prompt": "go"])
         try sqlite(home, "DROP TRIGGER refuse_event;")
       } else {
-        try service.chatEvent("UserPromptSubmit", at: turnStart, ["prompt": "go"])
+        var prompt: [String: JSON] = ["prompt": "go"]
+        if let id = row.promptID { prompt["prompt_id"] = .string(id) }
+        try service.chatEvent("UserPromptSubmit", at: turnStart, .object(prompt))
       }
       for (i, step) in row.turn.enumerated() { try apply(step, at: turnStart + 10 + Int64(i), to: service) }
 
-      try service.chatHook("Stop")
+      try service.chatHook("Stop", row.stopPromptID.map { ["prompt_id": .string($0)] } ?? [:])
 
       #expect(try service.taskSummaries() == row.summaries)
+      service.settleContextReads()
+    }
+  }
+
+  /// A prompt that the store keeps ends the effect of an earlier prompt that the store refused.
+  @Test func sbdWritesASummaryForAStoredPromptAfterAPromptThatTheStoreRefused() throws {
+    try withChat { service, home in
+      service.addSession(kid, name: "kid", at: turnStart + 10)
+      try refuseEvents("UserPromptSubmit", home)
+      try service.chatHook("UserPromptSubmit", ["prompt": "lost"])
+      try sqlite(home, "DROP TRIGGER refuse_event;")
+      try service.chatHook("Stop")
+      try service.chatHook("UserPromptSubmit", ["prompt": "go"])
+      #expect(try service.store.events(session: chat, kinds: ["UserPromptSubmit"]).count == 1)
+      try service.chatEvent("child", at: turnStart + 10, ["child": .string(kid)])
+
+      try service.chatHook("Stop")
+
+      #expect(try service.taskSummaries() == ["Started kid"])
       service.settleContextReads()
     }
   }

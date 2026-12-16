@@ -113,18 +113,23 @@ extension Service {
   /// the Operator's latest prompt, the log holds no `task-done` since that prompt, and no card is open. The caller
   /// passes no subagent's Stop. The latest prompt is the Operator's last `UserPromptSubmit` in the log since the
   /// conversation last changed. A subagent's prompt does not count. sbd writes nothing when the log holds no such
-  /// prompt or the store refused the latest one. A session that started before the latest prompt gets no summary:
+  /// prompt or the store refused the latest one. `promptID` is the Stop's `prompt_id`, which Claude Code also sends on
+  /// the `UserPromptSubmit` of the same turn. sbd writes nothing unless the latest prompt has the same `prompt_id`,
+  /// so a Stop whose prompt never reached sbd ends no task. Two events without a `prompt_id` match, as older Claude
+  /// versions send none. A session that started before the latest prompt gets no summary:
   /// one that started between two turns, in a turn that the user interrupted, or before a prompt that the user
   /// typed in the pane while the turn ran. A `task-done` since the prompt is the chat's `finish_task` or the summary
   /// that sbd wrote at an earlier Stop, so sbd writes at most one summary for a prompt. The summary names the
   /// sessions that started since the prompt. sbd reads the log, because the facts forget when a turn started at a
   /// subagent's Stop, a task that the user's next message reopened, and a session that left the chat. It runs on
   /// the state queue.
-  func endTaskAfterTurn(_ id: String) {
+  func endTaskAfterTurn(_ id: String, promptID: String?) {
     guard let e = entries[id], !e.facts.promptOpen, !e.promptUnstored else { return }
     logFailure("can't end the Operator chat's task") {
       let events = try eventsSinceConversationChanged(id, kinds: ["child", TaskDone.event, "UserPromptSubmit"])
-      guard let prompt = events.lastIndex(where: { $0.kind == "UserPromptSubmit" && !$0.fromSubagent }) else { return }
+      guard let prompt = events.lastIndex(where: { $0.kind == "UserPromptSubmit" && !$0.fromSubagent }),
+        events[prompt].data["prompt_id"]?.string == promptID
+      else { return }
       let turn = events[(prompt + 1)...]
       let started = turn.compactMap(taskSession)
       guard !started.isEmpty, !turn.contains(where: { $0.kind == TaskDone.event }) else { return }
