@@ -3514,6 +3514,7 @@ public final class Service {
     let shown = Triage.itemAndDecisions(facts, verdict, kind: s.kind)
     out.triage = shown.item
     out.decisions = shown.decisions
+    if shown.claudeBlocked { out.claudeBlocked = true }
     if out.triage != nil {
       let details = Triage.details(for: out)
       out.triage?.details = details

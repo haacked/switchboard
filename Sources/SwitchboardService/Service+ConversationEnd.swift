@@ -30,18 +30,17 @@ extension Service {
   // MARK: The end hint
 
   /// The conversation's end hint. Its spawned sessions are those that its events recorded and those whose parent it
-  /// is, which includes a follow-up that it captured. It runs on the state queue.
-  func endHint(_ e: Entry, _ facts: SessionFacts) -> EndHint? {
+  /// is, which includes a follow-up that it captured. `needsMe` is the conversation's `ChatMark.needsMe`. It runs on
+  /// the state queue.
+  func endHint(_ e: Entry, _ facts: SessionFacts, needsMe: Bool) -> EndHint? {
     let id = e.session.id
     let ids = facts.spawned.union(entries.filter { $0.value.session.parent == id }.keys)
     // A session that sbd holds but never tracked is not gone.
     let spawned = Dictionary(
       uniqueKeysWithValues: ids.map { child in (child, entries[child].map { $0.facts.lastState ?? .notStarted }) })
-    let openPrompt = facts.openPermission != nil || facts.openQuestion != nil
     return EndHint.evaluate(
       spawned: spawned, hasOwnItems: !e.session.ownItems.isEmpty, inTurnOrJob: facts.inTurnOrJob,
-      messageOnItsWay: e.hasMessageOnItsWay,
-      needsMe: ChatMark.needsMe(cards: facts.cards, openPrompt: openPrompt), contextTokens: facts.contextTokens,
+      messageOnItsWay: e.hasMessageOnItsWay, needsMe: needsMe, contextTokens: facts.contextTokens,
       threshold: config.conversationHintTokens, dismissed: facts.endHintDismissed)
   }
 
@@ -53,7 +52,7 @@ extension Service {
     if dismiss { try requireUser(args, "only you can dismiss a conversation's end hint, from the Switchboard app") }
     guard let ref = args["session"]?.string, !ref.isEmpty else { throw APIError("name a Manager conversation") }
     let id = try managerConversation(ref)
-    if dismiss, let key = endHint(entries[id]!, shownFacts(id, for: .mac))?.key {
+    if dismiss, let key = summary(id).endHint?.key {
       record(id, "end-hint-dismissed", ["key": .string(key)])
     }
     return try JSON(encoding: summary(id))
