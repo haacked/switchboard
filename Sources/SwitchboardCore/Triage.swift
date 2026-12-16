@@ -873,10 +873,10 @@ public enum Triage {
   }
 
   /// Whether the turn that just ended needs a summary: the session is in the Inbox, no prompt answered the reply,
-  /// the reply is not blank, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
+  /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
   /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isBlank && !facts.promptSinceReply
+    facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
       && AttentionState.inbox.contains(verdict.state) && !facts.promptOpen && !verdict.savedAtAsk
       && !verdict.fromOperator && verdict.pauseDue == nil
   }

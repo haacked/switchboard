@@ -606,7 +606,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   private mutating func applyReplies(_ event: Event, userPrompt: Bool) {
     switch event.kind {
     case "Stop" where !event.fromSubagent:
-      guard let message = event.data["last_assistant_message"]?.string, !message.isBlank else { return }
+      guard let message = event.data["last_assistant_message"]?.string, !message.isEmpty else { return }
       replies += 1
       lastMessageAt = event.t
     case "UserPromptSubmit" where userPrompt:
