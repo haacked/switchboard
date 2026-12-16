@@ -300,4 +300,31 @@ private let sessionCard =
     #expect(context.steps.last?.tool == "Bash")
     #expect(context.steps.last?.id == "c1")
   }
+
+  /// A stopped shell on the box answers no command. `sb reply` then answers with the Stop hook's reply once
+  /// `hostReadSeconds` passed, and `sb context` fails, instead of both waiting past the CLI's timeout.
+  @Test func aHostThatDoesNotAnswerGivesTheStopHooksReply() throws {
+    let sbd = try Instance.remote(config: ["hostReadSeconds": 2])
+    let s = try sbd.startOnHost(prompt: "hello")
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    let shell = try #require(try sbd.sshStubPid(Instance.boxDestination))
+
+    kill(shell, SIGSTOP)
+    let started = Date()
+    let reply = Result { try sbd.sb("reply", "--json", s.id) }
+    let replied = Date().timeIntervalSince(started)
+    let context = Result { try sbd.run(["context", s.id]) }
+    kill(shell, SIGCONT)
+
+    let json = try #require(JSON.parse(try reply.get()))
+    #expect(json["source"]?.string == "hook")
+    #expect(json["reply"]?.string == "Done: hello")
+    #expect(replied < 15, "sb reply took \(replied) s")
+    let failed = try context.get()
+    #expect(failed.status != 0)
+    #expect(failed.stderr.contains("did not finish within 2 s"), "\(failed.stderr)")
+    try sbd.waitFor("a read of the transcript", timeout: 60) {
+      JSON.parse((try? sbd.sb("reply", "--json", s.id)) ?? "")?["source"]?.string == "transcript"
+    }
+  }
 }

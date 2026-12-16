@@ -79,7 +79,8 @@ extension Service {
   /// create. It refuses a session that is not a Manager conversation or a
   /// group chat, unless `role` is `assistant`. That read returns only
   /// Claude's messages, which the session's terminal already shows, so it
-  /// serves any session. It reads the transcript off the state queue.
+  /// serves any session. It reads the transcript off the state queue, and
+  /// fails when the read takes longer than `Config.hostReadSeconds`.
   /// With `sent`, the id of a `sent` event of the session, the answer marks that message's prompt and reaches
   /// back to it, as `Conversation.messages` with a mark does. An id that names no `sent` event of the session marks
   /// nothing. `role: assistant` leaves the prompts out, so it ignores `sent`.
@@ -93,17 +94,19 @@ extension Service {
     } else {
       throw APIError("sent is the id of a sent event")
     }
-    let (findTranscript, mark) = try queue.sync { () -> (() -> (any Conversation)?, SentMark?) in
+    let readLimit = HostReadLimit(seconds: config.hostReadSeconds)
+    let (id, findTranscript, mark) = try queue.sync { () -> (String, () -> (any Conversation)?, SentMark?) in
       let id = try chatTarget(args, op: "chat-log", anyKind: assistantOnly)
-      return (transcriptFinder(id), try sent.flatMap { try sentMark($0, of: id) })
+      return (id, transcriptFinder(id, within: readLimit), try sent.flatMap { try sentMark($0, of: id) })
     }
     let limit = args["limit"]?.int ?? 50
-    var messages: [ChatMessage] = []
-    if let transcript = findTranscript() {
+    let read = readLimit.run { () -> [ChatMessage] in
+      guard let transcript = findTranscript() else { return [] }
       // A `/clear` or a reset starts another conversation, so a mark from an earlier one names another file.
       let usable = mark.flatMap { transcript.isFile(of: $0.conversation) ? $0 : nil }
-      messages = transcript.messages(limit: limit, mark: usable)
+      return transcript.messages(limit: limit, mark: usable)
     }
+    guard let messages = read else { throw APIError(readLimit.missed("the read of \(id)'s transcript")) }
     return try JSON(encoding: assistantOnly ? messages.filter { $0.role == .assistant } : messages)
   }
 
