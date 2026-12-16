@@ -47,7 +47,8 @@ public struct EndHint: Codable, Equatable, Sendable {
         text: "Every session this conversation started is done. End it to start fresh.")
     case .task(let done?):
       hint = EndHint(
-        reason: .task, key: "task:\(done.t)", text: "\(Wait.sentence(done.summary)) Type a follow-up, or start a new task.")
+        reason: .task, key: "task:\(done.t)",
+        text: "\(Wait.sentence(done.summary)) Type a follow-up, or start a new task.")
     default:
       guard threshold > 0, let tokens = contextTokens, tokens >= threshold else { return nil }
       let (noun, action) =

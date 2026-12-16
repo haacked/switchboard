@@ -100,7 +100,8 @@ extension Service {
   /// exited. Only the user sends it. It answers the chat's summary and whether the conversation is fresh yet. It runs
   /// on the state queue.
   func operatorClear(_ args: JSON) throws -> JSON {
-    try requireUser(args, "only you can start a new task in the Operator chat, from the Switchboard app")
+    try requireUser(
+      args, "only you can start a new task in the Operator chat, with sb operator clear outside Claude Code")
     guard let id = keptSessionID(.operatorChat) else {
       throw APIError("there is no Operator chat yet. Open it with: sb operator")
     }

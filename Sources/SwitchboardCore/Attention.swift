@@ -428,6 +428,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if !fromSubagent { turnsSinceReset += 1 }
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
+      // The user's prompt reopens the Operator chat's task. A prompt typed in the terminal records no `sent`. A
+      // message queued during the turn records its `sent` before that turn's `task-done`.
+      if userPrompt { taskDone = nil }
       startTurn(event.t)
       jobsEndedAt = nil
       runningTool = nil

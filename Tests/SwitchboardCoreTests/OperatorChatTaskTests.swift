@@ -46,6 +46,32 @@ import Testing
     #expect(f.taskDone != nil)
   }
 
+  /// A prompt that the user types in the chat's terminal records no `sent`.
+  @Test func thePromptThatTheUserTypesReopensTheTask() {
+    let f = Self.folded([Self.taskDone(), Self.event("UserPromptSubmit", t: Self.t0 + 1, ["prompt": "more"])])
+
+    #expect(f.taskDone == nil)
+  }
+
+  /// A message that the user sends during the turn records `sent` before that turn's `task-done`.
+  @Test func theUsersQueuedMessageReopensTheTaskWhenItArrives() {
+    let f = Self.folded([
+      Self.event("sent", ["text": "more", "by": "you"]), Self.taskDone(t: Self.t0 + 1),
+      Self.event("UserPromptSubmit", t: Self.t0 + 2, ["prompt": "more"]),
+    ])
+
+    #expect(f.taskDone == nil)
+  }
+
+  @Test func sbdsOwnPromptKeepsTheTaskDone() {
+    let f = Self.folded([
+      Self.taskDone(), Self.event("sent", t: Self.t0 + 1, ["text": "status", "by": "sbd"]),
+      Self.event("UserPromptSubmit", t: Self.t0 + 2, ["prompt": "status"]),
+    ])
+
+    #expect(f.taskDone != nil)
+  }
+
   @Test func aConversationResetClearsTheTaskAndTheContextSize() {
     let f = Self.folded([
       Self.event("context", ["tokens": 70_000]), Self.taskDone(),
@@ -196,6 +222,16 @@ import Testing
     var settings = Self.settings
     settings.staleTaskSeconds = seconds
 
+    #expect(Self.due(Self.facts(), after: 10 * 86_400_000, settings: settings) == nil)
+  }
+
+  /// A limit too large for milliseconds in an Int64 never passes and does not trap.
+  @Test func anOversizedLimitNeverClears() {
+    var settings = Self.settings
+    settings.clearAfterIdleSeconds = Int.max
+    settings.staleTaskSeconds = Int.max
+
+    #expect(Self.due(Self.facts(done: Self.t0), after: 10 * 86_400_000, settings: settings) == nil)
     #expect(Self.due(Self.facts(), after: 10 * 86_400_000, settings: settings) == nil)
   }
 
@@ -410,7 +446,8 @@ import Testing
   @Test func aTaskWithManySessionsNamesThreeAndCountsTheRest() {
     var d = OperatorChat.StartDigest()
     d.tasks = [
-      .init(t: 0, summary: "Started five", sessions: (1...5).map { .init(id: "s\($0)", name: "n\($0)", state: .working) })
+      .init(
+        t: 0, summary: "Started five", sessions: (1...5).map { .init(id: "s\($0)", name: "n\($0)", state: .working) })
     ]
 
     #expect(

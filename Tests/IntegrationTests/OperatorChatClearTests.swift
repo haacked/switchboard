@@ -72,6 +72,14 @@ import Testing
     let done = try #require(try sbd.events(chat.id, kind: TaskDone.event).last)
     #expect(done.data["summary"]?.string == "Started kid")
     #expect(TaskDone(done)?.sessions == [TaskSession(id: kid.id, name: "kid")])
+
+    try sbd.sb("operator", "clear")
+    try waitForReset(sbd, chat.id)
+    let second = try spawnKid(sbd, from: chat, name: "second")
+    try #require(!(try finishTask(sbd, in: chat.id, "Started second")).isError)
+
+    let next = try #require(try sbd.events(chat.id, kind: TaskDone.event).last)
+    #expect(TaskDone(next)?.sessions == [TaskSession(id: second.id, name: "second")])
   }
 
   @Test func aFinishedTaskOffersANewTaskInTheSummary() throws {
@@ -209,6 +217,35 @@ import Testing
     #expect(digest.contains("- Started kid: kid (\(kid.id))"), "\(digest)")
   }
 
+  @Test func theDigestListsOnlyTheNewestTasksUpToRecentTasks() throws {
+    let sbd = try Instance()
+    try setChat(sbd, ["recentTasks": 1])
+    let (chat, _) = try finishedChat(sbd)
+    _ = try spawnKid(sbd, from: chat, name: "second")
+    try #require(!(try finishTask(sbd, in: chat.id, "Started second")).isError)
+
+    try sbd.sb("operator", "clear")
+    try waitForReset(sbd, chat.id)
+    try sbd.sb("operator", "next")
+    try sbd.waitFor(chat.id, "the new conversation's reply", timeout: 30) { $0.lastReply == "Done: next" }
+
+    let digest = try #require(try sbd.events(chat.id, kind: "digest").last?.data["text"]?.string)
+    #expect(digest.contains("- Started second"), "\(digest)")
+    #expect(!digest.contains("- Started kid"), "\(digest)")
+  }
+
+  /// `clear` followed by words reads as a message that starts with "clear", so it clears nothing and sends nothing.
+  @Test func clearWithWordsIsRefusedAndKeepsTheConversation() throws {
+    let sbd = try Instance()
+    let (chat, _) = try finishedChat(sbd)
+
+    let r = try sbd.run(["operator", "clear", "the", "cache"])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("quote it: sb operator 'clear the cache'"), "\(r.stderr)")
+    try expectNoReset(sbd, chat.id)
+  }
+
   /// A clear while claude is stopped gives the new id at once, with no tick.
   @Test func clearOfAStoppedChatStartsTheFreshConversationAtOnce() throws {
     let sbd = try Instance()
@@ -237,7 +274,8 @@ import Testing
     #expect(try sbd.get(chat.id).claudeSessionId != first)
   }
 
-  @Test func clearDuringAnOpenQuestionIsRefusedAndKeepsTheConversation() throws {
+  /// The stub's question holds its turn open until the user answers, so the running turn refuses the clear.
+  @Test func clearDuringARunningTurnIsRefusedAndKeepsTheConversation() throws {
     let sbd = try Instance()
     let chat = try chats.idleChat(sbd)
     try sbd.sb("operator", "pick fruit")
@@ -246,7 +284,7 @@ import Testing
     let r = try sbd.run(["operator", "clear"])
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("can't start a new task while"), "\(r.stderr)")
+    #expect(r.stderr.contains("can't start a new task while a turn is running"), "\(r.stderr)")
     try expectNoReset(sbd, chat.id)
     #expect(try sbd.get(chat.id).claudeSessionId == chat.claudeSessionId)
   }

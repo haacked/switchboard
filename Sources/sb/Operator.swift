@@ -7,8 +7,13 @@ import SwitchboardCore
 func operatorCommand(_ a: Args) {
   switch a.positional.first {
   case "background": return openOrSend(a, Array(a.positional.dropFirst()), op: "operator", log: ["operator": true])
-  case "clear": return operatorClear(a)
-  case "tasks": return operatorTasks(a)
+  case "clear", "tasks":
+    if a.positional.count > 1 {
+      die(
+        "sb operator \(a.positional[0]) takes no words. To send a message that starts with \"\(a.positional[0])\", "
+          + "quote it: sb operator '\(a.positional.joined(separator: " "))'")
+    }
+    return a.positional[0] == "clear" ? operatorClear(a) : operatorTasks(a)
   case "report": return operatorReport(a)
   case "reports": return operatorReports(a)
   case "approve": return operatorApprove(a)
@@ -36,7 +41,7 @@ private func openOrSend(_ a: Args, _ words: [String], op: String, log: [String: 
 private func operatorClear(_ a: Args) {
   refuseInsideAgent(
     "only you start a new task in the Operator chat, so sb operator clear doesn't run inside Claude Code. "
-      + "Start it from the Switchboard app")
+      + "Run it in a terminal outside Claude Code")
   guard let result = resultUnlessJSON(a, "operator-clear", [:], timeout: 60) else { return }
   if result["cleared"]?.bool == true {
     print("Started a new task in the Operator chat. Its next message starts a fresh conversation.")

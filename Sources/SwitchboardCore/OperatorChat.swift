@@ -108,12 +108,16 @@ public enum OperatorChat {
   public static func clearDue(_ facts: SessionFacts, now: Int64, settings: OperatorChatSettings) -> ClearReason? {
     guard facts.turnsSinceReset > 0 else { return nil }
     let lastMessage = max(facts.lastTouched, facts.conversationStarted ?? 0)
-    if let done = facts.taskDone {
-      let idle = settings.clearAfterIdleSeconds
-      return idle > 0 && now - max(done.t, lastMessage) >= Int64(idle) * 1000 ? .idle : nil
+    // A limit too large for milliseconds in an Int64 never passes.
+    func passed(_ seconds: Int, since: Int64) -> Bool {
+      guard seconds > 0 else { return false }
+      let limit = Int64(seconds).multipliedReportingOverflow(by: 1000)
+      return !limit.overflow && now - since >= limit.partialValue
     }
-    let stale = settings.staleTaskSeconds
-    return stale > 0 && now - lastMessage >= Int64(stale) * 1000 ? .stale : nil
+    if let done = facts.taskDone {
+      return passed(settings.clearAfterIdleSeconds, since: max(done.t, lastMessage)) ? .idle : nil
+    }
+    return passed(settings.staleTaskSeconds, since: lastMessage) ? .stale : nil
   }
 
   // MARK: The start digest
@@ -156,8 +160,9 @@ public enum OperatorChat {
   /// The longest name in the digest, in characters.
   static let digestName = 40
 
-  /// The start digest's text. It names a bounded number of tasks, sessions, repositories, projects, and accounts,
-  /// each cut to a bounded length, so its size has a fixed ceiling whatever the store holds.
+  /// The start digest's text. It names a bounded number of sessions per task, repositories, projects, and accounts,
+  /// each cut to a bounded length. Its size grows only with the number of tasks, which `recentTasks` sets. At the
+  /// default of 5 tasks, it stays under 6,000 characters whatever the store holds.
   public static func startText(_ d: StartDigest) -> String {
     var out = ["Switchboard: the state as this task starts."]
     let counts = AttentionState.allCases.compactMap { state in
