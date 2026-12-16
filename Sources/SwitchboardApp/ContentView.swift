@@ -449,6 +449,7 @@ struct SessionRow: View {
       VStack(alignment: .leading, spacing: 2) {
         HStack {
           Text(session.name).fontWeight(.medium).lineLimit(1)
+          HostBadge(session: session).font(.caption)
           if let pause = session.pause {
             Image(systemName: "pause.circle").font(.caption).foregroundStyle(.secondary)
               .help(pause.line(due: session.pauseDue)).accessibilityLabel("Paused")
@@ -1164,6 +1165,7 @@ struct BoardCard: View {
               Circle().fill(s.state.color).frame(width: 8, height: 8).help(s.state.title)
             }
             Text(s.name).fontWeight(.medium).lineLimit(1)
+            HostBadge(session: s).font(.caption)
             Spacer()
             IssueBadge(session: s, linked: false)
             if let pr = s.pr {
