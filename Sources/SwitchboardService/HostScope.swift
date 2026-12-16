@@ -102,7 +102,8 @@ enum HostScope {
       "host-connect", "host-setup", "host-doctor",
       "slash-commands", "removed-ls", "manager-pin", "manager-model", "operator-model", "operator-judge",
       "item-context", "manager-mcp-request", "operator", "operator-chat",
-      "operator-report", "operator-reports", "wait-approve", "wait-check", "quick-ask", "ref-details", "pause",
+      "operator-report", "operator-reports", "operator-tasks", "finish-task", "wait-approve", "wait-check", "quick-ask",
+      "ref-details", "pause",
       "pause-reminder", "pause-keep-waiting", "snooze", "unsnooze",
       "highlight",
       "schedule",
@@ -138,6 +139,8 @@ enum HostScope {
       refused[op] = "the ArgoCD login runs on the Mac, in its browser"
     }
     refused["answer"] = "only you can answer a card, from the Switchboard app"
+    // A terminal on this Mac can't clear the chat either, so the refusal names the app.
+    refused["operator-clear"] = Service.operatorClearRefusal
     refused["profile"] = "only this Mac's user reads or changes the profile"
     return refused
   }()

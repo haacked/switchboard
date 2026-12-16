@@ -78,7 +78,7 @@ struct OpenPrompts {
 
 extension SessionFacts {
   /// Whether a card, a permission prompt, or a question waits on the user.
-  var promptOpen: Bool { !cards.isEmpty || openPermission != nil || openQuestion != nil }
+  public var promptOpen: Bool { !cards.isEmpty || openPermission != nil || openQuestion != nil }
 
   var openPrompts: OpenPrompts {
     OpenPrompts(cards: Set(cards.map(\.id)), permission: openPermission, question: openQuestion)

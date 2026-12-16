@@ -316,9 +316,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var spawned: Set<String> = []
   /// The key of the end hint that the user dismissed last.
   public var endHintDismissed: String?
-  /// The main session's `UserPromptSubmit` events since the last `conversation-reset`, each of which starts a turn.
+  /// The Operator chat's finished task, from its last `task-done`. The user's next message, a
+  /// `conversation-reset`, and the user's `/clear` in the pane clear it. The box keeps `SessionFacts` small enough
+  /// for the server threads' stacks.
+  public var taskDone: Box<TaskDone>?
+  /// The main session's `UserPromptSubmit` events in its current conversation, each of which starts a turn. The
+  /// conversation started at the last `conversation-reset` or at the user's last `/clear` in the pane.
   public var turnsSinceReset = 0
-  /// When sbd last started a fresh conversation for the session, from its last `conversation-reset`.
+  /// When the session's current conversation started, from its last `conversation-reset` or the user's last `/clear`
+  /// in the pane.
   public var conversationStarted: Int64?
   /// The Claude session ids of the conversations that the session had before each `conversation-reset`.
   public var pastConversations: [String] = []
@@ -377,6 +383,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       threadAmbiguous = false
       if promptOnItsWaySince != nil { promptOnItsWaySince = event.t }
       transcriptPath = d["transcript_path"]?.string
+      if d["source"]?.string == "clear" {
+        turnsSinceReset = 0
+        conversationStarted = event.t
+      }
     case "running":
       live = true
     case "account-moved":
@@ -432,6 +442,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       turnsSinceReset += 1
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
+      // The user's prompt reopens the Operator chat's task. A prompt typed in the terminal records no `sent`. A
+      // message queued during the turn records its `sent` before that turn's `task-done`.
+      if userPrompt { taskDone = nil }
       startTurn(event.t)
       jobsEndedAt = nil
       runningTool = nil
@@ -1161,6 +1174,17 @@ extension SessionFacts {
       contextTokens = event.data["tokens"]?.int
     case "SessionStart" where ["clear", "compact"].contains(event.data["source"]?.string):
       contextTokens = nil
+      // The user's `/clear` in the pane starts an empty conversation, as a `conversation-reset` does.
+      if event.data["source"]?.string == "clear" { taskDone = nil }
+    // The new conversation starts empty and holds no task.
+    case ConversationReset.event:
+      contextTokens = nil
+      taskDone = nil
+    case TaskDone.event:
+      taskDone = TaskDone(event).map(Box.init)
+    // The user's message reopens the task.
+    case "sent" where event.data["by"]?.string == MessageAuthor.you.rawValue:
+      taskDone = nil
     // The child's own `linked` and `unlinked` events name its parent and no child.
     case "child", "linked":
       if let child = event.data["child"]?.string { spawned.insert(child) }

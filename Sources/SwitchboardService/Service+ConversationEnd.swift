@@ -29,19 +29,27 @@ extension Service {
 
   // MARK: The end hint
 
-  /// The conversation's end hint. Its spawned sessions are those that its events recorded and those whose parent it
-  /// is, which includes a follow-up that it captured. `needsMe` is the conversation's `ChatMark.needsMe`. It runs on
-  /// the state queue.
+  /// The end hint of a Manager conversation, or the Operator chat's offer of a new task. A conversation's spawned
+  /// sessions are those that its events recorded and those whose parent it is, which includes a follow-up that it
+  /// captured. `needsMe` is the session's `ChatMark.needsMe`. It runs on the state queue.
   func endHint(_ e: Entry, _ facts: SessionFacts, needsMe: Bool) -> EndHint? {
-    let id = e.session.id
-    let ids = facts.spawned.union(entries.filter { $0.value.session.parent == id }.keys)
-    // A session that sbd holds but never tracked is not gone.
-    let spawned = Dictionary(
-      uniqueKeysWithValues: ids.map { child in (child, entries[child].map { $0.facts.lastState ?? .notStarted }) })
+    let subject: EndHint.Subject
+    let threshold: Int
+    if e.session.kind == .operatorChat {
+      subject = .task(facts.taskDone?.value)
+      threshold = operatorChatSettings.hintTokens
+    } else {
+      let id = e.session.id
+      let ids = facts.spawned.union(entries.filter { $0.value.session.parent == id }.keys)
+      // A session that sbd holds but never tracked is not gone.
+      let spawned = Dictionary(
+        uniqueKeysWithValues: ids.map { child in (child, entries[child].map { $0.facts.lastState ?? .notStarted }) })
+      subject = .conversation(spawned: spawned, hasOwnItems: !e.session.ownItems.isEmpty)
+      threshold = config.conversationHintTokens
+    }
     return EndHint.evaluate(
-      spawned: spawned, hasOwnItems: !e.session.ownItems.isEmpty, inTurnOrJob: facts.inTurnOrJob,
-      messageOnItsWay: e.hasMessageOnItsWay, needsMe: needsMe, contextTokens: facts.contextTokens,
-      threshold: config.conversationHintTokens, dismissed: facts.endHintDismissed)
+      subject, inTurnOrJob: facts.inTurnOrJob, messageOnItsWay: e.hasMessageOnItsWay, needsMe: needsMe,
+      contextTokens: facts.contextTokens, threshold: threshold, dismissed: facts.endHintDismissed)
   }
 
   /// The `manager-hint` request, which answers the summary of the Manager conversation that `session` names. With
