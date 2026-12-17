@@ -24,6 +24,9 @@ final class TerminalConnection: ObservableObject {
   static let quickTries = 10
   /// The wait between the tries after `quickTries`.
   static let hostRetryWait: Duration = .seconds(5)
+  /// The tries after `quickTries`. sbd gives up a host's checkout after 600 s, so later tries can't succeed. They
+  /// would only keep the host's link in use, and Coder would never stop an idle box.
+  static let hostTries = 120
 
   /// What a connection tells its owner as it goes: it starts the request after the rest, the terminals
   /// arrived, or a try failed. The activity log times the wait from these.
@@ -58,8 +61,8 @@ final class TerminalConnection: ObservableObject {
   ///
   /// `onHost` says that the session runs on a host. sbd refuses the terminals of a session on its own box while it
   /// checks out the branch, which can take longer than the first `quickTries`. Nothing in the session's summary
-  /// marks the end of the checkout. So while `linkUp` is true, the tries don't run out. They go on every
-  /// `hostRetryWait`, and the observer hears only the failures of the first `quickTries`.
+  /// marks the end of the checkout. So while `linkUp` is true, `hostTries` more tries follow, `hostRetryWait`
+  /// apart, and the observer hears only the failures of the first `quickTries`.
   ///
   /// `linkUp` is false while sbd's link to the session's host is not connected. A session whose terminals arrived
   /// then asks sbd for nothing, because an open would start the host's stopped box. The caller runs `connect`
@@ -100,7 +103,7 @@ final class TerminalConnection: ObservableObject {
         if tries < Self.quickTries { observer.failed(error) }
       }
       tries += 1
-      guard tries < Self.quickTries || (onHost && linkUp) else { return }
+      guard tries < Self.quickTries || (onHost && linkUp && tries < Self.quickTries + Self.hostTries) else { return }
       try? await sleep(tries < Self.quickTries ? Self.retryWait : Self.hostRetryWait)
       if Task.isCancelled { return }
     }

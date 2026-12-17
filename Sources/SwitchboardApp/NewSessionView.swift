@@ -115,7 +115,7 @@ struct NewSessionView: View {
     /// of selects none, so Start waits for the user's pick.
     func hostSelection(_ hosts: [HostStatus]) -> (name: String, path: String)? {
       let repos = hostRepos(hosts)
-      if let picked = repos.first(where: { $0.name == hostRepo }) { return picked }
+      if let hostRepo, let picked = repos.first(where: { Dependencies.sameRepo($0.name, hostRepo) }) { return picked }
       if let repoName { return repos.first { Dependencies.sameRepo($0.name, repoName) } }
       return repos.first
     }

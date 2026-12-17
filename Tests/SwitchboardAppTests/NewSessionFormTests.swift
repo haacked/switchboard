@@ -397,6 +397,17 @@ import Testing
     #expect(form.hostSelection([after])?.name == "Acme/Ledger")
   }
 
+  /// GitHub names ignore case, so config.json can change a key's case and still name the same repository.
+  @Test func aNewerListThatChangesOnlyTheCaseOfTheKeyKeepsThePick() throws {
+    let after = HostStatus(
+      name: "devbox", kind: "ssh", layout: "shared", repos: ["Acme/Charts": "~/charts", "acme/ledger": "~/ledger"])
+    let form = NewSessionView.Form()
+    form.host = "devbox"
+    form.hostRepo = "Acme/Ledger"
+
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [after])).path == "~/ledger")
+  }
+
   /// The pick was made among the first host's repositories, so the next host selects the request's repository.
   @Test func anotherHostForgetsTheRepositoryThatTheUserPicked() throws {
     let repos = ["Acme/Charts": "~/charts", "Acme/Ledger": "~/ledger"]

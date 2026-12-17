@@ -180,6 +180,18 @@ private func makeConnection(
     #expect(failures == 10)
   }
 
+  /// sbd gives up a host's checkout after 600 s. A later try would only keep the link in use, so an idle box would
+  /// never stop.
+  @Test func aSessionOnAHostWhoseLinkIsUpStopsAskingAfterSbdsCheckoutLimit() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log, answer: { _ in throw Boom() })
+
+    await connection.connect("a", live: false, onHost: true)
+
+    #expect(log.requests.count == 130)
+    #expect(connection.error != nil)
+  }
+
   /// An open of a session whose link is down asks sbd to start its box.
   @Test func aSessionOnAHostWhoseLinkIsDownGivesUpAfterTenFailedRequests() async {
     let log = ConnectionLog()
