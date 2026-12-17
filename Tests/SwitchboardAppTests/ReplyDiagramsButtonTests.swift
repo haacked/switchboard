@@ -18,6 +18,12 @@ private let singleReplies: [String] = [
   "- item\n\n  ```mermaid\n  flowchart LR\n    A --> B\n  ```\n\n> ```mermaid\n> graph TD\n>   C --> D\n> ```",
 ]
 
+/// A reply as the Stop hook reports it. Its first line is an indented code block, so the fence after it is a diagram.
+private let indentedReply = "    ```text\n\n\(fence(diagramA))"
+/// The same reply as the chat log holds it. Its first line opens a code block that holds the fence, so it has no
+/// diagram.
+private let unindentedReply = "```text\n\n\(fence(diagramA))"
+
 /// A last reply and the texts of the chat log's assistant messages, oldest first, with the diagrams that the button
 /// lists for them.
 struct ReplyPlace: CustomTestStringConvertible, Sendable {
@@ -55,25 +61,38 @@ private let replyPlaces: [ReplyPlace] = [
     testDescription: "the reply is the newest message and an older one", reply: fence(diagramA),
     log: [fence(diagramA), fence(diagramB), fence(diagramA)], diagrams: [diagramA, diagramB]),
   ReplyPlace(
+    testDescription: "the newest message is a reply whose indentation the log lacks", reply: indentedReply,
+    log: [fence(diagramB), unindentedReply], diagrams: [diagramA, diagramB]),
+  ReplyPlace(
+    testDescription: "the log holds a message after a reply whose indentation the log lacks", reply: indentedReply,
+    log: [unindentedReply, fence(diagramB)], diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "a reply whose indentation the log lacks is the newest message and an older one",
+    reply: indentedReply, log: [unindentedReply, fence(diagramB), unindentedReply], diagrams: [diagramA, diagramB]),
+  ReplyPlace(
     testDescription: "the session has no reply", reply: nil, log: [fence(diagramA), fence(diagramB)],
     diagrams: [diagramB, diagramA]),
 ]
 
-/// One change to a Manager conversation, and whether the status strip reads the chat log again after it.
+/// One change to a Manager conversation, whether the status strip reads the chat log again after it, and whether the
+/// model drops the stored log when a refresh reports it.
 struct LogKeyChange: CustomTestStringConvertible, Sendable {
   let testDescription: String
   let change: @Sendable (inout SessionSummary) -> Void
   let reloads: Bool
+  var dropsLog = false
 }
 
 private let logKeyChanges: [LogKeyChange] = [
   LogKeyChange(
-    testDescription: "/clear starts another conversation", change: { $0.claudeSessionId = "next" }, reloads: true),
+    testDescription: "/clear starts another conversation", change: { $0.claudeSessionId = "next" }, reloads: true,
+    dropsLog: true),
   LogKeyChange(
     testDescription: "the reply grows", change: { $0.lastReply = "A longer reply." }, reloads: true),
   LogKeyChange(testDescription: "the state changes", change: { $0.state = .working }, reloads: true),
   LogKeyChange(testDescription: "the state starts again", change: { $0.since = 5 }, reloads: true),
   LogKeyChange(testDescription: "a tool call runs", change: { $0.lastActivity = 5 }, reloads: false),
+  LogKeyChange(testDescription: "nothing changes", change: { _ in }, reloads: false),
 ]
 
 @MainActor
@@ -240,6 +259,63 @@ private let logKeyChanges: [LogKeyChange] = [
     change.change(&after)
 
     #expect((ManagerStatusStrip.logKey(after) != ManagerStatusStrip.logKey(before)) == change.reloads)
+  }
+
+  @Test(arguments: logKeyChanges)
+  func aRefreshDropsTheStoredLogOnlyWhenTheConversationChanges(after change: LogKeyChange) {
+    let before = conversation(lastReply: "Done.")
+    let log = [assistant(fence(diagramA)), assistant("Done.")]
+    let model = model([before], logs: ["m": log])
+    var after = before
+    change.change(&after)
+
+    model.apply(.success([after]), followups: nil)
+
+    #expect(model.chatLogs["m"] == (change.dropsLog ? nil : log))
+  }
+
+  @Test func aRefreshKeepsTheLogOfAConversationWhenAnotherSessionGetsAnotherConversation() {
+    let s = conversation(lastReply: "Done.")
+    var other = conversation("m2", lastReply: "Other.")
+    let log = [assistant(fence(diagramA))]
+    let model = model([s, other], logs: ["m": log, "m2": log])
+    other.claudeSessionId = "next"
+
+    model.apply(.success([s, other]), followups: nil)
+
+    #expect(model.chatLogs["m"] == log)
+    #expect(model.chatLogs["m2"] == nil)
+  }
+
+  @Test func aRefreshDropsTheLogOfAConversationThatAnEarlierRefreshLeftOut() {
+    var s = conversation(lastReply: "Done.")
+    let other = conversation("m2", lastReply: "Other.")
+    let model = model([s, other], logs: ["m": [assistant(fence(diagramA))]])
+    model.apply(.success([other]), followups: nil)
+    s.claudeSessionId = "next"
+
+    model.apply(.success([s, other]), followups: nil)
+
+    #expect(model.chatLogs["m"] == nil)
+  }
+
+  /// `/clear` after an older reply drew a diagram, and then sbd does not answer the read of the new transcript.
+  @Test func aFailedReadAfterAnotherConversationStartsListsNoDiagramOfTheOldOne() async {
+    var s = conversation(lastReply: "Anything else?")
+    let model = model([s], logs: ["m": [assistant(fence(diagramA)), assistant("Anything else?")]])
+    let read = Counter()
+    model.send = { _, _ in
+      read.increment()
+      throw Boom()
+    }
+    s.claudeSessionId = "next"
+
+    model.apply(.success([s]), followups: nil)
+    model.loadChatLog("m")
+    await settle { read.value > 0 }
+    try? await Task.sleep(nanoseconds: 100_000_000)
+
+    #expect(ReplyDiagramsButton.diagramSources(model.diagramTexts(for: s)).isEmpty)
   }
 
   @Test func aReplyThatIsAlsoTheNewestLogMessageListsItsDiagramOnce() {

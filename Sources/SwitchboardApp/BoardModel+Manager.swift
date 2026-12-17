@@ -36,13 +36,15 @@ extension BoardModel {
   ///
   /// The app reads the reply and the log at different times, so the log can hold a message that is newer than the
   /// reply. A reply that the log holds therefore keeps its place in the log. The Stop hook's reply keeps the
-  /// whitespace around it and the log's text has none, so the comparison trims both.
+  /// whitespace around it and the log's text has none, so the comparison trims both. Leading whitespace can change
+  /// how Markdown reads a fence, so the reply's own text stands in the log's place.
   func diagramTexts(for session: SessionSummary) -> [String] {
     let reply = reply(for: session) ?? ""
     guard session.kind == .manager, let log = chatLogs[session.id] else { return [reply] }
-    let logged = log.reversed().filter { $0.role == .assistant }.map(\.text)
     func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    return logged.contains { trimmed($0) == trimmed(reply) } ? logged : [reply] + logged
+    let key = trimmed(reply)
+    let logged = log.reversed().filter { $0.role == .assistant }.map { trimmed($0.text) == key ? reply : $0.text }
+    return logged.contains(reply) ? logged : [reply] + logged
   }
 
   /// Ends the conversation. With `new`, it opens a new one in its place and selects it. Without it, the
