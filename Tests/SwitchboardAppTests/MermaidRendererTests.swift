@@ -28,12 +28,14 @@ private func webContentRuns(_ pid: pid_t) -> Bool {
 /// A diagram view in a window that is never shown. Each change lays the view out and draws it once, so its task
 /// starts.
 @MainActor private final class ShownDiagram {
-  /// The pasteboard that the view's copy button writes to.
-  let pasteboard = NSPasteboard(name: NSPasteboard.Name("mermaid-test-\(UUID().uuidString)"))
+  private let pasteboard: NSPasteboard.Name?
   private let host: NSHostingView<AnyView>
   private let window: NSWindow
 
-  init(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light) {
+  /// The view's copy button writes to `pasteboard`. Without one, `copySource` refuses, so a test never writes to the
+  /// general pasteboard.
+  init(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light, pasteboard: NSPasteboard.Name? = nil) {
+    self.pasteboard = pasteboard
     _ = NSApplication.shared
     // SwiftUI builds no accessibility tree until an assistive client asks for one.
     _ = NSApp.perform(
@@ -48,7 +50,7 @@ private func webContentRuns(_ pid: pid_t) -> Bool {
 
   func show(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light) {
     host.rootView = AnyView(
-      view.environment(\.colorScheme, colorScheme).environment(\.copyPasteboard, pasteboard.name))
+      view.environment(\.colorScheme, colorScheme).environment(\.copyPasteboard, pasteboard ?? .general))
     draw()
   }
 
@@ -72,7 +74,9 @@ private func webContentRuns(_ pid: pid_t) -> Bool {
 
   /// Presses the button that copies the diagram's source.
   func copySource() -> Bool {
-    guard let button = elements.first(where: { $0.role == "AXButton" && $0.label == "Copy diagram source" }) else {
+    guard pasteboard != nil,
+      let button = elements.first(where: { $0.role == "AXButton" && $0.label == "Copy diagram source" })
+    else {
       return false
     }
     return (button.object as AnyObject).accessibilityPerformPress?() ?? false
@@ -571,13 +575,14 @@ private enum Render {
   @Test(arguments: [("\u{C9}", "E\u{301}"), ("graph TD", "graph LR")])
   func aShownDiagramsChildrenTakeItsNewSource(old: String, new: String) async throws {
     let renderer = MermaidRenderer(script: nil)
-    let shown = ShownDiagram(MermaidDiagramView(source: old, renderer: renderer))
-    defer { shown.pasteboard.releaseGlobally() }
+    let pasteboard = NSPasteboard(name: NSPasteboard.Name("mermaid-test-\(UUID().uuidString)"))
+    defer { pasteboard.releaseGlobally() }
+    let shown = ShownDiagram(MermaidDiagramView(source: old, renderer: renderer), pasteboard: pasteboard.name)
 
     shown.show(MermaidDiagramView(source: new, renderer: renderer))
 
     #expect(shown.copySource())
-    let copied = try #require(shown.pasteboard.string(forType: .string))
+    let copied = try #require(pasteboard.string(forType: .string))
     #expect(MermaidRenderer.sameScalars(copied, new))
     #expect(shown.elements.contains { $0.value.map { MermaidRenderer.sameScalars($0, new) } ?? false })
     withExtendedLifetime(shown) {}
