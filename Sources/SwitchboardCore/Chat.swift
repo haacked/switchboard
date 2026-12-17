@@ -120,6 +120,9 @@ public struct ChatMessage: Codable, Equatable, Sendable {
     return "\(name) \(args)"
   }
 
+  /// How many messages `chat-log` answers when the request names no limit.
+  public static let defaultLogLimit = 50
+
   /// Whether the user wrote this message. A notice and a built-in command's output are not one.
   public var isUserWritten: Bool { role == .user && !isNotice && commandOutput == nil }
 

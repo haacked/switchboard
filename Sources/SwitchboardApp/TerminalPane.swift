@@ -57,7 +57,7 @@ struct TerminalPane: NSViewRepresentable {
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
     view.showCopyButtons(loadBlockSources)
-    if let insert { view.insert(insert, then: onInserted) }
+    view.setInsert(insert, then: onInserted)
   }
 
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
@@ -158,16 +158,22 @@ final class PaddedTerminalView: NSView {
 
   /// The insert that waits to paste.
   private var pendingInsert: TerminalInsert?
+  /// Counts the changes of `pendingInsert`, so the paste of an insert that went away and came back waits anew.
+  private var insertRequests = 0
 
   /// Pastes the insert's text and focuses the terminal, then calls `done`. A program that just started can drop a
   /// paste that arrives before it draws its prompt, so an insert that started the program waits as sbd waits before
-  /// it delivers a message. A second request for the same insert while the first waits does nothing.
-  func insert(_ insert: TerminalInsert, then done: (() -> Void)?) {
+  /// it delivers a message. A second request for the same insert while the first waits does nothing. A nil insert
+  /// cancels the one that waits, because its session stopped showing the prompt that the text is for.
+  func setInsert(_ insert: TerminalInsert?, then done: (() -> Void)?) {
     guard pendingInsert != insert else { return }
     pendingInsert = insert
+    insertRequests += 1
+    guard let insert else { return }
+    let request = insertRequests
     let delay = insert.afterStart ? Self.insertSettleSeconds : 0
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-      guard let self, pendingInsert == insert else { return }
+      guard let self, insertRequests == request else { return }
       pendingInsert = nil
       _ = pasteAndFocus(insert.text)
       done?()
@@ -309,6 +315,8 @@ final class PaddedTerminalView: NSView {
 /// Text for a terminal to paste without a Return.
 struct TerminalInsert: Equatable {
   var text: String
+  /// The Claude session id of the conversation that showed when the user asked for the text.
+  var conversation: String
   /// Whether the request started the pane's program, so the paste waits for it to settle.
   var afterStart: Bool
 }

@@ -34,13 +34,20 @@ struct OperatorNewTask: Equatable {
 /// The row that offers a new task when sbd sends the Operator chat an end hint.
 struct OperatorOffer: Equatable {
   var text: String
-  /// Whether the hint says that a task ended, so Keep as Conversation has a task to carry.
-  var taskEnded: Bool
+  /// The hint's key when the hint says that a task ended, and nil for another hint.
+  var taskKey: String?
 
   init?(_ session: SessionSummary) {
     guard let hint = session.endHint else { return nil }
     text = hint.text
-    taskEnded = hint.reason == .task
+    taskKey = hint.reason == .task ? hint.key : nil
+  }
+
+  /// The task that the offer names, for Keep as Conversation to carry. `tasks` is the answer of `operator-tasks`,
+  /// which the view reads after the summary. It is nil until that answer lists the task, and for a hint that names
+  /// no task.
+  func task(in tasks: [OperatorTask]) -> OperatorTask? {
+    taskKey.flatMap { key in tasks.first { EndHint.taskKey($0.t) == key } }
   }
 
   /// The first prompt of the Manager conversation that Keep as Conversation starts. The summary comes first, so the
@@ -86,8 +93,24 @@ enum OperatorHelp {
     Example(text: "Every morning at 9, tell me which PRs are waiting on review", kind: .schedules),
   ]
 
-  /// Whether `log` holds a message that the user wrote.
-  static func hasUserMessage(_ log: [ChatMessage]) -> Bool { log.contains(where: \.isUserWritten) }
+  /// Whether `log`, the answer of `chat-log` with no limit, shows that the task has no message that the user wrote.
+  /// An answer of `ChatMessage.defaultLogLimit` messages can leave older ones out, so it shows nothing.
+  static func taskIsEmpty(_ log: [ChatMessage]) -> Bool {
+    log.count < ChatMessage.defaultLogLimit && !log.contains(where: \.isUserWritten)
+  }
+
+  /// Whether the chat's Claude pane shows its prompt, as far as sbd reports, so a pasted example lands there. A
+  /// permission, question, or trust dialog covers the prompt, and so does a claude that can't go on. An MCP, send,
+  /// or script card shows only in the app.
+  static func promptShows(_ s: SessionSummary) -> Bool {
+    let dialog = s.cards.contains {
+      switch $0.kind {
+      case .permission, .question, .trust: true
+      case .send, .mcp, .script: false
+      }
+    }
+    return !s.openPrompt && !dialog && !Triage.showsBlockedClaude(s)
+  }
 }
 
 /// The earlier tasks that the Operator chat's view lists above the current conversation.

@@ -1020,6 +1020,7 @@ final class BoardModel: ObservableObject {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
       }
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
+      dropStaleTerminalInserts(list)
       if !sameShown(allSessions, list) { allSessions = list }
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.
       if let groups { applyGroups(groups) }
@@ -1544,13 +1545,18 @@ final class BoardModel: ObservableObject {
       actionError = Self.cantOpen(url)
       return true
     }
+    openInAppLink(target)
+    return true
+  }
+
+  /// Reveals the session that `target` names. A target that names no listed session sets the error banner at once.
+  func openInAppLink(_ target: SessionLink.Target) {
     let outcome = linkOutcome(target)
     if case .reveal(let s) = outcome {
       reveal(s.id)
     } else {
       actionError = outcome.error(for: target)
     }
-    return true
   }
 
   /// Focuses the session that a URL from another app or from `sb focus` names.

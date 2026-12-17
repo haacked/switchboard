@@ -48,9 +48,9 @@ struct OperatorChatStrip: View {
     let tasks = OperatorTaskHistory.shown(model.operatorTasks)
     VStack(alignment: .leading, spacing: 8) {
       if !tasks.isEmpty { OperatorTaskHistoryView(tasks: tasks) }
-      if model.operatorHelpShown(session) { OperatorHelpView() }
+      if model.operatorHelpShown(session) { OperatorHelpView(promptShows: OperatorHelp.promptShows(session)) }
       if let offer = OperatorOffer(session) {
-        OperatorOfferRow(offer: offer, newTask: OperatorNewTask(session), canKeep: !model.operatorTasks.isEmpty)
+        OperatorOfferRow(offer: offer, newTask: OperatorNewTask(session))
       }
     }
     .padding(.horizontal, 10)
@@ -97,7 +97,7 @@ struct OperatorTaskHistoryView: View {
         if started.state == nil {
           Text(started.name).foregroundStyle(.tertiary).help("Switchboard no longer has this session")
         } else {
-          Button(started.name) { model.selectUnlisted(started.id) }
+          Button(started.name) { model.openTaskSession(started.id) }
             .buttonStyle(.link)
             .help("Show \(started.name)")
         }
@@ -111,6 +111,8 @@ struct OperatorTaskHistoryView: View {
 /// text in the Claude pane without sending it.
 struct OperatorHelpView: View {
   @EnvironmentObject var model: BoardModel
+  /// Whether the Claude pane shows its prompt. The examples are disabled while it doesn't.
+  let promptShows: Bool
   private let columns = [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]
 
   var body: some View {
@@ -124,7 +126,12 @@ struct OperatorHelpView: View {
             .buttonStyle(.link)
             .lineLimit(2)
             .multilineTextAlignment(.leading)
-            .help("Put this request in the Operator's prompt to edit before you send it")
+            .help(
+              promptShows
+                ? "Put this request in the Operator's prompt to edit before you send it"
+                : "Answer what the Operator waits on before you put a request in its prompt"
+            )
+            .disabled(!promptShows)
             .clickAnchor("operator-example-\(index)")
         }
       }
@@ -142,15 +149,12 @@ struct OperatorOfferRow: View {
   @EnvironmentObject var model: BoardModel
   let offer: OperatorOffer
   let newTask: OperatorNewTask
-  /// Whether `operator-tasks` listed a task for Keep as Conversation to carry.
-  let canKeep: Bool
-
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "lightbulb").accessibilityHidden(true)
       Text(offer.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
       NewOperatorTaskButton(newTask: newTask, anchor: "operator-offer-new-task").labelStyle(.titleOnly)
-      if offer.taskEnded && canKeep {
+      if model.operatorTaskToKeep != nil {
         Button("Keep as Conversation") { model.keepOperatorTaskAsConversation() }
           .fixedSize()
           .help("Start a Manager conversation that carries this task's summary and its sessions")

@@ -106,10 +106,11 @@
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
-# message, no Pause, Mark Done, or Remove in the toolbar, and no Notes in the row's menu. It ends a task with
-# finish_task, presses the offer's New Task, and checks that the chat gets one new conversation, that the Claude pane is
-# blank, and that the view lists the task above the help message. It then clicks an example and checks that the
-# stand-in claude gets it as one paste without Return, and that Go > Open Operator shows the chat.
+# message, no Pause, Mark Done, or Remove in the toolbar, and Copy Link without Notes in the row's menu. It gives the
+# chat a transcript that holds a message from the user, ends a task with finish_task, and checks that the offer shows
+# without the help message. It presses the offer's New Task, and checks that the chat gets one new conversation, that
+# the Claude pane is blank, and that the view lists the task above the help message. It then clicks an example and
+# checks that the stand-in claude gets it as one paste without Return, and that Go > Open Operator shows the chat.
 # The accountmove check restarts sbd with two accounts, alpha and beta, that hold a login, so it runs last. It makes
 # alpha the account for new sessions and starts three work sessions and a Manager conversation on it. Through the app's
 # ShellSelfTest commands it runs Move to Account > beta from the context menu of one stopped work session's sidebar row
@@ -1920,14 +1921,19 @@ if wants inboxadvance; then check_inboxadvance; fi
 
 check_operatorchat() {
   check=operatorchat
-  local shots="$home/shots/operatorchat" conv op result tasks rx
+  local shots="$home/shots/operatorchat" conv op result tasks rx prompt='Is the poller fixed?'
   local example=$'\e[200~What needs me right now?\e[201~'
   mkdir "$shots"
   echo "Checking the Operator row, its chat view, and New Task…"
   shows() { [ "$(app where)" = "session(\"$1\")" ]; }
   # anchors lists every anchor whose name starts with its argument.
   anchored() { [[ ",$(app anchors "$1")," == *",$1:in,"* ]]; }
-  unanchored() { [[ ",$(app anchors "$1")," != *",$1:"* ]]; }
+  # A view of the Operator chat lacks the anchor $1. The help button is in every such view, so an answer without it
+  # read no Operator view. A read that fails prints nothing.
+  unanchored() {
+    local found
+    found=$(app anchors operator-) && [[ ",$found," == *",operator-help-button:in,"* && ",$found," != *",$1:"* ]]
+  }
   # A rect is "minX minY maxX maxY" in window coordinates, whose y grows upward.
   above() {
     local upper lower
@@ -1947,7 +1953,12 @@ check_operatorchat() {
   reset_once() { [ "$(resets)" = 1 ]; }
   # The bytes that the stand-in claude received, as text.
   received() { sb screen "$op" 2>/dev/null | sed -n 's/^rx //p' | tr '\n' ' ' | xxd -r -p; }
-  pane_blank() { [ -z "$(sb screen "$op" 2>/dev/null | tr -d '[:space:]')" ]; }
+  # A read that fails prints nothing, as a blank pane does.
+  pane_blank() {
+    local screen
+    screen=$(sb screen "$op" 2>/dev/null) && [ -z "$(tr -d '[:space:]' <<<"$screen")" ]
+  }
+  logged() { sb operator --log 2>/dev/null | grep -qF "$prompt"; }
   got_example() { received | grep -qF "$example"; }
 
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
@@ -1983,8 +1994,22 @@ check_operatorchat() {
   result=$(app toolbar)
   [[ $result != *Pause* && $result != *"Mark Done"* && $result != *Remove* ]] ||
     fail "the toolbar offers an action that sbd refuses for the Operator chat: $result"
+  # The answer for an item that the menu lacks lists the menu's items. Any other answer found no menu to read.
   result=$(app context-menu "$op|Notes…")
-  [[ $result != ran && $result != disabled ]] || fail "the Operator row's context menu holds Notes: $result"
+  [[ $result == "no Notes… in |"* && $result == *"|Copy Link|"* ]] ||
+    fail "the Operator row's context menu is not Copy Link without Notes: $result"
+
+  # The stand-in writes no transcript, so a SessionStart hook names one that holds a message from the user. The
+  # view reads the log again when the offer shows. A source of startup would make sbd check the transcript's folder.
+  jq -nc --arg text "$prompt" \
+    '{type: "user", isSidechain: false, timestamp: "2026-01-01T00:00:00.000Z", message: {role: "user", content: $text}}' \
+    >"$shots/task.jsonl"
+  sb get "$op" --json |
+    jq -c --arg t "$shots/task.jsonl" \
+      '{hook_event_name: "SessionStart", session_id: .claudeSessionId, transcript_path: $t, source: "resume", cwd: .cwd}' |
+    SB_SESSION_ID="$op" "$bin_dir/sb" hook >"$shots/start.out" 2>&1 ||
+    fail "sbd refused the SessionStart hook: $(cat "$shots/start.out")"
+  wait_for 10 logged || fail "the chat's log does not hold the user's message: $(sb operator --log 2>&1)"
 
   # sbd takes finish_task only from a process below the chat's panes, so the MCP server runs in its shell pane. The
   # sleep keeps the server's input open until it answers.
@@ -1999,6 +2024,8 @@ check_operatorchat() {
   result=$(grep '"id":2' "$shots/finish.out")
   [[ $result != *'"isError":true'* ]] || fail "finish_task failed: $result"
   wait_for 20 anchored operator-offer || fail "a finished task shows no offer: $(app anchors operator-)"
+  wait_for 20 unanchored operator-help ||
+    fail "a task with a message from the user shows the help by itself: $(app anchors operator-)"
   wait_for 10 clicked operator-offer-new-task || fail "the app could not click the offer's New Task: $result"
   wait_for 30 reset_once || fail "New Task gave the chat $(resets) new conversations, not 1: $(app banner)"
   tasks=$(sb operator tasks --json | jq length)
