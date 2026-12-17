@@ -1,8 +1,9 @@
 import Foundation
 import SwitchboardCore
 
-/// Who sbd found sent a request. Only `app`, `sbd`, and `web` act for the user. A request's own fields can take away
-/// what its sender may do, but they never add to it.
+/// Who sbd found sent a request. Only `app`, `sbd`, and `web` act for the user. A request's own fields never add to
+/// what its sender may do. They can take away from an `app` or `sbd` request, and `attributed` drops them from a
+/// `web` request.
 enum Sender: Equatable {
   /// sbd's own code, or a test that calls `handle` directly.
   case sbd
@@ -84,7 +85,8 @@ extension Service {
   }
 
   /// The request with the sender fields that `sender` supports. A request from the app or sbd stays as it is. A
-  /// request from the phone page stays the user's. It gets `via: web` and the `device` that signed it. Every
+  /// request from the phone page is the user's. It loses each field that would make it Claude's: `by`,
+  /// `insideClaude`, `caller`, and `from`. It gets `via: web` and the `device` that signed it. Every
   /// other request gets `by: claude` and `insideClaude`, so no request field makes it the user's. A session's
   /// request gets the session as its `caller`, and as its `from` for an op in `senderFromOps`. It refuses a
   /// request that names another session in either. An unverified request loses both, because sbd can't tell which
@@ -94,6 +96,7 @@ extension Service {
     if sender == .sbd || sender == .app { return request }
     var args = request.args.object ?? [:]
     if case .web(let device) = sender {
+      for key in ["by", "insideClaude", "caller", "from"] { args[key] = nil }
       args["via"] = "web"
       args["device"] = .string(device)
       return Request(op: request.op, args: .object(args))

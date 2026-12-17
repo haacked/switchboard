@@ -157,6 +157,19 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
     }
   }
 
+  /// `handle` runs a host's `hook` and `cli` without `route`, so the phone page must be refused before them too.
+  @Test(arguments: ["hook", "cli", "choose", "send", "answer", "rm"], [false, true])
+  func aPhoneRequestFromAHostIsRefusedBeforeItsOpRuns(_ op: String, _ isChosen: Bool) throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+
+      let response = service.handleOnLargeStack(
+        Request(op: op, args: ["session": "s1"]), origin: .remote(.host("mini")), caller: isChosen ? chosen : phone)
+
+      #expect(refusesFromThePhone(response), "\(response.error ?? "ran")")
+    }
+  }
+
   // MARK: attributed
 
   @Test func aPhoneRequestStaysTheUsersAndNamesTheDevice() throws {
@@ -167,6 +180,22 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       #expect(Service.isUser(args))
       #expect(args["via"] == "web")
       #expect(args["device"] == "phone-1")
+    }
+  }
+
+  /// The passkey check found the user, so no field of the request makes a phone request Claude's.
+  @Test(
+    arguments: [[:], ["insideClaude": true], ["by": "claude"], ["caller": "s1"], ["from": "s1"]] as [JSON],
+    ["choose", "send", "answer"])
+  func noFieldMakesAPhoneRequestClaudes(_ fields: JSON, _ op: String) throws {
+    try withService { service, _ in
+      var request = fields.object ?? [:]
+      request["session"] = "s1"
+
+      let args = try service.attributedArgs(op, .object(request), caller: op == "choose" ? phone : chosen)
+
+      #expect(Service.isUser(args))
+      #expect(Service.author(args) == .you)
     }
   }
 
@@ -213,6 +242,24 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       let sent = try stored(service, "s1", "sent")
       #expect(sent.map { $0["text"] } == ["go left"])
       #expect(sent.map { $0["by"] } == ["you"])
+      #expect(try sendVias(service) == ["web"])
+    }
+  }
+
+  /// The send that a phone choice makes is the user's even when the choice carries `insideClaude`.
+  @Test(arguments: [0, 1])
+  func aPhoneChoiceThatClaimsClaudeSendsAsTheUser(_ index: Int) throws {
+    try withService { service, _ in
+      try service.addLiveWithCard()
+      service.queue.sync { service.activityOn = true }
+      var args = try service.choice("s1", index)
+      args["text"] = "go left"
+      args["insideClaude"] = true
+
+      let response = service.choose(args)
+
+      #expect(response.ok, "\(response.error ?? "sent")")
+      #expect(try stored(service, "s1", "sent").map { $0["by"] } == ["you"])
       #expect(try sendVias(service) == ["web"])
     }
   }
@@ -277,6 +324,21 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       _ = try service.apply("s1", "deferred", ["card": .number(Double(asked.id))])
       let args = try service.choice("s1", 1)
       try #require(args["action"] == "answer")
+
+      let response = service.choose(args)
+
+      #expect(response.ok, "\(response.error ?? "answered")")
+      #expect(try stored(service, "s1", "answered").map { $0["answers"] } == [["Read and write"]])
+    }
+  }
+
+  @Test func aPhoneAnswerThatClaimsClaudeAnswersAsTheUser() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      let asked = try service.apply("s1", "PermissionRequest", question)
+      _ = try service.apply("s1", "deferred", ["card": .number(Double(asked.id))])
+      var args = try service.choice("s1", 1)
+      args["insideClaude"] = true
 
       let response = service.choose(args)
 
