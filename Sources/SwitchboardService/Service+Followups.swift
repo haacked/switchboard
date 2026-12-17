@@ -158,11 +158,16 @@ extension Service {
       }
     }
     let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac) {
-      cwd in codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }
+      cwd in
+      self.queue.sync { self.reclaimedFolderRefusal(folder: cwd, site: nil) }?.description
+        ?? codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }
     }
     rememberRepo(folder.cwd, used: nowMs())
     awaitMCPServers()
     return try queue.sync {
+      // A reclaim can start in the folder while the servers start. The launch would refuse only after this saves the
+      // follow-up as started.
+      if let refusal = reclaimedFolderRefusal(folder: folder.cwd, site: nil) { throw refusal }
       try update(session.id) { s in
         s.cwd = folder.cwd
         s.branch = folder.branch

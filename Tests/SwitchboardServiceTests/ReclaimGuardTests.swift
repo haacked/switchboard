@@ -54,11 +54,19 @@ private final class Fixture {
     try git(cwd, "remote", "add", "origin", "https://github.com/acme/widgets.git")
     try "build\nnode_modules\n".write(toFile: "\(cwd)/.git/info/exclude", atomically: true, encoding: .utf8)
     let s = Session(id: id, name: "widgets", cwd: cwd, claudeSessionId: "c-\(id)", created: 5)
-    try service.store.save(s)
+    try stored { try $0.save(s) }
     service.queue.sync { service.entries[id] = Service.Entry(session: s) }
   }
 
-  deinit { try? FileManager.default.removeItem(atPath: home.path) }
+  deinit {
+    // A reclaim's delete on the trash queue ends with a write to the store in the home.
+    service.trashQueue.sync {}
+    service.queue.sync {}
+    try? FileManager.default.removeItem(atPath: home.path)
+  }
+
+  /// Uses the store on the state queue. SQLite crashes when two threads use one connection at once.
+  func stored<T>(_ use: (Store) throws -> T) rethrows -> T { try service.queue.sync { try use(service.store) } }
 
   func writeConfig(reclaim: JSON) throws { try Self.writeConfig(home, reclaim: reclaim) }
 
@@ -97,6 +105,47 @@ private func reclaimRecord(_ state: Reclaim.State, paths: [String] = [], launch:
   var reclaim = Reclaim(state: state, at: 1, repository: "acme/widgets", paths: paths)
   reclaim.launch = launch
   return reclaim
+}
+
+/// Where another session's folder sits, relative to the fixture session's checkout.
+enum OtherFolder: String, CaseIterable {
+  case same, subfolder, deeperSubfolder, nestedCheckout, symlinkToTheFolder, symlinkToASubfolder
+  case parent, sibling, namePrefix, otherCheckout, samePathOnAHost
+
+  /// Whether a reclaim of the fixture session deletes files at or below the folder.
+  var conflicts: Bool {
+    switch self {
+    case .same, .subfolder, .deeperSubfolder, .nestedCheckout, .symlinkToTheFolder, .symlinkToASubfolder: true
+    case .parent, .sibling, .namePrefix, .otherCheckout, .samePathOnAHost: false
+    }
+  }
+
+  var host: String? { self == .samePathOnAHost ? "devbox" : nil }
+
+  fileprivate func make(for f: Fixture) throws -> String {
+    let files = FileManager.default
+    let folder: String
+    switch self {
+    case .same, .samePathOnAHost: return f.cwd
+    case .parent: return f.home.path
+    case .subfolder: folder = "\(f.cwd)/frontend"
+    case .deeperSubfolder: folder = "\(f.cwd)/frontend/src/app"
+    case .sibling: folder = "\(f.home.path)/gadgets"
+    case .namePrefix: folder = "\(f.cwd)2"
+    case .nestedCheckout, .otherCheckout:
+      folder = self == .nestedCheckout ? "\(f.cwd)/vendor/lib" : "\(f.home.path)/elsewhere"
+      try makeCheckout(folder)
+      return folder
+    case .symlinkToTheFolder, .symlinkToASubfolder:
+      folder = "\(f.home.path)/link"
+      let target = self == .symlinkToTheFolder ? f.cwd : "\(f.cwd)/frontend"
+      try files.createDirectory(atPath: target, withIntermediateDirectories: true)
+      try files.createSymbolicLink(atPath: folder, withDestinationPath: target)
+      return folder
+    }
+    try files.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    return folder
+  }
 }
 
 /// What sits under the ignored `build/dep`.
@@ -266,50 +315,55 @@ enum NestedCheckout: String, CaseIterable {
     #expect(plain.ignored.isEmpty)
   }
 
-  @Test(arguments: [false, true])
-  func refusesASessionWhoseFolderAnotherSessionRunsIn(_ shared: Bool) throws {
+  @Test(arguments: OtherFolder.allCases)
+  func refusesASessionWhoseFolderOrAFolderInsideItAnotherSessionRunsIn(_ folder: OtherFolder) throws {
     let f = try Fixture()
-    let other = Session(
-      id: "other", name: "second", cwd: shared ? f.cwd : "\(f.home.path)/elsewhere", claudeSessionId: "c-other",
-      created: 6)
+    var other = Session(
+      id: "other", name: "second", cwd: try folder.make(for: f), claudeSessionId: "c-other", created: 6)
+    other.host = folder.host
 
     let checks = f.service.queue.sync {
       f.service.entries["other"] = Service.Entry(session: other)
       return f.service.reclaimChecks(f.service.entries[f.id]!)
     }
 
-    #expect((checks.first { $0.name == "not shared" }?.refusal != nil) == shared)
+    #expect((checks.first { $0.name == "not shared" }?.refusal != nil) == folder.conflicts)
   }
 
-  /// Each row is the other session's reclaim state and whether it has the same folder.
+  /// Each row is the other session's reclaim state, the second session's folder, and whether sbd refuses.
   @Test(
-    arguments: [
-      (Reclaim.State.reclaimed, true, true), (.reclaiming, true, true), (.restoring, true, true),
-      (.failed, true, true), (.reclaimed, false, false), (nil, true, false),
-    ] as [(Reclaim.State?, Bool, Bool)])
+    arguments: [.reclaimed, .reclaiming, .restoring, .failed].map { ($0, OtherFolder.same, true) }
+      + OtherFolder.allCases.map { (.reclaimed, $0, $0.conflicts) } + [(nil, .same, false), (nil, .subfolder, false)]
+      as [(Reclaim.State?, OtherFolder, Bool)])
   func refusesToStartInAFolderThatAnotherSessionsReclaimHolds(
-    _ state: Reclaim.State?, _ sameFolder: Bool, _ refuses: Bool
+    _ state: Reclaim.State?, _ where: OtherFolder, _ refuses: Bool
   ) throws {
     let f = try Fixture()
     if let state { try f.record(reclaimRecord(state)) }
-    let folder = sameFolder ? f.cwd : "\(f.home.path)/elsewhere"
-    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-    let second = Session(id: "second", name: "second", cwd: folder, claudeSessionId: "c-second", created: 6)
+    let folder = try `where`.make(for: f)
+    var second = Session(id: "second", name: "second", cwd: folder, claudeSessionId: "c-second", created: 6)
+    second.host = `where`.host
 
-    let (existing, created) = f.service.queue.sync {
+    let (existing, created, imported) = f.service.queue.sync { [second] in
       let created = Result {
         try f.service.create(NewSession(path: folder, name: "third"), (cwd: folder, branch: nil, repo: nil))
       }
       f.service.entries["second"] = Service.Entry(session: second)
-      return (Result { try f.service.requireStartable("second") }, created)
+      return (
+        Result { try f.service.requireStartable("second") }, created,
+        f.service.reclaimedFolderRefusal(folder: folder, site: second.siteKey)
+      )
     }
 
-    for result in [existing.map { _ in "" }, created.map { _ in "" }] {
+    for result in [existing.map { _ in "" }, created.map { _ in "" }] where `where`.host == nil {
       var message = ""
       if case .failure(let error) = result { message = "\(error)" }
       #expect(message.contains("sb restore \(f.id)") == refuses, Comment(rawValue: message))
     }
-    #expect(f.service.queue.sync { f.service.entries.values.contains { $0.session.name == "third" } } == !refuses)
+    #expect((imported?.description.contains("sb restore \(f.id)") == true) == refuses)
+    if `where`.host == nil {
+      #expect(f.service.queue.sync { f.service.entries.values.contains { $0.session.name == "third" } } == !refuses)
+    }
   }
 
   /// Each row is the pane process's command line, its live children, and the shell that tmux starts.
@@ -397,7 +451,7 @@ enum NestedCheckout: String, CaseIterable {
     #expect(taken.moved.count == moved)
     #expect(taken.pending.isEmpty)
     #expect(f.reclaim?.state == state)
-    let events = try f.service.store.events(session: f.id).filter { $0.kind == "reclaimed" }
+    let events = try f.stored { try $0.events(session: f.id) }.filter { $0.kind == "reclaimed" }
     #expect(events.compactMap { $0.data["paths"]?.int } == (state == nil ? [] : [moved]))
   }
 
@@ -422,7 +476,7 @@ enum NestedCheckout: String, CaseIterable {
 
     try #require(waitUntil(seconds: 30) { f.reclaim?.state == .reclaimed })
     #expect(present("\(f.cwd)/node_modules") == lockedInside)
-    let events = try f.service.store.events(session: f.id).filter { $0.kind == "reclaimed" }
+    let events = try f.stored { try $0.events(session: f.id) }.filter { $0.kind == "reclaimed" }
     #expect(events.compactMap { $0.data["paths"]?.int } == [lockedInside ? 0 : 1])
   }
 
@@ -479,7 +533,7 @@ enum NestedCheckout: String, CaseIterable {
 
     f.service.queue.sync { f.service.holdForRestore(f.id, trigger: .resume) }
 
-    let stored = try #require(try f.service.store.sessions().first { $0.id == f.id }?.reclaim)
+    let stored = try #require(try f.stored { try $0.sessions() }.first { $0.id == f.id }?.reclaim)
     #expect(stored.launch == .resume)
     #expect(stored.waitsForSlot)
   }
@@ -536,7 +590,7 @@ enum NestedCheckout: String, CaseIterable {
     }
 
     #expect(f.reclaim == record)
-    #expect(try f.service.store.events(session: f.id).filter { $0.kind == "restored" }.isEmpty)
+    #expect(try f.stored { try $0.events(session: f.id) }.filter { $0.kind == "restored" }.isEmpty)
   }
 }
 

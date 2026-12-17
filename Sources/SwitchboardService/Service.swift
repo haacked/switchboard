@@ -1656,6 +1656,9 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
+      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
+        return refusal.description
+      }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }

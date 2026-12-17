@@ -98,7 +98,7 @@ private func sleepingRestore(_ sbd: Instance) throws {
 /// Restores run under `$SHELL -lc`, so sbd gets /bin/sh as its SHELL and never loads the user's login profile.
 private func reclaimInstance(
   _ github: FakeGitHub, restore: Bool = true, reclaim more: [String: JSON] = [:], repo repoMore: [String: JSON] = [:],
-  config extra: [String: JSON] = [:]
+  config extra: [String: JSON] = [:], accounts: [String] = []
 ) throws -> Instance {
   let config: [String: JSON] = [
     "github": [
@@ -106,7 +106,7 @@ private func reclaimInstance(
       "events": ["mode": "shadow"],
     ]
   ]
-  let sbd = try Instance(config: config.merging(extra) { $1 }, startingSbd: false)
+  let sbd = try Instance(accounts: accounts, config: config.merging(extra) { $1 }, startingSbd: false)
   try restoreStub(sbd).write(toFile: sbd.restoreStub, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sbd.restoreStub)
   var repoConfig: [String: JSON] = ["keep": [], "rebuildable": []]
@@ -128,9 +128,11 @@ private func reclaimInstance(
 /// `.env`, and `.env.local`, all ignored. The session's shell pane is open. With `stopped`, its claude is stopped.
 private func reclaimable(
   _ github: FakeGitHub, stopped: Bool = true, nodeModules: Bool = true, restore: Bool = true,
-  reclaim more: [String: JSON] = [:], repo repoMore: [String: JSON] = [:], config extra: [String: JSON] = [:]
+  reclaim more: [String: JSON] = [:], repo repoMore: [String: JSON] = [:], config extra: [String: JSON] = [:],
+  accounts: [String] = []
 ) throws -> (Instance, SessionSummary) {
-  let sbd = try reclaimInstance(github, restore: restore, reclaim: more, repo: repoMore, config: extra)
+  let sbd = try reclaimInstance(
+    github, restore: restore, reclaim: more, repo: repoMore, config: extra, accounts: accounts)
   let repo = try Repos.create(sbd.widgets, origin: "https://github.com/\(repository).git")
   try excludes.write(toFile: "\(repo)/.git/info/exclude", atomically: true, encoding: .utf8)
   let s = try reclaimableSession(sbd, stopped: stopped, nodeModules: nodeModules)
@@ -485,6 +487,63 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(field["state"] == "reclaimed")
     #expect(try sbd.reclaimEvents(s.id, "reclaimed").count == 1)
     try sbd.waitFor("the freed space", timeout: 30) { try sbd.reclaimField(s.id)?["freedBytes"]?.double != nil }
+  }
+
+  /// Each row is where the outside claude's folder sits, and whether the reclaim refuses its import. The refusal
+  /// comes before any claude gets a signal, and the other ref of the request still imports.
+  @Test(arguments: [("", true), ("/frontend/src", true), ("-other", false)])
+  func importRefusesAClaudeInAReclaimedFolderBeforeItStopsAnyClaude(_ suffix: String, _ refuses: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, accounts: ["A"])
+    try sbd.reclaimed(s)
+    let (folder, elsewhere) = (s.cwd + suffix, "\(sbd.home.path)/elsewhere")
+    for path in [folder, elsewhere] {
+      try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+    }
+    let (inside, outside) = (try stubClaude(), try stubClaude())
+    defer { for p in [inside, outside] where p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+    let ids = (inside: UUID().uuidString.lowercased(), outside: UUID().uuidString.lowercased())
+    try sbd.writeAgents(
+      "A",
+      [
+        agent(ids.inside, cwd: folder, name: "inside", pid: Int(inside.processIdentifier), status: "idle"),
+        agent(ids.outside, cwd: elsewhere, name: "outside", pid: Int(outside.processIdentifier), status: "idle"),
+      ])
+
+    let result = try sbd.client.importSessions(["inside", "outside"], stop: ["inside", "outside"])
+
+    #expect(result.imported.map(\.claudeSessionId) == (refuses ? [ids.outside] : [ids.inside, ids.outside]))
+    #expect(result.refused.map(\.ref) == (refuses ? ["inside"] : []))
+    #expect(result.refused.allSatisfy { $0.reason.contains("sb restore \(s.id)") })
+    outside.waitUntilExit()
+    if !refuses { inside.waitUntilExit() }
+    #expect(inside.isRunning == refuses)
+    #expect(try sbd.reclaimState(s.id) == "reclaimed")
+  }
+
+  /// The worktree root sits inside the reclaimed checkout, so sbd makes the new worktree before it can refuse it.
+  @Test func aRefusedStartLeavesNoWorktreeAndNoStartedFollowup() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+    let root = "\(s.cwd)/trees"
+    try sbd.restart(setting: "worktreeRoot", to: .string(root))
+    let followup = try sbd.client.call(
+      "followup-add", ["prompt": "Fix the cache.", "repository": .string(repository), "branch": "nested-followup"],
+      as: SessionSummary.self)
+    let requests: [(op: String, args: [String: JSON], branch: String)] = [
+      ("new", ["path": .string(sbd.widgets), "branch": "nested-new", "prompt": "hello"], "nested-new"),
+      ("followup-start", ["session": .string(followup.id), "path": .string(sbd.widgets)], "nested-followup"),
+    ]
+
+    for (op, args, branch) in requests {
+      #expect(failure(sbd, op, args).contains("sb restore \(s.id)"), "\(op)")
+
+      #expect(!present("\(root)/widgets/\(branch)"), "\(op)")
+      let made = try runCommand("/usr/bin/git", ["-C", sbd.widgets, "branch", "--list", branch])
+      #expect(made.stdout.isEmpty, "\(op)")
+    }
+    #expect(try sbd.get(followup.id).state == .notStarted)
   }
 
   @Test func notesAndEnvFilesSurvive() throws {

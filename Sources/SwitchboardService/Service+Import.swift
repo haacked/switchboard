@@ -79,7 +79,8 @@ extension Service {
     var imported: [SessionSummary] = []
     try queue.sync {
       for ((ref, session), tail) in zip(zip(chosen.map(\.ref), sessions), tails) {
-        if let error = alreadyImported(ref, id: session.id) {
+        // A reclaim can start in the folder while the claudes exit.
+        if let error = alreadyImported(ref, id: session.id) ?? reclaimedFolderRefusal(folder: session.cwd, site: nil) {
           refused.append(Refusal(ref: ref, reason: error.description))
         } else {
           imported.append(try adopt(session, name: name, tail: tail))
@@ -341,6 +342,7 @@ extension Service {
     }
     if !(stopped.contains(c.id) && c.stoppable), let runs = c.whereItRuns(label) { return .failure(APIError(runs)) }
     guard isDirectory(c.cwd) else { return .failure(APIError("\(label)'s folder \(c.cwd) no longer exists.")) }
+    if let refusal = reclaimedFolderRefusal(folder: c.cwd, site: nil) { return .failure(refusal) }
     return .success(c)
   }
 
@@ -379,7 +381,6 @@ extension Service {
     session.claudeConfigDir = c.account
     session.autoMode = defaultAutoMode
     applyOpenShellSetting(to: &session)
-    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     entries[id] = Entry(session: session)
     try store.save(session)
     forget(c.id)

@@ -293,8 +293,8 @@ extension Service {
       check("not reclaimed", e.session.reclaim != nil, "\(m) is already reclaimed"),
       (
         "not shared",
-        sharedSession(e.session).map {
-          "\(mention($0)) also runs in \(e.session.cwd), and its claude would start without the deleted files. Reclaim \(m) once no other session runs in its folder."
+        sessionInFolder(of: e.session).map {
+          "\(mention($0.id)) also runs in \($0.cwd), and its claude would start without the deleted files. Reclaim \(m) once no other session runs in its folder."
         }
       ),
       ("not being deleted", beingDeletedRefusal(id)?.description),
@@ -486,17 +486,44 @@ extension Service {
     restoreIfAsked(id)
   }
 
-  /// The refusal for a session whose folder another session's reclaim holds, or nil. Only the reclaimed session's
-  /// starts wait for the restore, so claude would start here without the deleted files. It runs on the state queue.
+  /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
+  /// folder. The paths match as text, or with their symlinks resolved when both exist on this Mac.
+  static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
+    guard !folder.isEmpty, !root.isEmpty else { return false }
+    if path(folder, isAtOrInside: root) { return true }
+    guard let folder = realPath(folder), let root = realPath(root) else { return false }
+    return path(folder, isAtOrInside: root)
+  }
+
+  private static func path(_ path: String, isAtOrInside root: String) -> Bool {
+    path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+  }
+
+  /// Another session whose folder is the session's folder or a folder inside it, at the session's site. It runs on
+  /// the state queue.
+  func sessionInFolder(of session: Session) -> Session? {
+    entries.values.first {
+      $0.session.id != session.id && $0.session.siteKey == session.siteKey
+        && Self.folder($0.session.cwd, isAtOrInside: session.cwd)
+    }?.session
+  }
+
+  /// The refusal for a session whose folder is a reclaimed session's folder or a folder inside it, or nil. Only the
+  /// reclaimed session's starts wait for the restore, so claude would start here without the deleted files. It runs
+  /// on the state queue.
   func reclaimedFolderRefusal(_ session: Session) -> APIError? {
-    guard !session.cwd.isEmpty,
+    reclaimedFolderRefusal(folder: session.cwd, site: session.siteKey, except: session.id)
+  }
+
+  func reclaimedFolderRefusal(folder: String, site: SiteKey?, except id: String? = nil) -> APIError? {
+    guard
       let holder = entries.values.first(where: {
-        $0.session.id != session.id && $0.session.reclaim != nil && $0.session.cwd == session.cwd
-          && $0.session.siteKey == session.siteKey
+        $0.session.id != id && $0.session.reclaim != nil && $0.session.siteKey == site
+          && Self.folder(folder, isAtOrInside: $0.session.cwd)
       })?.session
     else { return nil }
     return APIError(
-      "\(mention(holder.id)) freed the disk space of \(session.cwd), so its rebuildable files are gone. Restore them first with: sb restore \(holder.id)"
+      "\(mention(holder.id)) freed the disk space of \(holder.cwd), so its rebuildable files are gone. Restore them first with: sb restore \(holder.id)"
     )
   }
 
@@ -513,7 +540,7 @@ extension Service {
     guard let resolved = realPath((path as NSString).deletingLastPathComponent), let top = realPath(root) else {
       return false
     }
-    return resolved == top || resolved.hasPrefix(top.hasSuffix("/") ? top : top + "/")
+    return Self.path(resolved, isAtOrInside: top)
   }
 
   /// The bytes free to this user on the volume of `path`, or nil when `statfs` fails.
