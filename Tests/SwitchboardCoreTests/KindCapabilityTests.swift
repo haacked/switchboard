@@ -7,7 +7,7 @@ import Testing
 enum KindCapability: String, CaseIterable, Sendable {
   case handsWaitsToOperator, mayArmActions, getsChildDigest, tracksContextSize, recordsSpawnedChildren
   case hasConversationFields, addsScriptSchedulesDirectly, receivesOperatorItems, mayRequestMCPServers
-  case spansAllProjects, listedBySbLs
+  case spansAllProjects, listedBySbLs, isPermanent, offersAccountAndServers
 
   var holders: Set<SessionKind> {
     switch self {
@@ -17,6 +17,8 @@ enum KindCapability: String, CaseIterable, Sendable {
     case .mayArmActions, .spansAllProjects: [.manager, .operator, .operatorChat]
     case .getsChildDigest, .listedBySbLs: [.work, .manager, .chat]
     case .hasConversationFields: [.manager, .chat, .operatorChat]
+    case .isPermanent: [.operatorChat]
+    case .offersAccountAndServers: [.work, .manager, .chat, .operator]
     }
   }
 
@@ -33,6 +35,8 @@ enum KindCapability: String, CaseIterable, Sendable {
     case .mayRequestMCPServers: kind.mayRequestMCPServers
     case .spansAllProjects: kind.spansAllProjects
     case .listedBySbLs: kind.listedBySbLs
+    case .isPermanent: kind.isPermanent
+    case .offersAccountAndServers: kind.offersAccountAndServers
     }
   }
 }

@@ -19,6 +19,9 @@ public struct EndHint: Codable, Equatable, Sendable {
   /// The context size, for the context reason only.
   public var tokens: Int?
 
+  /// The key of the hint for the Operator chat's task that ended at `t`, the time of its `task-done` event.
+  public static func taskKey(_ t: Int64) -> String { "task:\(t)" }
+
   /// What a hint offers to end.
   public enum Subject: Sendable {
     /// A Manager conversation. `spawned` maps each session that it spawned to its state, or to nil once sbd no longer
@@ -47,7 +50,7 @@ public struct EndHint: Codable, Equatable, Sendable {
         text: "Every session this conversation started is done. End it to start fresh.")
     case .task(let done?):
       hint = EndHint(
-        reason: .task, key: "task:\(done.t)",
+        reason: .task, key: taskKey(done.t),
         text: "\(Wait.sentence(done.summary)) Type a follow-up, or start a new task.")
     default:
       guard threshold > 0, let tokens = contextTokens, tokens >= threshold else { return nil }

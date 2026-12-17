@@ -54,7 +54,7 @@ extension Service {
 
   /// Gives the stopped session `id` a new Claude session id and records `conversation-reset`. The new id and the event
   /// that keeps the old id owned are stored together, or neither changes and it throws the store's error. It clears
-  /// the session's `clearRequest`. It runs on the state queue.
+  /// the session's `clearRequest`, and empties the session's stopped Claude pane. It runs on the state queue.
   private func newConversation(_ id: String, reason: OperatorChat.ClearReason?) throws {
     guard let e = entries[id] else { return }
     var session = e.session
@@ -73,6 +73,13 @@ extension Service {
     }
     entries[id]?.session = session
     entries[id]?.clearRequest = nil
+    // The session's view shows the stopped pane until claude starts again. Without this, the view would show the
+    // conversation that the reset ended.
+    logFailure("can't empty \(session.name)'s pane after its reset") {
+      let terminals = try site(of: id).terminals()
+      let pane = paneName(id, .claude)
+      if terminals.isDead(pane) == true { try terminals.clearScreen(pane) }
+    }
   }
 
   /// Starts a fresh conversation for the session `id` because the user asked, now when claude is stopped and once it
@@ -81,11 +88,7 @@ extension Service {
   /// can't keep the new conversation. It runs on the state queue.
   func requestFreshConversation(_ id: String, now: Int64) throws {
     guard let e = entries[id] else { throw APIError("no session \(id)") }
-    if let blocker = OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay)
-      ?? ConversationReset.blocker(waits: e.session.waits ?? [], facts: e.facts)
-    {
-      throw APIError("can't start a new task while \(blocker)")
-    }
+    if let blocker = clearBlocker(e) { throw APIError("can't start a new task while \(blocker)") }
     entries[id]?.clearRequest = e.conversationMark
     do {
       try continueRequestedReset(id, now: now)
@@ -93,6 +96,13 @@ extension Service {
       entries[id]?.clearRequest = nil
       throw APIError("can't start a new task: \(error)")
     }
+  }
+
+  /// What keeps the user from starting a fresh conversation in `e` now, or nil when nothing does. The Operator
+  /// chat's summary shows it beside New Task. It runs on the state queue.
+  func clearBlocker(_ e: Entry) -> String? {
+    OperatorChat.clearBlocker(e.facts, messageOnItsWay: e.hasMessageOnItsWay)
+      ?? ConversationReset.blocker(waits: e.session.waits ?? [], facts: e.facts)
   }
 
   /// Carries out the user's request for a fresh conversation. The user clears from the chat's own view, so a view

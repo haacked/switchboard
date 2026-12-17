@@ -325,3 +325,15 @@ private enum Shapes {
       SessionActions.list(for: s) == [.run(.restart), .done(marked: false), .sidePanel, .delete])
   }
 }
+
+/// sbd refuses to pause the Operator chat, mark it done, or remove it, so its view offers none of the three.
+@Suite struct SessionActionsOperatorChat {
+  @Test(arguments: [true, false])
+  func offersOnlyTheRunControlAndTheSidePanel(_ live: Bool) {
+    var s = needsItem("oc", manager: true)
+    s.kind = .operatorChat
+    s.live = live
+
+    #expect(SessionActions.list(for: s) == [.run(live ? .stop : .restart), .sidePanel])
+  }
+}

@@ -111,10 +111,10 @@ extension BoardModel {
     loopJumps += 1
   }
 
-  /// Selects the session of a loop or of an activity entry. The operator has no sidebar row, so it opens its
-  /// transcript instead.
+  /// Selects the session of a loop or of an activity entry. Follow-through, the background session, has no sidebar
+  /// row, so it opens its transcript instead.
   func showLoopSession(_ session: SessionSummary) {
-    if session.kind == .operator { openOperator() } else { showInSidebar(session) }
+    if session.kind == .operator { openFollowThrough() } else { showInSidebar(session) }
   }
 
   /// Reads the operator's newest activity events off the main thread. With no operator, the list empties.
