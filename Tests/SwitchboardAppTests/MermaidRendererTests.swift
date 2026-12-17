@@ -28,26 +28,54 @@ private func webContentRuns(_ pid: pid_t) -> Bool {
 /// A diagram view in a window that is never shown. Each change lays the view out and draws it once, so its task
 /// starts.
 @MainActor private final class ShownDiagram {
+  /// The pasteboard that the view's copy button writes to.
+  let pasteboard = NSPasteboard(name: NSPasteboard.Name("mermaid-test-\(UUID().uuidString)"))
   private let host: NSHostingView<AnyView>
   private let window: NSWindow
 
   init(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light) {
     _ = NSApplication.shared
-    host = NSHostingView(rootView: Self.root(view, colorScheme))
+    // SwiftUI builds no accessibility tree until an assistive client asks for one.
+    _ = NSApp.perform(
+      NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+    host = NSHostingView(rootView: AnyView(EmptyView()))
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
-    draw()
+    show(view, colorScheme: colorScheme)
   }
 
   func show(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light) {
-    host.rootView = Self.root(view, colorScheme)
+    host.rootView = AnyView(
+      view.environment(\.colorScheme, colorScheme).environment(\.copyPasteboard, pasteboard.name))
     draw()
   }
 
-  private static func root(_ view: MermaidDiagramView, _ colorScheme: ColorScheme) -> AnyView {
-    AnyView(view.environment(\.colorScheme, colorScheme))
+  /// The accessibility elements of the view, with their role, label, and value.
+  var elements: [(role: String, label: String, value: String?, object: NSObject)] {
+    var found: [(role: String, label: String, value: String?, object: NSObject)] = []
+    func walk(_ object: NSObject) {
+      for case let child as NSObject in (object.value(forKey: "accessibilityChildren") as? [Any]) ?? [] {
+        found.append(
+          (
+            (child.value(forKey: "accessibilityRole") as? String) ?? "",
+            (child.value(forKey: "accessibilityLabel") as? String) ?? "",
+            child.value(forKey: "accessibilityValue") as? String, child
+          ))
+        walk(child)
+      }
+    }
+    walk(host)
+    return found
+  }
+
+  /// Presses the button that copies the diagram's source.
+  func copySource() -> Bool {
+    guard let button = elements.first(where: { $0.role == "AXButton" && $0.label == "Copy diagram source" }) else {
+      return false
+    }
+    return (button.object as AnyObject).accessibilityPerformPress?() ?? false
   }
 
   private func draw() {
@@ -535,6 +563,23 @@ private enum Render {
 
     let decomposed = try #require(await eventually { renderer.cached("E\u{301}", dark: false) })
     #expect(decomposed.size.width > composed.size.width)
+    withExtendedLifetime(shown) {}
+  }
+
+  /// A renderer without a script draws nothing, so the view keeps showing its source as a code block beside the copy
+  /// button. Each child must take the new source, also when the new source differs only in composition.
+  @Test(arguments: [("\u{C9}", "E\u{301}"), ("graph TD", "graph LR")])
+  func aShownDiagramsChildrenTakeItsNewSource(old: String, new: String) async throws {
+    let renderer = MermaidRenderer(script: nil)
+    let shown = ShownDiagram(MermaidDiagramView(source: old, renderer: renderer))
+    defer { shown.pasteboard.releaseGlobally() }
+
+    shown.show(MermaidDiagramView(source: new, renderer: renderer))
+
+    #expect(shown.copySource())
+    let copied = try #require(shown.pasteboard.string(forType: .string))
+    #expect(MermaidRenderer.sameScalars(copied, new))
+    #expect(shown.elements.contains { $0.value.map { MermaidRenderer.sameScalars($0, new) } ?? false })
     withExtendedLifetime(shown) {}
   }
 

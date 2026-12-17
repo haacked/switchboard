@@ -41,6 +41,8 @@ struct MermaidDiagramView: View, Equatable {
       }
       DraftCopyButton.diagram(source)
     }
+    // The children compare the source with string equality, so a new identity makes them take a new spelling.
+    .id(Array(source.unicodeScalars))
     .task(id: Request(key: MermaidRenderer.Key(source: source, dark: dark), renderer: ObjectIdentifier(renderer))) {
       rendered = nil
       let image = await renderer.image(source, dark: dark)
