@@ -727,7 +727,7 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 @Suite struct SessionMenuReclaim {
   private func reclaimed(_ state: Reclaim.State) -> SessionSummary {
     var s = stoppedWork()
-    s.reclaim = Reclaim(state: state, at: 0, repository: "o/r", paths: ["node_modules/"])
+    s.reclaim = Box(Reclaim(state: state, at: 0, repository: "o/r", paths: ["node_modules/"]))
     return s
   }
 

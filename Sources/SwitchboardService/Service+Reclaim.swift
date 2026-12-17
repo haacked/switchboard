@@ -47,7 +47,11 @@ extension Service {
   func updateReclaim(_ id: String, _ change: (inout Reclaim?) -> Void) throws {
     let old = entries[id]?.session.reclaim
     do {
-      try update(id) { change(&$0.reclaim) }
+      try update(id) {
+        var reclaim = $0.reclaim?.value
+        change(&reclaim)
+        $0.reclaim = reclaim.map(Box.init)
+      }
     } catch {
       entries[id]?.session.reclaim = old
       throw error
@@ -704,7 +708,7 @@ extension Service {
   /// With `skipped`, the user asked for the start. A launch that fails then puts the reclaim record back and throws,
   /// and `restored` is recorded only after the launch. Otherwise it logs a failed launch. It runs on the state queue.
   func completeRestore(_ id: String, skipped: Bool) throws {
-    guard let reclaim = entries[id]?.session.reclaim else { return }
+    guard let reclaim = entries[id]?.session.reclaim?.value else { return }
     try updateReclaim(id) { $0 = nil }
     refreshClaudeDeadMessage(id)
     guard skipped else {

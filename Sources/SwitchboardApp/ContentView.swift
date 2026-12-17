@@ -1215,7 +1215,7 @@ struct BoardCard: View {
             if let holder = s.holderBadge { HolderBadge(holder: holder) }
             if let until = s.snoozedUntil { SnoozeMark(until: until) }
             if let pause = s.pause { PausedBadge(pause: pause, due: s.pauseDue) }
-            if let reclaim = s.reclaim { ReclaimedBadge(reclaim: reclaim) }
+            if let reclaim = s.reclaim { ReclaimedBadge(reclaim: reclaim.value) }
             Text(statusLine)
               .font(.caption2).foregroundStyle(.secondary)
           }

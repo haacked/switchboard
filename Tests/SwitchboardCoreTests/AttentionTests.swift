@@ -1444,7 +1444,7 @@ enum PausedShape: String, CaseIterable, Sendable, CustomTestStringConvertible {
   static func session(_ reclaim: Reclaim, done: Bool = false) throws -> Session {
     var s = try RemovalAttentionTests.session(removal: "queued", done: done)
     s.removal = nil
-    s.reclaim = reclaim
+    s.reclaim = Box(reclaim)
     return s
   }
 

@@ -35,7 +35,7 @@ private final class Fixture {
   let id = "t\(UUID().uuidString.prefix(8).lowercased())"
   var cwd: String { "\(home.path)/widgets" }
   var session: Session { service.queue.sync { service.entries[id]!.session } }
-  var reclaim: Reclaim? { session.reclaim }
+  var reclaim: Reclaim? { session.reclaim?.value }
 
   static let baseConfig: [String: JSON] = [
     "claude": "/usr/bin/false", "tmux": "/usr/bin/true", "github": ["pollSeconds": 0], "depot": ["enabled": false],
@@ -90,7 +90,7 @@ private final class Fixture {
   func record(_ reclaim: Reclaim, pause: Pause? = nil, pending: Bool = false) throws {
     try service.queue.sync {
       try service.update(id) {
-        $0.reclaim = reclaim
+        $0.reclaim = Box(reclaim)
         $0.pause = pause
       }
       if pending { service.entries[id]?.pending.append(Service.QueuedMessage(text: "hello", sent: nil)) }
@@ -609,7 +609,7 @@ enum NestedCheckout: String, CaseIterable {
         f.service.restoreQueue.append(f.id)
         f.service.startQueuedRestores()
       }
-      return (f.service.restoresInFlight.contains(f.id), f.service.entries[f.id]?.session.reclaim)
+      return (f.service.restoresInFlight.contains(f.id), f.service.entries[f.id]?.session.reclaim?.value)
     }
     defer {
       f.service.queue.sync { f.service.cancelRestore(of: f.id) }
@@ -721,7 +721,7 @@ enum NestedCheckout: String, CaseIterable {
 
     let atRecovery = f.service.queue.sync { () -> Reclaim? in
       f.service.recoverReclaims()
-      return f.service.entries[f.id]?.session.reclaim
+      return f.service.entries[f.id]?.session.reclaim?.value
     }
 
     #expect(atRecovery == record)
