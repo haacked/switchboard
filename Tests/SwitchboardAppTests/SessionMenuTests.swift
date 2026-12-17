@@ -789,3 +789,15 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
     #expect(!actions.contains(.startWithoutRestore))
   }
 }
+
+/// The Operator row's menu holds only Copy Link, whatever the chat's state, because sbd keeps the chat for good.
+@Suite struct SessionMenuOperatorChat {
+  @Test(arguments: [true, false])
+  func holdsOnlyCopyLink(_ live: Bool) {
+    var s = needsItem("oc", manager: true)
+    s.kind = .operatorChat
+    s.live = live
+
+    #expect(SessionMenu.actions(for: s, selectionCount: 2, movesAccount: true, parentName: "p") == [.copyLink])
+  }
+}

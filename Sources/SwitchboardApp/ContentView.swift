@@ -245,6 +245,7 @@ struct Sidebar: View {
     let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
     let groups = model.sidebarGroups
     List(selection: model.sidebarSelection) {
+      OperatorSection()
       ConversationsSection(activeAccount: activeAccount, removableSelection: removableSelection)
       if groups.isEmpty && model.filterHidesAllWork { FilterHidesAll() }
       if groups.isEmpty && model.sidebarQueryHidesAll { ContentUnavailableView.search(text: model.sidebarQuery) }
@@ -464,6 +465,7 @@ struct SessionRow: View {
       VStack(alignment: .leading, spacing: 2) {
         HStack {
           Text(session.name).fontWeight(.medium).lineLimit(1)
+          HostBadge(session: session)
           if let pause = session.pause {
             Image(systemName: "pause.circle").font(.caption).foregroundStyle(.secondary)
               .help(pause.line(due: session.pauseDue)).accessibilityLabel("Paused")
@@ -1179,6 +1181,7 @@ struct BoardCard: View {
               Circle().fill(s.state.color).frame(width: 8, height: 8).help(s.state.title)
             }
             Text(s.name).fontWeight(.medium).lineLimit(1)
+            HostBadge(session: s)
             Spacer()
             IssueBadge(session: s, linked: false)
             if let pr = s.pr {

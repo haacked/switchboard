@@ -352,6 +352,24 @@ public enum SessionKind: String, Codable, Sendable, CaseIterable {
     case .operator, .operatorChat: false
     }
   }
+
+  /// Whether the session's view lets the user move it to another account and, in the Manager folder, pick its MCP
+  /// servers. The Operator chat runs on the active account with the switchboard server only.
+  public var offersAccountAndServers: Bool {
+    switch self {
+    case .work, .manager, .chat, .operator: true
+    case .operatorChat: false
+    }
+  }
+
+  /// Whether sbd keeps the session for good and refuses to pause it, mark it done, rename it, end it, or remove it.
+  /// The app then offers none of those actions. Only the Operator chat is kept for good.
+  public var isPermanent: Bool {
+    switch self {
+    case .work, .manager, .chat, .operator: false
+    case .operatorChat: true
+    }
+  }
 }
 
 public enum InboxItems: Sendable {
@@ -591,6 +609,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var contextTokens: Int?
   /// The suggestion in a Manager conversation's header to end it, or nil when there is none.
   public var endHint: EndHint?
+  /// Why the Operator chat can't start a new task now, as `operator-clear` would refuse it, or nil when it can. It is
+  /// nil for every other session.
+  public var clearBlocker: String?
   /// The operator's waits that a Manager conversation handed off, or nil when there are none.
   public var handedWaits: [Wait]?
 

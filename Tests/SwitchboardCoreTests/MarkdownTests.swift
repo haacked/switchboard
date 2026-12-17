@@ -729,6 +729,10 @@ private enum MermaidDiagrams {
       ])
   }
 
+  @Test func anInlineRunOfBackticksBeforeMermaidIsNotADiagram() {
+    #expect(MarkdownBlock.mermaidSources("- **Inbox:** ```mermaid code fences render as diagrams.").isEmpty)
+  }
+
   @Test func aFenceLanguageWrittenAsACharacterReferenceIsFound() {
     #expect(MarkdownBlock.mermaidSources("```merm&#97;id\ngraph TD\nA --> B\n```") == ["graph TD\nA --> B"])
   }

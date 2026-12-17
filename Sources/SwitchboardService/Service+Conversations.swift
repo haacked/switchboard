@@ -54,6 +54,7 @@ extension Service {
     out.contextTokens = facts.contextTokens
     let endable = s.kind.isUserConversation
     if endable || s.kind == .operatorChat { out.endHint = endHint(e, facts, needsMe: ChatMark.needsMe(out)) }
+    if s.kind == .operatorChat { out.clearBlocker = clearBlocker(e) }
     let handed = handedOff(from: s.id, quiet: true)?.waits ?? []
     out.handedWaits = handed.isEmpty ? nil : handed
     // Last, because the archive rule reads the rest of the summary.

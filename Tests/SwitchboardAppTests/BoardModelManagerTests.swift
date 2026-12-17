@@ -165,18 +165,18 @@ import Testing
     }
   }
 
-  @Test func openOperatorAsksSbdForTheOperatorWithNoText() async {
-    let sent = await firstRequest { $0.openOperator() }
+  @Test func openFollowThroughAsksSbdForTheBackgroundSessionWithNoText() async {
+    let sent = await firstRequest { $0.openFollowThrough() }
 
     #expect(sent.op == "operator")
     #expect(sent.args["text"] == nil)
   }
 
-  @Test func openOperatorSelectsTheSessionThatSbdNames() async {
+  @Test func openFollowThroughSelectsTheSessionThatSbdNames() async {
     let model = offlineModel()
     model.send = { _, _ in ["id": "op"] }
 
-    model.openOperator()
+    model.openFollowThrough()
 
     await settle { model.selection == "op" }
     #expect(model.selection == "op")
