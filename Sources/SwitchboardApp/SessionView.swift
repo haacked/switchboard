@@ -15,6 +15,18 @@ final class SessionViewState: ObservableObject {
   @Published var conversationsColumnFits = true
 }
 
+/// The strips under a session's header, by the session's kind. A test hosts them without the terminals.
+struct SessionStrips: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+
+  var body: some View {
+    if session.kind == .manager { ManagerStatusStrip(session: session) }
+    if model.showsOperatorControls(session) { OperatorChatStrip(session: session) }
+    if session.kind.isConversation { SchedulesStrip(session: session) }
+  }
+}
+
 /// One session of any kind: its state and actions, and the Claude terminal and the shell side by side. The user
 /// types to Claude in its terminal. A file dropped on either terminal pastes its path there. A Manager
 /// conversation, a group chat, and the operator also show their conversation controls and strips.
@@ -28,9 +40,7 @@ struct SessionView: View {
   var body: some View {
     VStack(spacing: 0) {
       SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
-      if session.kind == .manager { ManagerStatusStrip(session: session) }
-      if model.showsOperatorControls(session) { OperatorChatStrip(session: session) }
-      if session.kind.isConversation { SchedulesStrip(session: session) }
+      SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =
         model.selection == session.id

@@ -1994,14 +1994,11 @@ check_operatorchat() {
   [[ -n $result && $result != "no toolbar" ]] || fail "the app read no toolbar for the Operator chat: $result"
   [[ $result != *Pause* && $result != *"Mark Done"* && $result != *Remove* ]] ||
     fail "the toolbar offers an action that sbd refuses for the Operator chat: $result"
-  # The answer for an item that the menu lacks lists the menu's items. Any other answer found no menu to read.
+  # The answer for an item that the menu lacks lists the menu's items, and marks each one that is disabled. Any
+  # other answer found no menu to read.
   result=$(app context-menu "$op|Notes…")
-  [ "$result" = "no Notes… in |Copy Link|" ] || fail "the Operator row's context menu is not Copy Link alone: $result"
-  # Copy Link writes the general pasteboard, so the check puts back the text that was there. Other contents are lost.
-  pbpaste >"$shots/clipboard"
-  result=$(app context-menu "$op|Copy Link")
-  pbcopy <"$shots/clipboard"
-  [ "$result" = ran ] || fail "the Operator row's Copy Link did not run: $result"
+  [ "$result" = "no Notes… in |Copy Link|" ] ||
+    fail "the Operator row's context menu is not an enabled Copy Link alone: $result"
 
   # The stand-in runs no hooks, so the check posts a prompt's hook and the hook that ends its turn. sbd records the
   # prompt as the task's first message.

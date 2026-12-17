@@ -46,20 +46,26 @@ extension BoardModel {
     operatorChatSession.flatMap(OperatorOffer.init)?.task(in: operatorTasks)
   }
 
-  /// Starts a Manager conversation that carries `operatorTaskToKeep`, and selects it.
-  func keepOperatorTaskAsConversation() {
-    guard let task = operatorTaskToKeep else { return }
+  /// Starts a Manager conversation that carries `operatorTaskToKeep`, and selects it. `shown` is the hint key of the
+  /// offer row that the user clicked. A row that a refresh has not redrawn yet can show an earlier task, and a
+  /// click on it does nothing.
+  func keepOperatorTaskAsConversation(shown: String?) {
+    guard let task = operatorTaskToKeep, operatorChatSession?.endHint?.key == shown else { return }
     performAndSelect("manager", ["new": true, "text": .string(OperatorOffer.conversationPrompt(task))])
   }
 
-  /// Reads `operator-tasks` again while the Operator chat is selected and its offer names a task that the loaded
-  /// answer lacks. The chat's strip reads the tasks once per change of the chat, so a read that failed then would
-  /// leave the offer without its task. It starts no read while another has not answered.
-  func loadOperatorTasksIfOfferLacksItsTask() {
-    guard operatorTasksReads == 0, let s = operatorChatSession, s.id == selection, OperatorOffer(s)?.taskKey != nil,
-      operatorTaskToKeep == nil
-    else { return }
+  private var operatorOfferLacksItsTask: Bool {
+    operatorChatSession.flatMap(OperatorOffer.init)?.taskKey != nil && operatorTaskToKeep == nil
+  }
+
+  /// Reads `operator-tasks`, and reads it again every `retry` while the chat's offer names a task that the answer
+  /// lacks, as it does after a failed read. The chat's strip runs this while it is on screen, in the sidebar's
+  /// session view or the Inbox's, and cancels it when the chat changes or the strip goes away.
+  func keepOperatorTasksLoaded(retry: Duration = .seconds(1)) async {
     loadOperatorTasks()
+    while (try? await Task.sleep(for: retry)) != nil, operatorTasksRead.running || operatorOfferLacksItsTask {
+      if !operatorTasksRead.running { loadOperatorTasks() }
+    }
   }
 
   /// Shows the session that a task of the Operator chat started, as an in-app session link does. A session that sbd

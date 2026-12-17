@@ -55,7 +55,7 @@ struct OperatorChatStrip: View {
     }
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
-    .task(id: session.operatorStripKey) { model.loadOperatorTasks() }
+    .task(id: session.operatorStripKey) { await model.keepOperatorTasksLoaded() }
   }
 }
 
@@ -148,8 +148,8 @@ struct OperatorOfferRow: View {
       Image(systemName: "lightbulb").accessibilityHidden(true)
       Text(offer.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
       NewOperatorTaskButton(newTask: newTask, anchor: "operator-offer-new-task").labelStyle(.titleOnly)
-      if model.operatorTaskToKeep != nil {
-        Button("Keep as Conversation") { model.keepOperatorTaskAsConversation() }
+      if model.operatorTaskToKeep != nil, model.operatorChatSession?.endHint?.key == offer.taskKey {
+        Button("Keep as Conversation") { model.keepOperatorTaskAsConversation(shown: offer.taskKey) }
           .fixedSize()
           .help("Start a Manager conversation that carries this task's summary and its sessions")
       }

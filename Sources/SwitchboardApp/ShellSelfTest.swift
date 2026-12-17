@@ -341,7 +341,7 @@ import SwitchboardCore
       else { return "no context menu on \(type(of: hit))" }
       for title in path.dropLast() {
         refreshed(menu)
-        guard let item = menu.item(withTitle: title) else { return "no \(title) in \(titles(of: menu))" }
+        guard let item = menu.item(withTitle: title) else { return "no \(title) in \(states(of: menu))" }
         guard let submenu = item.submenu else { return "\(title) has no submenu" }
         menu = submenu
       }
@@ -351,7 +351,7 @@ import SwitchboardCore
     /// Runs the item titled `title` in `menu` when the item is enabled.
     private static func run(_ title: String, in menu: NSMenu) -> String {
       let index = menu.indexOfItem(withTitle: title)
-      guard index >= 0 else { return "no \(title) in \(titles(of: menu))" }
+      guard index >= 0 else { return "no \(title) in \(states(of: menu))" }
       guard menu.items[index].isEnabled else { return "disabled" }
       menu.performActionForItem(at: index)
       return "ran"
@@ -360,6 +360,12 @@ import SwitchboardCore
     /// The titles of the menu's items without its separators, such as `|Open|Close|`.
     private static func titles(of menu: NSMenu) -> String {
       titleList(menu.items.filter { !$0.isSeparatorItem }.map(\.title))
+    }
+
+    /// The menu's titles, with `(disabled)` after each item that the user can't choose. `titles` answers the plain
+    /// titles, because the hidden app never refreshes the enabled state of the main menu's items.
+    private static func states(of menu: NSMenu) -> String {
+      titleList(menu.items.filter { !$0.isSeparatorItem }.map { $0.isEnabled ? $0.title : "\($0.title) (disabled)" })
     }
 
     private static func titleList(_ titles: [String]) -> String { "|" + titles.joined(separator: "|") + "|" }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
@@ -337,7 +338,9 @@ enum KeptTaskShape: CaseIterable {
   func keepSendsTheNamedTaskOrNothing(_ shape: KeptTaskShape) async {
     let model = Self.model(hint: OperatorOfferTests.taskHint, shape)
 
-    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation() }
+    let sent = await firstSent(model) {
+      model.keepOperatorTaskAsConversation(shown: OperatorOfferTests.taskHint?.key)
+    }
 
     if let kept = shape.kept {
       #expect(sent.op == "manager")
@@ -352,9 +355,19 @@ enum KeptTaskShape: CaseIterable {
   func anOfferThatNamesNoTaskKeepsNothing(_ hint: EndHint?, _ shape: KeptTaskShape) async {
     let model = Self.model(hint: hint, shape)
 
-    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation() }
+    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation(shown: hint?.key) }
 
     #expect(model.operatorTaskToKeep == nil)
+    #expect(sent.op == "stop")
+  }
+
+  /// The hint can go from one task to the next in one refresh, and the row redraws after it.
+  @Test(arguments: ["task:7", "context:1", nil])
+  func aClickOnARowThatShowsAnotherHintKeepsNothing(_ shown: String?) async {
+    let model = Self.model(hint: OperatorOfferTests.taskHint, .offeredTaskNotFirst)
+
+    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation(shown: shown) }
+
     #expect(sent.op == "stop")
   }
 }
@@ -413,6 +426,32 @@ enum KeptTaskShape: CaseIterable {
     #expect(Self.headerControls(of: other, among: [other, kept]) == [])
   }
 
+  /// The labels of the offer's New Task in the hosted strips of `shown`.
+  static func offerControls(of shown: SessionSummary, among sessions: [SessionSummary]) -> [String] {
+    let model = appliedModel(sessions)
+    // `HostedView` records an issue for a view with no elements, and a session can have no strip.
+    let strips = VStack {
+      Text("Strips")
+      SessionStrips(session: shown)
+    }
+    return HostedView(strips.environmentObject(model).frame(width: 1024)).elements.map(\.label)
+      .filter { $0 == "New Task" }
+  }
+
+  @Test func theKeptChatsStripsHoldTheOffer() {
+    let other = Self.chats().other
+    var kept = Self.chats().kept
+    kept.endHint = other.endHint
+
+    #expect(Self.offerControls(of: kept, among: [other, kept]) == ["New Task"])
+  }
+
+  @Test func anotherOperatorChatsStripsHoldNoOffer() {
+    let (kept, other) = Self.chats()
+
+    #expect(Self.offerControls(of: other, among: [other, kept]) == [])
+  }
+
   @Test func theOnlyOperatorChatShowsTheControls() {
     let chat = operatorChat()
 
@@ -420,12 +459,15 @@ enum KeptTaskShape: CaseIterable {
   }
 }
 
-/// A refresh reads `operator-tasks` again while the chat's task offer names a task that the loaded answer lacks.
-@MainActor @Suite struct OperatorTasksRereadTests {
-  /// A model whose `operator-tasks` reads fail `failures` times and then answer the task that ended at 5. The
-  /// counter counts the reads.
-  static func model(failures: Int) throws -> (BoardModel, Counter) {
-    let model = offlineModel()
+/// The chat's strip keeps `operator-tasks` loaded while it is on screen: it reads again while the offer names a task
+/// that the answer lacks, and at most one read is outstanding.
+@MainActor @Suite struct OperatorTasksLoadTests {
+  static let retry = Duration.milliseconds(20)
+
+  /// A model that lists `chat` with nothing selected, as the Inbox's terminal shows it. Its `operator-tasks` reads
+  /// fail `failures` times and then answer the task that ended at 5. The counter counts the reads.
+  static func model(_ chat: SessionSummary, failures: Int) throws -> (BoardModel, Counter) {
+    let model = appliedModel([chat])
     let reads = Counter()
     let answer = try JSON(encoding: KeptTaskShape.offeredTaskFirst.loaded)
     model.send = { op, _ in
@@ -436,126 +478,76 @@ enum KeptTaskShape: CaseIterable {
     return (model, reads)
   }
 
-  /// Lists `chats` and selects the first one, as the Operator chat's view on screen does.
-  static func show(_ chats: [SessionSummary], in model: BoardModel) {
-    model.apply(.success(chats), followups: nil)
-    model.selection = chats[0].id
-  }
+  @Test(arguments: [0, 1, 3])
+  func aTaskOfferIsReadForUntilItsTaskLoads(failures: Int) async throws {
+    let (model, reads) = try Self.model(operatorChat(hint: OperatorOfferTests.taskHint), failures: failures)
 
-  @Test func aFailedReadIsReadAgainAtTheNextRefreshUntilTheTaskLoads() async throws {
-    let (model, reads) = try Self.model(failures: 1)
-    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
-    Self.show([chat], in: model)
-
-    model.apply(.success([chat]), followups: nil)
-    await settle { reads.value == 1 && model.operatorTasksReads == 0 }
-    #expect(model.operatorTaskToKeep == nil)
-    model.apply(.success([chat]), followups: nil)
-    await settle { model.operatorTaskToKeep != nil }
+    await model.keepOperatorTasksLoaded(retry: Self.retry)
 
     #expect(model.operatorTaskToKeep?.t == 5)
-    #expect(reads.value == 2)
+    #expect(reads.value == failures + 1)
   }
 
-  /// A model whose `operator-tasks` reads wait for `release` and then answer `answers` in turn, where nil fails the
-  /// read. The counter counts the reads that started.
-  static func heldModel(_ answers: [[OperatorTask]?]) throws -> (BoardModel, Counter, DispatchSemaphore) {
-    let model = offlineModel()
-    let reads = Counter()
-    let release = DispatchSemaphore(value: 0)
-    let encoded = try answers.map { try $0.map { try JSON(encoding: $0) } }
-    model.send = { op, _ in
-      guard op == "operator-tasks" else { return .null }
-      let read = reads.increment()
-      release.wait()
-      guard let answer = encoded[min(read, encoded.count) - 1] else { throw CancellationError() }
-      return answer
-    }
-    return (model, reads, release)
-  }
+  @Test(arguments: [OperatorOfferTests.contextHint, nil])
+  func anOfferThatNamesNoTaskIsReadForOnce(_ hint: EndHint?) async throws {
+    let (model, reads) = try Self.model(operatorChat(hint: hint), failures: 0)
 
-  /// A refresh runs every second, and a read can take longer.
-  @Test func refreshesDuringAReadStartNoSecondRead() async throws {
-    let (model, reads, release) = try Self.heldModel([KeptTaskShape.offeredTaskFirst.loaded])
-    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
-    Self.show([chat], in: model)
-
-    for _ in 0..<3 { model.apply(.success([chat]), followups: nil) }
-    await settle { reads.value == 1 }
-    for _ in 0..<3 { release.signal() }
-    await settle { model.operatorTaskToKeep != nil }
+    await model.keepOperatorTasksLoaded(retry: Self.retry)
     await pause()
 
     #expect(reads.value == 1)
   }
 
-  /// The strip reads when the chat changes, whatever else runs. The first of two reads to answer leaves the other
-  /// outstanding.
-  @Test func aRefreshStartsNoReadWhileTheStripsReadIsOutstanding() async throws {
-    let (model, reads, release) = try Self.heldModel([nil, nil, KeptTaskShape.offeredTaskFirst.loaded])
-    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
-    Self.show([chat], in: model)
+  /// SwiftUI cancels the strip's task when the chat changes or the strip leaves the screen.
+  @Test func theReadsStopWhenTheStripGoesAway() async throws {
+    let (model, reads) = try Self.model(operatorChat(hint: OperatorOfferTests.taskHint), failures: .max)
 
-    model.apply(.success([chat]), followups: nil)
+    let strip = Task { await model.keepOperatorTasksLoaded(retry: Self.retry) }
+    await settle { reads.value >= 2 }
+    #expect(reads.value >= 2)
+    strip.cancel()
+    await strip.value
+    await settle { !model.operatorTasksRead.running }
+    let stopped = reads.value
+    await pause()
+
+    #expect(reads.value == stopped)
+  }
+
+  /// A refresh sends nothing by itself, whatever is selected.
+  @Test func aRefreshReadsNothing() async throws {
+    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
+    let (model, reads) = try Self.model(chat, failures: 0)
+    model.selection = chat.id
+
+    for _ in 0..<2 { model.apply(.success([chat]), followups: nil) }
+    await pause()
+
+    #expect(reads.value == 0)
+  }
+
+  /// sbd can have answered the outstanding read before the change that a later call is for, so one more read
+  /// follows it, however many calls came.
+  @Test(arguments: [1, 3])
+  func callsDuringAReadStartOneMoreReadWhenItAnswers(calls: Int) async throws {
+    let model = appliedModel([operatorChat()])
+    let reads = Counter()
+    let release = DispatchSemaphore(value: 0)
+    model.send = { op, _ in
+      guard op == "operator-tasks" else { return .null }
+      reads.increment()
+      release.wait()
+      return .array([])
+    }
+
     model.loadOperatorTasks()
     await settle { reads.value == 1 }
-    release.signal()
-    await settle { reads.value == 2 }
-    for _ in 0..<3 { model.apply(.success([chat]), followups: nil) }
-    for _ in 0..<3 { release.signal() }
-    await settle { model.operatorTasksReads == 0 }
+    for _ in 0..<calls { model.loadOperatorTasks() }
+    for _ in 0..<(calls + 1) { release.signal() }
+    await settle { reads.value == 2 && !model.operatorTasksRead.running }
     await pause()
 
     #expect(reads.value == 2)
-  }
-
-  /// The offer row shows only in the chat's view, so a chat that is not selected has no button to wait for its task.
-  @Test func aChatThatIsNotSelectedReadsNothing() async throws {
-    let (model, reads) = try Self.model(failures: 0)
-    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
-
-    for _ in 0..<2 { model.apply(.success([chat, needsItem("other")]), followups: nil) }
-    model.selection = "other"
-    model.apply(.success([chat, needsItem("other")]), followups: nil)
-    await pause()
-
-    #expect(reads.value == 0)
-  }
-
-  /// sbd answers `operator-tasks` for the chat that it keeps, so no read could load another chat's task.
-  @Test func anotherOperatorChatThatIsSelectedReadsNothing() async throws {
-    let (model, reads) = try Self.model(failures: 0)
-    let (kept, other) = OperatorControlsTests.chats()
-    Self.show([other, kept], in: model)
-
-    for _ in 0..<2 { model.apply(.success([other, kept]), followups: nil) }
-    await pause()
-
-    #expect(reads.value == 0)
-  }
-
-  @Test func onceTheTaskIsLoadedARefreshReadsNothing() async throws {
-    let (model, reads) = try Self.model(failures: 0)
-    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
-    model.operatorTasks = KeptTaskShape.offeredTaskFirst.loaded
-    Self.show([chat], in: model)
-
-    model.apply(.success([chat]), followups: nil)
-    await pause()
-
-    #expect(reads.value == 0)
-  }
-
-  @Test(arguments: [OperatorOfferTests.contextHint, nil])
-  func anOfferThatNamesNoTaskReadsNothing(_ hint: EndHint?) async throws {
-    let (model, reads) = try Self.model(failures: 0)
-    let chat = operatorChat(hint: hint)
-    Self.show([chat], in: model)
-
-    model.apply(.success([chat]), followups: nil)
-    await pause()
-
-    #expect(reads.value == 0)
   }
 }
 

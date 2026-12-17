@@ -232,8 +232,8 @@ final class BoardModel: ObservableObject {
   @Published var itemContexts: [String: ItemContext] = [:]
   /// Each Manager conversation's last messages, by session id, read while its status strip shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
-  /// How many `operator-tasks` reads have not answered yet.
-  var operatorTasksReads = 0
+  /// The `operator-tasks` read: whether one has not answered yet, and whether another was asked for meanwhile.
+  var operatorTasksRead = (running: false, wantedAgain: false)
   /// The Operator chat's earlier tasks as `operator-tasks` last answered, newest first.
   @Published var operatorTasks: [OperatorTask] = []
   /// Whether the Operator chat's view shows its help message during a task, because the user pressed ?.
@@ -1024,7 +1024,6 @@ final class BoardModel: ObservableObject {
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       dropStaleTerminalInserts(list)
       if !sameShown(allSessions, list) { allSessions = list }
-      loadOperatorTasksIfOfferLacksItsTask()
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.
       if let groups { applyGroups(groups) }
       // A filter change that hides the selection clears it in `filter.didSet`.
@@ -1928,16 +1927,26 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// Reads the Operator chat's earlier tasks into `operatorTasks`.
+  /// Reads the Operator chat's earlier tasks into `operatorTasks`. At most one read is outstanding. A call during a
+  /// read starts one more read when that read answers, because sbd can have answered it before the change that the
+  /// call is for.
   func loadOperatorTasks() {
+    guard !operatorTasksRead.running else {
+      operatorTasksRead.wantedAgain = true
+      return
+    }
+    operatorTasksRead.running = true
     let send = send
-    operatorTasksReads += 1
     poller.async {
       let tasks = try? JSONCoding.convert(
         send("operator-tasks", ["limit": .number(Double(OperatorTaskHistory.limit))]), to: [OperatorTask].self)
       Task { @MainActor in
-        self.operatorTasksReads -= 1
+        self.operatorTasksRead.running = false
         if let tasks, self.operatorTasks != tasks { self.operatorTasks = tasks }
+        if self.operatorTasksRead.wantedAgain {
+          self.operatorTasksRead.wantedAgain = false
+          self.loadOperatorTasks()
+        }
       }
     }
   }
