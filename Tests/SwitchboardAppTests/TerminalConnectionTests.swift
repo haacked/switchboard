@@ -213,6 +213,18 @@ private func makeConnection(
     #expect(sent == (row.sends.map { [$0] } ?? []))
   }
 
+  @Test func pressingTryAgainRunsTheTerminalTaskAgain() throws {
+    let ui = SessionViewState()
+    let session = needsItem("a")
+    let before = TerminalOpen(session, retry: ui.terminalRetry)
+    let view = HostedView(TerminalErrorView(error: "the pane read failed", ui: ui))
+
+    let button = try #require(view.elements.first { $0.label == "Try Again" })
+    button.press()
+
+    #expect(TerminalOpen(session, retry: ui.terminalRetry) != before)
+  }
+
   /// Try Again runs `connect` again with the same arguments. A session whose terminals arrived earlier gets a read,
   /// because an open would resume a claude that the user stopped.
   @Test(arguments: [true, false]) func tryingAgainAfterAnErrorBringsTheTerminals(arrivedBefore: Bool) async {

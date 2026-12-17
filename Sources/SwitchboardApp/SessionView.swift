@@ -59,6 +59,21 @@ struct TerminalOpen: Hashable {
   }
 }
 
+/// What stands in for the terminals after sbd answered with an error. A read of a busy host can time out while the
+/// link stays connected, and no field of the summary changes then, so the user asks again.
+struct TerminalErrorView: View {
+  let error: String
+  let ui: SessionViewState
+
+  var body: some View {
+    VStack(spacing: 8) {
+      Text("Can't open the terminals: \(error)").foregroundStyle(.secondary).textSelection(.enabled)
+      Button("Try Again") { ui.terminalRetry += 1 }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
 /// One session of any kind: its state and actions, and the Claude terminal and the shell side by side. The user
 /// types to Claude in its terminal. A file dropped on either terminal pastes its path there. A Manager
 /// conversation, a group chat, and the operator also show their conversation controls and strips.
@@ -185,12 +200,7 @@ struct SessionView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if let error = connection.error {
-      VStack(spacing: 8) {
-        Text("Can't open the terminals: \(error)").foregroundStyle(.secondary).textSelection(.enabled)
-        // A read of a busy host can time out while the link stays connected. No field of the summary changes then.
-        Button("Try Again") { ui.terminalRetry += 1 }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      TerminalErrorView(error: error, ui: ui)
     } else {
       ProgressView("Opening terminals…").frame(maxWidth: .infinity, maxHeight: .infinity)
     }
