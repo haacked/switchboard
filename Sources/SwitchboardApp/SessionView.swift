@@ -43,11 +43,11 @@ struct AttachTries {
 }
 
 /// What the session view's terminal task runs again for: another session, the link to its host coming up or going
-/// down, sbd finishing the session's box, or a lost ssh connection.
+/// down, sbd finishing the session's box or the reconcile of its host, or a lost ssh connection.
 struct TerminalOpen: Hashable {
   var session: String
   var linkUp: Bool
-  /// Whether sbd still prepares the session's box, so the session has no terminals yet.
+  /// Whether sbd still prepares the session's host, so it refuses the session's terminals.
   var preparing: Bool
   var retry: Int
 
@@ -139,7 +139,8 @@ struct SessionView: View {
       guard session.hasTerminals else { return }
       let before = connection.terminals
       await connection.connect(
-        session.id, live: session.live, linkUp: session.linkUp, observer: model.terminalObserver(session.id))
+        session.id, live: session.live, linkUp: session.linkUp, preparing: session.preparing == true,
+        observer: model.terminalObserver(session.id))
       if connection.terminals != before {
         ui.claudeTries.reset()
         ui.shellTries.reset()
@@ -174,9 +175,12 @@ struct SessionView: View {
         }
         terminalPanes(terminals)
       }
-    } else if let host = session.host, !session.linkUp || session.preparing == true {
+    } else if let wait = Self.hostWait(session, asking: connection.asking) {
       VStack(spacing: 8) {
-        ProgressView(session.linkUp ? "Preparing \(session.box ?? host)…" : "Connecting to \(host)…")
+        switch wait {
+        case .working(let text): ProgressView(text)
+        case .idle(let text): Text(text).foregroundStyle(.secondary)
+        }
         if let error = connection.error { Text(error).secondaryCaption().textSelection(.enabled) }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -236,6 +240,24 @@ struct SessionView: View {
       }
     }
     .id(terminals)
+  }
+
+  /// What stands in for the terminals of a session on a host.
+  enum HostWait: Equatable {
+    /// sbd or the connection works toward the terminals, so a spinner shows with the text.
+    case working(String)
+    /// The summary shows no work toward the terminals, and sbd answered the connection's request.
+    case idle(String)
+  }
+
+  /// What the terminal area shows for a session without terminals while the link to its host is down or sbd prepares
+  /// the host, or nil for any other session. `asking` says whether the connection's request is under way.
+  static func hostWait(_ session: SessionSummary, asking: Bool) -> HostWait? {
+    guard let host = session.host, !session.linkUp || session.preparing == true else { return nil }
+    guard session.preparing == true || asking || session.link == .connecting else {
+      return .idle("Not connected to \(host).")
+    }
+    return .working(session.linkUp ? "Preparing \(session.box ?? host)…" : "Connecting to \(host)…")
   }
 
   /// The line above the terminals of a session on a host while the link is down, or nil.

@@ -3526,7 +3526,7 @@ public final class Service {
       out.host = key.host
       out.link = sites.link(key)?.status.state
       out.box = s.box?.workspace
-      if case .box = key, let creation = boxCreations[id], !creation.ended { out.preparing = true }
+      if preparesHost(of: id) { out.preparing = true }
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal

@@ -34,10 +34,16 @@ final class TerminalConnection: ObservableObject {
 
   @Published private(set) var terminals: Terminals?
   @Published private(set) var error: String?
+  /// Whether a run of `connect` is under way, from its rest to its last answer.
+  @Published private(set) var asking = false
+  /// A cancelled run ends when its request answers, which can be after the next run began.
+  private var runs = 0
   /// The session whose open sbd answered with terminals. Later requests for it read the terminals without an open.
   private(set) var session: String?
   /// The session whose open sbd refused, until a connect of another session.
   private var refused: String?
+  /// The session whose terminals arrived in a run that began while sbd prepared its host.
+  private var arrivedPreparing: String?
   /// Opens the session, which resumes a stopped claude.
   private let request: Request
   /// Reads the terminals of a session that the connection already opened. It starts no claude.
@@ -56,7 +62,7 @@ final class TerminalConnection: ObservableObject {
 
   /// Runs until sbd answers or the task is cancelled. It never asks again after an answer. The caller runs it again
   /// when the session's summary changes in a way that can change the answer: the link to its host connects or
-  /// drops, or sbd finishes preparing its box.
+  /// drops, or sbd finishes preparing its host.
   ///
   /// sbd's error ends the run at once. It stays as `error`, and the terminals from an earlier answer go, because the
   /// view shows terminals before an error. Only a request that sbd did not answer is sent again, `quickTries` times
@@ -71,9 +77,26 @@ final class TerminalConnection: ObservableObject {
   /// A session whose terminals arrived reads them again without an open, which would resume a claude that the user
   /// stopped while the view showed the session. Terminals from a new connection of the link differ from the old
   /// ones, so the view attaches again.
-  func connect(_ id: String, live: Bool, linkUp: Bool = true, observer: Observer = Observer()) async {
+  ///
+  /// `preparing` is the summary's field. sbd answers a request with terminals only after it prepared the host, so
+  /// the run that follows the end of `preparing` asks nothing when the run before it got terminals. A read then
+  /// could only fail and take those terminals away.
+  ///
+  /// Each run drops the error of the run before it, which sbd answered for a state that the summary has left.
+  func connect(
+    _ id: String, live: Bool, linkUp: Bool = true, preparing: Bool = false, observer: Observer = Observer()
+  ) async {
     if refused != id { refused = nil }
-    if !linkUp && (session == id || refused == id) { return }
+    let settled = arrivedPreparing == id && !preparing && linkUp
+    arrivedPreparing = nil
+    if error != nil { error = nil }
+    if settled || (!linkUp && (session == id || refused == id)) { return }
+    runs += 1
+    if !asking { asking = true }
+    defer {
+      runs -= 1
+      if runs == 0 { asking = false }
+    }
     try? await sleep(live ? Self.liveRest : Self.stoppedRest)
     if Task.isCancelled { return }
     observer.opening()
@@ -91,6 +114,7 @@ final class TerminalConnection: ObservableObject {
       case .success(let terminals):
         self.terminals = terminals
         session = id
+        if preparing { arrivedPreparing = id }
         refused = nil
         error = nil
         observer.opened()

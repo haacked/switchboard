@@ -28,17 +28,64 @@ import Testing
     #expect(SessionView.reconnectNote(s) == nil)
   }
 
-  /// sbd refuses the terminals of a session while it prepares the session's box, and answers them once it is done.
+  /// sbd refuses the terminals of a session while it prepares the session's host, and answers them once it is done.
   @Test(arguments: [
     (true as Bool?, false as Bool?, true), (true, nil, true), (nil, false, false), (true, true, false),
   ])
-  func theTerminalTaskRunsAgainWhenSbdFinishesTheSessionsBox(before: Bool?, after: Bool?, runsAgain: Bool) {
+  func theTerminalTaskRunsAgainWhenSbdFinishesTheSessionsHost(before: Bool?, after: Bool?, runsAgain: Bool) {
     var preparing = Self.onHost(.connected)
     preparing.preparing = before
     var ready = preparing
     ready.preparing = after
 
     #expect((TerminalOpen(preparing, retry: 0) != TerminalOpen(ready, retry: 0)) == runsAgain)
+  }
+
+  /// A session on a host without terminals: its link, sbd's `preparing`, its own box, and whether the connection's
+  /// request is under way.
+  struct Waiting: CustomTestStringConvertible, Sendable {
+    var link: LinkState?
+    var preparing = false
+    var box: String?
+    var asking = false
+    var shows: SessionView.HostWait?
+
+    var testDescription: String {
+      "link \(link?.rawValue ?? "none")\(preparing ? ", preparing" : "")\(box.map { ", box \($0)" } ?? "")"
+        + (asking ? ", asking" : "")
+    }
+  }
+
+  /// A spinner says that sbd or the app works toward the terminals. Once sbd answered and the summary shows no work,
+  /// as after a box creation stopped, nothing does until the link connects.
+  @Test(arguments: [
+    Waiting(link: .connected, shows: nil),
+    Waiting(link: .connected, asking: true, shows: nil),
+    Waiting(link: .connected, preparing: true, shows: .working("Preparing devbox…")),
+    Waiting(link: .connected, preparing: true, asking: true, shows: .working("Preparing devbox…")),
+    Waiting(link: .connected, preparing: true, box: "devbox-x", shows: .working("Preparing devbox-x…")),
+    Waiting(link: .connecting, shows: .working("Connecting to devbox…")),
+    Waiting(link: .connecting, preparing: true, shows: .working("Connecting to devbox…")),
+    Waiting(link: .disconnected, asking: true, shows: .working("Connecting to devbox…")),
+    Waiting(link: .unreachable, asking: true, shows: .working("Connecting to devbox…")),
+    Waiting(link: nil, asking: true, shows: .working("Connecting to devbox…")),
+    Waiting(link: .disconnected, preparing: true, shows: .working("Connecting to devbox…")),
+    Waiting(link: nil, preparing: true, box: "devbox-x", shows: .working("Connecting to devbox…")),
+    Waiting(link: .disconnected, shows: .idle("Not connected to devbox.")),
+    Waiting(link: .disconnected, box: "devbox-x", shows: .idle("Not connected to devbox.")),
+    Waiting(link: .unreachable, shows: .idle("Not connected to devbox.")),
+    Waiting(link: nil, shows: .idle("Not connected to devbox.")),
+  ])
+  func aHostWithoutTerminalsShowsASpinnerOnlyWhileSomethingWorksTowardThem(_ row: Waiting) {
+    var s = Self.onHost(row.link)
+    s.preparing = row.preparing ? true : nil
+    s.box = row.box
+
+    #expect(SessionView.hostWait(s, asking: row.asking) == row.shows)
+  }
+
+  @Test(arguments: [true, false]) func aSessionOnThisMacNeverWaitsForAHost(asking: Bool) {
+    #expect(SessionView.hostWait(needsItem("a"), asking: asking) == nil)
   }
 
   /// A read of the terminals on each start and stop of claude would take the panes away whenever one read failed.

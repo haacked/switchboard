@@ -555,8 +555,10 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var link: LinkState?
   /// The workspace of the session's own devbox on a perSession host, or nil.
   public var box: String?
-  /// True while sbd creates the session's own devbox or checks out its branch there, so the session has no
-  /// terminals yet. Nil otherwise.
+  /// True while sbd prepares the session's host and refuses the session's terminals until it is done: it creates the
+  /// session's own devbox or checks out its branch there, hogli runs to start the host's stopped devbox, or the
+  /// host's link has connected and sbd's reconcile has not finished on that connection. sbd ends each of these
+  /// without another request. Nil otherwise.
   public var preparing: Bool?
   /// The session's link, `switchboard://session/<id>`, which agents copy into
   /// their replies. An sbd that predates it sends nil.

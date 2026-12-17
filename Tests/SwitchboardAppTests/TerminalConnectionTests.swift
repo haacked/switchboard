@@ -287,6 +287,176 @@ private func makeConnection(
     if row.answer == .noRoute { #expect(connection.error?.contains("no ssh route to box") == true) }
   }
 
+  /// A later connect of a session that sbd answered with an error.
+  struct Outdated: CustomTestStringConvertible, Sendable {
+    /// Whether terminals arrived before the error, which makes the failed request a read.
+    var shown: Bool
+    var linkUp: Bool
+    var keepsError: Bool
+
+    var testDescription: String { "\(shown ? "a failed read" : "a refused open"), then link \(linkUp ? "up" : "down")" }
+  }
+
+  /// The task runs again when the session's summary changed. With the link down, the connection can't ask sbd what
+  /// the change did to its error, as after a box creation stopped, so the error goes.
+  @Test(arguments: [
+    Outdated(shown: false, linkUp: false, keepsError: false),
+    Outdated(shown: true, linkUp: false, keepsError: false),
+    Outdated(shown: false, linkUp: true, keepsError: true),
+    Outdated(shown: true, linkUp: true, keepsError: true),
+  ])
+  func aDownLinkDropsTheErrorThatSbdAnsweredBefore(_ row: Outdated) async {
+    let log = ConnectionLog()
+    let shown = row.shown
+    let connection = makeConnection(
+      log,
+      answer: { n in
+        if shown && n == 1 { return sample }
+        throw Refusal(description: "sbd is creating devbox-x")
+      })
+    if shown { await connection.connect("a", live: true) }
+    await connection.connect("a", live: true)
+    let before = connection.error
+    let sent = log.requests.count + log.refreshes.count
+
+    await connection.connect("a", live: true, linkUp: row.linkUp)
+
+    #expect(before == "sbd is creating devbox-x")
+    #expect((connection.error != nil) == row.keepsError)
+    #expect(log.requests.count + log.refreshes.count - sent == (row.linkUp ? 1 : 0))
+    #expect(!connection.asking)
+  }
+
+  /// The connect that follows one whose terminals arrived, by the summary's `preparing` at each.
+  struct AfterPreparing: CustomTestStringConvertible, Sendable {
+    var first: Bool
+    var second: Bool
+    var sameSession = true
+    var sends: ConnectionLog.Entry?
+
+    var testDescription: String {
+      "preparing \(first), then \(second) for \(sameSession ? "the same" : "another") session"
+    }
+  }
+
+  /// The task runs again when `preparing` ends. sbd answered the terminals after it prepared the host, so another
+  /// read could only fail and take them away.
+  @Test(arguments: [
+    AfterPreparing(first: true, second: false, sends: nil),
+    AfterPreparing(first: true, second: true, sends: .refresh("a")),
+    AfterPreparing(first: false, second: false, sends: .refresh("a")),
+    AfterPreparing(first: false, second: true, sends: .refresh("a")),
+    AfterPreparing(first: true, second: false, sameSession: false, sends: .request("b")),
+  ])
+  func theEndOfPreparingAsksNothingOnceTheTerminalsArrived(_ row: AfterPreparing) async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true, preparing: row.first)
+    let before = log.entries.count
+
+    await connection.connect(row.sameSession ? "a" : "b", live: true, preparing: row.second)
+
+    let sent = log.entries.dropFirst(before).filter {
+      if case .sleep = $0 { false } else { true }
+    }
+    #expect(sent == (row.sends.map { [$0] } ?? []))
+    #expect(connection.terminals == sample)
+  }
+
+  /// Only the run that follows the end of `preparing` asks nothing. A lost ssh connection later reads again.
+  @Test func aRunAfterTheSkippedOneReadsTheTerminals() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true, preparing: true)
+    await connection.connect("a", live: true)
+
+    await connection.connect("a", live: true)
+
+    #expect(log.requests == ["a"])
+    #expect(log.refreshes == ["a"])
+  }
+
+  /// A cancelled run got no terminals, so the run after the end of `preparing` asks.
+  @Test func theEndOfPreparingAsksWhenTheRunBeforeItWasCancelled() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log, block: { log.requests.isEmpty })
+    let task = Task { await connection.connect("a", live: true, preparing: true) }
+    await settle { !log.entries.isEmpty }
+    task.cancel()
+    await task.value
+    log.append(.request("cancelled"))
+
+    await connection.connect("a", live: true)
+
+    #expect(log.requests == ["cancelled", "a"])
+    #expect(connection.terminals == sample)
+  }
+
+  /// sbd answered the error for a state that the summary has left, so the next run shows none until its answer.
+  @Test func aRunDropsTheErrorOfTheRunBeforeIt() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(
+      log, block: { log.requests.count == 1 }, answer: { _ in throw Refusal(description: "the reconcile failed") })
+    await connection.connect("a", live: true, preparing: true)
+    let before = connection.error
+    let task = Task { await connection.connect("a", live: true) }
+    await settle { connection.asking }
+    let during = connection.error
+
+    task.cancel()
+    await task.value
+
+    #expect(before == "the reconcile failed")
+    #expect(during == nil)
+  }
+
+  /// The view shows a spinner for a down link only while a request is under way.
+  @Test func askingLastsFromTheRestToTheAnswer() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log, block: { true })
+    let before = connection.asking
+    let task = Task { await connection.connect("a", live: true, linkUp: false) }
+    await settle { !log.entries.isEmpty }
+    let during = connection.asking
+
+    task.cancel()
+    await task.value
+
+    #expect(!before)
+    #expect(during)
+    #expect(!connection.asking)
+  }
+
+  /// A cancelled run ends when its request answers. The run that replaced it is still under way then.
+  @Test func askingOutlastsACancelledRunWhileTheNextOneRuns() async {
+    let log = ConnectionLog()
+    let answer = DispatchSemaphore(value: 0)
+    let sleeps = Counter()
+    let connection = TerminalConnection(
+      request: { id in
+        log.append(.request(id))
+        answer.wait()
+        return sample
+      },
+      refresh: { _ in sample },
+      sleep: { _ in if sleeps.increment() > 1 { try await Task.sleep(for: .seconds(60)) } })
+    let first = Task { await connection.connect("a", live: true) }
+    await settle { log.requests == ["a"] }
+    first.cancel()
+    let second = Task { await connection.connect("b", live: true) }
+    await settle { sleeps.value == 2 }
+
+    answer.signal()
+    await first.value
+    let afterFirst = connection.asking
+    second.cancel()
+    await second.value
+
+    #expect(afterFirst)
+    #expect(log.requests == ["a"])
+    #expect(!connection.asking)
+  }
+
   /// An open of a session whose host's link is down would start the host's stopped box.
   @Test func aDownLinkAsksNothingOnceTheTerminalsArrived() async {
     let log = ConnectionLog()

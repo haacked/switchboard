@@ -198,6 +198,67 @@ private struct Lifecycle {
     #expect(try probe(after).status == 0)
   }
 
+  /// The app asks for a session's terminals again when `preparing` ends. A reconcile that fails while the link stays
+  /// connected refuses them, and the tick runs it again after `reconcileRetryMs`.
+  @Test func aSessionReadsPreparingWhileItsConnectedHostIsUnreadAndGetsItsTerminalsAfter() throws {
+    let sbd = try Instance.remote()
+    let s = try start(sbd)
+    let terminals: () throws -> Terminals = {
+      try sbd.client.call("terminals", ["session": .string(s.id), "launch": false], as: Terminals.self)
+    }
+    let read = try sbd.get(s.id)
+    let before = try terminals()
+    try sbd.dropLinkAndRefuse("ssh: connect to host mini.local port 22: Operation timed out")
+    let down = try sbd.get(s.id)
+
+    // The reconcile can't read a spool without read permission, and the link stays connected.
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sbd.boxSpool)
+    try sbd.restoreLink()
+    try sbd.waitForHost("mini", "the reconcile to fail on the new connection") {
+      $0.link == .connected && $0.error?.contains("spool.jsonl") == true
+    }
+    let unread = try sbd.get(s.id)
+    let refused = #expect(throws: (any Error).self) { try terminals() }
+    let stillUnread = try sbd.get(s.id)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sbd.boxSpool)
+    try sbd.advanceClock(31_000)
+    try sbd.waitFor("the tick's reconcile", timeout: 45) { try !sbd.events(s.id, kind: "link_up").isEmpty }
+    let ready = try sbd.get(s.id)
+    let after = try terminals()
+
+    #expect(read.preparing == nil)
+    #expect(down.preparing == nil)
+    #expect(unread.link == .connected)
+    #expect(unread.preparing == true)
+    #expect("\(try #require(refused))".contains("spool.jsonl"))
+    #expect(stillUnread.preparing == true)
+    #expect(ready.link == .connected)
+    #expect(ready.preparing == nil)
+    #expect(try #require(after.route).connection != (try #require(before.route).connection))
+  }
+
+  /// sbd runs a failed setup again only for a request, so the session is not `preparing`, and the app shows the
+  /// error without a spinner.
+  @Test func aSessionWhoseHostsSetupFailedIsNotPreparing() throws {
+    let sbd = try Instance.remote()
+    let s = try start(sbd)
+    let sessions = "\(sbd.boxSB)/sessions"
+
+    // Setup refuses to run when .sb/sessions is a link.
+    try FileManager.default.moveItem(atPath: sessions, toPath: "\(sessions)-real")
+    try FileManager.default.createSymbolicLink(atPath: sessions, withDestinationPath: "\(sessions)-real")
+    try sbd.dropLink("mini")
+    let host = try sbd.waitForHost("mini", "setup to fail on the next connection", timeout: 45) {
+      $0.link == .connected && $0.error?.contains("is a link") == true
+    }
+    let failed = try sbd.get(s.id)
+
+    #expect(host.link == .connected)
+    #expect(failed.link == .connected)
+    #expect(failed.preparing == nil)
+  }
+
   @Test func theLauncherOfARemoteSessionIsWrittenOnTheBoxAndNotOnThisMac() throws {
     let sbd = try Instance.remote()
     try sbd.makeBoxFolder()
