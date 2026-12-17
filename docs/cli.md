@@ -60,7 +60,7 @@ sb rm --done --worktree       # deletes every Done session that passes the check
 sb auto-remove 7             # sbd deletes each session Done for 7 days, as rm --done --worktree does; off turns it off
 sb rm --keep <session>       # cancels the session's failed delete and keeps the session, as Keep does
 sb cleanup <session>         # removes a merged PR's worktree and local branch; the session stays in Done
-sb reclaim <session> --dry-run  # lists the ignored files a reclaim would delete, keep, and leave
+sb reclaim <session> --dry-run  # runs every check without deleting, names each check that would refuse, and lists the ignored files a reclaim would delete, keep, and leave
 sb reclaim <session>         # deletes a stopped session's rebuildable files; they come back before claude next starts
 sb reclaim --list --project api  # lists each work session with what a reclaim would free, or why it can't
 sb restore <session>         # runs a reclaimed session's restore command now, then starts claude

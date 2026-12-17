@@ -14,9 +14,12 @@ public enum IgnoredPath {
   /// Sorts `path`, which is relative to the worktree's root and ends in a slash when it is a folder. The keep check
   /// runs first. A keep glob matches the path or one of the folders above it, from the root, with `fnmatch` rules in
   /// which `*` does not cross a slash. So `.notes` keeps only the top-level folder. A folder that a longer keep glob
-  /// may reach into is kept too, because git lists a wholly ignored folder as one path. A path is rebuildable when
-  /// `BuildOutput.rebuildable` says so with `rebuildable` as its extra names.
+  /// may reach into is kept too, because git lists a wholly ignored folder as one path. A glob's leading and trailing
+  /// slashes don't count, so `/build/` keeps what `build` keeps. A path is rebuildable when `BuildOutput.rebuildable`
+  /// says so with `rebuildable` as its extra names.
   public static func classify(_ path: String, keep: [String], rebuildable: Set<String>) -> Kind {
+    // The prefixes below have no leading or trailing slash. `fnmatch` matches no glob that has one.
+    let keep = keep.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }.filter { !$0.isEmpty }
     let parts = path.split(separator: "/").map(String.init)
     guard !parts.isEmpty else { return .unknown }
     for end in 1...parts.count {
@@ -43,7 +46,7 @@ public struct Reclaim: Codable, Equatable, Sendable {
     case reclaiming
     /// The paths are gone. Nothing has asked for claude since.
     case reclaimed
-    /// The restore command runs.
+    /// The restore command runs, or waits for a slot while `restoreSince` is nil.
     case restoring
     /// The restore command failed, timed out, or stopped when sbd did. `failure` says how.
     case failed
@@ -59,7 +62,7 @@ public struct Reclaim: Codable, Equatable, Sendable {
   public var paths: [String]
   /// How much free space the volume gained once the trash's copy of the paths was deleted, or nil until then.
   public var freedBytes: Int64?
-  /// When the running restore started.
+  /// When the restore's command started, or nil while the restore waits for a slot.
   public var restoreSince: Int64?
   /// The pid of the restore's first process, which leads the restore's process group, and that process's start time.
   /// A restart of sbd stops the group by them.
@@ -67,6 +70,9 @@ public struct Reclaim: Codable, Equatable, Sendable {
   public var restoreStart: Int64?
   /// Why the last restore failed.
   public var failure: String?
+
+  /// Whether the restore waits for a slot under `maxConcurrentRestores`.
+  public var waitsForSlot: Bool { state == .restoring && restoreSince == nil }
 
   /// Forgets the restore that ran, so the record names no process and no start time.
   public mutating func endRestoreRun() {

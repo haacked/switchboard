@@ -366,6 +366,8 @@ extension Service {
     // A run makes the session busy, so the guard runs again before each schedule.
     guard let e = entries[id] else { return }
     if schedule.isDetached {
+      // A run needs the files that a reclaim deleted. The run waits for the restore, and a later tick starts it.
+      if e.session.reclaim != nil { return beginRestore(id) }
       guard
         Schedule.blocker(facts: e.facts, process: promptProcess(id), messageWaiting: messageWaiting(e, now: now))
           == nil, beingDeletedRefusal(id) == nil

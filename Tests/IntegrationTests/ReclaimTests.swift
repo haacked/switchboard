@@ -44,11 +44,12 @@ extension Instance {
     try run(["reclaim", id] + more + ["--json"])
   }
 
-  /// Runs `sb reclaim` and requires that it succeeded and left the session reclaimed.
+  /// Runs `sb reclaim` and requires that it succeeded and left the session reclaimed. A trash on another volume
+  /// deletes the paths after the command returns, and the reclaim stays `reclaiming` until those deletes end.
   fileprivate func reclaimed(_ s: SessionSummary) throws {
     let r = try reclaim(s.id)
     try #require(r.status == 0, Comment(rawValue: text(r)))
-    try #require(try reclaimState(s.id) == "reclaimed")
+    try waitFor("the reclaim", timeout: 30) { try reclaimState(s.id) == "reclaimed" }
   }
 
   fileprivate func reclaimEvents(_ id: String, _ kind: String, after mark: Int64 = 0) throws -> [Event] {
@@ -192,7 +193,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     let (sbd, s) = try reclaimable(github, stopped: false)
     try #require(try sbd.get(s.id).live)
 
-    try expectRefusal(sbd, s, ["claude is running", "running", "stop"])
+    try expectRefusal(sbd, s, ["claude is running"])
   }
 
   @Test func refusesWhileATurnRuns() throws {
@@ -353,8 +354,33 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     let json = try #require(JSON.parse(r.stdout), Comment(rawValue: text(r)))
     let checks = try #require(json["checks"]?.array, Comment(rawValue: r.stdout))
-    #expect(checks.filter { $0["ok"] == false }.count >= 2, Comment(rawValue: r.stdout))
-    #expect(r.stdout.contains("restore"), Comment(rawValue: r.stdout))
+    let failed = Set(checks.filter { $0["ok"] == false }.compactMap { $0["check"]?.string })
+    #expect(failed.isSuperset(of: ["claude stopped", "restore command"]), Comment(rawValue: r.stdout))
+  }
+
+  /// git lists the ignored paths from the checkout's top folder. A session in a subfolder would join them onto its
+  /// own folder, so the root's ignored `build/` would name the subfolder's tracked `build/`.
+  @Test func refusesASessionInASubfolderOfItsCheckout() throws {
+    let github = try FakeGitHub()
+    let sbd = try reclaimInstance(github)
+    let repo = try Repos.create(sbd.widgets, origin: "https://github.com/\(repository).git")
+    try "/build/\n".write(toFile: "\(repo)/.git/info/exclude", atomically: true, encoding: .utf8)
+    try FileManager.default.createDirectory(atPath: "\(repo)/tools/build", withIntermediateDirectories: true)
+    try sbd.commit(repo, "tools/build/src.c")
+    try write("\(repo)/tools/build/src.c", "uncommitted")
+    try write("\(repo)/build/out.o")
+    let created = try sbd.client.call(
+      "new", ["path": .string("\(repo)/tools"), "prompt": "hello"], as: SessionSummary.self)
+    let s = try sbd.waitFor(created.id, "the first reply") { $0.lastReply == "Done: hello" }
+    try #require(s.cwd.hasSuffix("/tools"), Comment(rawValue: s.cwd))
+    try sbd.stop(s.id)
+
+    let r = try sbd.reclaim(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("top folder"), Comment(rawValue: r.stderr))
+    #expect(try sbd.reclaimField(s.id) == nil)
+    #expect(try String(contentsOfFile: "\(repo)/tools/build/src.c", encoding: .utf8) == "uncommitted")
   }
 }
 
@@ -372,6 +398,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     let field = try #require(try sbd.reclaimField(s.id))
     #expect(field["state"] == "reclaimed")
     #expect(try sbd.reclaimEvents(s.id, "reclaimed").count == 1)
+    try sbd.waitFor("the freed space", timeout: 30) { try sbd.reclaimField(s.id)?["freedBytes"]?.double != nil }
   }
 
   @Test func notesAndEnvFilesSurvive() throws {
@@ -404,9 +431,11 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(FileManager.default.fileExists(atPath: "\(s.cwd)/.git"))
   }
 
-  @Test func symlinkedNodeModulesLosesOnlyTheLink() throws {
+  /// A trash on another volume deletes the paths in place instead of renaming them.
+  @Test(arguments: [false, true])
+  func symlinkedNodeModulesLosesOnlyTheLink(_ otherVolume: Bool) throws {
     let github = try FakeGitHub()
-    let (sbd, s) = try reclaimable(github, nodeModules: false)
+    let (sbd, s) = try reclaimable(github, nodeModules: false, config: ["testTrashOtherVolume": .bool(otherVolume)])
     let target = "\(sbd.home.path)/shared/node_modules"
     try write("\(target)/left-pad/index.js", "module.exports = pad")
     try FileManager.default.createSymbolicLink(atPath: "\(s.cwd)/node_modules", withDestinationPath: target)
@@ -418,9 +447,10 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
   }
 
   /// Purging the trash must not follow a link inside a moved folder either.
-  @Test func symlinkInsideNodeModulesKeepsItsTarget() throws {
+  @Test(arguments: [false, true])
+  func symlinkInsideNodeModulesKeepsItsTarget(_ otherVolume: Bool) throws {
     let github = try FakeGitHub()
-    let (sbd, s) = try reclaimable(github)
+    let (sbd, s) = try reclaimable(github, config: ["testTrashOtherVolume": .bool(otherVolume)])
     let outside = "\(sbd.home.path)/outside/tool"
     try write("\(outside)/main.js", "tool")
     try FileManager.default.createSymbolicLink(atPath: "\(s.cwd)/node_modules/.bin/tool", withDestinationPath: outside)
@@ -514,7 +544,10 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     let r = try sbd.run(["reclaim", "--list", "--json"])
 
     #expect(r.status == 0, Comment(rawValue: text(r)))
-    #expect(r.stdout.contains(s.id), Comment(rawValue: r.stdout))
+    let rows = try #require(JSON.parse(r.stdout)?["sessions"]?.array, Comment(rawValue: r.stdout))
+    let row = try #require(rows.first { $0["session"]?.string == s.id }, Comment(rawValue: r.stdout))
+    #expect(row["refusal"] == nil, Comment(rawValue: r.stdout))
+    #expect((row["deletes"]?.double ?? 0) > 0, Comment(rawValue: r.stdout))
   }
 
   // MARK: Hold and restore
@@ -570,6 +603,36 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(sbd.restoreRuns().count == 1)
     #expect(try sbd.reclaimField(s.id) == nil)
     #expect(try sbd.pauseField(s.id) == nil)
+  }
+
+  /// The pause would keep claude from starting at the restore's end, so `sb restore` sends the user to `sb resume`.
+  @Test(arguments: [[String](), ["--skip-command"]])
+  func restoringAPausedReclaimedSessionRefusesWithTheResumeHint(_ more: [String]) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, stopped: false)
+    try sbd.pauseJSON(s.id)
+    try sbd.waitForPausedExit(s.id)
+    try sbd.reclaimed(s)
+
+    let r = try sbd.run(["restore", s.id] + more)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("sb resume"), Comment(rawValue: r.stderr))
+    #expect(try sbd.reclaimState(s.id) == "reclaimed")
+    #expect(sbd.restoreRuns().isEmpty)
+  }
+
+  @Test func restoreWithNoMessageWaitingStartsClaude() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("restore", s.id)
+
+    try sbd.waitFor("the restore to end", timeout: 60) { try sbd.reclaimField(s.id) == nil }
+    try sbd.waitFor("claude's launch", timeout: 30) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns().count == 1)
   }
 
   @Test func failedRestoreNeedsTheUserAndKeepsTheMessageHeld() throws {
@@ -752,6 +815,28 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(restored.id < launch.id)
     #expect(sbd.restoreRuns() == [real(s.cwd)])
     #expect(try sbd.reclaimField(s.id) == nil)
+  }
+
+  @Test func aScriptScheduleOfAReclaimedSessionRunsOnlyAfterTheRestore() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+    try write(sbd.restoreHold)
+    let marks = "\(sbd.home.path)/marks"
+    _ = try sbd.sb(["schedule", s.id, "--every", "1m", "--script", "echo ran >>\(shellQuote(marks))", "--json"])
+
+    try sbd.advanceClock(ScheduleFireTests.every + 30_000)
+    try sbd.waitFor("the restore to start", timeout: 30) { sbd.restoreRuns().count == 1 }
+    try sbd.advanceClock(ScheduleFireTests.every + 30_000)
+    sleep(2)
+    #expect(!present(marks))
+    #expect(try sbd.reclaimState(s.id) == "restoring")
+
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("the restore to end", timeout: 60) { try sbd.reclaimField(s.id) == nil }
+    try sbd.advanceClock(ScheduleFireTests.every + 30_000)
+    try sbd.waitFor("the script to run", timeout: 30) { present(marks) }
+    #expect(sbd.restoreRuns().count == 1)
   }
 
   @Test func removingAReclaimedSessionDeletesItsReclaimedFolder() throws {

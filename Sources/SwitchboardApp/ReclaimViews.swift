@@ -25,7 +25,7 @@ struct ReclaimedBadge: View {
     Text(Self.title(reclaim))
       .capsuleBadge()
       .help(Self.help(reclaim))
-      .accessibilityLabel(Self.title(reclaim))
+      .accessibilityLabel("\(Self.title(reclaim)). \(Self.help(reclaim))")
   }
 
   static func title(_ reclaim: Reclaim) -> String {
@@ -42,7 +42,10 @@ struct ReclaimedBadge: View {
     switch reclaim.state {
     case .reclaiming, .reclaimed:
       "sbd deleted this worktree's rebuildable files. They come back before claude next starts."
-    case .restoring: "The repo's restore command runs. Claude starts when it ends."
+    case .restoring:
+      reclaim.waitsForSlot
+        ? "The restore waits for another restore to end. Claude starts after it."
+        : "The repo's restore command runs. Claude starts when it ends."
     case .failed: "The restore failed: \(reclaim.failure ?? ""). Restore again, or start without restoring."
     }
   }

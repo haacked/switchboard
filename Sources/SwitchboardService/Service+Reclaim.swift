@@ -37,6 +37,9 @@ extension Service {
   static let reclaimedPaneMessage =
     "Switchboard deleted this session's rebuildable files to free disk space. Send a message, or run `sb restore`, to restore them and start claude."
 
+  /// config.json's `reclaim` section, as `currentConfig` reads it, so an edit applies without a restart of sbd.
+  var reclaimSettings: ReclaimSettings { currentConfig?.reclaim ?? config.reclaim }
+
   /// The text of a Claude pane that a pause or a reclaim keeps from starting claude, or nil when nothing holds it.
   static func heldPaneMessage(_ session: Session) -> String? {
     if let pause = session.pause { return pausedPaneMessage(pause) }
@@ -62,7 +65,13 @@ extension Service {
   /// without the restore command. Either way claude starts once the files are back. It runs on the state queue.
   func restoreRequest(_ args: JSON) throws -> JSON {
     let id = try lookup(args)
-    guard let reclaim = entries[id]?.session.reclaim else { throw APIError("\(mention(id)) isn't reclaimed") }
+    guard let session = entries[id]?.session, let reclaim = session.reclaim else {
+      throw APIError("\(mention(id)) isn't reclaimed")
+    }
+    // The pause would refuse the launch at the restore's end, so claude would stay stopped.
+    if session.pause != nil {
+      throw APIError("\(mention(id)) is paused. Resume it with: sb resume \(id), which restores its files first.")
+    }
     let skip = args["skipCommand"]?.bool == true
     switch reclaim.state {
     case .reclaiming:
@@ -107,8 +116,19 @@ extension Service {
     guard session.kind == .work, session.host == nil, folderExists(session.cwd), every || plan.refusal == nil else {
       return plan
     }
+    // git lists ignored paths from the repository's root. The reclaim joins them onto the session's folder.
+    let top = try? gitOutput(session.cwd, ["rev-parse", "--show-toplevel"], at: mac)
+    let atTop = top.flatMap { try? mac.samePath($0, session.cwd) } == true
+    plan.checks.append(
+      (
+        "worktree root",
+        atTop
+          ? nil
+          : "\(session.cwd) isn't the top folder of its git checkout, so git's paths don't name files in it. Only a session that runs at the checkout's top folder can be reclaimed."
+      ))
+    let settings = reclaimSettings
     plan.repository = githubRepository(session.cwd, at: mac)
-    let repo = plan.repository.flatMap { config.reclaim.repo($0) }
+    let repo = plan.repository.flatMap { settings.repo($0) }
     let restoreRefusal: String? =
       if let repository = plan.repository {
         repo?.restore == nil
@@ -118,24 +138,28 @@ extension Service {
         "\(session.cwd) has no GitHub remote, so config.json can't name a restore command for it in reclaim.repos."
       }
     plan.checks.append(("restore command", restoreRefusal))
-    let keep = config.reclaim.keep + (repo?.keep ?? [])
+    let keep = settings.keep + (repo?.keep ?? [])
     let rebuildable = Set(repo?.rebuildable ?? [])
-    do {
-      for path in try readStatus(session.cwd, listingIgnored: true, at: mac).ignored {
-        switch IgnoredPath.classify(path, keep: keep, rebuildable: rebuildable) {
-        case .keep: plan.keeps.append(path)
-        case .rebuildable: plan.deletes.append(path)
-        case .unknown: plan.leaves.append(path)
+    if !atTop {
+      plan.checks.append(("rebuildable files", "sbd lists the ignored files only at the top folder of a checkout."))
+    } else {
+      do {
+        for path in try readStatus(session.cwd, listingIgnored: true, at: mac).ignored {
+          switch IgnoredPath.classify(path, keep: keep, rebuildable: rebuildable) {
+          case .keep: plan.keeps.append(path)
+          case .rebuildable: plan.deletes.append(path)
+          case .unknown: plan.leaves.append(path)
+          }
         }
+        plan.checks.append(
+          (
+            "rebuildable files",
+            plan.deletes.isEmpty
+              ? "\(session.cwd) has no rebuildable ignored files, so a reclaim would free nothing." : nil
+          ))
+      } catch {
+        plan.checks.append(("rebuildable files", "sbd can't list the ignored files of \(session.cwd): \(error)"))
       }
-      plan.checks.append(
-        (
-          "rebuildable files",
-          plan.deletes.isEmpty
-            ? "\(session.cwd) has no rebuildable ignored files, so a reclaim would free nothing." : nil
-        ))
-    } catch {
-      plan.checks.append(("rebuildable files", "sbd can't list the ignored files of \(session.cwd): \(error)"))
     }
     do {
       plan.checks.append(("folder users", try folderUseRefusal(session)?.description))
@@ -221,8 +245,9 @@ extension Service {
 
   /// Moves each path that is still in `cwd` to the trash with a rename, records the reclaim as done, and deletes
   /// the trash's copies on `trashQueue`. A path whose folder resolves outside `cwd` stays. A path on another volume
-  /// than the trash is deleted where it is, on `trashQueue`. Once the deletes end, the reclaim records how much free
-  /// space the volume gained. It runs off the state queue. A restart of sbd during a reclaim calls it again.
+  /// than the trash is deleted where it is, on `trashQueue`, and the reclaim is done only after those deletes. Once
+  /// the deletes end, the reclaim records how much free space the volume gained. It runs off the state queue. A
+  /// restart of sbd during a reclaim calls it again.
   func moveReclaimed(_ id: String, cwd: String, paths: [String]) {
     let before = freeBytes(cwd)
     let sameVolume = linkStatus(cwd).map(trashShares(volumeOf:)) ?? false
@@ -246,24 +271,13 @@ extension Service {
         logLine("can't move \(source) of \(id) to the trash: \(UnixSocket.errnoText(failure))")
       }
     }
-    queue.sync {
-      guard entries[id]?.session.reclaim?.state == .reclaiming else { return }
-      // Only a restart during the moves reads the paths, so the record drops them.
-      _ = logFailure("can't record the reclaim of \(id)") {
-        try update(id) {
-          $0.reclaim?.state = .reclaimed
-          $0.reclaim?.paths = []
-        }
-      }
-      record(id, "reclaimed", ["paths": .number(Double(paths.count))])
-      setClaudeDeadMessage(id, Self.reclaimedPaneMessage)
-      // A message that came while the files moved waits for the restore.
-      if entries[id]?.pending.isEmpty == false || entries[id]?.restoreLaunch != nil { beginRestore(id) }
-    }
+    // A restore writes where the in-place deletes run, so the reclaim stays `reclaiming` until they end.
+    if otherVolume.isEmpty { queue.sync { finishReclaimMoves(id, count: paths.count) } }
     trashQueue.async { [self] in
       for path in otherVolume {
         logFailure("can't delete \(path) of the reclaim of \(id)") { try FileManager.default.removeItem(atPath: path) }
       }
+      if !otherVolume.isEmpty { queue.async { [self] in finishReclaimMoves(id, count: paths.count) } }
       guard let before, let after = freeBytes(cwd) else { return }
       queue.async { [self] in
         guard entries[id]?.session.reclaim != nil else { return }
@@ -272,6 +286,22 @@ extension Service {
         }
       }
     }
+  }
+
+  /// Records the reclaim as done once its paths are gone, and starts the restore that something asked for while the
+  /// paths moved. It runs on the state queue.
+  private func finishReclaimMoves(_ id: String, count: Int) {
+    guard entries[id]?.session.reclaim?.state == .reclaiming else { return }
+    // Only a restart during the moves reads the paths, so the record drops them.
+    _ = logFailure("can't record the reclaim of \(id)") {
+      try update(id) {
+        $0.reclaim?.state = .reclaimed
+        $0.reclaim?.paths = []
+      }
+    }
+    record(id, "reclaimed", ["paths": .number(Double(count))])
+    if let session = entries[id]?.session, let held = Self.heldPaneMessage(session) { setClaudeDeadMessage(id, held) }
+    if entries[id]?.pending.isEmpty == false || entries[id]?.restoreLaunch != nil { beginRestore(id) }
   }
 
   /// Whether the folder that holds `path` resolves to `root` or a folder inside it, so a symlinked folder on the way
@@ -321,7 +351,8 @@ extension Service {
 
   /// Starts the queued restores while fewer than `maxConcurrentRestores` run. It runs on the state queue.
   func startQueuedRestores() {
-    while restoresInFlight.count < config.reclaim.maxConcurrentRestores, !restoreQueue.isEmpty {
+    let slots = reclaimSettings.maxConcurrentRestores
+    while restoresInFlight.count < slots, !restoreQueue.isEmpty {
       startRestore(restoreQueue.removeFirst())
     }
   }
@@ -332,7 +363,8 @@ extension Service {
     guard let session = entries[id]?.session, let reclaim = session.reclaim, reclaim.state == .restoring else {
       return
     }
-    guard let command = config.reclaim.repo(reclaim.repository)?.restore else {
+    let settings = reclaimSettings
+    guard let command = settings.repo(reclaim.repository)?.restore else {
       return failRestore(id, "config.json no longer names a restore command for \(reclaim.repository)")
     }
     let folder = home.reclaimedFolder(id)
@@ -343,7 +375,7 @@ extension Service {
     env[Self.restoreMarker] = id
     let argv = ScheduleRun.scriptArguments(
       command: command, shell: env["SHELL"], fallback: config.shell ?? TerminalHost.loginShell())
-    let timeout = config.reclaim.restoreTimeoutSeconds
+    let timeout = settings.restoreTimeoutSeconds
     guard
       logFailure(
         "can't record the start of the restore of \(id)",
@@ -360,7 +392,8 @@ extension Service {
           executable: argv[0], arguments: Array(argv.dropFirst()), env: env, folder: cwd, log: log,
           timeout: timeout,
           onStart: { pid in
-            let start = Processes.startTime(of: Int(pid)) ?? 0
+            // Without its start time, a recorded pid could later name another program.
+            guard let start = Processes.startTime(of: Int(pid)) else { return }
             _ = queue.sync {
               logFailure("can't record the pid of the restore of \(id)") {
                 try update(id) {
@@ -414,7 +447,7 @@ extension Service {
   func completeRestore(_ id: String, skipped: Bool) {
     guard logFailure("can't end the reclaim of \(id)", { try update(id) { $0.reclaim = nil } }) else { return }
     record(id, "restored", skipped ? ["skipped": true] : [:])
-    setClaudeDeadMessage(id, Self.stoppedPaneMessage)
+    setClaudeDeadMessage(id, entries[id].flatMap { Self.heldPaneMessage($0.session) } ?? Self.stoppedPaneMessage)
     let trigger = entries[id]?.restoreLaunch
     entries[id]?.restoreLaunch = nil
     guard trigger != nil || entries[id]?.pending.isEmpty == false, claudeState(id) == .stopped else { return }
@@ -435,7 +468,7 @@ extension Service {
       case .reclaiming:
         let cwd = e.session.cwd
         DispatchQueue.global().async { [self] in moveReclaimed(id, cwd: cwd, paths: reclaim.paths) }
-      case .restoring where reclaim.restoreSince == nil:
+      case .restoring where reclaim.waitsForSlot:
         restoreQueue.append(id)
       case .restoring:
         // The marker finds a restore that started before sbd recorded its pid.
@@ -457,10 +490,15 @@ extension Service {
   /// Stops each restore's process group by the leader's pid that the record holds. The kernel hides the environment
   /// of a program that ships with macOS, such as the login shell that runs the restore, so `stopOrphanedRuns` can't
   /// find it by its marker. A member that started before the leader is another program that reused a pid, and it
-  /// stays. It runs off the state queue.
+  /// stays. A leader's pid that now names a process with another start time means the group is gone, so nothing
+  /// stops. It runs off the state queue.
   private func stopRestoreGroups(_ leaders: [(pid: Int, start: Int64, session: Session)]) {
     let table = ProcessTable.readLocal()
     for leader in leaders {
+      // A start of 0 means sbd couldn't read it, so the start can't tell the restore's processes from others.
+      if leader.start == 0 { continue }
+      // The kernel gives a group's id to a new process only after the group is gone.
+      if let holder = table.row(leader.pid), holder.startTime != leader.start { continue }
       var members: [Int: Int64] = [:]
       for row in table.all where row.pgid == leader.pid && row.startTime >= leader.start {
         members[row.pid] = row.startTime

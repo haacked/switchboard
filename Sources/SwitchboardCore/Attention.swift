@@ -962,7 +962,7 @@ public enum Attention {
   }
 
   /// Working while the restore of a reclaimed session runs or waits for a slot, and Needs you once it failed. Nil
-  /// while the reclaim holds nothing that waits for claude.
+  /// while sbd deletes the files and while nothing has asked for claude since the reclaim.
   static func restoreVerdict(_ reclaim: Reclaim, now: Int64) -> Verdict? {
     switch reclaim.state {
     case .restoring:

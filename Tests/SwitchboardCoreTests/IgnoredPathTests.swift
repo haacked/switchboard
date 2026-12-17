@@ -97,6 +97,21 @@ private func classify(_ path: String, keep: [String] = defaultKeep, rebuildable:
     #expect(classify("web/node_modules/", keep: defaultKeep + ["web/node_modules"]) == .keep)
   }
 
+  /// gitignore writes a folder with a trailing slash and anchors a path with a leading one.
+  @Test(arguments: ["web/node_modules/", "/web/node_modules", "/web/node_modules/"])
+  func keepGlobWithASlashAtEitherEndKeepsThatPath(_ glob: String) {
+    #expect(classify("web/node_modules/", keep: defaultKeep + [glob]) == .keep)
+  }
+
+  @Test(arguments: [".venv/", "/.venv"])
+  func topLevelKeepGlobWithASlashAtEitherEndKeepsThatFolder(_ glob: String) {
+    #expect(classify(".venv/", keep: defaultKeep + [glob]) == .keep)
+  }
+
+  @Test func keepGlobWithATrailingSlashReachesIntoAFolder() {
+    #expect(classify("build/", keep: defaultKeep + ["build/config.local/"]) == .keep)
+  }
+
   @Test func keepGlobForANestedPathLeavesTheTopLevelNameRebuildable() {
     #expect(classify("node_modules/", keep: defaultKeep + ["web/node_modules"]) == .rebuildable)
   }

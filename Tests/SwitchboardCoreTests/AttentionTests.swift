@@ -1438,6 +1438,48 @@ enum PausedShape: String, CaseIterable, Sendable, CustomTestStringConvertible {
   }
 }
 
+@Suite struct RestoreAttentionTests {
+  static let failure = "exited with status 3: install failed"
+
+  static func session(_ reclaim: Reclaim, done: Bool = false) throws -> Session {
+    var s = try RemovalAttentionTests.session(removal: "queued", done: done)
+    s.removal = nil
+    s.reclaim = reclaim
+    return s
+  }
+
+  static func reclaim(_ state: Reclaim.State, since: Int64? = nil) -> Reclaim {
+    var r = Reclaim(state: state, at: 0, repository: "o/r", paths: [])
+    r.restoreSince = since
+    r.failure = state == .failed ? failure : nil
+    return r
+  }
+
+  /// A restore runs only because something asked for claude, so a failed one outranks Done.
+  @Test(arguments: ["plain", "marked done", "merged PR"])
+  func aFailedRestoreNeedsYouWithTheFailure(_ kind: String) throws {
+    let s = try Self.session(Self.reclaim(.failed), done: kind == "marked done")
+    let f =
+      kind == "merged PR"
+      ? try prFacts(samplePR(state: .merged), dirty: 0)
+      : facts([event("UserPromptSubmit", 0, ["prompt": "go"]), event("Stop", 1, ["last_assistant_message": "Done."])])
+
+    #expect(Attention.evaluate(s, f, now: 10) == Verdict(state: .needsYou, reason: "Restore failed: \(Self.failure)"))
+  }
+
+  @Test func aRestoreThatWaitsForASlotIsWorking() throws {
+    let s = try Self.session(Self.reclaim(.restoring))
+
+    #expect(Attention.evaluate(s, facts([]), now: 10) == Verdict(state: .working, reason: "waiting for a restore slot"))
+  }
+
+  @Test func aRunningRestoreIsWorking() throws {
+    let s = try Self.session(Self.reclaim(.restoring, since: 0))
+
+    #expect(Attention.evaluate(s, facts([]), now: 10).state == .working)
+  }
+}
+
 /// The operator's ask verdict for reports that sbd could not route to another session. It nests under
 /// `TriageOperatorTests`, so that suite's filter runs it.
 extension TriageOperatorTests {

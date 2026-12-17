@@ -28,6 +28,9 @@ func reclaimCommand(_ a: Args) {
   let deletes = (result["deletes"]?.array ?? []).compactMap(\.string)
   let cwd = result["cwd"]?.string ?? ""
   if dryRun {
+    for check in result["checks"]?.array ?? [] where check["ok"]?.bool == false {
+      print("refuses (\(check["check"]?.string ?? "?")): \(check["refusal"]?.string ?? "")")
+    }
     print("would delete \(deletes.count) paths (up to \(bytesText(result["estimatedBytes"]))) from \(cwd):")
     deletes.forEach { print("  \($0)") }
   } else {

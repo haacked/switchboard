@@ -56,8 +56,9 @@ enum SessionMenu {
     if movesAccount { safe.append(.moveToAccount) }
     if let parentName { safe.append(.unlinkParent("Unlink from \(parentName)")) }
     if s.selfDrivingReport != nil { safe.append(.releaseReport) }
-    if [.reclaimed, .failed].contains(s.reclaim?.state) { safe.append(.restore) }
-    if s.reclaim?.state == .failed { safe.append(.startWithoutRestore) }
+    // A paused session's Resume restores the files and then starts claude. sbd refuses a restore while it is paused.
+    if s.pause == nil, [.reclaimed, .failed].contains(s.reclaim?.state) { safe.append(.restore) }
+    if s.pause == nil, s.reclaim?.state == .failed { safe.append(.startWithoutRestore) }
     var destructive: [SessionMenuAction] = []
     if ReclaimOffer.canReclaim(s) { destructive.append(.reclaim) }
     if CleanupOffer.canCleanUp(s) { destructive.append(.cleanUp) }

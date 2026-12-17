@@ -776,4 +776,16 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
     #expect(!actions.contains(.restore))
     #expect(!actions.contains(.startWithoutRestore))
   }
+
+  @Test(arguments: [Reclaim.State.reclaimed, .failed])
+  func offersResumeAndNoRestoreForAPausedReclaimedSession(_ state: Reclaim.State) {
+    var s = reclaimed(state)
+    s.pause = paused
+
+    let actions = SessionMenu.actions(for: s, selectionCount: nil)
+
+    #expect(actions.contains(.resume))
+    #expect(!actions.contains(.restore))
+    #expect(!actions.contains(.startWithoutRestore))
+  }
 }

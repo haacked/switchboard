@@ -154,8 +154,8 @@ public final class Service {
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
   /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way
   /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. The queue of
-  /// a stopped claude in a session that is not paused does not count. A send launches that claude, and the
-  /// launch takes the queued messages in order before the new one. A claude that exits before its
+  /// a stopped claude in a session that is neither paused nor reclaimed does not count. A send launches that
+  /// claude, and the launch takes the queued messages in order before the new one. A claude that exits before its
   /// SessionStart leaves its queue for that next launch. A start that waits behind the live cap does count,
   /// because a send then only adds to the queue that the start delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
@@ -171,7 +171,7 @@ public final class Service {
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
-  /// resume, and a start that the live cap queued waits for its slot.
+  /// resume, a reclaimed session's wait for the restore, and a start that the live cap queued waits for its slot.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
     guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
       return nil
@@ -2167,7 +2167,8 @@ public final class Service {
   /// checks that the log still holds the `sent` event. It throws, and pastes
   /// nothing, when the store can't keep the `sent` event.
   /// `from` is the session that sent the message, which the `sent` event records.
-  /// A paused session holds every message in its queue, with no launch and no paste, until the resume.
+  /// A paused or reclaimed session holds every message in its queue, with no launch and no paste. A reclaimed
+  /// session that isn't paused starts its restore, and the restore's end starts claude.
   /// `runHere` lets the message's work skill run in a manager-kind session, from the moment claude gets it.
   /// `extra` adds fields to the `sent` event.
   func deliver(

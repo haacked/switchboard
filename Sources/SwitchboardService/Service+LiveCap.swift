@@ -55,7 +55,7 @@ extension Service {
     return e.inFlight?.startsTurn == true || turnMessage()
   }
 
-  /// The session, when its folder exists, its claude is stopped, it isn't paused, no `rm` is removing it,
+  /// The session, when its folder exists, its claude is stopped, it isn't paused or reclaimed, no `rm` is removing it,
   /// the removal job doesn't hold it, and the account that its pane would set is no Codex folder. Every start
   /// of claude calls it, so a start that misses the pause check of its own still refuses.
   /// It also returns the `codexProject` of a local Codex session.
@@ -243,15 +243,15 @@ extension Service {
   /// ahead of every queued start. It moves `lastOpened` to this session before
   /// it launches, so the session opened before it loses its protection, and
   /// this launch may stop it to make room. It refuses a session that can't
-  /// start before it records anything. A paused session only records the view.
+  /// start before it records anything. A paused or reclaimed session only records the view.
   /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
   /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
   /// `autoStart` says, and starts a box creation that stopped again.
   func openSession(_ id: String) throws {
     // A reclaimed session restores only when something asks for claude, because a restore can take minutes.
-    let paused = entries[id]?.session.startHold != nil
-    let stopped = claudeState(id) == .stopped && !paused
-    let held = claudeState(id) == .unknown && !paused && boxHoldsStart(id)
+    let startHeld = entries[id]?.session.startHold != nil
+    let stopped = claudeState(id) == .stopped && !startHeld
+    let held = claudeState(id) == .unknown && !startHeld && boxHoldsStart(id)
     if stopped { _ = try requireStartable(id) }
     if held, let refusal = beingDeletedRefusal(id) { throw refusal }
     let now = nowMs()
