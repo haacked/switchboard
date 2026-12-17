@@ -1,26 +1,39 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Opens the Mermaid diagrams of the session's last reply in a popover. Hidden when the reply has none.
+/// Opens the Mermaid diagrams of `texts` in a popover. The button hides when the texts have none. `kind` is the kind
+/// of the session whose texts `BoardModel.diagramTexts(for:)` picks. It sets the button's help.
 struct ReplyDiagramsButton: View {
-  let reply: String
+  let texts: [String]
+  let kind: SessionKind
   @State private var showing = false
 
   var body: some View {
-    let sources = Self.sources(reply)
+    let sources = Self.diagramSources(texts)
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
-        .help("Show the Mermaid diagrams in the last reply")
+        .help(Self.help(for: kind))
         .popover(isPresented: $showing, arrowEdge: .bottom) {
           ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 16) {
-              ForEach(Array(sources.enumerated()), id: \.offset) { MermaidDiagramView(source: $1) }
+              ForEach(sources, id: \.self) { MermaidDiagramView(source: $0) }
             }
             .padding()
           }
           .frame(minWidth: 320, idealWidth: 720, maxWidth: 1000, minHeight: 200, idealHeight: 560, maxHeight: 800)
         }
     }
+  }
+
+  static func help(for kind: SessionKind) -> String {
+    kind == .manager ? "Show the Mermaid diagrams in this conversation" : "Show the Mermaid diagrams in the last reply"
+  }
+
+  /// The Mermaid diagrams of `texts`, in the order of the texts. The list leaves out a diagram that repeats an
+  /// earlier one.
+  static func diagramSources(_ texts: [String]) -> [String] {
+    var seen = Set<String>()
+    return texts.flatMap(sources).filter { seen.insert($0).inserted }
   }
 
   private final class Sources {
@@ -31,14 +44,15 @@ struct ReplyDiagramsButton: View {
   /// SwiftUI asks for the body each time the model changes, so the diagrams of recent replies stay parsed.
   private static let cache: NSCache<NSString, Sources> = {
     let cache = NSCache<NSString, Sources>()
-    cache.countLimit = 32
+    // A Manager conversation's texts include its chat log, which holds up to 50 messages.
+    cache.countLimit = 128
     return cache
   }()
 
-  private static func sources(_ reply: String) -> [String] {
-    if let found = cache.object(forKey: reply as NSString) { return found.list }
-    let list = MarkdownBlock.mermaidSources(reply)
-    cache.setObject(Sources(list), forKey: reply as NSString)
+  private static func sources(_ text: String) -> [String] {
+    if let found = cache.object(forKey: text as NSString) { return found.list }
+    let list = MarkdownBlock.mermaidSources(text)
+    cache.setObject(Sources(list), forKey: text as NSString)
     return list
   }
 }

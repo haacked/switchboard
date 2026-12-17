@@ -56,7 +56,8 @@ private func markCard(_ id: Int64, _ kind: Card.Kind, summary: String = "`touch 
 /// A group chat's summary as sbd builds it. `activity` nil is what an sbd from before read state sends.
 private func chatSummary(
   state: AttentionState = .needsYou, reason: String = "read its last reply and decide what's next",
-  activity: ChatActivity? = ChatActivity(replies: 0, unread: 0), cards: [Card] = [], openPrompt: Bool = false
+  activity: ChatActivity? = ChatActivity(replies: 0, unread: 0), cards: [Card] = [], openPrompt: Bool = false,
+  claudeBlocked: Bool? = nil, item: TriageItem? = nil
 ) -> SessionSummary {
   var s = SessionSummary(
     id: "c", name: "Flags chat", cwd: "/tmp", repo: nil, branch: nil, claudeSessionId: "c", state: state,
@@ -65,7 +66,19 @@ private func chatSummary(
   s.kind = .chat
   s.chat = "g1"
   s.activity = activity
+  s.claudeBlocked = claudeBlocked
+  s.triage = item
   return s
+}
+
+/// The summary of a chat whose claude exited at the trust dialog, as sbd builds it (#647): the verdict's reason, its
+/// rule item, and the flag.
+private func blockedChatSummary(
+  activity: ChatActivity? = ChatActivity(replies: 0, unread: 0), cards: [Card] = []
+) -> SessionSummary {
+  let verdict = Attention.trustExitVerdict
+  return chatSummary(
+    reason: verdict.reason, activity: activity, cards: cards, claudeBlocked: true, item: Triage.ruleItem(verdict))
 }
 
 // MARK: - Facts
@@ -119,6 +132,17 @@ private func chatSummary(
 
     #expect(f.replies == 0)
     #expect(f.lastMessageAt == nil)
+  }
+
+  /// A Stop whose message is only whitespace counts as a reply, as stored `chat-read` counts assume.
+  @Test func aWhitespaceStopCountsAndAStoredReadCountCoversOnlyTheRepliesBeforeIt() {
+    let f = facts([
+      stopReply(1), event("Stop", 2, ["last_assistant_message": " \n"]), stopReply(3),
+      event(ChatActivity.readEvent, 4, ["replies": 2]),
+    ])
+
+    #expect(f.replies == 3)
+    #expect(f.repliesRead == 2)
   }
 
   @Test func aReplyToATurnThatAWaitOutcomeStartedCounts() {
@@ -539,6 +563,30 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
       name: "activity nil with a permission card",
       summary: chatSummary(reason: permission.reason, activity: nil, cards: [permission], openPrompt: true),
       expected: .needsMe(permission.reason)),
+    ChatMarkRow(
+      name: "a blocked claude", summary: blockedChatSummary(), expected: .needsMe(Attention.trustExitVerdict.reason)),
+    ChatMarkRow(
+      name: "a blocked claude with unread replies",
+      summary: blockedChatSummary(activity: ChatActivity(replies: 3, unread: 2, lastMessageAt: 50)),
+      expected: .needsMe(Attention.trustExitVerdict.reason)),
+    ChatMarkRow(
+      name: "a blocked claude beside a send card", summary: blockedChatSummary(cards: [send]),
+      expected: .needsMe(Attention.trustExitVerdict.reason)),
+    ChatMarkRow(
+      name: "a blocked claude with activity nil", summary: blockedChatSummary(activity: nil),
+      expected: .needsMe(Attention.trustExitVerdict.reason)),
+    ChatMarkRow(
+      name: "a blocked claude's flag without its rule item",
+      summary: chatSummary(
+        reason: Attention.trustExitVerdict.reason, activity: ChatActivity(replies: 1, unread: 0, lastMessageAt: 50),
+        claudeBlocked: true),
+      expected: .idle(lastMessageAt: 50)),
+    ChatMarkRow(
+      name: "a rule item from an sbd without the flag",
+      summary: chatSummary(
+        reason: Attention.trustExitVerdict.reason, activity: ChatActivity(replies: 1, unread: 0, lastMessageAt: 50),
+        item: Triage.ruleItem(Attention.trustExitVerdict)),
+      expected: .idle(lastMessageAt: 50)),
   ]
 
   @Test(arguments: rows)
@@ -576,5 +624,46 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
   @Test func aSendCardNeedsMeButDoesNotBlockTheInbox() {
     #expect(ChatMark.needsMe(cards: [Self.send], openPrompt: false))
     #expect(!Triage.hasBlockingPrompt(cards: [Self.send], openPrompt: false))
+  }
+
+  // MARK: A blocked claude (#647)
+
+  @Test(arguments: conversationKinds)
+  func aBlockedClaudeGivesTheNeedsMeMarkWithTheReason(_ kind: SessionKind) {
+    var s = blockedChatSummary()
+    s.kind = kind
+
+    #expect(ChatMark(s) == .needsMe(s.reason))
+  }
+
+  @Test func aBlockedClaudeNeedsMe() {
+    #expect(ChatMark.needsMe(blockedChatSummary()))
+  }
+
+  @Test func aChatWithNoCardNoPromptAndNoBlockedClaudeDoesNotNeedMe() {
+    #expect(!ChatMark.needsMe(chatSummary()))
+  }
+
+  @Test func aBlockedClaudeWinsOverAnUnreadChat() {
+    let unread = chatSummary(activity: ChatActivity(replies: 3, unread: 2, lastMessageAt: 50))
+    let blocked = blockedChatSummary()
+
+    #expect(ChatMark(chats: [unread, blocked]) == .needsMe(blocked.reason))
+  }
+
+  @Test func aQuietConversationWithABlockedClaudeIsNotArchived() {
+    var s = blockedChatSummary(activity: ChatActivity(replies: 1, unread: 0, lastMessageAt: 50))
+    s.lastActivity = 50
+
+    #expect(!Conversations.isArchived(s, now: 50 + 10 * Conversations.archiveAfterMs))
+  }
+
+  /// The same conversation without the flag is archived, so the flag alone keeps it out of the archive.
+  @Test func theSameConversationWithoutTheFlagIsArchived() {
+    var s = blockedChatSummary(activity: ChatActivity(replies: 1, unread: 0, lastMessageAt: 50))
+    s.lastActivity = 50
+    s.claudeBlocked = nil
+
+    #expect(Conversations.isArchived(s, now: 50 + 10 * Conversations.archiveAfterMs))
   }
 }

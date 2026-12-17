@@ -6,11 +6,17 @@ extension BoardModel {
   /// of `selection` otherwise. A Board selection of one card does not show. A click on a row that already shows
   /// as the only selected one changes nothing, so the setter would not run and the row would not open. A set
   /// with two or more ids replaces `multiSelection` and leaves `selection` alone, so it records no history. A
-  /// set with one id or none ends the multi-selection and sets `selection`.
+  /// set with one id or none ends the multi-selection and sets `selection`. The Operator row never joins a
+  /// multi-selection. Its placeholder, which shows before sbd creates the chat, asks sbd for the chat.
   var sidebarSelection: Binding<Set<String>> {
     Binding(
       get: { self.showsMultiSelection ? self.multiSelection : Set(self.selection.map { [$0] } ?? []) },
-      set: { ids in
+      set: { selected in
+        if selected == [Self.operatorRowPlaceholder] {
+          self.openOperatorChat()
+          return
+        }
+        let ids = selected.count > 1 ? selected.subtracting([self.operatorRowTag]) : selected
         if ids.count > 1 {
           self.setMultiSelection(ids)
           return

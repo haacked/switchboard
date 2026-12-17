@@ -376,8 +376,10 @@ public enum DraftReplies {
   /// cheap test that never builds the item. It errs toward true. Only a
   /// session summary's draft names a target. A draft with a recorded
   /// attempt or a recorded target is not waiting for a read.
-  public static func mayBeChecking(_ facts: SessionFacts) -> Bool {
-    guard let summary = facts.sessionSummary?.value, let ref = Triage.sessionSummaryRef(facts) else { return false }
+  public static func mayBeChecking(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    guard let summary = facts.sessionSummary?.value, let ref = Triage.sessionSummaryRef(facts, verdict) else {
+      return false
+    }
     return summary.drafts.enumerated().contains { i, draft in
       let key = key(ref: ref, number: i + 1)
       guard let replyTo = draft.replyTo, facts.draftReplies.attempts[key] == nil else { return false }

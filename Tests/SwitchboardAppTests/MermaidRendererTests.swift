@@ -138,16 +138,18 @@ private enum Render {
         == Self.vendored.appendingPathComponent("mermaid.min.js").resolvingSymlinksInPath().path)
   }
 
-  @Test func theEnvironmentOverridesTheScript() throws {
-    let folder = try temp()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let script = folder.appendingPathComponent("mermaid.min.js")
-    try Data("/* test */".utf8).write(to: script)
+  #if DEBUG
+    @Test func theEnvironmentOverridesTheScript() throws {
+      let folder = try temp()
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let script = folder.appendingPathComponent("mermaid.min.js")
+      try Data("/* test */".utf8).write(to: script)
 
-    let found = MermaidRenderer.scriptURL(environment: ["SB_MERMAID_JS": script.path])
+      let found = MermaidRenderer.scriptURL(environment: ["SB_MERMAID_JS": script.path])
 
-    #expect(found?.resolvingSymlinksInPath().path == script.resolvingSymlinksInPath().path)
-  }
+      #expect(found?.resolvingSymlinksInPath().path == script.resolvingSymlinksInPath().path)
+    }
+  #endif
 
   @Test func anEmptyOverrideFallsBackToTheSourceTree() {
     #expect(
@@ -170,15 +172,19 @@ private enum Render {
     try plist.write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
     let bundled = mermaid.appendingPathComponent("mermaid.min.js")
     try Data("/* bundled */".utf8).write(to: bundled)
-    let override = folder.appendingPathComponent("override.js")
-    try Data("/* override */".utf8).write(to: override)
     let bundle = try #require(Bundle(url: app))
 
     let fromBundle = MermaidRenderer.scriptURL(environment: [:], bundle: bundle)
-    let fromOverride = MermaidRenderer.scriptURL(environment: ["SB_MERMAID_JS": override.path], bundle: bundle)
 
     #expect(fromBundle?.resolvingSymlinksInPath().path == bundled.resolvingSymlinksInPath().path)
-    #expect(fromOverride?.resolvingSymlinksInPath().path == override.resolvingSymlinksInPath().path)
+    #if DEBUG
+      let override = folder.appendingPathComponent("override.js")
+      try Data("/* override */".utf8).write(to: override)
+
+      let fromOverride = MermaidRenderer.scriptURL(environment: ["SB_MERMAID_JS": override.path], bundle: bundle)
+
+      #expect(fromOverride?.resolvingSymlinksInPath().path == override.resolvingSymlinksInPath().path)
+    #endif
   }
 
   @Test func theVendoredScriptIsMermaid12_4_1UnderItsLicense() throws {

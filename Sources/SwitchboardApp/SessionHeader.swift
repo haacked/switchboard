@@ -4,6 +4,7 @@ import SwitchboardCore
 /// The top of a session view: the name and state, the reason, and one line of links. The session's actions are in
 /// the window toolbar, which `SessionToolbarItems` fills.
 struct SessionHeader: View {
+  @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   /// The group whose conversations a Conversations menu lists, for a group chat whose view has no room for the
   /// conversations column. Nil shows no menu.
@@ -20,7 +21,7 @@ struct SessionHeader: View {
           .textSelection(.enabled)
         StateBadge(state: session.state).fixedSize()
         // The host's name truncates before the caption beside it.
-        HostBadge(session: session, showsName: true).secondaryCaption()
+        HostBadge(session: session, showsName: true)
         Text(SessionHeaderLine.caption(for: session))
           .secondaryCaption()
           .fixedSize()
@@ -30,9 +31,12 @@ struct SessionHeader: View {
         // The toolbar has no room for Notes at 1024 pt.
         NotesButton(session: session, always: true).fixedSize()
         // These controls truncate or drop to an icon before they push the row past the header's width.
-        SessionAccountControl(session: session).lineLimit(1)
-        if session.kind.runsInManagerFolder { MCPServerMenu(session: session) }
+        if session.kind.offersAccountAndServers {
+          SessionAccountControl(session: session).lineLimit(1)
+          if session.kind.runsInManagerFolder { MCPServerMenu(session: session) }
+        }
         if session.kind == .manager { ManagerHeaderControls(session: session) }
+        if model.showsOperatorControls(session) { OperatorHeaderControls(session: session) }
         if let group = conversationsMenu { GroupConversationsMenu(group: group, current: session.id) }
       }
       InlineText(plain: session.reason).foregroundStyle(.secondary)

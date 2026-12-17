@@ -104,6 +104,7 @@ final class BoardModel: ObservableObject {
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
+  let you = YouStore()
   /// Why sbd can't be reached, or nil while it answers.
   @Published var unreachable: String?
   /// The last failed action, shown until the next one succeeds.
@@ -175,7 +176,7 @@ final class BoardModel: ObservableObject {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
       || loopEditor != nil
-      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil
+      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
     newSession = NewSessionRequest(group: group, parent: parent)
@@ -234,6 +235,18 @@ final class BoardModel: ObservableObject {
   @Published var itemContexts: [String: ItemContext] = [:]
   /// Each Manager conversation's last messages, by session id, read while its status strip shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
+  /// The `operator-tasks` read: whether one has not answered yet, and whether another was asked for meanwhile.
+  var operatorTasksRead = (running: false, wantedAgain: false)
+  /// The Operator chat's earlier tasks as `operator-tasks` last answered, newest first.
+  @Published var operatorTasks: [OperatorTask] = []
+  /// Whether the Operator chat's view shows its help message during a task, because the user pressed ?.
+  @Published var showingOperatorHelp = false
+  /// Text that a session's Claude terminal pastes without sending, by session id. The terminal pastes it once
+  /// claude runs, then removes it.
+  @Published var terminalInserts: [String: TerminalInsert] = [:]
+  /// Each session's `claudeSessionId` at the refresh that last listed it, which tells when a stored chat log belongs
+  /// to an earlier conversation.
+  private var listedConversations: [String: String] = [:]
   /// The transcripts that ⌘K read, by session id, with the `lastActivity` of the session when they were read.
   private var searchTranscripts: [String: (lastActivity: Int64, transcript: SessionSearch.Transcript)] = [:]
   /// The last ⌘K transcript read. The next read waits for it.
@@ -471,6 +484,7 @@ final class BoardModel: ObservableObject {
   /// A move of one session to another account that waits for the user to confirm it.
   @Published var confirmingAccountMove: SessionAccountMove?
   @Published var showingAccounts = false
+  @Published var showingYou = false
   /// The sessions that could move to the active account, read when the
   /// account menu opens.
   @Published var movable: AccountMove?
@@ -521,6 +535,10 @@ final class BoardModel: ObservableObject {
   let worker = DispatchQueue(label: "switchboard.actions")
   /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
   private let hostsWork = DispatchQueue(label: "switchboard.hosts")
+  /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
+  let youWork = DispatchQueue(label: "switchboard.you")
+  /// The profile's reads and saves. sbd answers them at once, so they don't wait behind a stats read on `youWork`.
+  let profileWork = DispatchQueue(label: "switchboard.you.profile")
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
@@ -761,12 +779,12 @@ final class BoardModel: ObservableObject {
   var waitingManager: SessionSummary? { managers.first { ChatMark($0).needsMeReason != nil } }
 
   /// The operator. It reads every listed session, because the filter can hide the operator.
-  var operatorSession: SessionSummary? { Self.operatorSession(in: allSessions) }
+  var operatorSession: SessionSummary? { Self.keptSession(.operator, in: allSessions) }
 
-  /// The operator among `sessions`, or nil before sbd first creates it. With more than one, it is the oldest, as in
-  /// sbd.
-  static func operatorSession(in sessions: [SessionSummary]) -> SessionSummary? {
-    sessions.filter { !$0.isBeingRemoved && $0.kind == .operator }.min {
+  /// The session of `kind`, a kind that sbd keeps one of, among `sessions`, or nil before sbd first creates it. With
+  /// more than one, it is the oldest, as in sbd.
+  static func keptSession(_ kind: SessionKind, in sessions: [SessionSummary]) -> SessionSummary? {
+    sessions.filter { !$0.isBeingRemoved && $0.kind == kind }.min {
       ($0.created ?? 0, $0.id) < ($1.created ?? 0, $1.id)
     }
   }
@@ -970,6 +988,19 @@ final class BoardModel: ObservableObject {
       }
   }
 
+  /// Drops the stored chat log of each session that has another conversation in `list` than at the refresh that last
+  /// listed it. A `/clear` or a `/resume` gives the session another transcript, and a failed read of it would keep
+  /// the previous transcript's messages. A session that one refresh leaves out keeps its conversation here while it
+  /// holds a log.
+  private func dropLogsOfReplacedConversations(_ list: [SessionSummary]) {
+    var conversations = listedConversations.filter { chatLogs[$0.key] != nil }
+    for s in list {
+      if chatLogs[s.id] != nil, let old = conversations[s.id], old != s.claudeSessionId { chatLogs[s.id] = nil }
+      conversations[s.id] = s.claudeSessionId
+    }
+    listedConversations = conversations
+  }
+
   /// Returns whether this refresh reads `removed-ls`, and clears `readRemovedNext`.
   func takeRemovedRead() -> Bool {
     defer { readRemovedNext = false }
@@ -1016,6 +1047,8 @@ final class BoardModel: ObservableObject {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
       }
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
+      dropStaleTerminalInserts(list)
+      dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.
       if let groups { applyGroups(groups) }
@@ -1224,8 +1257,9 @@ final class BoardModel: ObservableObject {
     performAndSelect("manager", new ? ["new": true] : [:])
   }
 
-  /// Selects the operator. sbd creates it when none exists, and resumes a stopped one.
-  func openOperator() {
+  /// Selects Follow-through, the background session, to show its transcript. sbd creates it when none exists, and
+  /// resumes a stopped one.
+  func openFollowThrough() {
     performAndSelect("operator", [:])
   }
 
@@ -1261,11 +1295,14 @@ final class BoardModel: ObservableObject {
   }
 
   /// Sends `op` and selects the session whose id its answer holds.
-  func performAndSelect(_ op: String, _ args: [String: JSON]) {
+  /// `then` runs with the id after the selection.
+  func performAndSelect(_ op: String, _ args: [String: JSON], then: ((String) -> Void)? = nil) {
     // The selection lands after sbd answers, when the command that started the navigation has returned.
     let via = activity.navVia
     perform(op, args) { value in
-      if let id = value["id"]?.string { self.withNavVia(via) { self.selectUnlisted(id) } }
+      guard let id = value["id"]?.string else { return }
+      self.withNavVia(via) { self.selectUnlisted(id) }
+      then?(id)
     }
   }
 
@@ -1536,13 +1573,18 @@ final class BoardModel: ObservableObject {
       actionError = Self.cantOpen(url)
       return true
     }
+    openInAppLink(target)
+    return true
+  }
+
+  /// Reveals the session that `target` names. A target that names no listed session sets the error banner at once.
+  func openInAppLink(_ target: SessionLink.Target) {
     let outcome = linkOutcome(target)
     if case .reveal(let s) = outcome {
       reveal(s.id)
     } else {
       actionError = outcome.error(for: target)
     }
-    return true
   }
 
   /// Focuses the session that a URL from another app or from `sb focus` names.
@@ -1906,6 +1948,30 @@ final class BoardModel: ObservableObject {
       Task { @MainActor in
         if let messages, self.chatLogs[session] != messages {
           self.chatLogs[session] = messages
+        }
+      }
+    }
+  }
+
+  /// Reads the Operator chat's earlier tasks into `operatorTasks`. At most one read is outstanding. A call during a
+  /// read starts one more read when that read answers, because sbd can have answered it before the change that the
+  /// call is for.
+  func loadOperatorTasks() {
+    guard !operatorTasksRead.running else {
+      operatorTasksRead.wantedAgain = true
+      return
+    }
+    operatorTasksRead.running = true
+    let send = send
+    poller.async {
+      let tasks = try? JSONCoding.convert(
+        send("operator-tasks", ["limit": .number(Double(OperatorTaskHistory.limit))]), to: [OperatorTask].self)
+      Task { @MainActor in
+        self.operatorTasksRead.running = false
+        if let tasks, self.operatorTasks != tasks { self.operatorTasks = tasks }
+        if self.operatorTasksRead.wantedAgain {
+          self.operatorTasksRead.wantedAgain = false
+          self.loadOperatorTasks()
         }
       }
     }
@@ -2445,4 +2511,34 @@ struct AccountSwitch: Identifiable {
   var switches: Bool
   var id: String { folder }
   var name: String { Account.name(ofFolder: folder) }
+  var title: String { switches ? "Switch to \(name)?" : "Move sessions to \(name)?" }
+  /// Whether confirming can move sessions.
+  var moves: Bool { !plan.moved.isEmpty }
+
+  /// The names of the sessions that stay on their account for one reason.
+  struct StayGroup: Identifiable, Equatable {
+    var reason: String
+    var names: [String]
+    var id: String { reason }
+    /// The session's name, or the count of sessions, then the reason. sbd writes a reason as a clause that can start
+    /// with a lowercase word or an identifier. The reason follows a colon and keeps its case.
+    var summary: String {
+      let label = names.count == 1 ? names[0] : "\(names.count) sessions"
+      return "\(label): \(Wait.sentence(reason))"
+    }
+  }
+
+  /// The sessions that stay on their account, one group for each reason, in the order that the plan first gives
+  /// each reason. A reason names its project and account, so sessions of different projects fall in separate groups.
+  var stays: [StayGroup] {
+    var groups: [StayGroup] = []
+    for blocked in plan.blocked {
+      if let i = groups.firstIndex(where: { $0.reason == blocked.reason }) {
+        groups[i].names.append(blocked.name)
+      } else {
+        groups.append(StayGroup(reason: blocked.reason, names: [blocked.name]))
+      }
+    }
+    return groups
+  }
 }

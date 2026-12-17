@@ -350,14 +350,32 @@ public enum SessionKind: String, Codable, Sendable, CaseIterable {
     case .operator, .operatorChat: false
     }
   }
+
+  /// Whether the session's view lets the user move it to another account and, in the Manager folder, pick its MCP
+  /// servers. The Operator chat runs on the active account with the switchboard server only.
+  public var offersAccountAndServers: Bool {
+    switch self {
+    case .work, .manager, .chat, .operator: true
+    case .operatorChat: false
+    }
+  }
+
+  /// Whether sbd keeps the session for good and refuses to pause it, mark it done, rename it, end it, or remove it.
+  /// The app then offers none of those actions. Only the Operator chat is kept for good.
+  public var isPermanent: Bool {
+    switch self {
+    case .work, .manager, .chat, .operator: false
+    case .operatorChat: true
+    }
+  }
 }
 
 public enum InboxItems: Sendable {
   case all
-  /// Only a prompt that stops the conversation until the user answers it.
-  /// The conversation's replies and group messages repeat or name the
-  /// sessions it manages, and those sessions have their own items. A reply
-  /// waits on the user's next message in the conversation's own view.
+  /// Only a prompt that stops the conversation until the user answers it, or a claude that can't go on until the user
+  /// fixes something: an exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed
+  /// login stopped. The conversation's replies and group messages repeat or name the sessions it manages, and those
+  /// sessions have their own items. A reply waits on the user's next message in the conversation's own view.
   case blockingPrompts
   /// A blocking prompt, then an exit at the trust dialog, then an open permission or question dialog, then the
   /// asks that no other session owns, then a `notify` outcome, then the overdue waits that no other session owns.
@@ -525,6 +543,10 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True while the session works on a message that the user sent to answer
   /// its rule's Inbox item, which holds it in Waiting.
   public var requested: Bool?
+  /// True while the session's claude can't go on until the user fixes something outside the conversation, as
+  /// `Verdict.claudeBlocked` lists, and the user hasn't set the session aside. A Manager conversation or a chat then
+  /// gets the item and the Needs you mark that a blocking prompt gives.
+  public var claudeBlocked: Bool?
   /// When the user's snooze of the session ends, while the snooze holds. It is
   /// set whatever the state, so a working snoozed session has it too.
   public var snoozedUntil: Int64?
@@ -588,6 +610,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var contextTokens: Int?
   /// The suggestion in a Manager conversation's header to end it, or nil when there is none.
   public var endHint: EndHint?
+  /// Why the Operator chat can't start a new task now, as `operator-clear` would refuse it, or nil when it can. It is
+  /// nil for every other session.
+  public var clearBlocker: String?
   /// The operator's waits that a Manager conversation handed off, or nil when there are none.
   public var handedWaits: [Wait]?
 

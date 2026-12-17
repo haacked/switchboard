@@ -1779,3 +1779,143 @@ extension TriageOperatorTests {
     #expect(f.promptOnItsWaySince == nil)
   }
 }
+
+// MARK: A blocked claude (#647)
+
+/// What holds a session beside a send card, and the verdict that leads (Risk 2b in the notes repo's
+/// `plans/647-manager-refusal-needs-you.md`).
+struct SendCardShape: CustomTestStringConvertible, Sendable {
+  enum Lead: Sendable { case blockedClaude, sendCard, ask, heldAsk }
+
+  var name: String
+  var events: @Sendable () -> [Event]
+  var ask = false
+  var heldAsk = false
+  var lead: Lead
+  var testDescription: String { name }
+
+  /// The facts of a send card, then the shape's events, with a routed ask or a held ask when the shape has one.
+  func facts() -> SessionFacts {
+    var f = SwitchboardCoreTests.facts([TriageConversations.earlySend] + events())
+    if ask { f.operatorItems = OperatorItems(asks: [opReport(20, "Merge it?")].compactMap(OperatorReport.init)) }
+    if heldAsk {
+      f.heldAsk = Box(
+        DecisionAsk(
+          ref: "r1", number: 1, askId: "a1", text: "Why Postgres?", message: "About decision 1: Why Postgres?",
+          verdict: .init(state: .needsYou, reason: "pick a database"),
+          item: TriageItem(title: "Pick a database", kind: .decision, summary: "", source: .session)))
+    }
+    return f
+  }
+}
+
+let sendCardShapes: [SendCardShape] = [
+  SendCardShape(
+    name: "a send card and an exit at the trust dialog", events: { BlockedClaude.trustExit.events },
+    lead: .blockedClaude),
+  SendCardShape(
+    name: "a send card and a resume that claude refused for Code Mode",
+    events: { BlockedClaude.codeModeRefusal.events }, lead: .blockedClaude),
+  SendCardShape(
+    name: "a send card and a turn that a failed login stopped", events: { BlockedClaude.loginFailure.events },
+    lead: .blockedClaude),
+  SendCardShape(
+    name: "a send card and a failed login while a turn runs",
+    events: { BlockedClaude.loginFailure.events + [event("PreToolUse", 10, tool("Bash", ["command": "ls"]))] },
+    lead: .sendCard),
+  SendCardShape(
+    name: "a send card and a rate-limit StopFailure", events: { stoppedTurn(error: "rate_limit") }, lead: .sendCard),
+  SendCardShape(
+    name: "a send card, an open ask, and a failed login", events: { BlockedClaude.loginFailure.events }, ask: true,
+    lead: .ask),
+  SendCardShape(
+    name: "a send card, a held ask, and a failed login", events: { BlockedClaude.loginFailure.events },
+    heldAsk: true, lead: .heldAsk),
+]
+
+/// Whether the facts hold one of the three causes that `Verdict.claudeBlocked` names.
+private func hasBlockedCause(_ f: SessionFacts) -> Bool {
+  f.exitedAtTrust || f.codeModeRefusal != nil || (f.turnFailure?.value.isLogin == true && !f.turnRunning)
+}
+
+@Suite struct ClaudeBlockedAttentionTests {
+  @Test(arguments: BlockedClaude.allCases)
+  func eachBlockedClaudesVerdictIsClaudeBlocked(_ blocked: BlockedClaude) {
+    #expect(Attention.evaluate(session(), facts(blocked.events), now: 1000).claudeBlocked)
+  }
+
+  @Test(arguments: BlockedClaude.allCases)
+  func theEventThatRunsClaudeAgainClearsTheFlag(_ blocked: BlockedClaude) {
+    #expect(!Attention.evaluate(session(), facts(blocked.events + [blocked.clearing]), now: 1000).claudeBlocked)
+  }
+
+  @Test func theLaunchRefusalVerdictOfATrustExitIsTheTrustExitVerdict() {
+    let v = Attention.launchRefusalVerdict(session(), facts(BlockedClaude.trustExit.events))
+
+    #expect(v == Attention.trustExitVerdict)
+  }
+
+  @Test func theLaunchRefusalVerdictOfACodeModeRefusalIsTheRefusalsVerdict() throws {
+    let f = facts(BlockedClaude.codeModeRefusal.events)
+
+    let v = try #require(Attention.launchRefusalVerdict(session(), f))
+
+    #expect(v == Attention.codeModeRefusalVerdict(session(), f))
+  }
+
+  @Test func aTrustExitAfterACodeModeRefusalGivesTheTrustExitVerdict() {
+    let f = facts(BlockedClaude.codeModeRefusal.events + [trustDialog(t: 3, launch: 1), trustClosed(5)])
+
+    #expect(Attention.launchRefusalVerdict(session(), f) == Attention.trustExitVerdict)
+  }
+
+  @Test(arguments: [BlockedClaude.loginFailure.events, opIdle, []])
+  func noLaunchRefusalGivesNoLaunchRefusalVerdict(_ events: [Event]) {
+    #expect(Attention.launchRefusalVerdict(session(), facts(events)) == nil)
+  }
+
+  /// No rule but the three sets the flag.
+  @Test(
+    arguments: inboxShapes.filter { shape in (try? facts(shape.events())).map(hasBlockedCause) == false },
+    [SessionKind.work, .manager, .chat, .operatorChat])
+  func noOtherInboxShapesVerdictIsClaudeBlocked(_ shape: InboxShape, _ kind: SessionKind) throws {
+    let v = Attention.evaluate(kindSession(kind, done: shape.done), facts(try shape.events()), now: 1000)
+
+    #expect(!v.claudeBlocked, "\(v.state) \(v.reason)")
+  }
+
+  @Test(arguments: operatorShapes.filter { shape in (try? facts(shape.events())).map(hasBlockedCause) == false })
+  func noOtherOperatorShapesVerdictIsClaudeBlocked(_ shape: OperatorShape) throws {
+    let s = operatorSession(waits: shape.waits, done: shape.done)
+
+    let v = opVerdict(s, opRouted(s, facts(try shape.events())))
+
+    #expect(!v.claudeBlocked, "\(v.state) \(v.reason)")
+  }
+
+  // MARK: A send card beside a blocked claude (Risk 2b)
+
+  @Test(arguments: sendCardShapes)
+  func theVerdictIsClaudeBlockedOnlyWhenABlockedClaudeLeads(_ shape: SendCardShape) {
+    let v = Attention.evaluate(session(), shape.facts(), now: 1000)
+
+    #expect(v.claudeBlocked == (shape.lead == .blockedClaude), "\(v.state) \(v.reason)")
+  }
+
+  @Test(arguments: sendCardShapes)
+  func theShapesLeadGivesTheVerdict(_ shape: SendCardShape) throws {
+    let f = shape.facts()
+    let v = Attention.evaluate(session(), f, now: 1000)
+
+    switch shape.lead {
+    case .blockedClaude:
+      #expect(v == (Attention.launchRefusalVerdict(session(), f) ?? Attention.loginFailureVerdict(f)))
+    case .sendCard:
+      #expect(v.reason == oneLine(try #require(f.cards.first).reason))
+    case .ask:
+      #expect(v == Attention.askVerdict(f.operatorItems))
+    case .heldAsk:
+      #expect(v.savedAtAsk)
+    }
+  }
+}

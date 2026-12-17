@@ -30,6 +30,23 @@ extension Instance {
 
   /// The id of the session's last Stop event.
   func lastStop(_ id: String) throws -> Int64? { try events(id).last { $0.kind == "Stop" }?.id }
+
+  /// Makes each claude stub that starts from now on run Claude Code's fsmonitor helper. See the stub's header.
+  func runFsmonitorHelper() {
+    FileManager.default.createFile(atPath: "\(home.path)/fsmonitor", contents: nil)
+  }
+
+  /// Requires that the stub's fsmonitor helper runs and leads its own process group. The helper's watchdog kills its
+  /// own process group once its stdin reaches EOF. A dead helper counts as no job whether or not `backgroundJobs` skips
+  /// the helper. Without this check, the tests would pass even if `backgroundJobs` counted the helper.
+  func requireFsmonitorHelperRuns(sourceLocation: SourceLocation = #_sourceLocation) throws {
+    let helper = try #require(
+      stubPid("fsmonitor.pid"), "the stub wrote no fsmonitor.pid", sourceLocation: sourceLocation)
+    try #require(kill(helper, 0) == 0, "the fsmonitor helper \(helper) exited", sourceLocation: sourceLocation)
+    try #require(
+      getpgid(helper) == helper, "the stub's fsmonitor helper \(helper) does not lead its own process group",
+      sourceLocation: sourceLocation)
+  }
 }
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct BackgroundJobTests {
@@ -72,6 +89,26 @@ extension Instance {
     #expect(try sbd.get(s.id).state == .needsYou)
   }
 
+  /// The turn that reports the job ends with a reply that asks nothing. The question of the turn before still leads
+  /// the item, and the newer reply's summary becomes the item's summary.
+  @Test func theTurnThatReportsAJobKeepsTheQuestionBeforeIt() throws {
+    let question = "Which database should I use, Postgres or SQLite?"
+    let sbd = try Instance(idleStopSeconds: 600, config: ["tickSeconds": 3600])
+    let s = try sbd.new(prompt: "background 100 held ask")
+    try sbd.waitFor(s.id, "the summary of the question") { $0.lastReply == question && $0.triage?.source == .summary }
+
+    try sbd.endJob()
+    try sbd.reportJob(s.id)
+    try sbd.advanceClock(1)
+    let after = try sbd.waitFor(s.id, "the summary of the report") {
+      $0.lastReply == "The job finished." && $0.triage?.summary == "It finished."
+    }
+    #expect(after.state == .needsYou)
+    #expect(after.reason == "answer: \(question)")
+    #expect(after.triage?.title == "Pick a database")
+    #expect(after.triage?.options.map(\.label) == ["Postgres", "SQLite"])
+  }
+
   @Test func sessionWaitsUntilItsLastBackgroundJobEnds() throws {
     let sbd = try Instance(idleStopSeconds: 600, config: ["tickSeconds": 3600])
     let s = try sbd.new(prompt: "background 100 held two")
@@ -98,5 +135,57 @@ extension Instance {
     let done = try sbd.get(s.id)
     #expect(done.state == .needsYou)
     #expect(done.backgroundJobs == nil)
+  }
+
+  // MARK: Claude Code's fsmonitor helper
+
+  /// Claude Code keeps `git fsmonitor--daemon run` under a watchdog wrapper, a child that leads its own process group,
+  /// for its whole life. It is no background job, so an idle session is not Waiting and still stops.
+  @Test func claudeCodesFsmonitorHelperIsNoBackgroundJob() throws {
+    let sbd = try Instance(idleStopSeconds: 600, config: ["tickSeconds": 3600])
+    sbd.runFsmonitorHelper()
+    let s = try sbd.idleSession()
+
+    try sbd.advanceClock(1)
+
+    let idle = try sbd.get(s.id)
+    try sbd.requireFsmonitorHelperRuns()
+    #expect(idle.backgroundJobs == nil)
+    #expect(idle.state != .waiting, "\(idle.reason)")
+    try sbd.passIdleStop(s.id)
+  }
+
+  /// A PR rule leads once the turn ends, because the helper is no job that holds the rule back. The clock stays short
+  /// of `RecheckSettings().requestedMs`, after which a job would no longer hold the rule.
+  @Test func aConflictingPRBesideTheFsmonitorHelperNeedsYouAfterTheTurnEnds() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withRequestHold(github)
+    sbd.runFsmonitorHelper()
+    github.change(MergeTests.number) { $0["mergeable"] = "CONFLICTING" }
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    try sbd.waitFor(s.id, "the conflict rule") { $0.reason.contains("conflicts with main") }
+
+    try sbd.advanceClock(1)
+
+    let got = try sbd.get(s.id)
+    try sbd.requireFsmonitorHelperRuns()
+    #expect(got.state == .needsYou, "\(got.reason)")
+    #expect(got.reason == InboxRequestTests.conflict)
+  }
+
+  @Test func aBackgroundJobBesideTheFsmonitorHelperIsOneJob() throws {
+    let sbd = try Instance(idleStopSeconds: 600, config: ["tickSeconds": 3600])
+    sbd.runFsmonitorHelper()
+    let s = try sbd.startHeldJob()
+    defer { if let job = sbd.stubPid("job.pid") { kill(job, SIGTERM) } }
+
+    try sbd.advanceClock(1)
+
+    let got = try sbd.get(s.id)
+    try sbd.requireFsmonitorHelperRuns()
+    #expect(got.backgroundJobs == 1)
+    #expect(got.state == .waiting)
+    #expect(got.reason == "waiting on 1 background job")
   }
 }
