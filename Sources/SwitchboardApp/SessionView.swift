@@ -119,8 +119,7 @@ struct SessionView: View {
               Button("Open Shell") { model.setShellOpen(session.id, true) }
                 .help("Start a shell in the session's folder beside the \(session.runningAgent.displayName) terminal")
             }
-            ReplyDiagramsButton(
-              texts: [model.reply(for: session) ?? ""], help: "Show the Mermaid diagrams in the last reply")
+            ReplyDiagramsButton(texts: model.diagramTexts(for: session))
           }
           .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
           TerminalPane(

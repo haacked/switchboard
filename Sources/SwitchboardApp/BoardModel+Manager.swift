@@ -29,6 +29,15 @@ extension BoardModel {
       })
   }
 
+  /// The texts whose Mermaid diagrams the session's Diagram button lists, newest first: the last reply, then each of
+  /// Claude's messages in the session's chat log once it has loaded. A diagram stays in the list after a later reply
+  /// that has none. Only a Manager conversation's status strip loads a chat log.
+  func diagramTexts(for session: SessionSummary) -> [String] {
+    let reply = reply(for: session) ?? ""
+    guard let log = chatLogs[session.id] else { return [reply] }
+    return [reply] + log.reversed().filter { $0.role == .assistant }.map(\.text)
+  }
+
   /// Ends the conversation. With `new`, it opens a new one in its place and selects it. Without it, the
   /// conversation leaves the selection. `drop` names the conversation's own waits, pause condition, and schedules.
   /// `resolve` names its open to-dos. The user saw both lists in the confirmation. sbd refuses the end when the

@@ -1,17 +1,16 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Opens the Mermaid diagrams of `texts` in a popover. Hidden when the texts have none.
+/// Opens the Mermaid diagrams of `texts` in a popover. The button hides when the texts have none.
 struct ReplyDiagramsButton: View {
   let texts: [String]
-  let help: String
   @State private var showing = false
 
   var body: some View {
     let sources = Self.diagramSources(texts)
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
-        .help(help)
+        .help("Show the Mermaid diagrams in Claude's recent replies")
         .popover(isPresented: $showing, arrowEdge: .bottom) {
           ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -24,9 +23,11 @@ struct ReplyDiagramsButton: View {
     }
   }
 
-  /// The Mermaid diagrams of `texts`, in the order of the texts.
+  /// The Mermaid diagrams of `texts`, in the order of the texts. The list leaves out a diagram that repeats an
+  /// earlier one.
   static func diagramSources(_ texts: [String]) -> [String] {
-    texts.flatMap(sources)
+    var seen = Set<String>()
+    return texts.flatMap(sources).filter { seen.insert($0).inserted }
   }
 
   private final class Sources {
@@ -37,7 +38,8 @@ struct ReplyDiagramsButton: View {
   /// SwiftUI asks for the body each time the model changes, so the diagrams of recent replies stay parsed.
   private static let cache: NSCache<NSString, Sources> = {
     let cache = NSCache<NSString, Sources>()
-    cache.countLimit = 32
+    // A Manager conversation's texts include its chat log, which holds up to 50 messages.
+    cache.countLimit = 128
     return cache
   }()
 
