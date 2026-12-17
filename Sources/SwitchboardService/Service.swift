@@ -911,7 +911,7 @@ public final class Service {
     case "get":
       return try JSON(encoding: summary(try lookup(args), for: origin))
     case "terminals":
-      return try JSON(encoding: terminals(try lookup(args), for: origin))
+      return try JSON(encoding: terminals(try lookup(args), for: origin, launches: args["launch"]?.bool != false))
     case "shell":
       return try shellRequest(args, origin: origin)
     case "open":
@@ -1816,7 +1816,10 @@ public final class Service {
   /// missing shell pane unless the shell is closed. It closes a shell pane
   /// whose shell exited. It leaves a dead Claude pane dead. Only a request from this Mac gets the route through the
   /// link's master, whose paths are this Mac's.
-  private func terminals(_ id: String, for origin: RequestOrigin) throws -> Terminals {
+  ///
+  /// Without `launches`, a missing Claude pane starts no claude. The app reads the terminals on its own after a
+  /// host's link connects again, and a claude that the user stopped stays stopped.
+  private func terminals(_ id: String, for origin: RequestOrigin, launches: Bool = true) throws -> Terminals {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try requireRead(id)
     try requireFolder(session)
@@ -1824,11 +1827,11 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
     if paneRow(id, .claude) == nil {
-      if let pause = session.pause {
-        // A pane whose command exits at once shows the pause, and a keystroke in it starts nothing.
+      if let message = session.pause.map(Service.pausedPaneMessage) ?? (launches ? nil : Service.stoppedPaneMessage) {
+        // A pane whose command exits at once shows the message, so a terminal can attach to it. A keystroke in a
+        // paused session's pane starts nothing.
         try site(for: session).terminals().create(
-          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true",
-          deadMessage: Service.pausedPaneMessage(pause))
+          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
       } else {
         try launch(id, prompt: nil, trigger: .open)
       }
@@ -3523,6 +3526,7 @@ public final class Service {
       out.host = key.host
       out.link = sites.link(key)?.status.state
       out.box = s.box?.workspace
+      if case .box = key, let creation = boxCreations[id], !creation.ended { out.preparing = true }
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal

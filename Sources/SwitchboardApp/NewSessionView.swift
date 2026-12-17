@@ -111,13 +111,25 @@ struct NewSessionView: View {
     }
 
     /// The checkout that the sheet selects: the one of the repository that the user picked, else the one of the
-    /// repository that the request names, else the host's first. A named repository that the host has no checkout
-    /// of selects none, so Start waits for the user's pick.
+    /// repository that the request names, else the one that the project's sessions use most. A picked or named
+    /// repository that the host has no checkout of selects none, so Start waits for the user's pick.
     func hostSelection(_ hosts: [HostStatus]) -> (name: String, path: String)? {
       let repos = hostRepos(hosts)
-      if let hostRepo, let picked = repos.first(where: { Dependencies.sameRepo($0.name, hostRepo) }) { return picked }
-      if let repoName { return repos.first { Dependencies.sameRepo($0.name, repoName) } }
-      return repos.first
+      guard let named = hostRepo ?? repoName else { return preferred(repos) }
+      // The host's `repos` can hold two keys that differ only in case.
+      return repos.first { $0.name == named } ?? repos.first { Dependencies.sameRepo($0.name, named) }
+    }
+
+    /// The checkout whose repository the most work sessions of the chosen group use, as `KnownRepos.preferred` picks
+    /// on this Mac. A tie, a group with no session in these repositories, and no group give the first.
+    private func preferred(_ repos: [(name: String, path: String)]) -> (name: String, path: String)? {
+      guard let group else { return repos.first }
+      var counts: [String: Int] = [:]
+      for s in offered.sessions where s.group == group && s.kind == .work {
+        if let repository = s.repository { counts[repository.lowercased(), default: 0] += 1 }
+      }
+      // `max(by:)` keeps the first of equal elements.
+      return repos.max { counts[$0.name.lowercased(), default: 0] < counts[$1.name.lowercased(), default: 0] }
     }
 
     /// The folder of `hostSelection`.
@@ -144,8 +156,8 @@ struct NewSessionView: View {
           "This project runs its sessions under the Codex account \(Account.name(ofFolder: folder)), and a session on \(host) runs Claude. Pick another project."
       }
       if hostRepos(hosts).isEmpty { return "\(host) names no repos. Add its checkouts under repos in config.json." }
-      if let repoName, hostCheckout(hosts) == nil {
-        return "\(host) has no checkout of \(repoName). Pick a repository."
+      if let named = hostRepo ?? repoName, hostCheckout(hosts) == nil {
+        return "\(host) has no checkout of \(named). Pick a repository."
       }
       if perSession(hosts) && branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return "\(host) gives each session its own devbox, named from the branch, so enter a branch."
@@ -326,6 +338,8 @@ struct NewSessionView: View {
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
         }
       }
+      // The request that sbd holds has the fields as they were at Start, so a later edit would be lost.
+      .disabled(form.starting)
       HStack {
         Spacer()
         // sbd goes on with a Start that it got, so the sheet can't cancel one.

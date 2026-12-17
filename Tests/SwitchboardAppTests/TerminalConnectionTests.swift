@@ -1,15 +1,18 @@
 import Foundation
-import SwitchboardCore
 import Testing
 
 @testable import SwitchboardApp
+@testable import SwitchboardCore
 
 private let sample = Terminals(
   tmux: "/usr/bin/tmux", socket: "/tmp/sb.sock", claude: "sb-a-claude", shell: "sb-a-shell")
 
+/// What `Client` throws while sbd restarts.
+private let restarting = SbdUnreachable(description: "can't reach sbd")
+
 /// The sleeps and requests of one connection, in the order they happened.
-private final class ConnectionLog: @unchecked Sendable {
-  enum Entry: Equatable {
+final class ConnectionLog: @unchecked Sendable {
+  enum Entry: Equatable, Sendable {
     case sleep(Duration)
     case request(String)
     case refresh(String)
@@ -73,7 +76,7 @@ private func makeConnection(
     let connection = makeConnection(
       log,
       answer: { n in
-        if n == 1 { throw Boom() }
+        if n == 1 { throw restarting }
         return sample
       })
     var heard: [String] = []
@@ -83,7 +86,7 @@ private func makeConnection(
 
     await connection.connect("a", live: true, observer: observer)
 
-    #expect(heard == ["opening 0", "failed Boom", "opened"])
+    #expect(heard == ["opening 0", "failed SbdUnreachable", "opened"])
   }
 
   @Test func cancellingDuringTheRestTellsTheObserverNothing() async {
@@ -117,7 +120,7 @@ private func makeConnection(
 
   @Test func cancellingDuringARetryWaitStopsTheRetries() async {
     let log = ConnectionLog()
-    let connection = makeConnection(log, block: { !log.requests.isEmpty }, answer: { _ in throw Boom() })
+    let connection = makeConnection(log, block: { !log.requests.isEmpty }, answer: { _ in throw restarting })
     let task = Task { await connection.connect("a", live: true) }
     await settle { log.entries.count == 3 }
 
@@ -128,12 +131,12 @@ private func makeConnection(
   }
 
   /// A retry waits a second and does not rest again.
-  @Test(arguments: [true, false]) func retriesAFailedRequestAfterASecond(live: Bool) async {
+  @Test(arguments: [true, false]) func asksAgainAfterASecondWhenSbdDidNotAnswer(live: Bool) async {
     let log = ConnectionLog()
     let connection = makeConnection(
       log,
       answer: { n in
-        if n == 1 { throw Boom() }
+        if n == 1 { throw restarting }
         return sample
       })
 
@@ -145,62 +148,143 @@ private func makeConnection(
     #expect(connection.error == nil)
   }
 
-  @Test func givesUpAfterTenFailedRequestsAndShowsTheError() async {
+  @Test func givesUpAfterTenRequestsThatSbdDidNotAnswerAndShowsTheError() async {
     let log = ConnectionLog()
-    let connection = makeConnection(log, answer: { _ in throw Boom() })
+    let connection = makeConnection(log, answer: { _ in throw restarting })
 
     await connection.connect("a", live: true)
 
     #expect(log.requests.count == 10)
+    #expect(log.entries.count == 20)
     #expect(connection.terminals == nil)
     #expect(connection.error != nil)
   }
 
-  /// sbd refuses the terminals of a session on its own box while it checks out the branch, which can take longer
-  /// than the first 10 tries.
-  @Test func aSessionOnAHostWhoseLinkIsUpAsksEveryFiveSecondsAfterTenFailedRequests() async {
+  /// One request to sbd of the connection's second `connect`, after a first one that got `first`.
+  struct Again: CustomTestStringConvertible, Sendable {
+    enum Answer: Sendable { case terminals, refusal, unreachable }
+    var first: Answer
+    /// Whether the second connect names the session of the first.
+    var sameSession = true
+    var linkUp: Bool
+    /// What the second connect sends: an open, a read of the terminals, or nothing.
+    var sends: ConnectionLog.Entry?
+
+    var testDescription: String {
+      "after \(first), \(sameSession ? "the same" : "another") session, link \(linkUp ? "up" : "down")"
+    }
+  }
+
+  /// An open of a session whose link is down resets the schedule of its box's start, so only an open that sbd
+  /// did not answer goes out again there. An open of a session whose terminals arrived would resume a claude that
+  /// the user stopped.
+  @Test(arguments: [
+    Again(first: .terminals, linkUp: true, sends: .refresh("a")),
+    Again(first: .terminals, linkUp: false, sends: nil),
+    Again(first: .refusal, linkUp: true, sends: .request("a")),
+    Again(first: .refusal, linkUp: false, sends: nil),
+    Again(first: .unreachable, linkUp: true, sends: .request("a")),
+    Again(first: .unreachable, linkUp: false, sends: .request("a")),
+    Again(first: .terminals, sameSession: false, linkUp: false, sends: .request("b")),
+    Again(first: .refusal, sameSession: false, linkUp: false, sends: .request("b")),
+  ])
+  func aLaterConnectOpensReadsOrAsksNothing(_ row: Again) async {
     let log = ConnectionLog()
+    let first = row.first
+    let tries = TerminalConnection.quickTries
     let connection = makeConnection(
       log,
       answer: { n in
-        if n <= 12 { throw Boom() }
-        return sample
+        guard n <= tries else { return sample }
+        switch first {
+        case .terminals: return sample
+        case .refusal: throw Boom()
+        case .unreachable: throw restarting
+        }
       })
+    await connection.connect("a", live: true, linkUp: false)
+    let before = log.entries.count
+
+    await connection.connect(row.sameSession ? "a" : "b", live: true, linkUp: row.linkUp)
+
+    let sent = log.entries.dropFirst(before).filter {
+      if case .sleep = $0 { false } else { true }
+    }
+    #expect(sent == (row.sends.map { [$0] } ?? []))
+  }
+
+  /// The first open of a session that sbd refused goes out again when the user shows the session again after
+  /// another one.
+  @Test func showingARefusedSessionAgainAfterAnotherOpensIt() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log, answer: { _ in throw Boom() })
+    await connection.connect("a", live: true, linkUp: false)
+    await connection.connect("b", live: true, linkUp: false)
+
+    await connection.connect("a", live: true, linkUp: false)
+
+    #expect(log.requests == ["a", "b", "a"])
+  }
+
+  /// sbd's answer to one request of a connection that holds terminals or none.
+  struct Answered: CustomTestStringConvertible, Sendable {
+    enum Answer: Sendable { case terminals, noRoute, refusal, unreachable, timeout }
+    var answer: Answer
+    /// Whether an earlier answer gave terminals, which makes this request a read.
+    var shown: Bool
+    var keepsTerminals: Bool
+    var showsError: Bool
+    var requests = 1
+
+    var testDescription: String { "\(answer) \(shown ? "after terminals" : "first")" }
+  }
+
+  /// The view shows the terminals that the connection holds before it shows the connection's error, so an error
+  /// from sbd removes them. sbd answers a request once, so the connection asks once.
+  @Test(arguments: [
+    Answered(answer: .terminals, shown: false, keepsTerminals: true, showsError: false),
+    Answered(answer: .terminals, shown: true, keepsTerminals: true, showsError: false),
+    Answered(answer: .refusal, shown: false, keepsTerminals: false, showsError: true),
+    Answered(answer: .refusal, shown: true, keepsTerminals: false, showsError: true),
+    Answered(answer: .noRoute, shown: false, keepsTerminals: false, showsError: true),
+    Answered(answer: .noRoute, shown: true, keepsTerminals: false, showsError: true),
+    Answered(answer: .unreachable, shown: false, keepsTerminals: false, showsError: true, requests: 10),
+    Answered(answer: .unreachable, shown: true, keepsTerminals: true, showsError: true, requests: 10),
+    Answered(answer: .timeout, shown: false, keepsTerminals: false, showsError: true, requests: 10),
+    Answered(answer: .timeout, shown: true, keepsTerminals: true, showsError: true, requests: 10),
+  ])
+  func sbdsAnswerEndsTheTriesAndItsErrorRemovesThePanes(_ row: Answered) async {
+    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "box", controlPath: "/p", connection: "c1")
+    let routed = Terminals(
+      tmux: "/usr/bin/tmux", socket: "/home/a/.sb/tmux.sock", claude: "c", shell: "s", host: "box", route: route)
+    let unrouted = Terminals(
+      tmux: routed.tmux, socket: routed.socket, claude: routed.claude, shell: routed.shell, host: routed.host)
+    let log = ConnectionLog()
+    let shown = row.shown
+    let answer = row.answer
+    let connection = makeConnection(
+      log,
+      answer: { n in
+        if shown && n == 1 { return routed }
+        switch answer {
+        case .terminals: return routed
+        case .noRoute: return unrouted
+        case .refusal: throw Refusal(description: "the folder is gone")
+        case .unreachable: throw restarting
+        case .timeout: throw SbdUnanswered(description: "sbd did not answer in time")
+        }
+      })
+    if shown { await connection.connect("a", live: true) }
+    let before = log.requests.count + log.refreshes.count
     var failures = 0
 
-    await connection.connect("a", live: false, onHost: true, observer: .init(failed: { _ in failures += 1 }))
+    await connection.connect("a", live: true, observer: .init(failed: { _ in failures += 1 }))
 
-    #expect(log.requests.count == 13)
-    #expect(
-      log.entries.suffix(6) == [
-        .sleep(.seconds(5)), .request("a"), .sleep(.seconds(5)), .request("a"), .sleep(.seconds(5)), .request("a"),
-      ])
-    #expect(connection.terminals == sample)
-    #expect(connection.error == nil)
-    #expect(failures == 10)
-  }
-
-  /// sbd gives up a host's checkout after 600 s. A later try would only keep the link in use, so an idle box would
-  /// never stop.
-  @Test func aSessionOnAHostWhoseLinkIsUpStopsAskingAfterSbdsCheckoutLimit() async {
-    let log = ConnectionLog()
-    let connection = makeConnection(log, answer: { _ in throw Boom() })
-
-    await connection.connect("a", live: false, onHost: true)
-
-    #expect(log.requests.count == 130)
-    #expect(connection.error != nil)
-  }
-
-  /// An open of a session whose link is down asks sbd to start its box.
-  @Test func aSessionOnAHostWhoseLinkIsDownGivesUpAfterTenFailedRequests() async {
-    let log = ConnectionLog()
-    let connection = makeConnection(log, answer: { _ in throw Boom() })
-
-    await connection.connect("a", live: false, linkUp: false, onHost: true)
-
-    #expect(log.requests.count == 10)
-    #expect(connection.error != nil)
+    #expect(log.requests.count + log.refreshes.count - before == row.requests)
+    #expect((connection.terminals != nil) == row.keepsTerminals)
+    #expect((connection.error != nil) == row.showsError)
+    #expect(failures == (row.showsError ? row.requests : 0))
+    if row.answer == .noRoute { #expect(connection.error?.contains("no ssh route to box") == true) }
   }
 
   /// An open of a session whose host's link is down would start the host's stopped box.
@@ -231,51 +315,5 @@ private func makeConnection(
     #expect(log.requests == ["a"])
     #expect(log.refreshes == ["a"])
     #expect(connection.terminals == reconnected)
-  }
-
-  /// The first open is what asks sbd to connect the link.
-  @Test func aDownLinkStillOpensASessionWhoseTerminalsNeverArrived() async {
-    let log = ConnectionLog()
-    let connection = makeConnection(log)
-    await connection.connect("a", live: true)
-
-    await connection.connect("b", live: true, linkUp: false)
-
-    #expect(log.requests == ["a", "b"])
-  }
-
-  /// An sbd from before `route` gives the host's tmux paths alone, which the panes would run on this Mac.
-  @Test func terminalsOnAHostWithoutARouteShowAnErrorAndNoPanes() async {
-    let old = Terminals(tmux: "/usr/bin/tmux", socket: "/home/a/.sb/tmux.sock", claude: "c", shell: "s", host: "box")
-    let log = ConnectionLog()
-    let connection = makeConnection(log, answer: { _ in old })
-    var heard: [String] = []
-    let observer = TerminalConnection.Observer(opened: { heard.append("opened") }, failed: { heard.append("\($0)") })
-
-    await connection.connect("a", live: true, observer: observer)
-
-    #expect(log.requests == ["a"])
-    #expect(connection.terminals == nil)
-    #expect(connection.error?.contains("no ssh route to box") == true)
-    #expect(heard.count == 1 && heard[0].contains("no ssh route to box"))
-  }
-
-  /// The view shows the terminals that the connection holds before it shows the connection's error.
-  @Test func aRefreshOnAHostWithoutARouteRemovesThePanes() async {
-    let route = SSHRoute(ssh: "/usr/bin/ssh", destination: "box", controlPath: "/p", connection: "c1")
-    let routed = Terminals(
-      tmux: "/usr/bin/tmux", socket: "/home/a/.sb/tmux.sock", claude: "c", shell: "s", host: "box", route: route)
-    let old = Terminals(
-      tmux: routed.tmux, socket: routed.socket, claude: routed.claude, shell: routed.shell, host: routed.host)
-    let log = ConnectionLog()
-    let connection = makeConnection(log, answer: { n in n == 1 ? routed : old })
-    await connection.connect("a", live: true)
-    #expect(connection.terminals == routed)
-
-    await connection.connect("a", live: true)
-
-    #expect(log.refreshes == ["a"])
-    #expect(connection.terminals == nil)
-    #expect(connection.error?.contains("no ssh route to box") == true)
   }
 }

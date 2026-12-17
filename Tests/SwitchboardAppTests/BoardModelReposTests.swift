@@ -46,6 +46,18 @@ import Testing
     #expect(model.knownRepos == [Self.alpha, Self.beta])
   }
 
+  /// A checkout on a host can have the path of a repository on this Mac, which the session does not use.
+  @Test(arguments: [(nil as String?, true), ("local", true), ("", true), ("devbox", false)])
+  func createMovesTheRepoFirstOnlyForASessionOnThisMac(host: String?, moves: Bool) {
+    let model = offlineModel()
+    model.knownRepos = [Self.beta, Self.alpha]
+    model.send = { _, _ in .null }
+
+    model.create(NewSession(path: Self.alpha.path, host: host))
+
+    #expect(model.knownRepos == (moves ? [Self.alpha, Self.beta] : [Self.beta, Self.alpha]))
+  }
+
   @Test func addRepoLeavesTheListAsItIsWhenSbdRefusesThePath() async {
     let model = offlineModel()
     model.knownRepos = [Self.alpha]

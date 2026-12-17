@@ -2322,13 +2322,16 @@ final class BoardModel: ObservableObject {
     performOnce(id, in: \.starting, "followup-start", args, advance: inboxAdvance(for: id))
   }
 
-  /// Puts the session's repository first in `knownRepos` at once. A New Session sheet opened before `new`
-  /// returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`. `done` takes
+  /// Puts the repository of a session on this Mac first in `knownRepos` at once. A New Session sheet opened before
+  /// `new` returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`. `done` takes
   /// whether sbd made the session, which an answer without the session's id doesn't show. The window's error banner
   /// shows a refusal either way.
   func create(_ args: NewSession, done: ((Bool) -> Void)? = nil) {
     guard let json = try? JSON(encoding: args).object else { return }
-    if let repo = knownRepos?.first(where: { $0.path == args.path }) { moveToFront(repo) }
+    // A checkout on a host can have the path of a repository on this Mac.
+    if !SessionHost.namesRemote(args.host), let repo = knownRepos?.first(where: { $0.path == args.path }) {
+      moveToFront(repo)
+    }
     var made = false
     perform(
       "new", json,

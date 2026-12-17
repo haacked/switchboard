@@ -20,13 +20,9 @@ final class TerminalConnection: ObservableObject {
   /// key therefore opens no session that it passes.
   static let liveRest: Duration = .milliseconds(150)
   static let retryWait: Duration = .seconds(1)
-  /// The request can fail while sbd restarts, so it retries for this many tries, `retryWait` apart.
+  /// sbd does not answer while it restarts, and its answer can take longer than the request's timeout while it
+  /// reads a host. A request that got no answer is sent this many times, `retryWait` apart.
   static let quickTries = 10
-  /// The wait between the tries after `quickTries`.
-  static let hostRetryWait: Duration = .seconds(5)
-  /// The tries after `quickTries`. sbd gives up a host's checkout after 600 s, so later tries can't succeed. They
-  /// would only keep the host's link in use, and Coder would never stop an idle box.
-  static let hostTries = 120
 
   /// What a connection tells its owner as it goes: it starts the request after the rest, the terminals
   /// arrived, or a try failed. The activity log times the wait from these.
@@ -38,17 +34,19 @@ final class TerminalConnection: ObservableObject {
 
   @Published private(set) var terminals: Terminals?
   @Published private(set) var error: String?
-  /// The session that `terminals` belong to.
+  /// The session whose open sbd answered with terminals. Later requests for it read the terminals without an open.
   private(set) var session: String?
+  /// The session whose open sbd refused, until a connect of another session.
+  private var refused: String?
   /// Opens the session, which resumes a stopped claude.
   private let request: Request
-  /// Reads the terminals of a session that the connection already opened. It leaves a stopped claude stopped.
+  /// Reads the terminals of a session that the connection already opened. It starts no claude.
   private let refresh: Request
   private let sleep: Sleep
 
   init(
     request: @escaping Request = { try Client().open($0) },
-    refresh: @escaping Request = { try Client().terminals($0) },
+    refresh: @escaping Request = { try Client().terminals($0, launch: false) },
     sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
   ) {
     self.request = request
@@ -56,55 +54,59 @@ final class TerminalConnection: ObservableObject {
     self.sleep = sleep
   }
 
-  /// Runs until the terminals arrive, sbd answers a session on a host without a route, the tries run out, or the
-  /// task is cancelled.
+  /// Runs until sbd answers or the task is cancelled. It never asks again after an answer. The caller runs it again
+  /// when the session's summary changes in a way that can change the answer: the link to its host connects or
+  /// drops, or sbd finishes preparing its box.
   ///
-  /// `onHost` says that the session runs on a host. sbd refuses the terminals of a session on its own box while it
-  /// checks out the branch, which can take longer than the first `quickTries`. Nothing in the session's summary
-  /// marks the end of the checkout. So while `linkUp` is true, `hostTries` more tries follow, `hostRetryWait`
-  /// apart, and the observer hears only the failures of the first `quickTries`.
+  /// sbd's error ends the run at once. It stays as `error`, and the terminals from an earlier answer go, because the
+  /// view shows terminals before an error. Only a request that sbd did not answer is sent again, `quickTries` times
+  /// in all, and the terminals stay when none of them gets an answer.
   ///
-  /// `linkUp` is false while sbd's link to the session's host is not connected. A session whose terminals arrived
-  /// then asks sbd for nothing, because an open would start the host's stopped box. The caller runs `connect`
-  /// again once the link connects. Terminals from a new connection of the link differ from the old ones, so the
-  /// view attaches again.
+  /// `linkUp` is false while sbd's link to the session's host is not connected. An open then asks sbd to start the
+  /// host's stopped box, which is what the user asks for by showing the session. So only the first open of a
+  /// session goes out while the link is down. A session that sbd already answered, with terminals or a refusal,
+  /// asks nothing until the link is up, because another open would reset the schedule of the box's start and keep
+  /// an idle box running.
   ///
   /// A session whose terminals arrived reads them again without an open, which would resume a claude that the user
-  /// stopped while the view showed the session.
-  func connect(
-    _ id: String, live: Bool, linkUp: Bool = true, onHost: Bool = false, observer: Observer = Observer()
-  ) async {
-    if !linkUp && session == id { return }
+  /// stopped while the view showed the session. Terminals from a new connection of the link differ from the old
+  /// ones, so the view attaches again.
+  func connect(_ id: String, live: Bool, linkUp: Bool = true, observer: Observer = Observer()) async {
+    if refused != id { refused = nil }
+    if !linkUp && (session == id || refused == id) { return }
     try? await sleep(live ? Self.liveRest : Self.stoppedRest)
     if Task.isCancelled { return }
     observer.opening()
-    let request = session == id ? refresh : request
-    var tries = 0
-    while true {
+    let read = session == id ? refresh : request
+    // The panes of terminals on a host without a route would run the host's tmux paths on this Mac.
+    let request: Request = { id in
+      let terminals = try read(id)
+      if let problem = terminals.routeProblem { throw APIError(problem) }
+      return terminals
+    }
+    for tries in 1...Self.quickTries {
       let result = await Task.detached { Result { try request(id) } }.value
       if Task.isCancelled { return }
       switch result {
       case .success(let terminals):
-        if let problem = terminals.routeProblem {
-          // The panes would run the host's tmux paths on this Mac, and another try gets the same answer. The view
-          // shows terminals before an error, so the ones from an earlier answer go.
-          self.terminals = nil
-          self.error = problem
-          observer.failed(APIError(problem))
-          return
-        }
         self.terminals = terminals
         session = id
+        refused = nil
         error = nil
         observer.opened()
         return
-      case .failure(let error):
+      case .failure(let error) where error is SbdUnreachable || error is SbdUnanswered:
         self.error = "\(error)"
-        if tries < Self.quickTries { observer.failed(error) }
+        observer.failed(error)
+      case .failure(let error):
+        terminals = nil
+        if session != id { refused = id }
+        self.error = "\(error)"
+        observer.failed(error)
+        return
       }
-      tries += 1
-      guard tries < Self.quickTries || (onHost && linkUp && tries < Self.quickTries + Self.hostTries) else { return }
-      try? await sleep(tries < Self.quickTries ? Self.retryWait : Self.hostRetryWait)
+      if tries == Self.quickTries { return }
+      try? await sleep(Self.retryWait)
       if Task.isCancelled { return }
     }
   }

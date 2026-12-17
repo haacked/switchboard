@@ -51,6 +51,34 @@ import Testing
     #expect(sbd.stubArgs().count == runs + 1)
   }
 
+  /// The app reads the terminals on its own after a host's link connects again, and a host's reboot removes the
+  /// pane of a claude that the user stopped. That read passes `launch: false`, and a terminal can still attach to
+  /// the pane that it names.
+  @Test(arguments: [(true, true, 1), (true, false, 0), (false, true, 0), (false, false, 0)])
+  func aReadOfTheTerminalsStartsClaudeOnlyInAMissingPaneAndUnlessToldNotTo(
+    launch: Bool, paneMissing: Bool, starts: Int
+  ) throws {
+    let sbd = try Instance()
+    let s = try stopped(sbd)
+    let claude = try sbd.client.terminals(s.id).claude
+    if paneMissing {
+      #expect(try sbd.tmux("kill-session", "-t", "=\(claude)").status == 0)
+    }
+    let mark = try #require(try sbd.events(s.id).last?.id)
+    let runs = sbd.stubArgs().count
+
+    let terminals = try sbd.client.terminals(s.id, launch: launch)
+
+    #expect(terminals.claude == claude)
+    #expect(try sbd.tmux("has-session", "-t", "=\(claude)").status == 0)
+    if starts > 0 { try sbd.waitFor(s.id, "claude to resume") { $0.live } }
+    // Two ticks give a launch time to show.
+    sleep(2)
+    #expect(try launches(sbd, s.id, after: mark) == starts)
+    #expect(sbd.stubArgs().count == runs + starts)
+    #expect(try sbd.get(s.id).live == (starts > 0))
+  }
+
   /// sbd waits up to 5 s for a starting claude before a request that sends it a message. An open sends
   /// nothing. It answers at once.
   @Test func answersWithoutWaitingForAStartingClaude() throws {

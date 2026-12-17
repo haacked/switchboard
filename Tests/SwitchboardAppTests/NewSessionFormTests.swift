@@ -408,6 +408,105 @@ import Testing
     #expect(try #require(form.request(worktree: false, groups: [], hosts: [after])).path == "~/ledger")
   }
 
+  /// One selection among a host's checkouts.
+  struct HostPick: CustomTestStringConvertible, Sendable {
+    var repos: [String: String]
+    /// The repository that the user picked, or nil for no pick.
+    var pick: String?
+    /// The repository that the request names.
+    var named: String?
+    /// The owner/name of the selected row, or nil when Start waits for a pick.
+    var selects: String?
+
+    var testDescription: String {
+      "pick \(pick ?? "none"), request \(named ?? "none"), among \(repos.keys.sorted())"
+    }
+  }
+
+  static let twoCases = ["Acme/Ledger": "~/main", "acme/ledger": "~/release", "Acme/Charts": "~/charts"]
+  static let plain = ["Acme/Charts": "~/charts", "Acme/Ledger": "~/ledger"]
+
+  /// config.json can hold two keys that differ only in case, and a newer list can lack the picked repository. A
+  /// pick that names no row selects nothing, so Start never sends a checkout that the user did not choose.
+  @Test(arguments: [
+    HostPick(repos: twoCases, pick: "acme/ledger", selects: "acme/ledger"),
+    HostPick(repos: twoCases, pick: "Acme/Ledger", selects: "Acme/Ledger"),
+    HostPick(repos: twoCases, pick: "ACME/LEDGER", selects: "Acme/Ledger"),
+    HostPick(repos: twoCases, named: "acme/ledger", selects: "acme/ledger"),
+    HostPick(repos: plain, pick: "acme/ledger", selects: "Acme/Ledger"),
+    HostPick(repos: ["Acme/Other": "~/other"], pick: "Acme/Ledger", selects: nil),
+    HostPick(repos: plain, pick: "Acme/Gone", named: "Acme/Ledger", selects: nil),
+    HostPick(repos: plain, pick: "Acme/Charts", named: "Acme/Ledger", selects: "Acme/Charts"),
+    HostPick(repos: plain, named: "Acme/Gone", selects: nil),
+    HostPick(repos: plain, selects: "Acme/Charts"),
+  ])
+  func aHostSelectsTheRowThatThePickOrTheRequestNames(_ row: HostPick) {
+    let host = HostStatus(name: "devbox", kind: "ssh", layout: "shared", repos: row.repos)
+    let form = NewSessionView.Form(request: NewSessionRequest(repo: row.named))
+    form.host = "devbox"
+    form.hostRepo = row.pick
+
+    #expect(form.hostSelection([host])?.name == row.selects)
+    #expect(form.request(worktree: false, groups: [], hosts: [host])?.path == row.selects.flatMap { row.repos[$0] })
+    #expect((form.hostRefusal([host]) == nil) == (row.selects != nil))
+  }
+
+  /// A work session in `group` whose repository on GitHub is `repository`.
+  static func worker(on repository: String, group: String = "g1") -> SessionSummary {
+    var s = needsItem(UUID().uuidString)
+    s.group = group
+    s.repository = repository
+    return s
+  }
+
+  /// What a host selects for a project when neither the user nor the request names a repository.
+  struct ProjectPick: CustomTestStringConvertible, Sendable {
+    var group: String?
+    /// The repositories of the work sessions in `g1`.
+    var sessions: [String]
+    var pick: String?
+    var named: String?
+    var selects: String
+
+    var testDescription: String {
+      "project \(group ?? "none"), sessions \(sessions), pick \(pick ?? "none"), request \(named ?? "none")"
+    }
+  }
+
+  /// This Mac selects the repository that most of the project's sessions use, and a host does the same among its
+  /// checkouts.
+  @Test(arguments: [
+    ProjectPick(group: "g1", sessions: ["Acme/Ledger", "acme/ledger", "Acme/Charts"], selects: "Acme/Ledger"),
+    ProjectPick(group: "g1", sessions: ["Acme/Ledger", "Acme/Charts"], selects: "Acme/Charts"),
+    ProjectPick(group: "g1", sessions: ["Acme/Elsewhere"], selects: "Acme/Charts"),
+    ProjectPick(group: "g1", sessions: [], selects: "Acme/Charts"),
+    ProjectPick(group: "g2", sessions: ["Acme/Ledger"], selects: "Acme/Charts"),
+    ProjectPick(group: nil, sessions: ["Acme/Ledger"], selects: "Acme/Charts"),
+    ProjectPick(group: "g1", sessions: ["Acme/Ledger"], pick: "Acme/Charts", selects: "Acme/Charts"),
+    ProjectPick(group: "g1", sessions: ["Acme/Charts"], named: "Acme/Ledger", selects: "Acme/Ledger"),
+  ])
+  func aHostSelectsTheRepositoryThatTheProjectsSessionsUseMost(_ row: ProjectPick) {
+    let host = HostStatus(name: "devbox", kind: "ssh", layout: "shared", repos: Self.plain)
+    let form = NewSessionView.Form(request: NewSessionRequest(group: row.group, repo: row.named))
+    form.offer([], sessions: row.sessions.map { Self.worker(on: $0) })
+    form.host = "devbox"
+    form.hostRepo = row.pick
+
+    #expect(form.hostSelection([host])?.name == row.selects)
+  }
+
+  @Test func choosingAProjectSelectsItsRepositoryOnAHost() {
+    let host = HostStatus(name: "devbox", kind: "ssh", layout: "shared", repos: Self.plain)
+    let form = NewSessionView.Form()
+    form.offer([], sessions: [Self.worker(on: "Acme/Ledger")])
+    form.host = "devbox"
+    #expect(form.hostSelection([host])?.name == "Acme/Charts")
+
+    form.choose(group: "g1")
+
+    #expect(form.hostSelection([host])?.name == "Acme/Ledger")
+  }
+
   /// The pick was made among the first host's repositories, so the next host selects the request's repository.
   @Test func anotherHostForgetsTheRepositoryThatTheUserPicked() throws {
     let repos = ["Acme/Charts": "~/charts", "Acme/Ledger": "~/ledger"]

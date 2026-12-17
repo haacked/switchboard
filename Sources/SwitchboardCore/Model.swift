@@ -555,6 +555,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var link: LinkState?
   /// The workspace of the session's own devbox on a perSession host, or nil.
   public var box: String?
+  /// True while sbd creates the session's own devbox or checks out its branch there, so the session has no
+  /// terminals yet. Nil otherwise.
+  public var preparing: Bool?
   /// The session's link, `switchboard://session/<id>`, which agents copy into
   /// their replies. An sbd that predates it sends nil.
   public var url: String?

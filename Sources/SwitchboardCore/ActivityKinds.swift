@@ -74,7 +74,7 @@ public enum ActivityKinds {
   /// What kind of failure an error is, without its message.
   public static func errorCode(_ error: Error) -> String {
     if error is DecodingError { return "decoding" }
-    if error is SbdUnreachable { return "connection" }
+    if error is SbdUnreachable || error is SbdUnanswered { return "connection" }
     if error is APIError { return "refused" }
     return (error as NSError).domain == NSPOSIXErrorDomain ? "connection" : "other"
   }
