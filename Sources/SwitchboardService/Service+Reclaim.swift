@@ -46,6 +46,11 @@ extension Service {
     return session.reclaim == nil ? nil : reclaimedPaneMessage
   }
 
+  /// Sets the text of the session's dead Claude pane to what holds claude now, or to the stopped text.
+  func refreshClaudeDeadMessage(_ id: String) {
+    setClaudeDeadMessage(id, entries[id].flatMap { Self.heldPaneMessage($0.session) } ?? Self.stoppedPaneMessage)
+  }
+
   /// The `reclaim` request. With `list`, it lists the work sessions on this Mac with their gate's verdict. With
   /// `dryRun`, it runs every check of the gate, lists each one, and deletes nothing. It runs off the state queue.
   func reclaimRequest(_ args: JSON) throws -> JSON {
@@ -140,9 +145,7 @@ extension Service {
     plan.checks.append(("restore command", restoreRefusal))
     let keep = settings.keep + (repo?.keep ?? [])
     let rebuildable = Set(repo?.rebuildable ?? [])
-    if !atTop {
-      plan.checks.append(("rebuildable files", "sbd lists the ignored files only at the top folder of a checkout."))
-    } else {
+    if atTop {
       do {
         for path in try readStatus(session.cwd, listingIgnored: true, at: mac).ignored {
           switch IgnoredPath.classify(path, keep: keep, rebuildable: rebuildable) {
@@ -300,7 +303,7 @@ extension Service {
       }
     }
     record(id, "reclaimed", ["paths": .number(Double(count))])
-    if let session = entries[id]?.session, let held = Self.heldPaneMessage(session) { setClaudeDeadMessage(id, held) }
+    refreshClaudeDeadMessage(id)
     if entries[id]?.pending.isEmpty == false || entries[id]?.restoreLaunch != nil { beginRestore(id) }
   }
 
@@ -447,7 +450,7 @@ extension Service {
   func completeRestore(_ id: String, skipped: Bool) {
     guard logFailure("can't end the reclaim of \(id)", { try update(id) { $0.reclaim = nil } }) else { return }
     record(id, "restored", skipped ? ["skipped": true] : [:])
-    setClaudeDeadMessage(id, entries[id].flatMap { Self.heldPaneMessage($0.session) } ?? Self.stoppedPaneMessage)
+    refreshClaudeDeadMessage(id)
     let trigger = entries[id]?.restoreLaunch
     entries[id]?.restoreLaunch = nil
     guard trigger != nil || entries[id]?.pending.isEmpty == false, claudeState(id) == .stopped else { return }
@@ -495,8 +498,6 @@ extension Service {
   private func stopRestoreGroups(_ leaders: [(pid: Int, start: Int64, session: Session)]) {
     let table = ProcessTable.readLocal()
     for leader in leaders {
-      // A start of 0 means sbd couldn't read it, so the start can't tell the restore's processes from others.
-      if leader.start == 0 { continue }
       // The kernel gives a group's id to a new process only after the group is gone.
       if let holder = table.row(leader.pid), holder.startTime != leader.start { continue }
       var members: [Int: Int64] = [:]
