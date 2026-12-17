@@ -6,12 +6,18 @@ import SwitchboardCore
 /// the source as part of the diagram's label.
 struct MermaidDiagramView: View {
   let source: String
+  let renderer: MermaidRenderer
   @Environment(\.colorScheme) private var colorScheme
   @State private var rendered: NSImage?
 
+  init(source: String, renderer: MermaidRenderer = .shared) {
+    self.source = source
+    self.renderer = renderer
+  }
+
   var body: some View {
     let dark = colorScheme == .dark
-    let image = rendered ?? MermaidRenderer.shared.cached(source, dark: dark)
+    let image = rendered ?? renderer.cached(source, dark: dark)
     // A drawn diagram has no text to select, and the terminal's popover cannot select text, so the button copies
     // the source in either case.
     HStack(alignment: .top, spacing: 8) {
@@ -27,7 +33,7 @@ struct MermaidDiagramView: View {
     }
     .task(id: MermaidRenderer.Key(source: source, dark: dark)) {
       rendered = nil
-      let image = await MermaidRenderer.shared.image(source, dark: dark)
+      let image = await renderer.image(source, dark: dark)
       // A task that SwiftUI cancelled for a newer source must not show its older diagram.
       if !Task.isCancelled { rendered = image }
     }

@@ -9,14 +9,19 @@ import WebKit
 final class MermaidRenderer: NSObject, WKNavigationDelegate {
   static let shared = MermaidRenderer(script: MermaidRenderer.scriptURL())
 
-  /// Compares sources by their scalars, because Mermaid tells apart spellings that Swift's string equality treats
-  /// as the same, such as a precomposed letter and a letter with a combining accent.
+  /// Whether two sources have the same Unicode scalars. Mermaid tells apart spellings that Swift's string equality
+  /// treats as the same, such as a precomposed letter and a letter with a combining accent.
+  nonisolated static func sameScalars(_ a: String, _ b: String) -> Bool {
+    a.unicodeScalars.elementsEqual(b.unicodeScalars)
+  }
+
+  /// Compares sources with `sameScalars`.
   struct Key: Hashable {
     var source: String
     var dark: Bool
 
     static func == (a: Key, b: Key) -> Bool {
-      a.dark == b.dark && a.source.unicodeScalars.elementsEqual(b.source.unicodeScalars)
+      a.dark == b.dark && MermaidRenderer.sameScalars(a.source, b.source)
     }
 
     func hash(into hasher: inout Hasher) {
