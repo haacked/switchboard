@@ -69,18 +69,19 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   /// The web view whose page has loaded or is loading.
   var activeWebView: WKWebView? { web ?? loading?.web }
 
-  /// The script `SB_MERMAID_JS` names, else the one in the app bundle's resources, else the one in the source tree
-  /// that `swift build` and the tests run from. Nil when none exists.
+  /// The script `SB_MERMAID_JS` names in a debug build, else the one in the app bundle's resources, else the one in
+  /// the source tree that `swift build` and the tests run from. Nil when none exists. A release build ignores
+  /// `SB_MERMAID_JS`, because any session can start the installed app with a script of its own.
   nonisolated static func scriptURL(
     environment: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main
   ) -> URL? {
     let sourceTree = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("assets/mermaid/mermaid.min.js")
-    let candidates = [
-      environment["SB_MERMAID_JS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) },
-      bundle.resourceURL?.appendingPathComponent("Mermaid/mermaid.min.js"),
-      sourceTree,
-    ]
+    var candidates: [URL?] = []
+    #if DEBUG
+      candidates.append(environment["SB_MERMAID_JS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) })
+    #endif
+    candidates += [bundle.resourceURL?.appendingPathComponent("Mermaid/mermaid.min.js"), sourceTree]
     return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
   }
 
