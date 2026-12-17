@@ -256,6 +256,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The first ask about a decision of the open list, while that list is open and fresh. `Attention.rules`
   /// returns its verdict and `Triage.liveItem` its item, so the clarifying turns change neither.
   public var heldAsk: Box<DecisionAsk>?
+  /// The newest reply that asked something, which `applyLastAsk` tracks. `keptAsk`, `openAsk`, and `askReply` read it.
+  public var lastAsk: Box<LastAsk>?
+  /// The newest main reply with text that sbd has read, which `applyLastAsk` tracks. A Stop without text leaves it.
+  /// `mainReply` and the reducer's `reconciled` case read it through `hasRead`, which tells that a `reconciled` event
+  /// carries it again.
+  public var readReply: String?
   /// What sbd found for each draft's reply target.
   public var draftReplies = DraftReplyFacts()
   /// The `GroupContext.fingerprint` of the group context that the session last heard, from its launch or from a
@@ -310,9 +316,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var spawned: Set<String> = []
   /// The key of the end hint that the user dismissed last.
   public var endHintDismissed: String?
-  /// The main session's `UserPromptSubmit` events since the last `conversation-reset`, each of which starts a turn.
+  /// The Operator chat's finished task, from its last `task-done`. The user's next message, a
+  /// `conversation-reset`, and the user's `/clear` in the pane clear it. The box keeps `SessionFacts` small enough
+  /// for the server threads' stacks.
+  public var taskDone: Box<TaskDone>?
+  /// The main session's `UserPromptSubmit` events in its current conversation, each of which starts a turn. The
+  /// conversation started at the last `conversation-reset` or at the user's last `/clear` in the pane.
   public var turnsSinceReset = 0
-  /// When sbd last started a fresh conversation for the session, from its last `conversation-reset`.
+  /// When the session's current conversation started, from its last `conversation-reset` or the user's last `/clear`
+  /// in the pane.
   public var conversationStarted: Int64?
   /// The Claude session ids of the conversations that the session had before each `conversation-reset`.
   public var pastConversations: [String] = []
@@ -347,6 +359,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
+    let reply = mainReply(event)
     // Only an acknowledgment needs the snapshot. Startup replay applies every event, so most events skip it.
     let promptsBefore = acknowledgment == nil ? nil : openPrompts
     let snoozeBefore = snooze?.isActive(at: event.t) == true ? SnoozeTriggers(self) : nil
@@ -370,6 +383,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       threadAmbiguous = false
       if promptOnItsWaySince != nil { promptOnItsWaySince = event.t }
       transcriptPath = d["transcript_path"]?.string
+      if d["source"]?.string == "clear" {
+        turnsSinceReset = 0
+        conversationStarted = event.t
+      }
     case "running":
       live = true
     case "account-moved":
@@ -419,12 +436,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if !SlashCommand.isBuiltIn(prompt: d["text"]?.string ?? "") { promptOnItsWaySince = event.t }
     case "requeued", "rollout-turn-ended":
       promptOnItsWaySince = nil
-    case "UserPromptSubmit":
+    case "UserPromptSubmit" where !fromSubagent:
       promptOnItsWaySince = nil
       if userPrompt { prompts += 1 }
-      if !fromSubagent { turnsSinceReset += 1 }
+      turnsSinceReset += 1
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
+      // The user's prompt reopens the Operator chat's task. A prompt typed in the terminal records no `sent`. A
+      // message queued during the turn records its `sent` before that turn's `task-done`.
+      if userPrompt { taskDone = nil }
       startTurn(event.t)
       jobsEndedAt = nil
       runningTool = nil
@@ -466,14 +486,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
           openPermission = ToolCall(
             tool: Attention.notificationPromptTool, summary: d["message"]?.string ?? "a prompt", since: event.t)
         }
-      case "idle_prompt":
+      case "idle_prompt" where !fromSubagent:
         // Claude Code reports the idle prompt 60 s after a Stop. It sends none
         // after Escape.
         endTurn()
       default:
         break
       }
-    case "Stop":
+    // A subagent's Stop carries the subagent's text, and the main session's turn still runs.
+    case "Stop" where !fromSubagent:
       endTurn()
       jobsEndedAt = nil
       lastReply = d["last_assistant_message"]?.string
@@ -495,7 +516,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if openPermission?.tool == Attention.notificationPromptTool {
         openPermission = nil
       }
-    case "StopFailure", "idle", "Interrupt":
+    case "StopFailure" where !fromSubagent, "idle", "Interrupt":
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
@@ -520,7 +541,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       box = BoxFact(d).map(Box.init)
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
-      if let reply = d["lastReply"]?.string, reply != lastReply {
+      if let reply = d["lastReply"]?.string, !hasRead(reply) {
         lastReply = reply
         promptSinceReply = false
         userPromptSinceReply = nil
@@ -575,6 +596,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
+    applyLastAsk(event, reply: reply, turnEnded: turnWasRunning && !turnRunning, userPrompt: userPrompt)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
@@ -714,6 +736,9 @@ public struct Verdict: Equatable, Sendable {
   public var fromOperator = false
   /// True for the Needs you of a turn that a failed login stopped. An acknowledgment does not move it to Waiting.
   public var loginFailed = false
+  /// True for the Needs you of a claude that can't go on until the user fixes something outside the conversation: an
+  /// exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed login stopped.
+  public var claudeBlocked = false
   /// The verdicts of the rules that a reply which asks something leads, in the order of `Attention.holds`. Each adds
   /// a callout and its button to the reply's item.
   public var also: [Verdict] = []
@@ -721,13 +746,14 @@ public struct Verdict: Equatable, Sendable {
   /// gave. An acknowledgment matches them in place of the reason.
   public var holdKinds: [Hold.Kind]?
   /// Whether a running background job or subagent holds back the PR rule of this verdict or runs past its hold. Nil
-  /// when no job or subagent runs beside a rule that only sends.
+  /// when no job or subagent runs beside a rule that only sends or beside Ready to merge.
   public var busyHold: BusyHold?
 
   public static func == (a: Verdict, b: Verdict) -> Bool { a.state == b.state && a.reason == b.reason }
 }
 
-/// How a session's running background job or subagent holds back a PR rule whose only buttons send it a message.
+/// How a session's running background job or subagent holds back a PR rule whose only buttons send it a message, or
+/// Ready to merge, which the session may still push to.
 public enum BusyHold: Equatable, Sendable {
   /// The job or subagent leads, so the session is Waiting.
   case holds
@@ -797,7 +823,7 @@ public enum Attention {
     guard Triage.summarizes(session.kind), [.waiting, .readyForReview, .stale].contains(verdict.state) else {
       return verdict
     }
-    let count = Triage.unpostedDrafts(facts)
+    let count = Triage.unpostedDrafts(facts, verdict)
     guard count > 0 else { return verdict }
     let drafts = count == 1 ? "a drafted reply" : "\(count) drafted replies"
     var out = Verdict(state: .needsYou, reason: oneLine("post \(drafts); \(verdict.reason)", max: 200))
@@ -868,13 +894,16 @@ public enum Attention {
       return unreadVerdict(session, facts, unread, stateOf: stateOf, requestedMs: requestedMs)
     }
     let ask = askVerdict(facts.operatorItems)
-    // An ask outranks a card that doesn't block, which a conversation's Inbox would not show (Decision 55 in the
-    // notes repo's `plans/410-invisible-operator.md`).
-    if let card = facts.cards.first, ask == nil || facts.hasBlockingPrompt {
+    let launchRefusal = launchRefusalVerdict(session, facts)
+    let loginFailure = facts.turnRunning ? nil : loginFailureVerdict(facts)
+    // An ask and a blocked claude outrank a card that doesn't block, which a conversation's Inbox would not show
+    // (Decision 55 in the notes repo's `plans/410-invisible-operator.md`, and #647).
+    if let card = facts.cards.first,
+      facts.hasBlockingPrompt || (ask == nil && launchRefusal == nil && loginFailure == nil)
+    {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
-    if facts.exitedAtTrust { return trustExitVerdict }
-    if let v = codeModeRefusalVerdict(session, facts) { return v }
+    if let launchRefusal { return launchRefusal }
     if let v = openPromptVerdict(facts) { return v }
     if facts.threadAmbiguous {
       return Verdict(state: .needsYou, reason: "can't tell which Codex thread is this session's")
@@ -889,7 +918,7 @@ public enum Attention {
     }
     if let ask { return ask }
     // No wait, PR rule, or held wait may hide a turn that a failed login stopped.
-    if !facts.turnRunning, let v = loginFailureVerdict(facts) { return v }
+    if let loginFailure { return loginFailure }
     if let v = finishedPR(session, facts, now: now) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }
     var idle = idleRules(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
@@ -914,7 +943,12 @@ public enum Attention {
     _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?, requestedMs: Int64
   ) -> Verdict {
     holds(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs).lazy.compactMap(\.verdict).first
-      ?? replyVerdict(facts.lastReply ?? "")
+      ?? replyVerdict(facts.askReply ?? "")
+  }
+
+  /// Needs you for a claude that exited at the trust dialog or refused a resume for Code Mode.
+  static func launchRefusalVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
+    facts.exitedAtTrust ? trustExitVerdict : codeModeRefusalVerdict(session, facts)
   }
 
   /// Needs you with the reason when claude refused a resume that already had Code Mode on. A host session's claude
@@ -924,7 +958,7 @@ public enum Attention {
     let folder = (session.host == nil ? session.claudeConfigDir : nil) ?? ClaudeAccount.defaultFolder
     let reason = refusal.reason(account: ClaudeAccount(folder: folder))
     // The Inbox item shows only a short title of the reason above the last reply, so the summary carries all of it.
-    return Verdict(state: .needsYou, reason: reason, summary: reason + ".")
+    return Verdict(state: .needsYou, reason: reason, summary: reason + ".", claudeBlocked: true)
   }
 
   /// Working while the restore of a reclaimed session runs or waits for a slot, and Needs you once it failed. Nil
@@ -944,7 +978,8 @@ public enum Attention {
   }
 
   static let trustExitVerdict = Verdict(
-    state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again")
+    state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again",
+    claudeBlocked: true)
 
   /// Working, with the running tool or the turn's age.
   static func workingVerdict(_ facts: SessionFacts, now: Int64) -> Verdict {
@@ -1157,6 +1192,17 @@ extension SessionFacts {
       contextTokens = event.data["tokens"]?.int
     case "SessionStart" where ["clear", "compact"].contains(event.data["source"]?.string):
       contextTokens = nil
+      // The user's `/clear` in the pane starts an empty conversation, as a `conversation-reset` does.
+      if event.data["source"]?.string == "clear" { taskDone = nil }
+    // The new conversation starts empty and holds no task.
+    case ConversationReset.event:
+      contextTokens = nil
+      taskDone = nil
+    case TaskDone.event:
+      taskDone = TaskDone(event).map(Box.init)
+    // The user's message reopens the task.
+    case "sent" where event.data["by"]?.string == MessageAuthor.you.rawValue:
+      taskDone = nil
     // The child's own `linked` and `unlinked` events name its parent and no child.
     case "child", "linked":
       if let child = event.data["child"]?.string { spawned.insert(child) }

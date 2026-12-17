@@ -23,6 +23,9 @@ public struct MCPToolServer: Sendable {
   /// The tools that only the operator runs, which the Operator chat's server leaves out.
   static let operatorOnly: Set<String> = ["report", "approve"]
 
+  /// The tools that only the Operator chat runs, which every other server leaves out.
+  static let operatorChatOnly: Set<String> = ["finish_task"]
+
   static let byClaude = JSON.string(Author.claude.rawValue)
 
   /// The longest that `send_to_project` with `pending` waits, in seconds. An MCP
@@ -117,7 +120,7 @@ public struct MCPToolServer: Sendable {
   var tools: [Tool] {
     let kind = callerKind
     var hidden = scope == nil ? [] : MCPToolServer.unscopedOnly
-    if kind == .operatorChat { hidden.formUnion(MCPToolServer.operatorOnly) }
+    hidden.formUnion(kind == .operatorChat ? MCPToolServer.operatorOnly : MCPToolServer.operatorChatOnly)
     let manager = scope == nil && kind?.mayRequestMCPServers == true
     return MCPToolServer.allTools.filter {
       !hidden.contains($0.name) && (manager || !MCPToolServer.managerOnly.contains($0.name))
@@ -292,6 +295,10 @@ public struct MCPToolServer: Sendable {
       var request = pick(args, ["wait"])
       if let caller { request["caller"] = .string(caller) }
       return try client.call("wait-approve", request)
+    case "finish_task":
+      var request = pick(args, ["summary"])
+      if let caller { request["caller"] = .string(caller) }
+      return try client.call("finish-task", request)
     default:
       throw APIError("no tool \(name)")
     }

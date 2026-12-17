@@ -8,10 +8,11 @@ func stop(_ id: Int64, _ t: Int64, _ reply: String) -> Event {
 }
 
 func triageEvent(
-  _ stop: Int64, title: String = "Pick a database", options: [JSON] = [], seen: TriageSeen? = nil
+  _ stop: Int64, title: String = "Pick a database", summary: String = "It asks which one.", options: [JSON] = [],
+  seen: TriageSeen? = nil
 ) -> Event {
   var data: [String: JSON] = [
-    "stop": .number(Double(stop)), "title": .string(title), "kind": "decision", "summary": "It asks which one.",
+    "stop": .number(Double(stop)), "title": .string(title), "kind": "decision", "summary": .string(summary),
     "options": .array(options),
   ]
   if let seen { data["seen"] = try? JSON(encoding: seen) }
@@ -207,6 +208,15 @@ let proseQuestion = "I compared both.\n\nWhich database should I use, Postgres o
     let f = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(2, 1, "Wrote it. Want me to push?")])
     #expect(Attention.evaluate(session(), f, now: 5).state == .canContinue)
     #expect(item(f)?.kind == .approval)
+  }
+
+  /// A Stop whose message is only whitespace still asks for a summary, as `InboxAudit` expects.
+  @Test func aWhitespaceReplyNeedsASummary() {
+    let f = facts([
+      event("UserPromptSubmit", 0, ["prompt": "go"]),
+      Event(id: 2, session: "s1", t: 1, kind: "Stop", data: ["last_assistant_message": " \n"]),
+    ])
+    #expect(Triage.needsSummary(f, Attention.evaluate(session(), f, now: 5)))
   }
 
   @Test func aTurnInTheInboxNeedsASummaryWhateverDecidesItsState() {

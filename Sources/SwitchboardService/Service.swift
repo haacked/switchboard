@@ -60,6 +60,17 @@ public final class Service {
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
     var hasMessageOnItsWay: Bool { !pending.isEmpty || inFlight != nil }
+    /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
+    /// drops it.
+    var clearRequest: ConversationMark?
+    /// Whether the store refused the session's latest prompt, so the log does not hold the start of its turn. A
+    /// restart of sbd drops it.
+    var promptUnstored = false
+    /// The session's conversation now.
+    var conversationMark: ConversationMark {
+      ConversationMark(
+        conversation: session.claudeSessionId, started: facts.conversationStarted, turns: facts.turnsSinceReset)
+    }
     /// The text of the last message that a draft in claude's prompt box
     /// held. The log names each held message once.
     var heldText: String?
@@ -170,8 +181,33 @@ public final class Service {
     return e.resumeLaunch ?? .pending
   }
 
+  /// Launches the stopped claude of the session `id` when `relaunchTrigger` names a trigger. The tick calls it and
+  /// answers no request, whatever trigger the launch has. So a fresh conversation that the user asked for and the
+  /// store can't keep is dropped before the launch, which would otherwise throw for a user's trigger on every tick.
+  /// It runs on the state queue.
+  func relaunchIfDue(_ id: String, now: Int64) {
+    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
+    applyRequestedResetOrDrop(id)
+    try? launch(id, prompt: nil, trigger: trigger)
+  }
+
   /// How long a message counts as in flight without its UserPromptSubmit.
   static let inFlightMs: Int64 = 10_000
+
+  /// A session's conversation at one moment: its Claude session id, when sbd last saw it start fresh, and its turns
+  /// since.
+  struct ConversationMark: Equatable {
+    var conversation: String
+    var started: Int64?
+    var turns: Int
+
+    /// Whether `later` is this conversation with no turn started since. A `/clear` or a `/resume` in the pane gives
+    /// another conversation.
+    func stillHolds(at later: ConversationMark) -> Bool {
+      conversation == later.conversation && started == later.started && later.turns <= turns
+    }
+  }
+
   /// A message that sbd pasted or launched claude with, which claude has not confirmed.
   struct InFlight: Equatable {
     /// When sbd started the paste or the launch. A paste's callback finds its own message by it.
@@ -555,7 +591,7 @@ public final class Service {
   static let actsOnProcesses: Set<String> = [
     "send", "send-group", "stop", "pause", "resume", "open", "terminals", "shell", "resolve-wait", "answer",
     "account-move",
-    "dependency-resolved", "live-next",
+    "dependency-resolved", "live-next", "operator-clear",
   ]
   static let launches: Set<String> = [
     "send", "resume", "open", "resolve-wait", "answer", "dependency-resolved", "live-next",
@@ -991,6 +1027,12 @@ public final class Service {
       return try operatorReport(args)
     case "operator-reports":
       return try operatorReports(args)
+    case "operator-clear":
+      return try operatorClear(args)
+    case "operator-tasks":
+      return try operatorTasks(args)
+    case "finish-task":
+      return try finishTask(args)
     case "manager-pin":
       return try managerPin(args)
     case "manager-hint":
@@ -1246,6 +1288,7 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
+      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -1267,6 +1310,9 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
+      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat {
+        endTaskAfterTurn(id, promptID: event.data["prompt_id"]?.string)
+      }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:
@@ -1896,6 +1942,7 @@ public final class Service {
       moveToGroupAccount(id)
       trustOwnFolder(id)
     }
+    applyRequestedResetOrDrop(id)
     var session = entries[id]!.session
     let adapter = self.adapter(for: session)
     let resume = try hasTranscript(session)
@@ -2150,7 +2197,7 @@ public final class Service {
     {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
       _ = try requireStartable(id)
-      let sent = try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
+      let sent = try recordLaunchSent(id, text, by: by, from: from, extra: extra, trigger: trigger)
       try startClaude(id, prompt: text, sent: sent, trigger: trigger)
       if runHere { armSkillBypass(id, text) }
       return SentMessage(delivery: .resumed, sent: sent)
@@ -2166,6 +2213,18 @@ public final class Service {
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
       return SentMessage(delivery: .queued, sent: sent)
     }
+  }
+
+  /// Stores the `sent` event of a message that launches claude with it. A pending clear takes effect first, because
+  /// `resumeMark` names the conversation that the prompt goes to. When the store can't keep the fresh conversation, a
+  /// message of the user's own request throws and stores no event. A message that sbd sends on its own answers no
+  /// request, so it drops the clear and goes to the current conversation. It runs on the state queue.
+  func recordLaunchSent(
+    _ id: String, _ text: String, by: MessageAuthor, from: String?, extra: [String: JSON] = [:],
+    trigger: LaunchTrigger
+  ) throws -> Event {
+    if trigger.userCaused { try applyRequestedResetBeforeLaunch(id) } else { applyRequestedResetOrDrop(id) }
+    return try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
   }
 
   /// The conversation and the transcript's size before a launch with a prompt. `chat-log` uses them to find a loop
@@ -3277,14 +3336,52 @@ public final class Service {
   /// own process group, as a background Bash job does. An agent's own helper is no job.
   func backgroundJobs(_ pid: Int, in processes: ProcessTable) -> Int {
     processes.children(of: pid).filter { kid in
-      kid.pgid == kid.pid
-        && !Self.agentHelpers.contains { Self.runs(processes.command(of: kid.pid) ?? "", program: $0) }
+      kid.pgid == kid.pid && !Self.isAgentHelper(processes.command(of: kid.pid) ?? "")
     }.count
   }
 
-  /// The programs that an agent starts in their own process groups for its whole life. Codex runs
-  /// codex-code-mode-host.
-  static let agentHelpers = ["codex-code-mode-host"]
+  /// Whether the command is a helper that an agent starts in its own process group for its whole life. Codex runs
+  /// codex-code-mode-host. Claude Code has `sh` run `git fsmonitor--daemon run` under `claudeWatchdog`. The words
+  /// after the watchdog must be a program named git, then only options that Claude Code passes to git, then
+  /// `fsmonitor--daemon run`. A command joins its arguments with spaces. A word that the rule cannot place therefore
+  /// makes the command a job, because it could be another git command's argument. A command with a byte outside
+  /// ASCII is a job too, because Swift joins a combining mark to the space or `=` before it, which git reads alone.
+  static func isAgentHelper(_ command: String) -> Bool {
+    if runs(command, program: "codex-code-mode-host") { return true }
+    guard command.utf8.allSatisfy({ $0 < 0x80 }) else { return false }
+    let head = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+    guard head.count == 3, (head[0] as NSString).lastPathComponent == "sh", head[1] == "-c",
+      head[2].hasPrefix(claudeWatchdog)
+    else { return false }
+    let words = head[2].dropFirst(claudeWatchdog.count).split(separator: " ", omittingEmptySubsequences: false)
+    guard let program = words.first, (program as NSString).lastPathComponent == "git",
+      words.count >= 3, words.suffix(2) == ["fsmonitor--daemon", "run"]
+    else { return false }
+    var options = words.dropFirst().dropLast(2)
+    while let option = options.popFirst() {
+      if option == "--literal-pathspecs" { continue }
+      guard option == "-c" else { return false }
+      if options.starts(with: claudeAlternateRefsCommand) {
+        options = options.dropFirst(claudeAlternateRefsCommand.count)
+      } else {
+        // Git rejects an option whose name, the text before the first `=`, is empty.
+        guard let pair = options.popFirst(), let equals = pair.firstIndex(of: "="), equals != pair.startIndex
+        else { return false }
+      }
+    }
+    return true
+  }
+
+  /// The `sh -c` script that Claude Code wraps around its git fsmonitor daemon, and the `sh` that names the script.
+  /// The script ends the daemon's process group when claude closes the script's stdin. The daemon therefore lives as
+  /// long as claude.
+  static let claudeWatchdog =
+    #"exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh "#
+
+  /// The one `-c` value with spaces that Claude Code passes to git, as the words of the command.
+  static let claudeAlternateRefsCommand =
+    #"core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f"#
+    .split(separator: " ")
 
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
@@ -3350,9 +3447,7 @@ public final class Service {
           if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
           // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
           entries[id]?.startedFromQueue = false
-          if let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) {
-            try? launch(id, prompt: nil, trigger: trigger)
-          }
+          relaunchIfDue(id, now: now)
         case .starting:
           entries[id]?.unreportedSince = nil
         case .unknown:
@@ -3375,6 +3470,7 @@ public final class Service {
       }
       armTopupMerges()
       rotateOperatorIfDue(now: now)
+      clearOperatorChatIfDue(now: now)
       deferDueQuestions(now: now)
       expireGroupMessages(now: now)
       expireScriptProposals(now: now)
@@ -3490,6 +3586,7 @@ public final class Service {
     let shown = Triage.itemAndDecisions(facts, verdict, kind: s.kind)
     out.triage = shown.item
     out.decisions = shown.decisions
+    if shown.claudeBlocked { out.claudeBlocked = true }
     if out.triage != nil {
       let details = Triage.details(for: out)
       out.triage?.details = details

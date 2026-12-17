@@ -94,6 +94,9 @@ extension Service {
     }
     // A prompt that the dead pane's launch never delivered goes ahead of this launch's prompt.
     settleExitedLaunch(id)
+    // A launch that the user's own request makes fails when the store can't keep the fresh conversation that the
+    // user asked for. Any other launch reaches `startClaude`, which drops the request instead.
+    if trigger.userCaused, claudeState(id) == .stopped { try applyRequestedResetBeforeLaunch(id) }
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) {
       // Queued messages arrive as pastes after SessionStart, so a launch prompt would go ahead of them.

@@ -42,9 +42,9 @@ extension Attention {
   public static func awaitsFolderCheck(kind: SessionKind, _ facts: SessionFacts, now: Int64) -> Bool {
     guard kind == .work, facts.pr == nil, facts.prNumbers.isEmpty, !facts.turnRunning, facts.prompts > 0,
       facts.snooze == nil, !facts.subagentsRunning(now: now), !facts.jobsRunning(now: now),
-      case .other = classify(facts.lastReply ?? ""), let ack = facts.acknowledgment
+      case .other = classify(facts.askReply ?? ""), let ack = facts.acknowledgment
     else { return false }
-    return ack.covers(replyVerdict(facts.lastReply ?? ""), facts)
+    return ack.covers(replyVerdict(facts.askReply ?? ""), facts)
   }
 
   /// The rules for an open PR of a session whose turn has ended: a merged

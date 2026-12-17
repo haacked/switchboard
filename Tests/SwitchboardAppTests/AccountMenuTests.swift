@@ -398,4 +398,94 @@ final class OpLog: Sendable {
 
     #expect(model.activeAccountChoices.map(\.folder) == ["/a", "/b"])
   }
+
+  /// A sheet does not block the menu bar, so the menu commands that open a sheet check `presentingSheet`.
+  @Test(arguments: [true, false])
+  func theAccountSwitchSheetCountsAsASheet(switches: Bool) throws {
+    let model = offlineModel()
+    try #require(!model.presentingSheet)
+
+    model.switchingAccount = AccountSwitch(folder: "/a", plan: plan, switches: switches)
+    #expect(model.presentingSheet)
+
+    model.switchingAccount = nil
+    #expect(!model.presentingSheet)
+  }
+}
+
+@Suite struct AccountSwitchStays {
+  static let project =
+    "its project api runs its sessions under the account alpha. Move it out of the project, or change the project's account with sb project account"
+  static let running = "its claude is running. Stop it first"
+
+  func change(_ blocked: [(String, String)]) -> AccountSwitch {
+    let plan = AccountMove(
+      account: "/b", moved: ["s1"],
+      blocked: blocked.enumerated().map {
+        AccountMove.Blocked(session: "x\($0.offset)", name: $0.element.0, reason: $0.element.1)
+      })
+    return AccountSwitch(folder: "/b", plan: plan, switches: true)
+  }
+
+  @Test func sessionsWithTheSameReasonShareOneGroup() {
+    let stays = change((1...40).map { ("s\($0)", Self.project) }).stays
+
+    #expect(stays.count == 1)
+    #expect(stays.first?.reason == Self.project)
+    #expect(stays.first?.names == (1...40).map { "s\($0)" })
+  }
+
+  @Test func eachReasonGetsItsOwnGroupInTheOrderThePlanFirstGivesIt() {
+    let stays = change([("a", Self.running), ("b", Self.project), ("c", Self.running), ("d", Self.project)]).stays
+
+    #expect(
+      stays == [
+        AccountSwitch.StayGroup(reason: Self.running, names: ["a", "c"]),
+        AccountSwitch.StayGroup(reason: Self.project, names: ["b", "d"]),
+      ])
+  }
+
+  @Test func sessionsOfDifferentProjectsFallInSeparateGroups() {
+    let other = Self.project.replacingOccurrences(of: "project api", with: "project web")
+    let stays = change([("a", Self.project), ("b", other)]).stays
+
+    #expect(stays.map(\.names) == [["a"], ["b"]])
+  }
+
+  @Test func aPlanWithNoSessionsThatStayHasNoGroups() {
+    #expect(change([]).stays.isEmpty)
+  }
+
+  @Test func theTitleSaysWhetherTheChangeSwitches() {
+    let switching = change([])
+    let name = switching.name
+    #expect(switching.title == "Switch to \(name)?")
+    #expect(
+      AccountSwitch(folder: "/b", plan: AccountMove(account: "/b"), switches: false).title
+        == "Move sessions to \(name)?")
+  }
+
+  @Test func aGroupOfOneNamesTheSessionBeforeItsReason() {
+    #expect(
+      AccountSwitch.StayGroup(reason: Self.running, names: ["api-fix"]).summary
+        == "api-fix: its claude is running. Stop it first.")
+  }
+
+  @Test func aLargerGroupCountsItsSessionsBeforeTheReason() {
+    #expect(
+      AccountSwitch.StayGroup(reason: Self.running, names: ["a", "b", "c"]).summary
+        == "3 sessions: its claude is running. Stop it first.")
+  }
+
+  @Test func theReasonKeepsItsCaseAndGetsOnePeriod() {
+    #expect(
+      AccountSwitch.StayGroup(reason: "work is a Codex account", names: ["a"]).summary
+        == "a: work is a Codex account.")
+    #expect(AccountSwitch.StayGroup(reason: "Done.", names: ["a"]).summary == "a: Done.")
+  }
+
+  @Test func aChangeMovesOnlyWhenThePlanMovesASession() {
+    #expect(change([]).moves)
+    #expect(!AccountSwitch(folder: "/b", plan: AccountMove(account: "/b"), switches: true).moves)
+  }
 }

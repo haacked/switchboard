@@ -54,7 +54,9 @@ private func session(_ id: String, named name: String) -> SessionSummary {
 
       CopyLinkMenuItem.copy(session("seb4ec", named: "fix-cache"), to: board)
 
+      // The link stays Markdown source, with no rich text that would turn it into a hyperlink.
       #expect(board.string(forType: .html) == nil)
+      #expect(board.data(forType: .rtf) == nil)
     }
   }
 }

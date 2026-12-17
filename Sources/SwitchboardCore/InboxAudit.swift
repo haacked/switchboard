@@ -90,15 +90,15 @@ public enum InboxAudit {
     if !inInboxState {
       out.append(Finding(.itemState, "has the item \"\(item.title)\" while its state is \(s.state.title)"))
     }
-    if item.source == .rule {
+    // Only a kind whose Inbox shows every item gets the reply in a rule item or the reply's own item.
+    if item.source == .rule, s.kind.inboxItems == .all {
       // A prompt answered the reply, so the rule's item leaves it out.
       if !(s.lastReply ?? "").isEmpty, s.replyAnswered != true,
         normalized(item.summary).hasPrefix(normalized(item.title))
       {
         out.append(Finding(.summaryRepeatsTitle, "the summary of \"\(item.title)\" says nothing about its last reply"))
       }
-      // Only a kind whose Inbox shows every item gets the reply's item.
-      if s.kind.inboxItems == .all, s.replyAnswered != true, s.pause == nil, s.removal?.state != .failed,
+      if s.replyAnswered != true, s.pause == nil, s.removal?.state != .failed,
         let ask = Triage.replyAsk(s.lastReply ?? "")
       {
         out.append(Finding(.mixedButtons, "\"\(item.title)\" leads while the session asks \"\(ask)\""))

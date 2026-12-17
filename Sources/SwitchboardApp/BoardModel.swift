@@ -179,7 +179,7 @@ final class BoardModel: ObservableObject {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
       || loopEditor != nil
-      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil
+      || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
     newSession = NewSessionRequest(group: group, parent: parent)
@@ -2428,4 +2428,34 @@ struct AccountSwitch: Identifiable {
   var switches: Bool
   var id: String { folder }
   var name: String { Account.name(ofFolder: folder) }
+  var title: String { switches ? "Switch to \(name)?" : "Move sessions to \(name)?" }
+  /// Whether confirming can move sessions.
+  var moves: Bool { !plan.moved.isEmpty }
+
+  /// The names of the sessions that stay on their account for one reason.
+  struct StayGroup: Identifiable, Equatable {
+    var reason: String
+    var names: [String]
+    var id: String { reason }
+    /// The session's name, or the count of sessions, then the reason. sbd writes a reason as a clause that can start
+    /// with a lowercase word or an identifier. The reason follows a colon and keeps its case.
+    var summary: String {
+      let label = names.count == 1 ? names[0] : "\(names.count) sessions"
+      return "\(label): \(Wait.sentence(reason))"
+    }
+  }
+
+  /// The sessions that stay on their account, one group for each reason, in the order that the plan first gives
+  /// each reason. A reason names its project and account, so sessions of different projects fall in separate groups.
+  var stays: [StayGroup] {
+    var groups: [StayGroup] = []
+    for blocked in plan.blocked {
+      if let i = groups.firstIndex(where: { $0.reason == blocked.reason }) {
+        groups[i].names.append(blocked.name)
+      } else {
+        groups.append(StayGroup(reason: blocked.reason, names: [blocked.name]))
+      }
+    }
+    return groups
+  }
 }

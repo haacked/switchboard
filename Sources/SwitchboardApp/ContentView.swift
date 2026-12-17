@@ -291,21 +291,8 @@ struct Sidebar: View {
       return .handled
     }
     .takesListFocus(.sidebar, $focused, model: model)
-    .confirmationDialog(
-      accountSwitchTitle, isPresented: model.isPresent(\.switchingAccount), presenting: model.switchingAccount
-    ) { change in
-      if change.switches {
-        Button("New Sessions Only") { model.confirmAccountSwitch(change, move: false) }
-      }
-      if !change.plan.moved.isEmpty {
-        let n = change.plan.moved.count
-        let s = n == 1 ? "" : "s"
-        Button(change.switches ? "Also Move \(n) Existing Session\(s)" : "Move \(n) Session\(s)") {
-          model.confirmAccountSwitch(change, move: true)
-        }
-      }
-    } message: { change in
-      Text(accountSwitchMessage(change))
+    .sheet(item: $model.switchingAccount) {
+      AccountSwitchSheet(change: $0).environmentObject(model)
     }
     .confirmationDialog(
       model.confirmingAccountMove?.title ?? "", isPresented: model.isPresent(\.confirmingAccountMove),
@@ -352,21 +339,6 @@ struct Sidebar: View {
         RemovalStatusView()
       }
     }
-  }
-
-  private var accountSwitchTitle: String {
-    guard let change = model.switchingAccount else { return "Switch accounts?" }
-    return change.switches ? "Switch to \(change.name)?" : "Move sessions to \(change.name)?"
-  }
-
-  private func accountSwitchMessage(_ change: AccountSwitch) -> String {
-    var lines = change.switches ? ["New sessions use \(change.name) either way."] : []
-    if !change.plan.moved.isEmpty { lines.append(AccountMove.consequences) }
-    let blocked = change.plan.blocked
-    if !blocked.isEmpty {
-      lines.append("Stays on its account: " + blocked.map { "\($0.name) (\($0.reason))" }.joined(separator: "; ") + ".")
-    }
-    return lines.joined(separator: "\n\n")
   }
 
   private func expanded(_ state: AttentionState) -> Binding<Bool> {

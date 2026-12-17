@@ -652,6 +652,22 @@ private final class ReadCounter: ForwardingMachine, @unchecked Sendable {
     #expect(r.follow(earlier)?.tail.lastReply == "Later")
   }
 
+  /// A blank reply is no reply, so the read keeps looking back for the reply before it, in a whole read and in a
+  /// read of the lines that the rollout gained.
+  @Test(arguments: ["", " ", " \n"])
+  func aBlankReplyIsSkipped(_ blank: String) throws {
+    let r = try rollout(newForm)
+    let earlier = try #require(r.follow(nil))
+    try append(
+      [
+        eventMsg(["type": "task_complete", "last_agent_message": "Tests failed."], at: "2026-12-02T10:00:20.000Z"),
+        eventMsg(["type": "task_complete", "last_agent_message": .string(blank)], at: "2026-12-02T10:00:21.000Z"),
+      ], to: r)
+
+    #expect(r.follow(earlier)?.tail.lastReply == "Tests failed.")
+    #expect(r.tail().lastReply == "Tests failed.")
+  }
+
   /// A line that Codex had only begun at the earlier read is read whole at the next one.
   @Test func aLineUnfinishedAtTheEarlierReadIsReadWhenItEnds() throws {
     let r = try rollout(newForm)

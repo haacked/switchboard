@@ -16,6 +16,8 @@ enum MCPToolServerTests {
   static let unscopedOnly: Set<String> = ["add_project", "remove_project", "suggest_projects"]
   /// The tools that only a Manager conversation's server lists.
   static let managerOnly: Set<String> = ["request_mcp_server"]
+  /// The tools that only the Operator chat's server lists. `allTools` leaves them out.
+  static let operatorChatOnly: Set<String> = ["finish_task"]
   static let hourMs: Int64 = 3600 * 1000
 
   /// Flags holds `member`. Billing holds `outside`. `loose` is in no group.
