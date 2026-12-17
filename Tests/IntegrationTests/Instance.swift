@@ -1669,6 +1669,29 @@ extension Instance {
     return try runCommand("\(boxSB)/bin/sb", args, env: env, input: stdin, timeout: 60, cwd: boxHome)
   }
 
+  /// Runs the box's `~/.sb/bin/sb` in a new pane of the session's Claude tmux session on the box, so it runs below
+  /// that session's panes as a command of its claude does, and returns its exit status and both streams. The pane
+  /// gets the environment of `boxSb` and no other.
+  func boxSbInPane(_ id: String, _ args: [String], env extra: [String: String] = [:]) throws -> CommandResult {
+    let out = "\(boxHome)/pane-\(UUID().uuidString)"
+    let env = ["HOME": boxHome, "SB_HOME": boxSB, "PATH": "/usr/local/bin:/usr/bin:/bin"].merging(extra) { $1 }
+    let command =
+      (["/usr/bin/env", "-i"] + env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+      + ["\(boxSB)/bin/sb"] + args).map(shellQuote).joined(separator: " ")
+    let script =
+      "cd \(shellQuote(boxHome)) && \(command) >\(shellQuote(out + ".out")) 2>\(shellQuote(out + ".err")); "
+      + "echo $? >\(shellQuote(out + ".tmp")) && mv \(shellQuote(out + ".tmp")) \(shellQuote(out + ".status"))"
+    let split = try boxTmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=\(id)-claude:", script)
+    guard split.status == 0 else { throw TestError(description: "tmux split-window on the box: \(split.stderr)") }
+    defer { _ = try? boxTmux("kill-pane", "-t", split.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    try waitFor("sb in a pane of \(id) on the box", timeout: 60) {
+      FileManager.default.fileExists(atPath: out + ".status")
+    }
+    let read = { (suffix: String) in (try? String(contentsOfFile: out + suffix, encoding: .utf8)) ?? "" }
+    let status = try #require(Int32(read(".status").trimmingCharacters(in: .whitespacesAndNewlines)))
+    return CommandResult(status: status, stdout: read(".out"), stderr: read(".err"))
+  }
+
   /// Spools a probe for the session through the box's shim.
   func spoolProbe(_ marker: String, session: String) throws {
     let r = try runBoxShim(session: session, payload: Instance.probePayload(marker))

@@ -45,7 +45,7 @@ extension Service {
     let folder = (socket as NSString).deletingLastPathComponent
     let hostHome = HostCLI.resolvedPath(folder) ?? folder
     try runner.run(
-      host: host, profile: profile, argv: request.argv,
+      host: host, client: HostCLIClient(site: key, place: request.place), profile: profile, argv: request.argv,
       environment: HostCLI.environment(
         hostHome: hostHome, host: host, cwd: request.cwd, session: request.session, claudecode: request.claudecode,
         promptsFolder: prompts),

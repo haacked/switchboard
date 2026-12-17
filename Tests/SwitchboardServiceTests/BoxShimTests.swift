@@ -599,7 +599,7 @@ private let noStdin: [[String]] = [
       #expect(Set(request.object?.keys.map { $0 } ?? []) == ["op", "args"])
       #expect(request["op"] == "cli")
       let keys = Set(request["args"]?.object?.keys.map { $0 } ?? [])
-      #expect(keys.isSubset(of: ["argv", "cwd", "session", "claudecode", "stdin"]), "\(keys)")
+      #expect(keys.isSubset(of: ["argv", "cwd", "session", "claudecode", "stdin", "place"]), "\(keys)")
       #expect(request["args"]?["argv"] == .array(argv.map(JSON.string)))
       #expect(request["args"]?["cwd"]?.string.map(real) == real(b.work))
       #expect(request["args"]?["session"] == "s1a2b3")
@@ -621,6 +621,28 @@ private let noStdin: [[String]] = [
 
       #expect(request["args"]?["session"] == nil)
       #expect(request["args"]?["claudecode"] == nil)
+    }
+  }
+
+  /// Until sbd answers, a child of the shim carries the mark of the request's place in its argv, which is how sbd
+  /// finds the shim's session on the host. The child ends with the shim.
+  @Test(.timeLimit(.minutes(1)))
+  func untilTheAnswerAChildOfTheShimCarriesTheMarkOfTheRequestsPlace() throws {
+    try withBench { b in
+      let run = try b.cli(["ls"], env: ["SB_SESSION_ID": "s1"])
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let request = try b.request(fd)
+      let place = try #require(request["args"]?["place"]?.string)
+      let carriers = { HostPlacement.carriers(of: place, in: ProcessTable.readLocal()) }
+
+      let held = carriers()
+      try b.answer(fd, cliAnswer(status: 0))
+      _ = try #require(run.wait(5))
+
+      #expect(HostPlacement.isPlace(place), "\(place)")
+      #expect(held.map(\.ppid) == [Int(run.process.processIdentifier)], "\(held)")
+      #expect(carriers().isEmpty)
     }
   }
 

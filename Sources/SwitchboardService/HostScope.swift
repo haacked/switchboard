@@ -57,8 +57,9 @@ enum HostScope {
     "events": Rule(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"], refLists: ["sessions"]
     ),
-    // No `images`, so the path that reads image files never runs.
-    "send": Rule(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    // No `images`, so the path that reads image files never runs. `sb` inside Claude sends `insideClaude`, which
+    // `attributed` sets on every host's request anyway.
+    "send": Rule(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
     "summary-set": Rule(keys: ["session", "card"], refs: ["session"]),
     // From a host, the op refuses every group but the one of the session that `session` names.
     "group-show": Rule(keys: ["session", "group"], refs: ["session"]),

@@ -872,7 +872,7 @@ private func ids(_ answer: Response) -> [String] {
   @Test(
     .timeLimit(.minutes(2)),
     arguments: [
-      ("send", ["session": "m1", "text": "hello", "from": "m2"]), ("events", ["sessions": ["m1", "m2"]]),
+      ("events", ["sessions": ["m1", "m2"]]),
       ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
     ] as [(String, [String: JSON])])
   func anOpWhoseOtherSessionLeftTheHostAfterTheCheckFailsAndChangesNothing(op: String, args: [String: JSON]) throws {
@@ -890,6 +890,102 @@ private func ids(_ answer: Response) -> [String] {
       #expect(answer.error?.contains("that session is not on mini") == true, "\(answer.error ?? "")")
       #expect(try service.logged() == before)
       #expect(service.queue.sync { service.entries["m1"]!.session.waits ?? [] }.isEmpty)
+    }
+  }
+
+  /// A request on a host's socket names its sender only through a `cli` run that sbd started and placed. Any other
+  /// client, such as a process on the host that writes to the forward, runs as no session, so the `caller` and
+  /// `from` that it names are dropped.
+  @Test(.timeLimit(.minutes(1)))
+  func aClientOnAHostsSocketThatIsNoCliRunRunsAsNoSession() throws {
+    try withSessions { service in
+      let origin = RequestOrigin.remote(.host("mini"))
+      let me = Caller.client(pid: Int(getpid()), auditToken: try ownAuditToken())
+      let named = Request(op: "send", args: ["session": "m1", "text": "hi", "from": "m1", "caller": "m1"])
+
+      #expect(try service.sender(of: "send", origin: origin, caller: me) == .unverified)
+      #expect(try service.sender(of: "send", origin: origin, caller: .inProcess) == .unverified)
+      let attributed = try service.attributed(named, by: .unverified)
+      #expect(attributed.args["from"] == nil)
+      #expect(attributed.args["caller"] == nil)
+      #expect(attributed.args["insideClaude"] == true)
+    }
+  }
+
+  /// A `cli` run counts only on its own site's socket, and only while the token from the connect names a live
+  /// process, so a client with the pid of a run elsewhere or a reused pid runs as no session.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunCountsOnlyOnItsSiteAndWithALiveToken() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let live = try ownAuditToken()
+      var dead = live
+      dead.val.7 &+= 1
+      let placedIn = { (site: SiteKey) -> HostCLIClient in
+        let client = HostCLIClient(site: site, place: "0123456789abcdef0123456789abcdef")
+        _ = client.session { _ in "m1" }
+        return client
+      }
+      let sender = { (client: HostCLIClient, token: audit_token_t) -> Sender in
+        service.hostCLIRunner.register(client, pid: pid)
+        defer { service.hostCLIRunner.unregister(pid: pid) }
+        return service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
+      }
+
+      #expect(sender(placedIn(.host("mini")), live) == .session("m1"))
+      #expect(sender(placedIn(.host("other")), live) == .unverified)
+      #expect(sender(placedIn(.host("mini")), dead) == .unverified)
+    }
+  }
+
+  /// sbd places a `cli` run from its own read of the site, among the site's own sessions only. A pane named after
+  /// a session on another site places nothing, and a run whose read fails runs as no session.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunIsPlacedFromTheSitesReadAmongTheSitesOwnSessions() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let place = "0123456789abcdef0123456789abcdef"
+      let readWithPane = { (pane: String) -> Service.Snapshot in
+        var read = Service.Snapshot()
+        read.processes = ProcessTable.parse(
+          [
+            "1 0 1 /sbin/init", "50 1 50 tmux -S /home/u/.sb/tmux.sock new-session", "100 50 100 -bash",
+            "300 100 300 python3 /home/u/.sb/bin/sb-shim cli send",
+            "301 300 300 /bin/sh -c read line \(HostPlacement.mark(of: place))",
+          ].joined(separator: "\n"))
+        read.panes = [pane: PaneRow(pid: 100, dead: false, clients: 0, server: 50)]
+        return read
+      }
+      let sender = { (readSite: @escaping (SiteKey) throws -> Service.Snapshot) -> Sender in
+        service.hostCLIRunner.register(HostCLIClient(site: .host("mini"), place: place), pid: pid)
+        defer { service.hostCLIRunner.unregister(pid: pid) }
+        return service.hostSender(.host("mini"), me, readSite: readSite)
+      }
+
+      #expect(sender({ _ in readWithPane("m1-claude") }) == .session("m1"))
+      #expect(sender({ _ in readWithPane("o1-claude") }) == .unverified)
+      #expect(sender({ _ in readWithPane("l1-claude") }) == .unverified)
+      #expect(sender({ _ in throw APIError("the host didn't answer") }) == .unverified)
+    }
+  }
+
+  /// A host's request of an op in `unplacedOps` runs as no session, even from a placed run.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnplacedOpFromAPlacedRunRunsAsNoSession() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let origin = RequestOrigin.remote(.host("mini"))
+      let client = HostCLIClient(site: .host("mini"), place: "0123456789abcdef0123456789abcdef")
+      _ = client.session { _ in "m1" }
+      service.hostCLIRunner.register(client, pid: pid)
+      defer { service.hostCLIRunner.unregister(pid: pid) }
+
+      for op in ["ls", "get", "events"] {
+        #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
+      }
+      #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
     }
   }
 

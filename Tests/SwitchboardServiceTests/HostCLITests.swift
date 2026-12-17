@@ -89,6 +89,10 @@ private func refusedShape(_ name: String) -> JSON {
   case "stdin that is not base64": return cliArgs(["stdin": "not base64!"])
   case "stdin that is a number": return cliArgs(["stdin": 1])
   case "stdin of 16 MiB and 1 byte": return cliArgs(["stdin": base64(Data(count: 16 * mib + 1))])
+  case "a place of 31 hex digits": return cliArgs(["place": .string(String(repeating: "a", count: 31))])
+  case "a place in uppercase": return cliArgs(["place": .string(String(repeating: "A", count: 32))])
+  case "a place with a space": return cliArgs(["place": .string(String(repeating: "a", count: 31) + " ")])
+  case "a place that is a number": return cliArgs(["place": 1])
   default: fatalError("no shape \(name)")
   }
 }
@@ -105,7 +109,8 @@ private let refusedShapes = [
   "a session that is a number", "a claudecode with a newline", "a claudecode of 17 bytes",
   "a claudecode of 18 bytes in nine characters", "a claudecode with an escape", "a claudecode with a tab",
   "a claudecode with DEL", "a claudecode with a NUL", "a claudecode that is a number", "stdin that is not base64",
-  "stdin that is a number", "stdin of 16 MiB and 1 byte",
+  "stdin that is a number", "stdin of 16 MiB and 1 byte", "a place of 31 hex digits", "a place in uppercase",
+  "a place with a space", "a place that is a number",
 ]
 
 /// Each shape at a limit that `HostCLIRequest.parse` takes, by name.
@@ -134,14 +139,17 @@ private let takenShapes = [
   @Test func aRequestWithEveryFieldParsesToThoseFields() throws {
     let stdin = Data([0xFF, 0x00, 0x7B, 0x0A])
 
+    let place = "0123456789abcdef0123456789abcdef"
+
     let request = try HostCLIRequest.parse(
-      cliArgs(["session": "s1a2b3", "claudecode": "1", "stdin": base64(stdin)]))
+      cliArgs(["session": "s1a2b3", "claudecode": "1", "stdin": base64(stdin), "place": .string(place)]))
 
     #expect(request.argv == ["ls", "--json"])
     #expect(request.cwd == "/home/u/worktrees/x")
     #expect(request.session == "s1a2b3")
     #expect(request.claudecode == "1")
     #expect(request.stdin == stdin)
+    #expect(request.place == place)
   }
 
   /// A box's shim forwards a set `CLAUDECODE` even when it is empty, and an empty one stays set.
@@ -157,6 +165,7 @@ private let takenShapes = [
     #expect(request.session == nil)
     #expect(request.claudecode == nil)
     #expect(request.stdin.isEmpty)
+    #expect(request.place == nil)
   }
 
   /// argv reaches `execve` as words, so a word that a shell would read stays one word, as sent.
@@ -454,7 +463,8 @@ extension HostCLIRunner {
     cancelled: @escaping () -> Bool = { false }
   ) throws -> HostCLIOutput {
     try run(
-      host: host, profile: allowAll, argv: [mode] + args, environment: ["PATH": "/usr/bin:/bin"], cwd: cwd,
+      host: host, client: HostCLIClient(site: .host(host), place: nil), profile: allowAll, argv: [mode] + args,
+      environment: ["PATH": "/usr/bin:/bin"], cwd: cwd,
       stdin: stdin, cancelled: cancelled
     ) { $0 }
   }
@@ -497,7 +507,8 @@ extension HostCLIRunner {
     let given = ["SB_HOME": "/Users/u/.sb/hosts/mini", "SB_CLI_HOST": "mini", "PATH": "/usr/bin:/bin", "A": "x y"]
 
     let output = try HostCLIRunner(program: "/usr/bin/env").run(
-      host: "mini", profile: allowAll, argv: [], environment: given, cwd: "/", stdin: Data(), cancelled: { false }
+      host: "mini", client: HostCLIClient(site: .host("mini"), place: nil), profile: allowAll, argv: [],
+      environment: given, cwd: "/", stdin: Data(), cancelled: { false }
     ) { $0 }
 
     let lines = text(output.stdout).split(separator: "\n").map(String.init)
@@ -688,7 +699,8 @@ extension HostCLIRunner {
     defer { close(held) }
 
     let output = try HostCLIRunner(program: "/bin/ls").run(
-      host: "mini", profile: allowAll, argv: ["-l", "/dev/fd/"], environment: [:], cwd: "/", stdin: Data(),
+      host: "mini", client: HostCLIClient(site: .host("mini"), place: nil), profile: allowAll,
+      argv: ["-l", "/dev/fd/"], environment: [:], cwd: "/", stdin: Data(),
       cancelled: { false }
     ) { $0 }
 
@@ -782,7 +794,8 @@ extension HostCLIRunner {
     try withStandIn { _, program in
       #expect {
         try HostCLIRunner(program: program).run(
-          host: "mini", profile: profile.value, argv: ["quick"], environment: [:], cwd: "/",
+          host: "mini", client: HostCLIClient(site: .host("mini"), place: nil), profile: profile.value, argv: ["quick"],
+          environment: [:], cwd: "/",
           stdin: Data(), cancelled: { false }
         ) { $0 }
       } throws: { error in
