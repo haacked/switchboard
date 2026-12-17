@@ -5,19 +5,11 @@ extension SessionSummary {
   /// A `/clear` can keep the id, and then only the conversation's start changes.
   var conversationKey: String { "\(claudeSessionId)/\(conversationStarted ?? 0)" }
 
-  /// Changes when the Operator chat's log or its tasks can have changed: at a new conversation, a reply, a change
-  /// of state, or a new end hint. The chat's strip reads both again when it changes.
+  /// Changes when the Operator chat's tasks or the states of their sessions can have changed: at a new conversation,
+  /// a reply, a change of state, or a new end hint. The chat's strip reads the tasks again when it changes.
   var operatorStripKey: String {
     "\(conversationKey)/\(lastReply?.count ?? 0)/\(state)/\(endHint?.key ?? "")"
   }
-}
-
-/// What the app last read of the Operator chat's log, and the state of the chat that it read it for.
-struct OperatorLog: Equatable {
-  /// The session's `operatorStripKey` when the app asked for the log.
-  var stripKey: String
-  /// `OperatorHelp.taskIsEmpty` of the log.
-  var taskIsEmpty: Bool
 }
 
 /// The marks of the sidebar's Operator row. They read `ChatMark` as a conversation's row does, so the row shows Needs
@@ -113,10 +105,10 @@ enum OperatorHelp {
     Example(text: "Every morning at 9, tell me which PRs are waiting on review", kind: .schedules),
   ]
 
-  /// Whether `log`, the answer of `chat-log` with no limit, shows that the task has no message that the user wrote.
-  /// An answer of `ChatMessage.defaultLogLimit` messages can leave older ones out, so it shows nothing.
-  static func taskIsEmpty(_ log: [ChatMessage]) -> Bool {
-    log.count < ChatMessage.defaultLogLimit && !log.contains(where: \.isUserWritten)
+  /// Whether the chat's summary shows no message in its current task. sbd sets `lastMessageAt` at a reply and at a
+  /// prompt that it did not send itself. It sets `conversationStarted` when a reset or a `/clear` starts a task.
+  static func taskIsEmpty(_ s: SessionSummary) -> Bool {
+    (s.activity?.lastMessageAt ?? 0) <= (s.conversationStarted ?? 0)
   }
 
   /// Whether the chat's Claude pane shows its prompt, as far as sbd reports, so a pasted example lands there. A

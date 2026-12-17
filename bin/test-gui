@@ -1958,7 +1958,6 @@ check_operatorchat() {
     local screen
     screen=$(sb screen "$op" 2>/dev/null) && [[ $screen != *[![:space:]]* ]]
   }
-  logged() { sb operator --log 2>/dev/null | grep -qF "$prompt"; }
   got_example() { received | grep -qF "$example"; }
 
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
@@ -1998,18 +1997,23 @@ check_operatorchat() {
   # The answer for an item that the menu lacks lists the menu's items. Any other answer found no menu to read.
   result=$(app context-menu "$op|Notes…")
   [ "$result" = "no Notes… in |Copy Link|" ] || fail "the Operator row's context menu is not Copy Link alone: $result"
+  # Copy Link writes the general pasteboard, so the check puts back the text that was there. Other contents are lost.
+  pbpaste >"$shots/clipboard"
+  result=$(app context-menu "$op|Copy Link")
+  pbcopy <"$shots/clipboard"
+  [ "$result" = ran ] || fail "the Operator row's Copy Link did not run: $result"
 
-  # The stand-in writes no transcript, so a SessionStart hook names one that holds a message from the user. The
-  # view reads the log again when the offer shows. A source of startup would make sbd check the transcript's folder.
-  jq -nc --arg text "$prompt" \
-    '{type: "user", isSidechain: false, timestamp: "2026-01-01T00:00:00.000Z", message: {role: "user", content: $text}}' \
-    >"$shots/task.jsonl"
-  sb get "$op" --json |
-    jq -c --arg t "$shots/task.jsonl" \
-      '{hook_event_name: "SessionStart", session_id: .claudeSessionId, transcript_path: $t, source: "resume", cwd: .cwd}' |
-    SB_SESSION_ID="$op" "$bin_dir/sb" hook >"$shots/start.out" 2>&1 ||
-    fail "sbd refused the SessionStart hook: $(cat "$shots/start.out")"
-  wait_for 10 logged || fail "the chat's log does not hold the user's message: $(sb operator --log 2>&1)"
+  # The stand-in runs no hooks, so the check posts a prompt's hook and the hook that ends its turn. sbd records the
+  # prompt as the task's first message.
+  for result in UserPromptSubmit Stop; do
+    sb get "$op" --json |
+      jq -c --arg kind "$result" --arg text "$prompt" \
+        '{hook_event_name: $kind, session_id: .claudeSessionId, cwd: .cwd} + if $kind == "Stop" then {} else {prompt: $text} end' |
+      SB_SESSION_ID="$op" "$bin_dir/sb" hook >"$shots/$result.out" 2>&1 ||
+      fail "sbd refused the $result hook: $(cat "$shots/$result.out")"
+  done
+  wait_for 20 unanchored operator-help ||
+    fail "a task with a message from the user shows the help by itself: $(app anchors operator-)"
 
   # sbd takes finish_task only from a process below the chat's panes, so the MCP server runs in its shell pane. The
   # sleep keeps the server's input open until it answers.
@@ -2024,8 +2028,7 @@ check_operatorchat() {
   result=$(grep '"id":2' "$shots/finish.out")
   [[ $result != *'"isError":true'* ]] || fail "finish_task failed: $result"
   wait_for 20 anchored operator-offer || fail "a finished task shows no offer: $(app anchors operator-)"
-  wait_for 20 unanchored operator-help ||
-    fail "a task with a message from the user shows the help by itself: $(app anchors operator-)"
+  unanchored operator-help || fail "the help shows by itself once the task ends: $(app anchors operator-)"
   wait_for 10 clicked operator-offer-new-task || fail "the app could not click the offer's New Task: $result"
   wait_for 30 reset_once || fail "New Task gave the chat $(resets) new conversations, not 1: $(app banner)"
   tasks=$(sb operator tasks --json | jq length)

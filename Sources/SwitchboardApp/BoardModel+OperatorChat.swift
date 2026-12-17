@@ -19,12 +19,15 @@ extension BoardModel {
     }
   }
 
-  /// Whether the view of the Operator chat `s` shows the help without the ? button: the log that the app read for
-  /// the chat as `s` shows it now has loaded and holds no message that the user wrote. Until that log loads, the
-  /// help would flash over a conversation that has messages.
-  func operatorHelpShowsByItself(_ s: SessionSummary) -> Bool {
-    operatorLogs[s.id].map { $0.stripKey == s.operatorStripKey && $0.taskIsEmpty } == true
+  /// Whether the view of `s` shows the Operator's controls: the header's New Task and ?, the task history, the help,
+  /// and the offer. Only the chat that sbd keeps does. sbd answers `operator-tasks` and `operator-clear` for that
+  /// chat alone, so any other Operator chat that the store holds shows as a plain conversation.
+  func showsOperatorControls(_ s: SessionSummary) -> Bool {
+    s.id == operatorChatSession?.id
   }
+
+  /// Whether the view of the Operator chat `s` shows the help without the ? button.
+  func operatorHelpShowsByItself(_ s: SessionSummary) -> Bool { OperatorHelp.taskIsEmpty(s) }
 
   /// Whether the view of the Operator chat `s` shows the help, by itself or because the user pressed ?.
   func operatorHelpShown(_ s: SessionSummary) -> Bool {
@@ -37,25 +40,24 @@ extension BoardModel {
     perform("operator-clear", [:]) { _ in self.showingOperatorHelp = false }
   }
 
-  /// The task that Keep as Conversation carries in the view of the Operator chat `s`, or nil when the offer of `s`
-  /// names no task that `operator-tasks` listed. The offer row shows the button only for a task.
-  func operatorTaskToKeep(_ s: SessionSummary) -> OperatorTask? {
-    OperatorOffer(s)?.task(in: operatorTasks)
+  /// The task that Keep as Conversation carries now, or nil when the chat's offer names no task that
+  /// `operator-tasks` listed. The offer row shows the button only for a task.
+  var operatorTaskToKeep: OperatorTask? {
+    operatorChatSession.flatMap(OperatorOffer.init)?.task(in: operatorTasks)
   }
 
-  /// Starts a Manager conversation that carries `operatorTaskToKeep(s)`, and selects it.
-  func keepOperatorTaskAsConversation(_ s: SessionSummary) {
-    guard let task = operatorTaskToKeep(s) else { return }
+  /// Starts a Manager conversation that carries `operatorTaskToKeep`, and selects it.
+  func keepOperatorTaskAsConversation() {
+    guard let task = operatorTaskToKeep else { return }
     performAndSelect("manager", ["new": true, "text": .string(OperatorOffer.conversationPrompt(task))])
   }
 
-  /// Reads `operator-tasks` again while the selected session is an Operator chat whose offer names a task that the
-  /// loaded answer lacks. The chat's strip reads the tasks once per change of the chat, so a read that failed then
-  /// would leave the offer without its task. An Operator chat that is not selected shows no offer, so it reads
-  /// nothing.
+  /// Reads `operator-tasks` again while the Operator chat is selected and its offer names a task that the loaded
+  /// answer lacks. The chat's strip reads the tasks once per change of the chat, so a read that failed then would
+  /// leave the offer without its task. It starts no read while another has not answered.
   func loadOperatorTasksIfOfferLacksItsTask() {
-    guard !loadingOperatorTasks, let s = allSessions.first(where: { $0.id == selection }), s.kind == .operatorChat,
-      OperatorOffer(s)?.taskKey != nil, operatorTaskToKeep(s) == nil
+    guard operatorTasksReads == 0, let s = operatorChatSession, s.id == selection, OperatorOffer(s)?.taskKey != nil,
+      operatorTaskToKeep == nil
     else { return }
     loadOperatorTasks()
   }
@@ -71,11 +73,12 @@ extension BoardModel {
     withNavVia("list") { openInAppLink(.id(id)) }
   }
 
-  /// Puts an example request in the Claude pane of the Operator chat `s` without sending it, and focuses the
-  /// pane. A stopped claude starts first, because tmux drops input to a stopped pane. It does nothing while the pane
-  /// does not show its prompt.
-  func insertOperatorExample(_ text: String, in s: SessionSummary) {
-    guard OperatorHelp.promptShows(s) else { return }
+  /// Puts an example request in the Operator chat's Claude pane without sending it, and focuses the pane. A stopped
+  /// claude starts first, because tmux drops input to a stopped pane. It does nothing while the pane does not show
+  /// its prompt. It reads the chat as the last refresh listed it, which can be newer than the view that the user
+  /// clicked.
+  func insertOperatorExample(_ text: String) {
+    guard let s = operatorChatSession, OperatorHelp.promptShows(s) else { return }
     terminalInserts[s.id] = TerminalInsert(text: text, conversation: s.conversationKey, afterStart: !s.live)
     terminalFocus = s.id
     if !s.live { wake(s.id) }

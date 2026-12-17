@@ -4,6 +4,7 @@ import SwitchboardCore
 /// The top of a session view: the name and state, the reason, and one line of links. The session's actions are in
 /// the window toolbar, which `SessionToolbarItems` fills.
 struct SessionHeader: View {
+  @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   /// The group whose conversations a Conversations menu lists, for a group chat whose view has no room for the
   /// conversations column. Nil shows no menu.
@@ -33,7 +34,7 @@ struct SessionHeader: View {
           if session.kind.runsInManagerFolder { MCPServerMenu(session: session) }
         }
         if session.kind == .manager { ManagerHeaderControls(session: session) }
-        if session.kind == .operatorChat { OperatorHeaderControls(session: session) }
+        if model.showsOperatorControls(session) { OperatorHeaderControls(session: session) }
         if let group = conversationsMenu { GroupConversationsMenu(group: group, current: session.id) }
       }
       InlineText(plain: session.reason).foregroundStyle(.secondary)

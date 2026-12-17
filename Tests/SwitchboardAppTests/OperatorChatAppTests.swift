@@ -320,25 +320,24 @@ enum KeptTaskShape: CaseIterable {
 /// Keep as Conversation starts a Manager conversation that carries the task that the offer names. The model reads
 /// the offer from the chat's summary and the task from the loaded answer of `operator-tasks`.
 @MainActor @Suite struct OperatorKeepAsConversationTests {
-  static func model(hint: EndHint?, _ shape: KeptTaskShape) -> (BoardModel, SessionSummary) {
-    let chat = operatorChat(hint: hint)
-    let model = appliedModel([chat])
+  static func model(hint: EndHint?, _ shape: KeptTaskShape) -> BoardModel {
+    let model = appliedModel([operatorChat(hint: hint)])
     model.operatorTasks = shape.loaded
-    return (model, chat)
+    return model
   }
 
   @Test(arguments: KeptTaskShape.allCases)
   func aTaskOfferKeepsOnlyTheTaskThatItNames(_ shape: KeptTaskShape) {
-    let (model, chat) = Self.model(hint: OperatorOfferTests.taskHint, shape)
+    let model = Self.model(hint: OperatorOfferTests.taskHint, shape)
 
-    #expect(model.operatorTaskToKeep(chat)?.t == shape.kept)
+    #expect(model.operatorTaskToKeep?.t == shape.kept)
   }
 
   @Test(arguments: KeptTaskShape.allCases)
   func keepSendsTheNamedTaskOrNothing(_ shape: KeptTaskShape) async {
-    let (model, chat) = Self.model(hint: OperatorOfferTests.taskHint, shape)
+    let model = Self.model(hint: OperatorOfferTests.taskHint, shape)
 
-    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation(chat) }
+    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation() }
 
     if let kept = shape.kept {
       #expect(sent.op == "manager")
@@ -351,31 +350,73 @@ enum KeptTaskShape: CaseIterable {
 
   @Test(arguments: [OperatorOfferTests.contextHint, nil], KeptTaskShape.allCases)
   func anOfferThatNamesNoTaskKeepsNothing(_ hint: EndHint?, _ shape: KeptTaskShape) async {
-    let (model, chat) = Self.model(hint: hint, shape)
+    let model = Self.model(hint: hint, shape)
 
-    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation(chat) }
+    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation() }
 
-    #expect(model.operatorTaskToKeep(chat) == nil)
+    #expect(model.operatorTaskToKeep == nil)
     #expect(sent.op == "stop")
   }
+}
 
-  /// sbd keeps every Operator chat that the store holds, and a session link can open one that is not the oldest.
-  /// Its row offers only its own hint's task.
-  @Test(arguments: [OperatorOfferTests.contextHint, nil])
-  func anotherOperatorChatsRowDoesNotKeepTheOldestChatsTask(_ hint: EndHint?) async {
-    var oldest = operatorChat(hint: OperatorOfferTests.taskHint)
-    oldest.created = 1
-    var newer = operatorChat(hint: hint)
-    newer.id = "oc2"
-    newer.created = 2
-    let model = appliedModel([oldest, newer])
-    model.operatorTasks = KeptTaskShape.offeredTaskFirst.loaded
+/// The store can hold more than one Operator chat, and sbd answers `operator-tasks` and `operator-clear` only for
+/// the oldest. Only that chat's view shows the Operator's controls, so no control acts from another chat's view.
+@MainActor @Suite struct OperatorControlsTests {
+  /// The kept chat `oc` and a newer Operator chat `oc2` whose hint names a task.
+  static func chats() -> (kept: SessionSummary, other: SessionSummary) {
+    var kept = operatorChat()
+    kept.created = 1
+    var other = operatorChat(hint: OperatorOfferTests.taskHint)
+    other.id = "oc2"
+    other.created = 2
+    return (kept, other)
+  }
 
-    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation(newer) }
+  @Test func theKeptChatsViewShowsTheControls() {
+    let (kept, other) = Self.chats()
 
-    #expect(model.operatorTaskToKeep(newer) == nil)
-    #expect(sent.op == "stop")
-    #expect(model.operatorTaskToKeep(oldest)?.t == 5)
+    #expect(appliedModel([other, kept]).showsOperatorControls(kept))
+  }
+
+  /// The controls are the strip and the header's New Task and ?, so this view has no New Task to click.
+  @Test func anotherOperatorChatsViewShowsNoControls() {
+    let (kept, other) = Self.chats()
+
+    #expect(!appliedModel([other, kept]).showsOperatorControls(other))
+  }
+
+  @Test(arguments: [SessionKind.manager, .chat, .work])
+  func noOtherKindOfSessionShowsTheControls(_ kind: SessionKind) {
+    var s = needsItem("s1")
+    s.kind = kind
+
+    #expect(!appliedModel([operatorChat(), s]).showsOperatorControls(s))
+  }
+
+  /// The labels of the header's Operator controls, as the hosted header of `shown` exposes them.
+  static func headerControls(of shown: SessionSummary, among sessions: [SessionSummary]) -> [String] {
+    let model = appliedModel(sessions)
+    let header = SessionHeader(session: shown, conversationsMenu: nil).environmentObject(model).inlineLinks(model)
+    return HostedView(header.frame(width: 1024)).elements.map(\.label)
+      .filter { ["New Task", "Show the Operator's help"].contains($0) }.sorted()
+  }
+
+  @Test func theKeptChatsHeaderHoldsNewTaskAndHelp() {
+    let (kept, other) = Self.chats()
+
+    #expect(Self.headerControls(of: kept, among: [other, kept]) == ["New Task", "Show the Operator's help"])
+  }
+
+  @Test func anotherOperatorChatsHeaderHoldsNeitherControl() {
+    let (kept, other) = Self.chats()
+
+    #expect(Self.headerControls(of: other, among: [other, kept]) == [])
+  }
+
+  @Test func theOnlyOperatorChatShowsTheControls() {
+    let chat = operatorChat()
+
+    #expect(appliedModel([chat]).showsOperatorControls(chat))
   }
 }
 
@@ -407,37 +448,65 @@ enum KeptTaskShape: CaseIterable {
     Self.show([chat], in: model)
 
     model.apply(.success([chat]), followups: nil)
-    await settle { reads.value == 1 && !model.loadingOperatorTasks }
-    #expect(model.operatorTaskToKeep(chat) == nil)
+    await settle { reads.value == 1 && model.operatorTasksReads == 0 }
+    #expect(model.operatorTaskToKeep == nil)
     model.apply(.success([chat]), followups: nil)
-    await settle { model.operatorTaskToKeep(chat) != nil }
+    await settle { model.operatorTaskToKeep != nil }
 
-    #expect(model.operatorTaskToKeep(chat)?.t == 5)
+    #expect(model.operatorTaskToKeep?.t == 5)
     #expect(reads.value == 2)
+  }
+
+  /// A model whose `operator-tasks` reads wait for `release` and then answer `answers` in turn, where nil fails the
+  /// read. The counter counts the reads that started.
+  static func heldModel(_ answers: [[OperatorTask]?]) throws -> (BoardModel, Counter, DispatchSemaphore) {
+    let model = offlineModel()
+    let reads = Counter()
+    let release = DispatchSemaphore(value: 0)
+    let encoded = try answers.map { try $0.map { try JSON(encoding: $0) } }
+    model.send = { op, _ in
+      guard op == "operator-tasks" else { return .null }
+      let read = reads.increment()
+      release.wait()
+      guard let answer = encoded[min(read, encoded.count) - 1] else { throw CancellationError() }
+      return answer
+    }
+    return (model, reads, release)
   }
 
   /// A refresh runs every second, and a read can take longer.
   @Test func refreshesDuringAReadStartNoSecondRead() async throws {
-    let model = offlineModel()
-    let reads = Counter()
-    let answer = try JSON(encoding: KeptTaskShape.offeredTaskFirst.loaded)
-    let release = DispatchSemaphore(value: 0)
-    model.send = { op, _ in
-      guard op == "operator-tasks" else { return .null }
-      reads.increment()
-      release.wait()
-      return answer
-    }
+    let (model, reads, release) = try Self.heldModel([KeptTaskShape.offeredTaskFirst.loaded])
     let chat = operatorChat(hint: OperatorOfferTests.taskHint)
     Self.show([chat], in: model)
 
     for _ in 0..<3 { model.apply(.success([chat]), followups: nil) }
     await settle { reads.value == 1 }
     for _ in 0..<3 { release.signal() }
-    await settle { model.operatorTaskToKeep(chat) != nil }
+    await settle { model.operatorTaskToKeep != nil }
     await pause()
 
     #expect(reads.value == 1)
+  }
+
+  /// The strip reads when the chat changes, whatever else runs. The first of two reads to answer leaves the other
+  /// outstanding.
+  @Test func aRefreshStartsNoReadWhileTheStripsReadIsOutstanding() async throws {
+    let (model, reads, release) = try Self.heldModel([nil, nil, KeptTaskShape.offeredTaskFirst.loaded])
+    let chat = operatorChat(hint: OperatorOfferTests.taskHint)
+    Self.show([chat], in: model)
+
+    model.apply(.success([chat]), followups: nil)
+    model.loadOperatorTasks()
+    await settle { reads.value == 1 }
+    release.signal()
+    await settle { reads.value == 2 }
+    for _ in 0..<3 { model.apply(.success([chat]), followups: nil) }
+    for _ in 0..<3 { release.signal() }
+    await settle { model.operatorTasksReads == 0 }
+    await pause()
+
+    #expect(reads.value == 2)
   }
 
   /// The offer row shows only in the chat's view, so a chat that is not selected has no button to wait for its task.
@@ -453,19 +522,16 @@ enum KeptTaskShape: CaseIterable {
     #expect(reads.value == 0)
   }
 
-  @Test func theSelectedChatIsReadForEvenWhenItIsNotTheOldest() async throws {
+  /// sbd answers `operator-tasks` for the chat that it keeps, so no read could load another chat's task.
+  @Test func anotherOperatorChatThatIsSelectedReadsNothing() async throws {
     let (model, reads) = try Self.model(failures: 0)
-    var oldest = operatorChat()
-    oldest.created = 1
-    var shown = operatorChat(hint: OperatorOfferTests.taskHint)
-    shown.id = "oc2"
-    shown.created = 2
-    Self.show([shown, oldest], in: model)
+    let (kept, other) = OperatorControlsTests.chats()
+    Self.show([other, kept], in: model)
 
-    model.apply(.success([shown, oldest]), followups: nil)
-    await settle { model.operatorTaskToKeep(shown) != nil }
+    for _ in 0..<2 { model.apply(.success([other, kept]), followups: nil) }
+    await pause()
 
-    #expect(reads.value == 1)
+    #expect(reads.value == 0)
   }
 
   @Test func onceTheTaskIsLoadedARefreshReadsNothing() async throws {
@@ -556,123 +622,55 @@ enum KeptTaskShape: CaseIterable {
   }
 }
 
-/// The chat's log as `chat-log` answers it with no limit: the conversation's last `ChatMessage.defaultLogLimit`
-/// messages.
-enum HelpLogShape: CaseIterable {
-  case notLoaded, empty, repliesOnly, promptAndReplies, noticeOnly, oneUnderTheLimitWithoutAPrompt
-  case atTheLimitWithoutAPrompt, atTheLimitWithAPrompt
+/// The chat's last message against the start of its current task, as the summary carries them.
+struct HelpTimes: Sendable, CustomTestStringConvertible {
+  var testDescription: String
+  /// `activity.lastMessageAt`: the last reply, or the last prompt that sbd did not send itself.
+  var lastMessageAt: Int64?
+  /// `conversationStarted`: the last reset or `/clear`.
+  var conversationStarted: Int64?
+  var showsHelp: Bool
 
-  static func replies(_ count: Int) -> [ChatMessage] {
-    (0..<count).map { ChatMessage(role: .assistant, text: "Reply \($0)") }
-  }
+  static let all = [
+    HelpTimes(testDescription: "a new chat", lastMessageAt: nil, conversationStarted: nil, showsHelp: true),
+    HelpTimes(
+      testDescription: "a message in the first task", lastMessageAt: 5, conversationStarted: nil, showsHelp: false),
+    HelpTimes(
+      testDescription: "a new task with no message ever", lastMessageAt: nil, conversationStarted: 9, showsHelp: true),
+    HelpTimes(testDescription: "a message before the task", lastMessageAt: 5, conversationStarted: 9, showsHelp: true),
+    HelpTimes(
+      testDescription: "a message at the task's start", lastMessageAt: 9, conversationStarted: 9, showsHelp: true),
+    HelpTimes(testDescription: "a message in the task", lastMessageAt: 10, conversationStarted: 9, showsHelp: false),
+  ]
 
-  var log: [ChatMessage]? {
-    let prompt = ChatMessage(role: .user, text: "What needs me right now?")
-    return switch self {
-    case .notLoaded: nil
-    case .empty: []
-    case .repliesOnly: Self.replies(3)
-    case .promptAndReplies: [prompt] + Self.replies(3)
-    case .noticeOnly: [ChatMessage(role: .user, text: "Switchboard: a session finished")]
-    case .oneUnderTheLimitWithoutAPrompt: Self.replies(ChatMessage.defaultLogLimit - 1)
-    case .atTheLimitWithoutAPrompt: Self.replies(ChatMessage.defaultLogLimit)
-    case .atTheLimitWithAPrompt: [prompt] + Self.replies(ChatMessage.defaultLogLimit - 1)
-    }
-  }
-
-  /// Whether the log shows that the task has no message that the user wrote. A log at the limit can leave the
-  /// user's prompt out, so it shows nothing.
-  var showsHelp: Bool {
-    switch self {
-    case .empty, .repliesOnly, .noticeOnly, .oneUnderTheLimitWithoutAPrompt: true
-    case .notLoaded, .promptAndReplies, .atTheLimitWithoutAPrompt, .atTheLimitWithAPrompt: false
-    }
-  }
-}
-
-/// The chat when the view asks whether the help shows, after the app read an empty log for the waiting chat with
-/// the conversation `oc` that started at 1.
-enum HelpConversation: CaseIterable {
-  case same, anotherClaudeSession, clearedWithTheSameClaudeSession, promptTyped, replied, taskEnded
-
-  func apply(to chat: SessionSummary) -> SessionSummary {
-    var s = chat
-    switch self {
-    case .same: break
-    case .promptTyped: s.state = .working
-    case .replied: s.lastReply = "Done."
-    case .taskEnded: s.endHint = OperatorOfferTests.taskHint
-    case .anotherClaudeSession: s.claudeSessionId = "resumed"
-    case .clearedWithTheSameClaudeSession: s.conversationStarted = 2
-    }
+  var chat: SessionSummary {
+    var s = operatorChatItem()
+    s.activity?.lastMessageAt = lastMessageAt
+    s.conversationStarted = conversationStarted
     return s
   }
 }
 
-/// The help shows by itself only while the log that the app read for the chat's current conversation shows that the
-/// task has no message from the user.
+/// The help shows by itself only while the chat's summary shows no message in its current task.
 @MainActor @Suite struct OperatorHelpShowsByItselfTests {
-  static func chat() -> SessionSummary {
-    var chat = operatorChatItem()
-    chat.conversationStarted = 1
-    return chat
+  @Test(arguments: HelpTimes.all)
+  func theHelpShowsByItselfOnlyForATaskWithoutAMessage(_ times: HelpTimes) {
+    #expect(appliedModel([times.chat]).operatorHelpShowsByItself(times.chat) == times.showsHelp)
   }
 
-  /// Reads `log` as sbd's `chat-log` answer for `chat`. A nil log fails the read.
-  static func read(_ log: [ChatMessage]?, for chat: SessionSummary, into model: BoardModel) async throws {
-    let answer = try log.map { try JSON(encoding: $0) }
-    let reads = Counter()
-    model.send = { op, _ in
-      guard op == "chat-log" else { return .null }
-      reads.increment()
-      guard let answer else { throw CancellationError() }
-      return answer
-    }
-    model.loadOperatorLog(chat)
-    await settle { reads.value > 0 }
-    await pause()
-  }
-
-  @Test(arguments: HelpLogShape.allCases)
-  func theHelpShowsByItselfOnlyForATaskWithoutAUserMessage(_ shape: HelpLogShape) async throws {
-    let chat = Self.chat()
-    let model = appliedModel([chat])
-    if let log = shape.log { try await Self.read(log, for: chat, into: model) }
-
-    #expect(model.operatorHelpShowsByItself(chat) == shape.showsHelp)
-  }
-
-  @Test(arguments: HelpLogShape.allCases)
-  func theHelpButtonShowsTheHelpWhateverTheLogHolds(_ shape: HelpLogShape) async throws {
-    let chat = Self.chat()
-    let model = appliedModel([chat])
-    if let log = shape.log { try await Self.read(log, for: chat, into: model) }
+  @Test(arguments: HelpTimes.all)
+  func theHelpButtonShowsTheHelpWhateverTheTaskHolds(_ times: HelpTimes) {
+    let model = appliedModel([times.chat])
     model.showingOperatorHelp = true
 
-    #expect(model.operatorHelpShown(chat))
+    #expect(model.operatorHelpShown(times.chat))
   }
 
-  /// The read for the chat as it is now can be slow or fail, and the log that the app read before the change stays.
-  @Test(arguments: HelpConversation.allCases, [false, true])
-  func anEmptyLogReadBeforeTheChatChangedShowsNoHelp(_ now: HelpConversation, readFails: Bool) async throws {
-    let before = Self.chat()
-    let model = appliedModel([before])
-    try await Self.read([], for: before, into: model)
-    let chat = now.apply(to: before)
-    if readFails { try await Self.read(nil, for: chat, into: model) }
+  @Test func aSummaryWithoutActivityShowsTheHelp() {
+    var chat = operatorChatItem()
+    chat.activity = nil
 
-    #expect(model.operatorHelpShowsByItself(chat) == (now == .same))
-  }
-
-  @Test(arguments: HelpConversation.allCases, [HelpLogShape.empty, .promptAndReplies])
-  func theLogReadForTheChatAsItIsNowDecides(_ now: HelpConversation, _ shape: HelpLogShape) async throws {
-    let before = Self.chat()
-    let model = appliedModel([before])
-    try await Self.read([], for: before, into: model)
-    let chat = now.apply(to: before)
-    try await Self.read(shape.log, for: chat, into: model)
-
-    #expect(model.operatorHelpShowsByItself(chat) == shape.showsHelp)
+    #expect(OperatorHelp.taskIsEmpty(chat))
   }
 }
 
@@ -888,7 +886,7 @@ enum TaskLinkTarget: CaseIterable {
   @Test func aLiveChatGetsTheTextAtOnceAndStartsNothing() async {
     let model = appliedModel([operatorChatItem(live: true)])
 
-    let sent = await firstSent(model) { model.insertOperatorExample(Self.text, in: model.allSessions[0]) }
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
 
     #expect(model.terminalInserts["oc"] == TerminalInsert(text: Self.text, conversation: "oc/0", afterStart: false))
     #expect(model.terminalFocus == "oc")
@@ -898,37 +896,30 @@ enum TaskLinkTarget: CaseIterable {
   @Test func aStoppedChatStartsClaudeAndPastesAfterItStarts() async {
     let model = appliedModel([operatorChatItem(live: false)])
 
-    let sent = await firstSent(model) { model.insertOperatorExample(Self.text, in: model.allSessions[0]) }
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
 
     #expect(model.terminalInserts["oc"] == TerminalInsert(text: Self.text, conversation: "oc/0", afterStart: true))
     #expect(model.terminalFocus == "oc")
     #expect(sent.op == "open")
   }
 
-  /// sbd keeps every Operator chat that the store holds, and a session link can open one that is not the oldest.
+  /// The click reads the board's list, which can be newer than the view that shows the example.
   @Test(arguments: [true, false])
-  func theExampleGoesToTheChatWhoseViewShowsIt(live: Bool) async {
-    var oldest = operatorChatItem(live: true)
-    oldest.created = 1
-    var shown = operatorChatItem(live: live)
-    shown.id = "oc2"
-    shown.claudeSessionId = "oc2"
-    shown.created = 2
-    let model = appliedModel([oldest, shown])
+  func theClickReadsTheChatAsTheLastRefreshListedIt(liveNow: Bool) async {
+    let model = appliedModel([operatorChatItem(live: !liveNow)])
+    model.apply(.success([operatorChatItem(live: liveNow)]), followups: nil)
 
-    let sent = await firstSent(model) { model.insertOperatorExample(Self.text, in: shown) }
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
 
-    #expect(model.terminalInserts == ["oc2": TerminalInsert(text: Self.text, conversation: "oc2/0", afterStart: !live)])
-    #expect(model.terminalFocus == "oc2")
-    #expect(sent.op == (live ? "stop" : "open"))
-    if !live { #expect(sent.args["session"]?.string == "oc2") }
+    #expect(model.terminalInserts["oc"]?.afterStart == !liveNow)
+    #expect(sent.op == (liveNow ? "stop" : "open"))
   }
 
   @Test(arguments: InsertWait.allCases.filter(\.coversPrompt))
   func aChatWhosePaneShowsNoPromptTakesNoExample(_ wait: InsertWait) async throws {
     let model = appliedModel([try wait.apply(to: operatorChatItem())])
 
-    let sent = await firstSent(model) { model.insertOperatorExample(Self.text, in: model.allSessions[0]) }
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
 
     #expect(model.terminalInserts["oc"] == nil)
     #expect(model.terminalFocus == nil)
@@ -939,7 +930,7 @@ enum TaskLinkTarget: CaseIterable {
   func aChatWhosePaneShowsItsPromptTakesTheExample(_ wait: InsertWait) throws {
     let model = appliedModel([try wait.apply(to: operatorChatItem())])
 
-    model.insertOperatorExample(Self.text, in: model.allSessions[0])
+    model.insertOperatorExample(Self.text)
 
     #expect(model.terminalInserts["oc"] == TerminalInsert(text: Self.text, conversation: "oc/0", afterStart: false))
   }
@@ -1026,7 +1017,7 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
   @Test(arguments: InsertDelivery.all)
   func thePanePastesOnlyIntoThePromptOfTheConversationAtTheClick(_ row: InsertDelivery) throws {
     let model = appliedModel([InsertDelivery.chat()])
-    model.insertOperatorExample(OperatorExampleInsertTests.text, in: model.allSessions[0])
+    model.insertOperatorExample(OperatorExampleInsertTests.text)
 
     model.apply(.success(try row.listed()), followups: nil)
 
@@ -1037,7 +1028,7 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
   @Test(arguments: InsertDelivery.all.filter { $0.conversation != .sessionGone })
   func theGateRefusesAnExampleThatNoRefreshHasForgotten(_ row: InsertDelivery) throws {
     let model = appliedModel([InsertDelivery.chat()])
-    model.insertOperatorExample(OperatorExampleInsertTests.text, in: model.allSessions[0])
+    model.insertOperatorExample(OperatorExampleInsertTests.text)
 
     let now = try #require(try row.listed().first)
 
@@ -1054,7 +1045,7 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
   @Test(arguments: InsertConversation.allCases)
   func aRefreshForgetsAnExampleWhoseConversationEnded(_ conversation: InsertConversation) throws {
     let model = appliedModel([InsertDelivery.chat(live: false)])
-    model.insertOperatorExample(OperatorExampleInsertTests.text, in: model.allSessions[0])
+    model.insertOperatorExample(OperatorExampleInsertTests.text)
 
     model.apply(
       .success(try InsertDelivery(live: false, conversation: conversation, wait: .nothing).listed()), followups: nil)
@@ -1083,6 +1074,18 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
 
     /// The view update that SwiftUI runs after the session's state changes.
     func update() { view.setInsert({ [source] in source.insert }) { [unowned self] in reported += 1 } }
+  }
+
+  /// The board lists claude as running before SwiftUI passes that to the view, which still refuses drops.
+  @Test func anInsertIsPastedWhileTheViewStillRefusesDrops() async {
+    let pane = Pane()
+    pane.view.acceptsDrops = false
+
+    pane.update()
+    await pause()
+
+    #expect(pane.pasted == [Self.insert.text])
+    #expect(pane.reported == 1)
   }
 
   @Test func anInsertThatStaysIsPastedOnce() async {
@@ -1119,6 +1122,21 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
 
     #expect(pane.pasted == [])
     #expect(pane.reported == 0)
+  }
+
+  /// Both callbacks are still due, and only the second request's may paste.
+  @Test func anInsertThatIsCancelledAndAskedForAgainBeforeItsPasteIsPastedOnce() async {
+    let pane = Pane()
+
+    pane.update()
+    pane.source.insert = nil
+    pane.update()
+    pane.source.insert = Self.insert
+    pane.update()
+    await pause()
+
+    #expect(pane.pasted == [Self.insert.text])
+    #expect(pane.reported == 1)
   }
 
   @Test(arguments: [true, false])

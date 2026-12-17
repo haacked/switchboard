@@ -29,7 +29,7 @@ struct SessionView: View {
     VStack(spacing: 0) {
       SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
       if session.kind == .manager { ManagerStatusStrip(session: session) }
-      if session.kind == .operatorChat { OperatorChatStrip(session: session) }
+      if model.showsOperatorControls(session) { OperatorChatStrip(session: session) }
       if session.kind.isConversation { SchedulesStrip(session: session) }
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =

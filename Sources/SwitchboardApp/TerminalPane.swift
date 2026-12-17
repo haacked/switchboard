@@ -179,7 +179,8 @@ final class PaddedTerminalView: NSView {
       pendingInsert = nil
       // A refresh can change the session before SwiftUI calls this again.
       guard current() == insert else { return }
-      _ = pasteAndFocus(insert.text)
+      // `current` answers only while the program runs. `acceptsDrops` can be as old as the last view update.
+      pasteWithFocus(insert.text)
       done?()
     }
   }
@@ -193,9 +194,13 @@ final class PaddedTerminalView: NSView {
       beep()
       return false
     }
+    pasteWithFocus(text)
+    return true
+  }
+
+  private func pasteWithFocus(_ text: String) {
     paste(text)
     window?.makeFirstResponder(terminal)
-    return true
   }
 
   var onFocus: (() -> Void)?
