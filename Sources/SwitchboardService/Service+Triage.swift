@@ -11,10 +11,8 @@ extension Service {
       return .success(try queue.sync { try JSON(encoding: Triage.order(summaries())) })
     case "choose":
       let chosen = try queue.sync { try chooseRequest(args, caller: caller) }
-      if case .web(let device, chosen: false) = caller {
-        return handle(chosen, origin: origin, caller: .web(device: device, chosen: true))
-      }
-      return handle(chosen, origin: origin, caller: caller)
+      let next: Caller = if case .web(let device, _) = caller { .web(device: device, chosen: true) } else { caller }
+      return handle(chosen, origin: origin, caller: next)
     case "summary-set":
       return .success(
         try queue.sync {

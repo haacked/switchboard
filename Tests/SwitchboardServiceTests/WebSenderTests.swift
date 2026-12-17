@@ -16,10 +16,6 @@ extension Service {
     return event
   }
 
-  fileprivate func shownItem(_ id: String) throws -> TriageItem {
-    try queue.sync { try #require(summary(id).triage) }
-  }
-
   /// The arguments of a `choose` of the shown item's option at `index`, with the ref, label, and action that the
   /// phone page sends.
   fileprivate func choice(_ id: String, _ index: Int) throws -> [String: JSON] {
@@ -31,19 +27,15 @@ extension Service {
     ]
   }
 
-  /// Handles the request on a thread with sbd's connection stack, as `handleOnLargeStack` does, for `caller`.
-  fileprivate func deepHandle(_ request: Request, caller: Caller = .inProcess) -> Response {
-    nonisolated(unsafe) let service = self
-    return LargeStackThread.run { service.handle(request, caller: caller) }
-  }
-
-  fileprivate func setCard(_ id: String, _ card: JSON) throws {
-    let response = deepHandle(Request(op: "summary-set", args: ["session": .string(id), "card": card]))
+  /// Adds the live session s1 with `card` as its summary card.
+  fileprivate func addLiveWithCard() throws {
+    try addLive("s1", name: "s1")
+    let response = handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
     try #require(response.ok, "\(response.error ?? "")")
   }
 
   fileprivate func choose(_ args: [String: JSON], caller: Caller = phone) -> Response {
-    deepHandle(Request(op: "choose", args: .object(args)), caller: caller)
+    handleOnLargeStack(Request(op: "choose", args: .object(args)), caller: caller)
   }
 }
 
@@ -130,7 +122,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
     try withService { service, _ in
       try service.addLive("s1", name: "s1")
 
-      let response = service.deepHandle(Request(op: "send", args: args), caller: phone)
+      let response = service.handleOnLargeStack(Request(op: "send", args: args), caller: phone)
 
       #expect(refusesFromThePhone(response), "\(response.error ?? "sent")")
       #expect(try stored(service, "s1", "sent").isEmpty)
@@ -143,7 +135,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       let asked = try service.apply("s1", "PermissionRequest", question)
       _ = try service.apply("s1", "deferred", ["card": .number(Double(asked.id))])
 
-      let response = service.deepHandle(
+      let response = service.handleOnLargeStack(
         Request(op: "answer", args: ["session": "s1", "card": .number(Double(asked.id)), "behavior": "deny"]),
         caller: phone)
 
@@ -190,8 +182,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
 
   @Test func thePhonePageCanSendAnOption() throws {
     try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      try service.setCard("s1", card)
+      try service.addLiveWithCard()
 
       let response = service.choose(try service.choice("s1", 0))
 
@@ -204,8 +195,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
 
   @Test func thePhonePageCanReply() throws {
     try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      try service.setCard("s1", card)
+      try service.addLiveWithCard()
       var args = try service.choice("s1", 1)
       args["text"] = "go left"
 
@@ -220,8 +210,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
 
   @Test func thePhonePageCantPickAnotherAction() throws {
     try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      try service.setCard("s1", card)
+      try service.addLiveWithCard()
       let args = try service.choice("s1", 2)
       try #require(args["action"] == "done")
 
@@ -234,8 +223,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
   @Test(arguments: ["ref", "label", "action", "option"])
   func aPhoneChoiceThatLacksAFieldIsRefused(_ field: String) throws {
     try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      try service.setCard("s1", card)
+      try service.addLiveWithCard()
       var args = try service.choice("s1", 0)
       args[field] = nil
 
@@ -246,8 +234,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
   /// A pick of several options skips the label and action checks.
   @Test func aPhoneChoiceOfSeveralOptionsIsRefused() throws {
     try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      try service.setCard("s1", card)
+      try service.addLiveWithCard()
       var args = try service.choice("s1", 0)
       args["options"] = ["1"]
 
@@ -311,7 +298,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       args["session"] = "s1"
       args["card"] = .number(Double(asked.id))
 
-      let response = service.deepHandle(Request(op: "answer", args: .object(args)), caller: chosen)
+      let response = service.handleOnLargeStack(Request(op: "answer", args: .object(args)), caller: chosen)
 
       #expect(refusesFromThePhone(response), "\(response.error ?? "answered")")
     }
@@ -321,8 +308,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
 
   @Test func sbdsOwnChoiceOfAnotherActionStillRuns() throws {
     try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      try service.setCard("s1", card)
+      try service.addLiveWithCard()
       var args = try service.choice("s1", 2)
       args["ref"] = nil
 
