@@ -23,9 +23,9 @@ struct TerminalPane: NSViewRepresentable {
   /// Whether a drop on the pane pastes. Pass false while the pane's program does not run, because tmux discards
   /// input to such a pane.
   var acceptsDrops = true
-  /// Text that the terminal pastes without a Return and then reports with `onInserted`. Pass it only while the pane's
-  /// program runs.
-  var insert: TerminalInsert? = nil
+  /// The text that the terminal pastes now without a Return and then reports with `onInserted`, or nil. The terminal
+  /// asks again when the paste is due, so it answers from the session's state at that moment.
+  var insert: (() -> TerminalInsert?)? = nil
   var onInserted: (() -> Void)? = nil
 
   func makeCoordinator() -> Coordinator { Coordinator(onExit: onExit) }
@@ -57,7 +57,7 @@ struct TerminalPane: NSViewRepresentable {
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
     view.showCopyButtons(loadBlockSources)
-    view.setInsert(insert, then: onInserted)
+    view.setInsert(insert ?? { nil }, then: onInserted)
   }
 
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
@@ -164,8 +164,10 @@ final class PaddedTerminalView: NSView {
   /// Pastes the insert's text and focuses the terminal, then calls `done`. A program that just started can drop a
   /// paste that arrives before it draws its prompt, so an insert that started the program waits as sbd waits before
   /// it delivers a message. A second request for the same insert while the first waits does nothing. A nil insert
-  /// cancels the one that waits, because its session stopped showing the prompt that the text is for.
-  func setInsert(_ insert: TerminalInsert?, then done: (() -> Void)?) {
+  /// cancels the one that waits, because its session stopped showing the prompt that the text is for. The paste
+  /// asks `current` again when it is due, because the session can change before the next call.
+  func setInsert(_ current: @escaping () -> TerminalInsert?, then done: (() -> Void)?) {
+    let insert = current()
     guard pendingInsert != insert else { return }
     pendingInsert = insert
     insertRequests += 1
@@ -175,6 +177,8 @@ final class PaddedTerminalView: NSView {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, insertRequests == request else { return }
       pendingInsert = nil
+      // A refresh can change the session before SwiftUI calls this again.
+      guard current() == insert else { return }
       _ = pasteAndFocus(insert.text)
       done?()
     }
@@ -315,7 +319,7 @@ final class PaddedTerminalView: NSView {
 /// Text for a terminal to paste without a Return.
 struct TerminalInsert: Equatable {
   var text: String
-  /// The Claude session id of the conversation that showed when the user asked for the text.
+  /// The `conversationKey` of the session when the user asked for the text.
   var conversation: String
   /// Whether the request started the pane's program, so the paste waits for it to settle.
   var afterStart: Bool

@@ -1,5 +1,25 @@
 import SwitchboardCore
 
+extension SessionSummary {
+  /// Names the Claude conversation that the session has now. A `/resume` or a reset changes the Claude session id.
+  /// A `/clear` can keep the id, and then only the conversation's start changes.
+  var conversationKey: String { "\(claudeSessionId)/\(conversationStarted ?? 0)" }
+
+  /// Changes when the Operator chat's log or its tasks can have changed: at a new conversation, a reply, a change
+  /// of state, or a new end hint. The chat's strip reads both again when it changes.
+  var operatorStripKey: String {
+    "\(conversationKey)/\(lastReply?.count ?? 0)/\(state)/\(endHint?.key ?? "")"
+  }
+}
+
+/// What the app last read of the Operator chat's log, and the state of the chat that it read it for.
+struct OperatorLog: Equatable {
+  /// The session's `operatorStripKey` when the app asked for the log.
+  var stripKey: String
+  /// `OperatorHelp.taskIsEmpty` of the log.
+  var taskIsEmpty: Bool
+}
+
 /// The marks of the sidebar's Operator row. They read `ChatMark` as a conversation's row does, so the row shows Needs
 /// you only for a card, an open prompt, or a blocked claude, and never because the chat is idle or new.
 struct OperatorRowMarks: Equatable {

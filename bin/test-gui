@@ -1956,7 +1956,7 @@ check_operatorchat() {
   # A read that fails prints nothing, as a blank pane does.
   pane_blank() {
     local screen
-    screen=$(sb screen "$op" 2>/dev/null) && [ -z "$(tr -d '[:space:]' <<<"$screen")" ]
+    screen=$(sb screen "$op" 2>/dev/null) && [[ $screen != *[![:space:]]* ]]
   }
   logged() { sb operator --log 2>/dev/null | grep -qF "$prompt"; }
   got_example() { received | grep -qF "$example"; }
@@ -1992,12 +1992,12 @@ check_operatorchat() {
   }
   wait_for 20 anchored operator-help || fail "a chat with no messages shows no help message: $(app anchors operator-)"
   result=$(app toolbar)
+  [[ -n $result && $result != "no toolbar" ]] || fail "the app read no toolbar for the Operator chat: $result"
   [[ $result != *Pause* && $result != *"Mark Done"* && $result != *Remove* ]] ||
     fail "the toolbar offers an action that sbd refuses for the Operator chat: $result"
   # The answer for an item that the menu lacks lists the menu's items. Any other answer found no menu to read.
   result=$(app context-menu "$op|Notes…")
-  [[ $result == "no Notes… in |"* && $result == *"|Copy Link|"* ]] ||
-    fail "the Operator row's context menu is not Copy Link without Notes: $result"
+  [ "$result" = "no Notes… in |Copy Link|" ] || fail "the Operator row's context menu is not Copy Link alone: $result"
 
   # The stand-in writes no transcript, so a SessionStart hook names one that holds a message from the user. The
   # view reads the log again when the offer shows. A source of startup would make sbd check the transcript's folder.

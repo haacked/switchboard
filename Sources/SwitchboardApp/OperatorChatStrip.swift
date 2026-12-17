@@ -48,18 +48,15 @@ struct OperatorChatStrip: View {
     let tasks = OperatorTaskHistory.shown(model.operatorTasks)
     VStack(alignment: .leading, spacing: 8) {
       if !tasks.isEmpty { OperatorTaskHistoryView(tasks: tasks) }
-      if model.operatorHelpShown(session) { OperatorHelpView(promptShows: OperatorHelp.promptShows(session)) }
+      if model.operatorHelpShown(session) { OperatorHelpView(session: session) }
       if let offer = OperatorOffer(session) {
-        OperatorOfferRow(offer: offer, newTask: OperatorNewTask(session))
+        OperatorOfferRow(session: session, offer: offer, newTask: OperatorNewTask(session))
       }
     }
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
-    // A clear gives the chat a new Claude session id, which empties the log and adds a task.
-    .task(
-      id: "\(session.claudeSessionId)/\(session.lastReply?.count ?? 0)/\(session.state)/\(session.endHint?.key ?? "")"
-    ) {
-      model.loadChatLog(session.id)
+    .task(id: session.operatorStripKey) {
+      model.loadOperatorLog(session)
       model.loadOperatorTasks()
     }
   }
@@ -111,8 +108,9 @@ struct OperatorTaskHistoryView: View {
 /// text in the Claude pane without sending it.
 struct OperatorHelpView: View {
   @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
   /// Whether the Claude pane shows its prompt. The examples are disabled while it doesn't.
-  let promptShows: Bool
+  private var promptShows: Bool { OperatorHelp.promptShows(session) }
   private let columns = [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]
 
   var body: some View {
@@ -122,7 +120,7 @@ struct OperatorHelpView: View {
       Text(OperatorHelp.purpose).lineLimit(3)
       LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
         ForEach(Array(OperatorHelp.examples.enumerated()), id: \.element.text) { index, example in
-          Button(example.text) { model.insertOperatorExample(example.text) }
+          Button(example.text) { model.insertOperatorExample(example.text, in: session) }
             .buttonStyle(.link)
             .lineLimit(2)
             .multilineTextAlignment(.leading)
@@ -147,6 +145,7 @@ struct OperatorHelpView: View {
 /// The offer row once a task ends: the end hint's text, New Task, and Keep as Conversation.
 struct OperatorOfferRow: View {
   @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
   let offer: OperatorOffer
   let newTask: OperatorNewTask
   var body: some View {
@@ -154,8 +153,8 @@ struct OperatorOfferRow: View {
       Image(systemName: "lightbulb").accessibilityHidden(true)
       Text(offer.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
       NewOperatorTaskButton(newTask: newTask, anchor: "operator-offer-new-task").labelStyle(.titleOnly)
-      if model.operatorTaskToKeep != nil {
-        Button("Keep as Conversation") { model.keepOperatorTaskAsConversation() }
+      if model.operatorTaskToKeep(session) != nil {
+        Button("Keep as Conversation") { model.keepOperatorTaskAsConversation(session) }
           .fixedSize()
           .help("Start a Manager conversation that carries this task's summary and its sessions")
       }

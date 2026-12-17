@@ -130,7 +130,7 @@ struct SessionView: View {
             wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
             // tmux discards input to the pane while claude does not run.
             acceptsDrops: session.live,
-            insert: model.terminalInsert(for: session),
+            insert: { [model, id = session.id] in model.terminalInsert(for: id) },
             onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
           )
         }

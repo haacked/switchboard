@@ -230,8 +230,12 @@ final class BoardModel: ObservableObject {
   @Published var recentEvents: [String: [Event]] = [:]
   /// The transcript steps that lead up to each session's Inbox item, by session id.
   @Published var itemContexts: [String: ItemContext] = [:]
-  /// Each Manager conversation's and the Operator chat's last messages, by session id, read while its strip shows.
+  /// Each Manager conversation's last messages, by session id, read while its status strip shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
+  /// What the app last read of each Operator chat's log, by session id, read while its strip shows.
+  @Published var operatorLogs: [String: OperatorLog] = [:]
+  /// True while an `operator-tasks` read runs.
+  var loadingOperatorTasks = false
   /// The Operator chat's earlier tasks as `operator-tasks` last answered, newest first.
   @Published var operatorTasks: [OperatorTask] = []
   /// Whether the Operator chat's view shows its help message during a task, because the user pressed ?.
@@ -1022,6 +1026,7 @@ final class BoardModel: ObservableObject {
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       dropStaleTerminalInserts(list)
       if !sameShown(allSessions, list) { allSessions = list }
+      loadOperatorTasksIfOfferLacksItsTask()
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.
       if let groups { applyGroups(groups) }
       // A filter change that hides the selection clears it in `filter.didSet`.
@@ -1925,13 +1930,30 @@ final class BoardModel: ObservableObject {
     }
   }
 
+  /// Reads the log of the Operator chat `s` into `operatorLogs`. A failed read keeps the entry that names what it
+  /// was read for.
+  func loadOperatorLog(_ s: SessionSummary) {
+    let send = send
+    let stripKey = s.operatorStripKey
+    poller.async {
+      let messages = Self.chatMessages(send, ["session": .string(s.id)])
+      Task { @MainActor in
+        guard let messages else { return }
+        let log = OperatorLog(stripKey: stripKey, taskIsEmpty: OperatorHelp.taskIsEmpty(messages))
+        if self.operatorLogs[s.id] != log { self.operatorLogs[s.id] = log }
+      }
+    }
+  }
+
   /// Reads the Operator chat's earlier tasks into `operatorTasks`.
   func loadOperatorTasks() {
     let send = send
+    loadingOperatorTasks = true
     poller.async {
       let tasks = try? JSONCoding.convert(
         send("operator-tasks", ["limit": .number(Double(OperatorTaskHistory.limit))]), to: [OperatorTask].self)
       Task { @MainActor in
+        self.loadingOperatorTasks = false
         if let tasks, self.operatorTasks != tasks { self.operatorTasks = tasks }
       }
     }
