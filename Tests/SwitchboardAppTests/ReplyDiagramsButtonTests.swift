@@ -18,6 +18,64 @@ private let singleReplies: [String] = [
   "- item\n\n  ```mermaid\n  flowchart LR\n    A --> B\n  ```\n\n> ```mermaid\n> graph TD\n>   C --> D\n> ```",
 ]
 
+/// A last reply and the texts of the chat log's assistant messages, oldest first, with the diagrams that the button
+/// lists for them.
+struct ReplyPlace: CustomTestStringConvertible, Sendable {
+  let testDescription: String
+  var reply: String?
+  var log: [String]?
+  let diagrams: [String]
+}
+
+private let replyPlaces: [ReplyPlace] = [
+  ReplyPlace(testDescription: "the log has not loaded", reply: fence(diagramA), log: nil, diagrams: [diagramA]),
+  ReplyPlace(testDescription: "the log is empty", reply: fence(diagramA), log: [], diagrams: [diagramA]),
+  ReplyPlace(
+    testDescription: "the log lacks the reply", reply: fence(diagramB), log: [fence(diagramA)],
+    diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the log lacks a reply that has no diagram", reply: "Done.",
+    log: [fence(diagramA), fence(diagramB)], diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the reply is the newest message", reply: fence(diagramB),
+    log: [fence(diagramA), fence(diagramB)], diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the log holds one message after the reply", reply: fence(diagramA),
+    log: [fence(diagramA), fence(diagramB)], diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the log holds two messages after the reply", reply: fence(diagramA),
+    log: [fence(diagramA), fence(diagramB), fence(diagramC)], diagrams: [diagramC, diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the log holds a message after a reply that the hook reported with outer whitespace",
+    reply: "\n\(fence(diagramA))\n\n", log: [fence(diagramA), fence(diagramB)], diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the newest message is a reply that the hook reported with outer whitespace",
+    reply: "\(fence(diagramB))\n", log: [fence(diagramA), fence(diagramB)], diagrams: [diagramB, diagramA]),
+  ReplyPlace(
+    testDescription: "the reply is the newest message and an older one", reply: fence(diagramA),
+    log: [fence(diagramA), fence(diagramB), fence(diagramA)], diagrams: [diagramA, diagramB]),
+  ReplyPlace(
+    testDescription: "the session has no reply", reply: nil, log: [fence(diagramA), fence(diagramB)],
+    diagrams: [diagramB, diagramA]),
+]
+
+/// One change to a Manager conversation, and whether the status strip reads the chat log again after it.
+struct LogKeyChange: CustomTestStringConvertible, Sendable {
+  let testDescription: String
+  let change: @Sendable (inout SessionSummary) -> Void
+  let reloads: Bool
+}
+
+private let logKeyChanges: [LogKeyChange] = [
+  LogKeyChange(
+    testDescription: "/clear starts another conversation", change: { $0.claudeSessionId = "next" }, reloads: true),
+  LogKeyChange(
+    testDescription: "the reply grows", change: { $0.lastReply = "A longer reply." }, reloads: true),
+  LogKeyChange(testDescription: "the state changes", change: { $0.state = .working }, reloads: true),
+  LogKeyChange(testDescription: "the state starts again", change: { $0.since = 5 }, reloads: true),
+  LogKeyChange(testDescription: "a tool call runs", change: { $0.lastActivity = 5 }, reloads: false),
+]
+
 @MainActor
 @Suite struct ReplyDiagramsButtonTests {
   /// The text beside the button keeps the hosted view from being empty when the button hides.
@@ -163,6 +221,25 @@ private let singleReplies: [String] = [
     let model = model([s], logs: ["s1": [assistant(fence(diagramA))]])
 
     #expect(model.diagramTexts(for: s) == ["plain"])
+  }
+
+  @Test(arguments: replyPlaces)
+  func aManagerConversationListsItsDiagramsNewestFirst(place: ReplyPlace) {
+    let s = conversation(lastReply: place.reply)
+    let model = model([s], logs: place.log.map { ["m": $0.map(assistant)] } ?? [:])
+
+    #expect(ReplyDiagramsButton.diagramSources(model.diagramTexts(for: s)) == place.diagrams)
+  }
+
+  // MARK: Chat log reload
+
+  @Test(arguments: logKeyChanges)
+  func theStatusStripReadsTheChatLogAgain(after change: LogKeyChange) {
+    let before = conversation(lastReply: "Done.")
+    var after = before
+    change.change(&after)
+
+    #expect((ManagerStatusStrip.logKey(after) != ManagerStatusStrip.logKey(before)) == change.reloads)
   }
 
   @Test func aReplyThatIsAlsoTheNewestLogMessageListsItsDiagramOnce() {

@@ -1,3 +1,4 @@
+import Foundation
 import SwitchboardCore
 
 extension BoardModel {
@@ -32,10 +33,16 @@ extension BoardModel {
   /// The texts whose Mermaid diagrams the session's Diagram button lists, newest first: the last reply, then each of
   /// Claude's messages in a Manager conversation's chat log once it has loaded. A diagram stays in the list after a
   /// later reply that has none. Every other kind of session lists only its last reply.
+  ///
+  /// The app reads the reply and the log at different times, so the log can hold a message that is newer than the
+  /// reply. A reply that the log holds therefore keeps its place in the log. The Stop hook's reply keeps the
+  /// whitespace around it and the log's text has none, so the comparison trims both.
   func diagramTexts(for session: SessionSummary) -> [String] {
     let reply = reply(for: session) ?? ""
     guard session.kind == .manager, let log = chatLogs[session.id] else { return [reply] }
-    return [reply] + log.reversed().filter { $0.role == .assistant }.map(\.text)
+    let logged = log.reversed().filter { $0.role == .assistant }.map(\.text)
+    func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    return logged.contains { trimmed($0) == trimmed(reply) } ? logged : [reply] + logged
   }
 
   /// Ends the conversation. With `new`, it opens a new one in its place and selects it. Without it, the
