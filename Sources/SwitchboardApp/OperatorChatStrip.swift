@@ -9,7 +9,7 @@ struct OperatorHeaderControls: View {
   var body: some View {
     // While the help shows by itself, the toggle shows on and can't turn it off.
     let automatic = model.operatorHelpShowsByItself(session)
-    let shown = automatic || model.showingOperatorHelp
+    let shown = model.operatorHelpShown(session)
     NewOperatorTaskButton(newTask: OperatorNewTask(session))
     Toggle(isOn: Binding(get: { shown }, set: { model.showingOperatorHelp = $0 })) {
       Label("Help", systemImage: "questionmark.circle")
@@ -48,9 +48,7 @@ struct OperatorChatStrip: View {
     let tasks = OperatorTaskHistory.shown(model.operatorTasks)
     VStack(alignment: .leading, spacing: 8) {
       if !tasks.isEmpty { OperatorTaskHistoryView(tasks: tasks) }
-      if model.showingOperatorHelp || model.operatorHelpShowsByItself(session) {
-        OperatorHelpView()
-      }
+      if model.operatorHelpShown(session) { OperatorHelpView() }
       if let offer = OperatorOffer(session) {
         OperatorOfferRow(offer: offer, newTask: OperatorNewTask(session), canKeep: !model.operatorTasks.isEmpty)
       }
@@ -83,8 +81,9 @@ struct OperatorTaskHistoryView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: 72)
-        .onAppear { if let last = tasks.last?.t { proxy.scrollTo(last, anchor: .bottom) } }
-        .onChange(of: tasks.last?.t) { if let last = tasks.last?.t { proxy.scrollTo(last, anchor: .bottom) } }
+        .onChange(of: tasks.last?.t, initial: true) {
+          if let last = tasks.last?.t { proxy.scrollTo(last, anchor: .bottom) }
+        }
       }
     }
     .clickAnchor("operator-task-history")

@@ -25,6 +25,11 @@ extension BoardModel {
     chatLogs[s.id].map { !OperatorHelp.hasUserMessage($0) } == true
   }
 
+  /// Whether the view of the Operator chat `s` shows the help, by itself or because the user pressed ?.
+  func operatorHelpShown(_ s: SessionSummary) -> Bool {
+    showingOperatorHelp || operatorHelpShowsByItself(s)
+  }
+
   /// Clears the Operator chat's context. sbd refuses while something blocks a clear, and the banner shows why.
   func startNewOperatorTask() {
     // The clear gives the chat a new Claude session id. The chat's strip then reloads the tasks.

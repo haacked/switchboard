@@ -32,13 +32,12 @@ enum SessionActions {
   /// The actions that `s`'s view offers, in the order the view shows them. A permanent session offers no pause, done,
   /// or remove, because sbd refuses them.
   static func list(for s: SessionSummary) -> [SessionAction] {
-    let permanent = s.kind.isPermanent
     var actions: [SessionAction] = [.run(.of(s))]
     if s.canPause { actions.append(.pause) }
-    if !permanent { actions.append(.done(marked: s.markedDone)) }
+    if s.canMarkDone { actions.append(.done(marked: s.markedDone)) }
     actions.append(.sidePanel)
     if CleanupOffer.canCleanUp(s) { actions.append(.cleanUp) }
-    if !permanent { actions.append(.delete) }
+    if !s.kind.isPermanent { actions.append(.delete) }
     return actions
   }
 }
