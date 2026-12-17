@@ -170,7 +170,9 @@ import SwitchboardCore
       case "click-row":
         return click(anchor: rest, throughWindow: true)
       case "extend-row":
-        return extendSelection(to: rest)
+        return selectRow(rest, extending: true)
+      case "select-row":
+        return selectRow(rest, extending: false)
       case "detail":
         return model.showsMultiSelectionPane
           ? DoneRemovalText.selected(model.multiSelected.count) : "\(model.location.place)"
@@ -640,10 +642,11 @@ import SwitchboardCore
       [window, container].compactMap { $0 }.allSatisfy { $0.insetBy(dx: -1, dy: -1).contains(frame) }
     }
 
-    /// Adds the table row that holds the anchor named `name` to that table's selection. A posted ⌘-click
-    /// replaces a List's selection on macOS 26 instead of extending it, so the step uses the table's own
-    /// selection call. The table reports the change to SwiftUI the way it reports a ⌘-click.
-    private static func extendSelection(to name: String) -> String {
+    /// Selects the table row that holds the anchor named `name`, or with `extending` adds it to that table's
+    /// selection. A posted ⌘-click replaces a List's selection on macOS 26 instead of extending it, and a posted click
+    /// in the hidden test window does not change the selection, so the step uses the table's own selection call. The
+    /// table reports the change to SwiftUI the way it reports a click.
+    private static func selectRow(_ name: String, extending: Bool) -> String {
       guard let root = window?.contentView else { return "no window" }
       guard let anchor = ClickAnchorView.find(name, in: root) ?? scrollIntoView(name, in: root) else {
         return "no \(name)"
@@ -651,7 +654,7 @@ import SwitchboardCore
       guard let table = anchor.ancestor(NSTableView.self) else { return "\(name) is not in a table" }
       let row = table.row(for: anchor)
       guard row >= 0 else { return "\(name) has no row" }
-      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: true)
+      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: extending)
       return "selected row \(row)"
     }
 

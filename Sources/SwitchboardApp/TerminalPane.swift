@@ -23,6 +23,10 @@ struct TerminalPane: NSViewRepresentable {
   /// Whether a drop on the pane pastes. Pass false while the pane's program does not run, because tmux discards
   /// input to such a pane.
   var acceptsDrops = true
+  /// Text that the terminal pastes without a Return and then reports with `onInserted`. Pass it only while the pane's
+  /// program runs.
+  var insert: TerminalInsert? = nil
+  var onInserted: (() -> Void)? = nil
 
   func makeCoordinator() -> Coordinator { Coordinator(onExit: onExit) }
 
@@ -53,6 +57,7 @@ struct TerminalPane: NSViewRepresentable {
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
     view.showCopyButtons(loadBlockSources)
+    if let insert { view.insert(insert, then: onInserted) }
   }
 
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
@@ -150,6 +155,26 @@ final class PaddedTerminalView: NSView {
     }
     return pasteAndFocus(text)
   }
+
+  /// The insert that waits to paste.
+  private var pendingInsert: TerminalInsert?
+
+  /// Pastes the insert's text and focuses the terminal, then calls `done`. A program that just started can drop a
+  /// paste that arrives before it draws its prompt, so an insert that started the program waits as sbd waits before
+  /// it delivers a message. A second request for the same insert while the first waits does nothing.
+  func insert(_ insert: TerminalInsert, then done: (() -> Void)?) {
+    guard pendingInsert != insert else { return }
+    pendingInsert = insert
+    let delay = insert.afterStart ? Self.insertSettleSeconds : 0
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self, pendingInsert == insert else { return }
+      pendingInsert = nil
+      _ = pasteAndFocus(insert.text)
+      done?()
+    }
+  }
+
+  static let insertSettleSeconds = Config().pasteSettleSeconds
 
   /// Pastes the text and focuses the terminal. It beeps and returns false when the view refuses drops.
   private func pasteAndFocus(_ text: String) -> Bool {
@@ -279,4 +304,11 @@ final class PaddedTerminalView: NSView {
   private func applyBackground() {
     layer?.backgroundColor = TerminalTheme(appearance: effectiveAppearance).background.cgColor
   }
+}
+
+/// Text for a terminal to paste without a Return.
+struct TerminalInsert: Equatable {
+  var text: String
+  /// Whether the request started the pane's program, so the paste waits for it to settle.
+  var afterStart: Bool
 }

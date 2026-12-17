@@ -230,8 +230,15 @@ final class BoardModel: ObservableObject {
   @Published var recentEvents: [String: [Event]] = [:]
   /// The transcript steps that lead up to each session's Inbox item, by session id.
   @Published var itemContexts: [String: ItemContext] = [:]
-  /// Each Manager conversation's last messages, by session id, read while its status strip shows.
+  /// Each Manager conversation's and the Operator chat's last messages, by session id, read while its strip shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
+  /// The Operator chat's earlier tasks as `operator-tasks` last answered, newest first.
+  @Published var operatorTasks: [OperatorTask] = []
+  /// Whether the Operator chat's view shows its help message during a task, because the user pressed ?.
+  @Published var showingOperatorHelp = false
+  /// Text that a session's Claude terminal pastes without sending, by session id. The terminal pastes it once
+  /// claude runs, then removes it.
+  @Published var terminalInserts: [String: TerminalInsert] = [:]
   /// The transcripts that ⌘K read, by session id, with the `lastActivity` of the session when they were read.
   private var searchTranscripts: [String: (lastActivity: Int64, transcript: SessionSearch.Transcript)] = [:]
   /// The last ⌘K transcript read. The next read waits for it.
@@ -762,12 +769,12 @@ final class BoardModel: ObservableObject {
   var waitingManager: SessionSummary? { managers.first { ChatMark($0).needsMeReason != nil } }
 
   /// The operator. It reads every listed session, because the filter can hide the operator.
-  var operatorSession: SessionSummary? { Self.operatorSession(in: allSessions) }
+  var operatorSession: SessionSummary? { Self.keptSession(.operator, in: allSessions) }
 
-  /// The operator among `sessions`, or nil before sbd first creates it. With more than one, it is the oldest, as in
-  /// sbd.
-  static func operatorSession(in sessions: [SessionSummary]) -> SessionSummary? {
-    sessions.filter { !$0.isBeingRemoved && $0.kind == .operator }.min {
+  /// The session of `kind`, a kind that sbd keeps one of, among `sessions`, or nil before sbd first creates it. With
+  /// more than one, it is the oldest, as in sbd.
+  static func keptSession(_ kind: SessionKind, in sessions: [SessionSummary]) -> SessionSummary? {
+    sessions.filter { !$0.isBeingRemoved && $0.kind == kind }.min {
       ($0.created ?? 0, $0.id) < ($1.created ?? 0, $1.id)
     }
   }
@@ -1221,8 +1228,9 @@ final class BoardModel: ObservableObject {
     performAndSelect("manager", new ? ["new": true] : [:])
   }
 
-  /// Selects the operator. sbd creates it when none exists, and resumes a stopped one.
-  func openOperator() {
+  /// Selects Follow-through, the background session, to show its transcript. sbd creates it when none exists, and
+  /// resumes a stopped one.
+  func openFollowThrough() {
     performAndSelect("operator", [:])
   }
 
@@ -1258,11 +1266,14 @@ final class BoardModel: ObservableObject {
   }
 
   /// Sends `op` and selects the session whose id its answer holds.
-  func performAndSelect(_ op: String, _ args: [String: JSON]) {
+  /// `then` runs with the id after the selection.
+  func performAndSelect(_ op: String, _ args: [String: JSON], then: ((String) -> Void)? = nil) {
     // The selection lands after sbd answers, when the command that started the navigation has returned.
     let via = activity.navVia
     perform(op, args) { value in
-      if let id = value["id"]?.string { self.withNavVia(via) { self.selectUnlisted(id) } }
+      guard let id = value["id"]?.string else { return }
+      self.withNavVia(via) { self.selectUnlisted(id) }
+      then?(id)
     }
   }
 
@@ -1904,6 +1915,18 @@ final class BoardModel: ObservableObject {
         if let messages, self.chatLogs[session] != messages {
           self.chatLogs[session] = messages
         }
+      }
+    }
+  }
+
+  /// Reads the Operator chat's earlier tasks into `operatorTasks`.
+  func loadOperatorTasks() {
+    let send = send
+    poller.async {
+      let tasks = try? JSONCoding.convert(
+        send("operator-tasks", ["limit": .number(Double(OperatorTaskHistory.limit))]), to: [OperatorTask].self)
+      Task { @MainActor in
+        if let tasks, self.operatorTasks != tasks { self.operatorTasks = tasks }
       }
     }
   }

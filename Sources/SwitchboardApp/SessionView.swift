@@ -29,6 +29,7 @@ struct SessionView: View {
     VStack(spacing: 0) {
       SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
       if session.kind == .manager { ManagerStatusStrip(session: session) }
+      if session.kind == .operatorChat { OperatorChatStrip(session: session) }
       if session.kind.isConversation { SchedulesStrip(session: session) }
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =
@@ -128,7 +129,9 @@ struct SessionView: View {
             loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
             wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
             // tmux discards input to the pane while claude does not run.
-            acceptsDrops: session.live
+            acceptsDrops: session.live,
+            insert: session.live ? model.terminalInserts[session.id] : nil,
+            onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
           )
         }
         .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)

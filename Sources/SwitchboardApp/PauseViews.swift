@@ -3,8 +3,8 @@ import SwitchboardCore
 
 extension SessionSummary {
   /// True when Pause can act on the session. It leaves out a session whose folder worktree cleanup removed,
-  /// because sbd can't start claude without the folder.
-  var canPause: Bool { pause == nil && hasTerminals }
+  /// because sbd can't start claude without the folder, and a permanent session, because sbd refuses to pause it.
+  var canPause: Bool { pause == nil && hasTerminals && !kind.isPermanent }
 }
 
 /// Which of a group lane's Pause All and Resume All buttons show. They follow sbd's group fan-out, which

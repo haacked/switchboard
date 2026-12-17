@@ -1,0 +1,161 @@
+import SwiftUI
+import SwitchboardCore
+
+/// The Operator chat's controls in its header: New Task, and ? for the help message.
+struct OperatorHeaderControls: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+
+  var body: some View {
+    NewOperatorTaskButton(newTask: OperatorNewTask(session))
+    Toggle(isOn: $model.showingOperatorHelp) {
+      Label("Help", systemImage: "questionmark.circle")
+    }
+    .toggleStyle(.button)
+    .labelStyle(.iconOnly)
+    .help("Show what you can ask the Operator")
+    .accessibilityLabel(model.showingOperatorHelp ? "Hide the Operator's help" : "Show the Operator's help")
+    .clickAnchor("operator-help-button")
+  }
+}
+
+/// New Task, which clears the Operator's context. sbd's blocker disables it and shows as its help.
+struct NewOperatorTaskButton: View {
+  @EnvironmentObject var model: BoardModel
+  let newTask: OperatorNewTask
+  var anchor = "operator-new-task"
+
+  var body: some View {
+    Button("New Task", systemImage: "square.and.pencil") { model.startNewOperatorTask() }
+      .disabled(newTask.disabled)
+      .help(newTask.help)
+      .fixedSize()
+      .clickAnchor(anchor)
+  }
+}
+
+/// The rows under the Operator chat's header: the earlier tasks, the help message while the current task has no
+/// messages, and the offer of a new task once a task ends.
+struct OperatorChatStrip: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+
+  var body: some View {
+    let tasks = OperatorTaskHistory.shown(model.operatorTasks)
+    let log = model.chatLogs[session.id]
+    VStack(alignment: .leading, spacing: 8) {
+      if !tasks.isEmpty { OperatorTaskHistoryView(tasks: tasks) }
+      // Until the log loads, the help would flash over a conversation that has messages.
+      if model.showingOperatorHelp || log.map({ !OperatorHelp.hasUserMessage($0) }) == true {
+        OperatorHelpView()
+      }
+      if let offer = OperatorOffer(session) {
+        OperatorOfferRow(offer: offer, newTask: OperatorNewTask(session), canKeep: !model.operatorTasks.isEmpty)
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.bottom, 8)
+    // A clear gives the chat a new Claude session id, which empties the log and adds a task.
+    .task(
+      id: "\(session.claudeSessionId)/\(session.lastReply?.count ?? 0)/\(session.state)/\(session.endHint?.key ?? "")"
+    ) {
+      model.loadChatLog(session.id)
+      model.loadOperatorTasks()
+    }
+  }
+}
+
+/// The earlier tasks, oldest first, each with its time, its summary, and links to the sessions that it started.
+struct OperatorTaskHistoryView: View {
+  @EnvironmentObject var model: BoardModel
+  let tasks: [OperatorTask]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("Earlier Tasks").font(.caption.bold()).foregroundStyle(.secondary)
+      ScrollViewReader { proxy in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 3) {
+            ForEach(tasks, id: \.t) { row($0).id($0.t) }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 72)
+        .onAppear { proxy.scrollTo(tasks.last?.t, anchor: .bottom) }
+        .onChange(of: tasks.last?.t) { proxy.scrollTo(tasks.last?.t, anchor: .bottom) }
+      }
+    }
+    .clickAnchor("operator-task-history")
+  }
+
+  private func row(_ task: OperatorTask) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Text(ago(task.t)).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+      Text(task.summary).lineLimit(1).truncationMode(.tail)
+      ForEach(task.sessions, id: \.id) { started in
+        if started.state == nil {
+          Text(started.name).foregroundStyle(.tertiary).help("Switchboard no longer has this session")
+        } else {
+          Button(started.name) { model.selectUnlisted(started.id) }
+            .buttonStyle(.link)
+            .help("Show \(started.name)")
+        }
+      }
+    }
+    .font(.caption)
+  }
+}
+
+/// The help message: what the Operator does, and an example of each kind of request. A click on an example puts its
+/// text in the Claude pane without sending it.
+struct OperatorHelpView: View {
+  @EnvironmentObject var model: BoardModel
+  private let columns = [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(OperatorHelp.title).font(.headline)
+      // A fixed vertical size would make the window's minimum height that of the text wrapped at no width.
+      Text(OperatorHelp.purpose).lineLimit(3)
+      LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+        ForEach(Array(OperatorHelp.examples.enumerated()), id: \.element.text) { index, example in
+          Button(example.text) { model.insertOperatorExample(example.text) }
+            .buttonStyle(.link)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+            .help("Put this request in the Operator's prompt to edit before you send it")
+            .clickAnchor("operator-example-\(index)")
+        }
+      }
+      .font(.callout)
+    }
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    .clickAnchor("operator-help")
+  }
+}
+
+/// The offer row once a task ends: the end hint's text, New Task, and Keep as Conversation.
+struct OperatorOfferRow: View {
+  @EnvironmentObject var model: BoardModel
+  let offer: OperatorOffer
+  let newTask: OperatorNewTask
+  /// Whether `operator-tasks` listed a task for Keep as Conversation to carry.
+  let canKeep: Bool
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "lightbulb").accessibilityHidden(true)
+      Text(offer.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+      NewOperatorTaskButton(newTask: newTask, anchor: "operator-offer-new-task").labelStyle(.titleOnly)
+      if offer.taskEnded && canKeep {
+        Button("Keep as Conversation") { model.keepOperatorTaskAsConversation() }
+          .fixedSize()
+          .help("Start a Manager conversation that carries this task's summary and its sessions")
+      }
+    }
+    .secondaryCaption()
+    .clickAnchor("operator-offer")
+  }
+}

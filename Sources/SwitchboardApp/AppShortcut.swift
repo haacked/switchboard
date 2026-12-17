@@ -43,7 +43,8 @@ enum AppShortcut: CaseIterable, Identifiable {
   case listNext, listPrevious, listOpen
   case searchResultMove, searchResultOpen, searchClose
   // Sessions
-  case newSession, newSessionInGroup, newConversation, importSessions, openManager, openOperatorTranscript
+  case newSession, newSessionInGroup, newConversation, importSessions, openOperator, openManager
+  case openFollowThroughTranscript
   case stopClaude, resumeClaude, markDone, acknowledge, deleteSelection
   case startIssueSession, startFollowup, reloadImport
   // Inbox decisions
@@ -60,7 +61,7 @@ enum AppShortcut: CaseIterable, Identifiable {
 
   var kind: ShortcutKind {
     switch self {
-    case .openOperatorTranscript: .menuAlternate
+    case .openFollowThroughTranscript: .menuAlternate
     case .primaryAction, .sendMessage, .startIssueSession, .startFollowup, .reloadImport: .view
     case .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose, .deleteSelection,
       .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk, .decisionPick,
@@ -78,7 +79,8 @@ enum AppShortcut: CaseIterable, Identifiable {
       .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose:
       .navigation
-    case .newSession, .newSessionInGroup, .newConversation, .importSessions, .openManager, .openOperatorTranscript,
+    case .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
+      .openFollowThroughTranscript,
       .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
       .reloadImport:
       .sessions
@@ -123,8 +125,9 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .newSessionInGroup: "New session in the selected project"
     case .newConversation: "New Manager conversation"
     case .importSessions: "Import sessions"
+    case .openOperator: "Open the Operator"
     case .openManager: "Open the Manager"
-    case .openOperatorTranscript: "Open the operator transcript"
+    case .openFollowThroughTranscript: "Open the Follow-through transcript"
     case .stopClaude: "Stop Claude"
     case .resumeClaude: "Resume Claude"
     case .markDone: "Mark done or not done"
@@ -185,8 +188,9 @@ enum AppShortcut: CaseIterable, Identifiable {
     case .newSessionInGroup: ["New Session in …"]
     case .newConversation: ["New Conversation"]
     case .importSessions: ["Import Sessions…"]
+    case .openOperator: ["Open Operator"]
     case .openManager: ["Open Manager"]
-    case .openOperatorTranscript: ["Open Operator Transcript"]
+    case .openFollowThroughTranscript: ["Open Follow-through Transcript"]
     case .stopClaude: ["Stop Claude"]
     case .resumeClaude: ["Resume Claude"]
     case .markDone: ["Mark Done", "Mark Not Done"]
@@ -235,8 +239,9 @@ enum AppShortcut: CaseIterable, Identifiable {
     // ⌘T is Move Focus to Terminal, so a new conversation takes ⌥⌘N.
     case .newConversation: [Self.command("n", .option)]
     case .importSessions: [Self.command("i", .shift)]
+    case .openOperator: [Self.command("o", .option)]
     case .openManager: [Self.command("m", .shift)]
-    case .openOperatorTranscript: [Self.command("m", [.shift, .option])]
+    case .openFollowThroughTranscript: [Self.command("m", [.shift, .option])]
     case .stopClaude: [Self.command(".")]
     case .resumeClaude: [Self.command("r", .shift)]
     case .markDone: [Self.command("d", .shift)]
@@ -277,8 +282,8 @@ enum AppShortcut: CaseIterable, Identifiable {
   }
 
   /// Whether the app binds the entry on a Mac whose macOS major version is `macOSMajor`. macOS 14 has no
-  /// alternate menu items, so Open Operator Transcript has no key there.
-  func isAvailable(macOSMajor: Int) -> Bool { self != .openOperatorTranscript || macOSMajor >= 15 }
+  /// alternate menu items, so Open Follow-through Transcript has no key there.
+  func isAvailable(macOSMajor: Int) -> Bool { self != .openFollowThroughTranscript || macOSMajor >= 15 }
 
   /// The entries that the app binds on this Mac while it shows `views`, in list order. The View menu has no item
   /// for a main view that the app hides, so that view's Show entry has no key.

@@ -29,13 +29,16 @@ enum SessionAction: Hashable {
 }
 
 enum SessionActions {
-  /// The actions that `s`'s view offers, in the order the view shows them.
+  /// The actions that `s`'s view offers, in the order the view shows them. A permanent session offers no pause, done,
+  /// or remove, because sbd refuses them.
   static func list(for s: SessionSummary) -> [SessionAction] {
+    let permanent = s.kind.isPermanent
     var actions: [SessionAction] = [.run(.of(s))]
     if s.canPause { actions.append(.pause) }
-    actions += [.done(marked: s.markedDone), .sidePanel]
+    if !permanent { actions.append(.done(marked: s.markedDone)) }
+    actions.append(.sidePanel)
     if CleanupOffer.canCleanUp(s) { actions.append(.cleanUp) }
-    actions.append(.delete)
+    if !permanent { actions.append(.delete) }
     return actions
   }
 }

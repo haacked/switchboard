@@ -31,10 +31,11 @@ enum SessionMenu {
   /// offers neither.
   /// `movesAccount` is true when the session can move to another account. `parentName` names the parent that the
   /// session can be unlinked from, and is nil when it has none. A session that `selfdriving-start` started offers to
-  /// release its report's PostHog claim.
+  /// release its report's PostHog claim. A permanent session, the Operator chat, offers only Copy Link.
   static func actions(
     for s: SessionSummary, selectionCount: Int?, movesAccount: Bool = false, parentName: String? = nil
   ) -> [SessionMenuAction] {
+    if s.kind.isPermanent { return [.copyLink] }
     var safe: [SessionMenuAction] = []
     if HighlightMenuItem.title(for: s) != nil { safe.append(.highlight) }
     if s.canSnooze { safe.append(.snooze) }

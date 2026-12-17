@@ -290,6 +290,36 @@ import Testing
     #expect(try resets(sbd, chat.id).last?.data["reason"]?.string == "user")
   }
 
+  /// The stopped chat's pane keeps the last screen of the conversation that the clear ended, until the next message
+  /// starts claude. The clear empties it, so the chat's view shows an empty conversation.
+  @Test func clearEmptiesTheStoppedChatsClaudePane() throws {
+    let sbd = try Instance()
+    let (chat, _) = try finishedChat(sbd)
+    try sbd.sb("stop", chat.id)
+    try sbd.waitFor(chat.id, "the chat's stop") { !$0.live }
+    let screen = { try sbd.sb("screen", chat.id).trimmingCharacters(in: .whitespacesAndNewlines) }
+    try #require(try !screen().isEmpty, "the stopped pane shows nothing before the clear")
+
+    try sbd.sb("operator", "clear")
+
+    let after = try screen()
+    #expect(after.isEmpty, "\(after)")
+  }
+
+  /// The summary names what blocks a clear in the words of the refusal, so the app can disable New Task with it.
+  @Test func theSummaryNamesWhatBlocksAClear() throws {
+    let sbd = try Instance()
+    let chat = try chats.idleChat(sbd)
+    #expect(try sbd.get(chat.id).clearBlocker == nil)
+    try sbd.sb("operator", "pick fruit")
+    let asking = try sbd.waitFor(chat.id, "the question card", timeout: 30) { !$0.cards.isEmpty }
+
+    let r = try sbd.run(["operator", "clear"])
+
+    let blocker = try #require(asking.clearBlocker)
+    #expect(r.stderr.contains("can't start a new task while \(blocker)"), "\(r.stderr)")
+  }
+
   /// The user's explicit clear works on a conversation that has had no turn since its last reset.
   @Test func clearRunsWithoutATurnSinceTheLastReset() throws {
     let sbd = try Instance()

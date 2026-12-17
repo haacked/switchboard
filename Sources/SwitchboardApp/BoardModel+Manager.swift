@@ -15,9 +15,7 @@ extension BoardModel {
 
   func managerStatus(for conversation: SessionSummary) -> ManagerStatus {
     let work = workBoard
-    let cutoff = chatLogs[conversation.id]?.last {
-      $0.role == .user && !$0.isNotice && $0.commandOutput == nil && $0.t != nil
-    }?.t
+    let cutoff = chatLogs[conversation.id]?.last { $0.isUserWritten && $0.t != nil }?.t
     return ManagerStatus(
       needsYou: needsUser.count,
       readyToMerge: work.count(where: { $0.state == .readyToMerge }),

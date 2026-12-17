@@ -230,6 +230,7 @@ struct Sidebar: View {
     let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
     let groups = model.sidebarGroups
     List(selection: model.sidebarSelection) {
+      OperatorSection()
       ConversationsSection(activeAccount: activeAccount, removableSelection: removableSelection)
       if groups.isEmpty && model.filterHidesAllWork { FilterHidesAll() }
       if groups.isEmpty && model.sidebarQueryHidesAll { ContentUnavailableView.search(text: model.sidebarQuery) }
