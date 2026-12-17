@@ -38,8 +38,13 @@ struct ManagerStatusStrip: View {
     .secondaryCaption()
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
-    // `changed` reads the conversation's log. The task's id leaves out lastActivity, which every tool call changes.
-    // The log reloads only when the reply or the state changes.
-    .task(id: "\(session.lastReply?.count ?? 0)/\(session.state)/\(session.since)") { model.loadChatLog(session.id) }
+    .task(id: Self.logKey(session)) { model.loadChatLog(session.id) }
+  }
+
+  /// When the strip reads the conversation's log again. `changed` and the Diagram button read the log. The key leaves
+  /// out lastActivity, which every tool call changes. The log reloads only when the reply or the state changes, and
+  /// when a `/clear` or a `/resume` gives the session another conversation, whose transcript is another file.
+  static func logKey(_ session: SessionSummary) -> String {
+    "\(session.claudeSessionId)/\(session.lastReply?.count ?? 0)/\(session.state)/\(session.since)"
   }
 }

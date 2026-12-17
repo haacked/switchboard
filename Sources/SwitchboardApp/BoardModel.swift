@@ -241,6 +241,9 @@ final class BoardModel: ObservableObject {
   /// Text that a session's Claude terminal pastes without sending, by session id. The terminal pastes it once
   /// claude runs, then removes it.
   @Published var terminalInserts: [String: TerminalInsert] = [:]
+  /// Each session's `claudeSessionId` at the refresh that last listed it, which tells when a stored chat log belongs
+  /// to an earlier conversation.
+  private var listedConversations: [String: String] = [:]
   /// The transcripts that ⌘K read, by session id, with the `lastActivity` of the session when they were read.
   private var searchTranscripts: [String: (lastActivity: Int64, transcript: SessionSearch.Transcript)] = [:]
   /// The last ⌘K transcript read. The next read waits for it.
@@ -980,6 +983,19 @@ final class BoardModel: ObservableObject {
       }
   }
 
+  /// Drops the stored chat log of each session that has another conversation in `list` than at the refresh that last
+  /// listed it. A `/clear` or a `/resume` gives the session another transcript, and a failed read of it would keep
+  /// the previous transcript's messages. A session that one refresh leaves out keeps its conversation here while it
+  /// holds a log.
+  private func dropLogsOfReplacedConversations(_ list: [SessionSummary]) {
+    var conversations = listedConversations.filter { chatLogs[$0.key] != nil }
+    for s in list {
+      if chatLogs[s.id] != nil, let old = conversations[s.id], old != s.claudeSessionId { chatLogs[s.id] = nil }
+      conversations[s.id] = s.claudeSessionId
+    }
+    listedConversations = conversations
+  }
+
   /// Returns whether this refresh reads `removed-ls`, and clears `readRemovedNext`.
   func takeRemovedRead() -> Bool {
     defer { readRemovedNext = false }
@@ -1023,6 +1039,7 @@ final class BoardModel: ObservableObject {
       }
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       dropStaleTerminalInserts(list)
+      dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.
       if let groups { applyGroups(groups) }
