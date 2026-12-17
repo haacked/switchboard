@@ -1,16 +1,17 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Opens the Mermaid diagrams of the session's last reply in a popover. Hidden when the reply has none.
+/// Opens the Mermaid diagrams of `texts` in a popover. Hidden when the texts have none.
 struct ReplyDiagramsButton: View {
-  let reply: String
+  let texts: [String]
+  let help: String
   @State private var showing = false
 
   var body: some View {
-    let sources = Self.sources(reply)
+    let sources = Self.diagramSources(texts)
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
-        .help("Show the Mermaid diagrams in the last reply")
+        .help(help)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
           ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -21,6 +22,11 @@ struct ReplyDiagramsButton: View {
           .frame(minWidth: 320, idealWidth: 720, maxWidth: 1000, minHeight: 200, idealHeight: 560, maxHeight: 800)
         }
     }
+  }
+
+  /// The Mermaid diagrams of `texts`, in the order of the texts.
+  static func diagramSources(_ texts: [String]) -> [String] {
+    texts.flatMap(sources)
   }
 
   private final class Sources {
@@ -35,10 +41,10 @@ struct ReplyDiagramsButton: View {
     return cache
   }()
 
-  private static func sources(_ reply: String) -> [String] {
-    if let found = cache.object(forKey: reply as NSString) { return found.list }
-    let list = MarkdownBlock.mermaidSources(reply)
-    cache.setObject(Sources(list), forKey: reply as NSString)
+  private static func sources(_ text: String) -> [String] {
+    if let found = cache.object(forKey: text as NSString) { return found.list }
+    let list = MarkdownBlock.mermaidSources(text)
+    cache.setObject(Sources(list), forKey: text as NSString)
     return list
   }
 }

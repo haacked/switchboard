@@ -10,7 +10,7 @@ import Testing
     let hosted = HostedView(
       HStack {
         Text("Reply")
-        ReplyDiagramsButton(reply: reply)
+        ReplyDiagramsButton(texts: [reply], help: "")
       })
     return hosted.elements.filter { $0.role == "AXButton" }.map(\.label)
   }
