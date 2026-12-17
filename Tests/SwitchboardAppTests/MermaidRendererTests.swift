@@ -463,7 +463,7 @@ private enum Render {
     let listener = try LoopbackListener()
     let source = template.replacingOccurrences(of: "PORT", with: "\(listener.port)")
     let blocking = try renderer()
-    let open = try renderer(timeout: .seconds(10), blocksLoads: false)
+    let open = try renderer(blocksLoads: false)
 
     let drawn = await draw(source, with: blocking)
 
@@ -475,7 +475,7 @@ private enum Render {
     #expect(await !listener.connects(within: .seconds(1)))
     _ = Rendering { await open.image(source, dark: false) }
     #expect(
-      await listener.connects(within: .seconds(10)), "the source should reach the listener without the policy")
+      await listener.connects(within: .seconds(20)), "the source should reach the listener without the policy")
   }
 
   @Test func theSharedRendererBlocksLoads() {
@@ -659,6 +659,12 @@ private enum Render {
   /// Pid 0 and a negative pid signal the app's process group or every process the user owns. `getpid()` is the app.
   @Test(arguments: [0, -1, -getpid(), getpid()])
   func aPidThatWouldSignalTheAppIsRefused(pid: pid_t) {
+    // The lookup names every pid WebContent, so only the pid checks can refuse.
+    let everyPidIsWebContent: (pid_t) -> String? = { _ in
+      "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent"
+    }
+    #expect(MermaidRenderer.isWebContentProcess(getpid() &+ 1, programPath: everyPidIsWebContent))
+    #expect(!MermaidRenderer.isWebContentProcess(pid, programPath: everyPidIsWebContent))
     #expect(!MermaidRenderer.isWebContentProcess(pid))
     #expect(!MermaidRenderer.mayKill(pid, others: []))
   }

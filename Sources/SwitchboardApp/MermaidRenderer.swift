@@ -213,8 +213,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   private func endProcess(of web: WKWebView?) {
     guard let web, let pid = Self.webContentProcess(of: web) else { return }
     guard Self.mayKill(pid, others: Self.webViews.allObjects.filter { $0 !== web }) else { return }
-    kill(pid, SIGKILL)
-    lastKilledProcess = pid
+    if kill(pid, SIGKILL) == 0 { lastKilledProcess = pid }
   }
 
   /// The pid that WebKit's private `_webProcessIdentifier` key reports for `object`. Nil when the object has no
@@ -230,8 +229,10 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   /// Whether `pid` names a live WebContent process other than this one. A pid of 0 or less would signal a whole
   /// process group, and a reused pid names another executable.
-  nonisolated static func isWebContentProcess(_ pid: pid_t) -> Bool {
-    guard pid > 0, pid != getpid(), let path = ProcessTable.programPath(of: pid) else { return false }
+  nonisolated static func isWebContentProcess(
+    _ pid: pid_t, programPath: (pid_t) -> String? = ProcessTable.programPath(of:)
+  ) -> Bool {
+    guard pid > 0, pid != getpid(), let path = programPath(pid) else { return false }
     return path.hasSuffix("/com.apple.WebKit.WebContent")
   }
 
