@@ -4,23 +4,28 @@ import SwitchboardCore
 /// Opens the Mermaid diagrams of `texts` in a popover. The button hides when the texts have none.
 struct ReplyDiagramsButton: View {
   let texts: [String]
+  let help: String
   @State private var showing = false
 
   var body: some View {
     let sources = Self.diagramSources(texts)
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
-        .help("Show the Mermaid diagrams in Claude's recent replies")
+        .help(help)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
           ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 16) {
-              ForEach(Array(sources.enumerated()), id: \.offset) { MermaidDiagramView(source: $1) }
+              ForEach(sources, id: \.self) { MermaidDiagramView(source: $0) }
             }
             .padding()
           }
           .frame(minWidth: 320, idealWidth: 720, maxWidth: 1000, minHeight: 200, idealHeight: 560, maxHeight: 800)
         }
     }
+  }
+
+  static func help(for kind: SessionKind) -> String {
+    kind == .manager ? "Show the Mermaid diagrams in this conversation" : "Show the Mermaid diagrams in the last reply"
   }
 
   /// The Mermaid diagrams of `texts`, in the order of the texts. The list leaves out a diagram that repeats an

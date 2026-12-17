@@ -25,7 +25,7 @@ private let singleReplies: [String] = [
     let hosted = HostedView(
       HStack {
         Text("Reply")
-        ReplyDiagramsButton(texts: texts)
+        ReplyDiagramsButton(texts: texts, help: ReplyDiagramsButton.help(for: .manager))
       })
     return hosted.elements.filter { $0.role == "AXButton" }.map(\.label)
   }
@@ -72,7 +72,24 @@ private let singleReplies: [String] = [
     #expect(buttonLabels(model.diagramTexts(for: s)) == ["Diagram"])
   }
 
+  // MARK: Help
+
+  @Test func aManagerConversationsHelpNamesTheConversation() {
+    #expect(ReplyDiagramsButton.help(for: .manager) == "Show the Mermaid diagrams in this conversation")
+  }
+
+  @Test(arguments: [SessionKind.work, .chat, .operator, .operatorChat])
+  func everyOtherKindsHelpNamesTheLastReply(kind: SessionKind) {
+    #expect(ReplyDiagramsButton.help(for: kind) == "Show the Mermaid diagrams in the last reply")
+  }
+
   // MARK: diagramSources
+
+  /// Message 2 of a reported Manager conversation, whose inline run of three backticks opens no fence.
+  @Test func anInlineRunOfBackticksBeforeMermaidListsNoDiagrams() {
+    #expect(
+      ReplyDiagramsButton.diagramSources(["- **Inbox:** ```mermaid code fences render as diagrams."]).isEmpty)
+  }
 
   @Test(arguments: singleReplies)
   func oneTextListsTheSameDiagramsAsTheParser(text: String) {
@@ -143,6 +160,16 @@ private let singleReplies: [String] = [
     let model = model([s, other], logs: ["m": [assistant(mine)], "m2": [assistant(fence(diagramA))]])
 
     #expect(model.diagramTexts(for: s) == ["Done.", mine])
+  }
+
+  @Test(arguments: [SessionKind.work, .chat, .operator, .operatorChat])
+  func aSessionThatIsNotAManagerConversationListsOnlyTheLastReply(kind: SessionKind) {
+    var s = needsItem("w")
+    s.kind = kind
+    s.lastReply = "plain"
+    let model = model([s], logs: ["w": [assistant(fence(diagramA))]])
+
+    #expect(model.diagramTexts(for: s) == ["plain"])
   }
 
   @Test func aReplyThatIsAlsoTheNewestLogMessageListsItsDiagramOnce() {

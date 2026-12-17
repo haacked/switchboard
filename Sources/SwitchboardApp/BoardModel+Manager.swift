@@ -30,11 +30,11 @@ extension BoardModel {
   }
 
   /// The texts whose Mermaid diagrams the session's Diagram button lists, newest first: the last reply, then each of
-  /// Claude's messages in the session's chat log once it has loaded. A diagram stays in the list after a later reply
-  /// that has none. Only a Manager conversation's status strip loads a chat log.
+  /// Claude's messages in a Manager conversation's chat log once it has loaded. A diagram stays in the list after a
+  /// later reply that has none. Every other kind of session lists only its last reply.
   func diagramTexts(for session: SessionSummary) -> [String] {
     let reply = reply(for: session) ?? ""
-    guard let log = chatLogs[session.id] else { return [reply] }
+    guard session.kind == .manager, let log = chatLogs[session.id] else { return [reply] }
     return [reply] + log.reversed().filter { $0.role == .assistant }.map(\.text)
   }
 
