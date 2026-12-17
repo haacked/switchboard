@@ -185,10 +185,12 @@ struct SessionView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if let error = connection.error {
-      Text("Can't open the terminals: \(error)")
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      VStack(spacing: 8) {
+        Text("Can't open the terminals: \(error)").foregroundStyle(.secondary).textSelection(.enabled)
+        // A read of a busy host can time out while the link stays connected. No field of the summary changes then.
+        Button("Try Again") { ui.terminalRetry += 1 }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       ProgressView("Opening terminals…").frame(maxWidth: .infinity, maxHeight: .infinity)
     }

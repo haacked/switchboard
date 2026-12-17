@@ -213,6 +213,24 @@ private func makeConnection(
     #expect(sent == (row.sends.map { [$0] } ?? []))
   }
 
+  /// Try Again runs `connect` again with the same arguments. A session whose terminals arrived earlier gets a read,
+  /// because an open would resume a claude that the user stopped.
+  @Test(arguments: [true, false]) func tryingAgainAfterAnErrorBringsTheTerminals(arrivedBefore: Bool) async {
+    let log = ConnectionLog()
+    let failing = arrivedBefore ? 2 : 1
+    let connection = makeConnection(log, answer: { n in if n == failing { throw Boom() } else { return sample } })
+    for _ in 1...failing { await connection.connect("a", live: true) }
+    #expect(connection.terminals == nil)
+    #expect(connection.error != nil)
+    let before = log.entries.count
+
+    await connection.connect("a", live: true)
+
+    #expect(log.entries.dropFirst(before).last == (arrivedBefore ? .refresh("a") : .request("a")))
+    #expect(connection.terminals == sample)
+    #expect(connection.error == nil)
+  }
+
   /// The first open of a session that sbd refused goes out again when the user shows the session again after
   /// another one.
   @Test func showingARefusedSessionAgainAfterAnotherOpensIt() async {
