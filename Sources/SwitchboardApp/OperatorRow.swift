@@ -8,7 +8,7 @@ struct OperatorSection: View {
 
   var body: some View {
     let session = model.operatorChatSession
-    let tag = session?.id ?? BoardModel.operatorRowPlaceholder
+    let tag = model.operatorRowTag
     Section {
       OperatorRow(session: session, anchor: tag)
         .tag(tag)
@@ -34,7 +34,7 @@ struct OperatorRow: View {
         .frame(width: 8, height: 8)
         .opacity(marks.unreadDot ? 1 : 0)
         .accessibilityHidden(true)
-      Label(OperatorHelp.title, systemImage: "bubble.left.and.text.bubble.right")
+      Label(Manager.operatorChatName, systemImage: "bubble.left.and.text.bubble.right")
         .fontWeight(marks.unreadDot ? .semibold : .medium)
         .lineLimit(1)
         .accessibilityValue(session.map { ChatButtonText.value(ChatMark($0)) } ?? "")

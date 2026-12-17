@@ -258,14 +258,60 @@ private func operatorChat(state: AttentionState = .waiting, hint: EndHint? = nil
     let offer = try #require(OperatorOffer(operatorChat(hint: try #require(Self.taskHint))))
 
     #expect(offer.text == "Started poller-fixed-order. Type a follow-up, or start a new task.")
+    #expect(offer.taskEnded)
   }
 
+  /// A context hint offers only New Task, because no finished task exists for Keep as Conversation to carry.
   @Test func theOfferShowsTheContextHintsText() throws {
     let hint = try #require(Self.contextHint)
 
     let offer = try #require(OperatorOffer(operatorChat(hint: hint)))
 
     #expect(offer.text == hint.text)
+    #expect(!offer.taskEnded)
+  }
+
+  /// The summary comes first, so the conversation takes its name from it.
+  @Test func theConversationPromptStartsWithTheSummaryAndLinksTheSessions() {
+    let task = OperatorTask(
+      t: 1, summary: "Fixed the poller", sessions: [OperatorTask.Started(id: "s1", name: "poller", state: nil)])
+
+    let prompt = OperatorOffer.conversationPrompt(task)
+
+    #expect(prompt.hasPrefix("Fixed the poller\n"))
+    #expect(prompt.hasSuffix("\n- " + SessionLink.markdown(name: "poller", id: "s1")))
+  }
+
+  @Test func theConversationPromptOfATaskWithNoSessionsListsNone() {
+    let prompt = OperatorOffer.conversationPrompt(OperatorTask(t: 1, summary: "Answered a question", sessions: []))
+
+    #expect(prompt.hasSuffix("\n- none"))
+  }
+}
+
+/// Keep as Conversation starts a Manager conversation that carries the newest task of `operator-tasks`.
+@MainActor @Suite struct OperatorKeepAsConversationTests {
+  static let newest = OperatorTask(
+    t: 2, summary: "Fixed the poller", sessions: [OperatorTask.Started(id: "s2", name: "poller", state: .working)])
+  static let older = OperatorTask(t: 1, summary: "Answered a question", sessions: [])
+
+  @Test func withNoTaskKeepSendsNothing() async {
+    let model = offlineModel()
+
+    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation() }
+
+    #expect(sent.op == "stop")
+  }
+
+  @Test func keepStartsAManagerConversationWithTheNewestTask() async {
+    let model = offlineModel()
+    model.operatorTasks = [Self.newest, Self.older]
+
+    let sent = await firstSent(model) { model.keepOperatorTaskAsConversation() }
+
+    #expect(sent.op == "manager")
+    #expect(sent.args["new"] == true)
+    #expect(sent.args["text"]?.string == OperatorOffer.conversationPrompt(Self.newest))
   }
 }
 
@@ -274,10 +320,6 @@ private func operatorChat(state: AttentionState = .waiting, hint: EndHint? = nil
 /// The message that the chat view shows while the current task has no messages. The app holds its text, so it costs
 /// no tokens and shows before the session exists.
 @Suite struct OperatorHelpTests {
-  @Test func theTitleIsOperator() {
-    #expect(OperatorHelp.title == "Operator")
-  }
-
   @Test func thePurposeIsTheSpecsSentences() {
     #expect(
       OperatorHelp.purpose
@@ -402,7 +444,7 @@ private func operatorChat(state: AttentionState = .waiting, hint: EndHint? = nil
 
     model.sidebarSelection.wrappedValue = [BoardModel.operatorRowPlaceholder]
 
-    for _ in 0..<200 where model.selection != "oc1" { try await Task.sleep(for: .milliseconds(10)) }
+    await settle { model.selection == "oc1" }
     #expect(model.selection == "oc1")
   }
 
@@ -413,5 +455,80 @@ private func operatorChat(state: AttentionState = .waiting, hint: EndHint? = nil
     model.sidebarSelection.wrappedValue = [chat.id, "a", "b"]
 
     #expect(model.multiSelection == ["a", "b"])
+  }
+
+  /// A ⌘-click on a row while the chat is selected leaves one row, which the sidebar selects alone.
+  @Test func theOperatorRowAndOneOtherRowSelectThatRowAlone() {
+    let chat = operatorChatItem()
+    let model = appliedModel([chat, needsItem("a"), needsItem("b")])
+
+    model.sidebarSelection.wrappedValue = [chat.id, "a"]
+
+    #expect(model.selection == "a")
+    #expect(!model.showsMultiSelection)
+  }
+}
+
+/// The Operator chat comes first in the order that the keyboard steps through, once sbd has created it.
+@MainActor @Suite struct OperatorSidebarOrderTests {
+  @Test func theOperatorChatComesBeforeTheConversations() {
+    let model = appliedModel([needsItem("m", manager: true, state: .working), operatorChatItem()])
+
+    #expect(model.sidebarOrder == ["oc", "m"])
+  }
+
+  @Test func beforeSbdCreatesTheChatTheOrderLeavesItOut() {
+    let model = appliedModel([needsItem("m", manager: true, state: .working)])
+
+    #expect(model.sidebarOrder == ["m"])
+  }
+}
+
+/// Go > Open Operator focuses the chat's terminal, and a click on the row leaves the focus alone.
+@MainActor @Suite struct OpenOperatorChatTests {
+  @Test func openingWithFocusFocusesTheChatsTerminal() async {
+    let model = offlineModel()
+    model.send = { op, _ in op == "operator-chat" ? ["id": "oc1"] : .null }
+
+    model.openOperatorChat(focus: true)
+
+    await settle { model.terminalFocus == "oc1" }
+    #expect(model.terminalFocus == "oc1")
+  }
+
+  @Test func openingWithoutFocusLeavesTheTerminalFocusAlone() async {
+    let model = offlineModel()
+    model.send = { op, _ in op == "operator-chat" ? ["id": "oc1"] : .null }
+
+    model.openOperatorChat()
+
+    await settle { model.selection == "oc1" }
+    #expect(model.selection == "oc1")
+    #expect(model.terminalFocus == nil)
+  }
+}
+
+/// A click on an example puts its text in the chat's Claude pane without sending it. A stopped claude starts first.
+@MainActor @Suite struct OperatorExampleInsertTests {
+  static let text = "What needs me right now?"
+
+  @Test func aLiveChatGetsTheTextAtOnceAndStartsNothing() async {
+    let model = appliedModel([operatorChatItem(live: true)])
+
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
+
+    #expect(model.terminalInserts["oc"] == TerminalInsert(text: Self.text, afterStart: false))
+    #expect(model.terminalFocus == "oc")
+    #expect(sent.op == "stop")
+  }
+
+  @Test func aStoppedChatStartsClaudeAndPastesAfterItStarts() async {
+    let model = appliedModel([operatorChatItem(live: false)])
+
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
+
+    #expect(model.terminalInserts["oc"] == TerminalInsert(text: Self.text, afterStart: true))
+    #expect(model.terminalFocus == "oc")
+    #expect(sent.op == "open")
   }
 }

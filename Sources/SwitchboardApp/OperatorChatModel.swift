@@ -69,7 +69,6 @@ enum OperatorHelp {
     var kind: Kind
   }
 
-  static let title = "Operator"
   static let purpose =
     "I manage Switchboard for you. Ask me to start sessions, check on them, follow them through, or explain how "
     + "Switchboard is set up. I don't write code myself: I start a session that does."

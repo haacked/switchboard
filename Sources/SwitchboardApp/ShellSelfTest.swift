@@ -113,6 +113,8 @@ import SwitchboardCore
       case "select":
         model.selection = rest
         return "selected"
+      case "sidebar-empty":
+        return "\(model.sidebarIsEmpty)"
       case "type":
         guard let pane = shellPane() else { return "no shell pane" }
         for char in rest.map(String.init) {

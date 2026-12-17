@@ -7,14 +7,18 @@ struct OperatorHeaderControls: View {
   let session: SessionSummary
 
   var body: some View {
+    // While the help shows by itself, the toggle shows on and can't turn it off.
+    let automatic = model.operatorHelpShowsByItself(session)
+    let shown = automatic || model.showingOperatorHelp
     NewOperatorTaskButton(newTask: OperatorNewTask(session))
-    Toggle(isOn: $model.showingOperatorHelp) {
+    Toggle(isOn: Binding(get: { shown }, set: { model.showingOperatorHelp = $0 })) {
       Label("Help", systemImage: "questionmark.circle")
     }
     .toggleStyle(.button)
     .labelStyle(.iconOnly)
+    .disabled(automatic)
     .help("Show what you can ask the Operator")
-    .accessibilityLabel(model.showingOperatorHelp ? "Hide the Operator's help" : "Show the Operator's help")
+    .accessibilityLabel(shown ? "Hide the Operator's help" : "Show the Operator's help")
     .clickAnchor("operator-help-button")
   }
 }
@@ -42,11 +46,9 @@ struct OperatorChatStrip: View {
 
   var body: some View {
     let tasks = OperatorTaskHistory.shown(model.operatorTasks)
-    let log = model.chatLogs[session.id]
     VStack(alignment: .leading, spacing: 8) {
       if !tasks.isEmpty { OperatorTaskHistoryView(tasks: tasks) }
-      // Until the log loads, the help would flash over a conversation that has messages.
-      if model.showingOperatorHelp || log.map({ !OperatorHelp.hasUserMessage($0) }) == true {
+      if model.showingOperatorHelp || model.operatorHelpShowsByItself(session) {
         OperatorHelpView()
       }
       if let offer = OperatorOffer(session) {
@@ -81,8 +83,8 @@ struct OperatorTaskHistoryView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: 72)
-        .onAppear { proxy.scrollTo(tasks.last?.t, anchor: .bottom) }
-        .onChange(of: tasks.last?.t) { proxy.scrollTo(tasks.last?.t, anchor: .bottom) }
+        .onAppear { if let last = tasks.last?.t { proxy.scrollTo(last, anchor: .bottom) } }
+        .onChange(of: tasks.last?.t) { if let last = tasks.last?.t { proxy.scrollTo(last, anchor: .bottom) } }
       }
     }
     .clickAnchor("operator-task-history")
@@ -114,7 +116,7 @@ struct OperatorHelpView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(OperatorHelp.title).font(.headline)
+      Text(Manager.operatorChatName).font(.headline)
       // A fixed vertical size would make the window's minimum height that of the text wrapped at no width.
       Text(OperatorHelp.purpose).lineLimit(3)
       LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {

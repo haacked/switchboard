@@ -19,6 +19,12 @@ extension BoardModel {
     }
   }
 
+  /// Whether the view of the Operator chat `s` shows the help without the ? button: its log has loaded and holds no
+  /// message that the user wrote. Until the log loads, the help would flash over a conversation that has messages.
+  func operatorHelpShowsByItself(_ s: SessionSummary) -> Bool {
+    chatLogs[s.id].map { !OperatorHelp.hasUserMessage($0) } == true
+  }
+
   /// Clears the Operator chat's context. sbd refuses while something blocks a clear, and the banner shows why.
   func startNewOperatorTask() {
     // The clear gives the chat a new Claude session id. The chat's strip then reloads the tasks.

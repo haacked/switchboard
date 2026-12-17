@@ -103,9 +103,10 @@
 # The inboxadvance check makes three sessions, sends a message from the Inbox field of the middle one, and checks that
 # the Inbox moves to another item and that Go > Back returns to it. It then opens the first one with a Board double
 # click, sends a message, and checks that the Inbox stays on it.
-# The operatorchat check shows a Manager conversation and checks that the sidebar's Operator row shows above it before
-# sbd creates the Operator chat, and that a click on the row creates the chat and shows it, with its help message, no
-# Pause, Mark Done, or Remove in the toolbar, and no Notes in the row's menu. It ends a task with finish_task, presses
+# The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
+# the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
+# that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
+# message, no Pause, Mark Done, or Remove in the toolbar, and no Notes in the row's menu. It ends a task with finish_task, presses
 # the offer's New Task, and checks that the chat gets one new conversation, that the Claude pane is blank, and that the
 # view lists the task above the help message. It then clicks an example and checks that the stand-in claude gets it as
 # a paste without Return, and that Go > Open Operator shows the chat. It runs at 1024 pt.
@@ -1916,9 +1917,8 @@ check_operatorchat() {
   local shots="$home/shots/operatorchat" conv op result tasks
   mkdir "$shots"
   echo "Checking the Operator row, its chat view, and New Task…"
-  conv=$(sb manager new --name operatorchat-conv --json | jq -r '.id')
-  [ -n "$conv" ] && [ "$conv" != null ] || fail "sb manager new returned no session id"
   shows() { [ "$(app where)" = "session(\"$1\")" ]; }
+  app_up() { [ -n "$(app where)" ]; }
   # anchors lists every anchor whose name starts with its argument.
   anchored() { [[ ",$(app anchors "$1")," == *",$1:in,"* ]]; }
   unanchored() { [[ ",$(app anchors "$1")," != *",$1:"* ]]; }
@@ -1944,12 +1944,26 @@ check_operatorchat() {
   pane_blank() { [ -z "$(sb screen "$op" 2>/dev/null | tr -d '[:space:]')" ]; }
   got_example() { received | grep -qF $'\e[200~What needs me right now?\e[201~'; }
 
-  SB_SELECT="$conv" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
-  wait_for 60 shows "$conv" || fail "the app did not show the conversation $conv: $(app where)"
-  pinned
-  wait_for 10 anchored operator-chat-row ||
+  # With nothing selected the app shows the Inbox, which hides the sidebar at 1024 pt.
+  wait_for 60 app_up || fail "the app never answered"
+  result=$(app width 1400)
+  [ "$result" = "width 1400" ] || fail "the app could not set the window to 1400 pt: $result"
+  wait_for 10 anchored operator-chat-row || {
+    app snapshot "$shots/no-row.png" >/dev/null
     fail "the sidebar shows no Operator row before sbd creates the chat: $(app anchors operator-chat-row)"
+  }
+  # Run alone, this check starts with an empty sidebar, whose empty state lies over the list. The click reports
+  # the view that covers the row, and the hidden window selects nothing on a posted click.
+  echo "  the sidebar's empty state shows: $(app sidebar-empty)"
+  result=$(app click-row operator-chat-row)
+  [[ $result == "clicked at "* ]] || fail "a view covers the Operator row: $result"
+  conv=$(sb manager new --name operatorchat-conv --json | jq -r '.id')
+  [ -n "$conv" ] && [ "$conv" != null ] || fail "sb manager new returned no session id"
+  app select "$conv" >/dev/null
+  wait_for 30 shows "$conv" || fail "the app did not show the conversation $conv: $(app where)"
+  pinned
   above operator-chat-row "$conv" ||
     fail "the Operator row is not above the conversations: $(app rect operator-chat-row) and $(app rect "$conv")"
   result=$(app select-row operator-chat-row)
@@ -1994,6 +2008,8 @@ check_operatorchat() {
   wait_for 30 got_example || fail "the example did not reach the Claude pane: $(received | od -c | tail -n 5)"
   sleep 1
   [[ $(received) != *$'\r'* ]] || fail "the example was sent with a Return: $(received | od -c | tail -n 5)"
+  pastes=$(received | grep -aoF $'\e[200~What needs me right now?\e[201~' | wc -l | tr -d ' ')
+  [ "$pastes" = 1 ] || fail "the example was pasted $pastes times, not once: $(received | od -c | tail -n 5)"
 
   app select "$conv" >/dev/null
   wait_for 10 shows "$conv" || fail "the app did not show $conv again: $(app where)"

@@ -133,7 +133,7 @@ struct SwitchboardApp: App {
             model.track(.toggleDone) { if let s = model.selected { model.setDone(s.id, !s.markedDone) } }
           }
           .shortcut(.markDone)
-          .disabled(model.selected == nil)
+          .disabled(model.selected == nil || model.selected?.kind.isPermanent == true)
           Button(acknowledgeTarget?.acknowledgeTitle ?? "Acknowledge") {
             model.track(.acknowledge) {
               if let s = model.acknowledgeTarget { model.acknowledge(s.id, undo: s.acknowledged == true) }
