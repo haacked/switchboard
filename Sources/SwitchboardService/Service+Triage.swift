@@ -3,7 +3,8 @@ import SwitchboardCore
 
 extension Service {
   /// `caller` sent the request. A `choose` passes it on with `origin`, so the request that the option makes checks
-  /// the sender of the click as that request's own command does.
+  /// the sender of the click as that request's own command does. A `choose` from the phone page passes its caller
+  /// on with `chosen` set. That caller may send only the `send` or `answer` that the option makes.
   func triageRequest(_ request: Request, origin: RequestOrigin, caller: Caller) throws -> Response {
     let args = request.args
     switch request.op {

@@ -67,6 +67,11 @@ private func stored(_ service: Service, _ id: String, _ kind: String) throws -> 
   try service.store.events(session: id, kinds: [kind]).map(\.data)
 }
 
+/// The `via` of each send row in the activity log.
+private func sendVias(_ service: Service) throws -> [String?] {
+  try service.store.activity().filter { $0.kind == "send" }.map { $0.data["via"]?.string }
+}
+
 private func refusesFromThePhone(_ response: Response) -> Bool {
   !response.ok && response.error?.contains("phone page") == true
 }
@@ -183,6 +188,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
   @Test func thePhonePageCanSendAnOption() throws {
     try withService { service, _ in
       try service.addLiveWithCard()
+      service.queue.sync { service.activityOn = true }
 
       let response = service.choose(try service.choice("s1", 0))
 
@@ -190,12 +196,14 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       let sent = try stored(service, "s1", "sent")
       #expect(sent.map { $0["text"] } == ["ship it"])
       #expect(sent.map { $0["by"] } == ["you"])
+      #expect(try sendVias(service) == ["web"])
     }
   }
 
   @Test func thePhonePageCanReply() throws {
     try withService { service, _ in
       try service.addLiveWithCard()
+      service.queue.sync { service.activityOn = true }
       var args = try service.choice("s1", 1)
       args["text"] = "go left"
 
@@ -205,6 +213,7 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       let sent = try stored(service, "s1", "sent")
       #expect(sent.map { $0["text"] } == ["go left"])
       #expect(sent.map { $0["by"] } == ["you"])
+      #expect(try sendVias(service) == ["web"])
     }
   }
 

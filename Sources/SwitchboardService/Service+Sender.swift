@@ -34,8 +34,8 @@ extension Service {
   static let unreadPlaceRefusal =
     "sbd couldn't read the app's parent processes or tmux's panes, so it can't confirm that the app sent this, and it did nothing. Try again"
 
-  /// The ops of the request that a `choose` makes.
-  static let chosenOps: Set<String> = ["send", "answer"]
+  /// The ops that the request made by a phone page's `choose` may have.
+  static let webChosenOps: Set<String> = ["send", "answer"]
 
   /// The ops whose `from` names the session that sends the request.
   static let senderFromOps: Set<String> = [
@@ -56,7 +56,7 @@ extension Service {
   ) throws -> Sender {
     // A `.web` caller acts for the user. The branches below would place it as sbd.
     if case .web(let device, let chosen) = caller {
-      guard case .mac = origin, chosen ? Self.chosenOps.contains(op) : op == "choose" else {
+      guard case .mac = origin, chosen ? Self.webChosenOps.contains(op) : op == "choose" else {
         throw APIError("`\(op)` can't come from the phone page. Do it on your Mac")
       }
       return .web(device)
