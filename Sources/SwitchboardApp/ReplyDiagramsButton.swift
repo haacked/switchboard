@@ -1,17 +1,18 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Opens the Mermaid diagrams of `texts` in a popover. The button hides when the texts have none.
+/// Opens the Mermaid diagrams of `texts` in a popover. The button hides when the texts have none. `kind` is the kind
+/// of the session whose texts `BoardModel.diagramTexts(for:)` picks. It sets the button's help.
 struct ReplyDiagramsButton: View {
   let texts: [String]
-  let help: String
+  let kind: SessionKind
   @State private var showing = false
 
   var body: some View {
     let sources = Self.diagramSources(texts)
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
-        .help(help)
+        .help(Self.help(for: kind))
         .popover(isPresented: $showing, arrowEdge: .bottom) {
           ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 16) {
