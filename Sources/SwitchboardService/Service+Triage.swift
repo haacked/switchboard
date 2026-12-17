@@ -10,7 +10,10 @@ extension Service {
     case "triage":
       return .success(try queue.sync { try JSON(encoding: Triage.order(summaries())) })
     case "choose":
-      let chosen = try queue.sync { try chooseRequest(args) }
+      let chosen = try queue.sync { try chooseRequest(args, caller: caller) }
+      if case .web(let device, chosen: false) = caller {
+        return handle(chosen, origin: origin, caller: .web(device: device, chosen: true))
+      }
       return handle(chosen, origin: origin, caller: caller)
     case "summary-set":
       return .success(
@@ -74,14 +77,28 @@ extension Service {
     return items
   }
 
+  /// The actions that the phone page may pick.
+  static let webActions: Set<TriageAction> = [.send, .reply, .answer]
+
   /// The request that does what a click on the option does. Each action is a
-  /// request that sbd already has, which makes its own checks.
-  private func chooseRequest(_ args: JSON) throws -> Request {
+  /// request that sbd already has, which makes its own checks. A choice from the phone page must name one option
+  /// with its `ref`, `label`, and `action`, so every stale-item check runs. It may pick only `webActions`. It may not
+  /// reply to the operator's report.
+  private func chooseRequest(_ args: JSON, caller: Caller) throws -> Request {
     let id = try lookup(args)
     let name = entries[id]!.session.name
     let shown = summary(id)
     guard let item = shown.triage else { throw APIError("\(name) needs nothing from you") }
     guard !item.options.isEmpty else { throw APIError("\(name) offers no options. Send it a message instead") }
+    let web = caller.isWeb
+    if web {
+      guard args["options"] == nil, args["option"]?.string != nil else {
+        throw APIError("the phone page picks one option at a time")
+      }
+      guard args["ref"]?.string != nil, args["label"]?.string != nil, args["action"]?.string != nil else {
+        throw APIError("a choice from the phone page names the item's ref and the option's label and action")
+      }
+    }
     // The caller's `ref` names the item that the user saw.
     if let ref = args["ref"]?.string, ref != item.ref {
       throw APIError("\(name) has a new item since you looked. Look again")
@@ -99,6 +116,9 @@ extension Service {
       if let label = args["label"]?.string, label != option.label {
         throw APIError("\(name) has a new item since you looked. Look again")
       }
+    }
+    if web, !Self.webActions.contains(option.action) || item.source == .report {
+      throw APIError("\"\(oneLine(option.label, max: 80))\" can't be picked from the phone page. Pick it on your Mac")
     }
     // Only Address reads the thread ids. Another option that ignored them would run without the user's picks.
     if option.action != .addressThreads, let key = ["threads", "seen"].first(where: { args[$0] != nil }) {
