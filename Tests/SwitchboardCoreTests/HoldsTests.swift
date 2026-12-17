@@ -98,8 +98,10 @@ private let sendOnlyPRs: [PullRequest] = [
   cancelledPR(),
 ]
 
+private let readyToMergePR = approvedPR(checks: "SUCCESS")
+
 /// A PR for each `openPR` rule with a button that does not send, or with no button.
-private let otherPRs: [PullRequest] = [approvedPR(checks: "SUCCESS"), approvedPR(checks: nil)]
+private let otherPRs: [PullRequest] = [readyToMergePR, approvedPR(checks: nil)]
 
 private let asks = [offerReply, proseQuestion]
 
@@ -270,7 +272,7 @@ private func onlySends(_ v: Verdict) -> Bool {
   }
 }
 
-// MARK: A running job or subagent ahead of a rule that only sends
+// MARK: A running job or subagent ahead of a rule that only sends and of Ready to merge
 
 /// The turn of `prFacts` ends at t = 1, so the hold of a job lasts until `busyEnd`.
 private let busyEnd = 1 + RecheckSettings().requestedMs
@@ -281,18 +283,44 @@ private func subagentEvent(_ t: Int64) -> Event { event("SubagentStart", t, ["ag
 
 private let conflictingPR = samplePR(mergeable: .conflicting)
 
+/// A PR whose rule the busy hold holds back, for each kind of rule: one that only sends, and Ready to merge.
+private let heldPRs = [conflictingPR, readyToMergePR]
+
+/// A subagent's result and another session's message, which arrive as prompts that the user did not send.
+private let automatedPrompts = [
+  "<task-notification>The agent finished.</task-notification>",
+  "<cross-session-message from=\"s2\">The build is done.</cross-session-message>",
+]
+
+/// Running work after the turn of `prFacts` ended, with the words that the busy hold's reason gives it.
+private let runningWork: [([Event], String)] = [
+  ([jobEvent(3)], "1 background job running"),
+  ([jobEvent(3), event("job", 4, ["count": 0])], "claude has yet to report its background job"),
+  ([subagentEvent(3)], "1 subagent running"),
+]
+
+/// A Ready to merge PR whose reason fills the 200 characters that `readyToMerge` allows.
+private func manyApproversPR() -> PullRequest {
+  let approvals = (1...5).map {
+    sampleVerdict(String(repeating: "a", count: 34) + "\($0)", "APPROVED", on: samplePRHead)
+  }
+  return readyPR(reviewDecision: .approved, verdicts: approvals, checks: "SUCCESS")
+}
+
 @Suite struct HoldsBusyLeads {
-  @Test(arguments: sendOnlyPRs)
-  func aRunningJobLeadsARuleThatOnlySends(_ pr: PullRequest) throws {
+  @Test(arguments: sendOnlyPRs + [readyToMergePR])
+  func aRunningJobLeadsTheRule(_ pr: PullRequest) throws {
     let rule = try ruleVerdict(pr)
 
     let v = Attention.evaluate(session(), try prFacts(pr, then: [jobEvent(3)]), now: 10)
 
     #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
     #expect(v.holdKinds == [.job, .pr])
+    #expect(v.busyHold == .holds)
   }
 
-  @Test(arguments: sendOnlyPRs)
+  /// A dev server that runs past the hold hides neither a conflict nor a merge.
+  @Test(arguments: sendOnlyPRs + [readyToMergePR])
   func theRuleLeadsAgainOnceTheHoldEnds(_ pr: PullRequest) throws {
     let rule = try ruleVerdict(pr)
     let f = try prFacts(pr, then: [jobEvent(3)])
@@ -303,12 +331,14 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
     #expect(v.busyHold == .ended)
   }
 
-  @Test func aRunningSubagentLeadsARuleThatOnlySends() throws {
-    let f = try prFacts(conflictingPR, then: [subagentEvent(3)])
+  @Test(arguments: heldPRs)
+  func aRunningSubagentLeadsTheRule(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+    let f = try prFacts(pr, then: [subagentEvent(3)])
 
     let v = Attention.evaluate(session(), f, now: 10)
 
-    #expect(v == Verdict(state: .waiting, reason: "merge main in; #42 conflicts with main; 1 subagent running"))
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 subagent running"))
     #expect(v.holdKinds == [.subagent, .pr])
   }
 
@@ -330,6 +360,17 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
     #expect(v.also == [rule])
   }
 
+  /// An offer never leads Ready to merge, so Ready to merge itself leads once the hold ends.
+  @Test func anOfferWaitsBesideReadyToMergeAndARunningJobUntilTheHoldEnds() throws {
+    let rule = try ruleVerdict(readyToMergePR)
+    let f = try prFacts(readyToMergePR, reply: offerReply, then: [jobEvent(3)])
+
+    #expect(Attention.evaluate(session(), f, now: 10).state == .waiting)
+    let v = Attention.evaluate(session(), f, now: busyEnd)
+    #expect(v == rule)
+    #expect(v.source == .rule)
+  }
+
   @Test func aQuestionLeadsARunningJob() throws {
     let f = try prFacts(conflictingPR, reply: proseQuestion, then: [jobEvent(3)])
 
@@ -341,10 +382,11 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
   }
 
   /// A prompt answered the question, and the turn that it started ended without a Stop.
-  @Test func anAnsweredQuestionWaitsBesideARunningJob() throws {
-    let rule = try ruleVerdict(conflictingPR)
+  @Test(arguments: heldPRs)
+  func anAnsweredQuestionWaitsBesideARunningJob(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
     let f = try prFacts(
-      conflictingPR, reply: proseQuestion,
+      pr, reply: proseQuestion,
       then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": "Yes"]), event("idle", 5)])
     try #require(!f.turnRunning)
     try #require(f.promptSinceReply)
@@ -352,6 +394,54 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
     let v = Attention.evaluate(session(), f, now: 10)
 
     #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+  }
+
+  /// Any prompt after the question counts as its answer, as it does for `leadByReply`. So the busy hold applies, and
+  /// Ready to merge offers no Merge while the work runs.
+  @Test(arguments: heldPRs, automatedPrompts)
+  func anAutomatedPromptAfterAQuestionLetsTheWorkHoldTheRule(_ pr: PullRequest, _ prompt: String) throws {
+    let rule = try ruleVerdict(pr)
+    let f = try prFacts(
+      pr, reply: proseQuestion,
+      then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": .string(prompt)]), event("idle", 5)])
+    try #require(!f.turnRunning)
+
+    let v = Attention.evaluate(session(), f, now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
+    #expect(v.busyHold == .holds)
+  }
+
+  /// An automated prompt after a reply that asks no question changes nothing.
+  @Test(arguments: heldPRs, automatedPrompts)
+  func anAutomatedPromptAfterAReplyThatAsksNothingLeavesTheHold(_ pr: PullRequest, _ prompt: String) throws {
+    let f = try prFacts(
+      pr, then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": .string(prompt)]), event("idle", 5)])
+
+    #expect(Attention.evaluate(session(), f, now: 10).busyHold == .holds)
+  }
+
+  @Test(arguments: runningWork)
+  func aReasonAtTheLengthLimitStillNamesTheWork(_ events: [Event], _ work: String) throws {
+    let pr = manyApproversPR()
+    let rule = try ruleVerdict(pr)
+    try #require(rule.state == .readyToMerge && rule.reason.count == 200, "\(rule.state): \(rule.reason)")
+
+    let v = Attention.evaluate(session(), try prFacts(pr, then: events), now: 10)
+
+    #expect(v.state == .waiting)
+    #expect(v.reason.hasPrefix("#42 is ready to merge, approved by "))
+    #expect(v.reason.hasSuffix("; \(work)"))
+    #expect(v.reason.count <= 200)
+  }
+
+  @Test(arguments: runningWork)
+  func aShortReasonKeepsItsWholeTextBesideTheWork(_ events: [Event], _ work: String) throws {
+    let rule = try ruleVerdict(readyToMergePR)
+
+    let v = Attention.evaluate(session(), try prFacts(readyToMergePR, then: events), now: 10)
+
+    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); \(work)"))
   }
 
   /// A Stop hook continued the turn, and the turn ended again at its last Stop.
@@ -396,23 +486,37 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
 
   /// A request on the rule decides, and after its time limit the rule comes back with the request's note, though the
   /// job still runs.
-  @Test func aRequestOnTheRuleDecidesInPlaceOfTheJob() throws {
-    var f = try prFacts(conflictingPR, then: [jobEvent(3)])
-    let request = InboxRequest(try ruleVerdict(conflictingPR), f, message: "Merge main.", until: 50, readMs: 0)
+  @Test(arguments: heldPRs)
+  func aRequestOnTheRuleDecidesInPlaceOfTheJob(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+    var f = try prFacts(pr, then: [jobEvent(3)])
+    let request = InboxRequest(rule, f, message: "Do it.", until: 50, readMs: 0)
     f.apply(event(InboxRequest.event, 4, try JSON(encoding: request).object ?? [:]))
 
     #expect(Attention.evaluate(session(), f, now: 20).requested)
     let v = Attention.evaluate(session(), f, now: 60)
     #expect(!v.requested)
+    #expect(v.state == rule.state)
     #expect(v.reason.hasSuffix("time to recheck)"))
     #expect(v.busyHold == .ended)
   }
 
-  @Test(arguments: otherPRs)
-  func aRuleWithAButtonThatDoesNotSendKeepsItsPlaceBesideAJob(_ pr: PullRequest) throws {
+  @Test func aRuleThatNeitherSendsNorMergesKeepsItsPlaceBesideAJob() throws {
+    let pr = approvedPR(checks: nil)
     let rule = try ruleVerdict(pr)
+    try #require(!onlySends(rule) && rule.state != .readyToMerge, "\(rule.state): \(rule.reason)")
 
     #expect(Attention.evaluate(session(), try prFacts(pr, then: [jobEvent(3)]), now: 10) == rule)
+  }
+
+  @Test func aQuestionKeepsReadyToMergeAheadOfARunningJob() throws {
+    let rule = try ruleVerdict(readyToMergePR)
+
+    let v = Attention.evaluate(
+      session(), try prFacts(readyToMergePR, reply: proseQuestion, then: [jobEvent(3)]), now: 10)
+
+    #expect(v == rule)
+    #expect(v.busyHold == nil)
   }
 
   /// The busy hold has no Board line, so the Board's order stays: a dependency, the job, then the PR.
@@ -427,12 +531,29 @@ private let conflictingPR = samplePR(mergeable: .conflicting)
     #expect(BoardColumn.waitingOn(holds)?.line == holds.first { $0.kind == .dependency }?.line)
   }
 
-  @Test func theAuditFindsNoBusySendBeforeOrAfterTheHoldEnds() throws {
-    let f = try prFacts(conflictingPR, then: [jobEvent(3)])
+  @Test(arguments: heldPRs)
+  func theAuditFindsNoBusySendBeforeOrAfterTheHoldEnds(_ pr: PullRequest) throws {
+    let f = try prFacts(pr, then: [jobEvent(3)])
 
     #expect(auditChecks(f, now: 10).isEmpty)
     // The Board's holder beside the job's line is D6, which Stage 4 fixes.
     #expect(!auditChecks(f, now: busyEnd).contains(.sendWhileBusy))
+  }
+
+  /// The hold takes the rule's item and its buttons out of the Inbox, and the end of the hold brings them back.
+  @Test(arguments: heldPRs)
+  func theRulesItemLeavesTheInboxUntilTheHoldEnds(_ pr: PullRequest) throws {
+    let rule = try ruleVerdict(pr)
+    let f = try prFacts(pr, then: [jobEvent(3)])
+
+    var held = auditSummary(f, now: busyEnd - 1)
+    held.pr?.mergeMethod = f.mergeMethod
+    #expect(held.triage == nil)
+    #expect(!held.canMerge)
+    var ended = auditSummary(f, now: busyEnd)
+    ended.pr?.mergeMethod = f.mergeMethod
+    #expect(ended.triage?.options.map(\.action) == rule.options.map(\.action))
+    #expect(ended.canMerge == (rule.state == .readyToMerge))
   }
 }
 

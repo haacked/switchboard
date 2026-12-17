@@ -38,8 +38,9 @@ public struct ChatActivity: Codable, Equatable, Sendable {
 public enum ChatMark: Equatable, Sendable {
   /// The group has no chat yet.
   case none
-  /// The chat waits on the user: an open prompt, or a permission, question,
-  /// trust, or send card. The text is the reason.
+  /// The chat waits on the user: an open prompt, a permission, question,
+  /// trust, or send card, or a claude that can't go on until the user fixes
+  /// something. The text is the reason.
   case needsMe(String)
   /// Replies that the user has not read, and whether a turn is running.
   case unread(Int, working: Bool)
@@ -59,8 +60,8 @@ public enum ChatMark: Equatable, Sendable {
       self = .none
       return
     }
-    if let s = chats.first(where: { ChatMark.needsMe(cards: $0.cards, openPrompt: $0.openPrompt) }) {
-      self = .needsMe(s.cards.first { ChatMark.needsMe($0.kind) }?.reason ?? s.reason)
+    if let reason = chats.lazy.compactMap(ChatMark.needsMeReason(for:)).first {
+      self = .needsMe(reason)
       return
     }
     let unread = chats.reduce(0) { $0 + ($1.activity?.unread ?? 0) }
@@ -79,7 +80,18 @@ public enum ChatMark: Equatable, Sendable {
     chats.compactMap { $0.activity?.lastMessageAt }.max()
   }
 
-  /// Whether the chat waits on the user. It counts send cards, which
+  /// Whether the conversation waits on the user. Every surface that marks a conversation reads this.
+  public static func needsMe(_ s: SessionSummary) -> Bool { needsMeReason(for: s) != nil }
+
+  /// Why the conversation waits on the user, or nil when it doesn't.
+  static func needsMeReason(for s: SessionSummary) -> String? {
+    // A blocked claude's verdict leads only a card that doesn't block, so its reason names what to fix.
+    if Triage.showsBlockedClaude(s) { return s.reason }
+    guard needsMe(cards: s.cards, openPrompt: s.openPrompt) else { return nil }
+    return s.cards.first { needsMe($0.kind) }?.reason ?? s.reason
+  }
+
+  /// Whether the chat waits on a prompt. It counts send cards, which
   /// `Triage.hasBlockingPrompt` leaves out to keep them out of the Inbox.
   public static func needsMe(cards: [Card], openPrompt: Bool) -> Bool {
     openPrompt || cards.contains { needsMe($0.kind) }

@@ -14,16 +14,18 @@ import SwitchboardCore
 final class FakeGitHub {
   struct Request {
     /// lookup, status, base, bodies, codeowners, files, approvals, actions,
-    /// mergeDetails, issues, or reference.
+    /// mergeDetails, issues, reference, or userStats.
     var kind: String
     /// The node ids that a status, base, body, files, approvals, or actions query
     /// asked for, each lookup key as owner/name:branch or owner/name#number,
     /// the owner/name:branch of a codeowners query, the aliases of an issues
     /// query, r<i> for a repository and o<i> for an org search, or the
-    /// lowercase owner/name#number of a reference query.
+    /// lowercase owner/name#number of a reference query, or the m<i> and r<i> aliases of a userStats query.
     var ids: [String]
     var authorization: String?
     var variables: [String: JSON]
+    /// The GraphQL text of the request.
+    var query = ""
   }
 
   struct Reply {
@@ -125,6 +127,10 @@ final class FakeGitHub {
   private var viewer = "robin-k"
   /// The display name that a viewer query answers.
   private var viewerName: String?
+  /// The count that a UserStats query answers for an alias, given the number of buckets in the query.
+  private var userStatsCount: (_ buckets: Int, _ alias: String) -> Int = { _, _ in 0 }
+  /// The error message of every UserStats query while it is set.
+  private var userStatsFailure: String?
   /// Each PR's changed files, by number, with the `totalCount` that GitHub
   /// reports when it differs from the number of paths.
   private var changedFiles: [Int: (paths: [String], totalCount: Int?)] = [:]
@@ -227,6 +233,23 @@ final class FakeGitHub {
       viewer = login
       viewerName = name
     }
+  }
+
+  /// Answers each `m<i>` alias of a UserStats query with `merged` and each `r<i>` alias with `reviewed`.
+  func setUserStats(merged: Int, reviewed: Int) {
+    setUserStats { _, alias in alias.hasPrefix("m") ? merged : reviewed }
+  }
+
+  /// Answers each alias of a UserStats query with `count(buckets, alias)`, where `buckets` is the number of `m<i>`
+  /// aliases in the query. A period's query has one alias of each kind per bucket, so `buckets` tells the periods
+  /// apart.
+  func setUserStats(_ count: @escaping (_ buckets: Int, _ alias: String) -> Int) {
+    lock.withLock { userStatsCount = count }
+  }
+
+  /// Fails every UserStats query with `message`, as GitHub answers an error without data, until it is set to nil.
+  func failUserStats(_ message: String?) {
+    lock.withLock { userStatsFailure = message }
   }
 
   /// The filter of one alias of an issues query: a repository's open issues or its issues updated
@@ -964,6 +987,7 @@ final class FakeGitHub {
       var errors: [JSON] = []
       let kind: String
       var ids: [String] = []
+      var nullData = false
       // A `nodes(ids:)` answer: NOT_FOUND for an unknown id, and INTERNAL
       // for a failing one.
       func nodes(_ node: (String) -> JSON?, failing: (String) -> Bool) -> JSON {
@@ -1116,15 +1140,33 @@ final class FakeGitHub {
           }
           data["q\(i)"] = ["pullRequests": ["nodes": .array(Array(found))]]
         }
+      case "UserStats":
+        kind = "userStats"
+        let merged = query.matches(of: #/\bm(\d+)\s*:/#).map { "m\($0.1)" }
+        let reviewed = query.matches(of: #/\br(\d+)\s*:/#).map { "r\($0.1)" }
+        ids = merged + reviewed
+        if let message = userStatsFailure {
+          nullData = true
+          errors.append(["type": "FORBIDDEN", "message": .string(message)])
+        } else {
+          for alias in merged {
+            data[alias] = ["issueCount": .number(Double(userStatsCount(merged.count, alias)))]
+          }
+          data["viewer"] = .object(
+            Dictionary(
+              uniqueKeysWithValues: reviewed.map { alias in
+                (alias, ["totalPullRequestReviewContributions": .number(Double(userStatsCount(merged.count, alias)))])
+              }))
+        }
       default:
         kind = "unknown"
         errors.append(["message": .string("FakeGitHub has no answer for operation \(operation ?? "(unnamed)")")])
       }
-      log.append(Request(kind: kind, ids: ids, authorization: authorization, variables: variables))
+      log.append(Request(kind: kind, ids: ids, authorization: authorization, variables: variables, query: query))
       let after = kind == PRQuery.files.rawValue ? afterFiles.take() : nil
       if !queued.isEmpty { return (queued.removeFirst(), after) }
       // GitHub answers a validation error without data. sbd's request throws when data is missing or null.
-      var response: [String: JSON] = ["data": kind == "unknown" ? .null : .object(data)]
+      var response: [String: JSON] = ["data": kind == "unknown" || nullData ? .null : .object(data)]
       if !errors.isEmpty { response["errors"] = .array(errors) }
       return (Reply(status: 200, headers: [:], body: JSON.object(response).text), after)
     }

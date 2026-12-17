@@ -220,9 +220,9 @@ private struct BackgroundActivitySection: View {
       HStack(spacing: 6) {
         ListSectionHeader(title: "Background Activity", count: entries.count)
         Spacer(minLength: 0)
-        Button("Transcript") { model.openOperator() }
+        Button("Transcript") { model.openFollowThrough() }
           .fixedSize()
-          .help("Open the operator's transcript")
+          .help("Open the transcript of Follow-through, the background session")
           .padding(.trailing, 12)
       }
       if entries.isEmpty {

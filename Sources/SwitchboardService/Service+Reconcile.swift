@@ -276,17 +276,17 @@ extension Service {
   }
 
   /// Records what the transcript's tail shows and the events did not. `reconciled` carries the tail's last
-  /// reply and last activity when the tail's activity is after the session's, or when its reply differs and
-  /// no turn runs. The tail ends no turn, because claude also writes text in the middle of a turn. Only
-  /// `claude agents` ends a turn whose Stop never reached sbd. The tail's time is the host's clock, moved to
-  /// this Mac's clock and held at now. Newer activity alone counts only when it is more than `quietMs` newer. It
-  /// runs on the state queue.
+  /// reply and last activity when the tail's activity is after the session's, or when no turn runs and the
+  /// session's facts have not read its reply, as `SessionFacts.hasRead` says. The tail ends no turn, because
+  /// claude also writes text in the middle of a turn. Only `claude agents` ends a turn whose Stop never reached
+  /// sbd. The tail's time is the host's clock, moved to this Mac's clock and held at now. Newer activity alone
+  /// counts only when it is more than `quietMs` newer. It runs on the state queue.
   func applyTail(_ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0) {
     guard let e = entries[id] else { return }
     let before = e.facts.lastActivity
     let activity = tail.lastActivity.map { min($0 &+ offset, nowMs()) } ?? 0
     let newer = activity - before > quietMs
-    let differs = tail.lastReply != nil && tail.lastReply != e.facts.lastReply
+    let differs = tail.lastReply.map { !e.facts.hasRead($0) } ?? false
     guard newer || (differs && !e.facts.turnRunning) else { return }
     record(
       id, "reconciled",

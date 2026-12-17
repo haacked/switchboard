@@ -2,12 +2,12 @@ import AppKit
 import SwitchboardCore
 
 extension BoardModel {
-  /// The sessions in the order the sidebar lists them: the conversations, then each section's rows. A
-  /// collapsed section's rows are left out, because the sidebar hides them. So are the archived conversations
-  /// while the archive is closed.
+  /// The sessions in the order the sidebar lists them: the Operator chat, the conversations, then each section's
+  /// rows. A collapsed section's rows are left out, because the sidebar hides them. So are the archived
+  /// conversations while the archive is closed. The Operator chat is left out before sbd creates it.
   var sidebarOrder: [String] {
     let rows = sidebarGroups.filter { !collapsed.contains($0.state) }.flatMap { $0.rows.map(\.id) }
-    return conversationOrder.map(\.id) + rows
+    return (operatorChatSession.map { [$0.id] } ?? []) + conversationOrder.map(\.id) + rows
   }
 
   var listFocusTarget: ListFocus {

@@ -138,7 +138,17 @@ let usage = """
                                   manages sessions for you, creating it the first
                                   time. With text, send it a message. Only you
                                   write to it: a session's message is refused
-    operator --log                the last messages of the Operator chat
+    operator --log                the last messages of the Operator chat's
+                                  current task
+    operator clear                start a new task in the Operator chat: its
+                                  claude gets a fresh, empty conversation. It
+                                  fails while a turn, a background job, a
+                                  message, or a card needs the current one.
+                                  sbd takes it only from the Switchboard app,
+                                  so this command gets a refusal wherever it
+                                  runs
+    operator tasks                list the Operator chat's tasks, newest first,
+                                  with the state of each session they started
     operator background [<text>]  open Follow-through, the background session
                                   that follows through on the waits that
                                   conversations hand it, creating it the first
@@ -732,6 +742,10 @@ let usage = """
                                   keeps \(ActivityLog.retentionMs / Attention.dayMs) days. Off by default
     activity report [--since 3d]  summarize the activity log
     activity clear                delete the activity log
+    profile                       print what you told Switchboard about yourself,
+                                  which every session's prompt ends with
+    stats [--refresh]             sessions started, PRs merged, and PRs reviewed
+                                  by day, week, and month
     live [--set N | --unlimited | --next <session>]
                                   list the sessions whose claude runs and the
                                   starts that queue behind the cap, for this Mac
@@ -1533,6 +1547,10 @@ case "auto-remove":
   autoRemove(a)
 case "activity":
   activity(a)
+case "profile":
+  profile(a)
+case "stats":
+  stats(a)
 case "live":
   live(a)
 case _ where projectCommands.contains(command):

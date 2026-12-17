@@ -74,6 +74,18 @@ struct TerminalErrorView: View {
   }
 }
 
+/// The strips under a session's header, by the session's kind. A test hosts them without the terminals.
+struct SessionStrips: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+
+  var body: some View {
+    if session.kind == .manager { ManagerStatusStrip(session: session) }
+    if model.showsOperatorControls(session) { OperatorChatStrip(session: session) }
+    if session.kind.isConversation { SchedulesStrip(session: session) }
+  }
+}
+
 /// One session of any kind: its state and actions, and the Claude terminal and the shell side by side. The user
 /// types to Claude in its terminal. A file dropped on either terminal pastes its path there. A Manager
 /// conversation, a group chat, and the operator also show their conversation controls and strips.
@@ -87,8 +99,7 @@ struct SessionView: View {
   var body: some View {
     VStack(spacing: 0) {
       SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
-      if session.kind == .manager { ManagerStatusStrip(session: session) }
-      if session.kind.isConversation { SchedulesStrip(session: session) }
+      SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =
         model.selection == session.id
@@ -216,7 +227,7 @@ struct SessionView: View {
             Button("Open Shell") { model.setShellOpen(session.id, true) }
               .help("Start a shell in the session's folder beside the \(session.runningAgent.displayName) terminal")
           }
-          ReplyDiagramsButton(reply: model.reply(for: session) ?? "")
+          ReplyDiagramsButton(texts: model.diagramTexts(for: session), kind: session.kind)
         }
         .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
         TerminalPane(
@@ -226,7 +237,9 @@ struct SessionView: View {
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
           loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
-          acceptsDrops: Self.acceptsDrops(session, .claude)
+          acceptsDrops: Self.acceptsDrops(session, .claude),
+          insert: { [model, id = session.id] in model.terminalInsert(for: id) },
+          onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
         )
       }
       .id(ui.terminalRetry)

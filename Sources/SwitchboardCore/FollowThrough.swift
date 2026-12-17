@@ -205,15 +205,26 @@ public enum MergeGuard {
 
   public enum Verdict: Equatable, Sendable {
     case act
-    /// Not yet. `message`, when set, goes to the subject.
-    case hold(reason: String, message: String?)
+    /// Not yet. `message`, when set, goes to the subject once per `messageKey`. Without a key, the message goes once
+    /// per head and base tip of the live read.
+    case hold(reason: String, message: String?, messageKey: String? = nil)
     /// The subject is no longer Ready to merge, so the wait waits for its condition again.
     case rearm(reason: String)
     case judgment(question: String)
   }
 
-  /// The checks that need no live read, in order: the allowlist, the subject, its Ready to merge verdict, the
-  /// merge method, and the review threads. It returns nil when they all pass.
+  /// The checks that need no live read, in order: the allowlist, the subject, its Ready to merge verdict, the kept
+  /// ask, a prompt without a reply, the merge method, and the review threads. It returns nil when they all pass.
+  ///
+  /// A kept ask is a question or an offer that nobody answered, so it holds the merge, and its message asks the
+  /// subject to settle it. The message goes once per report's prompt whose turn left the ask in place. A reply to
+  /// the message that asks nothing drops the kept ask. A reply that asks does not take an approved PR out of Ready to
+  /// merge, so this check is the one that stops the merge. An acknowledgment of the item leaves the hold.
+  ///
+  /// A turn can end without a Stop, as after Escape or an API error. `lastReply` then came before the turn's prompt,
+  /// so the merge holds until a reply follows the prompt. A kept ask that `openAsk` leaves out waits for a reply to
+  /// its prompt too, and a Stop without text is no such reply. A report's reply is no reply to the message, so the
+  /// kept ask holds the merge again after it, and its message goes again.
   public static func checkFacts(mergeRepos: [String], verdict: SwitchboardCore.Verdict?, facts: SessionFacts)
     -> Verdict?
   {
@@ -226,6 +237,15 @@ public enum MergeGuard {
     guard let verdict else { return .hold(reason: "the session is gone or being deleted", message: nil) }
     guard verdict.state == .readyToMerge else {
       return .rearm(reason: "the session is \(verdict.state.title), not Ready to merge")
+    }
+    if let keptBy = facts.openAsk?.keptBy {
+      return .hold(
+        reason: "nobody answered what the session asked before its last job report or subagent result",
+        message: keptAskMessage(pr.number),
+        messageKey: "kept:\(keptBy)")
+    }
+    guard !facts.promptSinceReply, facts.keptAsk == nil else {
+      return .hold(reason: "the session has not replied to its last prompt", message: nil)
     }
     guard facts.mergeMethod != .unknown else {
       return .hold(reason: "sbd can't tell yet how \(pr.repo) merges", message: nil)
@@ -245,6 +265,14 @@ public enum MergeGuard {
       return .hold(reason: "#\(pr.number) has unresolved review threads", message: nil)
     }
     return nil
+  }
+
+  /// What sbd sends the subject of a merge of PR `number` while its facts keep an ask. An armed merge wait is the
+  /// user's consent to the subject's own recommendation.
+  public static func keptAskMessage(_ number: Int) -> String {
+    "Your reply before the last job report or subagent result asked the user something that nobody answered, so sbd "
+      + "holds the merge of #\(number). Check whether that question still applies. If it no longer applies, say so in "
+      + "one line. If it still applies, take the option that you recommend, continue, and say which option you took."
   }
 
   /// Every check in order. `runMerge` runs the stages one at a time, so a stage that holds spares the live reads of

@@ -142,7 +142,7 @@ struct TriageRow: View {
       VStack(alignment: .leading, spacing: 2) {
         InlineText(plain: session.inboxTitle, links: false).fontWeight(.medium).lineLimit(2)
         HStack(spacing: Spacing.xSmall) {
-          HostBadge(session: session).font(.caption)
+          HostBadge(session: session)
           if let group = Self.groupLabel(for: session) {
             // The caption beside the chip truncates first.
             GroupChip(name: group).layoutPriority(1)
