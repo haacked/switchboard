@@ -124,9 +124,6 @@ public final class Service {
     /// queued resume message once that claude exits, even when it exited before its SessionStart. It stays set
     /// until a launch starts claude or the running claude reports SessionStart.
     var resumeLaunch: LaunchTrigger?
-    /// The trigger of the launch that the end of the session's restore makes, set when something asked for claude
-    /// while a reclaim held it.
-    var restoreLaunch: LaunchTrigger?
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
     /// The user's `sb send --run-here` for a work skill in a manager-kind session.
@@ -259,6 +256,12 @@ public final class Service {
   var restoresInFlight: Set<String> = []
   /// The reclaimed sessions whose restore waits for a slot, oldest first. Only the state queue reads and writes it.
   var restoreQueue: [String] = []
+  /// The sessions whose restore in flight sbd cancels. The lock guards it, because each restore reads it on
+  /// `scheduleRunQueue`.
+  let cancelledRestores = OSAllocatedUnfairLock(initialState: Set<String>())
+  /// The sessions whose restore ran when sbd last exited and whose processes sbd still stops. Only the state queue
+  /// reads and writes it.
+  var orphanedRestores: Set<String> = []
   /// The schedules whose run in flight sbd cancels. The lock guards it, because each run reads it on
   /// `scheduleRunQueue`.
   let cancelledRuns = OSAllocatedUnfairLock(initialState: Set<String>())
@@ -1139,8 +1142,11 @@ public final class Service {
     case "live":
       return try liveRequest(args)
     case "live-next":
+      let id = try lookup(args)
+      // `openSession` only shows a session that a reclaim holds. Start Now asks for claude, so it gets the refusal.
+      if entries[id]?.session.reclaim != nil, claudeState(id) == .stopped { _ = try requireStartable(id) }
       // A session that started after the user asked, such as on a second click, is already where it should be.
-      try openSession(try lookup(args))
+      try openSession(id)
       return try liveRequest(.object([:]))
     case "group-show":
       return try JSON(encoding: groupShow(args, origin: origin))
@@ -1811,6 +1817,7 @@ public final class Service {
         try makeCodex(&session, model: args.model)
       }
     }
+    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     entries[id] = Entry(session: session)
     try store.save(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
@@ -2748,6 +2755,7 @@ public final class Service {
       install(fresh, of: session)
       if whileIdle, let e = entries[session.id], turnRuns(e) { throw TurnRunsError(name: session.name) }
       try scope.require()
+      if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
       // A run sbd started is below no pane, so no pane stop reaches it.
       cancelRuns(of: session.id)
       if worktree { return try beginPaneStop(session.id, ancestry: ancestry, command: Self.removalCommand) }
@@ -3177,7 +3185,7 @@ public final class Service {
   /// Throws when a tracked file in `folder` has git's assume-unchanged or
   /// skip-worktree flag, because `git status` doesn't list a change to such a
   /// file. The error names `cwd`.
-  private func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
+  func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
     let listed = try gitOutput(folder, ["ls-files", "-v", "-z"], at: site)
     let hidden = listed.split(separator: "\0").filter { $0.first.map { $0.isLowercase || $0 == "S" } ?? false }
       .map { String($0.dropFirst(2)) }
@@ -3198,7 +3206,10 @@ public final class Service {
     _ cwd: String, listingIgnored: Bool, at site: any SessionSite
   ) throws -> (changed: Int, ignored: [String]) {
     // The flag keeps status from taking the index lock while claude commits.
-    let args = ["--no-optional-locks", "status", "--porcelain", "-z"] + (listingIgnored ? ["--ignored=matching"] : [])
+    // git refuses `--ignored=matching` when the user's `status.showUntrackedFiles` is `no`, so the flag names the mode.
+    let args =
+      ["--no-optional-locks", "status", "--porcelain", "-z"]
+      + (listingIgnored ? ["--ignored=matching", "--untracked-files=normal"] : [])
     var fields = try gitOutput(cwd, args, at: site).split(separator: "\0").makeIterator()
     var changed = 0
     var ignored: [String] = []

@@ -379,6 +379,7 @@ extension Service {
     session.claudeConfigDir = c.account
     session.autoMode = defaultAutoMode
     applyOpenShellSetting(to: &session)
+    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     entries[id] = Entry(session: session)
     try store.save(session)
     forget(c.id)

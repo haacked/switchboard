@@ -191,11 +191,12 @@ extension Service {
     }
   }
 
-  /// Cancels the session's runs in flight. Each run's process group gets SIGTERM within 100 ms, and SIGKILL later,
-  /// as `DetachedRun.run` says. It runs on the state queue.
+  /// Cancels the session's runs in flight and its restore in flight. Each one's process group gets SIGTERM within
+  /// 100 ms, and SIGKILL later, as `DetachedRun.run` says. It runs on the state queue.
   func cancelRuns(of id: String) {
     let ids = runsInFlight.filter { $0.value.session == id }.keys
     cancelledRuns.withLock { $0.formUnion(ids) }
+    cancelRestore(of: id)
   }
 
   /// Cancels the schedule's run in flight, if it has one. It runs on the state queue.

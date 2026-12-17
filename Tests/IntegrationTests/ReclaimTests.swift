@@ -235,6 +235,31 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try expectRefusal(sbd, s, ["\(pid)", "uses", "process"])
   }
 
+  /// The command took the shell's place with `exec`, so the pane's process has no child.
+  @Test func refusesACommandThatReplacedTheSessionsShell() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, stopped: false)
+    let t = try sbd.client.terminals(s.id)
+    try #require(
+      try runCommand(t.tmux, ["-S", t.socket, "send-keys", "-t", "=\(t.shell):", "exec sleep 600", "Enter"]).status == 0
+    )
+    try sbd.waitFor("sleep to replace the shell") {
+      try sbd.tmux("display-message", "-p", "-t", "=\(t.shell):", "#{pane_current_command}").stdout.hasPrefix("sleep")
+    }
+    try sbd.stop(s.id)
+
+    try expectRefusal(sbd, s, ["uses", "process"])
+  }
+
+  /// The pane keeps the shell that config.json named when the pane started.
+  @Test func aShellPaneFromBeforeAChangeOfShellIsStillIdle() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.restart(setting: "shell", to: "/bin/bash")
+
+    try sbd.reclaimed(s)
+  }
+
   @Test func refusesASessionThatIsAlreadyReclaimed() throws {
     let github = try FakeGitHub()
     let (sbd, s) = try reclaimable(github)
@@ -356,6 +381,67 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     let checks = try #require(json["checks"]?.array, Comment(rawValue: r.stdout))
     let failed = Set(checks.filter { $0["ok"] == false }.compactMap { $0["check"]?.string })
     #expect(failed.isSuperset(of: ["claude stopped", "restore command"]), Comment(rawValue: r.stdout))
+  }
+
+  /// sb reads any word that starts with `--` as a switch and any other word as an argument, so a misspelled
+  /// `--dry-run` must not reach sbd as a reclaim.
+  @Test(
+    arguments: [
+      ["--dryrun"], ["--dry"], ["--skip-command"], ["--dry-run", "--repo", "x"], ["-dry-run"], ["\u{2014}dry-run"],
+      ["\u{2013}dry-run"], ["dry-run"], ["--dry-run", "extra"],
+    ])
+  func refusesAFlagThatReclaimDoesNotDefine(_ flags: [String]) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+
+    let r = try sbd.run(["reclaim", s.id] + flags)
+
+    #expect(r.status != 0)
+    #expect(
+      r.stderr.contains("doesn't take \(flags.last { $0 != "x" && $0 != "--dry-run" } ?? "")"),
+      Comment(rawValue: r.stderr))
+    #expect(try sbd.reclaimField(s.id) == nil)
+    #expect(present("\(s.cwd)/node_modules/left-pad/index.js"))
+  }
+
+  @Test(arguments: ["--skipcommand", "-skip-command", "\u{2014}skip-command", "skip-command"])
+  func restoreRefusesAWordThatItDoesNotDefine(_ word: String) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+
+    let r = try sbd.run(["restore", s.id, word])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("doesn't take \(word)"), Comment(rawValue: r.stderr))
+    #expect(try sbd.reclaimState(s.id) == "reclaimed")
+    #expect(sbd.restoreRuns().isEmpty)
+  }
+
+  /// The plain output names every check, passing or failing. Here the repo has no restore command.
+  @Test func plainDryRunPrintsTheVerdictOfEveryCheck() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, restore: false)
+
+    let r = try sbd.run(["reclaim", s.id, "--dry-run"])
+
+    #expect(r.status == 0, Comment(rawValue: text(r)))
+    for check in ["claude stopped", "not shared", "settings", "rebuildable files", "folder users"] {
+      #expect(r.stdout.contains("ok (\(check))"), Comment(rawValue: r.stdout))
+    }
+    #expect(r.stdout.contains("refuses (restore command):"), Comment(rawValue: r.stdout))
+  }
+
+  /// Only the reclaimed session's starts wait for the restore, so a second session in the folder would start claude
+  /// without the files.
+  @Test func refusesASessionWhoseFolderAnotherSessionRunsIn() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    let other = try sbd.worktreeSession(sbd.widgets)
+    try #require(other.cwd == s.cwd)
+    try sbd.stop(other.id)
+
+    try expectRefusal(sbd, s, ["also runs in"])
   }
 
   /// git lists the ignored paths from the checkout's top folder. A session in a subfolder would join them onto its
@@ -744,7 +830,8 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.startSbd()
 
     try sbd.waitFor("the orphaned restore to stop", timeout: 30) { !sbd.runs(Int(pid)) }
-    #expect(try sbd.reclaimState(s.id) == "failed")
+    // sbd records the failure only once it has stopped the orphan.
+    try sbd.waitFor("the restore to fail", timeout: 30) { try sbd.reclaimState(s.id) == "failed" }
   }
 
   /// A crash between the `reclaiming` record and the moves leaves that record. No gate stops sbd there, so the test
@@ -837,6 +924,80 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.advanceClock(ScheduleFireTests.every + 30_000)
     try sbd.waitFor("the script to run", timeout: 30) { present(marks) }
     #expect(sbd.restoreRuns().count == 1)
+  }
+
+  /// The restore runs below no pane, so only sbd's own cancel stops it. The restore's sleep outlasts the wait below.
+  @Test func removingASessionStopsItsRunningRestore() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sleepingRestore(sbd)
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    try sbd.sb("send", first.id, message)
+    let pid = try sbd.waitFor(
+      "the restore's pid", timeout: 30, fetch: { sbd.stubPid(sbd.restorePidFile) }, until: { _ in true })
+    try sbd.sb("send", second.id, message)
+    try #require(try sbd.reclaimField(second.id)?["restoreSince"]?.int == nil)
+
+    try sbd.sb("rm", first.id)
+
+    try sbd.waitFor("the removed session's restore to stop", timeout: 30) { !sbd.runs(Int(pid)) }
+    try sbd.waitFor("the second restore to take the slot", timeout: 30) { sbd.restoreRuns().count == 2 }
+  }
+
+  /// Start Now asks for claude, so it gets the refusal that names `sb restore`. Showing the session does not.
+  @Test func startNowRefusesAReclaimedSessionWithTheRestoreHint() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+
+    let r = try sbd.run(["live", "--next", s.id])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("sb restore \(s.id)"), Comment(rawValue: text(r)))
+    #expect(try sbd.reclaimState(s.id) == "reclaimed")
+    #expect(sbd.restoreRuns().isEmpty)
+  }
+
+  /// `sb restore` asks for claude with no message. The request is part of the saved record, so the restore that
+  /// waited for a slot through a restart still starts claude.
+  @Test func aQueuedRestoreStartsClaudeAfterARestart() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    try #require(try sbd.reclaimField(second.id)?["restoreSince"]?.int == nil)
+
+    let mark = try sbd.lastEventId(second.id)
+    sbd.stopSbd()
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.startSbd()
+
+    try sbd.waitFor("the second session's reclaim to end", timeout: 60) { try sbd.reclaimField(second.id) == nil }
+    try sbd.waitFor("claude's launch", timeout: 30) { try !sbd.launchEvents(second.id, after: mark).isEmpty }
+  }
+
+  /// git lists the ignored `node_modules/` as one path, so the status of the session's checkout doesn't show the
+  /// edit inside the dependency's own checkout.
+  @Test func aDependencyCheckoutWithAnEditStaysInPlace() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    let dependency = "\(s.cwd)/vendor/node_modules/dep"
+    let cloned = try runCommand("/usr/bin/git", ["clone", "-q", sbd.widgets, dependency])
+    try #require(cloned.status == 0, Comment(rawValue: cloned.stderr))
+    try write("\(dependency)/local-notes.md", "a local edit")
+
+    try sbd.reclaimed(s)
+
+    #expect(try String(contentsOfFile: "\(dependency)/local-notes.md", encoding: .utf8) == "a local edit")
+    #expect(!present("\(s.cwd)/node_modules"))
   }
 
   @Test func removingAReclaimedSessionDeletesItsReclaimedFolder() throws {

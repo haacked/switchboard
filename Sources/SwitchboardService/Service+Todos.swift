@@ -128,6 +128,7 @@ extension Service {
     if let claim = record.claim { selfDrivingClaims?.releaseRemoved(claim) }
     entries[id] = nil
     restoreQueue.removeAll { $0 == id }
+    cancelRestore(of: id)
     let reclaimed = home.reclaimedFolder(id)
     trashQueue.async { try? FileManager.default.removeItem(atPath: reclaimed) }
     forgetBox(session)

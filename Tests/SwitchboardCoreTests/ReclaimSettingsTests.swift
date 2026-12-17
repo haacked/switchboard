@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import SwitchboardCore
@@ -25,12 +26,49 @@ import Testing
     #expect(ReclaimSettings(parsing: ["maxConcurrentRestores": value]).maxConcurrentRestores == 2)
   }
 
-  @Test func keepsTheDefaultKeepForAListWithANonString() {
-    #expect(ReclaimSettings(parsing: ["keep": [".notes", 3]]).keep == ReclaimSettings().keep)
+  /// A value that sbd can't read keeps its default and is listed, so the gate refuses to delete by a rule it skipped.
+  @Test(
+    arguments: [
+      (["keep": [".notes", 3]], ["reclaim.keep"]),
+      (["keep": ".notes"], ["reclaim.keep"]),
+      (["keep": [".notes"], "repos": ["o/r": ["keep": "build"]]], ["reclaim.repos.o/r.keep"]),
+      (
+        ["repos": ["o/r": ["keep": ["build", 3], "rebuildable": 1]]],
+        ["reclaim.repos.o/r.keep", "reclaim.repos.o/r.rebuildable"]
+      ),
+      (["repos": ["o/r": ["restore": " "]]], ["reclaim.repos.o/r.restore"]),
+      (["repos": ["o/r": 3]], ["reclaim.repos.o/r"]),
+      (["repos": []], ["reclaim.repos"]),
+      (["restoreTimeoutSeconds": 0], ["reclaim.restoreTimeoutSeconds"]),
+      ([], ["reclaim"]),
+      (["keep": [".notes"], "repos": ["o/r": ["restore": "make", "keep": ["build"], "rebuildable": ["out"]]]], []),
+      ([:], []),
+      (.null, []),
+    ] as [(JSON, [String])])
+  func listsEachValueThatItCannotRead(_ section: JSON, _ unread: [String]) {
+    let settings = ReclaimSettings(parsing: section)
+
+    #expect(settings.unread == unread)
+    if unread.contains("reclaim.keep") { #expect(settings.keep == ReclaimSettings().keep) }
   }
 
-  @Test func readsAnEmptyRestoreAsNone() {
-    #expect(ReclaimSettings(parsing: ["repos": ["o/r": ["restore": ""]]]).repo("o/r")?.restore == nil)
+  /// A login shell runs a command of only whitespace and exits 0, so the restore would put nothing back.
+  @Test(
+    arguments: [
+      (JSON.string(""), nil), (.string("   "), nil), (.string("\t\n "), nil), (.number(3), nil),
+      (.string("pnpm install"), "pnpm install"), (.string(" make deps "), " make deps "),
+    ] as [(JSON, String?)])
+  func readsARestoreWithNoCommandAsNone(_ value: JSON, _ restore: String?) {
+    #expect(ReclaimSettings(parsing: ["repos": ["o/r": ["restore": value]]]).repo("o/r")?.restore == restore)
+  }
+
+  @Test func theReclaimRecordKeepsTheRequestToStartClaude() throws {
+    var reclaim = Reclaim(state: .restoring, at: 1, repository: "o/r", paths: [])
+    reclaim.launch = .resume
+
+    let stored = try JSONDecoder().decode(Reclaim.self, from: JSONEncoder().encode(reclaim))
+
+    #expect(stored.launch == .resume)
   }
 
   @Test func skipsARepoWhoseValueIsNotAnObject() {

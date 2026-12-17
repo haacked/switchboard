@@ -70,6 +70,9 @@ public struct Reclaim: Codable, Equatable, Sendable {
   public var restoreStart: Int64?
   /// Why the last restore failed.
   public var failure: String?
+  /// The trigger of the launch that the end of the restore makes, set when something asked for claude while the
+  /// reclaim held it.
+  public var launch: LaunchTrigger?
 
   /// Whether the restore waits for a slot under `maxConcurrentRestores`.
   public var waitsForSlot: Bool { state == .restoring && restoreSince == nil }
@@ -113,6 +116,11 @@ public struct ReclaimSettings: Codable, Equatable, Sendable {
   public var maxConcurrentRestores = 2
   public var keep = [".notes", ".env", ".env.*", ".claude/settings.local.json"]
   public var repos: [String: Repo] = [:]
+  /// The fields of the section whose value sbd couldn't read, such as `reclaim.repos.acme/widgets.keep`. A reclaim
+  /// refuses while one is listed, because a keep rule that sbd skipped protects no file.
+  public var unread: [String] = []
+
+  private enum CodingKeys: String, CodingKey { case restoreTimeoutSeconds, maxConcurrentRestores, keep, repos }
 
   static let maxRestoreTimeout = 86_400.0
   static let maxRestores = 16
@@ -123,27 +131,42 @@ public struct ReclaimSettings: Codable, Equatable, Sendable {
     self.init(parsing: try JSON(from: decoder))
   }
 
-  /// Reads the section and never fails, as `SettingsSection` describes. A repo whose value is not an object is
-  /// skipped with a logged line.
+  /// Reads the section and never fails, as `SettingsSection` describes. A value that it can't read is logged, keeps
+  /// its default, and is listed in `unread`.
   public init(parsing json: JSON?) {
-    guard let section = SettingsSection(json, name: "reclaim") else { return }
+    guard let section = SettingsSection(json, name: "reclaim") else {
+      if let json, json != .null { unread.append("reclaim") }
+      return
+    }
+    var skipped: [String] = []
+    func field<T>(_ section: SettingsSection, _ key: String, must: String, _ read: (JSON) -> T?) -> T? {
+      let value = section.field(key, must: must, read)
+      if value == nil, section.fields[key] != nil { skipped.append("\(section.name).\(key)") }
+      return value
+    }
     restoreTimeoutSeconds =
-      section.field("restoreTimeoutSeconds", must: "a number of seconds from 1 to \(Int(Self.maxRestoreTimeout))") {
+      field(section, "restoreTimeoutSeconds", must: "a number of seconds from 1 to \(Int(Self.maxRestoreTimeout))") {
         $0.double.flatMap { (1...Self.maxRestoreTimeout).contains($0) ? $0 : nil }
       } ?? restoreTimeoutSeconds
     maxConcurrentRestores =
-      section.field("maxConcurrentRestores", must: "a whole number from 1 to \(Self.maxRestores)") {
+      field(section, "maxConcurrentRestores", must: "a whole number from 1 to \(Self.maxRestores)") {
         $0.int.flatMap { (1...Self.maxRestores).contains($0) ? $0 : nil }
       } ?? maxConcurrentRestores
-    keep = section.field("keep", must: "a list of globs", \.strings) ?? keep
-    let repoFields = section.field("repos", must: "an object of owner/name keys") { $0.object } ?? [:]
-    for (name, value) in repoFields {
-      guard let repo = SettingsSection(value, name: "reclaim.repos.\(name)") else { continue }
+    keep = field(section, "keep", must: "a list of globs", \.strings) ?? keep
+    let repoFields = field(section, "repos", must: "an object of owner/name keys") { $0.object } ?? [:]
+    for (name, value) in repoFields.sorted(by: { $0.key < $1.key }) {
+      guard let repo = SettingsSection(value, name: "reclaim.repos.\(name)") else {
+        skipped.append("reclaim.repos.\(name)")
+        continue
+      }
       repos[name] = Repo(
-        restore: repo.field("restore", must: "a command") { $0.string.flatMap { $0.isEmpty ? nil : $0 } },
-        keep: repo.field("keep", must: "a list of globs", \.strings) ?? [],
-        rebuildable: repo.field("rebuildable", must: "a list of names", \.strings) ?? [])
+        restore: field(repo, "restore", must: "a command") {
+          $0.string.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+        },
+        keep: field(repo, "keep", must: "a list of globs", \.strings) ?? [],
+        rebuildable: field(repo, "rebuildable", must: "a list of names", \.strings) ?? [])
     }
+    unread = skipped
   }
 
   /// The settings of `repository`, an `owner/name` compared without case.

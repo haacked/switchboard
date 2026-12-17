@@ -69,6 +69,7 @@ extension Service {
       throw APIError(
         "\(mention(id)) is reclaimed, so its files come back before claude starts. Restore it with: sb restore \(id)")
     }
+    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     try requireRead(id)
     try requireFolder(session)
     guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
