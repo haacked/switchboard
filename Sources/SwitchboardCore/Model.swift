@@ -577,6 +577,11 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var link: LinkState?
   /// The workspace of the session's own devbox on a perSession host, or nil.
   public var box: String?
+  /// True while sbd prepares the session's host and refuses the session's terminals until it is done: it creates the
+  /// session's own devbox or checks out its branch there, hogli runs to start the host's stopped devbox, or the
+  /// host's link has connected and sbd's reconcile has not finished on that connection. sbd ends each of these
+  /// without another request. Nil otherwise.
+  public var preparing: Bool?
   /// The session's link, `switchboard://session/<id>`, which agents copy into
   /// their replies. An sbd that predates it sends nil.
   public var url: String?
@@ -641,25 +646,47 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
 }
 
 /// The tmux targets of a session's two terminals.
-public struct Terminals: Codable, Equatable, Sendable {
+public struct Terminals: Codable, Hashable, Sendable {
   public var tmux: String
   public var socket: String
   public var claude: String
   public var shell: String
   /// The remote host that holds the tmux server and its socket. Nil means this Mac.
   public var host: String?
+  /// How a terminal reaches the host's tmux. sbd sets it whenever it sets `host`. `tmux` and `socket` are then
+  /// paths on the host.
+  public var route: SSHRoute?
 
-  public init(tmux: String, socket: String, claude: String, shell: String, host: String? = nil) {
+  public init(
+    tmux: String, socket: String, claude: String, shell: String, host: String? = nil, route: SSHRoute? = nil
+  ) {
     self.tmux = tmux
     self.socket = socket
     self.claude = claude
     self.shell = shell
     self.host = host
+    self.route = route
   }
 
-  /// The command that attaches a terminal to one of the two panes.
+  /// The command that attaches a terminal to one of the two panes. On a host, ssh's terminal carries no locale, so
+  /// `-u` tells tmux that the terminal takes UTF-8.
+  ///
+  /// tmux copies SSH_AUTH_SOCK from each terminal that attaches into the pane's tmux session, and a claude or a
+  /// window that starts there later gets it. The ssh login's value names a socket that ends with the link's
+  /// connection, and a terminal without the variable makes tmux remove it from the session. So the terminal gets
+  /// the host's `agent.sock`, which sbd keeps beside the tmux socket and points at each connection.
   public func attachCommand(_ pane: Pane) -> [String] {
-    [tmux, "-S", socket, "attach-session", "-t", "=\(pane == .claude ? claude : shell)"]
+    let target = "=\(pane == .claude ? claude : shell)"
+    guard let route else { return [tmux, "-S", socket, "attach-session", "-t", target] }
+    let agent = "\((socket as NSString).deletingLastPathComponent)/agent.sock"
+    return route.command(["env", "SSH_AUTH_SOCK=\(agent)", tmux, "-u", "-S", socket, "attach-session", "-t", target])
+  }
+
+  /// Why this Mac can't attach to the terminals, or nil when it can. An sbd from before `route` answers a session on
+  /// a host with the host's tmux paths alone, which this Mac can't run.
+  public var routeProblem: String? {
+    guard let host, route == nil else { return nil }
+    return "sbd gave no ssh route to \(host). Restart sbd with: sb service install"
   }
 }
 
