@@ -32,7 +32,7 @@ import Testing
 
   @Test func theFolderHoldsExactlyThePromptsInTheEnum() throws {
     let files = try FileManager.default.contentsOfDirectory(atPath: Prompts.folder(environment: [:]).path).sorted()
-    #expect(files == Prompt.allCases.map(\.fileName).sorted())
+    #expect(files == (Prompt.allCases.map(\.fileName) + ReviewPrompt.allCases.map(\.fileName)).sorted())
   }
 
   @Test func theAccessorsReadTheFiles() {

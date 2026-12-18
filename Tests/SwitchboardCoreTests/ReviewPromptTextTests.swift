@@ -65,7 +65,8 @@ import Testing
     var pr = samplePR()
     let open = open ?? threads.count
     let total = total ?? open
-    pr.mergeDetails = MergeDetails(threads: total, threadsRead: read ?? total, openThreads: open, threadDetails: threads)
+    pr.mergeDetails = MergeDetails(
+      threads: total, threadsRead: read ?? total, openThreads: open, threadDetails: threads)
     return MergeReview(pr)
   }
 

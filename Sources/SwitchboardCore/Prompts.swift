@@ -78,6 +78,44 @@ public enum Prompt: String, CaseIterable, Sendable {
   }
 }
 
+/// A review prompt that lives in `prompts/<name>.md` and that code fills each time it sends one, because its
+/// values, such as the PR and its threads, change with each call. sbd adds the rules that it relies on after the
+/// filled text, so a file holds only the part that a person may reword.
+public enum ReviewPrompt: String, CaseIterable, Sendable {
+  case evaluate = "review-evaluate"
+  case address = "review-address"
+  case addressFix = "review-address-fix"
+  case addressDecline = "review-address-decline"
+  case changesRequested = "review-changes-requested"
+  case changesRequestedUnnamed = "review-changes-requested-unnamed"
+
+  public var fileName: String { rawValue + ".md" }
+
+  /// The keys that a file may name.
+  public var keys: Set<String> {
+    let pr: Set<String> = ["repo", "number", "url"]
+    switch self {
+    case .evaluate, .addressFix, .addressDecline: return pr.union(["threads"])
+    case .address, .changesRequestedUnnamed: return pr
+    case .changesRequested: return pr.union(["names"])
+    }
+  }
+
+  /// The keys that a file must name. A thread list must reach the session, because each draft reply names its
+  /// thread by the URL that the list gives.
+  public var required: Set<String> {
+    switch self {
+    case .evaluate, .addressFix, .addressDecline: return ["threads"]
+    case .address, .changesRequested, .changesRequestedUnnamed: return []
+    }
+  }
+
+  /// The values that name the PR in every review prompt.
+  public static func values(repo: String, number: Int, url: String) -> [String: String] {
+    ["repo": repo, "number": String(number), "url": url]
+  }
+}
+
 public struct PromptError: Error, CustomStringConvertible, Equatable {
   public var description: String
 }
@@ -99,10 +137,17 @@ enum PromptTemplate {
 
   /// Throws unless the text names exactly the keys of `values`, and every `{{` opens a placeholder.
   static func fill(_ text: String, with values: [String: String], file: String) throws -> String {
+    try check(text, keys: Set(values.keys), required: Set(values.keys), file: file)
+    return substitute(text, with: values)
+  }
+
+  /// Throws unless every placeholder of the text is one of `keys`, the text names each of `required`, and every
+  /// `{{` opens a placeholder.
+  static func check(_ text: String, keys: Set<String>, required: Set<String>, file: String) throws {
     let found = placeholders(in: text)
     let names = Set(found)
-    let missing = names.subtracting(values.keys).sorted()
-    let unused = Set(values.keys).subtracting(names).sorted()
+    let missing = names.subtracting(keys).sorted()
+    let unused = required.subtracting(names).sorted()
     var problems: [String] = []
     if !missing.isEmpty {
       problems.append("it names no value for \(missing.map { "{{\($0)}}" }.joined(separator: ", "))")
@@ -112,6 +157,10 @@ enum PromptTemplate {
       problems.append("it has a `{{` that is not a placeholder like {{name}}")
     }
     guard problems.isEmpty else { throw PromptError(description: "\(file): \(problems.joined(separator: "; "))") }
+  }
+
+  /// Fills each placeholder of a text that `check` passed. `values` must hold a value for each one.
+  static func substitute(_ text: String, with values: [String: String]) -> String {
     var out = ""
     var rest = Substring(text)
     while let open = rest.range(of: "{{") {
@@ -125,10 +174,11 @@ enum PromptTemplate {
   }
 }
 
-/// Every prompt, read and filled once.
+/// Every prompt, read once. A `Prompt` is filled at once. A `ReviewPrompt` is checked at once and filled per call.
 public struct PromptLibrary: Sendable {
   public let directory: URL
   let texts: [Prompt: String]
+  let reviewTexts: [ReviewPrompt: String]
 
   /// Reads every prompt from `directory`. It throws, naming the file, when one is missing, unreadable, or
   /// does not name the placeholders that code fills.
@@ -136,16 +186,34 @@ public struct PromptLibrary: Sendable {
     var texts: [Prompt: String] = [:]
     for prompt in Prompt.allCases {
       let url = directory.appendingPathComponent(prompt.fileName)
-      var text: String
-      do { text = try String(contentsOf: url, encoding: .utf8) } catch {
-        throw PromptError(description: "can't read prompt \(url.path): \(error.localizedDescription)")
-      }
-      // An editor adds a newline at the end of a file. A prompt ends with its last character.
-      if text.hasSuffix("\n") { text.removeLast() }
-      texts[prompt] = try PromptTemplate.fill(text, with: prompt.values, file: url.path)
+      texts[prompt] = try PromptTemplate.fill(Self.read(url), with: prompt.values, file: url.path)
+    }
+    var reviewTexts: [ReviewPrompt: String] = [:]
+    for prompt in ReviewPrompt.allCases {
+      let url = directory.appendingPathComponent(prompt.fileName)
+      let text = try Self.read(url)
+      try PromptTemplate.check(text, keys: prompt.keys, required: prompt.required, file: url.path)
+      reviewTexts[prompt] = text
     }
     self.directory = directory
     self.texts = texts
+    self.reviewTexts = reviewTexts
+  }
+
+  static func read(_ url: URL) throws -> String {
+    var text: String
+    do { text = try String(contentsOf: url, encoding: .utf8) } catch {
+      throw PromptError(description: "can't read prompt \(url.path): \(error.localizedDescription)")
+    }
+    // An editor adds a newline at the end of a file. A prompt ends with its last character.
+    if text.hasSuffix("\n") { text.removeLast() }
+    return text
+  }
+
+  /// The review prompt filled with `values`, which must hold a value for each of the prompt's keys. The fill is
+  /// one pass, so a value that holds `{{`, such as a thread author, stays as it is.
+  public func review(_ prompt: ReviewPrompt, _ values: [String: String]) -> String {
+    PromptTemplate.substitute(reviewTexts[prompt]!, with: values)
   }
 }
 
@@ -189,6 +257,15 @@ public enum Prompts {
   /// The prompt's text. A process that did not call `load` reads the files on first use. It exits when it
   /// can't, because a program can't run without its prompts.
   public static func text(_ prompt: Prompt) -> String {
+    library.texts[prompt]!
+  }
+
+  /// The review prompt filled with `values`, as `PromptLibrary.review` fills it.
+  public static func review(_ prompt: ReviewPrompt, _ values: [String: String]) -> String {
+    library.review(prompt, values)
+  }
+
+  private static var library: PromptLibrary {
     lock.withLock {
       if current == nil {
         do { current = try PromptLibrary(directory: folder()) } catch {
@@ -196,7 +273,7 @@ public enum Prompts {
           exit(EX_CONFIG)
         }
       }
-      return current!.texts[prompt]!
+      return current!
     }
   }
 }

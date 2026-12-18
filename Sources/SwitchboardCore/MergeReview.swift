@@ -301,9 +301,7 @@ public struct MergeReview: Codable, Equatable, Sendable {
   /// it arrives as tool output.
   public func evaluateMessage(pr: PRSummary) -> String {
     message([
-      "Evaluate the open review threads on \(pr.repo)#\(pr.number) (\(pr.url)). Read each thread below with `gh api`, "
-        + "and read the code that it points at. Change nothing.",
-      threadList(covered),
+      Prompts.review(.evaluate, Self.values(pr, threads: covered)),
       moreOpenNote,
       "Then run `sb summary set` with a \"reviewCalls\" entry for each thread above: "
         + "{\"thread\": \"<the thread's URL as given here>\", \"legit\": true or false, \"reason\": \"<one line>\"}. "
@@ -328,13 +326,9 @@ public struct MergeReview: Codable, Equatable, Sendable {
     let fixed = covered.filter { $0.rootId.map(fix.contains) == true }
     let declined = covered.filter { $0.rootId.map(fix.contains) != true }
     return message([
-      "Address the open review threads on \(pr.repo)#\(pr.number) (\(pr.url)). Read each thread below with `gh api`.",
-      fixed.isEmpty
-        ? nil
-        : "Fix these threads: change the code, test it, commit, and push.\n" + threadList(fixed),
-      declined.isEmpty
-        ? nil
-        : "Change no code for these threads, and draft a reply that says why not.\n" + threadList(declined),
+      Prompts.review(.address, Self.values(pr)),
+      fixed.isEmpty ? nil : Prompts.review(.addressFix, Self.values(pr, threads: fixed)),
+      declined.isEmpty ? nil : Prompts.review(.addressDecline, Self.values(pr, threads: declined)),
       moreOpenNote,
       "Then run `sb summary set` with one entry in \"drafts\" for each thread above, with \"replyTo\" set to the "
         + "thread's URL exactly as given here. A reply to a fixed thread says what changed and names the commit. "
@@ -343,9 +337,17 @@ public struct MergeReview: Codable, Equatable, Sendable {
     ])
   }
 
-  /// The parts, then what the session must not do, as paragraphs.
+  /// The values of a review prompt about `pr`, and the list of `threads` when the prompt names them.
+  private static func values(_ pr: PRSummary, threads: [Thread]? = nil) -> [String: String] {
+    var values = ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url)
+    if let threads { values["threads"] = threadList(threads) }
+    return values
+  }
+
+  /// The parts, then what the session must not do, as paragraphs. A part that a user's template left empty adds
+  /// no paragraph.
   private func message(_ parts: [String?]) -> String {
-    (parts.compactMap { $0 } + [
+    (parts.compactMap { $0 }.filter { !$0.isBlank } + [
       "Don't post replies, don't resolve threads, and don't run address-pr-reviews or any other skill that posts "
         + "or resolves. The user posts each reply from the Inbox. A resolved thread leaves the panel, so its draft "
         + "would have no thread to attach to.",
@@ -356,7 +358,7 @@ public struct MergeReview: Codable, Equatable, Sendable {
   }
 
   /// One line per thread: its URL and author. sbd cuts the author to one line.
-  private func threadList(_ threads: [Thread]) -> String {
+  private static func threadList(_ threads: [Thread]) -> String {
     threads.map { thread in
       "- \(thread.url) (by \(Self.byline(oneLine(thread.author, max: 80), bot: thread.bot)))"
     }.joined(separator: "\n")

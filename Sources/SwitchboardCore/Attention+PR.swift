@@ -83,12 +83,12 @@ extension Attention {
     if !current.isEmpty {
       return Verdict(
         state: .needsYou, reason: oneLine("address the changes that \(names(current)) requested on \(n)"),
-        options: [ask("Address the review", "Address the changes that \(names(current)) requested on \(n).")])
+        options: [ask("Address the review", Prompts.review(.changesRequested, reviewValues(pr, names: current)))])
     }
     if pr.changesRequestedUnnamed {
       return Verdict(
         state: .needsYou, reason: "address the requested changes on \(n)",
-        options: [ask("Address the review", "Address the requested changes on \(n).")])
+        options: [ask("Address the review", Prompts.review(.changesRequestedUnnamed, reviewValues(pr)))])
     }
     if pr.queue == .removed, pr.queueCancelledByUser != true {
       let label = pr.queueLabel.map { " (\($0))" } ?? ""
@@ -205,6 +205,13 @@ extension Attention {
   }
 
   static func names(_ logins: [String]) -> String { logins.joined(separator: " and ") }
+
+  /// The values of a requested-changes prompt about `pr`, with `names` when GitHub named the reviewers.
+  static func reviewValues(_ pr: PullRequest, names logins: [String]? = nil) -> [String: String] {
+    var values = ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url)
+    if let logins { values["names"] = names(logins) }
+    return values
+  }
 
   /// `separator` followed by " " and `approvalLine`, or nothing when nobody approved the PR.
   static func approvedBy(_ pr: PullRequest, after separator: String = ",") -> String {
