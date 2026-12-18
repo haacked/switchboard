@@ -83,12 +83,23 @@ extension Attention {
     if !current.isEmpty {
       return Verdict(
         state: .needsYou, reason: oneLine("address the changes that \(names(current)) requested on \(n)"),
-        options: [ask("Address the review", "Address the changes that \(names(current)) requested on \(n).")])
+        options: [
+          ask(
+            "Address the review",
+            Prompts.library.review(
+              .changesRequested,
+              ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url, names: names(current))))
+        ])
     }
     if pr.changesRequestedUnnamed {
       return Verdict(
         state: .needsYou, reason: "address the requested changes on \(n)",
-        options: [ask("Address the review", "Address the requested changes on \(n).")])
+        options: [
+          ask(
+            "Address the review",
+            Prompts.library.review(
+              .changesRequestedUnnamed, ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url)))
+        ])
     }
     if pr.queue == .removed, pr.queueCancelledByUser != true {
       let label = pr.queueLabel.map { " (\($0))" } ?? ""
