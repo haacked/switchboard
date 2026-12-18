@@ -151,8 +151,8 @@ public final class Service {
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
   /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way
   /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. The queue of
-  /// a stopped claude in a session that is not paused does not count. A send launches that claude, and the
-  /// launch takes the queued messages in order before the new one. A claude that exits before its
+  /// a stopped claude in a session that is neither paused nor reclaimed does not count. A send launches that
+  /// claude, and the launch takes the queued messages in order before the new one. A claude that exits before its
   /// SessionStart leaves its queue for that next launch. A start that waits behind the live cap does count,
   /// because a send then only adds to the queue that the start delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
@@ -161,16 +161,16 @@ public final class Service {
       if starting || now - sent < Service.inFlightMs { return true }
     }
     guard !e.pending.isEmpty else { return false }
-    return e.queuedSince != nil || Pause.blocker(e.session) != nil || claudeState(e.session.id) != .stopped
+    return e.queuedSince != nil || e.session.startHold != nil || claudeState(e.session.id) != .stopped
   }
 
   /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
-  /// resume, and a start that the live cap queued waits for its slot.
+  /// resume, a reclaimed session's wait for the restore, and a start that the live cap queued waits for its slot.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -252,6 +252,16 @@ public final class Service {
   let scheduleRunQueue = DispatchQueue(label: "sbd.schedule-run", attributes: .concurrent)
   /// Each headless or script run in flight, keyed by the schedule's id. Only the state queue reads and writes it.
   var runsInFlight: [String: RunInFlight] = [:]
+  /// The ids of the reclaimed sessions whose restore runs. Only the state queue reads and writes it.
+  var restoresInFlight: Set<String> = []
+  /// The reclaimed sessions whose restore waits for a slot, oldest first. Only the state queue reads and writes it.
+  var restoreQueue: [String] = []
+  /// The sessions whose restore in flight sbd cancels. The lock guards it, because each restore reads it on
+  /// `scheduleRunQueue`.
+  let cancelledRestores = OSAllocatedUnfairLock(initialState: Set<String>())
+  /// The sessions whose restore ran when sbd last exited and whose processes sbd still stops. Only the state queue
+  /// reads and writes it.
+  var orphanedRestores: Set<String> = []
   /// The schedules whose run in flight sbd cancels. The lock guards it, because each run reads it on
   /// `scheduleRunQueue`.
   let cancelledRuns = OSAllocatedUnfairLock(initialState: Set<String>())
@@ -571,6 +581,7 @@ public final class Service {
       }
       superviseSites(now: nowMs())
       purgeUnnamedTrash()
+      recoverReclaims()
       resumeRemovals()
       loadSbdMerges()
       resumeActions()
@@ -680,6 +691,8 @@ public final class Service {
       return .success(try managerEnd(request.args, caller: caller))
     case "cleanup":
       return .success(try cleanup(request.args, caller: caller))
+    case "reclaim":
+      return .success(try reclaimRequest(request.args))
     case "rm-done":
       return .success(try removeDone(request.args, caller: caller))
     case "rm-plan":
@@ -1056,6 +1069,8 @@ public final class Service {
       return try onOffRequest(
         args, "openShell", \.openShellByDefault, refusal: "open shell is on or off", on: "new sessions open a shell",
         off: "new sessions open without a shell")
+    case "restore":
+      return try restoreRequest(args)
     case "auto-remove":
       if args["days"] != nil {
         try requireUser(args, "only you can change when Done sessions are removed, from the Switchboard app")
@@ -1127,8 +1142,11 @@ public final class Service {
     case "live":
       return try liveRequest(args)
     case "live-next":
+      let id = try lookup(args)
+      // `openSession` only shows a session that a reclaim holds. Start Now asks for claude, so it gets the refusal.
+      if entries[id]?.session.reclaim != nil, claudeState(id) == .stopped { _ = try requireStartable(id) }
       // A session that started after the user asked, such as on a second click, is already where it should be.
-      try openSession(try lookup(args))
+      try openSession(id)
       return try liveRequest(.object([:]))
     case "group-show":
       return try JSON(encoding: groupShow(args, origin: origin))
@@ -1638,6 +1656,9 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
+      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
+        return refusal.description
+      }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }
@@ -1799,6 +1820,7 @@ public final class Service {
         try makeCodex(&session, model: args.model)
       }
     }
+    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     entries[id] = Entry(session: session)
     try store.save(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
@@ -1880,9 +1902,10 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
     if paneRow(id, .claude) == nil {
-      if let message = session.pause.map(Service.pausedPaneMessage) ?? (launches ? nil : Service.stoppedPaneMessage) {
+      if let message = Service.heldPaneMessage(session) ?? (launches ? nil : Service.stoppedPaneMessage) {
         // A pane whose command exits at once shows the message, so a terminal can attach to it. A keystroke in a
-        // paused session's pane starts nothing.
+        // paused or reclaimed session's pane starts nothing. Showing a reclaimed session starts no restore, which can
+        // take minutes.
         try site(for: session).terminals().create(
           paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
       } else {
@@ -2146,8 +2169,8 @@ public final class Service {
     if author == .you { recordSendActivity(id, typed, via: Self.sendVia(args["via"]?.string), delivery) }
     if let request { record(id, InboxRequest.event, try JSON(encoding: request)) }
     var reply: [String: JSON] = ["delivery": .string(delivery.rawValue)]
-    if let session = entries[id]?.session, let pause = session.pause {
-      reply["held"] = .string(pause.line)
+    if let session = entries[id]?.session, let held = session.pause?.line ?? session.startHold {
+      reply["held"] = .string(held)
       reply["name"] = .string(session.name)
     }
     return .object(reply)
@@ -2165,7 +2188,8 @@ public final class Service {
   /// checks that the log still holds the `sent` event. It throws, and pastes
   /// nothing, when the store can't keep the `sent` event.
   /// `from` is the session that sent the message, which the `sent` event records.
-  /// A paused session holds every message in its queue, with no launch and no paste, until the resume.
+  /// A paused or reclaimed session holds every message in its queue, with no launch and no paste. A reclaimed
+  /// session that isn't paused starts its restore, and the restore's end starts claude.
   /// `runHere` lets the message's work skill run in a manager-kind session, from the moment claude gets it.
   /// `extra` adds fields to the `sent` event.
   func deliver(
@@ -2177,9 +2201,11 @@ public final class Service {
     if let refusal = removalRefusal(id) { throw refusal }
     var extra = extra
     if runHere { extra["runHere"] = true }
-    if Pause.blocker(e.session) != nil {
+    if e.session.startHold != nil {
       let sent = try recordSent(id, text, .queued, by: by, from: from, extra: extra.merging(["held": true]) { $1 })
       entries[id]?.pending.append(QueuedMessage(text: text, sent: sent))
+      // A reclaimed session that isn't paused restores its files. The restore's end starts claude.
+      if e.session.pause == nil { holdForRestore(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
     // The launch below replaces a dead pane whose prompt claude never read, so that prompt goes first.
@@ -2743,6 +2769,7 @@ public final class Service {
       install(fresh, of: session)
       if whileIdle, let e = entries[session.id], turnRuns(e) { throw TurnRunsError(name: session.name) }
       try scope.require()
+      if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
       // A run sbd started is below no pane, so no pane stop reaches it.
       cancelRuns(of: session.id)
       if worktree { return try beginPaneStop(session.id, ancestry: ancestry, command: Self.removalCommand) }
@@ -3172,7 +3199,7 @@ public final class Service {
   /// Throws when a tracked file in `folder` has git's assume-unchanged or
   /// skip-worktree flag, because `git status` doesn't list a change to such a
   /// file. The error names `cwd`.
-  private func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
+  func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
     let listed = try gitOutput(folder, ["ls-files", "-v", "-z"], at: site)
     let hidden = listed.split(separator: "\0").filter { $0.first.map { $0.isLowercase || $0 == "S" } ?? false }
       .map { String($0.dropFirst(2)) }
@@ -3189,11 +3216,14 @@ public final class Service {
   /// ignored path without what is inside it, and `-z` leaves names unquoted.
   /// A rename or copy entry is followed by its source path, which has no
   /// status of its own.
-  private func readStatus(
+  func readStatus(
     _ cwd: String, listingIgnored: Bool, at site: any SessionSite
   ) throws -> (changed: Int, ignored: [String]) {
     // The flag keeps status from taking the index lock while claude commits.
-    let args = ["--no-optional-locks", "status", "--porcelain", "-z"] + (listingIgnored ? ["--ignored=matching"] : [])
+    // git refuses `--ignored=matching` when the user's `status.showUntrackedFiles` is `no`, so the flag names the mode.
+    let args =
+      ["--no-optional-locks", "status", "--porcelain", "-z"]
+      + (listingIgnored ? ["--ignored=matching", "--untracked-files=normal"] : [])
     var fields = try gitOutput(cwd, args, at: site).split(separator: "\0").makeIterator()
     var changed = 0
     var ignored: [String] = []
@@ -3641,6 +3671,7 @@ public final class Service {
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal
+    out.reclaim = s.reclaim
     // A follow-up has been Not started since it was added, which for an
     // imported one is the date of its line.
     if verdict.state == .notStarted { out.since = s.created }

@@ -458,7 +458,7 @@ extension Service {
     if let outcome { data["outcome"] = .string(outcome) }
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
-    setClaudeDeadMessage(id, Service.stoppedPaneMessage)
+    refreshClaudeDeadMessage(id)
     if let folderGone { throw folderGone }
     let text = pause.resumeText(outcome: outcome, override: message)
     let author = MessageAuthor(by)

@@ -63,6 +63,8 @@ public struct Home: Sendable {
   /// Where sbd keeps copies of the images sent to a session. Removing the
   /// session removes its session folder, and these with it.
   public func attachmentsFolder(_ id: String) -> String { "\(sessionFolder(id))/attachments" }
+  /// Where sbd keeps a reclaimed session's restore log. Removing the session removes it.
+  public func reclaimedFolder(_ id: String) -> String { "\(path)/reclaimed/\(id)" }
   /// The --settings file that the session's claude gets.
   public func claudeSettings(_ id: String) -> String { "\(sessionFolder(id))/claude-settings.json" }
 
@@ -224,6 +226,7 @@ public struct Config: Codable, Equatable, Sendable {
   public var `operator` = OperatorSettings()
   public var managerSkills = ManagerSkillSettings()
   public var sessionNames = SessionNameSettings()
+  public var reclaim = ReclaimSettings()
   public var manager = ManagerSettings()
   /// The Operator chat's model and auto-compact window.
   public var operatorChat = OperatorChatSettings()
@@ -249,7 +252,7 @@ public struct Config: Codable, Equatable, Sendable {
     case claudeConfigDirs, codexHomes, github, gitlab, depot, argocd, trunk, snapshotEvery, triage, autoContinue, usage,
       docket,
       slack, planUpdates,
-      quickAsk, managerSkills, sessionNames
+      quickAsk, managerSkills, sessionNames, reclaim
     case manager, operatorChat
     case issues, `operator`, selfDriving, profile
     case recheck = "recheckSeconds"
@@ -373,6 +376,7 @@ public struct Config: Codable, Equatable, Sendable {
     quickAsk = try c.decodeIfPresent(QuickAskSettings.self, forKey: .quickAsk) ?? d.quickAsk
     managerSkills = try c.decodeIfPresent(ManagerSkillSettings.self, forKey: .managerSkills) ?? d.managerSkills
     sessionNames = try c.decodeIfPresent(SessionNameSettings.self, forKey: .sessionNames) ?? d.sessionNames
+    reclaim = try c.decodeIfPresent(ReclaimSettings.self, forKey: .reclaim) ?? d.reclaim
     manager = try c.decodeIfPresent(ManagerSettings.self, forKey: .manager) ?? d.manager
     do {
       operatorChat = try c.decodeIfPresent(OperatorChatSettings.self, forKey: .operatorChat) ?? d.operatorChat
