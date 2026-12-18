@@ -682,19 +682,45 @@ extension Instance {
       "Run /fix-review for {{names}} on #{{number}}.\n",
       to: "\(sbd.home.path)/prompts/review-changes-requested.md")
     try sbd.restart(setting: "triage", to: ["systemPrompt": "", "enabled": false])
-    let head = try #require(github.pr(MergeTests.number)["headRefOid"])
-    github.change(MergeTests.number) {
-      $0["reviewDecision"] = "CHANGES_REQUESTED"
-      $0["latestOpinionatedReviews"] = [
-        "nodes": [["author": ["login": "bob"], "state": "CHANGES_REQUESTED", "commit": ["oid": head]]]
-      ]
-    }
+    try bobRequestsChanges(github)
     let s = try sbd.session(in: "PostHog/charts", branch: MergeTests.branch)
     try sbd.poll()
 
     let message = "Run /fix-review for bob on #\(MergeTests.number)."
     try sbd.waitFor(s.id, "the user's message") {
       $0.triage?.options.contains { $0.label == "Address the review" && $0.message == message } == true
+    }
+  }
+
+  /// sbd wrote the option from the user's template, so the PR cross-check of the session's card skips its text.
+  @Test func aTemplateThatMentionsMergingGetsNoCautionOnTheSessionsCard() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github)
+    try write(
+      "Address the changes that {{names}} requested on #{{number}}, then push. Don't merge it.\n",
+      to: "\(sbd.home.path)/prompts/review-changes-requested.md")
+    try sbd.restart(setting: "triage", to: ["systemPrompt": "", "enabled": false])
+    try bobRequestsChanges(github)
+    let s = try sbd.session(in: "PostHog/charts", branch: MergeTests.branch)
+    try sbd.poll()
+    try sbd.setSummary(s.id, #"{"summary": "Bob asked for changes."}"#)
+
+    let message = "Address the changes that bob requested on #\(MergeTests.number), then push. Don't merge it."
+    let shown = try sbd.waitFor(s.id, "the session's card with the review's option") {
+      $0.triage?.source == .session && $0.triage?.options.contains { $0.message == message } == true
+    }
+    let item = try #require(shown.triage)
+    #expect(item.options.first { $0.message == message }?.caution == nil, "\(item.options)")
+    #expect(!item.callouts.contains { $0.title.contains("changes requested") }, "\(item.callouts)")
+  }
+
+  func bobRequestsChanges(_ github: FakeGitHub) throws {
+    let head = try #require(github.pr(MergeTests.number)["headRefOid"])
+    github.change(MergeTests.number) {
+      $0["reviewDecision"] = "CHANGES_REQUESTED"
+      $0["latestOpinionatedReviews"] = [
+        "nodes": [["author": ["login": "bob"], "state": "CHANGES_REQUESTED", "commit": ["oid": head]]]
+      ]
     }
   }
 

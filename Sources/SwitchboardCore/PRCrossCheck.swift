@@ -52,7 +52,8 @@ public enum PRCrossCheck {
   /// option of the item also gets a caution, so it is never the main option. An option that names no PR, or starts with
   /// yes, answers its question, so it takes the question's PRs. A merge action acts on `own`. A bare `#N` names a PR in `repo`.
   /// `lookup` gives what sbd knows of any other PR, or nil when it knows nothing. `list` is the stored copy of an
-  /// open decision list, which the app shows in place of the item's decisions.
+  /// open decision list, which the app shows in place of the item's decisions. sbd wrote the text of an option that
+  /// a rule added, so the check skips that text and checks only the option's merge action.
   public static func apply(
     to item: inout TriageItem, list: inout DecisionList?, repo: String?, own: KnownPR?,
     lookup: (_ repo: String, _ number: Int) -> KnownPR?
@@ -98,7 +99,7 @@ public enum PRCrossCheck {
     note(known(refs(in: item.title), in: item.title))
     for i in item.options.indices {
       let option = item.options[i]
-      var prs = acting(option.label, option.message, question: item.title)
+      var prs = option.byRule == true ? [] : acting(option.label, option.message, question: item.title)
       if option.action == .merge, let own, !own.blockers.isEmpty,
         !prs.contains(where: { $0.same(repo: own.repo, number: own.number) })
       {
