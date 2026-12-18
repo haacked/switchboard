@@ -658,6 +658,8 @@ extension Instance {
     github.reviewThreads(MergeTests.number, details: Self.twoThreads)
     let sbd = try Instance.withReplyStub(github)
     try write("Judge each thread with /my-judge.\n\n{{threads}}\n", to: "\(sbd.home.path)/prompts/review-evaluate.md")
+    // A bad override of another prompt must not stop sbd.
+    try write("Fix {{thread}}.\n", to: "\(sbd.home.path)/prompts/review-address-fix.md")
     try sbd.restart(setting: "triage", to: ["systemPrompt": "", "enabled": false])
     let s = try MergeTests().readySession(sbd)
     _ = try seen(sbd, s.id)
@@ -671,6 +673,29 @@ extension Instance {
     #expect(text.contains(Self.threadURL(Self.otherRoot)), "\(text)")
     #expect(text.contains("Change nothing. Then run `sb summary set`"), "\(text)")
     #expect(text.hasSuffix("drops your card before the user sees it."), "\(text)")
+  }
+
+  @Test func addressTheReviewSendsTheUsersTemplate() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github)
+    try write(
+      "Run /fix-review for {{names}} on #{{number}}.\n",
+      to: "\(sbd.home.path)/prompts/review-changes-requested.md")
+    try sbd.restart(setting: "triage", to: ["systemPrompt": "", "enabled": false])
+    let head = try #require(github.pr(MergeTests.number)["headRefOid"])
+    github.change(MergeTests.number) {
+      $0["reviewDecision"] = "CHANGES_REQUESTED"
+      $0["latestOpinionatedReviews"] = [
+        "nodes": [["author": ["login": "bob"], "state": "CHANGES_REQUESTED", "commit": ["oid": head]]]
+      ]
+    }
+    let s = try sbd.session(in: "PostHog/charts", branch: MergeTests.branch)
+    try sbd.poll()
+
+    let message = "Run /fix-review for bob on #\(MergeTests.number)."
+    try sbd.waitFor(s.id, "the user's message") {
+      $0.triage?.options.contains { $0.label == "Address the review" && $0.message == message } == true
+    }
   }
 
   // MARK: Address review comments

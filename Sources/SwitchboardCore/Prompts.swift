@@ -290,7 +290,8 @@ public enum Prompts {
   }
 
   /// Reads every prompt and makes them the ones that `text` returns. sbd calls it at start, so a missing or
-  /// broken file stops sbd with an error and never reaches a model.
+  /// broken file stops sbd with an error and never reaches a model. A bad file in `overrides` doesn't stop sbd.
+  /// `problems` names it.
   @discardableResult
   public static func load(directory: URL = folder(), overrides: URL? = nil) throws -> PromptLibrary {
     let library = try PromptLibrary(directory: directory, overrides: overrides)

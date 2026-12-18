@@ -88,6 +88,19 @@ import Testing
     }
   }
 
+  @Test func aShippedReviewPromptWithoutItsThreadsIsAnError() throws {
+    let dir = try copyOfPrompts()
+    let file = dir.appendingPathComponent("review-evaluate.md")
+    let text = try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "{{threads}}", with: "")
+    try text.write(to: file, atomically: true, encoding: .utf8)
+    do {
+      _ = try PromptLibrary(directory: dir)
+      Issue.record("loaded")
+    } catch {
+      #expect("\(error)".contains("review-evaluate.md") && "\(error)".contains("{{threads}}"), "\(error)")
+    }
+  }
+
   @Test func aStrayDoubleBraceIsAnError() throws {
     let dir = try copyOfPrompts()
     let file = dir.appendingPathComponent("quick-ask.md")
