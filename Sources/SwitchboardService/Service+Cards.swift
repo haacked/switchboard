@@ -100,11 +100,14 @@ extension Service {
   /// by typing into the terminal. An allow with an extra's argument, such as
   /// `autoMode` or `always`, also applies that extra, which only a held card's
   /// hook can do. An allow takes at most one extra. Only the user answers a card, as `isUser` decides, because each
-  /// answer decides for the user. `caller` sent the request. Only a `script` card reads it, because sbd's own code
-  /// never allows a script.
+  /// answer decides for the user. `caller` sent the request. The phone page may answer only a question card. A
+  /// `script` card also reads the caller, because sbd's own code never allows a script.
   func answer(_ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
     try requireUser(args, "only you can answer a card, from the Switchboard app")
     let card = try chosenCard(args)
+    if caller.isWeb, card.kind != .question {
+      throw APIError("card \(card.id) can't be answered from the phone page. Answer it on your Mac")
+    }
     let extras = AllowExtra.allCases.filter { args[$0.argument]?.bool == true }
     if extras.count > 1 { throw APIError("card \(card.id): pick one of \(englishList(extras.map(\.argument)))") }
     let extra = extras.first
