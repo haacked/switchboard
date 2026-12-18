@@ -965,13 +965,13 @@ public final class Service {
     case "get":
       return try JSON(encoding: summary(try lookup(args), for: origin))
     case "terminals":
-      return try JSON(encoding: terminals(try lookup(args)))
+      return try JSON(encoding: terminals(try lookup(args), for: origin, launches: args["launch"]?.bool != false))
     case "shell":
       return try shellRequest(args, origin: origin)
     case "open":
       let id = try lookup(args)
       try openSession(id)
-      if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id)) }
+      if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id, for: origin)) }
       return try JSON(encoding: summary(id, for: origin))
     case "send":
       return try sendRequest(args, by: Service.author(args))
@@ -1889,8 +1889,12 @@ public final class Service {
 
   /// The two panes' tmux targets. It starts a missing Claude pane, and a
   /// missing shell pane unless the shell is closed. It closes a shell pane
-  /// whose shell exited. It leaves a dead Claude pane dead.
-  private func terminals(_ id: String) throws -> Terminals {
+  /// whose shell exited. It leaves a dead Claude pane dead. Only a request from this Mac gets the route through the
+  /// link's master, whose paths are this Mac's.
+  ///
+  /// Without `launches`, a missing Claude pane starts no claude. The app reads the terminals on its own after a
+  /// host's link connects again, and a claude that the user stopped stays stopped.
+  private func terminals(_ id: String, for origin: RequestOrigin, launches: Bool = true) throws -> Terminals {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try requireRead(id)
     try requireFolder(session)
@@ -1898,18 +1902,25 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
     if paneRow(id, .claude) == nil {
-      // A pane whose command exits at once shows the hold, and a keystroke in it starts nothing. Showing a
-      // reclaimed session starts no restore, which can take minutes.
-      if let held = Service.heldPaneMessage(session) {
+      if let message = Service.heldPaneMessage(session) ?? (launches ? nil : Service.stoppedPaneMessage) {
+        // A pane whose command exits at once shows the message, so a terminal can attach to it. A keystroke in a
+        // paused or reclaimed session's pane starts nothing. Showing a reclaimed session starts no restore, which can
+        // take minutes.
         try site(for: session).terminals().create(
-          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: held)
+          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
       } else {
         try launch(id, prompt: nil, trigger: .open)
       }
     }
     let terminals = try site(for: session).terminals()
+    var route: SSHRoute?
+    if origin == .mac, let key = session.siteKey {
+      route = sites.link(key)?.route
+      guard route != nil else { throw HostUnread(hostName: key.host, why: "its link dropped") }
+    }
     return Terminals(
-      tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host)
+      tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host,
+      route: route)
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
@@ -3656,6 +3667,7 @@ public final class Service {
       out.host = key.host
       out.link = sites.link(key)?.status.state
       out.box = s.box?.workspace
+      if preparesHost(of: id) { out.preparing = true }
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal

@@ -3,6 +3,7 @@
 
 Usage:
   ssh-stub -M -T [-o K=V]... -- <destination> <command>...
+  ssh-stub [-t] [-e <char>] [-o K=V]... -- <destination> <command>...
   ssh-stub [-T] -G [-o K=V]... -- <destination>
   ssh-stub [-T] -O check|exit [-o K=V]... -- <destination>
   ssh-stub [-T] -O forward|cancel -R <remote path>:<local path> [-o K=V]... -- <destination>
@@ -70,6 +71,11 @@ itself with `/bin/sh -c <command>` in home/, as sshd starts a command in the
 user's home, so its pid is the remote shell's pid. A test drops the
 connection by killing that pid with SIGKILL, which leaves the socket file
 behind as a killed master does.
+
+A run without -M, -G, or -O is a client of the master at its ControlPath, as
+the app's terminal is. With a running master, as -O check finds one, it
+replaces itself with `/bin/sh -c <command>` in the master's home. Without one it
+exits 255, as ssh does when its ProxyCommand fails. -t and -e change nothing.
 """
 import hashlib
 import fcntl
@@ -97,8 +103,12 @@ def parse(argv):
         if arg == "--":
             rest = argv[i + 1:]
             break
-        if arg in ("-M", "-T", "-G"):
+        if arg in ("-M", "-T", "-G", "-t"):
             flags.add(arg)
+        elif arg == "-e":
+            if i + 1 == len(argv):
+                fail("-e needs a value")
+            i += 1
         elif arg in ("-o", "-O", "-R"):
             if i + 1 == len(argv):
                 fail(f"{arg} needs a value")
@@ -322,10 +332,33 @@ if control is not None:
         relay(listener, local, pid)
     fail(f"unknown -O command {control}")
 
-if "-M" not in flags:
-    fail("only a master (-M), -G, and -O run in the stub")
 if not command:
-    fail("a master needs a command")
+    fail("a master and a client need a command")
+
+
+def remote_home():
+    own_home = os.path.join(folder, "homes", destination[len("coder."):])
+    if destination.startswith("coder.") and os.path.isdir(own_home):
+        return own_home
+    return box_home
+
+
+def run_remote(home):
+    env = dict(os.environ)
+    env["HOME"] = home
+    # A launcher such as pyenv puts its own folder first in the PATH of this script. A test that puts programs on
+    # the box names the PATH that the box's shell gets.
+    if "SB_SSH_STUB_PATH" in env:
+        env["PATH"] = env.pop("SB_SSH_STUB_PATH")
+    os.chdir(home)
+    os.execve("/bin/sh", ["/bin/sh", "-c", " ".join(command)], env)
+
+
+if "-M" not in flags:
+    pid = read_pid(pid_file)
+    if not (is_socket(control_path) and pid is not None and alive(pid)):
+        fail("Connection closed by UNKNOWN port 65535")
+    run_remote(remote_home())
 
 
 def wake_coder_box():
@@ -395,15 +428,4 @@ else:
         f.write(str(os.getpid()))
     os.replace(pid_file + ".tmp", pid_file)
 
-own_home = os.path.join(folder, "homes", destination[len("coder."):])
-if destination.startswith("coder.") and os.path.isdir(own_home):
-    box_home = own_home
-
-env = dict(os.environ)
-env["HOME"] = box_home
-# A launcher such as pyenv puts its own folder first in the PATH of this script. A test that puts programs on
-# the box names the PATH that the box's shell gets.
-if "SB_SSH_STUB_PATH" in env:
-    env["PATH"] = env.pop("SB_SSH_STUB_PATH")
-os.chdir(box_home)
-os.execve("/bin/sh", ["/bin/sh", "-c", " ".join(command)], env)
+run_remote(remote_home())

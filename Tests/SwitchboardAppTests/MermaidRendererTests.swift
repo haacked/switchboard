@@ -1,9 +1,94 @@
 import AppKit
 import Foundation
+import SwiftUI
+import SwitchboardCore
 import Testing
 import WebKit
 
 @testable import SwitchboardApp
+
+/// An object that answers WebKit's private `_webProcessIdentifier` key with a pid that the test picks.
+private final class FakeWebView: NSObject {
+  @objc let _webProcessIdentifier: pid_t
+
+  init(_ pid: pid_t) {
+    _webProcessIdentifier = pid
+    super.init()
+  }
+}
+
+private final class PlainSwiftObject {}
+
+/// Whether `pid` names a live WebContent process. The name check keeps a reused pid from reading as the old process.
+private func webContentRuns(_ pid: pid_t) -> Bool {
+  guard kill(pid, 0) == 0, let path = ProcessTable.programPath(of: pid) else { return false }
+  return (path as NSString).lastPathComponent == "com.apple.WebKit.WebContent"
+}
+
+/// A diagram view in a window that is never shown. Each change lays the view out and draws it once, so its task
+/// starts.
+@MainActor private final class ShownDiagram {
+  private let pasteboard: NSPasteboard.Name?
+  private let host: NSHostingView<AnyView>
+  private let window: NSWindow
+
+  /// The view's copy button writes to `pasteboard`. Without one, `copySource` refuses, so a test never writes to the
+  /// general pasteboard.
+  init(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light, pasteboard: NSPasteboard.Name? = nil) {
+    self.pasteboard = pasteboard
+    _ = NSApplication.shared
+    // SwiftUI builds no accessibility tree until an assistive client asks for one.
+    _ = NSApp.perform(
+      NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+    host = NSHostingView(rootView: AnyView(EmptyView()))
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    show(view, colorScheme: colorScheme)
+  }
+
+  func show(_ view: MermaidDiagramView, colorScheme: ColorScheme = .light) {
+    host.rootView = AnyView(
+      view.environment(\.colorScheme, colorScheme).environment(\.copyPasteboard, pasteboard ?? .general))
+    draw()
+  }
+
+  /// The accessibility elements of the view, with their role, label, and value.
+  var elements: [(role: String, label: String, value: String?, object: NSObject)] {
+    var found: [(role: String, label: String, value: String?, object: NSObject)] = []
+    func walk(_ object: NSObject) {
+      for case let child as NSObject in (object.value(forKey: "accessibilityChildren") as? [Any]) ?? [] {
+        found.append(
+          (
+            (child.value(forKey: "accessibilityRole") as? String) ?? "",
+            (child.value(forKey: "accessibilityLabel") as? String) ?? "",
+            child.value(forKey: "accessibilityValue") as? String, child
+          ))
+        walk(child)
+      }
+    }
+    walk(host)
+    return found
+  }
+
+  /// Presses the button that copies the diagram's source.
+  func copySource() -> Bool {
+    guard pasteboard != nil,
+      let button = elements.first(where: { $0.role == "AXButton" && $0.label == "Copy diagram source" })
+    else {
+      return false
+    }
+    return (button.object as AnyObject).accessibilityPerformPress?() ?? false
+  }
+
+  private func draw() {
+    host.layoutSubtreeIfNeeded()
+    if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+      host.cacheDisplay(in: host.bounds, to: bitmap)
+    }
+  }
+}
 
 /// The premultiplied RGBA pixels of an image, top row first.
 private struct Pixels: Equatable {
@@ -111,11 +196,74 @@ private enum Render {
     .deletingLastPathComponent().deletingLastPathComponent()
   private static let vendored = repoRoot.appendingPathComponent("assets/mermaid")
 
+  /// A fake `render` that draws an SVG 10 points wide for each UTF-16 unit of the source, so a decomposed spelling
+  /// draws wider than its precomposed one.
+  private static let widthScript = """
+    window.mermaid = { initialize() {}, render(id, source) {
+      const width = source.length * 10;
+      const rect = `<rect width='${width}' height='10'/>`;
+      return Promise.resolve({svg: `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${width} 10'>${rect}</svg>`});
+    } };
+    """
+
   /// The timeout leaves room for a cold start on a loaded machine. It stays under the 30 second deadline that
   /// `Rendering` gives a result.
-  private func renderer() throws -> MermaidRenderer {
+  private func renderer(timeout: Duration = .seconds(20), blocksLoads: Bool = true) throws -> MermaidRenderer {
     let script: URL = try #require(MermaidRenderer.scriptURL(environment: [:]))
-    return MermaidRenderer(script: script, timeout: .seconds(20))
+    return MermaidRenderer(script: script, timeout: timeout, blocksLoads: blocksLoads)
+  }
+
+  /// Writes `text` as mermaid.min.js in a new temp folder. The caller removes the folder.
+  private func fakeScript(_ text: String) throws -> URL {
+    let script = try temp().appendingPathComponent("mermaid.min.js")
+    try Data(text.utf8).write(to: script)
+    return script
+  }
+
+  /// The first non-nil `value` within `limit`, or nil.
+  private func eventually<T>(within limit: Duration = .seconds(30), _ value: () -> T?) async -> T? {
+    let end = ContinuousClock.now + limit
+    repeat {
+      if let found = value() { return found }
+      try? await Task.sleep(for: .milliseconds(50))
+    } while ContinuousClock.now < end
+    return value()
+  }
+
+  private func holds(within limit: Duration, _ condition: () -> Bool) async -> Bool {
+    await eventually(within: limit) { condition() ? true : nil } ?? false
+  }
+
+  /// The pid that `read` gives once two reads 200 ms apart agree, or nil when that takes longer than `limit`.
+  /// WebKit can move a loading view to another process when its navigation commits.
+  private func steadyProcess(within limit: Duration, _ read: () -> pid_t?) async -> pid_t? {
+    let end = ContinuousClock.now + limit
+    var last: pid_t?
+    while ContinuousClock.now < end {
+      let pid = read()
+      if let pid, pid == last { return pid }
+      last = pid
+      try? await Task.sleep(for: .milliseconds(200))
+    }
+    return nil
+  }
+
+  /// The steady pid of the renderer's live web view. The 8 s deadline stays below the 10 s timeout of the hang
+  /// tests' renderers, because `activeWebView` is nil after a timeout.
+  private func steadyProcess(of renderer: MermaidRenderer) async -> pid_t? {
+    await steadyProcess(within: .seconds(8)) {
+      renderer.activeWebView.flatMap { MermaidRenderer.webContentProcess(of: $0) }
+    }
+  }
+
+  /// A web view with its own data store, as the renderer makes, and the pid of its page's process.
+  private func loadedWebView() async throws -> (web: WKWebView, pid: pid_t) {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100), configuration: configuration)
+    web.loadHTMLString("<p>page</p>", baseURL: nil)
+    let pid = try #require(await steadyProcess(within: .seconds(20)) { MermaidRenderer.webContentProcess(of: web) })
+    return (web, pid)
   }
 
   private func draw(_ source: String, dark: Bool = false, with renderer: MermaidRenderer) async -> Render {
@@ -335,27 +483,39 @@ private enum Render {
   }
 
   /// Each source asks the page for a resource on a local port. The page's content security policy must block all
-  /// of them, so the diagram's text never leaves the machine. The listener accepts no data, so a load that gets
-  /// through can also hang the render. A source that draws shows that Mermaid read it, so the policy is what stopped
-  /// the load. Mermaid sizes an image shape from the loaded image, so that source draws nothing once the load fails.
+  /// of them, so the diagram's text never leaves the machine. A renderer without the policy then renders the same
+  /// source, and its connection shows that the source does reach the network. That render hangs because the
+  /// listener sends no data. The test never waits for it. The `<img>` label source draws once its load fails.
+  /// Mermaid sizes an image shape from the loaded image, so that source ends without an image.
   @Test(arguments: [
     ("flowchart LR\n  A@{ img: \"http://127.0.0.1:PORT/a.png\", label: \"A\", pos: \"t\", w: 60, h: 60 }", false),
     ("flowchart LR\n  A[\"<img src='http://127.0.0.1:PORT/a.png'>\"] --> B", true),
   ])
   func aRenderLoadsNothingFromTheNetwork(template: String, draws: Bool) async throws {
-    let control = try LoopbackListener()
-    let plain = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-    plain.loadHTMLString("<img src='http://127.0.0.1:\(control.port)/c.png'>", baseURL: nil)
-    try #require(
-      await control.connects(within: .seconds(10)), "a page without the policy should reach the listener")
     let listener = try LoopbackListener()
     let source = template.replacingOccurrences(of: "PORT", with: "\(listener.port)")
-    let renderer = try renderer()
+    let blocking = try renderer()
+    let open = try renderer(blocksLoads: false)
 
-    let drawn = await draw(source, with: renderer)
+    let drawn = await draw(source, with: blocking)
 
-    if draws { #expect(drawn.image != nil) }
+    if draws {
+      #expect(drawn.image != nil)
+    } else {
+      #expect(drawn.endedWithoutAnImage)
+    }
     #expect(await !listener.connects(within: .seconds(1)))
+    _ = Rendering { await open.image(source, dark: false) }
+    #expect(
+      await listener.connects(within: .seconds(20)), "the source should reach the listener without the policy")
+  }
+
+  @Test func theSharedRendererBlocksLoads() {
+    #expect(MermaidRenderer.shared.blocksLoads)
+  }
+
+  @Test func aRendererBlocksLoadsUnlessToldNotTo() {
+    #expect(MermaidRenderer(script: nil).blocksLoads)
   }
 
   @Test func aGanttChartHasTheSameWidthAfterAnotherDiagram() async throws {
@@ -390,5 +550,231 @@ private enum Render {
     let decomposed = try #require(await draw("sequenceDiagram\n  \u{C9}->>E\u{301}: hello", with: renderer).image)
 
     #expect(composed.size != decomposed.size)
+  }
+
+  // MARK: - The diagram view
+
+  /// Swift's string equality treats the two spellings as the same, so SwiftUI keeps the old view unless the view
+  /// compares its source by scalars. `cached` reads by scalars, so the decomposed image is the one the view asked for.
+  @Test func aShownDiagramRedrawsWhenOnlyItsSourcesCompositionChanges() async throws {
+    let script = try fakeScript(Self.widthScript)
+    defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
+    let renderer = MermaidRenderer(script: script, timeout: .seconds(20))
+    let shown = ShownDiagram(MermaidDiagramView(source: "\u{C9}", renderer: renderer))
+    let composed = try #require(await eventually { renderer.cached("\u{C9}", dark: false) })
+
+    shown.show(MermaidDiagramView(source: "E\u{301}", renderer: renderer))
+
+    let decomposed = try #require(await eventually { renderer.cached("E\u{301}", dark: false) })
+    #expect(decomposed.size.width > composed.size.width)
+    withExtendedLifetime(shown) {}
+  }
+
+  /// A renderer without a script draws nothing, so the view keeps showing its source as a code block beside the copy
+  /// button. Each child must take the new source, also when the new source differs only in composition.
+  @Test(arguments: [("\u{C9}", "E\u{301}"), ("graph TD", "graph LR")])
+  func aShownDiagramsChildrenTakeItsNewSource(old: String, new: String) async throws {
+    let renderer = MermaidRenderer(script: nil)
+    let pasteboard = NSPasteboard(name: NSPasteboard.Name("mermaid-test-\(UUID().uuidString)"))
+    defer { pasteboard.releaseGlobally() }
+    let shown = ShownDiagram(MermaidDiagramView(source: old, renderer: renderer), pasteboard: pasteboard.name)
+
+    shown.show(MermaidDiagramView(source: new, renderer: renderer))
+
+    #expect(shown.copySource())
+    let copied = try #require(pasteboard.string(forType: .string))
+    #expect(MermaidRenderer.sameScalars(copied, new))
+    #expect(shown.elements.contains { $0.value.map { MermaidRenderer.sameScalars($0, new) } ?? false })
+    withExtendedLifetime(shown) {}
+  }
+
+  @Test func aShownDiagramRedrawsWhenTheColorSchemeChanges() async throws {
+    let script = try fakeScript(Self.widthScript)
+    defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
+    let renderer = MermaidRenderer(script: script, timeout: .seconds(20))
+    let view = MermaidDiagramView(source: "graph TD", renderer: renderer)
+    let shown = ShownDiagram(view, colorScheme: .light)
+    _ = try #require(await eventually { renderer.cached("graph TD", dark: false) })
+
+    shown.show(view, colorScheme: .dark)
+
+    #expect(await eventually { renderer.cached("graph TD", dark: true) } != nil)
+    withExtendedLifetime(shown) {}
+  }
+
+  @Test func aShownDiagramRedrawsWithANewRenderer() async throws {
+    let script = try fakeScript(Self.widthScript)
+    defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
+    let first = MermaidRenderer(script: script, timeout: .seconds(20))
+    let second = MermaidRenderer(script: script, timeout: .seconds(20))
+    let shown = ShownDiagram(MermaidDiagramView(source: "graph TD", renderer: first))
+    _ = try #require(await eventually { first.cached("graph TD", dark: false) })
+
+    shown.show(MermaidDiagramView(source: "graph TD", renderer: second))
+
+    #expect(await eventually { second.cached("graph TD", dark: false) } != nil)
+    withExtendedLifetime(shown) {}
+  }
+
+  /// The view's equality decides whether SwiftUI runs `body` again, and the key's equality decides which render the
+  /// task asks for and which cached image it reads. Each pair that Swift's string equality treats as the same has
+  /// different scalars: a precomposed letter and a decomposed one, the Angstrom sign and the letter Å, and two
+  /// orders of the same combining marks.
+  @Test(arguments: [
+    ("\u{C9}", "E\u{301}"),
+    ("\u{C5}", "\u{212B}"),
+    ("q\u{307}\u{323}", "q\u{323}\u{307}"),
+    ("", ""),
+    ("graph TD\n  A --> B", "graph TD\n  A --> B"),
+    ("graph TD", "graph LR"),
+    ("", " "),
+    ("\r\n", "\n"),
+  ])
+  func theViewAndTheCacheKeyAgreeOnWhetherTwoSourcesMatch(a: String, b: String) {
+    let renderer = MermaidRenderer(script: nil)
+
+    let views = MermaidDiagramView(source: a, renderer: renderer) == MermaidDiagramView(source: b, renderer: renderer)
+    let keys = MermaidRenderer.Key(source: a, dark: false) == MermaidRenderer.Key(source: b, dark: false)
+
+    #expect(views == keys)
+  }
+
+  @Test func viewsOfSourcesThatDifferOnlyInCompositionAreNotEqual() {
+    let renderer = MermaidRenderer(script: nil)
+
+    #expect(
+      MermaidDiagramView(source: "\u{C9}", renderer: renderer)
+        != MermaidDiagramView(source: "E\u{301}", renderer: renderer))
+  }
+
+  @Test func viewsWithDifferentRenderersAreNotEqual() {
+    let source = "graph TD"
+
+    #expect(
+      MermaidDiagramView(source: source, renderer: MermaidRenderer(script: nil))
+        != MermaidDiagramView(source: source, renderer: MermaidRenderer(script: nil)))
+  }
+
+  // MARK: - Ending a timed-out render's process
+
+  /// One fake script loops in `render`. The other loops at the top level, so the page never finishes loading. Nothing
+  /// but SIGKILL stops the script, so the renderer must end the dropped web view's process. If it does not, the test
+  /// ends the process itself. A promise that never settles leaves no script running, because WebKit fails the call
+  /// once the promise becomes unreachable.
+  @Test(arguments: [
+    "window.mermaid = { initialize() {}, render() { while (true) {} } };",
+    "while (true) {}",
+  ])
+  func aRenderThatTimesOutEndsItsWebContentProcess(script text: String) async throws {
+    let script = try fakeScript(text)
+    defer { try? FileManager.default.removeItem(at: script.deletingLastPathComponent()) }
+    let renderer = MermaidRenderer(script: script, timeout: .seconds(10))
+    let rendering = Rendering { await renderer.image(MermaidFixtures.storage, dark: false) }
+    let pid = try #require(await steadyProcess(of: renderer))
+    defer { if webContentRuns(pid) { kill(pid, SIGKILL) } }
+    try #require(webContentRuns(pid))
+
+    let result = await rendering.result()
+
+    #expect(result.endedWithoutAnImage)
+    #expect(renderer.lastKilledProcess == pid)
+    #expect(await holds(within: .seconds(5)) { !webContentRuns(pid) })
+  }
+
+  /// Renderer A's kill must reach only the process of the web view that A dropped. A kill of B's process would drop
+  /// B's web view, and B's next draw would then run in a new process. So the test checks that B's view keeps its pid
+  /// after the second draw.
+  @Test func aTimeoutInOneRendererLeavesAnotherRenderersProcessRunning() async throws {
+    let drawing = try fakeScript(Self.widthScript)
+    defer { try? FileManager.default.removeItem(at: drawing.deletingLastPathComponent()) }
+    let hanging = try fakeScript("window.mermaid = { initialize() {}, render() { while (true) {} } };")
+    defer { try? FileManager.default.removeItem(at: hanging.deletingLastPathComponent()) }
+    let b = MermaidRenderer(script: drawing, timeout: .seconds(20))
+    _ = try #require(await draw("graph TD", with: b).image)
+    let bProcess = try #require(await steadyProcess(of: b))
+    let a = MermaidRenderer(script: hanging, timeout: .seconds(10))
+    let aRendering = Rendering { await a.image("graph TD", dark: false) }
+    let aProcess = try #require(await steadyProcess(of: a))
+    defer { if webContentRuns(aProcess) { kill(aProcess, SIGKILL) } }
+
+    let hung = await aRendering.result()
+
+    try #require(hung.endedWithoutAnImage)
+    #expect(a.lastKilledProcess == aProcess)
+    #expect(await draw("graph LR", with: b).image != nil)
+    #expect(await steadyProcess(of: b) == bProcess)
+    #expect(webContentRuns(bProcess))
+  }
+
+  /// Pid 0 and a negative pid signal the app's process group or every process the user owns. `getpid()` is the app.
+  @Test(arguments: [0, -1, -getpid(), getpid()])
+  func aPidThatWouldSignalTheAppIsRefused(pid: pid_t) {
+    // The lookup names every pid WebContent, so only the pid checks can refuse.
+    let everyPidIsWebContent: (pid_t) -> String? = { _ in
+      "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent"
+    }
+    #expect(MermaidRenderer.isWebContentProcess(getpid() &+ 1, programPath: everyPidIsWebContent))
+    #expect(!MermaidRenderer.isWebContentProcess(pid, programPath: everyPidIsWebContent))
+    #expect(!MermaidRenderer.isWebContentProcess(pid))
+    #expect(!MermaidRenderer.mayKill(pid, others: []))
+  }
+
+  @Test func aLiveProcessThatIsNotWebContentIsRefusedAndSurvives() throws {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    child.arguments = ["60"]
+    try child.run()
+    defer {
+      child.terminate()
+      child.waitUntilExit()
+    }
+
+    let isWebContent = MermaidRenderer.isWebContentProcess(child.processIdentifier)
+    let allowed = MermaidRenderer.mayKill(child.processIdentifier, others: [])
+
+    #expect(!isWebContent)
+    #expect(!allowed)
+    #expect(child.isRunning)
+  }
+
+  @Test func aPidWithNoProcessIsRefused() throws {
+    let done = Process()
+    done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+    try done.run()
+    done.waitUntilExit()
+
+    #expect(!MermaidRenderer.isWebContentProcess(done.processIdentifier))
+    #expect(!MermaidRenderer.mayKill(done.processIdentifier, others: []))
+  }
+
+  @Test func aPidThatAnotherLiveWebViewReportsIsRefused() async throws {
+    let loaded = try await loadedWebView()
+
+    #expect(!MermaidRenderer.mayKill(loaded.pid, others: [FakeWebView(loaded.pid)]))
+    withExtendedLifetime(loaded.web) {}
+  }
+
+  /// The control for the refusal above: the same live WebContent pid may be killed when no other view reports it.
+  @Test func aPidThatNoOtherWebViewReportsMayBeKilled() async throws {
+    let loaded = try await loadedWebView()
+
+    #expect(MermaidRenderer.mayKill(loaded.pid, others: [FakeWebView(loaded.pid &+ 1), NSObject()]))
+    withExtendedLifetime(loaded.web) {}
+  }
+
+  @Test func theReaderGivesTheObjectsWebProcessIdentifier() {
+    #expect(MermaidRenderer.webContentProcess(of: FakeWebView(4321)) == 4321)
+  }
+
+  /// A web view whose process has died reads 0.
+  @Test(arguments: [0, -1] as [pid_t])
+  func aWebProcessIdentifierOfZeroOrLessReadsAsNoProcess(pid: pid_t) {
+    #expect(MermaidRenderer.webContentProcess(of: FakeWebView(pid)) == nil)
+  }
+
+  /// Reading a key that the object lacks would raise an Objective-C exception, which Swift cannot catch.
+  @Test func anObjectWithoutAWebProcessIdentifierReadsAsNoProcess() {
+    #expect(MermaidRenderer.webContentProcess(of: NSObject()) == nil)
+    #expect(MermaidRenderer.webContentProcess(of: PlainSwiftObject()) == nil)
   }
 }

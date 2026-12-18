@@ -300,17 +300,23 @@ private func keptLine(_ id: String, _ reason: String) -> String {
     try sbd.setBoxTool("begin.error", "Coder is unreachable\n")
     let id = try sbd.newBoxSession()
     try sbd.waitForBoxEvent(id, "retrying")
+    let retrying = try sbd.get(id)
     for (index, delay) in Instance.retryMinutes.enumerated() {
       try sbd.advanceClock(delay * Instance.minute + 30_000)
       try sbd.waitForHogliRuns(index + 2)
       if index < Instance.retryMinutes.count - 1 { try sbd.waitForBoxEvent(id, "retrying", index + 2) }
     }
     try sbd.waitForBoxEvent(id, "failed")
+    let gaveUp = try sbd.get(id)
 
     try sbd.clearBoxTool("begin.error")
     let opened = try sbd.run("open", id)
-    try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
+    let replied = try sbd.waitFor(id, "the reply once the box runs", timeout: 60) { $0.lastReply == "Done: hello" }
 
+    // The app reads the session's terminals again when `preparing` ends.
+    #expect(retrying.preparing == true)
+    #expect(gaveUp.preparing == nil)
+    #expect(replied.preparing == nil)
     #expect(opened.status == 0, "\(text(opened))")
     #expect(sbd.hogliLog().count == Instance.retryMinutes.count + 2)
     #expect(try recordedId(sbd, id) == sbd.coderId(workspace))

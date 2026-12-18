@@ -30,9 +30,9 @@ public enum ActivityKinds {
   public static let navVias: Set<String> = [
     "list", "command", "back", "forward", "recent", "search", "notification", "launch", "auto",
   ]
-  /// Where the user wrote a message that sbd sent: the app's message field, an Inbox reply, or an Inbox option's
-  /// canned text. Any other send counts as `cli`.
-  public static let sendVias: Set<String> = ["field", "inbox", "option"]
+  /// Where the user wrote a message that sbd sent: the app's message field, an Inbox reply, an Inbox option's
+  /// canned text, or the phone page. Any other send counts as `cli`.
+  public static let sendVias: Set<String> = ["field", "inbox", "option", "web"]
   /// The input event that ran a command.
   public static let inputs: Set<String> = ["key", "click", "mouse-button", "swipe", "launch", "other"]
   public static let commands = Set(ActivityCommand.allCases.map(\.rawValue))
@@ -74,7 +74,7 @@ public enum ActivityKinds {
   /// What kind of failure an error is, without its message.
   public static func errorCode(_ error: Error) -> String {
     if error is DecodingError { return "decoding" }
-    if error is SbdUnreachable { return "connection" }
+    if error is SbdUnreachable || error is SbdUnanswered { return "connection" }
     if error is APIError { return "refused" }
     return (error as NSError).domain == NSPOSIXErrorDomain ? "connection" : "other"
   }

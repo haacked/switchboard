@@ -115,6 +115,19 @@ extension Service {
   /// Whether the session runs on a host that has no answered snapshot on the link's current connection.
   func isUnread(_ id: String) -> Bool { snapshot(of: id) == nil }
 
+  /// Whether sbd prepares the session's host and ends that work without another request. It creates the session's
+  /// box, or hogli runs to start the host's box, or the link is connected, setup has not failed on the connection,
+  /// and no reconcile has finished on it. The tick runs that reconcile until one finishes, as `superviseSites`
+  /// decides. A failed setup waits for the next request, so it does not count. It runs on the state queue.
+  func preparesHost(of id: String) -> Bool {
+    guard let key = entries[id]?.session.siteKey else { return false }
+    if case .box = key, let creation = boxCreations[id] { return !creation.ended }
+    guard let site = sites.site(key) else { return false }
+    let status = site.link.status
+    guard status.state == .connected else { return siteStates[key]?.boxStart.running == true }
+    return site.setupError == nil && !isReconciled(key, on: status.connection)
+  }
+
   /// Throws why sbd can't read the session's host when the session's claude state is unknown.
   func requireRead(_ id: String) throws {
     guard isUnread(id), let session = entries[id]?.session, let host = session.host else { return }

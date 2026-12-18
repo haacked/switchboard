@@ -130,6 +130,9 @@ final class BoardModel: ObservableObject {
   @Published var showingImport = false
   /// The repositories that the New Session sheet offers, most recently used first. It is nil until sbd answers.
   @Published var knownRepos: [KnownRepo]?
+  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker. It is empty
+  /// until sbd answers.
+  @Published var hosts: [HostStatus] = []
   @Published var showingSearch = false
   /// The text in the sidebar's search field. The sidebar lists only the work sessions that it matches.
   @Published var sidebarQuery = ""
@@ -536,6 +539,8 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
+  /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
+  private let hostsWork = DispatchQueue(label: "switchboard.hosts")
   /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
   let youWork = DispatchQueue(label: "switchboard.you")
   /// The profile's reads and saves. sbd answers them at once, so they don't wait behind a stats read on `youWork`.
@@ -1019,7 +1024,11 @@ final class BoardModel: ObservableObject {
     case .success(let list):
       // Assigning a @Published property republishes even an equal value. A
       // refresh every second would redraw the views each time.
-      if unreachable != nil { unreachable = nil }
+      if unreachable != nil {
+        unreachable = nil
+        // A New Session sheet that opened while sbd didn't answer gave up on its hosts.
+        loadHosts()
+      }
       if let more, allFollowups != more { allFollowups = more }
       // A session that this app's start made and `ls` doesn't list may be one that sbd removed before `ls` listed it.
       if !Set(allSessions.map(\.id)).union(startedReportSessions).isSubset(of: list.map(\.id)) {
@@ -2395,14 +2404,27 @@ final class BoardModel: ObservableObject {
     performOnce(id, in: \.starting, "followup-start", args, advance: inboxAdvance(for: id))
   }
 
-  /// Puts the session's repository first in `knownRepos` at once. A New Session sheet opened before `new`
-  /// returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`.
-  func create(_ args: NewSession) {
+  /// Puts the repository of a session on this Mac first in `knownRepos` at once. A New Session sheet opened before
+  /// `new` returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`. `done` takes
+  /// whether sbd made the session, which an answer without the session's id doesn't show. The window's error banner
+  /// shows a refusal either way.
+  func create(_ args: NewSession, done: ((Bool) -> Void)? = nil) {
     guard let json = try? JSON(encoding: args).object else { return }
-    if let repo = knownRepos?.first(where: { $0.path == args.path }) { moveToFront(repo) }
-    perform("new", json) { value in
-      if let id = value["id"]?.string { self.selectUnlisted(id) }
+    // A checkout on a host can have the path of a repository on this Mac.
+    if !SessionHost.namesRemote(args.host), let repo = knownRepos?.first(where: { $0.path == args.path }) {
+      moveToFront(repo)
     }
+    var made = false
+    perform(
+      "new", json,
+      then: { value in
+        guard let id = value["id"]?.string, !id.isEmpty else {
+          self.actionError = "new: sbd's answer names no session"
+          return
+        }
+        made = true
+        self.selectUnlisted(id)
+      }, finally: { done?(made) })
   }
 
   func loadRepos() {
@@ -2410,6 +2432,23 @@ final class BoardModel: ObservableObject {
       "repos", [:],
       then: { self.knownRepos = (try? JSONCoding.convert($0, to: [KnownRepo].self)) ?? [] },
       failed: { _ in self.knownRepos = self.knownRepos ?? [] })
+  }
+
+  /// Keeps the old list when the read fails. The read can fail while sbd restarts, so it tries again each second,
+  /// `tries` times in all.
+  func loadHosts(tries: Int = 10) {
+    let send = send
+    hostsWork.async {
+      let hosts = try? JSONCoding.convert(send("hosts", [:]), to: [HostStatus].self)
+      Task { @MainActor in
+        if let hosts {
+          if self.hosts != hosts { self.hosts = hosts }
+        } else if tries > 1 {
+          try? await Task.sleep(for: .seconds(1))
+          self.loadHosts(tries: tries - 1)
+        }
+      }
+    }
   }
 
   /// Asks sbd to add the repository that holds `path` and puts it first in `knownRepos`.
