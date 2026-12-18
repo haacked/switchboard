@@ -424,16 +424,18 @@ extension MergeReviewTests {
       #expect(text.contains("reviewCalls"), "\(text)")
     }
 
-    @Test func eachMessageForbidsAddressPRReviews() throws {
+    /// Switchboard names no skill of one user's, so the rule covers every skill and command.
+    @Test func eachMessageForbidsAnySkillThatPostsOrResolves() throws {
       for (name, text) in try bothMessages(messageReview()) {
-        #expect(text.contains("address-pr-reviews"), "\(name): \(text)")
+        #expect(text.contains("any skill or command that posts replies or resolves threads"), "\(name): \(text)")
+        #expect(!text.contains("address-pr-reviews"), "\(name): \(text)")
       }
     }
 
     /// Each sentence forbids an action, so a message that allowed one of them fails.
     @Test(arguments: [
-      "Don't post replies, don't resolve threads, and don't run address-pr-reviews or any other skill that posts "
-        + "or resolves.",
+      "Don't post replies, don't resolve threads, and don't run any skill or command that posts replies or "
+        + "resolves threads.",
       "The user posts each reply from the Inbox.",
       "Don't merge the PR.",
       "End your turn after `sb summary set`, and don't set a wait.",

@@ -19,9 +19,9 @@ import Testing
 
   private static let evaluateIntro =
     "Evaluate the open review threads on acme/widgets#42 (https://github.com/acme/widgets/pull/42). Read each "
-    + "thread below with `gh api`, and read the code that it points at. Change nothing."
+    + "thread below with `gh api`, and read the code that it points at."
   private static let evaluateContract =
-    "Then run `sb summary set` with a \"reviewCalls\" entry for each thread above: "
+    "Change nothing. Then run `sb summary set` with a \"reviewCalls\" entry for each thread above: "
     + "{\"thread\": \"<the thread's URL as given here>\", \"legit\": true or false, \"reason\": \"<one line>\"}. "
     + "\"legit\" is true when the comment names a real problem that the PR should fix. "
     + "`sb summary help` describes the format."
@@ -36,8 +36,8 @@ import Testing
     + "A reply to another thread says why the code stays as it is. Give the same \"reviewCalls\" again, one per "
     + "thread, because the new card replaces the one that held them."
   private static let rules = [
-    "Don't post replies, don't resolve threads, and don't run address-pr-reviews or any other skill that posts "
-      + "or resolves. The user posts each reply from the Inbox. A resolved thread leaves the panel, so its draft "
+    "Don't post replies, don't resolve threads, and don't run any skill or command that posts replies or "
+      + "resolves threads. The user posts each reply from the Inbox. A resolved thread leaves the panel, so its draft "
       + "would have no thread to attach to.",
     "Don't merge the PR.",
     "End your turn after `sb summary set`, and don't set a wait. A wait resumes you with a new prompt, which "
