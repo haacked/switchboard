@@ -380,7 +380,7 @@ import Testing
   @Test func theDefaultsAreThePlans() {
     let s = OperatorChatSettings()
 
-    #expect(s.hintTokens == 60_000)
+    #expect(s.hintTokens == 100_000)
     #expect(s.clearAfterIdleSeconds == 900)
     #expect(s.staleTaskSeconds == 86_400)
     #expect(s.recentTasks == 5)
@@ -402,7 +402,7 @@ import Testing
     ).operatorChat
 
     #expect(s.model == "haiku")
-    #expect(s.hintTokens == 60_000)
+    #expect(s.hintTokens == 100_000)
     #expect(s.clearAfterIdleSeconds == 900)
     #expect(s.staleTaskSeconds == 86_400)
     #expect(s.recentTasks == 5)

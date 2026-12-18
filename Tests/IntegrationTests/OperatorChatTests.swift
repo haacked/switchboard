@@ -288,14 +288,14 @@ import Testing
   }
 
   /// The Manager's and the operator's windows differ from the chat's default, so neither can stand in for it.
-  @Test func theChatsWindowIs100kByDefault() throws {
+  @Test func theChatsWindowIs183kByDefault() throws {
     let sbd = try Instance(config: [
       "manager": ["autoCompactWindow": 250000], "operator": ["autoCompactWindow": 150000],
     ])
 
     let chat = try idleChat(sbd)
 
-    #expect(try conversationHelpers.compactWindows(sbd, chat, count: 1) == ["100000"])
+    #expect(try conversationHelpers.compactWindows(sbd, chat, count: 1) == ["183000"])
   }
 
   @Test func theChatsWindowComesFromOperatorChatAutoCompactWindow() throws {
