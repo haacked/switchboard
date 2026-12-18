@@ -424,14 +424,6 @@ extension MergeReviewTests {
       #expect(text.contains("reviewCalls"), "\(text)")
     }
 
-    /// Switchboard names no skill of one user's, so the rule covers every skill and command.
-    @Test func eachMessageForbidsAnySkillThatPostsOrResolves() throws {
-      for (name, text) in try bothMessages(messageReview()) {
-        #expect(text.contains("any skill or command that posts replies or resolves threads"), "\(name): \(text)")
-        #expect(!text.contains("address-pr-reviews"), "\(name): \(text)")
-      }
-    }
-
     /// Each sentence forbids an action, so a message that allowed one of them fails.
     @Test(arguments: [
       "Don't post replies, don't resolve threads, and don't run any skill or command that posts replies or "
@@ -530,6 +522,103 @@ extension MergeReviewTests {
       #expect(text.contains(secondURL))
       #expect(text.contains(fixHeading), "\(text)")
       #expect(!text.contains(declineHeading), "\(text)")
+    }
+  }
+}
+
+/// The exact text that sbd sends with the shipped templates. Each test spells out the whole message, so a change to
+/// a template or to the text that code adds after it shows up here.
+extension MergeReviewTests {
+  @Suite struct ExactText {
+    private static let firstLine = "- \(firstURL) (by ann)"
+    private static let secondLine = "- \(secondURL) (by greptile-apps (bot))"
+    private static let evaluateIntro =
+      "Evaluate the open review threads on acme/widgets#42 (https://github.com/acme/widgets/pull/42). Read each "
+      + "thread below with `gh api`, and read the code that it points at."
+    private static let evaluateContract =
+      "Change nothing. Then run `sb summary set` with a \"reviewCalls\" entry for each thread above: "
+      + "{\"thread\": \"<the thread's URL as given here>\", \"legit\": true or false, \"reason\": \"<one line>\"}. "
+      + "\"legit\" is true when the comment names a real problem that the PR should fix. "
+      + "`sb summary help` describes the format."
+    private static let addressIntro =
+      "Address the open review threads on acme/widgets#42 (https://github.com/acme/widgets/pull/42). Read each "
+      + "thread below with `gh api`."
+    private static let fixHeading = "Fix these threads: change the code, test it, commit, and push."
+    private static let declineHeading = "Change no code for these threads, and draft a reply that says why not."
+    private static let addressContract =
+      "Then run `sb summary set` with one entry in \"drafts\" for each thread above, with \"replyTo\" set to the "
+      + "thread's URL exactly as given here. A reply to a fixed thread says what changed and names the commit. "
+      + "A reply to another thread says why the code stays as it is. Give the same \"reviewCalls\" again, one per "
+      + "thread, because the new card replaces the one that held them."
+    private static let rules = [
+      "Don't post replies, don't resolve threads, and don't run any skill or command that posts replies or "
+        + "resolves threads. The user posts each reply from the Inbox. A resolved thread leaves the panel, so its "
+        + "draft would have no thread to attach to.",
+      "Don't merge the PR.",
+      "End your turn after `sb summary set`, and don't set a wait. A wait resumes you with a new prompt, which "
+        + "drops your card before the user sees it.",
+    ]
+    private static let unread =
+      "sbd hasn't read all of the PR's review threads, so the PR may have open threads that the Inbox "
+      + "doesn't show. Leave them alone in this round."
+
+    private static func paragraphs(_ parts: [String]) -> String { (parts + rules).joined(separator: "\n\n") }
+
+    @Test func evaluateMessage() {
+      let expected = Self.paragraphs([
+        Self.evaluateIntro, "\(Self.firstLine)\n\(Self.secondLine)", Self.evaluateContract,
+      ])
+
+      #expect(evaluate(messageReview()) == expected)
+    }
+
+    @Test func evaluateWithMoreOpenThreads() {
+      let expected = Self.paragraphs([
+        Self.evaluateIntro, "\(Self.firstLine)\n\(Self.secondLine)", moreOpenSentence, Self.evaluateContract,
+      ])
+
+      #expect(evaluate(messageReview(open: 12)) == expected)
+    }
+
+    @Test func evaluateWithAPartialRead() {
+      let r = review([thread(1001, url: firstURL)], open: 1, total: 150, read: 100)
+      let expected = Self.paragraphs([Self.evaluateIntro, Self.firstLine, Self.unread, Self.evaluateContract])
+
+      #expect(evaluate(r) == expected)
+    }
+
+    @Test func addressFixingEveryThread() throws {
+      let expected = Self.paragraphs([
+        Self.addressIntro, "\(Self.fixHeading)\n\(Self.firstLine)\n\(Self.secondLine)", Self.addressContract,
+      ])
+
+      #expect(try address(messageReview(), fix: [1001, 1002]) == expected)
+    }
+
+    @Test func addressDecliningEveryThread() throws {
+      let expected = Self.paragraphs([
+        Self.addressIntro, "\(Self.declineHeading)\n\(Self.firstLine)\n\(Self.secondLine)", Self.addressContract,
+      ])
+
+      #expect(try address(messageReview(), fix: []) == expected)
+    }
+
+    @Test func addressFixingOneAndDecliningTheOther() throws {
+      let expected = Self.paragraphs([
+        Self.addressIntro, "\(Self.fixHeading)\n\(Self.secondLine)", "\(Self.declineHeading)\n\(Self.firstLine)",
+        Self.addressContract,
+      ])
+
+      #expect(try address(messageReview(), fix: [1002]) == expected)
+    }
+
+    @Test func addressWithMoreOpenThreads() throws {
+      let expected = Self.paragraphs([
+        Self.addressIntro, "\(Self.fixHeading)\n\(Self.firstLine)", "\(Self.declineHeading)\n\(Self.secondLine)",
+        moreOpenSentence, Self.addressContract,
+      ])
+
+      #expect(try address(messageReview(open: 12), fix: [1001]) == expected)
     }
   }
 }

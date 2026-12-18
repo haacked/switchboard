@@ -652,6 +652,27 @@ extension Instance {
     #expect(!text.contains(Self.injected), "\(text)")
   }
 
+  /// sbd reads `$SB_HOME/prompts` at start and adds its rules after the user's text.
+  @Test func evaluateSendsTheUsersTemplateWithTheRulesAfterIt() throws {
+    let github = try FakeGitHub()
+    github.reviewThreads(MergeTests.number, details: Self.twoThreads)
+    let sbd = try Instance.withReplyStub(github)
+    try write("Judge each thread with /my-judge.\n\n{{threads}}\n", to: "\(sbd.home.path)/prompts/review-evaluate.md")
+    try sbd.restart(setting: "triage", to: ["systemPrompt": "", "enabled": false])
+    let s = try MergeTests().readySession(sbd)
+    _ = try seen(sbd, s.id)
+    let before = try sbd.sentTexts(s.id).count
+
+    try sbd.sb("choose", s.id, "Evaluate review comments")
+
+    let text = try #require(try sentSince(sbd, s.id, before).last)
+    #expect(text.hasPrefix("Judge each thread with /my-judge.\n\n- "), "\(text)")
+    #expect(text.contains(Self.threadURL(Self.legitRoot)), "\(text)")
+    #expect(text.contains(Self.threadURL(Self.otherRoot)), "\(text)")
+    #expect(text.contains("Change nothing. Then run `sb summary set`"), "\(text)")
+    #expect(text.hasSuffix("drops your card before the user sees it."), "\(text)")
+  }
+
   // MARK: Address review comments
 
   @Test func addressWithThreadsSendsTheMessageThatFixesThoseThreads() throws {

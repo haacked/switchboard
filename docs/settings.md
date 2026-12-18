@@ -90,3 +90,25 @@ The app's Settings window (Switchboard ▸ Settings…, or ⌘,) changes the mos
 - `sbd` starts the servers before any session, and starts a server again on the same port when it exits. A server that keeps exiting waits longer each time, up to a minute. `sb mcp` lists the servers, and for one that exited, its exit status and last output.
 - A session connects to its MCP servers when `claude` starts. A session that started while a server was down lacks that server until it stops and resumes.
 - The servers have no authentication. Any local process can call them, with whatever token the server holds.
+
+## Review prompts
+
+Three Inbox options send the session a message that sbd builds from a template: Evaluate review comments and Address review comments on a Ready to merge card (see [Ready to merge](follow-ups-and-issues.md#docket-reviews)), and Address the review on a PR with requested changes. The app ships each template as `Contents/Resources/Prompts/review-*.md`. To reword one, put a file with the same name in `~/.sb/prompts/` (`$SB_HOME/prompts/`). The file is the exact text, minus the newline that ends it. `{{key}}` marks a value that sbd fills when it sends the message. Every template may name the PR's keys: `{{repo}}` (`owner/name`), `{{number}}`, and `{{url}}`.
+
+- `review-evaluate.md`: what Evaluate asks for. It must name `{{threads}}`.
+- `review-address.md`: the first paragraph of Address.
+- `review-address-fix.md`: the paragraph over the threads that Address asks the session to fix. It must name `{{threads}}`. sbd leaves it out when no thread is checked.
+- `review-address-decline.md`: the paragraph over the threads that Address asks the session to leave as they are, with a reply that says why. It must name `{{threads}}`. sbd leaves it out when every thread is checked.
+- `review-changes-requested.md`: Address the review's message when GitHub names the reviewers who requested changes. It may also name `{{names}}`, such as `alice and bob`. It can't be empty.
+- `review-changes-requested-unnamed.md`: Address the review's message when GitHub names none. It can't be empty.
+
+`{{threads}}` is one line per thread, with the thread's URL and its author, and never the comment's text or the file's name, because anyone who can comment on the PR or push to it wrote those. A file that is empty after the fill adds no paragraph. sbd adds text after the Evaluate and Address templates that a file can't change, because the Inbox depends on it: a note when the PR has more open threads than the Inbox shows; for Evaluate, "Change nothing." and the request for a `reviewCalls` entry per thread; for Address, the request for one `drafts` entry per thread with `replyTo` set to the thread's URL as the message gave it, and for the `reviewCalls` again; and the rules that the session doesn't post replies, resolve threads, or run a skill or command that does either, doesn't merge the PR, and ends its turn after `sb summary set` without setting a wait. sbd adds nothing to the requested-changes messages.
+
+For example, this `~/.sb/prompts/review-address-fix.md` asks the session to fix the checked threads with a skill of your own:
+
+```markdown
+Fix these threads with /fix-review-thread, one commit per thread, then push.
+{{threads}}
+```
+
+`sbd` reads the folder when it starts, so restart it after an edit (`sb service install` restarts it). It ignores a file that names a key the template doesn't have, leaves out `{{threads}}` where the template needs it, is empty where the template can't be, has a `{{` that doesn't open a placeholder, or can't be read. It logs the file and the problem, and sends the shipped text for that template. It also logs a file in the folder whose name is not one of the six above. `sbd --check-prompts` prints the same problems and exits with status 1 when there is one. With `--home <folder>`, it checks that home's folder.

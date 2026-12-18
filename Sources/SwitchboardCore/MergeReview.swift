@@ -299,9 +299,9 @@ public struct MergeReview: Codable, Equatable, Sendable {
   /// URL and author only. Anyone who can comment on the PR wrote the thread's text. Anyone who can push to the PR
   /// named its files. The message reaches the session as the user's words. The session reads the text with gh, where
   /// it arrives as tool output.
-  public func evaluateMessage(pr: PRSummary) -> String {
+  public func evaluateMessage(pr: PRSummary, prompts: PromptLibrary = Prompts.library) -> String {
     message([
-      Prompts.review(.evaluate, Self.values(pr, threads: covered)),
+      prompts.review(.evaluate, Self.values(pr, threads: covered)),
       moreOpenNote,
       "Change nothing. Then run `sb summary set` with a \"reviewCalls\" entry for each thread above: "
         + "{\"thread\": \"<the thread's URL as given here>\", \"legit\": true or false, \"reason\": \"<one line>\"}. "
@@ -313,7 +313,9 @@ public struct MergeReview: Codable, Equatable, Sendable {
   /// The message that asks the session to fix the covered threads whose root ids `fix` names and to change nothing
   /// for the other covered threads, then to draft a reply to each. It names threads as `evaluateMessage` does.
   /// Throws when nothing is covered, and when `fix` names a thread that is not covered.
-  public func addressMessage(pr: PRSummary, fix: Set<Int64>) throws -> String {
+  public func addressMessage(pr: PRSummary, fix: Set<Int64>, prompts: PromptLibrary = Prompts.library) throws
+    -> String
+  {
     let covered = self.covered
     guard !covered.isEmpty else {
       throw APIError("no review thread is left to address: each shown thread has a reply or a draft")
@@ -326,9 +328,9 @@ public struct MergeReview: Codable, Equatable, Sendable {
     let fixed = covered.filter { $0.rootId.map(fix.contains) == true }
     let declined = covered.filter { $0.rootId.map(fix.contains) != true }
     return message([
-      Prompts.review(.address, Self.values(pr)),
-      fixed.isEmpty ? nil : Prompts.review(.addressFix, Self.values(pr, threads: fixed)),
-      declined.isEmpty ? nil : Prompts.review(.addressDecline, Self.values(pr, threads: declined)),
+      prompts.review(.address, Self.values(pr)),
+      fixed.isEmpty ? nil : prompts.review(.addressFix, Self.values(pr, threads: fixed)),
+      declined.isEmpty ? nil : prompts.review(.addressDecline, Self.values(pr, threads: declined)),
       moreOpenNote,
       "Then run `sb summary set` with one entry in \"drafts\" for each thread above, with \"replyTo\" set to the "
         + "thread's URL exactly as given here. A reply to a fixed thread says what changed and names the commit. "
@@ -339,9 +341,7 @@ public struct MergeReview: Codable, Equatable, Sendable {
 
   /// The values of a review prompt about `pr`, and the list of `threads` when the prompt names them.
   private static func values(_ pr: PRSummary, threads: [Thread]? = nil) -> [String: String] {
-    var values = ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url)
-    if let threads { values["threads"] = threadList(threads) }
-    return values
+    ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url, threads: threads.map(threadList))
   }
 
   /// The parts, then what the session must not do, as paragraphs. A part that a user's template left empty adds

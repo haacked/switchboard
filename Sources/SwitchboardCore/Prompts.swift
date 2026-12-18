@@ -103,16 +103,29 @@ public enum ReviewPrompt: String, CaseIterable, Sendable {
 
   /// The keys that a file must name. A thread list must reach the session, because each draft reply names its
   /// thread by the URL that the list gives.
-  public var required: Set<String> {
-    switch self {
-    case .evaluate, .addressFix, .addressDecline: return ["threads"]
-    case .address, .changesRequested, .changesRequestedUnnamed: return []
-    }
+  public var required: Set<String> { keys.intersection(["threads"]) }
+
+  /// Whether the filled text is the whole message. sbd adds nothing after it, so a blank file would send an empty
+  /// message.
+  var isWholeMessage: Bool { self == .changesRequested || self == .changesRequestedUnnamed }
+
+  /// The values of a prompt about PR `number` of `repo`. `threads` and `names` fill the keys of the prompts that
+  /// name them.
+  public static func values(
+    repo: String, number: Int, url: String, threads: String? = nil, names: String? = nil
+  ) -> [String: String] {
+    var values = ["repo": repo, "number": String(number), "url": url]
+    values["threads"] = threads
+    values["names"] = names
+    return values
   }
 
-  /// The values that name the PR in every review prompt.
-  public static func values(repo: String, number: Int, url: String) -> [String: String] {
-    ["repo": repo, "number": String(number), "url": url]
+  /// Throws unless `text` is a file that sbd can send as this prompt.
+  func check(_ text: String, file: String) throws {
+    try PromptTemplate.check(text, keys: keys, required: required, file: file)
+    if isWholeMessage && text.isBlank {
+      throw PromptError(description: "\(file): it is empty, and it is the whole message")
+    }
   }
 }
 
@@ -159,7 +172,8 @@ enum PromptTemplate {
     guard problems.isEmpty else { throw PromptError(description: "\(file): \(problems.joined(separator: "; "))") }
   }
 
-  /// Fills each placeholder of a text that `check` passed. `values` must hold a value for each one.
+  /// Fills each placeholder of a text that `check` passed. A placeholder without a value fills with nothing, so a
+  /// caller's missing value can't stop sbd. `PromptLibrary.review` asserts that none is missing.
   static func substitute(_ text: String, with values: [String: String]) -> String {
     var out = ""
     var rest = Substring(text)
@@ -167,7 +181,7 @@ enum PromptTemplate {
       out += rest[..<open.lowerBound]
       let afterOpen = rest[open.upperBound...]
       let close = afterOpen.range(of: "}}")!
-      out += values[String(afterOpen[..<close.lowerBound])]!
+      out += values[String(afterOpen[..<close.lowerBound])] ?? ""
       rest = afterOpen[close.upperBound...]
     }
     return out + rest
@@ -179,10 +193,14 @@ public struct PromptLibrary: Sendable {
   public let directory: URL
   let texts: [Prompt: String]
   let reviewTexts: [ReviewPrompt: String]
+  /// What is wrong with the files in the overrides folder, one line each. A prompt whose override has a problem
+  /// keeps its shipped text.
+  public let problems: [String]
 
   /// Reads every prompt from `directory`. It throws, naming the file, when one is missing, unreadable, or
-  /// does not name the placeholders that code fills.
-  public init(directory: URL) throws {
+  /// does not name the placeholders that code fills. A file in `overrides` replaces the review prompt of the same
+  /// name. A bad override never throws, because a user's file must not stop sbd. `problems` names it instead.
+  public init(directory: URL, overrides: URL? = nil) throws {
     var texts: [Prompt: String] = [:]
     for prompt in Prompt.allCases {
       let url = directory.appendingPathComponent(prompt.fileName)
@@ -192,12 +210,42 @@ public struct PromptLibrary: Sendable {
     for prompt in ReviewPrompt.allCases {
       let url = directory.appendingPathComponent(prompt.fileName)
       let text = try Self.read(url)
-      try PromptTemplate.check(text, keys: prompt.keys, required: prompt.required, file: url.path)
+      try prompt.check(text, file: url.path)
       reviewTexts[prompt] = text
     }
+    var problems: [String] = []
+    if let overrides { Self.readOverrides(overrides, into: &reviewTexts, problems: &problems) }
     self.directory = directory
     self.texts = texts
     self.reviewTexts = reviewTexts
+    self.problems = problems
+  }
+
+  /// Replaces each review prompt that `folder` holds a good file for. A folder that doesn't exist holds none.
+  private static func readOverrides(
+    _ folder: URL, into texts: inout [ReviewPrompt: String], problems: inout [String]
+  ) {
+    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    let files: [String]
+    do { files = try FileManager.default.contentsOfDirectory(atPath: folder.path) } catch {
+      problems.append("can't read \(folder.path): \(error.localizedDescription)")
+      return
+    }
+    // Finder leaves .DS_Store in a folder that it showed.
+    for file in files.sorted() where !file.hasPrefix(".") {
+      let url = folder.appendingPathComponent(file)
+      guard let prompt = ReviewPrompt.allCases.first(where: { $0.fileName == file }) else {
+        problems.append("\(url.path): no review prompt has this name, so sbd ignores the file")
+        continue
+      }
+      do {
+        let text = try read(url)
+        try prompt.check(text, file: url.path)
+        texts[prompt] = text
+      } catch {
+        problems.append("\(error). sbd sends the shipped text")
+      }
+    }
   }
 
   static func read(_ url: URL) throws -> String {
@@ -213,7 +261,8 @@ public struct PromptLibrary: Sendable {
   /// The review prompt filled with `values`, which must hold a value for each of the prompt's keys. The fill is
   /// one pass, so a value that holds `{{`, such as a thread author, stays as it is.
   public func review(_ prompt: ReviewPrompt, _ values: [String: String]) -> String {
-    PromptTemplate.substitute(reviewTexts[prompt]!, with: values)
+    assert(prompt.keys.isSubset(of: values.keys), "\(prompt) needs a value for each of \(prompt.keys.sorted())")
+    return PromptTemplate.substitute(reviewTexts[prompt]!, with: values)
   }
 }
 
@@ -243,8 +292,8 @@ public enum Prompts {
   /// Reads every prompt and makes them the ones that `text` returns. sbd calls it at start, so a missing or
   /// broken file stops sbd with an error and never reaches a model.
   @discardableResult
-  public static func load(directory: URL = folder()) throws -> PromptLibrary {
-    let library = try PromptLibrary(directory: directory)
+  public static func load(directory: URL = folder(), overrides: URL? = nil) throws -> PromptLibrary {
+    let library = try PromptLibrary(directory: directory, overrides: overrides)
     lock.withLock { current = library }
     return library
   }
@@ -260,12 +309,8 @@ public enum Prompts {
     library.texts[prompt]!
   }
 
-  /// The review prompt filled with `values`, as `PromptLibrary.review` fills it.
-  public static func review(_ prompt: ReviewPrompt, _ values: [String: String]) -> String {
-    library.review(prompt, values)
-  }
-
-  private static var library: PromptLibrary {
+  /// The loaded prompts. A process that did not call `load` reads the files on first use, without overrides.
+  public static var library: PromptLibrary {
     lock.withLock {
       if current == nil {
         do { current = try PromptLibrary(directory: folder()) } catch {

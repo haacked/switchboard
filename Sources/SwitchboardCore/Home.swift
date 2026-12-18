@@ -20,6 +20,8 @@ public struct Home: Sendable {
   public var tmuxSocket: String { "\(path)/tmux.sock" }
   public var tmuxConfig: String { "\(path)/tmux.conf" }
   public var config: String { "\(path)/config.json" }
+  /// The user's review prompt templates, each of which replaces the shipped template of the same name.
+  public var prompts: String { "\(path)/prompts" }
   /// The folder of the account that `sb account use` chose, or no file.
   public var activeAccount: String { "\(path)/account" }
   public var log: String { "\(path)/sbd.log" }
