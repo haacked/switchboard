@@ -430,9 +430,9 @@ import Testing
     let sbd = try Instance()
     let chat = try chats.idleChat(sbd)
 
-    try sbd.sb("operator", "context 61000")
+    try sbd.sb("operator", "context 101000")
 
-    let after = try sbd.waitFor(chat.id, "the chat's context size", timeout: 30) { $0.contextTokens == 61_000 }
+    let after = try sbd.waitFor(chat.id, "the chat's context size", timeout: 30) { $0.contextTokens == 101_000 }
     #expect(after.endHint?.reason == .context, "\(String(describing: after.endHint))")
   }
 

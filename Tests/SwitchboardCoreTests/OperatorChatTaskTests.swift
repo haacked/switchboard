@@ -311,7 +311,7 @@ import Testing
 
   static func offer(
     task: TaskDone? = nil, inTurnOrJob: Bool = false, messageOnItsWay: Bool = false, needsMe: Bool = false,
-    tokens: Int? = nil, threshold: Int = 60_000, dismissed: String? = nil
+    tokens: Int? = nil, threshold: Int = OperatorChatSettings().hintTokens, dismissed: String? = nil
   ) -> EndHint? {
     EndHint.evaluate(
       .task(task), inTurnOrJob: inTurnOrJob, messageOnItsWay: messageOnItsWay, needsMe: needsMe, contextTokens: tokens,
@@ -349,15 +349,15 @@ import Testing
   }
 
   @Test func aLargeContextOffersANewTask() {
-    let offer = Self.offer(tokens: 61_000)
+    let offer = Self.offer(tokens: 101_000)
 
     #expect(offer?.reason == .context)
-    #expect(offer?.text == "This task's context is 61k tokens, and each turn re-reads it. Start a new task.")
-    #expect(offer?.tokens == 61_000)
+    #expect(offer?.text == "This task's context is 101k tokens, and each turn re-reads it. Start a new task.")
+    #expect(offer?.tokens == 101_000)
   }
 
   @Test func aContextBelowTheThresholdOffersNothing() {
-    #expect(Self.offer(tokens: 59_999) == nil)
+    #expect(Self.offer(tokens: 99_999) == nil)
   }
 
   @Test func aZeroThresholdTurnsTheContextOfferOff() {
@@ -380,7 +380,7 @@ import Testing
   @Test func theDefaultsAreThePlans() {
     let s = OperatorChatSettings()
 
-    #expect(s.hintTokens == 60_000)
+    #expect(s.hintTokens == 100_000)
     #expect(s.clearAfterIdleSeconds == 900)
     #expect(s.staleTaskSeconds == 86_400)
     #expect(s.recentTasks == 5)
@@ -402,7 +402,7 @@ import Testing
     ).operatorChat
 
     #expect(s.model == "haiku")
-    #expect(s.hintTokens == 60_000)
+    #expect(s.hintTokens == 100_000)
     #expect(s.clearAfterIdleSeconds == 900)
     #expect(s.staleTaskSeconds == 86_400)
     #expect(s.recentTasks == 5)
