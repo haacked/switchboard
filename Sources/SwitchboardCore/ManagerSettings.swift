@@ -75,7 +75,7 @@ public struct OperatorChatSettings: Codable, Equatable, Sendable {
 
 /// Claude Code's auto-compact window, which sbd sets for the kinds of session that config.json gives a window.
 public enum AutoCompact {
-  /// The window that Manager conversations and the operator get unless config.json sets one.
+  /// The window that Manager conversations, the operator, and the Operator chat get unless config.json sets one.
   public static let defaultWindow = 183_000
 
   /// Sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `window`, in place of a value that config.json's `env` set. A
