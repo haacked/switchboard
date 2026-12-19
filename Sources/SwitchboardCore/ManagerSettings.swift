@@ -41,11 +41,10 @@ public struct OperatorChatSettings: Codable, Equatable, Sendable {
   /// The model of the Operator chat's claude.
   public var model = "sonnet"
   /// The chat's auto-compact window, as `ManagerSettings.autoCompactWindow` describes it. A fresh task's first turn
-  /// already reads 60k to 70k tokens of system prompt, tools, and skill and agent listings. Claude Code compacts
-  /// about 33k below the window, so a 100k window compacts every turn and Claude Code stops it as thrashing.
+  /// already reads more than a 100k window leaves before compaction, as docs/manager.md describes.
   public var autoCompactWindow = AutoCompact.defaultWindow
-  /// The context size, in tokens, at which the chat offers a new task. 0 turns the offer off. It sits above the
-  /// tokens that a fresh task's first turn reads, so the offer marks a task that grew.
+  /// The context size, in tokens, at which the chat offers a new task. 0 turns the offer off. It sits above a fresh
+  /// task's first turn and below the window's compaction point.
   public var hintTokens = 100_000
   /// How long a finished task stays without a message before sbd clears the chat's context. The prompt cache has
   /// expired by then. A clear then costs nothing that a resume would not. 0 turns it off.
