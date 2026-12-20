@@ -40,11 +40,12 @@ public struct ManagerSettings: Codable, Equatable, Sendable {
 public struct OperatorChatSettings: Codable, Equatable, Sendable {
   /// The model of the Operator chat's claude.
   public var model = "sonnet"
-  /// The chat's auto-compact window, as `ManagerSettings.autoCompactWindow` describes it. The default is the smallest
-  /// window that Claude Code honors, because the chat's tasks are short.
-  public var autoCompactWindow = 100_000
-  /// The context size, in tokens, at which the chat offers a new task. 0 turns the offer off.
-  public var hintTokens = 60_000
+  /// The chat's auto-compact window, as `ManagerSettings.autoCompactWindow` describes it. A fresh task's first turn
+  /// already reads more than a 100k window leaves before compaction, as docs/manager.md describes.
+  public var autoCompactWindow = AutoCompact.defaultWindow
+  /// The context size, in tokens, at which the chat offers a new task. 0 turns the offer off. It sits above a fresh
+  /// task's first turn and below the window's compaction point.
+  public var hintTokens = 100_000
   /// How long a finished task stays without a message before sbd clears the chat's context. The prompt cache has
   /// expired by then. A clear then costs nothing that a resume would not. 0 turns it off.
   public var clearAfterIdleSeconds = 900
@@ -74,7 +75,7 @@ public struct OperatorChatSettings: Codable, Equatable, Sendable {
 
 /// Claude Code's auto-compact window, which sbd sets for the kinds of session that config.json gives a window.
 public enum AutoCompact {
-  /// The window that Manager conversations and the operator get unless config.json sets one.
+  /// The window that Manager conversations, the operator, and the Operator chat get unless config.json sets one.
   public static let defaultWindow = 183_000
 
   /// Sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `window`, in place of a value that config.json's `env` set. A
