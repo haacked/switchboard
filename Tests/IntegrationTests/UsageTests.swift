@@ -178,6 +178,30 @@ extension Instance {
 
   // MARK: Usage credits
 
+  /// sbd never spends usage credits. Credits with room do not lift the blocker of a spent limit.
+  @Test func creditsWithRoomDoNotLiftTheAutoContinueBlocker() throws {
+    let fake = try FakeUsage()
+    fake.reply(
+      #"{"limits":[{"kind":"weekly_all","percent":100,"resets_at":"2099-01-01T00:00:00+00:00"}],"extra_usage":{"is_enabled":true,"monthly_limit":200000,"used_credits":0,"currency":"USD","decimal_places":2,"spend_limit_reached":false}}"#
+    )
+    let sbd = try Instance(
+      accounts: ["A"], inheriting: .unset,
+      config: [
+        "usage": ["url": .string(fake.url), "pollSeconds": 0, "keychain": false],
+        "autoContinue": ["quietSeconds": 60],
+      ])
+    try sbd.sb("account", "use", "A")
+    try sbd.signIn("A", token: "token-a")
+    let s = try sbd.new(prompt: "offer", name: "t")
+    _ = try sbd.waitFor(s.id, "the offer") { $0.state == .canContinue }
+    try sbd.advanceClock(61_000)
+    #expect(try sbd.blocker(s.id) == nil)
+
+    #expect(try sbd.usage(of: "A").credits?.isSpent == false)
+
+    #expect(try sbd.blocker(s.id) == "no quota left for \(sbd.account("A"))")
+  }
+
   /// The credits in weekly-spent-with-credits.json: $1,004.95 used of a $2,000.00 cap.
   static let recordedCredits = UsageCredits(
     used: 100_495, limit: 200_000, decimals: 2, currency: "USD", capReached: false)

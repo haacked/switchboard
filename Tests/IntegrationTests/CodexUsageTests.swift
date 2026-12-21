@@ -152,9 +152,9 @@ import Testing
 
   // MARK: Parity for Claude accounts
 
-  /// A Claude reading keeps every key it had and gains only `agent`. The recorded
-  /// response has usage credits on. The row therefore also has `credits`.
-  @Test func aClaudeReadingGainsOnlyTheAgentKey() throws {
+  /// A Claude reading keeps every key it had, gains `agent`, and has no Codex-only
+  /// `source`. The recorded response has usage credits on, so the row has `credits`.
+  @Test func aClaudeReadingHasNoCodexOnlyKeys() throws {
     let fake = try FakeUsage()
     let sbd = try instance(fake)
 
@@ -168,11 +168,11 @@ import Testing
     #expect(reading.limits.map(\.label) == ["Session (5h)", "Week (all models)", "Week (Fable)"])
   }
 
-  /// The Claude block of the text output reads as it did before Codex
-  /// accounts. Its first line also names the agent, so the test checks only
-  /// that line's start and end. The recorded response has usage credits on.
-  /// The block therefore ends with their line.
-  @Test func theClaudeTextBlockIsUnchanged() throws {
+  /// The Claude block of the text output uses the format that Codex accounts
+  /// share. Its first line also names the agent, so the test checks only that
+  /// line's start and end. The recorded response has usage credits on, so the
+  /// block ends with their line.
+  @Test func theClaudeTextBlockMatchesTheSharedFormat() throws {
     let fake = try FakeUsage()
     let sbd = try instance(fake)
 

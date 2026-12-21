@@ -82,15 +82,13 @@ struct AccountMenu: View {
   /// Whether the toolbar item shows the warning symbol and color: a limit is
   /// spent and no usage credits cover it, or the read failed with no earlier
   /// limits. An account that sbd has not read yet does not need the user.
-  static func warns(_ row: AccountRow?) -> Bool { status(row).map { $0 != onCredits } ?? false }
-
-  static let onCredits = "limit spent, on usage credits"
+  static func warns(_ row: AccountRow?) -> Bool { status(row) != nil && row?.usage?.creditsCover() != true }
 
   /// Why the account is limited, or nil when it is not.
   static func status(_ row: AccountRow?) -> String? {
     guard let reading = row?.usage else { return nil }
     if reading.failedWithoutLimits { return "usage read failed" }
-    if reading.creditsCover() { return onCredits }
+    if reading.creditsCover() { return "limit spent, on usage credits" }
     if reading.budget().isSpent { return "limit spent" }
     return nil
   }
@@ -106,8 +104,8 @@ struct AccountMenu: View {
     return parts.joined(separator: " · ")
   }
 
-  /// The label, then why the account needs the user when it does. VoiceOver
-  /// reads it as the toolbar item's value.
+  /// The label, then the account's status when it has one. VoiceOver reads it
+  /// as the toolbar item's value.
   static func summary(_ row: AccountRow?) -> String {
     [label(row), status(row)].compactMap { $0 }.joined(separator: ", ")
   }

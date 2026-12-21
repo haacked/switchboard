@@ -434,6 +434,27 @@ let legacyWithoutASession = Data(
     #expect(credits == UsageCredits(used: 0, limit: nil, decimals: 2, currency: "USD"))
   }
 
+  /// A count that fits in an Int64 but not in the 0...18 range would trap when `amount` builds the number.
+  @Test(arguments: [19, 40_000, -1])
+  func aDecimalCountOutsideTheRangeReadsAsTwo(_ places: Int) {
+    #expect(Usage.credits(Self.response(decimalPlaces: places))?.decimals == 2)
+  }
+
+  /// A large negative amount would trap in `left` or `amount`. It reads as missing.
+  @Test(arguments: [
+    #""monthly_limit": 9e18, "used_credits": -1e18"#,
+    #""monthly_limit": 200000, "used_credits": -9223372036854775808"#,
+  ])
+  func aNegativeAmountReadsAsMissing(_ amounts: String) throws {
+    let body = Data(
+      #"{"extra_usage": {"is_enabled": true, \#(amounts), "currency": "USD", "decimal_places": 2}}"#.utf8)
+
+    let credits = try #require(Usage.credits(body))
+
+    #expect(credits.used == 0)
+    #expect(credits.summary(locale: Locale(identifier: "en_US")).hasPrefix("Usage credits: "))
+  }
+
   @Test func theDecimalPlacesAndCurrencyComeFromTheResponse() {
     let credits = Usage.credits(Self.response(currency: "JPY", decimalPlaces: 0))
 

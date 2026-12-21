@@ -261,8 +261,11 @@ public enum Usage {
     guard let root = try? JSONCoding.decoder.decode(JSON.self, from: data), let extra = root["extra_usage"],
       extra["is_enabled"]?.bool == true
     else { return nil }
-    // An amount or a decimal count that does not fit reads as missing, because the conversion would trap.
-    func whole(_ key: String) -> Int64? { extra[key]?.double.flatMap { Int64(exactly: $0.rounded()) } }
+    // A negative amount or decimal count reads as missing, and so does one that does not fit in an Int64.
+    // The conversion traps on a value that does not fit. `left` and `amount` trap on a large negative amount.
+    func whole(_ key: String) -> Int64? {
+      extra[key]?.double.flatMap { Int64(exactly: $0.rounded()) }.flatMap { $0 >= 0 ? $0 : nil }
+    }
     let decimals = whole("decimal_places").flatMap { (0...18).contains($0) ? Int($0) : nil } ?? 2
     return UsageCredits(
       used: whole("used_credits") ?? 0,
