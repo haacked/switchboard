@@ -6,7 +6,7 @@ import Foundation
 /// `agent_message`. Codex 0.172 writes them as `item_completed` events whose item is a `UserMessage` or an
 /// `AgentMessage`. Both end a turn with `task_complete`, whose `last_agent_message` is the turn's reply, or with
 /// `turn_aborted` when the user interrupts it. The reader ignores every other line type. The static members read the
-/// plan limits that Codex writes into the rollouts.
+/// plan limits that Codex writes into the rollouts, and the limits that `codex app-server` reports.
 public struct CodexRollout: Conversation {
   public let path: String
   public let machine: any Machine
@@ -77,8 +77,21 @@ public struct CodexRollout: Conversation {
       let limits = payload["rate_limits"], limits.object != nil,
       let checked = line["timestamp"]?.string.flatMap(Transcript.milliseconds)
     else { return nil }
-    let windows = ["primary", "secondary"].compactMap { limits[$0] }.compactMap(limit)
+    let windows = ["primary", "secondary"].compactMap { limits[$0] }.compactMap {
+      limit(percent: $0["used_percent"]?.double, minutes: $0["window_minutes"]?.double, resets: $0["resets_at"]?.double)
+    }
     return windows.isEmpty ? nil : Reading(limits: windows, checked: checked)
+  }
+
+  /// The limits in the result of `codex app-server`'s `account/rateLimits/read`, from `rateLimits`, or nil when
+  /// it has no usable window.
+  public static func liveLimits(_ result: JSON) -> [UsageLimit]? {
+    guard let limits = result["rateLimits"] else { return nil }
+    let windows = ["primary", "secondary"].compactMap { limits[$0] }.compactMap {
+      limit(
+        percent: $0["usedPercent"]?.double, minutes: $0["windowDurationMins"]?.double, resets: $0["resetsAt"]?.double)
+    }
+    return windows.isEmpty ? nil : windows
   }
 
   /// The largest percent, window, and reset that a reading takes. A newer Codex could write a larger number in
@@ -87,13 +100,12 @@ public struct CodexRollout: Conversation {
   private static let maxWindowMinutes = 366.0 * 24 * 60
   private static let maxResetSeconds = 1e11
 
-  /// One window, or nil when a number is missing or out of range. Codex reports `resets_at` in seconds since
-  /// the epoch. It drops a reset that is out of range and keeps the window.
-  private static func limit(_ window: JSON) -> UsageLimit? {
-    guard let percent = window["used_percent"]?.double, percent >= 0, percent <= maxPercent,
-      let minutes = window["window_minutes"]?.double, minutes > 0, minutes <= maxWindowMinutes
+  /// One window, or nil when a number is missing or out of range. Codex reports the reset in seconds since the
+  /// epoch. It drops a reset that is out of range and keeps the window.
+  private static func limit(percent: Double?, minutes: Double?, resets: Double?) -> UsageLimit? {
+    guard let percent, percent >= 0, percent <= maxPercent, let minutes, minutes > 0, minutes <= maxWindowMinutes
     else { return nil }
-    let resets = window["resets_at"]?.double.flatMap { $0 > 0 && $0 < maxResetSeconds ? Int64($0) * 1000 : nil }
+    let resets = resets.flatMap { $0 > 0 && $0 < maxResetSeconds ? Int64($0) * 1000 : nil }
     return UsageLimit(
       kind: isSession(minutes) ? "session" : "weekly_all", label: label(minutes: minutes), percent: percent,
       resetsAt: resets)

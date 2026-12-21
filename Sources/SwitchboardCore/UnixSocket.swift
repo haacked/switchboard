@@ -93,11 +93,17 @@ public enum UnixSocket {
     var chunk = [UInt8](repeating: 0, count: 65536)
     /// The most bytes that a line may hold, or nil for no limit.
     let maxLineBytes: Int?
+    /// The time after which `next` stops waiting for bytes and throws `TimedOut`, or nil to wait without a limit.
+    let deadline: DispatchTime?
 
-    public init(fd: Int32, maxLineBytes: Int? = nil) {
+    public init(fd: Int32, maxLineBytes: Int? = nil, deadline: DispatchTime? = nil) {
       self.fd = fd
       self.maxLineBytes = maxLineBytes
+      self.deadline = deadline
     }
+
+    /// The reader's deadline passed before a whole line arrived.
+    public struct TimedOut: Error {}
 
     /// The next line, without its newline, or nil at the end of the stream.
     public mutating func next() throws -> Data? {
@@ -110,6 +116,7 @@ public enum UnixSocket {
         }
         scanned = buffer.count
         if let maxLineBytes, scanned > maxLineBytes { throw APIError("a line holds more than \(maxLineBytes) bytes") }
+        if let deadline { try waitForBytes(until: deadline) }
         let n = read(fd, &chunk, chunk.count)
         if n == 0 {
           guard !buffer.isEmpty else { return nil }
@@ -124,6 +131,19 @@ public enum UnixSocket {
           throw APIError("read: \(errnoText())")
         }
         buffer.append(contentsOf: chunk[0..<n])
+      }
+    }
+
+    /// Returns when a read won't block, and throws `TimedOut` once the deadline has passed, even while bytes keep
+    /// arriving. A failed poll returns, so the read reports the error.
+    private func waitForBytes(until deadline: DispatchTime) throws {
+      var target = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+      while true {
+        let now = DispatchTime.now()
+        guard deadline > now else { throw TimedOut() }
+        let ms = (deadline.uptimeNanoseconds - now.uptimeNanoseconds + 999_999) / 1_000_000
+        let ready = poll(&target, 1, Int32(clamping: ms))
+        if ready > 0 || (ready < 0 && errno != EINTR) { return }
       }
     }
   }

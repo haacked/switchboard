@@ -200,14 +200,96 @@ let legacyWithoutASession = Data(
   }
 }
 
-/// `sb usage --json` writes `"source": "rollout"` for every Codex reading and leaves it out of a Claude one.
+/// `sb usage --json` writes `"source": "rollout"` for a Codex reading from a rollout and leaves it out of a reading
+/// that sbd fetched.
 @Suite struct UsageSourceTests {
   func encoded(_ reading: AccountUsage) throws -> JSON {
     try JSONCoding.decoder.decode(JSON.self, from: JSONCoding.encoder.encode(reading))
   }
 
-  @Test func aCodexPlaceholderWithoutLimitsHasTheRolloutSource() throws {
-    #expect(try encoded(AccountUsage(name: "codex", folder: "/c", agent: .codex))["source"]?.string == "rollout")
+  let limits = [UsageLimit(kind: "session", label: "5-hour", percent: 40, resetsAt: 1_795_209_852_000)]
+  let now: Int64 = 1_795_200_000_000
+  let threeHoursAgo: Int64 = 1_795_200_000_000 - 3 * 3_600_000
+
+  func rollout(checked: Int64? = 1) -> AccountUsage {
+    AccountUsage(name: "codex", folder: "/c", limits: limits, checked: checked, agent: .codex, source: .rollout)
+  }
+
+  func live(checked: Int64? = 1) -> AccountUsage {
+    AccountUsage(name: "codex", folder: "/c", limits: limits, checked: checked, agent: .codex)
+  }
+
+  @Test func aRolloutReadingHasTheRolloutSource() throws {
+    #expect(try encoded(rollout())["source"]?.string == "rollout")
+  }
+
+  /// A live Codex reading carries no `source`, the same as a Claude reading that sbd fetched.
+  @Test func aLiveCodexReadingHasNoSource() throws {
+    #expect(try encoded(live()).object?.keys.contains("source") == false)
+  }
+
+  @Test func aRolloutReadingDecodesAsARolloutReading() throws {
+    let decoded = try JSONCoding.convert(try encoded(rollout()), to: AccountUsage.self)
+
+    #expect(decoded.source == .rollout)
+    #expect(decoded == rollout())
+  }
+
+  @Test func aLiveCodexReadingDecodesWithoutASource() throws {
+    let decoded = try JSONCoding.convert(try encoded(live()), to: AccountUsage.self)
+
+    #expect(decoded.source == nil)
+    #expect(decoded == live())
+  }
+
+  /// An older sbd writes `"source": "rollout"` on every Codex row, and `sb` and the app read its rows during an
+  /// update.
+  @Test func aCodexRowFromAnOlderSbdDecodesAsARolloutReading() throws {
+    let row = Data(
+      #"{"name":"codex","folder":"/c","limits":[{"kind":"session","label":"5-hour","percent":40,"resetsAt":1795209852000}],"checked":1,"agent":"codex","source":"rollout"}"#
+        .utf8)
+
+    let decoded = try JSONCoding.decoder.decode(AccountUsage.self, from: row)
+
+    #expect(decoded.source == .rollout)
+    #expect(decoded.agent == .codex)
+    #expect(decoded.reported(now: 2) != nil)
+  }
+
+  /// A newer sbd may write a source that this one doesn't know. A decode that threw would fail the whole usage list.
+  @Test(arguments: [#""account""#, "5", "null", #"{"kind":"rollout"}"#])
+  func anUnknownSourceDecodesAsNoSource(_ source: String) throws {
+    let row = Data(
+      #"{"name":"codex","folder":"/c","limits":[{"kind":"session","label":"5-hour","percent":40,"resetsAt":1795209852000}],"checked":1,"agent":"codex","source":\#(source)}"#
+        .utf8)
+
+    let decoded = try JSONCoding.decoder.decode(AccountUsage.self, from: row)
+
+    #expect(decoded.source == nil)
+    #expect(decoded.limits.map(\.percent) == [40])
+    #expect(decoded.reported(now: 2) == nil)
+  }
+
+  @Test func aRolloutReadingSaysWhenCodexReportedIt() {
+    #expect(
+      rollout(checked: threeHoursAgo).reported(now: now) == "reported \(ago(threeHoursAgo, now: now)) ago")
+  }
+
+  /// sbd read a live reading at `checked`, so its age says nothing about how old the limits are.
+  @Test func aLiveCodexReadingSaysNothingAboutWhenItWasReported() {
+    #expect(live(checked: threeHoursAgo).reported(now: now) == nil)
+  }
+
+  @Test func aClaudeReadingSaysNothingAboutWhenItWasReported() {
+    let claude = AccountUsage(name: "a", folder: "/a", limits: limits, checked: threeHoursAgo)
+
+    #expect(claude.reported(now: now) == nil)
+  }
+
+  @Test func aRolloutReadingWithoutLimitsSaysNothingAboutWhenItWasReported() {
+    let empty = AccountUsage(name: "codex", folder: "/c", checked: threeHoursAgo, agent: .codex, source: .rollout)
+
+    #expect(empty.reported(now: now) == nil)
   }
 
   @Test func aClaudeReadingHasNoSource() throws {

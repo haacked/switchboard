@@ -34,7 +34,7 @@ See [Projects](docs/projects.md) and [The Manager](docs/manager.md).
 
 ### Usage across Claude accounts
 
-The toolbar's gauge button names the active account and its 5-hour and weekly usage in its tooltip, and opens the account menu. The menu lists every signed-in account with its sessions and limits, and a click makes it the account for new sessions. A session keeps its account until you move it. Codex accounts (`~/.codex` and `~/.codex-*`) are listed too, with the limits from their newest Codex session. A Codex account can't become the account for new sessions, so pick it with `sb new --account` or the New Session sheet. `sb account add <name> --agent codex` makes one and prints the command that signs it in.
+The toolbar's gauge button names the active account and its 5-hour and weekly usage in its tooltip, and opens the account menu. The menu lists every signed-in account with its sessions and limits, and a click makes it the account for new sessions. A session keeps its account until you move it. Codex accounts (`~/.codex` and `~/.codex-*`) are listed too, with the limits that `codex app-server` reports, or those of their newest Codex session when it can't. A Codex account can't become the account for new sessions, so pick it with `sb new --account` or the New Session sheet. `sb account add <name> --agent codex` makes one and prints the command that signs it in.
 
 ![The account menu, listing three Claude accounts with their session counts and their 5-hour and weekly usage](docs/images/accounts.png)
 

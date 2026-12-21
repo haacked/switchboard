@@ -1,6 +1,5 @@
 import Foundation
 import SwitchboardCore
-import os
 
 /// A line-delimited JSON-RPC client over a child program's stdin and stdout.
 /// Each `run` starts the program, makes its calls, and closes stdin.
@@ -10,10 +9,10 @@ final class StdioRPC {
   private var output: UnixSocket.LineReader
   private var nextId = 1
 
-  private init(name: String, input: FileHandle, output: FileHandle) {
+  private init(name: String, input: FileHandle, output: FileHandle, deadline: DispatchTime) {
     self.name = name
     self.input = input
-    self.output = UnixSocket.LineReader(fd: output.fileDescriptor)
+    self.output = UnixSocket.LineReader(fd: output.fileDescriptor, deadline: deadline)
   }
 
   struct Failure: Error, CustomStringConvertible {
@@ -22,8 +21,11 @@ final class StdioRPC {
 
   /// Runs `executable` with `args` and `env` and passes the client to `body`.
   /// The program gets SIGTERM after `timeout` seconds, which fails the call
-  /// that waits. A `Failure` from `body` gains the program's stderr. `name`
-  /// names the program in failures.
+  /// that waits, and SIGKILL `killGrace` seconds later. The run stops
+  /// waiting for the program's output and exit `3 * killGrace` seconds after
+  /// the timeout, because a child of the program can keep the pipes open. A
+  /// `Failure` from `body` gains the program's stderr. `name` names the
+  /// program in failures.
   static func run<T>(
     executable: String, args: [String], env: [String: String], timeout: Double, name: String,
     _ body: (StdioRPC) throws -> T
@@ -38,39 +40,42 @@ final class StdioRPC {
     p.standardInput = stdin
     p.standardOutput = stdout
     p.standardError = stderr
+    let exit = ExitWait()
+    // Set before `run`, so a program that exits at once still signals.
+    p.terminationHandler = { _ in exit.exited() }
     do {
       try p.run()
     } catch {
       throw Failure(description: "can't run \(executable): \(error.localizedDescription)")
     }
-    let errData = OSAllocatedUnfairLock(initialState: Data())
+    let pid = p.processIdentifier
+    let limit = DispatchTime.now() + timeout + 3 * killGrace
+    // The drain starts after the launch, because a launch that throws leaves
+    // the pipe's write end open and the read would never end.
     let errDone = DispatchGroup()
-    errDone.enter()
-    // A queue of its own reads stderr. A full stderr pipe then can't stall
-    // the program. The reader starts after the launch, because a launch that
-    // throws leaves the pipe's write end open and the read would never end.
-    DispatchQueue(label: "\(name).stderr").async {
-      let data = stderr.fileHandleForReading.readDataToEndOfFile()
-      errData.withLock { $0 = data }
-      errDone.leave()
-    }
-    let kill = DispatchWorkItem { if p.isRunning { p.terminate() } }
+    let errData = Drain(stderr, label: "\(name).stderr", errDone)
+    let kill = DispatchWorkItem { exit.stop(pid) }
     DispatchQueue(label: "\(name).timeout").asyncAfter(deadline: .now() + timeout, execute: kill)
-    let client = StdioRPC(name: name, input: stdin.fileHandleForWriting, output: stdout.fileHandleForReading)
+    // A write to a program that exited fails with EPIPE instead of raising SIGPIPE, which ends a process that
+    // doesn't ignore it, such as a test runner.
+    _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    let client = StdioRPC(
+      name: name, input: stdin.fileHandleForWriting, output: stdout.fileHandleForReading, deadline: limit)
     // The timeout stays armed while the program exits. A program that
     // ignores the closed stdin still ends.
     defer {
       try? stdin.fileHandleForWriting.close()
-      p.waitUntilExit()
+      if !exit.wait(until: limit) { exit.keep(p) }
       kill.cancel()
+      errData.stop()
     }
     do {
       return try body(client)
     } catch let failure as Failure {
       try? stdin.fileHandleForWriting.close()
       if p.isRunning { p.terminate() }
-      errDone.wait()
-      let err = String(decoding: errData.withLock { $0 }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+      _ = errDone.wait(timeout: limit)
+      let err = String(decoding: errData.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
       throw err.isEmpty ? failure : Failure(description: "\(failure.description): \(oneLine(err, max: 300))")
     }
   }
@@ -102,7 +107,13 @@ final class StdioRPC {
 
   private func readMessage() throws -> JSON {
     while true {
-      guard let line = try output.next() else { throw Failure(description: "\(name) exited") }
+      let line: Data?
+      do {
+        line = try output.next()
+      } catch is UnixSocket.LineReader.TimedOut {
+        throw Failure(description: "\(name) did not answer in time")
+      }
+      guard let line else { throw Failure(description: "\(name) exited") }
       if let message = JSON.parse(line) { return message }
     }
   }

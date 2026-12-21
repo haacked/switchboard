@@ -107,3 +107,35 @@ func acceptOne(_ listener: Int32, within seconds: Int32 = 10) throws -> Int32 {
     #expect(UnixSocket.peerPid(-1) == nil)
   }
 }
+
+/// A `LineReader` with a deadline over a pipe whose write end stays open, as when a child of a program holds it.
+@Suite struct LineReaderDeadlineTests {
+  @Test(.timeLimit(.minutes(1))) func aLineThatArrivesBeforeTheDeadlineIsRead() throws {
+    let pipe = Pipe()
+    try pipe.fileHandleForWriting.write(contentsOf: Data("one\n".utf8))
+    var reader = UnixSocket.LineReader(fd: pipe.fileHandleForReading.fileDescriptor, deadline: .now() + 5)
+
+    #expect(try reader.next() == Data("one".utf8))
+    withExtendedLifetime(pipe) {}
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aSilentPipeTimesOutAtTheDeadline() throws {
+    let pipe = Pipe()
+    var reader = UnixSocket.LineReader(fd: pipe.fileHandleForReading.fileDescriptor, deadline: .now() + 0.3)
+    let started = Date()
+
+    #expect(throws: UnixSocket.LineReader.TimedOut.self) { try reader.next() }
+    #expect(Date().timeIntervalSince(started) < 3)
+    withExtendedLifetime(pipe) {}
+  }
+
+  /// Bytes wait in the pipe, but the deadline has passed, so the reader does not read them.
+  @Test(.timeLimit(.minutes(1))) func aPassedDeadlineTimesOutEvenWithBytesWaiting() throws {
+    let pipe = Pipe()
+    try pipe.fileHandleForWriting.write(contentsOf: Data("one\n".utf8))
+    var reader = UnixSocket.LineReader(fd: pipe.fileHandleForReading.fileDescriptor, deadline: .now())
+
+    #expect(throws: UnixSocket.LineReader.TimedOut.self) { try reader.next() }
+    withExtendedLifetime(pipe) {}
+  }
+}

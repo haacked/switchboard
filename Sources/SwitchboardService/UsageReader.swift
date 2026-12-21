@@ -3,10 +3,10 @@ import SwitchboardCore
 
 /// Reads each account's plan usage on a timer and when `sb usage` asks. A
 /// Claude account's usage comes from the endpoint that claude's `/usage`
-/// reads. A Codex account's comes from its newest rollout. One read runs at
-/// a time, on `queue`. The last reading of each account stays in `readings`,
-/// which any thread may read. `lock` guards `readings`, so the reader is
-/// Sendable.
+/// reads. A Codex account's comes from `codex app-server`, or from its newest
+/// rollout when that read fails. One read runs at a time, on `queue`. The
+/// last reading of each account stays in `readings`, which any thread may
+/// read. `lock` guards `readings`, so the reader is Sendable.
 final class UsageReader: @unchecked Sendable {
   unowned let service: Service
   let settings: UsageSettings
@@ -76,14 +76,19 @@ final class UsageReader: @unchecked Sendable {
     return keep(concurrentMap(accounts) { reading($0) })
   }
 
+  /// Stores the fresh readings. A failed read keeps the limits, `checked`, and `source` of the last reading. A
+  /// read without an error keeps them too when the last reading's `checked` is later, as when a failed live Codex
+  /// read falls back to an older rollout. A reading without `checked` counts as the oldest.
   private func keep(_ fresh: [AccountUsage]) -> [AccountUsage] {
     lock.withLock {
       fresh.map { reading in
         var reading = reading
-        // A failed read keeps the limits of the last good one.
-        if reading.error != nil, let old = readings[reading.folder] {
+        if let old = readings[reading.folder],
+          reading.error != nil || (old.checked ?? .min) > (reading.checked ?? .min)
+        {
           reading.limits = old.limits
           reading.checked = old.checked
+          reading.source = old.source
         }
         readings[reading.folder] = reading
         return reading
@@ -176,17 +181,24 @@ final class UsageReader: @unchecked Sendable {
     _ = try? runCommand(claude, ["mcp", "get", "switchboard-usage-refresh"], env: env, timeout: 30)
   }
 
-  /// The limits of the account's newest rollout, after `codex login status`
-  /// says the account is signed in. A reading's `checked` is the time Codex
-  /// reported the limits. Without a rollout that has them, the reading has
-  /// no limits and no error. A rollout that can't be read is an error.
+  /// After `codex login status` says the account is signed in, the limits
+  /// that `codex app-server` reads, checked now. When that read fails, the
+  /// limits of the account's newest rollout, with source `rollout` and checked
+  /// when Codex reported them. A failed live read records no error, because
+  /// an API-key login and an older codex can't make it. Without a rollout
+  /// that has limits, the reading has no limits and no error. A rollout that
+  /// can't be read is an error.
   private func reading(_ account: CodexAccount) -> AccountUsage {
     var usage = AccountUsage(name: account.name, folder: account.folder, agent: .codex)
     do {
-      try requireCodexLogin(account)
-      if let rollout = try CodexRollout.rateLimits(home: account.folder, on: service.mac.machine) {
+      let (codex, env) = try requireCodexLogin(account)
+      if let live = Self.liveCodexLimits(codex, env: env) {
+        usage.limits = live
+        usage.checked = nowMs()
+      } else if let rollout = try CodexRollout.rateLimits(home: account.folder, on: service.mac.machine) {
         usage.limits = rollout.limits
         usage.checked = rollout.checked
+        usage.source = .rollout
       }
     } catch {
       usage.fail(with: error)
@@ -197,9 +209,13 @@ final class UsageReader: @unchecked Sendable {
   /// How long `codex login status` may take before the reading records an error.
   private static let codexLoginTimeout = 10.0
 
-  /// Runs `codex login status` under the account. A keyring login leaves no
+  /// How long `codex app-server` may take to answer before the reading falls back to the rollout.
+  private static let codexAppServerTimeout = 15.0
+
+  /// Runs `codex login status` under the account, and returns the codex
+  /// program and the account's environment. A keyring login leaves no
   /// auth.json, so only codex can tell whether the account is signed in.
-  private func requireCodexLogin(_ account: CodexAccount) throws {
+  private func requireCodexLogin(_ account: CodexAccount) throws -> (codex: String, env: [String: String]) {
     let program = service.config.codex
     guard let codex = findExecutable(program) else {
       throw APIError("can't find \(program). Set \"codex\" in \(service.home.config) to its path")
@@ -208,6 +224,22 @@ final class UsageReader: @unchecked Sendable {
     account.apply(to: &env)
     try Self.checkCodexLogin(
       runCommand(codex, ["login", "status"], env: env, timeout: Self.codexLoginTimeout), login: account.loginCommand)
+    return (codex, env)
+  }
+
+  /// The limits that `codex app-server` answers `account/rateLimits/read` with, or nil when the read fails or
+  /// the answer has no usable window. app-server exits when its stdin closes, before it answers a request that
+  /// is still open, so the read waits for the answer before `StdioRPC.run` closes stdin.
+  private static func liveCodexLimits(_ codex: String, env: [String: String]) -> [UsageLimit]? {
+    let result = try? StdioRPC.run(
+      executable: codex, args: ["app-server"], env: env, timeout: codexAppServerTimeout, name: "codex app-server"
+    ) { rpc in
+      _ = try rpc.request(
+        "initialize", ["clientInfo": ["name": "sbd", "title": .null, "version": "1"], "capabilities": .null])
+      try rpc.send(["method": "initialized"])
+      return try rpc.request("account/rateLimits/read", ["excludeResetCreditDetails": true])
+    }
+    return result.flatMap(CodexRollout.liveLimits)
   }
 
   /// Throws `SignedOut` when `codex login status` exits 1 and says the account

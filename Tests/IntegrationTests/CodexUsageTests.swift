@@ -2,9 +2,11 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// `sb usage` for Codex accounts: limits from the newest rollout with
-/// `"source": "rollout"`, "no reading" without one, and sign-in from `codex
-/// login status`. Claude readings keep their keys and gain only `agent`.
+/// `sb usage` for Codex accounts: live limits from `codex app-server`'s
+/// `account/rateLimits/read` with no `source`, else limits from the newest
+/// rollout with `"source": "rollout"`, "no reading" without either, and
+/// sign-in from `codex login status`. Claude readings keep their keys and gain
+/// only `agent`.
 @Suite(.blocking(timeLimit: .seconds(120))) struct CodexUsageTests {
   /// A sbd with the Claude account A, active and signed in, and the Codex
   /// account `.codex-work`. Its usage reader asks `fake` for A.
@@ -148,6 +150,260 @@ import Testing
 
     #expect(fake.requests.map(\.authorization) == ["Bearer token-a"])
     sbd.expectClaudeNeverRan(in: [folder], before: before)
+  }
+
+  // MARK: Live limits from codex app-server
+
+  /// Expects the limits of the fixture `account/rateLimits/read` result.
+  func expectLiveLimits(_ reading: AccountUsage, sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(reading.limits.map(\.kind) == ["session", "weekly_all"], sourceLocation: sourceLocation)
+    #expect(reading.limits.map(\.label) == ["5-hour", "Weekly"], sourceLocation: sourceLocation)
+    #expect(reading.limits.map(\.percent) == [71, 42.5], sourceLocation: sourceLocation)
+    #expect(reading.limits.map(\.resetsAt) == [1_797_358_708_000, 1_797_800_000_000], sourceLocation: sourceLocation)
+  }
+
+  /// The calls of the codex stub's `app-server` under the folder.
+  func appServerCalls(_ sbd: Instance, _ folder: String) -> [Instance.CodexCall] {
+    sbd.codexCalls().filter { $0.home == folder && $0.args.hasPrefix("app-server") }
+  }
+
+  @Test func aCodexAccountReportsTheLimitsThatCodexAppServerReads() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+    let reading = try JSONCoding.convert(row, to: AccountUsage.self)
+
+    #expect(row["agent"]?.string == "codex")
+    expectLiveLimits(reading)
+    #expect(reading.error == nil)
+    #expect(reading.signedOut != true)
+  }
+
+  /// A live reading carries no `source`, the same as a Claude reading that sbd fetched.
+  @Test func aLiveCodexReadingHasNoSourceKey() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+
+    #expect(row.object?.keys.contains("source") == false, "\(row.text)")
+  }
+
+  /// `checked` is the time sbd read the limits, so a reset shows without a Codex turn.
+  @Test func aLiveCodexReadingIsCheckedWhenSbdReadIt() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+    let before = nowMs()
+
+    let reading = try JSONCoding.convert(try sbd.row(try sbd.usageRows(), folder), to: AccountUsage.self)
+
+    let after = nowMs()
+    let checked = try #require(reading.checked)
+    #expect(checked >= before && checked <= after, "\(checked) not in \(before)...\(after)")
+  }
+
+  @Test func theLiveReadRunsCodexAppServerUnderTheAccount() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+
+    _ = try sbd.usageRows()
+
+    #expect(!appServerCalls(sbd, folder).isEmpty, "\(sbd.codexCalls())")
+    let others = sbd.codexCalls().filter { $0.home == folder && $0.args != "login status" }
+      .filter { !$0.args.hasPrefix("app-server") }
+    #expect(others.isEmpty, "\(others)")
+  }
+
+  /// The rollout's limits are 12.5% and 34%, so a reading from the rollout would show those.
+  @Test func theLiveLimitsWinOverTheRollout() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRollout(folder)
+    try sbd.writeCodexRateLimits(folder)
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+    let reading = try JSONCoding.convert(row, to: AccountUsage.self)
+
+    expectLiveLimits(reading)
+    #expect(row.object?.keys.contains("source") == false, "\(row.text)")
+    #expect(reading.checked != Instance.codexRolloutAt)
+  }
+
+  /// The stub answers `account/rateLimits/read` with an error without stub-rate-limits.json.
+  @Test func aFailedLiveReadFallsBackToTheRolloutWithoutAnError() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRollout(folder)
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+    let reading = try JSONCoding.convert(row, to: AccountUsage.self)
+
+    #expect(!appServerCalls(sbd, folder).isEmpty, "\(sbd.codexCalls())")
+    #expect(row["source"]?.string == "rollout")
+    #expect(reading.limits.map(\.percent) == [12.5, 34])
+    #expect(reading.checked == Instance.codexRolloutAt)
+    #expect(reading.error == nil)
+    #expect(reading.signedOut != true)
+  }
+
+  /// A result without a usable window is a failed read, so the reading is the rollout's.
+  @Test(arguments: [
+    #"{"rateLimits":{"limitId":"codex","primary":null,"secondary":null}}"#,
+    #"{"rateLimits":{"primary":{"usedPercent":50,"windowDurationMins":null,"resetsAt":1797358708},"secondary":null}}"#,
+    #"{"rateLimits":null}"#,
+    "{}",
+  ])
+  func aLiveResultWithoutAUsableWindowFallsBackToTheRollout(_ result: String) throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRollout(folder)
+    try sbd.writeCodexRateLimits(folder, text: result)
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+    let reading = try JSONCoding.convert(row, to: AccountUsage.self)
+
+    #expect(!appServerCalls(sbd, folder).isEmpty, "\(sbd.codexCalls())")
+    #expect(row["source"]?.string == "rollout")
+    #expect(reading.limits.map(\.percent) == [12.5, 34])
+    #expect(reading.error == nil)
+  }
+
+  /// The live read runs only after `codex login status` says the account is signed in.
+  @Test func aSignedOutCodexAccountRunsNoLiveRead() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+    sbd.signOutOfCodex(folder)
+
+    let reading = try JSONCoding.convert(try sbd.row(try sbd.usageRows(), folder), to: AccountUsage.self)
+
+    #expect(reading.signedOut == true)
+    #expect(reading.limits.isEmpty)
+    #expect(appServerCalls(sbd, folder).isEmpty, "\(sbd.codexCalls())")
+  }
+
+  /// The rollout is older than the live reading, so it does not replace it.
+  @Test func aFailedLiveReadAfterALiveOneKeepsTheLiveReading() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+    let first = try JSONCoding.convert(try sbd.row(try sbd.usageRows(), folder), to: AccountUsage.self)
+    try sbd.removeCodexRateLimits(folder)
+    try sbd.writeCodexRollout(folder)
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+    let second = try JSONCoding.convert(row, to: AccountUsage.self)
+
+    #expect(appServerCalls(sbd, folder).count == 2, "\(sbd.codexCalls())")
+    expectLiveLimits(second)
+    #expect(row.object?.keys.contains("source") == false, "\(row.text)")
+    #expect(second.checked == first.checked)
+    #expect(second.error == nil)
+  }
+
+  /// A failed live read without a rollout has no limits and no `checked`, so it does not replace the live reading.
+  @Test func aFailedLiveReadWithoutARolloutKeepsTheLiveReading() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+    let first = try JSONCoding.convert(try sbd.row(try sbd.usageRows(), folder), to: AccountUsage.self)
+    try sbd.removeCodexRateLimits(folder)
+
+    let second = try JSONCoding.convert(try sbd.row(try sbd.usageRows(), folder), to: AccountUsage.self)
+
+    #expect(appServerCalls(sbd, folder).count == 2, "\(sbd.codexCalls())")
+    expectLiveLimits(second)
+    #expect(second.source == nil)
+    #expect(second.checked == first.checked)
+    #expect(second.error == nil)
+  }
+
+  /// A rollout that Codex wrote after the live reading is newer, so it replaces the live reading.
+  @Test func aRolloutNewerThanTheLiveReadingReplacesIt() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+    let first = try JSONCoding.convert(try sbd.row(try sbd.usageRows(), folder), to: AccountUsage.self)
+    let firstChecked = try #require(first.checked)
+    try sbd.removeCodexRateLimits(folder)
+    let reported = (firstChecked / 1000 + 2) * 1000
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let stamp = iso.string(from: Date(timeIntervalSince1970: Double(reported) / 1000))
+    try sbd.writeCodexRollout(
+      folder,
+      text:
+        #"{"timestamp":"\#(stamp)","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":55,"window_minutes":300,"resets_at":1797358708},"secondary":null}}}"#
+        + "\n")
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+    let second = try JSONCoding.convert(row, to: AccountUsage.self)
+
+    #expect(row["source"]?.string == "rollout", "\(row.text)")
+    #expect(second.limits.map(\.percent) == [55])
+    #expect(second.checked == reported)
+  }
+
+  /// An app-server that ignores SIGTERM and never answers costs the read sbd's 15 s timeout and the signals'
+  /// grace, and the reading is the rollout's. With "child", a child of the stub keeps stdout and stderr open after
+  /// SIGKILL ends the stub.
+  @Test(arguments: ["", "child"])
+  func aCodexAppServerThatHangsFallsBackToTheRolloutInTime(_ mode: String) throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRollout(folder)
+    try mode.write(toFile: "\(folder)/stub-slow-app-server", atomically: true, encoding: .utf8)
+    defer {
+      if let child = try? String(contentsOfFile: "\(folder)/stub-app-server-child.pid", encoding: .utf8),
+        let pid = Int32(child.trimmingCharacters(in: .whitespacesAndNewlines))
+      {
+        kill(pid, SIGKILL)
+      }
+    }
+    let started = Date()
+
+    let row = try sbd.row(try sbd.usageRows(), folder)
+
+    #expect(Date().timeIntervalSince(started) < 15 + 3 * killGrace + 10)
+    let reading = try JSONCoding.convert(row, to: AccountUsage.self)
+    #expect(row["source"]?.string == "rollout", "\(row.text)")
+    #expect(reading.limits.map(\.percent) == [12.5, 34])
+    #expect(reading.error == nil)
+    let stub = try #require(
+      Int(
+        try String(contentsOfFile: "\(folder)/stub-app-server.pid", encoding: .utf8)
+          .trimmingCharacters(in: .whitespacesAndNewlines)))
+    #expect(Processes.waitForExit([stub], seconds: 5).isEmpty, "the stub \(stub) still runs")
+  }
+
+  @Test func theTextOutputOfALiveReadingSaysNothingAboutWhenCodexReportedIt() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    try sbd.writeCodexRateLimits(sbd.account(".codex-work"))
+
+    let blocks = try sbd.sb("usage").components(separatedBy: "\n\n")
+
+    let block = try #require(blocks.first { $0.contains(sbd.account(".codex-work")) }, "\(blocks)")
+    #expect(block.contains("5-hour"), "\(block)")
+    #expect(block.contains("71%"), "\(block)")
+    #expect(!block.contains("reported "), "\(block)")
   }
 
   // MARK: Parity for Claude accounts

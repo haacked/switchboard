@@ -65,7 +65,7 @@ public func runCommand(
 }
 
 /// The seconds that `runCommand` waits after each signal of a timeout.
-let killGrace: Double = 1
+public let killGrace: Double = 1
 
 /// `runCommand` with the function that sends the timeout's signals, which a test replaces.
 func runCommand(
@@ -93,11 +93,7 @@ func runCommand(
   let deadline = timeout.map { DispatchTime.now() + $0 }
   let timedOut = OSAllocatedUnfairLock(initialState: false)
   let escalate = DispatchWorkItem {
-    guard !exit.wait(until: .now()) else { return }
-    timedOut.withLock { $0 = true }
-    signal(pid, SIGTERM)
-    guard !exit.wait(until: .now() + killGrace) else { return }
-    signal(pid, SIGKILL)
+    exit.stop(pid, terminating: { timedOut.withLock { $0 = true } }, signal: signal)
   }
   defer { escalate.cancel() }
   if let deadline { DispatchQueue(label: "runCommand.timeout").asyncAfter(deadline: deadline, execute: escalate) }
@@ -138,17 +134,17 @@ func runCommand(
     stderr: String(decoding: errData.bytes, as: UTF8.self), timedOut: timedOut.withLock { $0 })
 }
 
-/// The exit of a program that `runCommand` started. It keeps the `Process` of a program that `runCommand` stopped
-/// waiting for until the program exits.
-private final class ExitWait: @unchecked Sendable {
+/// The exit of a program that a `Process` started. It keeps the `Process` of a program that its caller stopped
+/// waiting for until the program exits. The `Process` must call `exited` from its `terminationHandler`.
+public final class ExitWait: @unchecked Sendable {
   private let done = DispatchGroup()
   private let lock = NSLock()
   private var finished = false
   private var kept: Process?
 
-  init() { done.enter() }
+  public init() { done.enter() }
 
-  func exited() {
+  public func exited() {
     lock.withLock {
       finished = true
       kept = nil
@@ -157,22 +153,34 @@ private final class ExitWait: @unchecked Sendable {
   }
 
   /// Whether the program exited by `deadline`.
-  func wait(until deadline: DispatchTime) -> Bool {
+  public func wait(until deadline: DispatchTime) -> Bool {
     done.wait(timeout: deadline) == .success
   }
 
   /// Keeps `process` until the program exits, unless it already did.
-  func keep(_ process: Process) {
+  public func keep(_ process: Process) {
     lock.withLock { if !finished { kept = process } }
+  }
+
+  /// Sends SIGTERM to `pid` unless the program exited, and SIGKILL `killGrace` seconds later unless it exited by
+  /// then. `terminating` runs just before SIGTERM.
+  public func stop(
+    _ pid: pid_t, terminating: () -> Void = {}, signal: (pid_t, Int32) -> Void = { kill($0, $1) }
+  ) {
+    guard !wait(until: .now()) else { return }
+    terminating()
+    signal(pid, SIGTERM)
+    guard !wait(until: .now() + killGrace) else { return }
+    signal(pid, SIGKILL)
   }
 }
 
 /// Reads a pipe to its end on a queue of its own. A global queue gets no thread while a caller waits in
 /// `runCommand` on every thread of Swift's cooperative pool, as parallel tests do.
-private final class Drain: Sendable {
+public final class Drain: Sendable {
   private let state = OSAllocatedUnfairLock(initialState: (bytes: Data(), stopped: false))
 
-  init(_ pipe: Pipe, label: String, _ group: DispatchGroup) {
+  public init(_ pipe: Pipe, label: String, _ group: DispatchGroup) {
     group.enter()
     DispatchQueue(label: label).async { [state] in
       let reader = pipe.fileHandleForReading
@@ -190,10 +198,10 @@ private final class Drain: Sendable {
     }
   }
 
-  var bytes: Data { state.withLock { $0.bytes } }
+  public var bytes: Data { state.withLock { $0.bytes } }
 
   /// Stops collecting. The reader drops the chunk it waits for and closes the pipe when that chunk arrives.
-  func stop() { state.withLock { $0.stopped = true } }
+  public func stop() { state.withLock { $0.stopped = true } }
 }
 
 /// The text in single quotes, for a command that a POSIX shell runs. It is correct for every

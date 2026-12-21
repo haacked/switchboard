@@ -9,6 +9,22 @@
 #                        When $CODEX_HOME/stub-slow exists, it sleeps 30 s
 #                        first, as a codex that never answers.
 #   codex --version      prints "codex-cli 0.161.0".
+#   codex app-server     reads line-delimited JSON-RPC on stdin until stdin
+#                        closes, as the real app-server does, and then exits 0.
+#                        It skips a message without an id, such as the
+#                        `initialized` notification. It answers `initialize`
+#                        with a result object. It answers
+#                        `account/rateLimits/read` with the contents of
+#                        $CODEX_HOME/stub-rate-limits.json as the result when
+#                        that file exists, else with an error. It answers any
+#                        other method with an error. When
+#                        $CODEX_HOME/stub-slow-app-server exists, it ignores
+#                        SIGTERM, writes its pid to stub-app-server.pid, and
+#                        never answers `account/rateLimits/read`. When that
+#                        file holds "child", it also starts `sleep 40`, which
+#                        keeps stdout and stderr open after the stub ends,
+#                        and writes the child's pid to
+#                        stub-app-server-child.pid.
 #   Any other subcommand, such as the interactive `codex login`, prints a
 #   message and exits 2.
 #
@@ -133,7 +149,42 @@ case "$*" in
   ;;
 esac
 case "${1-}" in
-login | logout | exec | e | app-server | mcp | mcp-server | apply | a | sandbox | debug | completion | cloud | \
+app-server)
+  limits="$CODEX_HOME/stub-rate-limits.json"
+  slow="$CODEX_HOME/stub-slow-app-server"
+  if [ -e "$slow" ]; then
+    trap '' TERM
+    echo $$ >"$CODEX_HOME/stub-app-server.pid"
+    if [ "$(cat "$slow")" = child ]; then
+      sleep 40 &
+      echo $! >"$CODEX_HOME/stub-app-server-child.pid"
+    fi
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    jq -e 'type == "object" and has("id")' <<<"$line" >/dev/null 2>&1 || continue
+    id=$(jq -c '.id' <<<"$line")
+    method=$(jq -r '.method // ""' <<<"$line")
+    case "$method" in
+    initialize)
+      jq -cn --argjson id "$id" '{id: $id, result: {userAgent: "codex-stub"}}'
+      ;;
+    account/rateLimits/read)
+      if [ -e "$slow" ]; then
+        continue
+      elif [ -e "$limits" ]; then
+        jq -cn --argjson id "$id" --slurpfile r "$limits" '{id: $id, result: $r[0]}'
+      else
+        jq -cn --argjson id "$id" '{id: $id, error: {code: -32603, message: "codex-stub: no stub-rate-limits.json"}}'
+      fi
+      ;;
+    *)
+      jq -cn --argjson id "$id" --arg m "$method" '{id: $id, error: {code: -32601, message: ("codex-stub: unknown method " + $m)}}'
+      ;;
+    esac
+  done
+  exit 0
+  ;;
+login | logout | exec | e | mcp | mcp-server | apply | a | sandbox | debug | completion | cloud | \
   features | agents | queue | fork | help)
   echo "codex-stub: unsupported: $*" >&2
   exit 2
