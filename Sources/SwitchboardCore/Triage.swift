@@ -105,6 +105,9 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// What sbd's facts say against the option, such as "#12: review required" for an option that merges #12.
   /// An option with a caution is never the item's main option.
   public var caution: String?
+  /// True when one of sbd's rules added the option to an item whose other options a session or the model wrote.
+  /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
+  public var byRule: Bool?
 
   public init(
     label: String, detail: String? = nil, action: TriageAction = .send, message: String? = nil,
@@ -157,6 +160,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
     wait = try c.decodeIfPresent(WaitRequest.self, forKey: .wait)
     placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     caution = try c.decodeIfPresent(String.self, forKey: .caution)
+    byRule = try c.decodeIfPresent(Bool.self, forKey: .byRule)
   }
 }
 
@@ -767,6 +771,7 @@ public enum Triage {
       // A multi-select item ticks every send option, so a rule's message would join the answers to the ask.
       for var option in rule.options where !item.offers(option) && !item.isTickable(option) {
         option.recommended = false
+        option.byRule = true
         item.options.append(option)
         item.besideAsk = true
       }
@@ -838,6 +843,7 @@ public enum Triage {
     item.options += added.map { option in
       var option = option
       if lead != nil { option.recommended = false }
+      option.byRule = true
       return option
     }
     if let lead, let i = item.options.firstIndex(of: lead) { item.options[i].recommended = true }

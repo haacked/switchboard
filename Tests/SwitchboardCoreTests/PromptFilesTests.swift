@@ -32,7 +32,7 @@ import Testing
 
   @Test func theFolderHoldsExactlyThePromptsInTheEnum() throws {
     let files = try FileManager.default.contentsOfDirectory(atPath: Prompts.folder(environment: [:]).path).sorted()
-    #expect(files == Prompt.allCases.map(\.fileName).sorted())
+    #expect(files == (Prompt.allCases.map(\.fileName) + ReviewPrompt.allCases.map(\.fileName)).sorted())
   }
 
   @Test func theAccessorsReadTheFiles() {
@@ -85,6 +85,19 @@ import Testing
       Issue.record("loaded")
     } catch {
       #expect("\(error)".contains("{{planUpdatesCellLength}}"), "\(error)")
+    }
+  }
+
+  @Test func aShippedReviewPromptWithoutItsThreadsIsAnError() throws {
+    let dir = try copyOfPrompts()
+    let file = dir.appendingPathComponent("review-evaluate.md")
+    let text = try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "{{threads}}", with: "")
+    try text.write(to: file, atomically: true, encoding: .utf8)
+    do {
+      _ = try PromptLibrary(directory: dir)
+      Issue.record("loaded")
+    } catch {
+      #expect("\(error)".contains("review-evaluate.md") && "\(error)".contains("{{threads}}"), "\(error)")
     }
   }
 

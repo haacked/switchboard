@@ -1443,4 +1443,26 @@ private func replyOnlyItem(_ reply: String) throws -> TriageItem {
 
     #expect(try #require(item.callouts.first).body == "")
   }
+
+  /// sbd wrote the rule's text, so the PR cross-check skips it. The item's own option gets no mark.
+  @Test func addHoldsAndAddRuleMarkOnlyTheOptionsTheyAdd() {
+    var held = Self.question([Self.usePostgres])
+    Triage.addHolds([Self.conflict], to: &held)
+    var ruled = Self.question([Self.usePostgres])
+    Triage.addRule(Self.conflict, to: &ruled)
+
+    #expect(held.options.map(\.byRule) == [nil, true])
+    #expect(ruled.options.map(\.byRule) == [nil, true])
+  }
+
+  /// A held ask saves its item in an event, so the mark must come back from the event's JSON.
+  @Test func theRuleMarkSurvivesTheSavedItemsJSON() throws {
+    var item = Self.question([Self.usePostgres])
+    Triage.addHolds([Self.conflict], to: &item)
+
+    let decoded = try JSONDecoder().decode(TriageItem.self, from: try JSONEncoder().encode(item))
+
+    #expect(decoded.options.map(\.byRule) == [nil, true])
+    #expect(!String(decoding: try JSONEncoder().encode(Self.usePostgres), as: UTF8.self).contains("byRule"))
+  }
 }
