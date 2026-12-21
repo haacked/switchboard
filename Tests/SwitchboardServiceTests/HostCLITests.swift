@@ -441,7 +441,10 @@ private let standInScript = #"""
   hold) : >"$1"; while [ ! -e "$2" ]; do /bin/sleep 0.05; done; printf held ;;
   quick) printf ok ;;
   flood) trap '' PIPE; /usr/bin/head -c "$1" /dev/zero; exec /bin/sleep 30 ;;
-  orphan) /bin/sleep 1 & printf '%s' "$$" >"$1.tmp"; mv "$1.tmp" "$1" ;;
+  orphan)
+    (i=0; while [ ! -e "$3" ] && [ "$i" -lt 100 ]; do /bin/sleep 0.05; i=$((i + 1)); done) &
+    printf '%s' "$$" >"$1.tmp"; mv "$1.tmp" "$1"
+    while [ ! -e "$2" ]; do /bin/sleep 0.05; done ;;
   esac
   """#
 
@@ -618,38 +621,38 @@ extension HostCLIRunner {
 
   // MARK: The run's client
 
-  /// The program's child keeps stdout open, so the run goes on after the program exits. The OS can give the
-  /// program's pid to another process then, so the pid names no client. The run calls `cancelled` until it ends,
-  /// so each lookup there happens while the run goes on.
+  /// The program holds until the test makes its gate, so the first lookup happens while it runs. Its child keeps
+  /// stdout open until the second gate, so the run goes on after the program exits and still calls `cancelled`. The
+  /// OS can give the program's pid to another process then, so the pid names no client.
   @Test(.timeLimit(.minutes(1)))
   func aProgramThatExitedHasNoClientWhileItsRunGoesOn() throws {
     try withStandIn { folder, program in
       let runner = HostCLIRunner(program: program)
       let client = HostCLIClient(site: .host("mini"), place: nil)
-      var whileRunning: [HostCLIClient?] = []
-      var afterExit: [HostCLIClient?] = []
+      let files = (pid: "\(folder)/pid", exit: "\(folder)/exit", done: "\(folder)/done")
+      var whileHeld: HostCLIClient??
+      var hadNoClientAfterExit = false
 
       _ = try runner.run(
-        host: "mini", client: client, profile: allowAll, argv: ["orphan", "\(folder)/pid"],
+        host: "mini", client: client, profile: allowAll, argv: ["orphan", files.pid, files.exit, files.done],
         environment: ["PATH": "/usr/bin:/bin"], cwd: "/", stdin: Data(),
         cancelled: {
-          guard let pid = (try? String(contentsOfFile: "\(folder)/pid", encoding: .utf8)).flatMap({ Int($0) }) else {
+          guard let pid = (try? String(contentsOfFile: files.pid, encoding: .utf8)).flatMap({ Int($0) }) else {
             return false
           }
-          // The lookup comes first. A program that is alive after it was alive during it.
-          let found = runner.client(pid: pid)
-          if kill(pid_t(pid), 0) == 0 {
-            whileRunning.append(found)
-          } else {
-            afterExit.append(runner.client(pid: pid))
+          if whileHeld == nil {
+            whileHeld = .some(runner.client(pid: pid))
+            FileManager.default.createFile(atPath: files.exit, contents: nil)
+          } else if !hadNoClientAfterExit, runner.client(pid: pid) == nil {
+            hadNoClientAfterExit = true
+            FileManager.default.createFile(atPath: files.done, contents: nil)
           }
           return false
         }
       ) { $0 }
 
-      #expect(!afterExit.isEmpty, "the run ended with the program")
-      #expect(afterExit.allSatisfy { $0 == nil })
-      #expect(whileRunning.allSatisfy { $0 === client })
+      #expect(try #require(whileHeld, "the run ended before the program wrote its pid") === client)
+      #expect(hadNoClientAfterExit, "the pid named a client for as long as the run went on")
     }
   }
 

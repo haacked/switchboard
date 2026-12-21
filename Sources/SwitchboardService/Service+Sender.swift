@@ -91,23 +91,23 @@ extension Service {
   /// process on the host that writes to the forward, is `.unverified`. The run is the session that `HostPlacement`
   /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run
   /// that the read doesn't place is `.unverified`. It throws when the read fails, so a session's request never
-  /// runs as no session's because sbd couldn't read the host. `read` reads a site's panes and processes, and the
-  /// call counts as a use of the site, so the idle check doesn't close the link under it. It runs off the state
-  /// queue, because it reads the site.
+  /// runs as no session's because sbd couldn't read the host. `read` reads a site's panes and processes. The
+  /// read and its install count as one use of the site, so the idle check doesn't close the link under the read. It
+  /// runs off the state queue, because it reads the site.
   func hostSender(_ key: SiteKey, _ caller: Caller, read: (SiteKey) throws -> Snapshot) throws -> Sender {
     guard case .client(let pid?, let token?) = caller, let client = hostCLIRunner.client(pid: pid),
       client.site == key, appCode.isLive(token)
     else { return .unverified }
     let found = try client.session { place in
-      let taken: Snapshot
       do {
-        taken = try withSiteUse(try remoteSite(key)) { try read(key) }
+        // The install happens inside the use. A box that a removal forgets during the read stays registered until
+        // the use ends, and the end then drops what the install wrote.
+        return try withSiteUse(try remoteSite(key)) { hostSession(place: place, in: try read(key), on: key) }
       } catch {
         throw APIError(
           "sbd couldn't read \(key.host)'s processes, so it can't tell which session sent this, and it did nothing: \(error). Try again"
         )
       }
-      return hostSession(place: place, in: taken, on: key)
     }
     return found.map(Sender.session) ?? .unverified
   }

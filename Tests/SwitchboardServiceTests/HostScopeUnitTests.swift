@@ -1123,6 +1123,44 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  /// A removal that forgets a box during the placement read waits for the read's use of the site to end, and then
+  /// drops all that sbd keeps for the site. sbd installs the read inside that use, so the removed box's panes and
+  /// processes don't come back.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "a box that stays, whose read answers", "a box forgotten during a read that answers",
+      "a box forgotten during a read that throws",
+    ])
+  func aBoxForgottenDuringThePlacementReadLeavesNothing(row: String) throws {
+    try withBoxSessions { service in
+      let box = try #require(service.queue.sync { service.entries["b1"]?.session })
+      let key = try #require(box.siteKey)
+      service.sites.add(key: key, config: try #require(service.config.hosts["boxes"]), destination: "tester@box")
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+
+      let sender = Result {
+        try Self.whileRunning(HostCLIClient(site: key, place: Self.place), pid: pid, in: service) {
+          try service.hostSender(key, me) { _ in
+            if row.contains("forgotten") { service.queue.sync { service.forgetBox(box) } }
+            if row.hasSuffix("throws") { throw APIError("no answer") }
+            return Service.Snapshot()
+          }
+        }
+      }
+
+      let kept = service.queue.sync { service.siteStates[key] != nil }
+      #expect(kept == !row.contains("forgotten"))
+      #expect((service.sites.site(key) != nil) == !row.contains("forgotten"))
+      if row.hasSuffix("throws") {
+        #expect(throws: (any Error).self) { try sender.get() }
+      } else {
+        #expect(try sender.get() == .unverified)
+      }
+    }
+  }
+
   static let place = "0123456789abcdef0123456789abcdef"
 
   /// A `cli` run's client on `site` that sbd already placed in m1.
