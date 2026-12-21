@@ -320,6 +320,7 @@ final class FakeGitHub {
         let repo = prs[id]!["repository"]?["nameWithOwner"]?.string ?? ""
         prs[id]!["headRepositoryOwner"] = ["login": .string(GitHub.ownerAndName(repo).owner)]
       }
+      if prs[id]!["isCrossRepository"] == nil { prs[id]!["isCrossRepository"] = false }
       // Nor do they hold the fields that the merge details query reads.
       for (key, value) in [
         "additions": 12, "deletions": 3, "changedFiles": 2, "reviewThreads": ["totalCount": 0, "nodes": []],

@@ -2736,7 +2736,8 @@ public final class Service {
       session, pr: entry.pr, sharedWith: entry.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: site)
     // A local branch that is already gone still has its remote branch checked.
-    if remoteBranch, let repo = checked.repo, let name = checked.branch?.name ?? session.branch {
+    let switched = check.folderGone ? lastReadMergedBranch(session, pr: checked.pr) : nil
+    if remoteBranch, let repo = checked.repo, let name = checked.branch?.name ?? switched ?? session.branch {
       check.remoteTarget = (repo, try trackedRemote(repo, name, at: site), name)
     }
     return check
@@ -3018,15 +3019,23 @@ public final class Service {
   }
 
   /// `checkBranchIsMerged` for a session whose folder is gone: the branch is the one that the worktree's `entry`
-  /// lists, else the session's own. A branch that is already gone leaves nothing to delete, so it returns nil.
+  /// lists, else the session's own. With no `entry`, as after `sb cleanup`, `lastReadMergedBranch` comes before the
+  /// session's own. A branch that is already gone leaves nothing to delete, so it returns nil.
   private func checkGoneBranchIsMerged(
     _ repo: String, _ entry: WorktreeEntry?, _ session: Session, pr: PullRequest?, at site: any SessionSite
   ) throws -> (name: String, tip: String)? {
-    guard let name = entry?.branch ?? session.branch, try branchExists(repo, name, at: site) else { return nil }
+    let switched = entry == nil ? lastReadMergedBranch(session, pr: pr) : entry?.branch
+    guard let name = switched ?? session.branch, try branchExists(repo, name, at: site) else { return nil }
     try requireOwnOrMerged(name, of: session, pr: pr)
     let branch = (name: name, tip: try gitOutput(repo, ["rev-parse", "refs/heads/\(name)"], at: site))
     try recheckBranch(repo, branch.name, pr: pr, ignoring: session.cwd, at: site)
     return branch
+  }
+
+  /// The branch that the poller last read from the session's folder, or nil unless it is the merged PR's head. It
+  /// runs off the state queue.
+  private func lastReadMergedBranch(_ session: Session, pr: PullRequest?) -> String? {
+    queue.sync { entries[session.id]?.branch }.flatMap { mergedPR(pr, of: $0)?.head }
   }
 
   /// The remote that the branch tracks, or origin.
@@ -3049,12 +3058,17 @@ public final class Service {
   private func deleteRemoteBranch(
     _ repo: String, _ remote: String, _ branch: String, pr: PullRequest, at site: any SessionSite
   ) throws -> Bool {
+    // `gitOutput` would quote `remote` in its error. `remote` can be a URL that holds a token.
+    let listed = try runGit(
+      repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
+    guard listed.status == 0 else {
+      throw APIError(
+        "git ls-remote can't read \(branch): \(listed.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
+    guard let tip = listed.stdout.split(whereSeparator: \.isWhitespace).first.map(String.init) else { return false }
     try requireNotBase(branch, of: pr)
     try requireRemoteIsPRRepo(repo, remote, pr: pr, at: site)
     try requireHeadInRepo(pr)
-    let listed = try gitOutput(
-      repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
-    guard let tip = listed.split(whereSeparator: \.isWhitespace).first.map(String.init) else { return false }
     guard tip == pr.headSha else {
       throw APIError(
         "\(remote)/\(branch) is at \(tip.prefix(8)), not the merged PR's head \(pr.headSha.prefix(8)). Keep the remote branch."
@@ -3080,7 +3094,7 @@ public final class Service {
   }
 
   /// Throws unless `branch`, which the session's worktree has checked out, is the session's own branch or the head
-  /// of its merged PR.
+  /// of its merged PR. `requireMergedPR` refuses the same branches. This error also names the session's own branch.
   private func requireOwnOrMerged(_ branch: String, of session: Session, pr: PullRequest?) throws {
     guard branch != session.branch, mergedPR(pr, of: branch) == nil else { return }
     throw APIError(
@@ -3098,13 +3112,13 @@ public final class Service {
   /// Throws unless the PR's head branch is known to be in the PR's own repo. The repo can have another branch with
   /// the name of a fork's head.
   private func requireHeadInRepo(_ pr: PullRequest) throws {
-    guard pr.headOwner?.lowercased() == GitHub.ownerAndName(pr.repo).owner.lowercased() else {
+    guard pr.crossRepo == false else {
       throw APIError("the head of #\(pr.number) isn't known to be in \(pr.repo). Keep the remote branch.")
     }
   }
 
   /// Throws unless every URL of `remote` in `repo`, before `insteadOf` rewrites it, names the repo of `pr`.
-  /// A branch on a contributor's fork is theirs to delete.
+  /// A branch on a contributor's fork is theirs to delete. The errors quote no URL, because a URL can hold a token.
   private func requireRemoteIsPRRepo(
     _ repo: String, _ remote: String, pr: PullRequest, at site: any SessionSite
   ) throws {
@@ -3114,24 +3128,19 @@ public final class Service {
       let r = try runGit(repo, ["config", "--get-all", "remote.\(remote).\(key)"], at: site)
       guard r.status == 0 || r.status == 1 else {
         throw APIError(
-          "git can't read the URL of \(remote): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+          "git can't read the URL of the branch's remote: \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
       }
       urls += r.stdout.split(separator: "\n").map(String.init)
     }
-    guard !urls.isEmpty else { throw APIError("\(remote) has no URL. Keep the remote branch.") }
-    if let url = urls.first(where: { !names($0, repoOf: pr) }) {
-      let named =
-        GitLab.project(remoteURL: url, extraHosts: config.gitlab.hostSet) ?? GitHub.repo(remoteURL: url) ?? url
+    guard !urls.isEmpty else {
+      throw APIError("the remote that the branch tracks has no configured URL. Keep the remote branch.")
+    }
+    for url in urls {
+      let found = ForgeRepo(remoteURL: url, gitlabHosts: config.gitlab.hostSet)
+      if let found, found.isRepo(of: pr) { continue }
+      let named = found.map { "\($0)" } ?? "a URL that names no GitHub or GitLab repo"
       throw APIError("\(remote) is \(named), not \(pr.repo), the repo of #\(pr.number). Keep the remote branch.")
     }
-  }
-
-  /// Whether the remote URL names the repo of `pr`, on the PR's forge.
-  private func names(_ url: String, repoOf pr: PullRequest) -> Bool {
-    if let gitlab = GitLab.remote(remoteURL: url, extraHosts: config.gitlab.hostSet) {
-      return pr.gitlabHost == gitlab.host && Dependencies.sameRepo(gitlab.project, pr.repo)
-    }
-    return pr.gitlabHost == nil && GitHub.repo(remoteURL: url).map { Dependencies.sameRepo($0, pr.repo) } == true
   }
 
   /// The PR, or throws unless it merged `branch` and `branch` is not a base branch.

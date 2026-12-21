@@ -22,6 +22,33 @@ public struct GitLabSettings: Codable, Equatable, Sendable {
   }
 }
 
+/// The repo that a remote URL names on GitHub or GitLab.
+public struct ForgeRepo: Equatable, Sendable, CustomStringConvertible {
+  /// Lowercased, or nil for GitHub.
+  public var gitlabHost: String?
+  /// owner/name, or the GitLab project path.
+  public var repo: String
+
+  /// nil for a URL on neither forge. `gitlabHosts` adds hosts as `GitLab.remote` takes them.
+  public init?(remoteURL: String, gitlabHosts: Set<String>) {
+    if let gitlab = GitLab.remote(remoteURL: remoteURL, extraHosts: gitlabHosts) {
+      gitlabHost = gitlab.host
+      repo = gitlab.project
+    } else if let github = GitHub.repo(remoteURL: remoteURL) {
+      repo = github
+    } else {
+      return nil
+    }
+  }
+
+  public var description: String { gitlabHost.map { "\($0)/\(repo)" } ?? repo }
+
+  /// Whether this is the repo of `pr`, on the PR's forge and host.
+  public func isRepo(of pr: PullRequest) -> Bool {
+    gitlabHost == pr.gitlabHost && Dependencies.sameRepo(repo, pr.repo)
+  }
+}
+
 /// A GitLab merge request, named by its page URL.
 public enum GitLab {
   public struct Ref: Equatable, Sendable {
@@ -209,8 +236,8 @@ public enum GitLab {
       mergeCommit: mr["merge_commit_sha"]?.string,
       reviewDecisionRead: review.read, author: mr["author"]?["username"]?.string)
     if mergeTrain { pr.mergeTrain = true }
-    if let source = mr["source_project_id"]?.int, source == mr["target_project_id"]?.int {
-      pr.headOwner = GitHub.ownerAndName(project).owner
+    if let source = mr["source_project_id"]?.int, let target = mr["target_project_id"]?.int {
+      pr.crossRepo = source != target
     }
     pr.mergeStatus = mr["detailed_merge_status"]?.string
     // A reply on the diff after the merge or close is not a review that the merge request got while open.

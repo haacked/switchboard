@@ -341,16 +341,35 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
   }
 
   /// Only a merge request whose source and target are the same project has its head in that project.
-  @Test func namesTheHeadOwnerOnlyWhenTheSourceIsTheTargetProject() {
-    func headOwner(target: JSON?) -> String? {
+  @Test func readsWhetherTheSourceIsAnotherProject() {
+    func crossRepo(target: JSON?) -> Bool? {
       var object = mr(iid: 2, state: "merged", source: 1).object ?? [:]
       object["target_project_id"] = target
       return GitLab.pullRequest(mr: .object(object), approvals: nil, host: "gitlab.com", project: "acme/widgets")?
-        .headOwner
+        .crossRepo
     }
-    #expect(headOwner(target: 1) == "acme")
-    #expect(headOwner(target: 7) == nil)
-    #expect(headOwner(target: nil) == nil)
+    #expect(crossRepo(target: 1) == false)
+    #expect(crossRepo(target: 7) == true)
+    #expect(crossRepo(target: nil) == nil)
+  }
+
+  @Test(arguments: [
+    ("git@gitlab.com:Acme/widgets.git", true, false),
+    ("https://gitlab.example.com/acme/widgets.git", false, false),
+    ("git@gitlab.com:acme/other.git", false, false),
+    ("git@github.com:acme/widgets.git", false, true),
+    ("https://token@git.example.com/acme/widgets.git", false, false),
+  ])
+  func matchesARemoteToTheRepoOfThePR(_ url: String, isMergeRequests: Bool, isPullRequests: Bool) throws {
+    let mergeRequest = try #require(
+      GitLab.pullRequest(
+        mr: mr(iid: 2, state: "merged", source: 1), approvals: nil, host: "gitlab.com", project: "acme/widgets"))
+    var pullRequest = mergeRequest
+    pullRequest.url = "https://github.com/acme/widgets/pull/2"
+    pullRequest.id = "PR_2"
+    let found = ForgeRepo(remoteURL: url, gitlabHosts: [])
+    #expect((found?.isRepo(of: mergeRequest) ?? false) == isMergeRequests)
+    #expect((found?.isRepo(of: pullRequest) ?? false) == isPullRequests)
   }
 
   private func mr(
