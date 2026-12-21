@@ -264,6 +264,45 @@ extension LoginFailureTests {
 }
 
 extension LoginFailureTests {
+  /// What the login item's summary tells the user to do, by the failed account and the session's send cards.
+  struct NextStepShape: CustomTestStringConvertible, Sendable {
+    var name: String
+    var account: String?
+    var sends = 0
+    var next: String
+    var testDescription: String { name }
+  }
+
+  static let continues = "Run /login in the session. Switchboard continues the turn once the login works again."
+  static let sendAMessage = "Run /login in the session, then send it a message to continue the turn."
+
+  @Suite struct NextStep {
+    @Test(arguments: [
+      NextStepShape(name: "a local account", account: failedFolder, next: continues),
+      NextStepShape(name: "a local account and a send card", account: failedFolder, sends: 1, next: continues),
+      NextStepShape(name: "a local account and two send cards", account: failedFolder, sends: 2, next: continues),
+      NextStepShape(name: "a host's account", account: Account.key(ofHost: "devbox"), next: sendAMessage),
+      NextStepShape(
+        name: "a host's account and a send card", account: Account.key(ofHost: "devbox"), sends: 1,
+        next: sendAMessage),
+      NextStepShape(name: "no account", account: nil, next: sendAMessage),
+    ])
+    func theSummaryPromisesOnlyWhatLoginResumeDoes(_ shape: NextStepShape) throws {
+      let sends = Array([TriageConversations.earlySend, sendPending()].prefix(shape.sends))
+      let f = facts(sends + failedTurn(stopFailure(4, account: shape.account)))
+      var input = LoginResumeInput(session: onAccount(otherFolder), facts: f, now: 1000)
+      input.live = 1
+      input.account = otherFolder
+
+      let v = Attention.evaluate(session(), f, now: 1000)
+
+      #expect(v.loginFailed)
+      #expect(try #require(v.summary).hasSuffix(shape.next), "\(v.summary ?? "")")
+      #expect(f.cards.count == shape.sends)
+      #expect((LoginResume.blocker(input) == nil) == (shape.next == continues))
+    }
+  }
+
   @Suite struct Acknowledging {
     @Test func anAckDoesNotDropAnExpiredLoginOutOfNeedsYou() throws {
       let s = onAccount(failedFolder)
@@ -422,6 +461,49 @@ extension LoginFailureTests {
         ])
 
       #expect(LoginResume.blocker(input(f, account: failedFolder)) == nil)
+    }
+
+    /// An open prompt of the session, and whether it holds back the continue.
+    struct OpenPrompt: CustomTestStringConvertible, Sendable {
+      var name: String
+      var cards: [Card] = []
+      var permission = false
+      var question = false
+      var holds: Bool
+      var testDescription: String { name }
+
+      static let all =
+        [
+          OpenPrompt(name: "none", holds: false),
+          OpenPrompt(name: "one send card", cards: [TriageConversations.card(.send)], holds: false),
+          OpenPrompt(
+            name: "two send cards", cards: [TriageConversations.card(.send), TriageConversations.card(.send)],
+            holds: false),
+          OpenPrompt(name: "an open permission", permission: true, holds: true),
+          OpenPrompt(name: "an open question", question: true, holds: true),
+        ]
+        + [Card.Kind.permission, .question, .trust, .mcp, .script].flatMap { kind in
+          [
+            OpenPrompt(name: "a \(kind) card", cards: [TriageConversations.card(kind)], holds: true),
+            OpenPrompt(
+              name: "a \(kind) card and a send card",
+              cards: [TriageConversations.card(.send), TriageConversations.card(kind)], holds: true),
+          ]
+        }
+    }
+
+    @Test(arguments: OpenPrompt.all, [true, false])
+    func onlyAPromptThatBlocksHoldsBackTheContinue(_ prompt: OpenPrompt, _ resumable: Bool) {
+      var f = facts(failedTurn(stopFailure(4, account: resumable ? failedFolder : Account.key(ofHost: "mini"))))
+      f.cards = prompt.cards
+      if prompt.permission { f.openPermission = ToolCall(tool: "Bash", summary: "ls", since: 5) }
+      if prompt.question { f.openQuestion = ToolCall(tool: "AskUserQuestion", summary: "Which fruit?", since: 5) }
+
+      let blocker = LoginResume.blocker(input(f))
+
+      #expect(f.turnFailure?.resumable == resumable)
+      #expect((blocker == nil) == (resumable && !prompt.holds), "\(blocker ?? "continues")")
+      if resumable, prompt.holds { #expect(blocker == "an open card") }
     }
 
     @Test func aSessionMarkedDoneIsHeldBack() {

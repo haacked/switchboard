@@ -26,6 +26,35 @@ func acceptOne(_ listener: Int32, within seconds: Int32 = 10) throws -> Int32 {
 }
 
 @Suite struct UnixSocketTests {
+  /// The app's terminal connection sends a request again only when sbd did not answer it, so `Client.call` tells a
+  /// refusal from an answer that never came.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (nil as String?, "SbdUnanswered"), (#"{"ok":false,"error":"no session x"}"# + "\n", "APIError"),
+      ("", "SbdUnreachable"),
+    ])
+  func aCallTellsARefusalFromNoAnswer(reply: String?, throwsType: String) throws {
+    try withListener { listener, path in
+      let answered = DispatchSemaphore(value: 0)
+      DispatchQueue.global().async {
+        defer { answered.signal() }
+        guard let reply, let server = try? acceptOne(listener) else { return }
+        // A reply that comes before the request makes the client's write fail.
+        var reader = UnixSocket.LineReader(fd: server)
+        _ = try? reader.next()
+        _ = try? UnixSocket.write(server, Data(reply.utf8))
+        close(server)
+      }
+      let client = Client(home: Home(path: (path as NSString).deletingLastPathComponent))
+
+      let thrown = #expect(throws: (any Error).self) { try client.call("ping", timeout: 0.3) }
+
+      #expect(thrown.map { "\(type(of: $0))" } == throwsType)
+      answered.wait()
+    }
+  }
+
   /// connect returns once the kernel queues the connection, so one thread can connect and then accept.
   @Test(.timeLimit(.minutes(1))) func peerPidOfAConnectionFromThisProcessIsThisProcess() throws {
     try withListener { listener, path in

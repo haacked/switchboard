@@ -29,10 +29,6 @@ extension Service {
   fileprivate func apply(_ events: [Event], to id: String) {
     queue.sync { for e in events { entries[id]!.facts.apply(e) } }
   }
-
-  fileprivate func shownItem(_ id: String) throws -> TriageItem {
-    try queue.sync { try #require(summary(id).triage) }
-  }
 }
 
 @Suite struct StaleReplyAskChoiceTests {

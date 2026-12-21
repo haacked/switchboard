@@ -216,7 +216,7 @@ extension CodexRollout {
       if end == nil { end = start + UInt64(data.count) + 1 }
       if newest == nil { newest = line.t }
       if turnEnd == nil, Self.endsTurn(line) { turnEnd = TurnEnd(start: start, t: line.t) }
-      if !replied, let reply = Self.reply(line), !reply.isEmpty {
+      if !replied, let reply = Self.reply(line), !reply.isBlank {
         tail.lastReply = reply
         tail.hasReplies = true
         replied = true

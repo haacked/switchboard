@@ -76,35 +76,39 @@ struct QuoteCopyViewCase: CustomTestStringConvertible, Sendable {
   }
 
   @Test func aQuoteCopyButtonIsLabeledCopyQuote() {
-    let hosted = HostedView(DraftCopyButton.quote("x"))
+    let hosted = HostedView(DraftCopyButton.quote([.paragraph("x")], alert: nil))
 
     #expect(hosted.elements.filter { $0.role == "AXButton" }.map(\.label) == ["Copy quote"])
   }
 
   // MARK: - first-line layout
 
-  @Test func theFirstLineCopiesTheWholeOpeningQuote() {
-    #expect(MarkdownView.firstQuoteSource("> a\n> b\n\nrest") == "a\nb")
-  }
+  /// The first line's button copies the whole opening quote, as the parser reads it in the whole summary.
+  @Test(arguments: [
+    ("> a\n> b\n\nrest", "a\nb"),
+    (
+      "> Could someone from feature flags review [#146157](https://x.example) `flags`?\n> Thanks.",
+      "Could someone from feature flags review #146157 (https://x.example) flags?\nThanks."
+    ),
+    (">\u{301}a", "\u{301}a"),
+    ("\u{FEFF}> a\n> b", "a\nb"),
+    ("> [!NOTE]\n> look", "Note\nlook"),
+    ("> [!NOTE]", "[!NOTE]"),
+    ("> look", "look"),
+    ("> [!NOTE]\n> foo\n===", "Note\nfoo\n==="),
+    ("  > \t**x**", "**x**"),
+    ("> Read [guide].\n\n[guide]: https://example.org/path", "Read guide (https://example.org/path)."),
+    ("> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot", "Note\nsee this[1]"),
+    ("> mermaid\n> this has **bold**", "mermaid\nthis has bold"),
+  ])
+  func theFirstLineCopiesTheOpeningQuoteAsTheParserReadsIt(_ summary: String, _ expected: String) throws {
+    let quote = try #require(MarkdownView.firstQuote(summary))
 
-  @Test func theFirstLineCopiesTheTaskExampleQuoteWithoutItsMarkers() {
-    let summary = "> Could someone from feature flags review [#146157](https://x.example) `flags`?\n> Thanks."
-
-    #expect(
-      MarkdownView.firstQuoteSource(summary)
-        == "Could someone from feature flags review [#146157](https://x.example) `flags`?\nThanks.")
-  }
-
-  @Test func theFirstLineCopiesAQuoteWithACombiningMarkAfterItsMarker() {
-    #expect(MarkdownView.firstQuoteSource(">\u{301}a") == "\u{301}a")
-  }
-
-  @Test func theFirstLineCopiesAQuoteAfterAByteOrderMark() {
-    #expect(MarkdownView.firstQuoteSource("\u{FEFF}> a\n> b") == "a\nb")
+    #expect(MarkdownCopy.plainText(.quote(quote.blocks, alert: quote.alert)) == expected)
   }
 
   @Test(arguments: ["text\n\n> q", "- > q", "", "Just a paragraph."])
   func theFirstLineHasNoQuoteToCopyWhenAnotherBlockOpensTheText(_ summary: String) {
-    #expect(MarkdownView.firstQuoteSource(summary) == nil)
+    #expect(MarkdownView.firstQuote(summary) == nil)
   }
 }

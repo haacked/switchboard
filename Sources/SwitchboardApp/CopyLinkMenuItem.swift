@@ -7,7 +7,7 @@ struct CopyLinkMenuItem: View {
   let session: SessionSummary?
 
   static func copy(_ session: SessionSummary, to pasteboard: NSPasteboard = .general) {
-    DraftCopy.copy(SessionLink.markdown(name: session.name, id: session.id), to: pasteboard)
+    DraftCopy.copyPlain(SessionLink.markdown(name: session.name, id: session.id), to: pasteboard)
   }
 
   var body: some View {

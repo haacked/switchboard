@@ -107,9 +107,14 @@ extension Service {
   /// The digest that a Manager conversation or the operator gets when its
   /// conversation starts, which a SessionStart with `source` startup reports.
   /// It is nil for every other kind and source. It leaves out every Manager
-  /// conversation and the operator.
+  /// conversation and the operator. The Operator chat gets its own digest, and gets it after the user's `/clear` in
+  /// the pane too, because each of its conversations starts from the digest.
   func startDigest(_ id: String, source: String?) -> String? {
-    guard let session = entries[id]?.session, session.kind.runsInManagerFolder, source == "startup" else { return nil }
+    guard let session = entries[id]?.session, session.kind.runsInManagerFolder else { return nil }
+    if session.kind == .operatorChat, source == "startup" || source == "clear" {
+      return operatorChatStartDigest(id, session)
+    }
+    guard source == "startup" else { return nil }
     let all = summaries(for: RequestOrigin(site: session.siteKey)).filter {
       $0.id != id && !$0.kind.runsInManagerFolder
     }

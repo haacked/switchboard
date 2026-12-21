@@ -22,9 +22,15 @@ public enum Caller: Sendable {
   /// A client on sbd's socket, with the pid and the audit token that the kernel recorded at connect. Each is nil when
   /// sbd couldn't read it.
   case client(pid: Int?, auditToken: audit_token_t? = nil)
+  /// The phone page, for the enrolled device that signed the request. Only sbd's web handler builds it, after it
+  /// verifies the device's passkey assertion. The handler sets `chosen` to false. `triageRequest` sets it to true for
+  /// the `send` or `answer` that it makes from the page's `choose`. No socket client can produce this case.
+  case web(device: String, chosen: Bool = false)
 
   /// The client's pid, or nil for `.inProcess` or a pid that sbd couldn't read.
   var pid: Int? { if case .client(let pid, _) = self { pid } else { nil } }
+
+  var isWeb: Bool { if case .web = self { true } else { false } }
 
   /// The client's pid and each of its parents, read live, or nil for `.inProcess`. A client
   /// whose pid sbd can't read throws, because sbd then can't show that the client runs

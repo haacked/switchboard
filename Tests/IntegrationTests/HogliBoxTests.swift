@@ -427,6 +427,7 @@ private let notRunning = [
     for id in [a.id, b.id] {
       let summary = try sbd.waitFor(id, "Needs you after the start gave up") { $0.state == .needsYou }
       #expect(summary.reason == gaveUpReason)
+      #expect(summary.preparing == nil)
       let failed = try #require(try boxEvents(sbd, id, state: "failed").last)
       #expect(failed.data["error"]?.string?.contains(Instance.capacityLine) == true, "\(failed.data.text)")
       #expect(failed.data["retry_at"] == nil)
@@ -510,6 +511,9 @@ private let notRunning = [
 
     #expect(opened.status == 0, "\(opened.stderr)")
     #expect(held.claudePid == nil)
+    // The app shows a spinner while `preparing` is true, and asks for the terminals again when the link connects.
+    #expect(held.preparing == true)
+    #expect(try sbd.get(s.id).preparing == nil)
     #expect(launchedWhileHeld == 1)
     let args = sbd.boxStubArgs()
     #expect(args.count == 2, "\(args)")

@@ -138,14 +138,14 @@ extension Service {
   /// The id of the session of `kind`, or nil when none exists. When the store holds more than one, it is the oldest.
   /// sbd logs the others, unless `quiet`, and leaves them as they are.
   func keptSessionID(_ kind: SessionKind, quiet: Bool = false) -> String? {
-    let found = entries.values.map(\.session).filter { $0.kind == kind }
-      .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+    let found = entries.values.compactMap { $0.session.kind == kind ? ($0.session.created, $0.session.id) : nil }
+      .sorted(by: <).map(\.1)
     guard let oldest = found.first else { return nil }
     if found.count > 1, !quiet {
-      let others = found.dropFirst().map(\.id).joined(separator: ", ")
-      logLine("found more than one \(kind.rawValue). Using \(oldest.id), the oldest, and leaving \(others)")
+      let others = found.dropFirst().joined(separator: ", ")
+      logLine("found more than one \(kind.rawValue). Using \(oldest), the oldest, and leaving \(others)")
     }
-    return oldest.id
+    return oldest
   }
 
   func operatorID(quiet: Bool = false) -> String? { keptSessionID(.operator, quiet: quiet) }

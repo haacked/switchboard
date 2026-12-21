@@ -1,3 +1,4 @@
+import Foundation
 import SwitchboardCore
 
 extension BoardModel {
@@ -15,9 +16,7 @@ extension BoardModel {
 
   func managerStatus(for conversation: SessionSummary) -> ManagerStatus {
     let work = workBoard
-    let cutoff = chatLogs[conversation.id]?.last {
-      $0.role == .user && !$0.isNotice && $0.commandOutput == nil && $0.t != nil
-    }?.t
+    let cutoff = chatLogs[conversation.id]?.last { $0.isUserWritten && $0.t != nil }?.t
     return ManagerStatus(
       needsYou: needsUser.count,
       readyToMerge: work.count(where: { $0.state == .readyToMerge }),
@@ -27,6 +26,23 @@ extension BoardModel {
         listedBoard.filter { $0.parent == conversation.id && $0.since > cutoff }
           .sorted { ($0.since, $0.id) > ($1.since, $1.id) }
       })
+  }
+
+  /// The texts whose Mermaid diagrams the session's Diagram button lists, newest first: the last reply, then each of
+  /// Claude's messages in a Manager conversation's chat log once it has loaded. A diagram stays in the list after a
+  /// later reply that has none. Every other kind of session lists only its last reply.
+  ///
+  /// The app reads the reply and the log at different times, so the log can hold a message that is newer than the
+  /// reply. A reply that the log holds therefore keeps its place in the log. The Stop hook's reply keeps the
+  /// whitespace around it and the log's text has none, so the comparison trims both. Leading whitespace can change
+  /// how Markdown reads a fence, so the reply's own text stands in the log's place.
+  func diagramTexts(for session: SessionSummary) -> [String] {
+    let reply = reply(for: session) ?? ""
+    guard session.kind == .manager, let log = chatLogs[session.id] else { return [reply] }
+    func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let key = trimmed(reply)
+    let logged = log.reversed().filter { $0.role == .assistant }.map { trimmed($0.text) == key ? reply : $0.text }
+    return logged.contains(reply) ? logged : [reply] + logged
   }
 
   /// Ends the conversation. With `new`, it opens a new one in its place and selects it. Without it, the

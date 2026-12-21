@@ -193,6 +193,8 @@ private let regions: [(String?, String, [String])] = [
 
     #expect(whileCreating == 0)
     #expect(held.claudePid == nil)
+    #expect(held.preparing == true)
+    #expect(replied.preparing == nil)
     #expect(held.reason == startingReason, "\(held.reason)")
     #expect(held.state == .working, "\(held.state)")
     #expect(screen.status != 0, "\(text(screen))")

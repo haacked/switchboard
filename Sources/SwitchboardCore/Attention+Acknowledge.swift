@@ -51,7 +51,7 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
     guard let kinds = verdict.holdKinds, verdict.source != .reply, Triage.replyAsks(facts, verdict) else {
       return verdict.holdKinds
     }
-    return kinds + [Attention.classify(facts.lastReply ?? "").holdKind]
+    return kinds + [Attention.classify(facts.askReply ?? "").holdKind]
   }
 
   /// Whether the user saw this verdict. When both sides have hold kinds, the state and the head must match, and the
@@ -78,7 +78,7 @@ struct OpenPrompts {
 
 extension SessionFacts {
   /// Whether a card, a permission prompt, or a question waits on the user.
-  var promptOpen: Bool { !cards.isEmpty || openPermission != nil || openQuestion != nil }
+  public var promptOpen: Bool { !cards.isEmpty || openPermission != nil || openQuestion != nil }
 
   var openPrompts: OpenPrompts {
     OpenPrompts(cards: Set(cards.map(\.id)), permission: openPermission, question: openQuestion)

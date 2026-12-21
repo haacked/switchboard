@@ -60,6 +60,17 @@ public final class Service {
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
     var hasMessageOnItsWay: Bool { !pending.isEmpty || inFlight != nil }
+    /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
+    /// drops it.
+    var clearRequest: ConversationMark?
+    /// Whether the store refused the session's latest prompt, so the log does not hold the start of its turn. A
+    /// restart of sbd drops it.
+    var promptUnstored = false
+    /// The session's conversation now.
+    var conversationMark: ConversationMark {
+      ConversationMark(
+        conversation: session.claudeSessionId, started: facts.conversationStarted, turns: facts.turnsSinceReset)
+    }
     /// The text of the last message that a draft in claude's prompt box
     /// held. The log names each held message once.
     var heldText: String?
@@ -140,8 +151,8 @@ public final class Service {
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
   /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way
   /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. The queue of
-  /// a stopped claude in a session that is not paused does not count. A send launches that claude, and the
-  /// launch takes the queued messages in order before the new one. A claude that exits before its
+  /// a stopped claude in a session that is neither paused nor reclaimed does not count. A send launches that
+  /// claude, and the launch takes the queued messages in order before the new one. A claude that exits before its
   /// SessionStart leaves its queue for that next launch. A start that waits behind the live cap does count,
   /// because a send then only adds to the queue that the start delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
@@ -150,16 +161,16 @@ public final class Service {
       if starting || now - sent < Service.inFlightMs { return true }
     }
     guard !e.pending.isEmpty else { return false }
-    return e.queuedSince != nil || Pause.blocker(e.session) != nil || claudeState(e.session.id) != .stopped
+    return e.queuedSince != nil || e.session.startHold != nil || claudeState(e.session.id) != .stopped
   }
 
   /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
-  /// resume, and a start that the live cap queued waits for its slot.
+  /// resume, a reclaimed session's wait for the restore, and a start that the live cap queued waits for its slot.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard Pause.blocker(e.session) == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -167,8 +178,33 @@ public final class Service {
     return e.resumeLaunch ?? .pending
   }
 
+  /// Launches the stopped claude of the session `id` when `relaunchTrigger` names a trigger. The tick calls it and
+  /// answers no request, whatever trigger the launch has. So a fresh conversation that the user asked for and the
+  /// store can't keep is dropped before the launch, which would otherwise throw for a user's trigger on every tick.
+  /// It runs on the state queue.
+  func relaunchIfDue(_ id: String, now: Int64) {
+    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
+    applyRequestedResetOrDrop(id)
+    try? launch(id, prompt: nil, trigger: trigger)
+  }
+
   /// How long a message counts as in flight without its UserPromptSubmit.
   static let inFlightMs: Int64 = 10_000
+
+  /// A session's conversation at one moment: its Claude session id, when sbd last saw it start fresh, and its turns
+  /// since.
+  struct ConversationMark: Equatable {
+    var conversation: String
+    var started: Int64?
+    var turns: Int
+
+    /// Whether `later` is this conversation with no turn started since. A `/clear` or a `/resume` in the pane gives
+    /// another conversation.
+    func stillHolds(at later: ConversationMark) -> Bool {
+      conversation == later.conversation && started == later.started && later.turns <= turns
+    }
+  }
+
   /// A message that sbd pasted or launched claude with, which claude has not confirmed.
   struct InFlight: Equatable {
     /// When sbd started the paste or the launch. A paste's callback finds its own message by it.
@@ -216,6 +252,16 @@ public final class Service {
   let scheduleRunQueue = DispatchQueue(label: "sbd.schedule-run", attributes: .concurrent)
   /// Each headless or script run in flight, keyed by the schedule's id. Only the state queue reads and writes it.
   var runsInFlight: [String: RunInFlight] = [:]
+  /// The ids of the reclaimed sessions whose restore runs. Only the state queue reads and writes it.
+  var restoresInFlight: Set<String> = []
+  /// The reclaimed sessions whose restore waits for a slot, oldest first. Only the state queue reads and writes it.
+  var restoreQueue: [String] = []
+  /// The sessions whose restore in flight sbd cancels. The lock guards it, because each restore reads it on
+  /// `scheduleRunQueue`.
+  let cancelledRestores = OSAllocatedUnfairLock(initialState: Set<String>())
+  /// The sessions whose restore ran when sbd last exited and whose processes sbd still stops. Only the state queue
+  /// reads and writes it.
+  var orphanedRestores: Set<String> = []
   /// The schedules whose run in flight sbd cancels. The lock guards it, because each run reads it on
   /// `scheduleRunQueue`.
   let cancelledRuns = OSAllocatedUnfairLock(initialState: Set<String>())
@@ -397,6 +443,7 @@ public final class Service {
   /// The open issues from `issueSettings.sources`, as issues.json holds them.
   var issueCache = IssueCache()
   let references = ReferenceFetches()
+  let userStatsReads = UserStatsReads()
   var quota: any QuotaBudget = UnlimitedBudget()
   var groups: [String: SessionGroup] = [:]
   var plans: [String: PlanDocument] = [:]
@@ -488,6 +535,7 @@ public final class Service {
       entries[session.id] = e
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
+    try store.backfillSessionStarts(entries.values.map(\.session))
     resumeBoxSessions()
     for r in try store.removedSessions() { removedNames[r.id] = r.name }
     for s in try store.claudeSessions() { remembered[s.id] = s }
@@ -533,6 +581,7 @@ public final class Service {
       }
       superviseSites(now: nowMs())
       purgeUnnamedTrash()
+      recoverReclaims()
       resumeRemovals()
       loadSbdMerges()
       resumeActions()
@@ -545,7 +594,7 @@ public final class Service {
   static let actsOnProcesses: Set<String> = [
     "send", "send-group", "stop", "pause", "resume", "open", "terminals", "shell", "resolve-wait", "answer",
     "account-move",
-    "dependency-resolved", "live-next",
+    "dependency-resolved", "live-next", "operator-clear",
   ]
   static let launches: Set<String> = [
     "send", "resume", "open", "resolve-wait", "answer", "dependency-resolved", "live-next",
@@ -642,6 +691,8 @@ public final class Service {
       return .success(try managerEnd(request.args, caller: caller))
     case "cleanup":
       return .success(try cleanup(request.args, caller: caller))
+    case "reclaim":
+      return .success(try reclaimRequest(request.args))
     case "rm-done":
       return .success(try removeDone(request.args, caller: caller))
     case "rm-plan":
@@ -760,6 +811,9 @@ public final class Service {
       return .success(
         try JSON(encoding: github?.sources(recheck: request.args["recheck"]?.bool ?? false) ?? PRSources(providers: []))
       )
+    case "stats":
+      // The GitHub counts wait on GitHub, so the request runs off the state queue.
+      return .success(try JSON(encoding: userStats(request.args)))
     case "ref-details":
       // A fetch waits on GitHub, so it runs off the state queue.
       return .success(try JSON(encoding: referenceDetails(request.args)))
@@ -911,13 +965,13 @@ public final class Service {
     case "get":
       return try JSON(encoding: summary(try lookup(args), for: origin))
     case "terminals":
-      return try JSON(encoding: terminals(try lookup(args)))
+      return try JSON(encoding: terminals(try lookup(args), for: origin, launches: args["launch"]?.bool != false))
     case "shell":
       return try shellRequest(args, origin: origin)
     case "open":
       let id = try lookup(args)
       try openSession(id)
-      if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id)) }
+      if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id, for: origin)) }
       return try JSON(encoding: summary(id, for: origin))
     case "send":
       return try sendRequest(args, by: Service.author(args))
@@ -976,10 +1030,18 @@ public final class Service {
       return try operatorReport(args)
     case "operator-reports":
       return try operatorReports(args)
+    case "operator-clear":
+      return try operatorClear(args)
+    case "operator-tasks":
+      return try operatorTasks(args)
+    case "finish-task":
+      return try finishTask(args)
     case "manager-pin":
       return try managerPin(args)
     case "manager-hint":
       return try managerHint(args)
+    case "profile":
+      return try profileRequest(args)
     case "manager-model":
       if args["model"] != nil {
         try requireUser(
@@ -1007,6 +1069,8 @@ public final class Service {
       return try onOffRequest(
         args, "openShell", \.openShellByDefault, refusal: "open shell is on or off", on: "new sessions open a shell",
         off: "new sessions open without a shell")
+    case "restore":
+      return try restoreRequest(args)
     case "auto-remove":
       if args["days"] != nil {
         try requireUser(args, "only you can change when Done sessions are removed, from the Switchboard app")
@@ -1078,8 +1142,11 @@ public final class Service {
     case "live":
       return try liveRequest(args)
     case "live-next":
+      let id = try lookup(args)
+      // `openSession` only shows a session that a reclaim holds. Start Now asks for claude, so it gets the refusal.
+      if entries[id]?.session.reclaim != nil, claudeState(id) == .stopped { _ = try requireStartable(id) }
       // A session that started after the user asked, such as on a second click, is already where it should be.
-      try openSession(try lookup(args))
+      try openSession(id)
       return try liveRequest(.object([:]))
     case "group-show":
       return try JSON(encoding: groupShow(args, origin: origin))
@@ -1227,6 +1294,7 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
+      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -1248,6 +1316,9 @@ public final class Service {
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
+      if kind == "Stop", !event.fromSubagent, session.kind == .operatorChat {
+        endTaskAfterTurn(id, promptID: event.data["prompt_id"]?.string)
+      }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
     default:
@@ -1585,6 +1656,9 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
+      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
+        return refusal.description
+      }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }
@@ -1746,6 +1820,7 @@ public final class Service {
         try makeCodex(&session, model: args.model)
       }
     }
+    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     entries[id] = Entry(session: session)
     try store.save(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
@@ -1814,8 +1889,12 @@ public final class Service {
 
   /// The two panes' tmux targets. It starts a missing Claude pane, and a
   /// missing shell pane unless the shell is closed. It closes a shell pane
-  /// whose shell exited. It leaves a dead Claude pane dead.
-  private func terminals(_ id: String) throws -> Terminals {
+  /// whose shell exited. It leaves a dead Claude pane dead. Only a request from this Mac gets the route through the
+  /// link's master, whose paths are this Mac's.
+  ///
+  /// Without `launches`, a missing Claude pane starts no claude. The app reads the terminals on its own after a
+  /// host's link connects again, and a claude that the user stopped stays stopped.
+  private func terminals(_ id: String, for origin: RequestOrigin, launches: Bool = true) throws -> Terminals {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try requireRead(id)
     try requireFolder(session)
@@ -1823,26 +1902,33 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
     if paneRow(id, .claude) == nil {
-      if let pause = session.pause {
-        // A pane whose command exits at once shows the pause, and a keystroke in it starts nothing.
+      if let message = Service.heldPaneMessage(session) ?? (launches ? nil : Service.stoppedPaneMessage) {
+        // A pane whose command exits at once shows the message, so a terminal can attach to it. A keystroke in a
+        // paused or reclaimed session's pane starts nothing. Showing a reclaimed session starts no restore, which can
+        // take minutes.
         try site(for: session).terminals().create(
-          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true",
-          deadMessage: Service.pausedPaneMessage(pause))
+          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
       } else {
         try launch(id, prompt: nil, trigger: .open)
       }
     }
     let terminals = try site(for: session).terminals()
+    var route: SSHRoute?
+    if origin == .mac, let key = session.siteKey {
+      route = sites.link(key)?.route
+      guard route != nil else { throw HostUnread(hostName: key.host, why: "its link dropped") }
+    }
     return Terminals(
-      tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host)
+      tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host,
+      route: route)
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
   /// sessions, so each kind that `Manager.systemPrompt(for:)` names gets its own prompt instead. A work session in a
-  /// group also gets the group's block.
+  /// group also gets the group's block. Every session gets the user's profile last.
   func appendedSystemPrompt(for session: Session) -> String? {
     let text = Manager.systemPrompt(for: session.kind) ?? config.triage.systemPrompt(for: session.runningAgent)
-    let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session)].compactMap { $0 }
+    let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session), profile.promptBlock].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
   }
 
@@ -1877,6 +1963,7 @@ public final class Service {
       moveToGroupAccount(id)
       trustOwnFolder(id)
     }
+    applyRequestedResetOrDrop(id)
     var session = entries[id]!.session
     let adapter = self.adapter(for: session)
     let resume = try hasTranscript(session)
@@ -1924,7 +2011,14 @@ public final class Service {
         name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
     }
     markStarting(name)
-    if !session.started { try update(id) { $0.started = true } }
+    if !session.started {
+      try update(id) { $0.started = true }
+      do {
+        try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
+      } catch {
+        logLine("can't record the start of \(id): \(error)")
+      }
+    }
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
@@ -2075,8 +2169,8 @@ public final class Service {
     if author == .you { recordSendActivity(id, typed, via: Self.sendVia(args["via"]?.string), delivery) }
     if let request { record(id, InboxRequest.event, try JSON(encoding: request)) }
     var reply: [String: JSON] = ["delivery": .string(delivery.rawValue)]
-    if let session = entries[id]?.session, let pause = session.pause {
-      reply["held"] = .string(pause.line)
+    if let session = entries[id]?.session, let held = session.pause?.line ?? session.startHold {
+      reply["held"] = .string(held)
       reply["name"] = .string(session.name)
     }
     return .object(reply)
@@ -2094,7 +2188,8 @@ public final class Service {
   /// checks that the log still holds the `sent` event. It throws, and pastes
   /// nothing, when the store can't keep the `sent` event.
   /// `from` is the session that sent the message, which the `sent` event records.
-  /// A paused session holds every message in its queue, with no launch and no paste, until the resume.
+  /// A paused or reclaimed session holds every message in its queue, with no launch and no paste. A reclaimed
+  /// session that isn't paused starts its restore, and the restore's end starts claude.
   /// `runHere` lets the message's work skill run in a manager-kind session, from the moment claude gets it.
   /// `extra` adds fields to the `sent` event.
   func deliver(
@@ -2106,9 +2201,11 @@ public final class Service {
     if let refusal = removalRefusal(id) { throw refusal }
     var extra = extra
     if runHere { extra["runHere"] = true }
-    if Pause.blocker(e.session) != nil {
+    if e.session.startHold != nil {
       let sent = try recordSent(id, text, .queued, by: by, from: from, extra: extra.merging(["held": true]) { $1 })
       entries[id]?.pending.append(QueuedMessage(text: text, sent: sent))
+      // A reclaimed session that isn't paused restores its files. The restore's end starts claude.
+      if e.session.pause == nil { holdForRestore(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
     // The launch below replaces a dead pane whose prompt claude never read, so that prompt goes first.
@@ -2122,7 +2219,7 @@ public final class Service {
     {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
       _ = try requireStartable(id)
-      let sent = try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
+      let sent = try recordLaunchSent(id, text, by: by, from: from, extra: extra, trigger: trigger)
       try startClaude(id, prompt: text, sent: sent, trigger: trigger)
       if runHere { armSkillBypass(id, text) }
       return SentMessage(delivery: .resumed, sent: sent)
@@ -2138,6 +2235,18 @@ public final class Service {
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
       return SentMessage(delivery: .queued, sent: sent)
     }
+  }
+
+  /// Stores the `sent` event of a message that launches claude with it. A pending clear takes effect first, because
+  /// `resumeMark` names the conversation that the prompt goes to. When the store can't keep the fresh conversation, a
+  /// message of the user's own request throws and stores no event. A message that sbd sends on its own answers no
+  /// request, so it drops the clear and goes to the current conversation. It runs on the state queue.
+  func recordLaunchSent(
+    _ id: String, _ text: String, by: MessageAuthor, from: String?, extra: [String: JSON] = [:],
+    trigger: LaunchTrigger
+  ) throws -> Event {
+    if trigger.userCaused { try applyRequestedResetBeforeLaunch(id) } else { applyRequestedResetOrDrop(id) }
+    return try recordSent(id, text, .resumed, by: by, from: from, extra: extra.merging(resumeMark(id)) { $1 })
   }
 
   /// The conversation and the transcript's size before a launch with a prompt. `chat-log` uses them to find a loop
@@ -2660,6 +2769,7 @@ public final class Service {
       install(fresh, of: session)
       if whileIdle, let e = entries[session.id], turnRuns(e) { throw TurnRunsError(name: session.name) }
       try scope.require()
+      if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
       // A run sbd started is below no pane, so no pane stop reaches it.
       cancelRuns(of: session.id)
       if worktree { return try beginPaneStop(session.id, ancestry: ancestry, command: Self.removalCommand) }
@@ -3089,7 +3199,7 @@ public final class Service {
   /// Throws when a tracked file in `folder` has git's assume-unchanged or
   /// skip-worktree flag, because `git status` doesn't list a change to such a
   /// file. The error names `cwd`.
-  private func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
+  func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
     let listed = try gitOutput(folder, ["ls-files", "-v", "-z"], at: site)
     let hidden = listed.split(separator: "\0").filter { $0.first.map { $0.isLowercase || $0 == "S" } ?? false }
       .map { String($0.dropFirst(2)) }
@@ -3106,11 +3216,14 @@ public final class Service {
   /// ignored path without what is inside it, and `-z` leaves names unquoted.
   /// A rename or copy entry is followed by its source path, which has no
   /// status of its own.
-  private func readStatus(
+  func readStatus(
     _ cwd: String, listingIgnored: Bool, at site: any SessionSite
   ) throws -> (changed: Int, ignored: [String]) {
     // The flag keeps status from taking the index lock while claude commits.
-    let args = ["--no-optional-locks", "status", "--porcelain", "-z"] + (listingIgnored ? ["--ignored=matching"] : [])
+    // git refuses `--ignored=matching` when the user's `status.showUntrackedFiles` is `no`, so the flag names the mode.
+    let args =
+      ["--no-optional-locks", "status", "--porcelain", "-z"]
+      + (listingIgnored ? ["--ignored=matching", "--untracked-files=normal"] : [])
     var fields = try gitOutput(cwd, args, at: site).split(separator: "\0").makeIterator()
     var changed = 0
     var ignored: [String] = []
@@ -3249,14 +3362,52 @@ public final class Service {
   /// own process group, as a background Bash job does. An agent's own helper is no job.
   func backgroundJobs(_ pid: Int, in processes: ProcessTable) -> Int {
     processes.children(of: pid).filter { kid in
-      kid.pgid == kid.pid
-        && !Self.agentHelpers.contains { Self.runs(processes.command(of: kid.pid) ?? "", program: $0) }
+      kid.pgid == kid.pid && !Self.isAgentHelper(processes.command(of: kid.pid) ?? "")
     }.count
   }
 
-  /// The programs that an agent starts in their own process groups for its whole life. Codex runs
-  /// codex-code-mode-host.
-  static let agentHelpers = ["codex-code-mode-host"]
+  /// Whether the command is a helper that an agent starts in its own process group for its whole life. Codex runs
+  /// codex-code-mode-host. Claude Code has `sh` run `git fsmonitor--daemon run` under `claudeWatchdog`. The words
+  /// after the watchdog must be a program named git, then only options that Claude Code passes to git, then
+  /// `fsmonitor--daemon run`. A command joins its arguments with spaces. A word that the rule cannot place therefore
+  /// makes the command a job, because it could be another git command's argument. A command with a byte outside
+  /// ASCII is a job too, because Swift joins a combining mark to the space or `=` before it, which git reads alone.
+  static func isAgentHelper(_ command: String) -> Bool {
+    if runs(command, program: "codex-code-mode-host") { return true }
+    guard command.utf8.allSatisfy({ $0 < 0x80 }) else { return false }
+    let head = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+    guard head.count == 3, (head[0] as NSString).lastPathComponent == "sh", head[1] == "-c",
+      head[2].hasPrefix(claudeWatchdog)
+    else { return false }
+    let words = head[2].dropFirst(claudeWatchdog.count).split(separator: " ", omittingEmptySubsequences: false)
+    guard let program = words.first, (program as NSString).lastPathComponent == "git",
+      words.count >= 3, words.suffix(2) == ["fsmonitor--daemon", "run"]
+    else { return false }
+    var options = words.dropFirst().dropLast(2)
+    while let option = options.popFirst() {
+      if option == "--literal-pathspecs" { continue }
+      guard option == "-c" else { return false }
+      if options.starts(with: claudeAlternateRefsCommand) {
+        options = options.dropFirst(claudeAlternateRefsCommand.count)
+      } else {
+        // Git rejects an option whose name, the text before the first `=`, is empty.
+        guard let pair = options.popFirst(), let equals = pair.firstIndex(of: "="), equals != pair.startIndex
+        else { return false }
+      }
+    }
+    return true
+  }
+
+  /// The `sh -c` script that Claude Code wraps around its git fsmonitor daemon, and the `sh` that names the script.
+  /// The script ends the daemon's process group when claude closes the script's stdin. The daemon therefore lives as
+  /// long as claude.
+  static let claudeWatchdog =
+    #"exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh "#
+
+  /// The one `-c` value with spaces that Claude Code passes to git, as the words of the command.
+  static let claudeAlternateRefsCommand =
+    #"core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f"#
+    .split(separator: " ")
 
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
@@ -3322,9 +3473,7 @@ public final class Service {
           if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
           // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
           entries[id]?.startedFromQueue = false
-          if let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) {
-            try? launch(id, prompt: nil, trigger: trigger)
-          }
+          relaunchIfDue(id, now: now)
         case .starting:
           entries[id]?.unreportedSince = nil
         case .unknown:
@@ -3347,6 +3496,7 @@ public final class Service {
       }
       armTopupMerges()
       rotateOperatorIfDue(now: now)
+      clearOperatorChatIfDue(now: now)
       deferDueQuestions(now: now)
       expireGroupMessages(now: now)
       expireScriptProposals(now: now)
@@ -3462,6 +3612,7 @@ public final class Service {
     let shown = Triage.itemAndDecisions(facts, verdict, kind: s.kind)
     out.triage = shown.item
     out.decisions = shown.decisions
+    if shown.claudeBlocked { out.claudeBlocked = true }
     if out.triage != nil {
       let details = Triage.details(for: out)
       out.triage?.details = details
@@ -3516,9 +3667,11 @@ public final class Service {
       out.host = key.host
       out.link = sites.link(key)?.status.state
       out.box = s.box?.workspace
+      if preparesHost(of: id) { out.preparing = true }
     }
     out.shellClosed = s.shellClosed
     out.removal = s.removal
+    out.reclaim = s.reclaim
     // A follow-up has been Not started since it was added, which for an
     // imported one is the date of its line.
     if verdict.state == .notStarted { out.since = s.created }
