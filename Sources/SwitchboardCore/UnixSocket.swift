@@ -5,10 +5,11 @@ public enum UnixSocket {
   public static func connect(path: String, timeout: TimeInterval) throws -> Int32 {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw APIError("socket: \(errnoText())") }
+    // macOS refuses SO_NOSIGPIPE once the peer has closed, and a server can close as soon as it accepts.
+    configure(fd, timeout: timeout)
     do {
       let rc = try withAddress(path) { Darwin.connect(fd, $0, $1) }
       guard rc == 0 else { throw APIError("can't reach sbd at \(path): \(errnoText())") }
-      configure(fd, timeout: timeout)
       return fd
     } catch {
       close(fd)

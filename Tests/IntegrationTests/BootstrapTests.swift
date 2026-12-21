@@ -19,7 +19,7 @@ private class StubMachine {
     repos = try Repos()
     try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(atPath: stubs, withIntermediateDirectories: true)
-    for tool in tools { try stub(tool, tool == "gh" ? "echo token" : "exit 0") }
+    try writeToolStubs(tools, in: stubs)
   }
 
   func stub(_ name: String, _ body: String = "exit 0") throws { try writeScript("\(stubs)/\(name)", body) }
@@ -31,6 +31,11 @@ func writeScript(_ path: String, _ body: String) throws {
     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
   try "#!/bin/bash\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+}
+
+/// Writes a stub of each tool in `folder`, with a `gh` that is signed in, so check_prerequisites accepts them.
+func writeToolStubs(_ tools: [String], in folder: String) throws {
+  for tool in tools { try writeScript("\(folder)/\(tool)", tool == "gh" ? "echo token" : "exit 0") }
 }
 
 /// A new Mac with the Command Line Tools and a Switchboard repo to clone. The repo's bin/install and bin/start only
@@ -306,7 +311,7 @@ private final class NewMachine: StubMachine {
   /// sbd runs the tools that config.json names, so a tool there passes even when PATH doesn't have it.
   @Test func theToolsThatConfigJsonNamesPass() throws {
     let machine = try StubMachine(tools: [])
-    for tool in Self.tools { try writeScript("\(machine.home)/tools/\(tool)", tool == "gh" ? "echo token" : "exit 0") }
+    try writeToolStubs(Self.tools, in: "\(machine.home)/tools")
     try writeConfig(
       machine,
       #"{"tmux": "~/tools/tmux", "github": {"gh": "\#(machine.home)/tools/gh"}, "claude": "~/tools/claude"}"#)

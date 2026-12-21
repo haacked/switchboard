@@ -245,6 +245,10 @@ private final class GuardRepo {
     try repo.install(commit: nil, dirty: nil)
     var env = ProcessInfo.processInfo.environment
     env["HOME"] = repo.repos.root
+    // bin/install checks for a signed-in gh first, and gh finds no login in the temp home.
+    let stubs = "\(repo.repos.root)/stubs"
+    try writeToolStubs(["tmux", "claude", "gh"], in: stubs)
+    env["SB_TOOL_FOLDERS"] = stubs
     let path = Instance.root.appendingPathComponent("bin/install").path
 
     let r = try runCommand("/bin/bash", [path], env: env, timeout: 30)

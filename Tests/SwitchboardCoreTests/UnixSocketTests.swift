@@ -55,6 +55,34 @@ func acceptOne(_ listener: Int32, within seconds: Int32 = 10) throws -> Int32 {
     }
   }
 
+  /// A server can close a connection as soon as it accepts it, and macOS refuses SO_NOSIGPIPE from then on. Without the
+  /// option, the client's first write ends its process.
+  @Test(.timeLimit(.minutes(1))) func aConnectionToAServerThatClosesAtOnceRaisesNoSIGPIPE() throws {
+    try withListener { listener, path in
+      let connections = 2_000
+      let closed = DispatchSemaphore(value: 0)
+      Thread.detachNewThread {
+        for _ in 0..<connections {
+          close(accept(listener, nil, nil))
+          closed.signal()
+        }
+      }
+
+      var unprotected = 0
+      for _ in 0..<connections {
+        let client = try UnixSocket.connect(path: path, timeout: 5)
+        defer { close(client) }
+        var on: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        try #require(getsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, &length) == 0)
+        if on == 0 { unprotected += 1 }
+        closed.wait()
+      }
+
+      #expect(unprotected == 0)
+    }
+  }
+
   /// connect returns once the kernel queues the connection, so one thread can connect and then accept.
   @Test(.timeLimit(.minutes(1))) func peerPidOfAConnectionFromThisProcessIsThisProcess() throws {
     try withListener { listener, path in
