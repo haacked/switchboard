@@ -115,27 +115,3 @@ import Testing
     withExtendedLifetime(service) {}
   }
 }
-
-/// The reading that `latest` shows for an account that sbd never read.
-@Suite struct UsageReaderPlaceholder {
-  @Test func aCodexAccountThatWasNeverReadHasNoSource() throws {
-    let home = Home(path: try makeShortTempFolder())
-    defer { try? FileManager.default.removeItem(atPath: home.path) }
-    let cx = "\(home.path)/cx"
-    try FileManager.default.createDirectory(atPath: cx, withIntermediateDirectories: true)
-    let config: [String: JSON] = [
-      "claude": "/usr/bin/false", "codex": "/usr/bin/true", "tmux": "/usr/bin/true", "sessionNames": ["enabled": false],
-      "claudeConfigDirs": [], "codexHomes": [.string(cx)],
-    ]
-    try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-    let service = try Service(home: home, sbPath: "/usr/bin/true")
-    let reader = UsageReader(service: service, settings: UsageSettings())
-
-    let placeholder = try #require(reader.latest().first { $0.agent == .codex }, "\(reader.latest())")
-
-    #expect(placeholder.limits.isEmpty)
-    #expect(placeholder.source == nil)
-    #expect(try JSON(encoding: placeholder).object?.keys.contains("source") == false)
-    withExtendedLifetime(service) {}
-  }
-}

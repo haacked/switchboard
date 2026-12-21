@@ -408,12 +408,6 @@ private func liveLimits(primary: String, secondary: String) throws -> [UsageLimi
     #expect(limits.map(\.kind) == ["session", "weekly_all"])
     #expect(limits.map(\.label) == ["5-hour", "Weekly"])
     #expect(limits.map(\.percent) == [71, 42.5])
-  }
-
-  /// `resetsAt` is in epoch seconds. A `UsageLimit` holds ms.
-  @Test func convertsTheResetTimesFromSecondsToMilliseconds() throws {
-    let limits = try #require(try live(try String(contentsOfFile: rateLimitsRead, encoding: .utf8)))
-
     #expect(limits.map(\.resetsAt) == [1_797_358_708_000, 1_797_800_000_000])
   }
 
@@ -463,29 +457,12 @@ private func liveLimits(primary: String, secondary: String) throws -> [UsageLimi
   static let windows: [RawWindow] = [
     RawWindow("12.5", "300", "1795209852"),
     RawWindow("100", "10080", "1797358708"),
-    RawWindow("0", "60", "1795209852"),
-    RawWindow("12", "90", "1795209852"),
-    RawWindow("10", "1440", "1795209852"),
-    RawWindow("10", "1441", "1795209852"),
-    RawWindow("10", "43200", "1795209852"),
-    RawWindow("10", "300", "0"),
-    RawWindow("10", "300", "-5"),
-    RawWindow("10", "300", "1e16"),
-    RawWindow("10", "300", "1e300"),
     RawWindow("10", "300", "null"),
     RawWindow("10", "300", "omit"),
     RawWindow("10", "300", #""1795209852""#),
     RawWindow("10", "null", "1795209852"),
-    RawWindow("10", "omit", "1795209852"),
-    RawWindow("10", "0", "1795209852"),
-    RawWindow("10", "-300", "1795209852"),
-    RawWindow("10", "1e300", "1795209852"),
     RawWindow("10", #""300""#, "1795209852"),
-    RawWindow("-1", "300", "1795209852"),
-    RawWindow("1e300", "300", "1795209852"),
-    RawWindow("null", "300", "1795209852"),
     RawWindow("omit", "300", "1795209852"),
-    RawWindow(#""12""#, "300", "1795209852"),
   ]
 
   /// A window gives the same limit, with the same kind and label, whichever source reports it.

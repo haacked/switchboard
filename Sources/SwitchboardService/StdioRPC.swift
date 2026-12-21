@@ -30,6 +30,7 @@ final class StdioRPC {
     executable: String, args: [String], env: [String: String], timeout: Double, name: String,
     _ body: (StdioRPC) throws -> T
   ) throws -> T {
+    try refuseNul(executable: executable, arguments: args, env: env)
     let p = Process()
     p.executableURL = URL(fileURLWithPath: executable)
     p.arguments = args
@@ -40,9 +41,7 @@ final class StdioRPC {
     p.standardInput = stdin
     p.standardOutput = stdout
     p.standardError = stderr
-    let exit = ExitWait()
-    // Set before `run`, so a program that exits at once still signals.
-    p.terminationHandler = { _ in exit.exited() }
+    let exit = ExitWait(p)
     do {
       try p.run()
     } catch {

@@ -219,27 +219,19 @@ let legacyWithoutASession = Data(
     AccountUsage(name: "codex", folder: "/c", limits: limits, checked: checked, agent: .codex)
   }
 
-  @Test func aRolloutReadingHasTheRolloutSource() throws {
-    #expect(try encoded(rollout())["source"]?.string == "rollout")
+  @Test func aRolloutReadingKeepsTheRolloutSource() throws {
+    let json = try encoded(rollout())
+
+    #expect(json["source"]?.string == "rollout")
+    #expect(try JSONCoding.convert(json, to: AccountUsage.self) == rollout())
   }
 
   /// A live Codex reading carries no `source`, the same as a Claude reading that sbd fetched.
   @Test func aLiveCodexReadingHasNoSource() throws {
-    #expect(try encoded(live()).object?.keys.contains("source") == false)
-  }
+    let json = try encoded(live())
 
-  @Test func aRolloutReadingDecodesAsARolloutReading() throws {
-    let decoded = try JSONCoding.convert(try encoded(rollout()), to: AccountUsage.self)
-
-    #expect(decoded.source == .rollout)
-    #expect(decoded == rollout())
-  }
-
-  @Test func aLiveCodexReadingDecodesWithoutASource() throws {
-    let decoded = try JSONCoding.convert(try encoded(live()), to: AccountUsage.self)
-
-    #expect(decoded.source == nil)
-    #expect(decoded == live())
+    #expect(json.object?.keys.contains("source") == false)
+    #expect(try JSONCoding.convert(json, to: AccountUsage.self) == live())
   }
 
   /// An older sbd writes `"source": "rollout"` on every Codex row, and `sb` and the app read its rows during an

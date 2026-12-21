@@ -85,9 +85,7 @@ func runCommand(
   p.standardError = err
   let stdin = input.map { _ in Pipe() }
   p.standardInput = stdin ?? FileHandle.nullDevice
-  let exit = ExitWait()
-  // Set before `run`, so a program that exits at once still signals.
-  p.terminationHandler = { _ in exit.exited() }
+  let exit = ExitWait(p)
   try p.run()
   let pid = p.processIdentifier
   let deadline = timeout.map { DispatchTime.now() + $0 }
@@ -135,16 +133,21 @@ func runCommand(
 }
 
 /// The exit of a program that a `Process` started. It keeps the `Process` of a program that its caller stopped
-/// waiting for until the program exits. The `Process` must call `exited` from its `terminationHandler`.
+/// waiting for until the program exits.
 public final class ExitWait: @unchecked Sendable {
   private let done = DispatchGroup()
   private let lock = NSLock()
   private var finished = false
   private var kept: Process?
 
-  public init() { done.enter() }
+  /// Takes over the `terminationHandler` of `process`. Make it before `run`, so a program that exits at once still
+  /// signals.
+  public init(_ process: Process) {
+    done.enter()
+    process.terminationHandler = { [self] _ in exited() }
+  }
 
-  public func exited() {
+  private func exited() {
     lock.withLock {
       finished = true
       kept = nil

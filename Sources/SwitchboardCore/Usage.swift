@@ -102,20 +102,7 @@ public struct AccountUsage: Codable, Equatable, Sendable {
     signedOut = try c.decodeIfPresent(Bool.self, forKey: .signedOut)
     agent = try c.decodeIfPresent(Agent.self, forKey: .agent) ?? .claude
     // A source that a newer sbd writes decodes as nil, so one row can't fail the whole usage list.
-    source = (try? c.decodeIfPresent(String.self, forKey: .source)).flatMap(Source.init(rawValue:))
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var c = encoder.container(keyedBy: CodingKeys.self)
-    try c.encode(name, forKey: .name)
-    try c.encode(folder, forKey: .folder)
-    try c.encodeIfPresent(email, forKey: .email)
-    try c.encode(limits, forKey: .limits)
-    try c.encodeIfPresent(checked, forKey: .checked)
-    try c.encodeIfPresent(error, forKey: .error)
-    try c.encodeIfPresent(signedOut, forKey: .signedOut)
-    try c.encode(agent, forKey: .agent)
-    try c.encodeIfPresent(source, forKey: .source)
+    source = try? c.decodeIfPresent(Source.self, forKey: .source)
   }
 
   /// The percent of the `session` limit, or nil when the reading has none.

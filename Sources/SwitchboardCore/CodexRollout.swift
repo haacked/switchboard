@@ -74,22 +74,23 @@ public struct CodexRollout: Conversation {
     guard data.range(of: tokenCount) != nil,
       let line = try? JSONCoding.decoder.decode(JSON.self, from: data), line["type"]?.string == "event_msg",
       let payload = line["payload"], payload["type"]?.string == "token_count",
-      let limits = payload["rate_limits"], limits.object != nil,
-      let checked = line["timestamp"]?.string.flatMap(Transcript.milliseconds)
+      let checked = line["timestamp"]?.string.flatMap(Transcript.milliseconds),
+      let limits = windows(
+        payload["rate_limits"], percent: "used_percent", minutes: "window_minutes", resets: "resets_at")
     else { return nil }
-    let windows = ["primary", "secondary"].compactMap { limits[$0] }.compactMap {
-      limit(percent: $0["used_percent"]?.double, minutes: $0["window_minutes"]?.double, resets: $0["resets_at"]?.double)
-    }
-    return windows.isEmpty ? nil : Reading(limits: windows, checked: checked)
+    return Reading(limits: limits, checked: checked)
   }
 
   /// The limits in the result of `codex app-server`'s `account/rateLimits/read`, from `rateLimits`, or nil when
   /// it has no usable window.
   public static func liveLimits(_ result: JSON) -> [UsageLimit]? {
-    guard let limits = result["rateLimits"] else { return nil }
-    let windows = ["primary", "secondary"].compactMap { limits[$0] }.compactMap {
-      limit(
-        percent: $0["usedPercent"]?.double, minutes: $0["windowDurationMins"]?.double, resets: $0["resetsAt"]?.double)
+    windows(result["rateLimits"], percent: "usedPercent", minutes: "windowDurationMins", resets: "resetsAt")
+  }
+
+  /// The usable `primary` and `secondary` windows, whose numbers are under the given keys, or nil without any.
+  private static func windows(_ limits: JSON?, percent: String, minutes: String, resets: String) -> [UsageLimit]? {
+    let windows = ["primary", "secondary"].compactMap { limits?[$0] }.compactMap {
+      limit(percent: $0[percent]?.double, minutes: $0[minutes]?.double, resets: $0[resets]?.double)
     }
     return windows.isEmpty ? nil : windows
   }
