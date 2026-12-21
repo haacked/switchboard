@@ -340,6 +340,19 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
     #expect(pr?.awaitsReview == true)
   }
 
+  /// Only a merge request whose source and target are the same project has its head in that project.
+  @Test func namesTheHeadOwnerOnlyWhenTheSourceIsTheTargetProject() {
+    func headOwner(target: JSON?) -> String? {
+      var object = mr(iid: 2, state: "merged", source: 1).object ?? [:]
+      object["target_project_id"] = target
+      return GitLab.pullRequest(mr: .object(object), approvals: nil, host: "gitlab.com", project: "acme/widgets")?
+        .headOwner
+    }
+    #expect(headOwner(target: 1) == "acme")
+    #expect(headOwner(target: 7) == nil)
+    #expect(headOwner(target: nil) == nil)
+  }
+
   private func mr(
     iid: Int, state: String, source: Int, pipeline: String? = nil, detailed: String? = nil, draft: Bool = false,
     target: String = "main"

@@ -209,6 +209,9 @@ public enum GitLab {
       mergeCommit: mr["merge_commit_sha"]?.string,
       reviewDecisionRead: review.read, author: mr["author"]?["username"]?.string)
     if mergeTrain { pr.mergeTrain = true }
+    if let source = mr["source_project_id"]?.int, source == mr["target_project_id"]?.int {
+      pr.headOwner = GitHub.ownerAndName(project).owner
+    }
     pr.mergeStatus = mr["detailed_merge_status"]?.string
     // A reply on the diff after the merge or close is not a review that the merge request got while open.
     if let ended = pr.endedAt {

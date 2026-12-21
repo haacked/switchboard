@@ -789,6 +789,47 @@ extension Instance {
     #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
   }
 
+  /// The PR's head is in a fork, and origin has a branch of the same name at the same commit. That branch is not the
+  /// PR's head.
+  @Test func keepsAnOriginBranchWithTheNameOfAForksHead() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let forkURL = "https://github.com/contributor/posthog.git"
+    let fork = "\(sbd.home.path)/fork.git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
+    try sbd.git(repo, "remote", "add", "contributor", forkURL)
+    try sbd.git(repo, "config", "url.\(fork).insteadOf", forkURL)
+    try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
+    try sbd.git(s.cwd, "push", "-q", "-u", "origin", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("isn't known to be in PostHog/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// A PR from a fork's `main` has the name of the base branch as its head.
+  @Test func refusesASwitchedBranchThatIsThePRsBase() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    github.change(122896) { $0["baseRefName"] = .string(Self.switchedBranch) }
+    try sbd.poll(all: true)
+    #expect(try sbd.get(s.id).pr?.base == Self.switchedBranch)
+    let before = try placed(sbd, repo, s, origin)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("is a base branch of PostHog/posthog"), Comment(rawValue: r.stderr))
+    #expect(try placed(sbd, repo, s, origin) == before)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
   /// The folder switched to a branch that no merged PR has as its head, so it may hold the only copy of the work.
   @Test func refusesASwitchedBranchWithNoMergedPR() throws {
     let github = try FakeGitHub()

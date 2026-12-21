@@ -188,8 +188,8 @@ public struct PullRequest: Codable, Equatable, Sendable {
   /// When the PR was opened, as GitHub sends it. nil when the poll did not read it, as in events that an older sbd
   /// recorded.
   public var createdAt: String?
-  /// The login that owns the head branch's repo. nil when GitHub gives none, as for a deleted fork, and in events that
-  /// an older sbd recorded.
+  /// The login that owns the head branch's repo. nil when GitHub gives none, as for a deleted fork, for a merge
+  /// request from another project, and in events that an older sbd recorded.
   public var headOwner: String?
   /// The number of commits on the PR. nil when the poll did not read it.
   public var commitCount: Int?

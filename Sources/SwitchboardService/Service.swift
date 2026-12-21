@@ -3043,13 +3043,15 @@ public final class Service {
     return tracked.flatMap { $0.isEmpty ? nil : $0 } ?? "origin"
   }
 
-  /// Deletes the branch from `remote` when the remote is the merged PR's repo and the remote's tip is the
-  /// head of the merged PR. Returns false when the remote has no such branch. The push names the
-  /// tip it expects, so git refuses when the branch moved after the check.
+  /// Deletes the branch from `remote` when the remote is the merged PR's repo, the PR's head branch is in that
+  /// repo, and the remote's tip is the head of the merged PR. Returns false when the remote has no such branch.
+  /// The push names the tip it expects, so git refuses when the branch moved after the check.
   private func deleteRemoteBranch(
     _ repo: String, _ remote: String, _ branch: String, pr: PullRequest, at site: any SessionSite
   ) throws -> Bool {
+    try requireNotBase(branch, of: pr)
     try requireRemoteIsPRRepo(repo, remote, pr: pr, at: site)
+    try requireHeadInRepo(pr)
     let listed = try gitOutput(
       repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
     guard let tip = listed.split(whereSeparator: \.isWhitespace).first.map(String.init) else { return false }
@@ -3086,6 +3088,21 @@ public final class Service {
     )
   }
 
+  /// Throws when `branch` is the branch that `pr` merged into or the repo's default branch. A fork's PR from its
+  /// `main` has a head of that name.
+  private func requireNotBase(_ branch: String, of pr: PullRequest) throws {
+    guard branch == pr.base || branch == pr.defaultBranch else { return }
+    throw APIError("\(branch) is a base branch of \(pr.repo). Keep the branch.")
+  }
+
+  /// Throws unless the PR's head branch is known to be in the PR's own repo. The repo can have another branch with
+  /// the name of a fork's head.
+  private func requireHeadInRepo(_ pr: PullRequest) throws {
+    guard pr.headOwner?.lowercased() == GitHub.ownerAndName(pr.repo).owner.lowercased() else {
+      throw APIError("the head of #\(pr.number) isn't known to be in \(pr.repo). Keep the remote branch.")
+    }
+  }
+
   /// Throws unless every URL of `remote` in `repo`, before `insteadOf` rewrites it, names the repo of `pr`.
   /// A branch on a contributor's fork is theirs to delete.
   private func requireRemoteIsPRRepo(
@@ -3117,11 +3134,12 @@ public final class Service {
     return pr.gitlabHost == nil && GitHub.repo(remoteURL: url).map { Dependencies.sameRepo($0, pr.repo) } == true
   }
 
-  /// The PR, or throws unless it merged `branch`.
+  /// The PR, or throws unless it merged `branch` and `branch` is not a base branch.
   func requireMergedPR(_ pr: PullRequest?, of branch: String) throws -> PullRequest {
     guard let pr = mergedPR(pr, of: branch) else {
       throw APIError("\(branch) has no merged PR, so it may hold the only copy of the work. Keep the branch.")
     }
+    try requireNotBase(branch, of: pr)
     return pr
   }
 
