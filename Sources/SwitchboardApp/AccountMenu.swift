@@ -48,7 +48,8 @@ struct AccountMenu: View {
     if Self.shows(accounts: model.accounts, usage: model.usage) {
       let rows = Self.rows(accounts: model.accounts, usage: model.usage)
       let active = rows.first { $0.account.active }
-      let warns = Self.warns(active)
+      let now = nowMs()
+      let warns = Self.warns(active, now: now)
       Button {
         model.showingAccounts.toggle()
       } label: {
@@ -56,8 +57,8 @@ struct AccountMenu: View {
         Label("Account", systemImage: warns ? Self.warningSymbol : Self.symbol)
           .foregroundStyle(warns ? Self.warningColor : .primary)
       }
-      .help(Self.help(active))
-      .accessibilityValue(active == nil ? "" : Self.summary(active))
+      .help(Self.help(active, now: now))
+      .accessibilityValue(active == nil ? "" : Self.summary(active, now: now))
       .popover(isPresented: $model.showingAccounts, arrowEdge: .bottom) {
         AccountList(rows: rows)
       }
@@ -81,15 +82,18 @@ struct AccountMenu: View {
 
   /// Whether the toolbar item shows the warning symbol and color: a limit is
   /// spent and no usage credits cover it, or the read failed with no earlier
-  /// limits. An account that sbd has not read yet does not need the user.
-  static func warns(_ row: AccountRow?) -> Bool { status(row) != nil && row?.usage?.creditsCover() != true }
+  /// limits. An account that sbd has not read yet does not need the user. Both checks use the same `now`,
+  /// because a limit that resets between two clock reads would count as spent in one and not in the other.
+  static func warns(_ row: AccountRow?, now: Int64 = nowMs()) -> Bool {
+    status(row, now: now) != nil && row?.usage?.creditsCover(now: now) != true
+  }
 
   /// Why the account is limited, or nil when it is not.
-  static func status(_ row: AccountRow?) -> String? {
+  static func status(_ row: AccountRow?, now: Int64 = nowMs()) -> String? {
     guard let reading = row?.usage else { return nil }
     if reading.failedWithoutLimits { return "usage read failed" }
-    if reading.creditsCover() { return "limit spent, on usage credits" }
-    if reading.budget().isSpent { return "limit spent" }
+    if reading.creditsCover(now: now) { return "limit spent, on usage credits" }
+    if reading.budget(now: now).isSpent { return "limit spent" }
     return nil
   }
 
@@ -106,13 +110,13 @@ struct AccountMenu: View {
 
   /// The label, then the account's status when it has one. VoiceOver reads it
   /// as the toolbar item's value.
-  static func summary(_ row: AccountRow?) -> String {
-    [label(row), status(row)].compactMap { $0 }.joined(separator: ", ")
+  static func summary(_ row: AccountRow?, now: Int64 = nowMs()) -> String {
+    [label(row), status(row, now: now)].compactMap { $0 }.joined(separator: ", ")
   }
 
   /// The toolbar item's tooltip: the summary, then what the item does.
-  static func help(_ row: AccountRow?) -> String {
-    "\(summary(row)). The Claude account for new sessions, and every account's plan usage, read every few minutes."
+  static func help(_ row: AccountRow?, now: Int64 = nowMs()) -> String {
+    "\(summary(row, now: now)). The Claude account for new sessions, and every account's plan usage, read every few minutes."
   }
 
   static func limitRow(_ limit: UsageLimit, now: Int64 = nowMs()) -> String {

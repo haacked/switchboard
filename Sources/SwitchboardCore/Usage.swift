@@ -74,9 +74,9 @@ public struct UsageCredits: Codable, Equatable, Sendable {
   /// A line such as "Usage credits: $989.33 left of $2,000.00".
   public func summary(locale: Locale = .current) -> String {
     let used = amount(used, locale: locale)
-    guard let limit, let left else { return "Usage credits: \(used) used" }
-    let cap = amount(limit, locale: locale)
-    if isSpent { return "Usage credits: \(used) used, cap of \(cap) reached" }
+    let cap = limit.map { amount($0, locale: locale) }
+    if isSpent { return "Usage credits: \(used) used, cap\(cap.map { " of \($0)" } ?? "") reached" }
+    guard let cap, let left else { return "Usage credits: \(used) used" }
     return "Usage credits: \(amount(left, locale: locale)) left of \(cap)"
   }
 
@@ -193,9 +193,10 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   }
 
   /// Whether a limit is spent and the account's usage credits still pay for more use. claude then keeps
-  /// working, but `budget()` still reports the limit spent.
+  /// working, but `budget()` still reports the limit spent. A signed-out account's credits pay for nothing,
+  /// because claude asks it for a login.
   public func creditsCover(now: Int64 = nowMs()) -> Bool {
-    guard let credits, !credits.isSpent else { return false }
+    guard signedOut != true, let credits, !credits.isSpent else { return false }
     return budget(now: now).isSpent
   }
 
@@ -256,23 +257,35 @@ public enum Usage {
     return limits
   }
 
-  /// The usage credits in a response from the usage endpoint, or nil when `extra_usage` is missing or off.
+  /// The usage credits in a response from the usage endpoint, or nil when `extra_usage` is missing or off. It is
+  /// also nil when `used_credits` is not an amount that `whole` reads, or when `monthly_limit` is present and is
+  /// not one. A zero in place of such an amount would show credits that the response does not report.
   public static func credits(_ data: Data) -> UsageCredits? {
     guard let root = try? JSONCoding.decoder.decode(JSON.self, from: data), let extra = root["extra_usage"],
-      extra["is_enabled"]?.bool == true
+      extra["is_enabled"]?.bool == true, let used = whole(extra["used_credits"])
     else { return nil }
-    // A negative amount or decimal count reads as missing, and so does one that does not fit in an Int64.
-    // The conversion traps on a value that does not fit. `left` and `amount` trap on a large negative amount.
-    func whole(_ key: String) -> Int64? {
-      extra[key]?.double.flatMap { Int64(exactly: $0.rounded()) }.flatMap { $0 >= 0 ? $0 : nil }
+    var limit: Int64?
+    if let cap = extra["monthly_limit"], cap != .null {
+      guard let cap = whole(cap) else { return nil }
+      limit = cap
     }
-    let decimals = whole("decimal_places").flatMap { (0...18).contains($0) ? Int($0) : nil } ?? 2
+    let decimals = whole(extra["decimal_places"]).flatMap { (0...18).contains($0) ? Int($0) : nil } ?? 2
     return UsageCredits(
-      used: whole("used_credits") ?? 0,
-      limit: whole("monthly_limit"),
+      used: used,
+      limit: limit,
       decimals: decimals,
       currency: extra["currency"]?.string ?? "USD",
       capReached: extra["spend_limit_reached"]?.bool ?? false)
+  }
+
+  /// A JSON number is a Double. Two different whole numbers at or above 2^53 can be the same Double.
+  private static let exactWholeBound = Double(sign: .plus, exponent: 53, significand: 1)
+
+  /// The number as a whole amount, or nil unless it is in 0..<2^53 after rounding. An amount outside that range
+  /// is not exact, and `left` and `amount` trap on a large negative amount.
+  private static func whole(_ value: JSON?) -> Int64? {
+    guard let rounded = value?.double?.rounded(), (0..<exactWholeBound).contains(rounded) else { return nil }
+    return Int64(rounded)
   }
 
   private static func limit(_ entry: JSON) -> UsageLimit? {

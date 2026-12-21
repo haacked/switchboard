@@ -248,6 +248,61 @@ extension Instance {
     #expect(after.credits == nil)
   }
 
+  /// A zero in place of the missing amount would show the whole cap as left.
+  @Test func aGoodReadWithoutAUsedAmountDoesNotShowTheWholeCapAsLeft() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    let week = #""limits":[{"kind":"weekly_all","percent":100,"resets_at":"2099-01-01T00:00:00+00:00"}]"#
+    fake.reply(
+      #"{\#(week),"extra_usage":{"is_enabled":true,"monthly_limit":10000,"used_credits":9000.0,"currency":"USD","decimal_places":2,"spend_limit_reached":false}}"#
+    )
+    #expect(try sbd.usage(of: "A").credits == UsageCredits(used: 9_000, limit: 10_000))
+    fake.reply(
+      #"{\#(week),"extra_usage":{"is_enabled":true,"monthly_limit":10000,"used_credits":null,"currency":"USD","decimal_places":2,"spend_limit_reached":false}}"#
+    )
+
+    let after = try sbd.usage(of: "A")
+
+    #expect(after.error == nil)
+    #expect(after.credits == nil)
+    #expect(!after.creditsCover())
+    #expect(try !sbd.sb("usage").contains("Usage credits"))
+  }
+
+  /// The failed read keeps the credits, and claude asks the account for a login, so they cover nothing.
+  @Test func aSignedOutAccountKeepsItsCreditsButTheyCoverNothing() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(try FakeUsage.recorded("weekly-spent-with-credits"))
+    let limits = try sbd.usage(of: "A").limits
+    let spent = AccountUsage(name: "A", folder: sbd.account("A"), limits: limits, credits: Self.recordedCredits)
+    try #require(spent.creditsCover(now: 0))
+    try FileManager.default.removeItem(atPath: "\(sbd.account("A"))/.credentials.json")
+
+    let after = try sbd.usage(of: "A")
+
+    #expect(after.signedOut == true)
+    #expect(after.credits == Self.recordedCredits)
+    #expect(after.limits == limits)
+    #expect(!after.creditsCover(now: 0))
+  }
+
+  @Test func theTextOutputSaysThatACapWithoutAnAmountIsReached() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(
+      #"{"limits":[],"extra_usage":{"is_enabled":true,"monthly_limit":null,"used_credits":500,"currency":"USD","decimal_places":2,"spend_limit_reached":true}}"#
+    )
+
+    let line = try #require(try sbd.sb("usage").components(separatedBy: "\n").first { $0.contains("Usage credits") })
+
+    #expect(line == "  \(UsageCredits(used: 500, limit: nil, capReached: true).summary())")
+    #expect(line.hasSuffix("cap reached"))
+  }
+
   /// sb formats the line in its own locale, which this process shares.
   @Test func theTextOutputShowsTheCreditsLeft() throws {
     let fake = try FakeUsage()

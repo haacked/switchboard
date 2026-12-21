@@ -424,35 +424,59 @@ let legacyWithoutASession = Data(
     #expect(Usage.credits(body) == Self.recorded)
   }
 
-  /// Converting these to integers would trap. They read as missing.
-  @Test func anAmountOrDecimalCountThatDoesNotFitReadsAsMissing() {
-    let credits = Usage.credits(
-      Data(
-        #"{"extra_usage": {"is_enabled": true, "monthly_limit": 1e30, "used_credits": 1e30, "currency": "USD", "decimal_places": 1e30}}"#
-          .utf8))
+  /// A response with these amounts and credits on.
+  static func response(amounts: String, decimalPlaces: String = "2") -> Data {
+    Data(
+      #"{"extra_usage": {"is_enabled": true, \#(amounts), "currency": "USD", "decimal_places": \#(decimalPlaces)}}"#
+        .utf8)
+  }
 
-    #expect(credits == UsageCredits(used: 0, limit: nil, decimals: 2, currency: "USD"))
+  /// A zero in place of an amount that the parser cannot read would show the whole cap as left. JSON numbers are
+  /// Doubles, so two amounts at or above 2^53 can read as the same amount. Converting 1e30 or a large negative
+  /// amount to an integer would trap.
+  @Test(arguments: [
+    #""monthly_limit": 10000, "used_credits": null"#,
+    #""monthly_limit": 10000"#,
+    #""monthly_limit": 10000, "used_credits": "9000""#,
+    #""monthly_limit": 10000, "used_credits": -1"#,
+    #""monthly_limit": 9e18, "used_credits": -1e18"#,
+    #""monthly_limit": 200000, "used_credits": -9223372036854775808"#,
+    #""monthly_limit": 10000, "used_credits": 1e30"#,
+    #""monthly_limit": 9007199254740993, "used_credits": 9007199254740992"#,
+    #""monthly_limit": null, "used_credits": 9007199254740992"#,
+    #""monthly_limit": "10000", "used_credits": 9000"#,
+    #""monthly_limit": -1, "used_credits": 9000"#,
+    #""monthly_limit": 1e30, "used_credits": 9000"#,
+    #""monthly_limit": 9007199254740992, "used_credits": 9000"#,
+  ])
+  func anAmountThatCannotBeReadExactlyHasNoCredits(_ amounts: String) {
+    #expect(Usage.credits(Self.response(amounts: amounts)) == nil)
+  }
+
+  @Test(arguments: [
+    (#""monthly_limit": 10000, "used_credits": 0.0"#, UsageCredits(used: 0, limit: 10_000)),
+    (#""monthly_limit": null, "used_credits": 500"#, UsageCredits(used: 500, limit: nil)),
+    (#""used_credits": 500"#, UsageCredits(used: 500, limit: nil)),
+    (
+      #""monthly_limit": 9007199254740991, "used_credits": 9007199254740990"#,
+      UsageCredits(used: 9_007_199_254_740_990, limit: 9_007_199_254_740_991)
+    ),
+  ])
+  func aReadableUsedAmountReadsWithTheCapOrWithoutOne(_ amounts: String, _ expected: UsageCredits) {
+    #expect(Usage.credits(Self.response(amounts: amounts)) == expected)
+  }
+
+  /// Converting it to an integer would trap.
+  @Test func aDecimalCountThatDoesNotFitReadsAsTwo() {
+    let amounts = #""monthly_limit": 200000, "used_credits": 100495"#
+
+    #expect(Usage.credits(Self.response(amounts: amounts, decimalPlaces: "1e30")) == Self.recorded)
   }
 
   /// A count that fits in an Int64 but not in the 0...18 range would trap when `amount` builds the number.
   @Test(arguments: [19, 40_000, -1])
   func aDecimalCountOutsideTheRangeReadsAsTwo(_ places: Int) {
     #expect(Usage.credits(Self.response(decimalPlaces: places))?.decimals == 2)
-  }
-
-  /// A large negative amount would trap in `left` or `amount`. It reads as missing.
-  @Test(arguments: [
-    #""monthly_limit": 9e18, "used_credits": -1e18"#,
-    #""monthly_limit": 200000, "used_credits": -9223372036854775808"#,
-  ])
-  func aNegativeAmountReadsAsMissing(_ amounts: String) throws {
-    let body = Data(
-      #"{"extra_usage": {"is_enabled": true, \#(amounts), "currency": "USD", "decimal_places": 2}}"#.utf8)
-
-    let credits = try #require(Usage.credits(body))
-
-    #expect(credits.used == 0)
-    #expect(credits.summary(locale: Locale(identifier: "en_US")).hasPrefix("Usage credits: "))
   }
 
   @Test func theDecimalPlacesAndCurrencyComeFromTheResponse() {
@@ -493,6 +517,7 @@ let legacyWithoutASession = Data(
     UsageCredits(used: 200_000, limit: 200_000, decimals: 2, currency: "USD"),
     UsageCredits(used: 250_000, limit: 200_000, decimals: 2, currency: "USD"),
     UsageCredits(used: 100_495, limit: 200_000, decimals: 2, currency: "USD", capReached: true),
+    UsageCredits(used: 500, limit: nil, decimals: 2, currency: "USD", capReached: true),
   ])
   func spentCreditsDoNotClaimRoomLeft(_ credits: UsageCredits) {
     let summary = credits.summary(locale: english)
@@ -500,6 +525,25 @@ let legacyWithoutASession = Data(
     #expect(summary.hasPrefix("Usage credits: "))
     #expect(!summary.contains("left"))
     #expect(summary.contains("reached"))
+  }
+
+  /// `sb usage` prints only the summary, so the summary says that a cap is reached even when the reading has no
+  /// cap amount.
+  @Test(arguments: [
+    (UsageCredits(used: 100_495, limit: 200_000), "Usage credits: $995.05 left of $2,000.00"),
+    (UsageCredits(used: 200_000, limit: 200_000), "Usage credits: $2,000.00 used, cap of $2,000.00 reached"),
+    (UsageCredits(used: 250_000, limit: 200_000), "Usage credits: $2,500.00 used, cap of $2,000.00 reached"),
+    (
+      UsageCredits(used: 100_495, limit: 200_000, capReached: true),
+      "Usage credits: $1,004.95 used, cap of $2,000.00 reached"
+    ),
+    (UsageCredits(used: 500, limit: nil), "Usage credits: $5.00 used"),
+    (UsageCredits(used: 500, limit: nil, capReached: true), "Usage credits: $5.00 used, cap reached"),
+    (UsageCredits(used: 0, limit: nil, capReached: true), "Usage credits: $0.00 used, cap reached"),
+    (UsageCredits(used: 0, limit: 0), "Usage credits: $0.00 used, cap of $0.00 reached"),
+  ])
+  func theSummarySaysWhenTheCapIsReached(_ credits: UsageCredits, _ expected: String) {
+    #expect(credits.summary(locale: english) == expected)
   }
 
   @Test func creditsWithoutACapNameWhatIsUsed() {
@@ -548,8 +592,11 @@ let legacyWithoutASession = Data(
   let spentWeek = [UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 100, resetsAt: 9_000)]
   let roomyWeek = [UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 40, resetsAt: 9_000)]
 
-  func reading(_ limits: [UsageLimit], credits: UsageCredits?, error: String? = nil) -> AccountUsage {
-    AccountUsage(name: "max", folder: "/m", limits: limits, credits: credits, checked: 1, error: error)
+  func reading(
+    _ limits: [UsageLimit], credits: UsageCredits?, error: String? = nil, signedOut: Bool? = nil
+  ) -> AccountUsage {
+    AccountUsage(
+      name: "max", folder: "/m", limits: limits, credits: credits, checked: 1, error: error, signedOut: signedOut)
   }
 
   @Test func creditsWithRoomCoverASpentLimit() {
@@ -585,6 +632,23 @@ let legacyWithoutASession = Data(
 
   @Test func creditsCoverNothingWhenAFailedReadHasNoLimits() {
     #expect(!reading([], credits: UsageCreditsParseTests.recorded, error: "timed out").creditsCover(now: 0))
+  }
+
+  /// A failed read keeps the limits and credits of the read before it. claude asks a signed-out account for a login,
+  /// so its credits pay for nothing.
+  @Test(arguments: [(nil, true), (false, true), (true, false)] as [(Bool?, Bool)])
+  func creditsCoverASpentLimitUnlessTheAccountIsSignedOut(_ signedOut: Bool?, _ covers: Bool) {
+    let error = signedOut == true ? "not signed in; run `claude` and /login" : nil
+    let kept = reading(spentWeek, credits: UsageCreditsParseTests.recorded, error: error, signedOut: signedOut)
+
+    #expect(kept.creditsCover(now: 0) == covers)
+  }
+
+  @Test func creditsCoverASpentLimitAfterAFailedReadThatIsNotASignOut() {
+    let kept = reading(
+      spentWeek, credits: UsageCreditsParseTests.recorded, error: "the usage endpoint answered HTTP 429")
+
+    #expect(kept.creditsCover(now: 0))
   }
 
   /// Auto-continue, scheduled runs, triage, and Slack threads read `budget()`, which ignores credits.
