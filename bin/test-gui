@@ -90,6 +90,9 @@
 # in a window 1024 pt wide. Through the app's ShellSelfTest commands it checks that the header shows the chip inside it
 # and stays at most 80 pt tall, that the chip reads 2 of 4, that its popover lists the four rows with a session button
 # only on the other session's row, and that the button selects that session.
+# The you check shows the Inbox in a window 1024 pt wide and checks through the app's ShellSelfTest commands that the
+# toolbar shows the You button outside its overflow menu, that pressing it opens its popover with the Stats and Profile
+# picker inside it, and that a second press closes it.
 # The codex check restarts sbd with a Claude account and a Codex account that runs Tests/IntegrationTests/Fixtures/codex-stub,
 # and starts a Codex session with the header check's long name in a group on the Codex account. In a window 1024 pt wide,
 # through the app's ShellSelfTest commands, it checks that the session header shows the agent inside it and stays at most
@@ -100,6 +103,14 @@
 # The inboxadvance check makes three sessions, sends a message from the Inbox field of the middle one, and checks that
 # the Inbox moves to another item and that Go > Back returns to it. It then opens the first one with a Board double
 # click, sends a message, and checks that the Inbox stays on it.
+# The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
+# the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
+# that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
+# message, no Pause, Mark Done, or Remove in the toolbar, and Copy Link without Notes in the row's menu. It gives the
+# chat a transcript that holds a message from the user, ends a task with finish_task, and checks that the offer shows
+# without the help message. It presses the offer's New Task, and checks that the chat gets one new conversation, that
+# the Claude pane is blank, and that the view lists the task above the help message. It then clicks an example and
+# checks that the stand-in claude gets it as one paste without Return, and that Go > Open Operator shows the chat.
 # The accountmove check restarts sbd with two accounts, alpha and beta, that hold a login, so it runs last. It makes
 # alpha the account for new sessions and starts three work sessions and a Manager conversation on it. Through the app's
 # ShellSelfTest commands it runs Move to Account > beta from the context menu of one stopped work session's sidebar row
@@ -107,7 +118,7 @@
 # same item on the Manager conversation's row, checks that the app asks first, presses the confirmation's button, and
 # checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect,
-# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, inboxadvance, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
+# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder
 # in /tmp when it exits, whether or not the checks passed. It keeps the app's
 # log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
@@ -122,9 +133,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | codex | inboxadvance | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | you | codex | inboxadvance | operatorchat | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, codex, inboxadvance, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, operatorchat, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -229,9 +240,18 @@ pressed() { # <anchor>
 }
 
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
-pinned() {
-  result=$(app width 1024)
-  [ "$result" = "width 1024" ] || fail "the app could not pin the window to 1024 pt: $result"
+pinned() { # [width], 1024 pt by default
+  local width=${1:-1024}
+  result=$(app width "$width")
+  [ "$result" = "width $width" ] || fail "the app could not pin the window to $width pt: $result"
+}
+
+in_inbox() { [[ "$(app where)" == inbox\(* ]]; }
+
+# The sidebar can build a row a moment after a click scrolls it into view, so a caller retries the click.
+row_clicked() { # <command> <row>
+  result=$(app "$1" "$2")
+  [[ $result == "clicked at "* ]]
 }
 
 end_app() {
@@ -663,7 +683,7 @@ check_shell() {
     [[ $session_menu != *"|$item|"* ]] || fail "the Session menu still has $item: $session_menu"
   done
   for item in Back Forward "Show Recent Places" "Next Needing You" "Next Session" "Previous Session" \
-    "Next Inbox Item" "Previous Inbox Item" "Open Manager" "Search Sessions…" "Ask Switchboard…" \
+    "Next Inbox Item" "Previous Inbox Item" "Open Operator" "Open Manager" "Search Sessions…" "Ask Switchboard…" \
     "Move Focus to List" "Move Focus to Terminal"; do
     [[ $go == *"|$item|"* ]] || fail "the Go menu has no $item: $go"
     [[ $session_menu != *"|$item|"* ]] || fail "the Session menu still has $item: $session_menu"
@@ -948,8 +968,6 @@ check_multiselect() {
   SB_SELECT="$first" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "$first" || fail "the app did not select $first: $(app where)"
-  # The sidebar can build a row a moment after the click scrolls it into view, so each click is retried.
-  row_clicked() { result=$(app "$1" "$2"); [[ $result == "clicked at "* ]]; }
   # SB_SELECT selects the first session in the model only. extend-row extends the sidebar table's own selection,
   # so the first row is clicked first.
   wait_for 10 row_clicked click-row "$first" || fail "the app could not click the row of $first: $result"
@@ -1290,7 +1308,7 @@ check_header() {
   toolbar_lists() { toolbar_matches "$lists_suffix" "$@"; }
   # The click anchors name the view picker and the filter, whose toolbar items have no label.
   main_items=("view-picker" "session-filter")
-  session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session")
+  session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session" "You")
   # Fails when the view picker starts left of the Recent Places button's right edge. Each rect is "minX minY maxX maxY"
   # in the window, with y up.
   nav_clear() { # <where>
@@ -1684,6 +1702,37 @@ check_stack() {
 
 if wants stack; then check_stack; fi
 
+check_you() {
+  check=you
+  local shots="$home/shots/you"
+  mkdir "$shots"
+  echo "Checking the You button and its popover…"
+  # On macOS 26 at 1024 pt the overflow menu can hold the trailing items, as the header check allows.
+  local suffix=":in,"
+  [ "$(sw_vers -productVersion | cut -d. -f1)" -gt 26 ] || suffix=":"
+  you_listed() { result=$(app toolbar); [[ ",$result," == *",You$suffix"* ]]; }
+  popover_open() { result=$(app anchors you-tabs); [ "$result" = "you-tabs:in" ]; }
+  popover_closed() { result=$(app anchors you-tabs); [ "$result" = none ]; }
+
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
+  pinned
+  wait_for 10 you_listed || fail "the toolbar does not show the You button at 1024 pt: $result"
+  you_pressed() { result=$(app toolbar-press You); [ "$result" = "pressed You" ]; }
+  wait_for 10 you_pressed || fail "the app could not press the You button: $result"
+  wait_for 10 popover_open || fail "the You popover does not show its Stats and Profile picker: $result"
+  app snapshot "$shots/popover.png" >/dev/null
+  wait_for 10 you_pressed || fail "the app could not press the You button again: $result"
+  wait_for 10 popover_closed || fail "the You popover stayed open after a second press: $result"
+  app width restore >/dev/null
+  end_app
+  save_shots
+  echo "ok: you (the button shows at 1024 pt and opens and closes its popover)"
+}
+
+if wants you; then check_you; fi
+
 check_codex() {
   check=codex
   local shots="$home/shots/codex" claude_home="$home/.claude-gui" codex_home="$home/.codex-gui" repo="$home/codex-repo"
@@ -1869,6 +1918,142 @@ check_inboxadvance() {
 }
 
 if wants inboxadvance; then check_inboxadvance; fi
+
+check_operatorchat() {
+  check=operatorchat
+  local shots="$home/shots/operatorchat" conv op result tasks rx prompt='Is the poller fixed?'
+  local example=$'\e[200~What needs me right now?\e[201~'
+  mkdir "$shots"
+  echo "Checking the Operator row, its chat view, and New Task…"
+  shows() { [ "$(app where)" = "session(\"$1\")" ]; }
+  # anchors lists every anchor whose name starts with its argument.
+  anchored() { [[ ",$(app anchors "$1")," == *",$1:in,"* ]]; }
+  # A view of the Operator chat lacks the anchor $1. The help button is in every such view, so an answer without it
+  # read no Operator view. A read that fails prints nothing.
+  unanchored() {
+    local found
+    found=$(app anchors operator-) && [[ ",$found," == *",operator-help-button:in,"* && ",$found," != *",$1:"* ]]
+  }
+  # A rect is "minX minY maxX maxY" in window coordinates, whose y grows upward.
+  above() {
+    local upper lower
+    read -r _ upper _ _ <<<"$(app rect "$1")"
+    read -r _ _ _ lower <<<"$(app rect "$2")"
+    [ -n "$upper" ] && [ -n "$lower" ] && [ "$upper" -ge "$lower" ]
+  }
+  # sb ls leaves the Operator chat out, so the chat's id comes from the app's selection.
+  chat_id() {
+    result=$(app where)
+    [[ $result == 'session("'*'")' && $result != "session(\"$conv\")" ]] || return 1
+    op=${result#session(\"}
+    op=${op%\")}
+    [ "$(sb get "$op" --json | jq -r .kind)" = operator-chat ]
+  }
+  resets() { sb events --session "$op" --json | jq -s 'map(select(.kind == "conversation-reset")) | length'; }
+  reset_once() { [ "$(resets)" = 1 ]; }
+  # The bytes that the stand-in claude received, as text.
+  received() { sb screen "$op" 2>/dev/null | sed -n 's/^rx //p' | tr '\n' ' ' | xxd -r -p; }
+  # A read that fails prints nothing, as a blank pane does.
+  pane_blank() {
+    local screen
+    screen=$(sb screen "$op" 2>/dev/null) && [[ $screen != *[![:space:]]* ]]
+  }
+  got_example() { received | grep -qF "$example"; }
+
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  # With nothing selected the app shows the Inbox, which hides the sidebar at 1024 pt.
+  wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
+  pinned 1400
+  wait_for 10 anchored operator-chat-row || {
+    app snapshot "$shots/no-row.png" >/dev/null
+    fail "the sidebar shows no Operator row before sbd creates the chat: $(app anchors operator-chat-row)"
+  }
+  # Run alone, this check starts with an empty sidebar, whose empty state lies over the list. The click reports
+  # the view that covers the row, and the hidden window selects nothing on a posted click.
+  wait_for 10 row_clicked click-row operator-chat-row || fail "a view covers the Operator row: $result"
+  conv=$(sb manager new --name operatorchat-conv --json | jq -r '.id')
+  [ -n "$conv" ] && [ "$conv" != null ] || fail "sb manager new returned no session id"
+  app select "$conv" >/dev/null
+  wait_for 30 shows "$conv" || fail "the app did not show the conversation $conv: $(app where)"
+  pinned
+  above operator-chat-row "$conv" ||
+    fail "the Operator row is not above the conversations: $(app rect operator-chat-row) and $(app rect "$conv")"
+  result=$(app select-row operator-chat-row)
+  [[ $result == "selected row "* ]] || fail "the app could not select the Operator row: $result"
+  wait_for 20 chat_id ||
+    fail "selecting the Operator row did not show the Operator chat: $(app where), banner $(app banner)"
+  session=$op
+  wait_for 30 screen_has_stub || fail "the Operator chat's stand-in claude never drew its screen"
+  wait_for 10 anchored "$op" || {
+    app snapshot "$shots/operator-row.png" >/dev/null
+    fail "the Operator row does not carry the chat's id: $(app anchors "$op") at $(app rect "$op"), window $(app frame)"
+  }
+  wait_for 20 anchored operator-help || fail "a chat with no messages shows no help message: $(app anchors operator-)"
+  result=$(app toolbar)
+  [[ -n $result && $result != "no toolbar" ]] || fail "the app read no toolbar for the Operator chat: $result"
+  [[ $result != *Pause* && $result != *"Mark Done"* && $result != *Remove* ]] ||
+    fail "the toolbar offers an action that sbd refuses for the Operator chat: $result"
+  # The answer for an item that the menu lacks lists the menu's items, and marks each one that is disabled. Any
+  # other answer found no menu to read.
+  result=$(app context-menu "$op|Notes…")
+  [ "$result" = "no Notes… in |Copy Link|" ] ||
+    fail "the Operator row's context menu is not an enabled Copy Link alone: $result"
+
+  # The stand-in runs no hooks, so the check posts a prompt's hook and the hook that ends its turn. sbd records the
+  # prompt as the task's first message.
+  for result in UserPromptSubmit Stop; do
+    sb get "$op" --json |
+      jq -c --arg kind "$result" --arg text "$prompt" \
+        '{hook_event_name: $kind, session_id: .claudeSessionId, cwd: .cwd} + if $kind == "Stop" then {} else {prompt: $text} end' |
+      SB_SESSION_ID="$op" "$bin_dir/sb" hook >"$shots/$result.out" 2>&1 ||
+      fail "sbd refused the $result hook: $(cat "$shots/$result.out")"
+  done
+  wait_for 20 unanchored operator-help ||
+    fail "a task with a message from the user shows the help by itself: $(app anchors operator-)"
+
+  # sbd takes finish_task only from a process below the chat's panes, so the MCP server runs in its shell pane. The
+  # sleep keeps the server's input open until it answers.
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test-gui","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"finish_task","arguments":{"summary":"Answered the test question"}}}' \
+    >"$shots/finish.in"
+  in_shell "$op" "(cat '$shots/finish.in'; sleep 10) | '$bin_dir/sb' mcp-server >'$shots/finish.out' 2>&1"
+  finished() { grep -q '"id":2' "$shots/finish.out" 2>/dev/null; }
+  wait_for 20 finished || fail "finish_task never answered: $(cat "$shots/finish.out" 2>/dev/null)"
+  result=$(grep '"id":2' "$shots/finish.out")
+  [[ $result != *'"isError":true'* ]] || fail "finish_task failed: $result"
+  wait_for 20 anchored operator-offer || fail "a finished task shows no offer: $(app anchors operator-)"
+  unanchored operator-help || fail "the help shows by itself once the task ends: $(app anchors operator-)"
+  wait_for 10 clicked operator-offer-new-task || fail "the app could not click the offer's New Task: $result"
+  wait_for 30 reset_once || fail "New Task gave the chat $(resets) new conversations, not 1: $(app banner)"
+  tasks=$(sb operator tasks --json | jq length)
+  [ "$tasks" = 1 ] || fail "sb operator tasks lists $tasks tasks, not 1"
+  wait_for 20 pane_blank || fail "the Claude pane still shows the cleared conversation: $(sb screen "$op")"
+  wait_for 20 anchored operator-task-history || fail "the view lists no earlier task after the clear"
+  wait_for 20 unanchored operator-offer || fail "the offer stays after the clear: $(app anchors operator-offer)"
+  wait_for 20 anchored operator-help || fail "the cleared chat shows no help message: $(app anchors operator-)"
+  wait_for 10 clicked "operator-example-2" || fail "the app could not click the third example: $result"
+  wait_for 30 got_example || fail "the example did not reach the Claude pane: $(received | od -c | tail -n 5)"
+  sleep 1
+  rx=$(received)
+  [[ $rx != *$'\r'* ]] || fail "the example was sent with a Return: $(od -c <<<"$rx" | tail -n 5)"
+  result=$(grep -aoF "$example" <<<"$rx" | wc -l | tr -d ' ')
+  [ "$result" = 1 ] || fail "the example was pasted $result times, not once: $(od -c <<<"$rx" | tail -n 5)"
+
+  app select "$conv" >/dev/null
+  wait_for 10 shows "$conv" || fail "the app did not show $conv again: $(app where)"
+  [ "$(app menu Go "Open Operator")" = ran ] || fail "the Go menu has no Open Operator"
+  wait_for 10 shows "$op" || fail "Go > Open Operator did not show the chat: $(app where)"
+  app width restore >/dev/null
+  end_app
+  save_shots
+  echo "ok: operatorchat (the row before the chat exists and above the conversations, the help, the offer, New Task" \
+    "empties the pane and keeps the history, an example pastes without Return, Go > Open Operator, 1024 pt)"
+}
+
+if wants operatorchat; then check_operatorchat; fi
 
 check_accountmove() {
   check=accountmove

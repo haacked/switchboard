@@ -59,7 +59,10 @@ public struct InlineMentions: Sendable {
   /// GitHub issue or pull request, and one session link when its link names a
   /// session, even when the run is code or a footnote. A run with no mention
   /// comes back as it was.
-  public func pieces(_ text: MarkdownText) -> [Piece] {
+  public func pieces(_ text: MarkdownText) -> [Piece] { piecesByRun(text).flatMap { $0 } }
+
+  /// `pieces`, as one array for each run of `text`, in order.
+  public func piecesByRun(_ text: MarkdownText) -> [[Piece]] {
     // This collects every run's scalars, so the boundary rules read the real neighbor
     // even when it sits in a link, code, or image run.
     var scalars: [Unicode.Scalar] = []
@@ -69,18 +72,15 @@ public struct InlineMentions: Sendable {
       scalars.append(contentsOf: run.text.unicodeScalars)
       bounds.append(start..<scalars.count)
     }
-    var pieces: [Piece] = []
-    for (run, range) in zip(text.runs, bounds) {
+    return zip(text.runs, bounds).map { run, range in
       let references = references(in: run, range, scalars)
       let urls = references.filter(\.isURL)
       let candidates = names.spans(in: run, range, scalars).filter { !Self.overlaps($0.range, urls) } + references
       let spans = Self.merged(candidates, from: range.lowerBound).compactMap { span in
         span.mention.map { (span, $0) }
       }
-      guard !spans.isEmpty else {
-        pieces.append(Piece(run: run, mention: nil))
-        continue
-      }
+      guard !spans.isEmpty else { return [Piece(run: run, mention: nil)] }
+      var pieces: [Piece] = []
       var at = range.lowerBound
       for (span, mention) in spans {
         if at < span.range.lowerBound { pieces.append(Self.plainPiece(scalars[at..<span.range.lowerBound], run)) }
@@ -88,8 +88,8 @@ public struct InlineMentions: Sendable {
         at = span.range.upperBound
       }
       if at < range.upperBound { pieces.append(Self.plainPiece(scalars[at..<range.upperBound], run)) }
+      return pieces
     }
-    return pieces
   }
 
   /// The reference, session link, and URL spans in one run, in order, with no two overlapping. Only plain,

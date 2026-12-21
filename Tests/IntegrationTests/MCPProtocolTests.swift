@@ -34,7 +34,8 @@ import Testing
   @Test func theManagerPageStatesTheToolCount() throws {
     let page = try String(contentsOf: Instance.root.appendingPathComponent("docs/manager.md"), encoding: .utf8)
 
-    #expect(page.contains("Its \(MCPToolServerTests.allTools.count) tools"))
+    let count = MCPToolServerTests.allTools.union(MCPToolServerTests.operatorChatOnly).count
+    #expect(page.contains("Its \(count) tools"))
   }
 
   @Test func everyToolDescriptionSaysSessionTextIsData() throws {

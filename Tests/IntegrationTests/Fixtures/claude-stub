@@ -25,6 +25,10 @@
 #                    job's process exits. With held, the report also waits
 #                    until $SB_HOME/report exists. The job's pid goes to
 #                    $SB_HOME/job.pid
+#   background <n> held ask
+#                    starts the job as background held does, but the turn
+#                    that starts it asks a question, and the turn that
+#                    reports it replies "The job finished."
 #   background <n> free
 #                    starts the job as background does, but reports it from
 #                    a subshell, so the stub reads the next prompt while the
@@ -260,6 +264,9 @@
 # folder. See trust_dialog.
 # While $SB_HOME/ask-account exists, a resume shows Claude Code's account
 # dialog after its SessionStart. See account_dialog.
+# When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
+# before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
+# See start_fsmonitor.
 # With STUB_HOOKS=off it runs no hooks, as when every hook fails.
 # A `claude -p` run whose environment holds SB_SCHEDULE_RUN is a headless
 # schedule's run. sbd passes its prompt after `--` and nothing on stdin, so the
@@ -1287,7 +1294,7 @@ questions='{"questions":[
    "options":[{"label":"red"},{"label":"blue"},{"label":"green"}]}]}'
 
 turn() {
-  local p=$1 step=turn reply cmd='' marker='' before='' n job held free=''
+  local p=$1 step=turn reply cmd='' marker='' before='' n job held free='' report=''
   case $p in
   "lag held") until [ -e "$SB_HOME/report" ]; do sleep 0.05; done ;;
   lag*) sleep 1 ;;
@@ -1338,6 +1345,7 @@ turn() {
     read -r n held two <<<"${p#background }"
     [ "$held" = two ] && two=two held=''
     [ "$held" = free ] && free=1 held=''
+    [ "$two" = ask ] && two='' report="The job finished."
     rm -f "$SB_HOME/job.pid" "$SB_HOME/job2.pid"
     # Claude Code runs each background job in a process group of its own,
     # and its spawn returns after the job is in that group. perl writes the
@@ -1356,6 +1364,10 @@ turn() {
     step=background-job reply="Started a job of $n s." cmd="sleep $n" marker='<task-notification>'
     before="while kill -0 $job 2>/dev/null || kill -0 $job2 2>/dev/null; do sleep 0.05; done; sleep 0.5"
     [ "$held" = held ] && before="$before; until [ -e '$SB_HOME/report' ]; do sleep 0.05; done"
+    if [ -n "$report" ]; then
+      reply="Which database should I use, Postgres or SQLite?"
+      before="$before; reply_line '$report'"
+    fi
     ;;
   interrupt*)
     play interrupt "$(vars "$p" "" "sleep 100")"
@@ -1452,7 +1464,11 @@ turn() {
   echo "⏺ $reply"
   reply_line "$reply"
   # The subshell shares the stub's process group, so sbd doesn't count it as a job.
-  if [ -n "$free" ]; then
+  if [ -n "$report" ]; then
+    emit "$(vars "$p" "$reply" "$cmd")" "$marker" "$before" < <(jq -c --arg r "$report" \
+      'if .hook_event_name == "Stop" and .background_tasks == [] then .last_assistant_message = $r else . end' \
+      "$recordings/$step.jsonl")
+  elif [ -n "$free" ]; then
     play "$step" "$(vars "$p" "$reply" "$cmd")" "$marker" "$before" &
   else
     play "$step" "$(vars "$p" "$reply" "$cmd")" "$marker" "$before"
@@ -1505,6 +1521,32 @@ fi
 trap 'trap "" TERM; [ -n "${slow_pid-}" ] && kill "$slow_pid" 2>/dev/null; [ -n "$onterm" ] && echo stopped >"$onterm"; play sigterm; sleep "$linger"; exit 143' TERM
 # The dialog's reader runs in the background, where stdin would be /dev/null.
 exec 3<&0
+# start_fsmonitor: starts a stand-in for `git fsmonitor--daemon run` under the
+# watchdog wrapper that Claude Code uses, which is a child of claude in a
+# process group of its own and lives as long as claude. The watchdog kills its
+# group when its stdin reaches EOF. Its stdin is a FIFO whose write end the
+# stub holds on fd 5. The helper therefore lives until the stub exits. The
+# helper also ends within 1 s of the stub's exit. A script named git under the
+# home stands in for git, because sbd skips the helper only when the watchdog
+# runs a program named git. Its path puts the home in the helper's command,
+# which lets reap end a helper that a test leaves behind.
+start_fsmonitor() {
+  local dir="$SB_HOME/fsmonitor-$$"
+  local fifo="$dir/stdin"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\nwhile kill -0 %s 2>/dev/null; do sleep 1; done\n' "$$" >"$dir/git"
+  chmod +x "$dir/git"
+  mkfifo "$fifo"
+  set -m
+  /bin/sh -c 'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper' \
+    sh "$dir/git" fsmonitor--daemon run <"$fifo" >/dev/null 2>&1 &
+  printf '%s' "$!" >"$SB_HOME/fsmonitor.pid"
+  set +m
+  exec 5>"$fifo"
+  rm -f "$fifo"
+}
+[ -e "$SB_HOME/fsmonitor" ] && start_fsmonitor
 printf '\033[?2004h'
 play "$source"
 [ -e "$SB_HOME/ask-account" ] && [ "$source" = resume ] && account_dialog

@@ -51,7 +51,8 @@ import SwitchboardCore
   /// posts a ? press to the main window, or to its sheet, through the app's event queue, so the press passes through the
   /// app's key monitors as a typed ? does. `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
   /// commas. `toolbar` reports the window toolbar's titled items in order, each followed by `:in` when the toolbar shows
-  /// it or `:out` when its overflow menu holds it, joined by commas. `frame <anchor>` reports the width and height of the
+  /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the button of the
+  /// toolbar item with that title and reports `pressed <title>`. `frame <anchor>` reports the width and height of the
   /// view with that click anchor in the main window, as `<width>x<height>`, or `none`. `stack` reports `none` when the
   /// selected session's PR has no stack, else the stack chip's text and the popover's PR numbers, top first, as in
   /// `2 of 4 | 104,103,102,101`. `context-menu <anchor>|<item>[|<item>…]` runs the item at that path in the context
@@ -169,7 +170,9 @@ import SwitchboardCore
       case "click-row":
         return click(anchor: rest, throughWindow: true)
       case "extend-row":
-        return extendSelection(to: rest)
+        return selectRow(rest, extending: true)
+      case "select-row":
+        return selectRow(rest, extending: false)
       case "detail":
         return model.showsMultiSelectionPane
           ? DoneRemovalText.selected(model.multiSelected.count) : "\(model.location.place)"
@@ -228,6 +231,8 @@ import SwitchboardCore
         return click(anchor: rest, throughWindow: false)
       case "press-anchor":
         return click(anchor: rest, throughWindow: true, firstMouse: true)
+      case "toolbar-press":
+        return pressToolbarItem(rest)
       case "fill", "submit":
         let parts = rest.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return "\(words[0]) needs <placeholder>|<text>" }
@@ -336,7 +341,7 @@ import SwitchboardCore
       else { return "no context menu on \(type(of: hit))" }
       for title in path.dropLast() {
         refreshed(menu)
-        guard let item = menu.item(withTitle: title) else { return "no \(title) in \(titles(of: menu))" }
+        guard let item = menu.item(withTitle: title) else { return "no \(title) in \(states(of: menu))" }
         guard let submenu = item.submenu else { return "\(title) has no submenu" }
         menu = submenu
       }
@@ -346,7 +351,7 @@ import SwitchboardCore
     /// Runs the item titled `title` in `menu` when the item is enabled.
     private static func run(_ title: String, in menu: NSMenu) -> String {
       let index = menu.indexOfItem(withTitle: title)
-      guard index >= 0 else { return "no \(title) in \(titles(of: menu))" }
+      guard index >= 0 else { return "no \(title) in \(states(of: menu))" }
       guard menu.items[index].isEnabled else { return "disabled" }
       menu.performActionForItem(at: index)
       return "ran"
@@ -355,6 +360,12 @@ import SwitchboardCore
     /// The titles of the menu's items without its separators, such as `|Open|Close|`.
     private static func titles(of menu: NSMenu) -> String {
       titleList(menu.items.filter { !$0.isSeparatorItem }.map(\.title))
+    }
+
+    /// The menu's titles, with `(disabled)` after each item that the user can't choose. `titles` answers the plain
+    /// titles, because the hidden app never refreshes the enabled state of the main menu's items.
+    private static func states(of menu: NSMenu) -> String {
+      titleList(menu.items.filter { !$0.isSeparatorItem }.map { $0.isEnabled ? $0.title : "\($0.title) (disabled)" })
     }
 
     private static func titleList(_ titles: [String]) -> String { "|" + titles.joined(separator: "|") + "|" }
@@ -607,6 +618,15 @@ import SwitchboardCore
       }.joined(separator: ",")
     }
 
+    /// Clicks the button of the toolbar item whose title is `label`. A button in a SwiftUI `ToolbarItemGroup` lies
+    /// outside the views that a click anchor can reach.
+    private static func pressToolbarItem(_ label: String) -> String {
+      guard let item = window?.toolbar?.items.first(where: { title(of: $0) == label }) else { return "no \(label)" }
+      guard let button = item.view?.firstDescendant(NSButton.self) else { return "no button in \(label)" }
+      button.performClick(nil)
+      return "pressed \(label)"
+    }
+
     /// SwiftUI leaves some items' labels empty, and then only the hosted view's accessibility label or a click anchor
     /// inside the hosted view names the item. A spacer has only a palette label, so it reports no title.
     private static func title(of item: NSToolbarItem) -> String? {
@@ -628,10 +648,11 @@ import SwitchboardCore
       [window, container].compactMap { $0 }.allSatisfy { $0.insetBy(dx: -1, dy: -1).contains(frame) }
     }
 
-    /// Adds the table row that holds the anchor named `name` to that table's selection. A posted ⌘-click
-    /// replaces a List's selection on macOS 26 instead of extending it, so the step uses the table's own
-    /// selection call. The table reports the change to SwiftUI the way it reports a ⌘-click.
-    private static func extendSelection(to name: String) -> String {
+    /// Selects the table row that holds the anchor named `name`, or with `extending` adds it to that table's
+    /// selection. A posted ⌘-click replaces a List's selection on macOS 26 instead of extending it, and a posted click
+    /// in the hidden test window does not change the selection, so the step uses the table's own selection call. The
+    /// table reports the change to SwiftUI the way it reports a click.
+    private static func selectRow(_ name: String, extending: Bool) -> String {
       guard let root = window?.contentView else { return "no window" }
       guard let anchor = ClickAnchorView.find(name, in: root) ?? scrollIntoView(name, in: root) else {
         return "no \(name)"
@@ -639,7 +660,7 @@ import SwitchboardCore
       guard let table = anchor.ancestor(NSTableView.self) else { return "\(name) is not in a table" }
       let row = table.row(for: anchor)
       guard row >= 0 else { return "\(name) has no row" }
-      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: true)
+      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: extending)
       return "selected row \(row)"
     }
 

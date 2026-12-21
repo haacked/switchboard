@@ -720,7 +720,7 @@ let staleCardShapes: [StaleCardShape] = [
   func aDroppedCardDropsItsRefToo(_ shape: StaleCardShape) throws {
     let f = facts(try shape.events())
 
-    #expect((Triage.sessionSummaryRef(f) != nil) == shape.keeps)
+    #expect((Triage.sessionSummaryRef(f, Attention.evaluate(session(), f, now: 1000)) != nil) == shape.keeps)
   }
 
   /// A dropped card falls back to the summary of the newer reply.

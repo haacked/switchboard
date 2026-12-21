@@ -81,6 +81,7 @@ extension Attention {
       : "Run /login in the session, then send it a message to continue the turn."
     verdict.summary = failure.quote + next
     verdict.loginFailed = true
+    verdict.claudeBlocked = true
     return verdict
   }
 
@@ -155,7 +156,8 @@ public enum LoginResume {
     if input.session.done { return "marked done" }
     if let pause = Pause.blocker(input.session) { return pause }
     if input.session.removal?.holdsSession == true { return "being removed" }
-    if let card = PromptGuard.openCard(f) { return card }
+    // A send card stays open through a new turn, so it does not hold back the continue.
+    if f.hasBlockingPrompt { return "an open card" }
     if let turn = PromptGuard.turn(f, process: input.process, messageWaiting: input.busy) { return turn }
     if TurnFailure.sameAccount(input.account, failed), !input.loginWorks {
       return "its Claude login for \(TurnFailure.accountName(failed)) still fails"

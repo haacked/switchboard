@@ -172,7 +172,8 @@ struct NudgeDraftView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(title).font(.caption.bold()).foregroundStyle(.secondary)
-      DraftEditor(text: $text, editable: true, accessibilityLabel: title)
+      // A nudge is plain text for Slack, and it holds a PR's title as GitHub gives it.
+      DraftEditor(text: $text, editable: true, plainOnly: true, accessibilityLabel: title)
       if Self.showsReset(text: text, generated: generated) {
         Button("Use the generated text") { text = generated }
       }

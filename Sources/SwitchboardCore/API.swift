@@ -34,6 +34,12 @@ public struct SbdUnreachable: Error, CustomStringConvertible {
   public let description: String
 }
 
+/// `Client.call` throws it when sbd took the request and the read of its answer failed, as when the answer takes
+/// longer than the call's timeout. sbd may still act on the request.
+public struct SbdUnanswered: Error, CustomStringConvertible {
+  public let description: String
+}
+
 /// Runs `body` and throws its error as `SbdUnreachable`.
 private func unreachable<T>(_ body: () throws -> T) throws -> T {
   do { return try body() } catch { throw SbdUnreachable(description: "\(error)") }
@@ -374,7 +380,7 @@ public final class Client: Sendable {
       let line = try JSONCoding.encode(Request(op: op, args: .object(args))) + "\n"
       try unreachable { try UnixSocket.write(fd, Data(line.utf8)) }
       var reader = UnixSocket.LineReader(fd: fd)
-      return try reader.next()
+      do { return try reader.next() } catch { throw SbdUnanswered(description: "\(error)") }
     }
     // A shutdown from `cancel` makes the read fail or end early, so a cancelled call reports only the cancel.
     if cancel?.isCancelled == true { throw CancellationError() }
@@ -400,8 +406,11 @@ public final class Client: Sendable {
     try call("get", ["session": .string(id)], as: SessionSummary.self)
   }
 
-  public func terminals(_ id: String) throws -> Terminals {
-    try call("terminals", ["session": .string(id)], as: Terminals.self)
+  /// The session's terminals. sbd starts claude in a missing Claude pane unless `launch` is false.
+  public func terminals(_ id: String, launch: Bool = true) throws -> Terminals {
+    var args: [String: JSON] = ["session": .string(id)]
+    if !launch { args["launch"] = false }
+    return try call("terminals", args, as: Terminals.self)
   }
 
   /// Opens the session, which resumes a stopped claude, and returns its terminals.

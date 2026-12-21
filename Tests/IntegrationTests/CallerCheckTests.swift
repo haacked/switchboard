@@ -50,6 +50,8 @@ import Testing
       op: "manager-model", args: { _ in ["model": "sonnet"] }, refusal: "only you can change the Manager's model"),
     UserOnly(
       op: "operator-model", args: { _ in ["model": "haiku"] }, refusal: "only you can change the operator's model"),
+    UserOnly(
+      op: "profile", args: { _ in ["profile": ["name": "Mallory"]] }, refusal: "only you can change your profile"),
   ]
 
   private func work(_ sbd: Instance) throws -> SessionSummary {

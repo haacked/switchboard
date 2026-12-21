@@ -19,8 +19,9 @@ import Testing
     dismissed: String? = nil
   ) -> EndHint? {
     EndHint.evaluate(
-      spawned: spawned, hasOwnItems: hasOwnItems, inTurnOrJob: inTurnOrJob, messageOnItsWay: messageOnItsWay,
-      needsMe: needsMe, contextTokens: contextTokens, threshold: threshold, dismissed: dismissed)
+      .conversation(spawned: spawned, hasOwnItems: hasOwnItems), inTurnOrJob: inTurnOrJob,
+      messageOnItsWay: messageOnItsWay, needsMe: needsMe, contextTokens: contextTokens, threshold: threshold,
+      dismissed: dismissed)
   }
 
   /// The hint's `reason` as its JSON carries it, which is what `sb --json` and the app read.

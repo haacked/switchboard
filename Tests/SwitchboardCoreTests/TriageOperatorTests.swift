@@ -96,11 +96,13 @@ func kindSession(_ kind: SessionKind, waits: [Wait] = [], done: Bool = false) ->
   return s
 }
 
-func operatorSession(waits: [Wait] = []) -> Session { kindSession(.operator, waits: waits) }
+func operatorSession(waits: [Wait] = [], done: Bool = false) -> Session {
+  kindSession(.operator, waits: waits, done: done)
+}
 
 func opVerdict(_ s: Session, _ f: SessionFacts) -> Verdict { Attention.evaluate(s, f, now: opNow) }
 
-/// The session as sbd lists it: its waits, cards, open prompt, verdict, and the item that sbd builds.
+/// The session as sbd lists it: its waits, cards, open prompt, verdict, and the item and the flag that sbd builds.
 func opSummary(_ s: Session, _ f: SessionFacts) -> SessionSummary {
   let verdict = opVerdict(s, f)
   var out = SessionSummary(
@@ -111,7 +113,9 @@ func opSummary(_ s: Session, _ f: SessionFacts) -> SessionSummary {
   out.kind = s.kind
   out.manager = s.manager
   out.chat = s.chat
-  out.triage = Triage.itemAndDecisions(f, verdict, kind: s.kind).item
+  let built = Triage.itemAndDecisions(f, verdict, kind: s.kind)
+  out.triage = built.item
+  out.claudeBlocked = built.claudeBlocked ? true : nil
   return out
 }
 
@@ -551,6 +555,7 @@ struct OperatorShape: CustomTestStringConvertible, Sendable {
   var name: String
   var events: @Sendable () throws -> [Event]
   var waits: [Wait] = []
+  var done = false
   /// The item's source while no conversation exists, so every report and wait stays on the operator.
   var item: TriageSource?
   /// The item's source while a conversation exists, so the reports and waits go to it.
@@ -575,6 +580,28 @@ let operatorShapes: [OperatorShape] = [
   OperatorShape(name: "a new operator that never had a prompt", events: { [] }, item: nil, routed: nil),
   OperatorShape(
     name: "an exit at the trust dialog", events: { trustLaunch() + [trustClosed(5)] }, item: .rule, routed: .rule),
+  OperatorShape(
+    name: "a resume that claude refused for Code Mode", events: { BlockedClaude.codeModeRefusal.events },
+    item: .rule, routed: .rule),
+  OperatorShape(
+    name: "an exit at the trust dialog after a Code Mode refusal",
+    events: { BlockedClaude.codeModeRefusal.events + [trustDialog(t: 3, launch: 1), trustClosed(5)] }, item: .rule,
+    routed: .rule),
+  OperatorShape(
+    name: "a notify outcome, then an exit at the trust dialog",
+    events: { [try opNotified(0)] + BlockedClaude.trustExit.events }, item: .rule, routed: .rule),
+  OperatorShape(
+    name: "a notify outcome, then a resume that claude refused for Code Mode",
+    events: { [try opNotified(0)] + BlockedClaude.codeModeRefusal.events }, item: .rule, routed: .rule),
+  OperatorShape(
+    name: "a blocking permission card, then a resume that claude refused for Code Mode",
+    events: { permissionTurn() + BlockedClaude.codeModeRefusal.events }, item: .card, routed: .card),
+  OperatorShape(
+    name: "an exit at the trust dialog on a done operator", events: { BlockedClaude.trustExit.events }, done: true,
+    item: nil, routed: nil),
+  OperatorShape(
+    name: "a resume that claude refused for Code Mode on a done operator",
+    events: { BlockedClaude.codeModeRefusal.events }, done: true, item: nil, routed: nil),
   OperatorShape(
     name: "an open wait that is not overdue", events: { opIdle }, waits: [openWait], item: nil, routed: nil),
   OperatorShape(
@@ -650,7 +677,7 @@ extension TriageOperatorTests {
   @Suite struct Shapes {
     @Test(arguments: operatorShapes, [false, true])
     func theOperatorsItemComesFromTheShape(_ shape: OperatorShape, _ conversation: Bool) throws {
-      let s = operatorSession(waits: shape.waits)
+      let s = operatorSession(waits: shape.waits, done: shape.done)
       let f = opRouted(s, facts(try shape.events()), conversation: conversation ? "c1" : nil)
 
       let built = item(f, session: s)
@@ -663,7 +690,7 @@ extension TriageOperatorTests {
     /// sbd's `summary(_:)` builds the item, and the app's `inInbox` must give the same answer.
     @Test(arguments: operatorShapes, [false, true])
     func inInboxAgreesWithTheItemThatSbdBuilds(_ shape: OperatorShape, _ conversation: Bool) throws {
-      let session = operatorSession(waits: shape.waits)
+      let session = operatorSession(waits: shape.waits, done: shape.done)
       let s = opSummary(session, opRouted(session, facts(try shape.events()), conversation: conversation ? "c1" : nil))
       let expected = shape.source(conversation: conversation) != nil
 
@@ -690,16 +717,17 @@ extension TriageOperatorTests {
       #expect(!Triage.inInbox(s))
     }
 
-    /// Without a report, the operator matches a conversation on every shape that it shares with one, except an exit
-    /// at the trust dialog. That exit gives the operator a `.rule` item (Decision 43) and a conversation none.
+    /// Without a report, the operator matches a conversation on every shape that it shares with one, except a turn
+    /// that a failed login stopped. `operatorRules` has no login rule, so the operator gets no item for it.
     @Test(arguments: inboxShapes) func withoutAReportTheOperatorMatchesAConversation(_ shape: InboxShape) throws {
       let f = facts(try shape.events())
-      let trustExit = f.exitedAtTrust && !shape.done
+      let loginStopped = f.turnFailure?.value.isLogin == true && !f.turnRunning
+      let expected = shape.conversation && !loginStopped
 
       let s = opSummary(kindSession(.operator, done: shape.done), f)
 
-      #expect((s.triage != nil) == (shape.conversation || trustExit))
-      #expect(Triage.inInbox(s) == (shape.conversation || trustExit))
+      #expect((s.triage != nil) == expected)
+      #expect(Triage.inInbox(s) == expected)
     }
   }
 }

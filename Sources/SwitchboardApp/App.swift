@@ -91,9 +91,11 @@ struct SwitchboardApp: App {
         }
         .disabled(model.presentingSheet)
         Divider()
+        Button("Open Operator") { model.track(.openOperator) { model.openOperatorChat(focus: true) } }
+          .shortcut(.openOperator)
         Button("Open Manager") { model.track(.openManager) { model.openManager() } }
           .shortcut(.openManager)
-          .operatorTranscriptAlternate { model.openOperator() }
+          .followThroughTranscriptAlternate { model.openFollowThrough() }
         Group {
           Button("Search Sessions…") { model.track(.searchSessions) { model.showingSearch = true } }
             .shortcut(.searchSessions)
@@ -131,7 +133,7 @@ struct SwitchboardApp: App {
             model.track(.toggleDone) { if let s = model.selected { model.setDone(s.id, !s.markedDone) } }
           }
           .shortcut(.markDone)
-          .disabled(model.selected == nil)
+          .disabled(model.selected?.canMarkDone != true)
           Button(acknowledgeTarget?.acknowledgeTitle ?? "Acknowledge") {
             model.track(.acknowledge) {
               if let s = model.acknowledgeTarget { model.acknowledge(s.id, undo: s.acknowledged == true) }
@@ -270,11 +272,11 @@ struct MenuBarContent: View {
 }
 
 extension View {
-  /// Holding ⌥ shows "Open Operator Transcript" in place of this menu item. macOS 14 has no alternate items, so the
+  /// Holding ⌥ shows "Open Follow-through Transcript" in place of this menu item. macOS 14 has no alternate items, so the
   /// Loops view's Transcript button is the only way to the transcript there.
-  @ViewBuilder func operatorTranscriptAlternate(_ open: @escaping () -> Void) -> some View {
+  @ViewBuilder func followThroughTranscriptAlternate(_ open: @escaping () -> Void) -> some View {
     if #available(macOS 15, *) {
-      modifierKeyAlternate(.option) { Button("Open Operator Transcript", action: open) }
+      modifierKeyAlternate(.option) { Button("Open Follow-through Transcript", action: open) }
     } else {
       self
     }

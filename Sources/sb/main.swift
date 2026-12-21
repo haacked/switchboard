@@ -138,7 +138,17 @@ let usage = """
                                   manages sessions for you, creating it the first
                                   time. With text, send it a message. Only you
                                   write to it: a session's message is refused
-    operator --log                the last messages of the Operator chat
+    operator --log                the last messages of the Operator chat's
+                                  current task
+    operator clear                start a new task in the Operator chat: its
+                                  claude gets a fresh, empty conversation. It
+                                  fails while a turn, a background job, a
+                                  message, or a card needs the current one.
+                                  sbd takes it only from the Switchboard app,
+                                  so this command gets a refusal wherever it
+                                  runs
+    operator tasks                list the Operator chat's tasks, newest first,
+                                  with the state of each session they started
     operator background [<text>]  open Follow-through, the background session
                                   that follows through on the waits that
                                   conversations hand it, creating it the first
@@ -401,6 +411,16 @@ let usage = """
     cleanup <session>             remove the worktree and the local branch of a session whose PR merged,
                                   and keep the session in Done. Refuses uncommitted files, commits
                                   after the merge, a running turn, and a folder sbd didn't make.
+    reclaim <session> [--dry-run] free disk space: delete the ignored files of a stopped session's worktree
+                                  that a tool makes again, such as node_modules, and keep the checkout,
+                                  .notes, and .env. The repo needs a restore command in config.json's
+                                  reclaim.repos. Messages wait until the restore puts the files back.
+                                  --dry-run lists what it would delete, keep, and leave
+    reclaim --list [--project <p>]
+                                  list the work sessions with what a reclaim would free, or why it can't
+    restore <session> [--skip-command]
+                                  run a reclaimed session's restore command now, then start claude.
+                                  --skip-command ends the reclaim without the command
     merge <session|PR> [--dismiss]
                                   merge a Ready to merge session's PR with a merge commit, then resume
                                   the session. In a repo with GitHub's merge queue or Trunk, add it to
@@ -732,6 +752,10 @@ let usage = """
                                   keeps \(ActivityLog.retentionMs / Attention.dayMs) days. Off by default
     activity report [--since 3d]  summarize the activity log
     activity clear                delete the activity log
+    profile                       print what you told Switchboard about yourself,
+                                  which every session's prompt ends with
+    stats [--refresh]             sessions started, PRs merged, and PRs reviewed
+                                  by day, week, and month
     live [--set N | --unlimited | --next <session>]
                                   list the sessions whose claude runs and the
                                   starts that queue behind the cap, for this Mac
@@ -756,7 +780,7 @@ let usage = """
   On a remote host, ~/.sb/bin/sb runs this Mac's sb through the host's link, in
   a sandbox that reaches only that host's socket. It sees and acts on only the
   host's sessions, and new sessions start on the host. It refuses attach, hook,
-  mcp-server, service, rm, cleanup, projects, chats, the Manager, and the commands
+  mcp-server, service, rm, cleanup, reclaim, restore, projects, chats, the Manager, and the commands
   that act on this Mac or with its GitHub login. Its output arrives when the
   command ends, which is at most 600 s.
 
@@ -1074,12 +1098,9 @@ func hook() -> Never {
 func attach(_ a: Args) -> Never {
   let id = a.session("attach")
   let pane: Pane = a.switches.contains("--shell") ? .shell : .claude
-  // The tmux server of a session on a host is on that host, so this terminal can't attach to its socket.
-  if let host = summary(call("get", ["session": .string(id)])).host {
-    die("\(id) runs on \(host), and sb attach can't reach a session on a host yet")
-  }
   let terminals: Terminals
   do { terminals = try client.open(id) } catch { die("\(error)") }
+  if let problem = terminals.routeProblem { die("can't attach to \(id): \(problem)") }
   if pane == .shell { _ = call("shell", ["session": .string(id), "open": .bool(true)]) }
   let command = terminals.attachCommand(pane)
   let argv = command.map { strdup($0) } + [nil]
@@ -1458,6 +1479,10 @@ case "highlight":
 case "cleanup":
   let result = call("cleanup", ["session": .string(a.session("cleanup"))], timeout: 300)
   if a.json { printJSON(result) } else { print("cleaned up \(result["cleaned"]?.string ?? "")") }
+case "reclaim":
+  reclaimCommand(a)
+case "restore":
+  restoreCommand(a)
 case "import":
   do {
     let repo = a.values["--repo"]
@@ -1536,6 +1561,10 @@ case "auto-remove":
   autoRemove(a)
 case "activity":
   activity(a)
+case "profile":
+  profile(a)
+case "stats":
+  stats(a)
 case "live":
   live(a)
 case _ where projectCommands.contains(command):

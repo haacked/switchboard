@@ -10,6 +10,8 @@ extension Service {
     _ request: Request, site key: SiteKey, caller: Caller, hookGone: @escaping @Sendable () -> Bool,
     reply: (Response) -> Void
   ) throws {
+    // `sender` refuses the phone page here, because a hook and `cli` never reach `route`.
+    _ = try sender(of: request.op, origin: .remote(key), caller: caller)
     switch request.op {
     case "hook":
       reply(try handleHostHook(request.args, from: key, hookGone: hookGone))
