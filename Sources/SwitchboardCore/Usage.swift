@@ -281,11 +281,12 @@ public enum Usage {
   /// A JSON number is a Double. Two different whole numbers at or above 2^53 can be the same Double.
   private static let exactWholeBound = Double(sign: .plus, exponent: 53, significand: 1)
 
-  /// The number as a whole amount, or nil unless it is in 0..<2^53 after rounding. An amount outside that range
-  /// is not exact, and `left` and `amount` trap on a large negative amount.
+  /// The number rounded to a whole amount, or nil when it is negative or rounds to 2^53 or more. An amount at or
+  /// above 2^53 is not exact. `left` and `amount` trap on a large negative amount. A negative fraction would
+  /// otherwise round to 0.
   private static func whole(_ value: JSON?) -> Int64? {
-    guard let rounded = value?.double?.rounded(), (0..<exactWholeBound).contains(rounded) else { return nil }
-    return Int64(rounded)
+    guard let number = value?.double, number >= 0, number.rounded() < exactWholeBound else { return nil }
+    return Int64(number.rounded())
   }
 
   private static func limit(_ entry: JSON) -> UsageLimit? {

@@ -433,12 +433,14 @@ let legacyWithoutASession = Data(
 
   /// A zero in place of an amount that the parser cannot read would show the whole cap as left. JSON numbers are
   /// Doubles, so two amounts at or above 2^53 can read as the same amount. Converting 1e30 or a large negative
-  /// amount to an integer would trap.
+  /// amount to an integer would trap. A negative fraction must not round to 0.
   @Test(arguments: [
     #""monthly_limit": 10000, "used_credits": null"#,
     #""monthly_limit": 10000"#,
     #""monthly_limit": 10000, "used_credits": "9000""#,
     #""monthly_limit": 10000, "used_credits": -1"#,
+    #""monthly_limit": 10000, "used_credits": -0.25"#,
+    #""monthly_limit": -0.25, "used_credits": 9000"#,
     #""monthly_limit": 9e18, "used_credits": -1e18"#,
     #""monthly_limit": 200000, "used_credits": -9223372036854775808"#,
     #""monthly_limit": 10000, "used_credits": 1e30"#,
