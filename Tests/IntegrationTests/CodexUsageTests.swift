@@ -152,7 +152,8 @@ import Testing
 
   // MARK: Parity for Claude accounts
 
-  /// A Claude reading keeps every key it had and gains only `agent`.
+  /// A Claude reading keeps every key it had and gains only `agent`. The recorded
+  /// response has usage credits on. The row therefore also has `credits`.
   @Test func aClaudeReadingGainsOnlyTheAgentKey() throws {
     let fake = try FakeUsage()
     let sbd = try instance(fake)
@@ -160,7 +161,7 @@ import Testing
     let row = try sbd.row(try sbd.usageRows(), sbd.account("A"))
     let reading = try JSONCoding.convert(row, to: AccountUsage.self)
 
-    #expect(Set(row.object?.keys.map { $0 } ?? []) == ["name", "folder", "limits", "checked", "agent"])
+    #expect(Set(row.object?.keys.map { $0 } ?? []) == ["name", "folder", "limits", "credits", "checked", "agent"])
     #expect(row["agent"]?.string == "claude")
     #expect(row["source"] == nil)
     #expect(reading.limits.map(\.percent) == [47, 20, 0])
@@ -169,7 +170,8 @@ import Testing
 
   /// The Claude block of the text output reads as it did before Codex
   /// accounts. Its first line also names the agent, so the test checks only
-  /// that line's start and end.
+  /// that line's start and end. The recorded response has usage credits on.
+  /// The block therefore ends with their line.
   @Test func theClaudeTextBlockIsUnchanged() throws {
     let fake = try FakeUsage()
     let sbd = try instance(fake)
@@ -183,6 +185,7 @@ import Testing
     #expect(
       lines.dropFirst().map { $0.prefix(26) } == [
         "  Session (5h)         47%", "  Week (all models)    20%", "  Week (Fable)          0%",
+        "  \(UsageCredits(used: 0, limit: 100_000).summary())".prefix(26),
       ])
   }
 

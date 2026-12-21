@@ -176,6 +176,75 @@ extension Instance {
     #expect(try sbd.blocker(s.id) == "no quota left for \(sbd.account("A"))")
   }
 
+  // MARK: Usage credits
+
+  /// The credits in weekly-spent-with-credits.json: $1,004.95 used of a $2,000.00 cap.
+  static let recordedCredits = UsageCredits(
+    used: 100_495, limit: 200_000, decimals: 2, currency: "USD", capReached: false)
+
+  @Test func reportsTheUsageCreditsThatTheEndpointAnswers() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(try FakeUsage.recorded("weekly-spent-with-credits"))
+
+    let a = try sbd.usage(of: "A")
+
+    #expect(a.error == nil)
+    #expect(a.credits == Self.recordedCredits)
+    #expect(a.limits.map(\.percent) == [0, 100, 0])
+  }
+
+  @Test func aFailedReadKeepsTheCreditsOfTheReadBeforeIt() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(try FakeUsage.recorded("weekly-spent-with-credits"))
+    #expect(try sbd.usage(of: "A").credits == Self.recordedCredits)
+    fake.reply("", status: 500)
+
+    let after = try sbd.usage(of: "A")
+
+    #expect(after.error?.contains("500") == true)
+    #expect(after.credits == Self.recordedCredits)
+  }
+
+  /// Only a failed read keeps the last credits. A good read that reports credits off replaces them.
+  @Test func aGoodReadWithCreditsOffDropsTheCreditsOfTheReadBeforeIt() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(try FakeUsage.recorded("weekly-spent-with-credits"))
+    #expect(try sbd.usage(of: "A").credits == Self.recordedCredits)
+    fake.reply(try FakeUsage.recorded("weekly-spent"))
+
+    let after = try sbd.usage(of: "A")
+
+    #expect(after.error == nil)
+    #expect(after.credits == nil)
+  }
+
+  /// sb formats the line in its own locale, which this process shares.
+  @Test func theTextOutputShowsTheCreditsLeft() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(try FakeUsage.recorded("weekly-spent-with-credits"))
+
+    let out = try sbd.sb("usage")
+
+    #expect(out.components(separatedBy: "\n").contains("  \(Self.recordedCredits.summary())"))
+  }
+
+  @Test func theTextOutputHasNoCreditsLineWhenCreditsAreOff() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake)
+    try sbd.signIn("A", token: "token-a")
+    fake.reply(try FakeUsage.recorded("weekly-spent"))
+
+    #expect(try !sbd.sb("usage").contains("Usage credits"))
+  }
+
   // MARK: Failures
 
   @Test func anAccountWithNoCredentialsIsNotSignedIn() throws {

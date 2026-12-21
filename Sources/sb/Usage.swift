@@ -12,6 +12,7 @@ func usageCommand(_ a: Args) {
       ([reading.name, reading.agent.rawValue, reading.email].compactMap { $0 } + [folder]).joined(separator: " · "))
     if let error = reading.error { print("  ✗ \(error)") }
     for limit in reading.limits { print(usageRow(limit)) }
+    if let credits = reading.credits { print("  \(credits.summary())") }
     if let note = reading.noLimitsNote { print("  \(note)") }
     if let reported = reading.reported() { print("  \(reported)") }
   }

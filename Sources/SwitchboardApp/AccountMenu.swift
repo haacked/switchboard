@@ -80,14 +80,17 @@ struct AccountMenu: View {
   static let warningColor = Color.yellow
 
   /// Whether the toolbar item shows the warning symbol and color: a limit is
-  /// spent, or the read failed with no earlier limits. An account that sbd has
-  /// not read yet does not need the user.
-  static func warns(_ row: AccountRow?) -> Bool { status(row) != nil }
+  /// spent and no usage credits cover it, or the read failed with no earlier
+  /// limits. An account that sbd has not read yet does not need the user.
+  static func warns(_ row: AccountRow?) -> Bool { status(row).map { $0 != onCredits } ?? false }
 
-  /// Why the account needs the user, or nil when it does not.
+  static let onCredits = "limit spent, on usage credits"
+
+  /// Why the account is limited, or nil when it is not.
   static func status(_ row: AccountRow?) -> String? {
     guard let reading = row?.usage else { return nil }
     if reading.failedWithoutLimits { return "usage read failed" }
+    if reading.creditsCover() { return onCredits }
     if reading.budget().isSpent { return "limit spent" }
     return nil
   }
@@ -242,14 +245,19 @@ private struct AccountBlock: View {
     Text("\(Text(Image(systemName: AccountMenu.warningSymbol)).foregroundStyle(AccountMenu.warningColor)) \(text)")
   }
 
+  private func line(_ text: String, warns: Bool) -> Text {
+    warns ? warning(text) : Text(text).foregroundStyle(.secondary)
+  }
+
   @ViewBuilder private var details: some View {
     let now = nowMs()
     VStack(alignment: .leading, spacing: 2) {
       if let usage = row.usage {
+        let covered = usage.creditsCover(now: now)
         ForEach(usage.limits, id: \.label) { limit in
-          let text = AccountMenu.limitRow(limit, now: now)
-          if limit.isSpent(now: now) { warning(text) } else { Text(text).foregroundStyle(.secondary) }
+          line(AccountMenu.limitRow(limit, now: now), warns: limit.isSpent(now: now) && !covered)
         }
+        if let credits = usage.credits { line(credits.summary(), warns: credits.isSpent) }
         if let note = usage.noLimitsNote { Text(note).foregroundStyle(.secondary) }
         if let reported = usage.reported(now: now) { Text(reported).foregroundStyle(.secondary) }
         if let error = usage.error {
