@@ -684,9 +684,12 @@ private let noStdin: [[String]] = [
         }
       // A version manager's python3 can run the interpreter as its child, so the shim is not the launched process.
       let launcher = "\(b.home)/python3"
-      try Data("#!/bin/sh\n\"\(b.python)\" \"$@\"\nexit $?\n".utf8).write(to: URL(fileURLWithPath: launcher))
+      // The interpreter's path goes in a variable, so the shell never parses it.
+      try Data("#!/bin/sh\n\"$SB_TEST_PYTHON\" \"$@\"\nexit $?\n".utf8).write(to: URL(fileURLWithPath: launcher))
       chmod(launcher, 0o755)
-      let run = try b.cli(["ls"], env: more, python: environment.hasPrefix("python3 is a launcher") ? launcher : nil)
+      let launched = environment.hasPrefix("python3 is a launcher")
+      let run = try b.cli(
+        ["ls"], env: launched ? ["SB_TEST_PYTHON": b.python] : more, python: launched ? launcher : nil)
       let fd = try #require(b.accept())
       defer { close(fd) }
       let place = try #require(try b.request(fd)["args"]?["place"]?.string)

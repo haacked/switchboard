@@ -1145,13 +1145,18 @@ private func ids(_ answer: Response) -> [String] {
           try service.hostSender(key, me) { _ in
             if row.contains("forgotten") { service.queue.sync { service.forgetBox(box) } }
             if row.hasSuffix("throws") { throw APIError("no answer") }
-            return Service.Snapshot()
+            var read = Service.Snapshot()
+            read.taken = 7
+            return read
           }
         }
       }
 
-      let kept = service.queue.sync { service.siteStates[key] != nil }
+      let (kept, taken) = service.queue.sync {
+        (service.siteStates[key] != nil, service.siteStates[key]?.snapshot?.taken)
+      }
       #expect(kept == !row.contains("forgotten"))
+      #expect(taken == (row.contains("forgotten") ? nil : 7))
       #expect((service.sites.site(key) != nil) == !row.contains("forgotten"))
       if row.hasSuffix("throws") {
         #expect(throws: (any Error).self) { try sender.get() }

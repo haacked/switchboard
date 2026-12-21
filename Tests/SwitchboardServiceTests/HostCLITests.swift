@@ -444,7 +444,7 @@ private let standInScript = #"""
   orphan)
     (i=0; while [ ! -e "$3" ] && [ "$i" -lt 100 ]; do /bin/sleep 0.05; i=$((i + 1)); done) &
     printf '%s' "$$" >"$1.tmp"; mv "$1.tmp" "$1"
-    while [ ! -e "$2" ]; do /bin/sleep 0.05; done ;;
+    i=0; while [ ! -e "$2" ] && [ "$i" -lt 1200 ]; do /bin/sleep 0.05; i=$((i + 1)); done ;;
   esac
   """#
 
@@ -632,6 +632,7 @@ extension HostCLIRunner {
       let files = (pid: "\(folder)/pid", exit: "\(folder)/exit", done: "\(folder)/done")
       var whileHeld: HostCLIClient??
       var hadNoClientAfterExit = false
+      var madeGates = true
 
       _ = try runner.run(
         host: "mini", client: client, profile: allowAll, argv: ["orphan", files.pid, files.exit, files.done],
@@ -642,15 +643,17 @@ extension HostCLIRunner {
           }
           if whileHeld == nil {
             whileHeld = .some(runner.client(pid: pid))
-            FileManager.default.createFile(atPath: files.exit, contents: nil)
+            madeGates = FileManager.default.createFile(atPath: files.exit, contents: nil)
           } else if !hadNoClientAfterExit, runner.client(pid: pid) == nil {
             hadNoClientAfterExit = true
-            FileManager.default.createFile(atPath: files.done, contents: nil)
+            madeGates = FileManager.default.createFile(atPath: files.done, contents: nil)
           }
-          return false
+          // A stand-in whose gate is missing would wait, so the run ends here.
+          return !madeGates
         }
       ) { $0 }
 
+      #expect(madeGates, "the test couldn't make a gate file")
       #expect(try #require(whileHeld, "the run ended before the program wrote its pid") === client)
       #expect(hadNoClientAfterExit, "the pid named a client for as long as the run went on")
     }
