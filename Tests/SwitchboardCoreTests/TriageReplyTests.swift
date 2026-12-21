@@ -62,10 +62,12 @@ private func hasAnswers(_ item: TriageItem) -> Bool {
 private let yes = TriageOption(label: "Yes", action: .send, message: "Yes")
 private let no = TriageOption(label: "No", action: .send, message: "No")
 
-private func demoted(_ options: [TriageOption]) -> [TriageOption] {
+/// The rule's options as `addHolds` appends them beside the reply's ask.
+private func appendedByRule(_ options: [TriageOption]) -> [TriageOption] {
   options.map { option in
     var option = option
     option.recommended = false
+    option.byRule = true
     return option
   }
 }
@@ -349,7 +351,7 @@ private let decision = PendingDecision(
 
     let built = try depotTurnItem(try replyFixture("rule-hides-question"))
 
-    #expect(built.options == [yes, no] + demoted(rule.options))
+    #expect(built.options == [yes, no] + appendedByRule(rule.options))
   }
 
   /// Decision 5 of the Stage 2 plan: Yes and No stay unrecommended, and the rule's button is never the main one.
@@ -367,7 +369,7 @@ private let decision = PendingDecision(
 
     let built = try depotTurnItem(text)
 
-    #expect(built.options == demoted(rule.options))
+    #expect(built.options == appendedByRule(rule.options))
   }
 
   /// The plan's goal: a rule beside the reply adds its button, never the main one, even when it is the only button.

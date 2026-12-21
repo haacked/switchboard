@@ -1077,11 +1077,11 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
   }
 
   @Test func theControlPathOptionQuotesAnythingButAPlainPath() {
-    #expect(HostLink.controlPathOption("/tmp/sb.x_Y-1/ssh/%C") == "ControlPath=/tmp/sb.x_Y-1/ssh/%C")
-    #expect(HostLink.controlPathOption("/a b/%C") == #"ControlPath="/a b/%C""#)
-    #expect(HostLink.controlPathOption(#"/a"b\c/%C"#) == #"ControlPath="/a\"b\\c/%C""#)
-    #expect(HostLink.controlPathOption("/a\n") == "ControlPath=\"/a\n\"")
-    #expect(HostLink.controlPathOption("/é/#x") == "ControlPath=\"/é/#x\"")
+    #expect(SSHOptions.controlPath("/tmp/sb.x_Y-1/ssh/%C") == "ControlPath=/tmp/sb.x_Y-1/ssh/%C")
+    #expect(SSHOptions.controlPath("/a b/%C") == #"ControlPath="/a b/%C""#)
+    #expect(SSHOptions.controlPath(#"/a"b\c/%C"#) == #"ControlPath="/a\"b\\c/%C""#)
+    #expect(SSHOptions.controlPath("/a\n") == "ControlPath=\"/a\n\"")
+    #expect(SSHOptions.controlPath("/é/#x") == "ControlPath=\"/é/#x\"")
   }
 
   @Test(.timeLimit(.minutes(1)))

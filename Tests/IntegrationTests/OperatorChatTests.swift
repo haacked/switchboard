@@ -288,14 +288,14 @@ import Testing
   }
 
   /// The Manager's and the operator's windows differ from the chat's default, so neither can stand in for it.
-  @Test func theChatsWindowIs100kByDefault() throws {
+  @Test func theChatsWindowIs183kByDefault() throws {
     let sbd = try Instance(config: [
       "manager": ["autoCompactWindow": 250000], "operator": ["autoCompactWindow": 150000],
     ])
 
     let chat = try idleChat(sbd)
 
-    #expect(try conversationHelpers.compactWindows(sbd, chat, count: 1) == ["100000"])
+    #expect(try conversationHelpers.compactWindows(sbd, chat, count: 1) == ["183000"])
   }
 
   @Test func theChatsWindowComesFromOperatorChatAutoCompactWindow() throws {
@@ -898,15 +898,17 @@ import Testing
 
   // MARK: The conversation list
 
-  /// The user never ends the chat. It shows no end hint.
-  @Test func theChatShowsNoEndHintAtAContextThatGivesAConversationOne() throws {
+  /// The user never ends the chat. At a context that gives a conversation its end hint, the chat offers a new task
+  /// instead.
+  @Test func theChatOffersANewTaskWhereAConversationShowsItsEndHint() throws {
     let sbd = try Instance()
     let chat = try idleChat(sbd)
 
     try sbd.sb("operator", "context 250000")
 
     let after = try sbd.waitFor(chat.id, "the chat's context size", timeout: 30) { $0.contextTokens == 250_000 }
-    #expect(after.endHint == nil, "\(String(describing: after.endHint))")
+    #expect(after.endHint?.reason == .context, "\(String(describing: after.endHint))")
+    #expect(after.endHint?.text.contains("Start a new task") == true, "\(String(describing: after.endHint))")
   }
 
   /// The archive hides an old conversation in the sidebar. The chat always stays in view. A read conversation

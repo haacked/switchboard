@@ -77,6 +77,10 @@ struct ContentView: View {
     }
   }
 
+  private var reclaimOffer: SessionSummary? {
+    model.confirmingReclaim.flatMap { id in model.board.first { $0.id == id } }
+  }
+
   private var confirmingCleanupOffer: CleanupOffer? {
     model.board.first { $0.id == model.confirmingCleanup }.flatMap(CleanupOffer.init)
   }
@@ -141,6 +145,17 @@ struct ContentView: View {
     }
     .onChange(of: model.showsListDetail) { fitSidebar() }
     .onChange(of: sidebar.userHidden, initial: true) { sidebar.save(to: .standard) }
+    // An alert, because a second confirmation dialog on one view can hide the first.
+    .alert(
+      "Free the disk space of \(reclaimOffer?.name ?? "this session")?",
+      isPresented: model.isPresent(\.confirmingReclaim),
+      presenting: reclaimOffer
+    ) { offer in
+      Button("Free Disk Space", role: .destructive) { model.reclaim(offer.id) }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(ReclaimOffer.message)
+    }
     .confirmationDialog(
       deleteConfirmation?.title ?? "Delete this session?", isPresented: model.isPresent(\.confirmingDelete),
       presenting: deleteConfirmation
@@ -230,6 +245,7 @@ struct Sidebar: View {
     let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
     let groups = model.sidebarGroups
     List(selection: model.sidebarSelection) {
+      OperatorSection()
       ConversationsSection(activeAccount: activeAccount, removableSelection: removableSelection)
       if groups.isEmpty && model.filterHidesAllWork { FilterHidesAll() }
       if groups.isEmpty && model.sidebarQueryHidesAll { ContentUnavailableView.search(text: model.sidebarQuery) }
@@ -276,21 +292,8 @@ struct Sidebar: View {
       return .handled
     }
     .takesListFocus(.sidebar, $focused, model: model)
-    .confirmationDialog(
-      accountSwitchTitle, isPresented: model.isPresent(\.switchingAccount), presenting: model.switchingAccount
-    ) { change in
-      if change.switches {
-        Button("New Sessions Only") { model.confirmAccountSwitch(change, move: false) }
-      }
-      if !change.plan.moved.isEmpty {
-        let n = change.plan.moved.count
-        let s = n == 1 ? "" : "s"
-        Button(change.switches ? "Also Move \(n) Existing Session\(s)" : "Move \(n) Session\(s)") {
-          model.confirmAccountSwitch(change, move: true)
-        }
-      }
-    } message: { change in
-      Text(accountSwitchMessage(change))
+    .sheet(item: $model.switchingAccount) {
+      AccountSwitchSheet(change: $0).environmentObject(model)
     }
     .confirmationDialog(
       model.confirmingAccountMove?.title ?? "", isPresented: model.isPresent(\.confirmingAccountMove),
@@ -337,21 +340,6 @@ struct Sidebar: View {
         RemovalStatusView()
       }
     }
-  }
-
-  private var accountSwitchTitle: String {
-    guard let change = model.switchingAccount else { return "Switch accounts?" }
-    return change.switches ? "Switch to \(change.name)?" : "Move sessions to \(change.name)?"
-  }
-
-  private func accountSwitchMessage(_ change: AccountSwitch) -> String {
-    var lines = change.switches ? ["New sessions use \(change.name) either way."] : []
-    if !change.plan.moved.isEmpty { lines.append(AccountMove.consequences) }
-    let blocked = change.plan.blocked
-    if !blocked.isEmpty {
-      lines.append("Stays on its account: " + blocked.map { "\($0.name) (\($0.reason))" }.joined(separator: "; ") + ".")
-    }
-    return lines.joined(separator: "\n\n")
   }
 
   private func expanded(_ state: AttentionState) -> Binding<Bool> {
@@ -477,6 +465,7 @@ struct SessionRow: View {
       VStack(alignment: .leading, spacing: 2) {
         HStack {
           Text(session.name).fontWeight(.medium).lineLimit(1)
+          HostBadge(session: session)
           if let pause = session.pause {
             Image(systemName: "pause.circle").font(.caption).foregroundStyle(.secondary)
               .help(pause.line(due: session.pauseDue)).accessibilityLabel("Paused")
@@ -1192,6 +1181,7 @@ struct BoardCard: View {
               Circle().fill(s.state.color).frame(width: 8, height: 8).help(s.state.title)
             }
             Text(s.name).fontWeight(.medium).lineLimit(1)
+            HostBadge(session: s)
             Spacer()
             IssueBadge(session: s, linked: false)
             if let pr = s.pr {
@@ -1225,6 +1215,7 @@ struct BoardCard: View {
             if let holder = s.holderBadge { HolderBadge(holder: holder) }
             if let until = s.snoozedUntil { SnoozeMark(until: until) }
             if let pause = s.pause { PausedBadge(pause: pause, due: s.pauseDue) }
+            if let reclaim = s.reclaim { ReclaimedBadge(reclaim: reclaim.value) }
             Text(statusLine)
               .font(.caption2).foregroundStyle(.secondary)
           }

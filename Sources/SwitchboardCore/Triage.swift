@@ -105,6 +105,9 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// What sbd's facts say against the option, such as "#12: review required" for an option that merges #12.
   /// An option with a caution is never the item's main option.
   public var caution: String?
+  /// True when one of sbd's rules added the option to an item whose other options a session or the model wrote.
+  /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
+  public var byRule: Bool?
 
   public init(
     label: String, detail: String? = nil, action: TriageAction = .send, message: String? = nil,
@@ -157,6 +160,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
     wait = try c.decodeIfPresent(WaitRequest.self, forKey: .wait)
     placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     caution = try c.decodeIfPresent(String.self, forKey: .caution)
+    byRule = try c.decodeIfPresent(Bool.self, forKey: .byRule)
   }
 }
 
@@ -428,17 +432,17 @@ extension SessionFacts {
   /// prompt, so the second main Stop after the card's turn drops the card.
   mutating func applyTriage(_ event: Event) {
     switch event.kind {
-    case "Stop":
+    case "Stop" where !event.fromSubagent:
       lastStop = event.id
       triage = nil
       // A Stop with `stop_hook_active` continues the turn that a Stop hook blocked.
-      guard sessionSummary != nil, !event.fromSubagent, event.data["stop_hook_active"]?.bool != true else { return }
+      guard sessionSummary != nil, event.data["stop_hook_active"]?.bool != true else { return }
       if sessionSummaryStopped {
         dropSessionSummary()
       } else {
         sessionSummaryStopped = true
       }
-    case "UserPromptSubmit":
+    case "UserPromptSubmit" where !event.fromSubagent:
       // A summary of the earlier turn that arrives later keys to no turn.
       lastStop = 0
       triage = nil
@@ -451,10 +455,8 @@ extension SessionFacts {
       sessionSummaryStopped = !turnRunning
     case "triage":
       countSummaryCall(event)
-      guard lastStop != 0, event.data["stop"]?.int.map(Int64.init) == lastStop, event.data["error"] == nil,
-        event.data["skipped"] == nil
-      else { return }
-      triage = (try? JSONCoding.convert(event.data, to: TriageSummary.self)).map(Box.init)
+      guard let summary = Triage.summary(event, forStop: lastStop) else { return }
+      triage = Box(summary)
     default:
       break
     }
@@ -505,26 +507,37 @@ public enum Triage {
   }
 
   /// The session's item, its open decision list, and whether a submit sent
-  /// the item's decisions, all from one live item.
+  /// the item's decisions, all from one live item. `claudeBlocked` says
+  /// whether `blockedItem` gives the verdict an item.
   public static func itemAndDecisions(_ facts: SessionFacts, _ verdict: Verdict, kind: SessionKind) -> (
-    item: TriageItem?, decisions: DecisionList?, decisionsSent: Bool
+    item: TriageItem?, decisions: DecisionList?, decisionsSent: Bool, claudeBlocked: Bool
   ) {
+    let blocked = blockedItem(verdict)
     // A verdict from the operator's items comes only while no prompt blocks, so its item comes first. The owner's
     // decision list stays in its facts while an ask shows, and comes back once the ask closes.
-    if let routed = operatorSourcedItem(facts, verdict) { return (routed, nil, false) }
+    if let routed = operatorSourcedItem(facts, verdict) { return (routed, nil, false, blocked != nil) }
     // A card or a summary from before the pause can stay in the facts, so it must not give a due pause's item.
-    if let paused = pauseItem(verdict) { return (paused, nil, false) }
+    if let paused = pauseItem(verdict) { return (paused, nil, false, blocked != nil) }
     switch kind.inboxItems {
     case .all:
       let live = liveItem(facts, verdict)
       return (
-        item(facts, verdict, live: live), decisionList(facts, live: live), decisionsSent(facts, live: live)
+        item(facts, verdict, live: live), decisionList(facts, live: live), decisionsSent(facts, live: live),
+        blocked != nil
       )
     case .blockingPrompts:
-      return (promptItem(facts, verdict), nil, false)
+      return (promptItem(facts, verdict) ?? blocked, nil, false, blocked != nil)
     case .operatorItems:
-      return (operatorItem(facts, verdict), nil, false)
+      return (operatorItem(facts, verdict), nil, false, blocked != nil)
     }
+  }
+
+  /// The item of a claude that can't go on until the user fixes something, as `Verdict.claudeBlocked` lists, or nil
+  /// for another verdict and for one that the user set aside. It carries no last reply, because a conversation's
+  /// replies stay in its own view.
+  static func blockedItem(_ verdict: Verdict) -> TriageItem? {
+    guard verdict.claudeBlocked, AttentionState.inbox.contains(verdict.state) else { return nil }
+    return ruleItem(verdict)
   }
 
   /// The item of a due pause on a session of any kind, or nil for another verdict and for a due pause that the user
@@ -578,7 +591,7 @@ public enum Triage {
     }
     if let pr = facts.pr {
       item.review?.attach(drafts: item.drafts, repo: pr.repo, number: pr.number)
-      if item.source == .session, item.ref == sessionSummaryRef(facts),
+      if item.source == .session, item.ref == sessionSummaryRef(facts, verdict),
         let calls = facts.sessionSummary?.value.reviewCalls
       {
         item.review?.attach(calls: calls, repo: pr.repo, number: pr.number)
@@ -627,13 +640,14 @@ public enum Triage {
 
   /// The number of drafts in the session's own summary that can post, or may post after a check, and that GitHub
   /// doesn't have yet.
-  static func unpostedDrafts(_ facts: SessionFacts) -> Int {
-    sessionDrafts(facts).filter { blocksReviewThreadOptions($0.post) }.count
+  static func unpostedDrafts(_ facts: SessionFacts, _ verdict: Verdict) -> Int {
+    sessionDrafts(facts, verdict).filter { blocksReviewThreadOptions($0.post) }.count
   }
 
   /// The drafts of the session's own summary, each with the `post` that the summary's item shows.
-  public static func sessionDrafts(_ facts: SessionFacts) -> [InboxDraft] {
-    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts) else {
+  public static func sessionDrafts(_ facts: SessionFacts, _ verdict: Verdict) -> [InboxDraft] {
+    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts, verdict)
+    else {
       return []
     }
     return TriageItem(own, source: .session, ref: ref).drafts.map { draft in
@@ -669,9 +683,16 @@ public enum Triage {
 
   /// The ref of the item that the session's own summary gives, or nil when a
   /// card, an open permission, or an open question gives the item instead.
-  static func sessionSummaryRef(_ facts: SessionFacts) -> String? {
-    guard facts.sessionSummary != nil, !facts.promptOpen else { return nil }
+  static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
+    guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
     return "summary:\(facts.sessionSummaryId)"
+  }
+
+  /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of
+  /// the session's own summary or its reply. A blocked claude's verdict leads a card that doesn't block, so that card
+  /// decides nothing.
+  static func promptLeads(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    verdict.claudeBlocked ? facts.hasBlockingPrompt : facts.promptOpen
   }
 
   /// The item that the session's card, summary, rule, or reply gives.
@@ -686,15 +707,16 @@ public enum Triage {
       if let pr = facts.pr, let callout = prChangedCallout(item, pr: PRSummary(pr)) {
         item.callouts.insert(callout, at: at ?? 0)
       }
-    } else if let card = facts.cards.first {
+    } else if !verdict.claudeBlocked, let card = facts.cards.first {
+      // A blocked claude's verdict leads only a card that doesn't block, which the item leaves to the session's view.
       item = cardItem(card, brief: facts.planBrief(for: card))
-    } else if let own = facts.sessionSummary?.value, let ref = sessionSummaryRef(facts) {
+    } else if let own = facts.sessionSummary?.value, let ref = sessionSummaryRef(facts, verdict) {
       item = TriageItem(own, source: .session, ref: ref)
       addPRChange(to: &item, pr: facts.pr)
       if verdict.source != .reply { addRule(verdict, to: &item) }
       for rule in verdict.also { addRule(rule, to: &item) }
     } else if fromReply(facts, verdict) || replyAsks(facts, verdict) {
-      item = turnItem(facts, verdict.source == .reply ? verdict : Attention.replyVerdict(facts.lastReply ?? ""))
+      item = turnItem(facts, verdict.source == .reply ? verdict : Attention.replyVerdict(facts.askReply ?? ""))
       addHolds(rulesBesideAsk(facts, verdict), to: &item)
     } else {
       item = ruleItem(verdict)
@@ -703,11 +725,21 @@ public enum Triage {
     return item
   }
 
-  /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply.
+  /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply. A kept
+  /// ask's item leads instead, with the last turn's summary as its summary. It keeps the ref of the ask's Stop, so an
+  /// answer, a draft, or an open decision list that the user started on the ask still matches the item.
   private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
-    var item =
-      facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
-    item.ref = "stop:\(facts.lastStop)"
+    var item: TriageItem
+    var stop = facts.lastStop
+    if let kept = facts.openAsk {
+      item = kept.triage.map { TriageItem($0, source: .summary) } ?? fallbackItem(kept.reply, verdict())
+      if let newer = lastTurnSummary(facts) { item.summary = newer }
+      stop = kept.stop
+    } else {
+      item =
+        facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
+    }
+    item.ref = "stop:\(stop)"
     addPRChange(to: &item, pr: facts.pr)
     return item
   }
@@ -716,7 +748,7 @@ public enum Triage {
   /// item then leads, and the rule adds a callout. A failed removal's item offers Retry and Keep, so it leads.
   static func replyAsks(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
     !verdict.removalFailed && !verdict.savedAtAsk && !facts.turnRunning && !facts.promptSinceReply
-      && !facts.promptOpen && facts.sessionSummary == nil && replyAsk(facts.lastReply ?? "") != nil
+      && !promptLeads(facts, verdict) && facts.sessionSummary == nil && replyAsk(facts.askReply ?? "") != nil
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
@@ -739,6 +771,7 @@ public enum Triage {
       // A multi-select item ticks every send option, so a rule's message would join the answers to the ask.
       for var option in rule.options where !item.offers(option) && !item.isTickable(option) {
         option.recommended = false
+        option.byRule = true
         item.options.append(option)
         item.besideAsk = true
       }
@@ -764,15 +797,19 @@ public enum Triage {
   /// Puts the turn's summary under `lastReplyLabel`, after the rule's own summary when it has one, so the item says
   /// what the turn found and doesn't repeat its title. A running turn's reply belongs to an earlier turn.
   private static func addLastReply(_ facts: SessionFacts, _ verdict: Verdict, to item: inout TriageItem) {
-    let reply = facts.lastReply ?? ""
-    guard !facts.turnRunning, !facts.promptSinceReply else { return }
-    let turn = facts.triage?.value.summary ?? closingSection(reply)
-    guard !turn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    guard !facts.turnRunning, !facts.promptSinceReply, let turn = lastTurnSummary(facts) else { return }
     item.summary = (verdict.summary.map { $0 + "\n" } ?? "") + lastReplyLabel + "\n" + turn
     guard let summary = facts.triage?.value else { return }
     // A held ask recomputes the callout from `seen`.
     item.seen = summary.seen
     if let pr = facts.pr, let callout = prChangedCallout(item, pr: PRSummary(pr)) { item.callouts.append(callout) }
+  }
+
+  /// The model's summary of the turn that ended at the last Stop, else the reply's closing section, or nil when it is
+  /// blank.
+  private static func lastTurnSummary(_ facts: SessionFacts) -> String? {
+    let turn = facts.triage?.value.summary ?? closingSection(facts.lastReply ?? "")
+    return turn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : turn
   }
 
   /// Puts the callout that says that the PR changed ahead of the item's own callouts. A rule's callouts go ahead of it.
@@ -806,6 +843,7 @@ public enum Triage {
     item.options += added.map { option in
       var option = option
       if lead != nil { option.recommended = false }
+      option.byRule = true
       return option
     }
     if let lead, let i = item.options.firstIndex(of: lead) { item.options[i].recommended = true }
@@ -851,12 +889,21 @@ public enum Triage {
   /// The question or the offer that the reply ends with, as `Attention.classify` finds it, or nil.
   public static func replyAsk(_ reply: String) -> String? { Attention.classify(reply).ask }
 
+  /// The summary that a `triage` event gives for the turn that ended at Stop `stop`, or nil when the event names
+  /// another turn, failed, or was skipped.
+  static func summary(_ event: Event, forStop stop: Int64) -> TriageSummary? {
+    guard stop != 0, event.data["stop"]?.int.map(Int64.init) == stop, event.data["error"] == nil,
+      event.data["skipped"] == nil
+    else { return nil }
+    return try? JSONCoding.convert(event.data, to: TriageSummary.self)
+  }
+
   /// Whether the turn that just ended needs a summary: the session is in the Inbox, no prompt answered the reply,
   /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
   /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
     facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
-      && AttentionState.inbox.contains(verdict.state) && !facts.promptOpen && !verdict.savedAtAsk
+      && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict) && !verdict.savedAtAsk
       && !verdict.fromOperator && verdict.pauseDue == nil
   }
 
@@ -1140,11 +1187,18 @@ public enum Triage {
     // A due pause's item is the reminder or the answer that the pause asked for, so it reaches the Inbox on every kind.
     if s.pauseDue != nil, s.triage != nil { return true }
     return itemSourceAllowed(
-      kind: s.kind, source: s.triage?.source, blocking: hasBlockingPrompt(cards: s.cards, openPrompt: s.openPrompt))
+      kind: s.kind, source: s.triage?.source,
+      blocking: hasBlockingPrompt(cards: s.cards, openPrompt: s.openPrompt) || showsBlockedClaude(s))
+  }
+
+  /// Whether the session's item is the rule item of a claude that can't go on until the user fixes something, as
+  /// `SessionSummary.claudeBlocked` says. The Inbox and `ChatMark` both read it, so they agree on any summary.
+  public static func showsBlockedClaude(_ s: SessionSummary) -> Bool {
+    s.claudeBlocked == true && s.triage?.source == .rule
   }
 
   /// Whether an item from `source` (nil for no item) may reach the Inbox on a session of `kind`. `blocking` says
-  /// whether the session shows a prompt that stops its turn.
+  /// whether a prompt, or a blocked claude's rule item, stops the session's turn.
   public static func itemSourceAllowed(kind: SessionKind, source: TriageSource?, blocking: Bool) -> Bool {
     // Background follow-through routes its asks and overdue waits to a session of any kind (#410).
     if source == .report { return true }
@@ -1153,7 +1207,8 @@ public enum Triage {
     case .blockingPrompts: source != nil && blocking
     case .operatorItems:
       // The summary doesn't say which rule gave a `.rule` item. sbd gives the operator one only for a dialog
-      // without a card, an exit at the trust dialog, or a `notify` outcome, and each reaches the Inbox.
+      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, or a `notify`
+      // outcome, and each reaches the Inbox.
       switch source {
       case .report, .rule: true
       case .card: blocking

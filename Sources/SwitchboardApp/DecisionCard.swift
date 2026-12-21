@@ -33,7 +33,7 @@ struct DecisionCard: View {
           if let line = text.split(separator: "\n").first {
             HStack(alignment: .top, spacing: 8) {
               MarkdownView(text: String(line))
-              if let source = MarkdownView.firstQuoteSource(text) { DraftCopyButton.quote(source) }
+              if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.blocks, alert: quote.alert) }
             }
           }
         case .columns:
@@ -86,7 +86,7 @@ struct DecisionCard: View {
     -> SessionSummary?
   {
     guard Triage.isHeldRef(item.ref) else { return session }
-    return BoardModel.operatorSession(in: sessions)
+    return BoardModel.keptSession(.operator, in: sessions)
   }
 
   /// What the Summary shows of the session's last reply. `presentation` reads the hook's `lastReply`, and `text` is

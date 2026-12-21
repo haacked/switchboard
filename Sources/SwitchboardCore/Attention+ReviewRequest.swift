@@ -70,7 +70,7 @@ extension Attention {
   /// merged base.
   static func reviewablePR(_ facts: SessionFacts) -> PullRequest? {
     guard let pr = facts.pr, pr.ready, pr.needsReview == true, !pr.ciFailed, pr.mergeable != .conflicting,
-      pr.mergedBase == nil, pr.queueLeavesItToReview, classify(facts.lastReply ?? "") == .other
+      pr.mergedBase == nil, pr.queueLeavesItToReview, classify(facts.askReply ?? "") == .other
     else { return nil }
     return pr
   }

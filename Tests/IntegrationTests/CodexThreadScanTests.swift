@@ -245,6 +245,30 @@ import Testing
     }
   }
 
+  /// A Stop without text clears the last reply, and the rollout still ends at the reply that sbd read. sbd records
+  /// no `reconciled` event for that reply again.
+  @Test func aReplyThatSbdReadRecordsNoEventPerTick() throws {
+    let sbd = try Instance.codexInstance()
+    let silent = try silentSession(sbd, ownRollout: true)
+    let id = silent.session.id
+    let thread = try sbd.codexThread(in: silent.repo)
+    try waitForThread(sbd, silent.session, thread)
+    try sbd.waitFor(id, "the reply from the rollout", timeout: 30) { summary in
+      sbd.advanceClockQuietly()
+      return summary.lastReply == "Done: hello"
+    }
+    try sbd.postHook(id, "Stop")
+    try sbd.waitFor(id, "the Stop without text", timeout: 15) { ($0.lastReply ?? "").isEmpty }
+    let mark = try sbd.lastEventId(id)
+
+    for _ in 0..<20 { try sbd.advanceClock(1000) }
+    usleep(500_000)
+
+    let recorded = try sbd.events(id, after: mark).filter { $0.kind == "reconciled" }
+    #expect(recorded.isEmpty, "\(recorded.map(\.t))")
+    #expect((try sbd.get(id).lastReply ?? "").isEmpty)
+  }
+
   /// A read that fails after codex exits runs again at a later tick, so the reply that the rollout gained shows once
   /// the rollout can be read.
   @Test func aFailedReadAfterTheExitRunsAgain() throws {

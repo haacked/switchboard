@@ -104,9 +104,8 @@ private func summaryText(_ item: TriageItem) -> String {
       stop(3, 3, "The tests passed."),
     ])
     let built = try #require(item(f, now: 10))
-    withKnownIssue("D10: Stage 5 keeps the ask across a job-report turn") {
-      #expect(summaryText(built).contains("Which database should I use"))
-    }
+    #expect(summaryText(built).contains("Which database"))
+    #expect(built.summary == "The tests passed.")
   }
 
   @Test func aSummaryWrittenBeforeThePRChangedSaysSo() throws {

@@ -15,8 +15,8 @@ private func config(_ text: String) throws -> Config { try JSONCoding.decode(Con
   }
 
   @Test(arguments: ["{}", #"{"operatorChat": {}}"#, #"{"operatorChat": null}"#, #"{"operatorChat": {"future": 1}}"#])
-  func withoutValuesTheChatsWindowIs100k(_ text: String) throws {
-    #expect(try config(text).operatorChat.autoCompactWindow == 100_000)
+  func withoutValuesTheChatsWindowIs183k(_ text: String) throws {
+    #expect(try config(text).operatorChat.autoCompactWindow == 183_000)
   }
 
   /// The chat's defaults are its own. The Manager's and the operator's settings don't reach it.
@@ -58,10 +58,10 @@ private func config(_ text: String) throws -> Config { try JSONCoding.decode(Con
   static let badWindows = [#""100000""#, "1.5", "true", "[]", "{}", #""big""#]
 
   @Test(arguments: badWindows)
-  func aBadWindowKeeps100k(_ value: String) throws {
+  func aBadWindowKeeps183k(_ value: String) throws {
     let c = try config(#"{"operatorChat": {"model": "haiku", "autoCompactWindow": \#(value)}}"#)
 
-    #expect(c.operatorChat.autoCompactWindow == 100_000)
+    #expect(c.operatorChat.autoCompactWindow == 183_000)
   }
 
   @Test(arguments: badWindows)

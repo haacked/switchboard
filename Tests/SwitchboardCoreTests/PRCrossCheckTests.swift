@@ -185,6 +185,69 @@ private func mergeDecision(_ question: String, options: [PendingDecision.Option]
   }
 }
 
+/// sbd's rules write the text of the options they add, so that text never relays a claim that sbd's facts contradict.
+@Suite struct PRCrossCheckRuleOptions {
+  struct Row: CustomTestStringConvertible, Sendable {
+    let name: String
+    let option: TriageOption
+    let builtBySbd: Bool
+    let cautioned: Bool
+    var testDescription: String { name }
+  }
+
+  static let rows: [Row] = [
+    Row(
+      name: "rule option that names the PR and says no merge",
+      option: choice("Address the review", message: "Address the changes on #144914, then push. Don't merge it."),
+      builtBySbd: true, cautioned: false),
+    Row(
+      name: "rule option that names the PR and merges",
+      option: choice("Address the review", message: "Address the changes on #144914, then merge it."),
+      builtBySbd: true, cautioned: false),
+    Row(
+      name: "rule option that merges without naming a PR under a title that names one",
+      option: choice("Merge main", message: "Merge origin/main into this branch, resolve the conflicts, and push."),
+      builtBySbd: true, cautioned: false),
+    Row(
+      name: "rule option without a merge verb",
+      option: choice("Address the review", message: "Address the changes on #144914."),
+      builtBySbd: true, cautioned: false),
+    Row(
+      name: "session option with the same text that says no merge",
+      option: choice("Address the review", message: "Address the changes on #144914, then push. Don't merge it."),
+      builtBySbd: false, cautioned: true),
+    Row(
+      name: "session option with the same text that merges",
+      option: choice("Address the review", message: "Address the changes on #144914, then merge it."),
+      builtBySbd: false, cautioned: true),
+    Row(
+      name: "rule merge action on the own blocked PR",
+      option: choice("Merge", action: .merge), builtBySbd: true, cautioned: true),
+  ]
+
+  @Test(arguments: rows)
+  func aRuleOptionGetsNoCautionFromItsOwnText(row: Row) {
+    var option = row.option
+    if row.builtBySbd { option.byRule = true }
+    let item = crossItem(title: "Bob asked for changes on #144914", options: [option], source: .session)
+
+    let result = checked(item, own: known())
+
+    #expect((result.options[0].caution != nil) == row.cautioned)
+    #expect(result.options[0].recommended == !row.cautioned)
+  }
+
+  @Test func aRuleOptionAddsNoCalloutOfItsOwn() {
+    var option = choice("Address the review", message: "Address the changes on #144914, then merge it.")
+    option.byRule = true
+    let item = crossItem(title: "Bob asked for changes", options: [option], source: .session)
+
+    let result = checked(item, own: known())
+
+    #expect(result.callouts.isEmpty)
+  }
+}
+
 @Suite struct PRCrossCheckTitle {
   @Test func anOptionThatNamesNoPRUsesTheTitlesPRAndVerb() {
     let item = crossItem(title: "Enqueue #144914?", options: [choice("Yes"), choice("No", recommended: false)])
