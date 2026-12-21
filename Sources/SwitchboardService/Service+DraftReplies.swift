@@ -14,7 +14,7 @@ extension Service {
   /// `draft-check` reads it again. sbd calls this after each event and tick,
   /// and once at startup.
   func resolveDraftTargets(_ id: String, _ verdict: Verdict) {
-    guard let e = entries[id], DraftReplies.mayBeChecking(e.facts),
+    guard let e = entries[id], DraftReplies.mayBeChecking(e.facts, verdict),
       let item = Triage.item(e.facts, verdict, kind: e.session.kind)
     else {
       return
@@ -66,7 +66,11 @@ extension Service {
     if let item = summary(id).triage { return try JSON(encoding: item) }
     var out: [String: JSON] = [:]
     if let url { out["url"] = .string(url) }
-    if let draft = entries[id].flatMap({ Triage.sessionDrafts($0.facts).first { $0.number == number } }) {
+    if let e = entries[id],
+      let draft = Triage.sessionDrafts(e.facts, evaluate(e.session, e.facts, now: nowMs())).first(where: {
+        $0.number == number
+      })
+    {
       out["draft"] = try JSON(encoding: draft)
     }
     return .object(out)

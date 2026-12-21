@@ -84,7 +84,8 @@ enum PlannedScope {
     "chat-log", "chat-ls", "slash-commands", "removed-ls", "manager-pin", "manager-end", "manager-hint",
     "manager-model",
     "item-context", "manager-mcp-request",
-    "operator", "operator-chat", "operator-report", "operator-reports", "quick-ask", "ref-details", "pause",
+    "operator", "operator-chat", "operator-report", "operator-reports", "operator-clear", "operator-tasks",
+    "finish-task", "quick-ask", "ref-details", "pause",
     "pause-reminder",
     "pause-keep-waiting", "snooze", "unsnooze",
     "highlight", "parent", "schedule", "wait-approve",
@@ -99,6 +100,7 @@ enum PlannedScope {
     "usage", "mcp",
     "hosts",
     "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
+    "reclaim", "restore",
     "autocontinue", "snapshots",
     "poll", "poll-health",
     "sources", "repos",
@@ -117,6 +119,7 @@ enum PlannedScope {
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
+    "profile", "stats",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and

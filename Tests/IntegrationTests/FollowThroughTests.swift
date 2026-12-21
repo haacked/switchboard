@@ -782,6 +782,39 @@ extension FollowThroughTests {
     #expect(sbd.ghMerges().isEmpty)
   }
 
+  /// A question that a job report's turn left unanswered holds the merge before the judge or the Operator reads any
+  /// reply. sbd asks the session about it once. That message's turn drops the kept question, and the merge's checks
+  /// then ask about the reply to it.
+  @Test func aKeptQuestionHoldsTheMergeAndSendsTheSessionOneMessage() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    try sbd.serve(LiveGitHub(github))
+    let s = try arming.readyTarget(sbd)
+    let question = "Which database should I use, Postgres or SQLite?"
+    try sbd.sb("send", s.id, "background 100 held ask")
+    try sbd.waitFor(s.id, "the question", timeout: 30) { $0.lastReply == question }
+    try sbd.endJob()
+    FileManager.default.createFile(atPath: "\(sbd.home.path)/report", contents: nil)
+    try sbd.waitFor(s.id, "the job's report", timeout: 30) {
+      $0.lastReply == "The job finished." && $0.state == .readyToMerge
+    }
+    let message = MergeGuard.keptAskMessage(Self.number)
+
+    let wait = try arm(sbd, arming.mergeArgs(s))
+
+    try sbd.waitFor("the message about the kept question") { try sbd.messagesFromSbd(s.id).contains(message) }
+    let asked = try judgment(sbd, about: wait)
+    #expect(asked.contains("Done: \(message)"), Comment(rawValue: asked))
+    #expect(!asked.contains(question), Comment(rawValue: asked))
+    try tick(sbd, 3)
+    #expect(try sbd.messagesFromSbd(s.id).filter { $0 == message }.count == 1)
+    #expect(!sbd.judgeInput().contains(question), Comment(rawValue: sbd.judgeInput()))
+    #expect(sbd.judgeInput().contains("Done: \(message)"), Comment(rawValue: sbd.judgeInput()))
+    // The stub keeps only the last judge's prompt, so the count shows that no judge read the job's report.
+    #expect(sbd.judgeCalls().count == 1, "\(sbd.judgeCalls())")
+    #expect(sbd.ghMerges().isEmpty, "\(sbd.ghCalls())")
+  }
+
   /// The session for `aHeadBehindTheBase…`, once its turn for the merge-main message has ended and the hold that
   /// follows it has settled.
   func settledBehindHold(_ github: FakeGitHub, _ sbd: Instance) throws -> (s: SessionSummary, wait: String) {

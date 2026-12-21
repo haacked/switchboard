@@ -540,4 +540,32 @@ private let codeMode = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
     try sbd.waitFor(s.id, "the reply to the second message", timeout: 30) { $0.lastReply == "Done: next" }
     #expect(try prompts(sbd, s.id, after: mark) == ["again", "next"])
   }
+
+  /// A Manager conversation gets the same refusal, and the Inbox lists its rule item until the next reply (#647).
+  @Test func aManagerConversationThatClaudeRefusesForCodeModeIsInTriage() throws {
+    let sbd = try Instance(config: ["env": .object([:])])
+    let c = try idleConversation(sbd)
+    try sbd.stop(c.id)
+    try failResumesWithout(sbd, codeMode)
+    let userSettings = "\(try accountFolder(sbd, c))/settings.json"
+    try #"{"env":{"\#(codeMode)":"0"}}"#.write(toFile: userSettings, atomically: true, encoding: .utf8)
+
+    try sbd.sb("send", c.id, "again")
+
+    try sbd.waitFor(c.id, "the refusal's reason", timeout: 30) {
+      $0.state == .needsYou && $0.reason.contains("settings.json")
+    }
+    let refused = try #require(try sbd.triage().first { $0.id == c.id }, "sb triage doesn't list the conversation")
+    let item = try #require(refused.triage)
+    #expect(item.source == .rule)
+    #expect(item.summary.contains(codeMode), "\(item)")
+    #expect(refused.claudeBlocked == true)
+
+    try FileManager.default.removeItem(atPath: userSettings)
+    try sbd.sb("send", c.id, "next")
+
+    let replied = try sbd.waitFor(c.id, "the reply to the second message", timeout: 30) { $0.lastReply == "Done: next" }
+    #expect(replied.claudeBlocked == nil)
+    #expect(!(try sbd.triage().contains { $0.id == c.id }))
+  }
 }

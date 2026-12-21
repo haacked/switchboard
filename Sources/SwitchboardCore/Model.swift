@@ -139,6 +139,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var pause: Pause?
   /// Set while sbd's removal job holds the session, and after it failed.
   public var removal: Removal?
+  /// Set from the moment a reclaim deletes the session's rebuildable files until a restore puts them back.
+  public var reclaim: Box<Reclaim>?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?
@@ -350,14 +352,32 @@ public enum SessionKind: String, Codable, Sendable, CaseIterable {
     case .operator, .operatorChat: false
     }
   }
+
+  /// Whether the session's view lets the user move it to another account and, in the Manager folder, pick its MCP
+  /// servers. The Operator chat runs on the active account with the switchboard server only.
+  public var offersAccountAndServers: Bool {
+    switch self {
+    case .work, .manager, .chat, .operator: true
+    case .operatorChat: false
+    }
+  }
+
+  /// Whether sbd keeps the session for good and refuses to pause it, mark it done, rename it, end it, or remove it.
+  /// The app then offers none of those actions. Only the Operator chat is kept for good.
+  public var isPermanent: Bool {
+    switch self {
+    case .work, .manager, .chat, .operator: false
+    case .operatorChat: true
+    }
+  }
 }
 
 public enum InboxItems: Sendable {
   case all
-  /// Only a prompt that stops the conversation until the user answers it.
-  /// The conversation's replies and group messages repeat or name the
-  /// sessions it manages, and those sessions have their own items. A reply
-  /// waits on the user's next message in the conversation's own view.
+  /// Only a prompt that stops the conversation until the user answers it, or a claude that can't go on until the user
+  /// fixes something: an exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed
+  /// login stopped. The conversation's replies and group messages repeat or name the sessions it manages, and those
+  /// sessions have their own items. A reply waits on the user's next message in the conversation's own view.
   case blockingPrompts
   /// A blocking prompt, then an exit at the trust dialog, then an open permission or question dialog, then the
   /// asks that no other session owns, then a `notify` outcome, then the overdue waits that no other session owns.
@@ -525,6 +545,10 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True while the session works on a message that the user sent to answer
   /// its rule's Inbox item, which holds it in Waiting.
   public var requested: Bool?
+  /// True while the session's claude can't go on until the user fixes something outside the conversation, as
+  /// `Verdict.claudeBlocked` lists, and the user hasn't set the session aside. A Manager conversation or a chat then
+  /// gets the item and the Needs you mark that a blocking prompt gives.
+  public var claudeBlocked: Bool?
   /// When the user's snooze of the session ends, while the snooze holds. It is
   /// set whatever the state, so a working snoozed session has it too.
   public var snoozedUntil: Int64?
@@ -555,6 +579,11 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var link: LinkState?
   /// The workspace of the session's own devbox on a perSession host, or nil.
   public var box: String?
+  /// True while sbd prepares the session's host and refuses the session's terminals until it is done: it creates the
+  /// session's own devbox or checks out its branch there, hogli runs to start the host's stopped devbox, or the
+  /// host's link has connected and sbd's reconcile has not finished on that connection. sbd ends each of these
+  /// without another request. Nil otherwise.
+  public var preparing: Bool?
   /// The session's link, `switchboard://session/<id>`, which agents copy into
   /// their replies. An sbd that predates it sends nil.
   public var url: String?
@@ -578,11 +607,16 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// The session's place in sbd's removal job, or nil when no removal is
   /// queued, running, or failed.
   public var removal: Removal?
+  /// The session's reclaim, or nil when its rebuildable files are in place.
+  public var reclaim: Box<Reclaim>?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?
   /// The suggestion in a Manager conversation's header to end it, or nil when there is none.
   public var endHint: EndHint?
+  /// Why the Operator chat can't start a new task now, as `operator-clear` would refuse it, or nil when it can. It is
+  /// nil for every other session.
+  public var clearBlocker: String?
   /// The operator's waits that a Manager conversation handed off, or nil when there are none.
   public var handedWaits: [Wait]?
 
@@ -616,25 +650,47 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
 }
 
 /// The tmux targets of a session's two terminals.
-public struct Terminals: Codable, Equatable, Sendable {
+public struct Terminals: Codable, Hashable, Sendable {
   public var tmux: String
   public var socket: String
   public var claude: String
   public var shell: String
   /// The remote host that holds the tmux server and its socket. Nil means this Mac.
   public var host: String?
+  /// How a terminal reaches the host's tmux. sbd sets it whenever it sets `host`. `tmux` and `socket` are then
+  /// paths on the host.
+  public var route: SSHRoute?
 
-  public init(tmux: String, socket: String, claude: String, shell: String, host: String? = nil) {
+  public init(
+    tmux: String, socket: String, claude: String, shell: String, host: String? = nil, route: SSHRoute? = nil
+  ) {
     self.tmux = tmux
     self.socket = socket
     self.claude = claude
     self.shell = shell
     self.host = host
+    self.route = route
   }
 
-  /// The command that attaches a terminal to one of the two panes.
+  /// The command that attaches a terminal to one of the two panes. On a host, ssh's terminal carries no locale, so
+  /// `-u` tells tmux that the terminal takes UTF-8.
+  ///
+  /// tmux copies SSH_AUTH_SOCK from each terminal that attaches into the pane's tmux session, and a claude or a
+  /// window that starts there later gets it. The ssh login's value names a socket that ends with the link's
+  /// connection, and a terminal without the variable makes tmux remove it from the session. So the terminal gets
+  /// the host's `agent.sock`, which sbd keeps beside the tmux socket and points at each connection.
   public func attachCommand(_ pane: Pane) -> [String] {
-    [tmux, "-S", socket, "attach-session", "-t", "=\(pane == .claude ? claude : shell)"]
+    let target = "=\(pane == .claude ? claude : shell)"
+    guard let route else { return [tmux, "-S", socket, "attach-session", "-t", target] }
+    let agent = "\((socket as NSString).deletingLastPathComponent)/agent.sock"
+    return route.command(["env", "SSH_AUTH_SOCK=\(agent)", tmux, "-u", "-S", socket, "attach-session", "-t", target])
+  }
+
+  /// Why this Mac can't attach to the terminals, or nil when it can. An sbd from before `route` answers a session on
+  /// a host with the host's tmux paths alone, which this Mac can't run.
+  public var routeProblem: String? {
+    guard let host, route == nil else { return nil }
+    return "sbd gave no ssh route to \(host). Restart sbd with: sb service install"
   }
 }
 

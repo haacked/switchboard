@@ -1,4 +1,5 @@
 import AppKit
+import SwitchboardCore
 import WebKit
 
 /// Draws Mermaid diagrams with the bundled mermaid.js in one offscreen web view. The page's content security policy
@@ -9,14 +10,19 @@ import WebKit
 final class MermaidRenderer: NSObject, WKNavigationDelegate {
   static let shared = MermaidRenderer(script: MermaidRenderer.scriptURL())
 
-  /// Compares sources by their scalars, because Mermaid tells apart spellings that Swift's string equality treats
-  /// as the same, such as a precomposed letter and a letter with a combining accent.
+  /// Whether two sources have the same Unicode scalars. Mermaid tells apart spellings that Swift's string equality
+  /// treats as the same, such as a precomposed letter and a letter with a combining accent.
+  nonisolated static func sameScalars(_ a: String, _ b: String) -> Bool {
+    a.unicodeScalars.elementsEqual(b.unicodeScalars)
+  }
+
+  /// Compares sources with `sameScalars`.
   struct Key: Hashable {
     var source: String
     var dark: Bool
 
     static func == (a: Key, b: Key) -> Bool {
-      a.dark == b.dark && a.source.unicodeScalars.elementsEqual(b.source.unicodeScalars)
+      a.dark == b.dark && MermaidRenderer.sameScalars(a.source, b.source)
     }
 
     func hash(into hasher: inout Hasher) {
@@ -40,6 +46,13 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
   private let script: URL?
   private let timeout: Duration
+  /// Whether the page carries the content security policy. Only tests turn it off, to show that a diagram they
+  /// render would load from the network without it.
+  let blocksLoads: Bool
+  /// The pid of the WebContent process that the last timeout ended.
+  private(set) var lastKilledProcess: pid_t?
+  /// Every live web view that a renderer made.
+  private static let webViews = NSHashTable<WKWebView>.weakObjects()
   private var web: WKWebView?
   /// The web view whose page is loading, and the render that waits for the load.
   private var loading: (web: WKWebView, done: CheckedContinuation<Bool, Never>)?
@@ -47,23 +60,28 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   private var last: Task<Rendered, Never>?
   private var count = 0
 
-  init(script: URL?, timeout: Duration = .seconds(5)) {
+  init(script: URL?, timeout: Duration = .seconds(5), blocksLoads: Bool = true) {
     self.script = script
     self.timeout = timeout
+    self.blocksLoads = blocksLoads
   }
 
-  /// The script `SB_MERMAID_JS` names, else the one in the app bundle's resources, else the one in the source tree
-  /// that `swift build` and the tests run from. Nil when none exists.
+  /// The web view whose page has loaded or is loading.
+  var activeWebView: WKWebView? { web ?? loading?.web }
+
+  /// The script `SB_MERMAID_JS` names in a debug build, else the one in the app bundle's resources, else the one in
+  /// the source tree that `swift build` and the tests run from. Nil when none exists. A release build ignores
+  /// `SB_MERMAID_JS`, because any session can start the installed app with a script of its own.
   nonisolated static func scriptURL(
     environment: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main
   ) -> URL? {
     let sourceTree = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("assets/mermaid/mermaid.min.js")
-    let candidates = [
-      environment["SB_MERMAID_JS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) },
-      bundle.resourceURL?.appendingPathComponent("Mermaid/mermaid.min.js"),
-      sourceTree,
-    ]
+    var candidates: [URL?] = []
+    #if DEBUG
+      candidates.append(environment["SB_MERMAID_JS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) })
+    #endif
+    candidates += [bundle.resourceURL?.appendingPathComponent("Mermaid/mermaid.min.js"), sourceTree]
     return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
   }
 
@@ -92,8 +110,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     return await task.value.image
   }
 
-  /// A render that does not finish within `timeout` gives nil. The web view is then dropped, so the next render
-  /// starts a new one.
+  /// A render that does not finish within `timeout` gives nil. The renderer then ends the web view's process and
+  /// drops the web view, so the next render starts a new one.
   private func renderWithTimeout(_ key: Key) async -> Rendered {
     // A task group would wait for a render that never ends, so the render and the timer race in two tasks.
     await withCheckedContinuation { continuation in
@@ -101,6 +119,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
       let timer = Task { @MainActor [timeout] in
         try? await Task.sleep(for: timeout)
         guard !Task.isCancelled, race.finish() else { return }
+        self.endProcess(of: self.activeWebView)
         self.discardWebView()
         continuation.resume(returning: Rendered(image: nil, lasts: false))
       }
@@ -167,8 +186,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     return Rendered(image: image)
   }
 
-  /// The web view with mermaid.js loaded, made on first use. A web view that the renderer dropped after a timeout
-  /// stays in memory until its script returns, because a script cannot be stopped. Nil when the script is missing or the page fails to load.
+  /// The web view with mermaid.js loaded, made on first use. Nil when the script is missing or the page fails to load.
   private func webView() async -> WKWebView? {
     if let web { return web }
     guard let script, let scriptText = try? String(contentsOf: script, encoding: .utf8) else { return nil }
@@ -179,13 +197,48 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
     web.setValue(false, forKey: "drawsBackground")
     web.navigationDelegate = self
+    Self.webViews.add(web)
     let ok = await withCheckedContinuation { continuation in
       loading = (web, continuation)
-      web.loadHTMLString(Self.page, baseURL: nil)
+      web.loadHTMLString(Self.page(blocksLoads: blocksLoads), baseURL: nil)
     }
     guard ok else { return nil }
     self.web = web
     return web
+  }
+
+  /// Kills the WebContent process of `web`. WebKit has no public way to stop a running script, and the process keeps
+  /// running the script after its web view is gone. The kill needs the process to serve `web` alone, so `mayKill`
+  /// refuses a process that another live web view reports.
+  private func endProcess(of web: WKWebView?) {
+    guard let web, let pid = Self.webContentProcess(of: web) else { return }
+    guard Self.mayKill(pid, others: Self.webViews.allObjects.filter { $0 !== web }) else { return }
+    if kill(pid, SIGKILL) == 0 { lastKilledProcess = pid }
+  }
+
+  /// The pid that WebKit's private `_webProcessIdentifier` key reports for `object`. Nil when the object has no
+  /// such key or reports no process.
+  static func webContentProcess(of object: AnyObject) -> pid_t? {
+    let key = "_webProcessIdentifier"
+    // KVC raises on a key that the object does not have.
+    guard let object = object as? NSObject, object.responds(to: NSSelectorFromString(key)),
+      let pid = (object.value(forKey: key) as? NSNumber)?.int32Value, pid > 0
+    else { return nil }
+    return pid
+  }
+
+  /// Whether `pid` names a live WebContent process other than this one. A pid of 0 or less would signal a whole
+  /// process group, and a reused pid names another executable.
+  nonisolated static func isWebContentProcess(
+    _ pid: pid_t, programPath: (pid_t) -> String? = ProcessTable.programPath(of:)
+  ) -> Bool {
+    guard pid > 0, pid != getpid(), let path = programPath(pid) else { return false }
+    return path.hasSuffix("/com.apple.WebKit.WebContent")
+  }
+
+  /// Whether the renderer may kill `pid`: it names a WebContent process, and none of `others` reports it.
+  static func mayKill(_ pid: pid_t, others: [AnyObject]) -> Bool {
+    isWebContentProcess(pid) && !others.contains { webContentProcess(of: $0) == pid }
   }
 
   private func discardWebView() {
@@ -201,11 +254,17 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     loading.done.resume(returning: ok)
   }
 
-  private static let page = """
-    <!doctype html><html><head>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
-    </head><body style="margin:0;background:transparent"><div id="out"></div></body></html>
-    """
+  private static func page(blocksLoads: Bool) -> String {
+    let policy =
+      blocksLoads
+      ? #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">"#
+      : ""
+    return """
+      <!doctype html><html><head>
+      \(policy)
+      </head><body style="margin:0;background:transparent"><div id="out"></div></body></html>
+      """
+  }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     finishLoading(webView, ok: true)

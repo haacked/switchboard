@@ -47,6 +47,7 @@ extension Service {
           try requireNoTurn(e)
           install(fresh, of: session)
           try scope.require()
+          if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
           let stop = try beginPaneStop(session.id, ancestry: ancestry, command: command)
           // A run sbd started is below no pane, so no pane stop reaches it.
           cancelRuns(of: session.id)

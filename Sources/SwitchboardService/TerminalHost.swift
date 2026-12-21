@@ -418,6 +418,13 @@ final class TerminalHost {
     return lines.isEmpty ? nil : Array(lines.suffix(count))
   }
 
+  /// Empties the pane's visible screen and deletes its scrollback. On a dead pane, the line that tmux shows below
+  /// the last screen goes too.
+  func clearScreen(_ name: String) throws {
+    try run(["send-keys", "-R", "-t", "=\(name):"])
+    try clearHistory(name)
+  }
+
   /// Deletes the pane's scrollback. The visible screen stays.
   func clearHistory(_ name: String, on machine: (any Machine)? = nil) throws {
     try run(["clear-history", "-t", "=\(name):"], on: machine)

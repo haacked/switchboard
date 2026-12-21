@@ -7,6 +7,8 @@ import Testing
 /// before `Triage.itemSourceAllowed` existed, except that a `.report` item reaches the Inbox on every kind (#410).
 /// Each row lists a kind, a source (nil for no item), and the answer without and with a blocking prompt. The rows
 /// are data. Neither function computes them, so a change to either function that changes an answer fails here.
+/// A blocked claude's flag counts as a blocking prompt only for a `.rule` item (#647). A `.card`, `.session`,
+/// `.summary`, or `.fallback` item with the flag and no prompt is a forged summary, which stays out.
 struct SourceRow: CustomTestStringConvertible, Sendable {
   var kind: SessionKind
   var source: TriageSource?
@@ -79,13 +81,20 @@ let everySource: [TriageSource?] =
   }
 
 /// A way that a summary can show a blocking prompt or its absence. `hasBlockingPrompt` reads both the cards and the
-/// open prompt flag, so the table runs against each way.
+/// open prompt flag, so the table runs against each way. `blocking` is what `hasBlockingPrompt` gives, which
+/// `claudeBlocked` doesn't change.
 struct BlockingShape: CustomTestStringConvertible, Sendable {
   var cards: [Card.Kind]
   var openPrompt: Bool
+  var claudeBlocked = false
   var blocking: Bool
 
-  var testDescription: String { "cards \(cards.map(\.rawValue)), openPrompt \(openPrompt)" }
+  /// The `blocking` that `itemSourceAllowed` gets for an item from `source`.
+  func blocking(source: TriageSource?) -> Bool { blocking || (claudeBlocked && source == .rule) }
+
+  var testDescription: String {
+    "cards \(cards.map(\.rawValue)), openPrompt \(openPrompt), claudeBlocked \(claudeBlocked)"
+  }
 }
 
 let blockingShapes: [BlockingShape] = [
@@ -98,6 +107,9 @@ let blockingShapes: [BlockingShape] = [
   BlockingShape(cards: [.trust], openPrompt: false, blocking: true),
   BlockingShape(cards: [.mcp], openPrompt: false, blocking: true),
   BlockingShape(cards: [.send, .permission], openPrompt: false, blocking: true),
+  BlockingShape(cards: [], openPrompt: false, claudeBlocked: true, blocking: false),
+  BlockingShape(cards: [.send], openPrompt: false, claudeBlocked: true, blocking: false),
+  BlockingShape(cards: [.permission], openPrompt: false, claudeBlocked: true, blocking: true),
 ]
 
 @Suite struct ItemSourceTableTests {
@@ -111,6 +123,7 @@ let blockingShapes: [BlockingShape] = [
     s.kind = kind
     s.manager = kind == .manager || kind == .operator || kind == .operatorChat ? true : nil
     s.chat = kind == .chat ? "g1" : nil
+    s.claudeBlocked = shape.claudeBlocked ? true : nil
     return s
   }
 
@@ -135,7 +148,18 @@ let blockingShapes: [BlockingShape] = [
   func inInboxGivesTheTablesAnswer(_ row: SourceRow, _ shape: BlockingShape) {
     let s = summary(row.kind, row.source, shape)
 
-    #expect(Triage.inInbox(s) == row.allowed(blocking: shape.blocking))
+    #expect(Triage.inInbox(s) == row.allowed(blocking: shape.blocking(source: row.source)))
+  }
+
+  /// A conversation's row mark agrees with the Inbox on every shape without a card or an open prompt. A routed
+  /// `.report` item is left out, because it reaches the Inbox without a mark, a gap that #807 tracks.
+  @Test(
+    arguments: itemSourceTable.filter { conversationKinds.contains($0.kind) && $0.source != .report },
+    blockingShapes.filter { $0.cards.isEmpty && !$0.openPrompt })
+  func aConversationsMarkAgreesWithTheInbox(_ row: SourceRow, _ shape: BlockingShape) {
+    let s = summary(row.kind, row.source, shape)
+
+    #expect(ChatMark.needsMe(s) == Triage.inInbox(s))
   }
 }
 

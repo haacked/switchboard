@@ -47,6 +47,9 @@ enum SourceAudit {
   /// `Service+AppCaller.swift` resolves the paths of the app and of a client on this Mac's socket, which a host
   /// never reaches.
   static let appCallerFile = "\(service)Service+AppCaller.swift"
+  /// `Service+Reclaim.swift` deletes and restores files. Its gate refuses a session on a host, so every session it
+  /// changes is on this Mac.
+  static let reclaimFile = "\(service)Service+Reclaim.swift"
 
   /// The files of `sb` that may read stdin. The box's `sb` sends stdin through the `cli` request only for `summary
   /// set`, so a command in any other file would read an empty stdin on a host. `main.swift` reads a hook's payload,
@@ -78,8 +81,10 @@ enum SourceAudit {
     Rule("Processes.using(", #"Processes\.using\("#, under: service, allowed: local),
     Rule(
       "ProcessTable.readLocal(", #"(?<![A-Za-z0-9_])readLocal(?![A-Za-z0-9_])"#, under: service,
-      allowed: local.union([scheduleRunsFile])),
-    Rule("realPath(", bare + #"realPath\("#, under: service, allowed: local.union([folderUsersFile, appCallerFile])),
+      allowed: local.union([scheduleRunsFile, reclaimFile])),
+    Rule(
+      "realPath(", bare + #"realPath\("#, under: service,
+      allowed: local.union([folderUsersFile, appCallerFile, reclaimFile])),
     Rule("snapshot.panes", bare + #"snapshot\.panes\b"#, under: service, allowed: snapshotReaders),
     Rule("snapshot.claudePids", bare + #"snapshot\.claudePids\b"#, under: service, allowed: snapshotReaders),
     Rule("snapshot.processes", bare + #"snapshot\.processes\b"#, under: service, allowed: snapshotReaders),

@@ -132,6 +132,7 @@ private func event(_ kind: String, session: String? = nil, _ data: JSON) -> Acti
     struct Boom: Error {}
     #expect(ActivityKinds.errorCode(APIError("no session x")) == "refused")
     #expect(ActivityKinds.errorCode(SbdUnreachable(description: "sbd closed the connection")) == "connection")
+    #expect(ActivityKinds.errorCode(SbdUnanswered(description: "sbd did not answer in time")) == "connection")
     #expect(ActivityKinds.errorCode(POSIXError(.ECONNREFUSED)) == "connection")
     #expect(
       ActivityKinds.errorCode(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "x"))) == "decoding")

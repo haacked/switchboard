@@ -55,7 +55,7 @@ extension Service {
     return e.inFlight?.startsTurn == true || turnMessage()
   }
 
-  /// The session, when its folder exists, its claude is stopped, it isn't paused, no `rm` is removing it,
+  /// The session, when its folder exists, its claude is stopped, it isn't paused or reclaimed, no `rm` is removing it,
   /// the removal job doesn't hold it, and the account that its pane would set is no Codex folder. Every start
   /// of claude calls it, so a start that misses the pause check of its own still refuses.
   /// It also returns the `codexProject` of a local Codex session.
@@ -65,6 +65,11 @@ extension Service {
     if let blocker = Pause.blocker(session) {
       throw APIError("\(id) is \(session.pause?.line ?? blocker). Resume it with: sb resume \(id)")
     }
+    if session.reclaim != nil {
+      throw APIError(
+        "\(mention(id)) is reclaimed, so its files come back before claude starts. Restore it with: sb restore \(id)")
+    }
+    if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     try requireRead(id)
     try requireFolder(session)
     guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
@@ -83,8 +88,16 @@ extension Service {
     _ id: String, prompt: String?, by author: MessageAuthor = .you, from: String? = nil, trigger: LaunchTrigger
   ) throws {
     if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
+    if entries[id]?.session.reclaim != nil {
+      if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author, from: from) }
+      holdForRestore(id, trigger: trigger)
+      return
+    }
     // A prompt that the dead pane's launch never delivered goes ahead of this launch's prompt.
     settleExitedLaunch(id)
+    // A launch that the user's own request makes fails when the store can't keep the fresh conversation that the
+    // user asked for. Any other launch reaches `startClaude`, which drops the request instead.
+    if trigger.userCaused, claudeState(id) == .stopped { try applyRequestedResetBeforeLaunch(id) }
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) {
       // Queued messages arrive as pastes after SessionStart, so a launch prompt would go ahead of them.
@@ -169,7 +182,7 @@ extension Service {
   private func plannedStarts(onHost host: String?) -> [LivePlan.Start] {
     entries.values.filter {
       $0.session.host == host && claudeState($0.session.id) != .unknown && !removing.contains($0.session.id)
-        && Pause.blocker($0.session) == nil
+        && $0.session.startHold == nil
         && $0.session.removal?.holdsSession != true
     }.compactMap(liveStart)
   }
@@ -231,14 +244,15 @@ extension Service {
   /// ahead of every queued start. It moves `lastOpened` to this session before
   /// it launches, so the session opened before it loses its protection, and
   /// this launch may stop it to make room. It refuses a session that can't
-  /// start before it records anything. A paused session only records the view.
+  /// start before it records anything. A paused or reclaimed session only records the view.
   /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
   /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
   /// `autoStart` says, and starts a box creation that stopped again.
   func openSession(_ id: String) throws {
-    let paused = entries[id].flatMap { Pause.blocker($0.session) } != nil
-    let stopped = claudeState(id) == .stopped && !paused
-    let held = claudeState(id) == .unknown && !paused && boxHoldsStart(id)
+    // A reclaimed session restores only when something asks for claude, because a restore can take minutes.
+    let startHeld = entries[id]?.session.startHold != nil
+    let stopped = claudeState(id) == .stopped && !startHeld
+    let held = claudeState(id) == .unknown && !startHeld && boxHoldsStart(id)
     if stopped { _ = try requireStartable(id) }
     if held, let refusal = beingDeletedRefusal(id) { throw refusal }
     let now = nowMs()

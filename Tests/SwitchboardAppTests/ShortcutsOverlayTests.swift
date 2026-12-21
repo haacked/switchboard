@@ -455,10 +455,10 @@ private final class TypingView: NSView, NSTextInputClient {
 // MARK: - Availability
 
 @Suite struct ShortcutAvailabilityTests {
-  /// `operatorTranscriptAlternate` adds the ⌥ item only on macOS 15 and later.
-  @Test func theOperatorTranscriptKeyExistsOnlyFromMacOS15() {
-    #expect(!AppShortcut.openOperatorTranscript.isAvailable(macOSMajor: 14))
-    #expect(AppShortcut.openOperatorTranscript.isAvailable(macOSMajor: 15))
+  /// `followThroughTranscriptAlternate` adds the ⌥ item only on macOS 15 and later.
+  @Test func theFollowThroughTranscriptKeyExistsOnlyFromMacOS15() {
+    #expect(!AppShortcut.openFollowThroughTranscript.isAvailable(macOSMajor: 14))
+    #expect(AppShortcut.openFollowThroughTranscript.isAvailable(macOSMajor: 15))
   }
 
   /// The View menu has no Show Self-driving item while Self-driving is off, so neither the overlay nor the menu check
@@ -477,7 +477,7 @@ private final class TypingView: NSView, NSTextInputClient {
   }
 
   @Test func everyOtherEntryExistsOnMacOS14() {
-    let missing = AppShortcut.allCases.filter { $0 != .openOperatorTranscript && !$0.isAvailable(macOSMajor: 14) }
+    let missing = AppShortcut.allCases.filter { $0 != .openFollowThroughTranscript && !$0.isAvailable(macOSMajor: 14) }
 
     #expect(missing.isEmpty, "\(missing)")
   }

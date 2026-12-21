@@ -47,6 +47,159 @@ private let markdown = """
   ```
   """
 
+/// Assistant messages, newest first, the quote rows that Claude Code draws for them, and what each screen quote
+/// copies. A row is the column of its bar and the text after the bar. A row at column 0 with no text is a blank
+/// row between quotes.
+struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
+  struct Row: Sendable {
+    var column: Int
+    var text: String
+  }
+
+  enum Copy: Equatable, Sendable {
+    /// The plain text of a copy that also holds rich text.
+    case rich(String)
+    /// The screen's text, which is the only type on the pasteboard.
+    case screen(String)
+    case nothing
+  }
+
+  let name: String
+  let messages: [String]
+  let screen: [Row]
+  let copies: [Copy]
+
+  var testDescription: String { name }
+
+  func row(_ row: Row) -> String { String(repeating: " ", count: row.column) + "\u{258E} " + row.text }
+
+  static func top(_ text: String) -> Row { Row(column: 2, text: text) }
+  static func nested(_ text: String) -> Row { Row(column: 4, text: text) }
+  static func leftOfTheMargin(_ text: String) -> Row { Row(column: 0, text: text) }
+  static let blank = Row(column: 0, text: "")
+
+  static let nestedWarning = "- item\n\n  > [!WARNING]\n  > careful"
+  static let topWarning = "> [!WARNING]\n> careful"
+  static let warningRows = ["[!WARNING]", "careful"]
+  static let warningScreen = Copy.screen("[!WARNING] careful")
+  static let longNote = "[!NOTE]\n> abcdefghijkl mnop"
+  /// Enough containers that the parser reads the quote after them as text, without blocks.
+  static let pastTheDepthLimit = String(repeating: "<details>", count: 32) + "\n\n- item\n\n  > "
+
+  static let all: [TranscriptQuoteCopy] = [
+    .init(
+      name: "alert at the top level", messages: [topWarning], screen: warningRows.map(top),
+      copies: [.rich("Warning\ncareful")]),
+    .init(
+      name: "alert marker in a list item", messages: [nestedWarning], screen: warningRows.map(nested),
+      copies: [.rich("[!WARNING]\ncareful")]),
+    .init(
+      name: "the same quote in a list item, then at the top level",
+      messages: [nestedWarning + "\n\n" + topWarning], screen: warningRows.map(nested) + [blank] + warningRows.map(top),
+      copies: [warningScreen, warningScreen]),
+    .init(
+      name: "the same quote at the top level, then in a list item",
+      messages: [topWarning + "\n\n" + nestedWarning], screen: warningRows.map(top) + [blank] + warningRows.map(nested),
+      copies: [warningScreen, warningScreen]),
+    .init(
+      name: "only the top-level one of two same quotes on screen",
+      messages: [nestedWarning + "\n\n" + topWarning], screen: warningRows.map(top), copies: [warningScreen]),
+    .init(
+      name: "only the nested one of two same quotes on screen",
+      messages: [topWarning + "\n\n" + nestedWarning], screen: warningRows.map(nested), copies: [warningScreen]),
+    .init(
+      name: "the same quote nested in the newest message and at the top level of an older one",
+      messages: [nestedWarning, topWarning], screen: warningRows.map(top), copies: [warningScreen]),
+    .init(
+      name: "two same quotes with bars left of the margin",
+      messages: [topWarning + "\n\n" + nestedWarning], screen: warningRows.map(leftOfTheMargin),
+      copies: [warningScreen]),
+    .init(
+      name: "a nested quote drawn at the margin, with no quote at the top level",
+      messages: [nestedWarning], screen: warningRows.map(top), copies: [.rich("[!WARNING]\ncareful")]),
+    .init(
+      name: "a top-level quote drawn right of the margin, with no nested quote",
+      messages: [topWarning], screen: warningRows.map(nested), copies: [.rich("Warning\ncareful")]),
+    .init(
+      name: "two quotes with the same text that parse differently",
+      messages: ["> Status\n===\n\n> Status\n> ==="], screen: [top("Status"), top("==="), blank, top("Status")],
+      copies: [.screen("Status ==="), .screen("Status")]),
+    .init(
+      name: "two quotes with the same text and the same parse in one message",
+      messages: ["> same **bold**\n\ntext\n\n> same **bold**"], screen: [top("same bold"), blank, top("same bold")],
+      copies: [.rich("same bold"), .rich("same bold")]),
+    .init(
+      name: "the same parse at the top level and in a list item",
+      messages: ["> same **bold**\n\n- item\n\n  > same **bold**"],
+      screen: [top("same bold"), blank, nested("same bold")],
+      copies: [.rich("same bold"), .rich("same bold")]),
+    .init(
+      name: "the same parse in two messages", messages: ["> same **bold**", "> same **bold**"],
+      screen: [top("same bold")], copies: [.rich("same bold")]),
+    .init(
+      name: "the same text with different markup in two messages", messages: ["> same **bold**", "> same *bold*"],
+      screen: [top("same bold")], copies: [.screen("same bold")]),
+    .init(
+      name: "the same text with different link targets",
+      messages: ["> see [docs](https://a.example)\n\n> see [docs](https://b.example)"],
+      screen: [top("see docs")], copies: [.screen("see docs")]),
+    .init(
+      name: "two same quotes cut by the top of the screen",
+      messages: ["- item\n\n  > \(longNote.replacingOccurrences(of: "\n", with: "\n  "))\n\n> \(longNote)"],
+      screen: [top("abcdefghijkl mnop")], copies: [.screen("abcdefghijkl mnop")]),
+    .init(
+      name: "one quote cut by the top of the screen", messages: ["> \(longNote)"],
+      screen: [top("abcdefghijkl mnop")], copies: [.rich("Note\nabcdefghijkl mnop")]),
+    .init(
+      name: "a whole match and a quote that ends with the same text",
+      messages: ["> [!NOTE]\n> Deployment completed\n\n- item\n\n  > Deployment completed"],
+      screen: [top("Deployment completed"), blank, nested("Deployment completed")],
+      copies: [.rich("Deployment completed"), .rich("Deployment completed")]),
+    .init(
+      name: "HTML in a quote past the depth limit", messages: [pastTheDepthLimit + "<div>Ready</div>"],
+      screen: [nested("<div>Ready</div>")], copies: [.screen("<div>Ready</div>")]),
+    .init(
+      name: "HTML and text in a quote on the depth limit",
+      messages: [String(repeating: "<details>", count: 31) + "\n\n- item\n\n  > <div>Ready</div>\n  >\n  > after"],
+      screen: ["<div>Ready</div>", "", "after"].map(nested), copies: [.screen("<div>Ready</div>\n\nafter")]),
+    .init(
+      name: "a quote without text and the same text in another message",
+      messages: ["> hidden note", "> <!-- hidden note -->"], screen: [top("hidden note")],
+      copies: [.screen("hidden note")]),
+    .init(
+      name: "text in a quote past the depth limit", messages: [pastTheDepthLimit + "quoted **text**"],
+      screen: [nested("quoted text")], copies: [.screen("quoted text")]),
+    .init(
+      name: "the same quote past the depth limit and at the top level",
+      messages: ["> quoted **text**", pastTheDepthLimit + "quoted **text**"], screen: [top("quoted text")],
+      copies: [.screen("quoted text")]),
+    .init(
+      name: "only an HTML comment in the quote", messages: ["> <!-- hidden note -->"],
+      screen: [top("<!-- hidden note -->")], copies: [.screen("<!-- hidden note -->")]),
+    .init(
+      name: "lazy continuation line", messages: ["> [!NOTE]\n> foo\n==="],
+      screen: ["[!NOTE]", "foo", "==="].map(top), copies: [.rich("Note\nfoo\n===")]),
+    .init(
+      name: "tab after an indented marker", messages: ["  > \t**x**"], screen: [top("**x**")],
+      copies: [.rich("**x**")]),
+    .init(
+      name: "tab after a marker in a list item", messages: ["- > [!NOTE]\n  >\n  >\t**x**"],
+      screen: ["[!NOTE]", "", "x"].map(nested), copies: [.rich("[!NOTE]\n\nx")]),
+    .init(
+      name: "link definition outside the quote", messages: ["> Read [guide].\n\n[guide]: https://example.org/path"],
+      screen: [top("Read guide.")], copies: [.rich("Read guide (https://example.org/path).")]),
+    .init(
+      name: "first line mermaid", messages: ["> mermaid\n> this has **bold**"],
+      screen: ["mermaid", "this has bold"].map(top), copies: [.rich("mermaid\nthis has bold")]),
+    .init(
+      name: "footnote definition in the quote", messages: ["> [!NOTE]\n> see this[^1]\n>\n> [^1]: foot"],
+      screen: ["[!NOTE]", "see this[^1]", "", "[^1]: foot"].map(top), copies: [.rich("Note\nsee this[1]")]),
+    .init(
+      name: "no transcript quote", messages: ["Plain answer."], screen: [top("Nobody __wrote__ this.")],
+      copies: [.screen("Nobody __wrote__ this.")]),
+  ]
+}
+
 @MainActor
 @Suite struct TerminalCopyOverlayTests {
   /// SwiftTerm parses fed bytes on another thread, so this waits until the last row shows.
@@ -71,19 +224,22 @@ private let markdown = """
       blocks == [
         TerminalBlock(
           kind: .code, rows: 2...5,
-          copyText: """
+          copy: .text(
+            """
             func greet(name: String) -> String {
                 return "Hello, \\(name)! This is a deliberately long line so that it has to wrap in a narrow terminal window somewhere."
             }
-            """),
+            """)),
         TerminalBlock(
           kind: .quote, rows: 9...12,
-          copyText: """
-            First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.
+          copy: .quote(
+            MarkdownBlock.parse(
+              """
+              First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.
 
-            Second paragraph.
-            """),
-        TerminalBlock(kind: .code, rows: 14...15, copyText: "plain block\n  indented line"),
+              Second paragraph.
+              """), alert: nil)),
+        TerminalBlock(kind: .code, rows: 14...15, copy: .text("plain block\n  indented line")),
       ])
   }
 
@@ -96,12 +252,39 @@ private let markdown = """
       quote
         == TerminalBlock(
           kind: .quote, rows: 9...12,
-          copyText:
+          copy: .text(
             "First paragraph of the quote with bold and code and a link in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
-        ))
+          )))
   }
 
-  @Test func hoveringAQuoteShowsTheButtonOnItsFirstRowAndClickingCopiesItsMarkdown() async throws {
+  @Test func aQuoteOfTheScreensTextCopiesItExactlyAsPlainText() {
+    let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    let text = #"override the __init__ method, keep a*b*c, wrap it in a <div>, and escape \."#
+
+    TerminalCopyOverlay.copy(TerminalBlock(kind: .quote, rows: 0...0, copy: .text(text)), to: board)
+
+    #expect(board.string(forType: .string) == text)
+    #expect(board.string(forType: .html) == nil)
+  }
+
+  @Test(arguments: TranscriptQuoteCopy.all)
+  func aScreenQuoteCopiesAsRichTextOnlyWhenEveryTranscriptMatchParsesTheSame(_ shape: TranscriptQuoteCopy) {
+    let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    let rows = shape.screen.map { $0.text.isEmpty && $0.column == 0 ? "" : shape.row($0) }
+
+    let copies = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: shape.messages)).map { block in
+      board.clearContents()
+      TerminalCopyOverlay.copy(block, to: board)
+      guard let text = board.string(forType: .string) else { return TranscriptQuoteCopy.Copy.nothing }
+      return board.string(forType: .html) == nil ? .screen(text) : .rich(text)
+    }
+
+    #expect(copies == shape.copies)
+  }
+
+  @Test func hoveringABlockShowsTheButtonOnItsFirstRowAndClickingCopiesIt() async throws {
     let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
     let window = NSWindow(
@@ -151,16 +334,24 @@ private let markdown = """
 
     button.performClick(nil)
 
-    #expect(
-      board.string(forType: .string)
-        == "First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
-    )
+    let quote =
+      "First paragraph of the quote with **bold** and `code` and a [link](https://example.com/x) in it, long enough to wrap around the terminal edge.\n\nSecond paragraph."
+    #expect(board.string(forType: .string) == MarkdownCopy.plainText(quote))
+    #expect(board.string(forType: .html) == MarkdownCopy.html(quote))
     #expect(button.title == "Copied")
 
     overlay.mouseMoved(with: try event(.mouseMoved, onRow: 7.5))
     #expect(button.isHidden)
     overlay.mouseMoved(with: try event(.mouseMoved, onRow: 10.5))
     #expect(!button.isHidden)
+
+    // A code block copies its exact text without rich text.
+    overlay.mouseMoved(with: try event(.mouseMoved, onRow: 14.5))
+    #expect(!button.isHidden)
+    button.performClick(nil)
+    #expect(board.string(forType: .string) == "plain block\n  indented line")
+    #expect(board.string(forType: .html) == nil)
+
     overlay.mouseExited(with: try event(.mouseExited, onRow: 10.5))
     #expect(button.isHidden)
     view.showCopyButtons(nil)
