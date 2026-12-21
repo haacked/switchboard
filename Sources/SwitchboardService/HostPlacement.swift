@@ -62,12 +62,13 @@ final class HostCLIClient: @unchecked Sendable {
     self.place = place
   }
 
-  /// The session that `find` places the shim in, or nil. It calls `find` once for the run, and another request of
-  /// the run waits for that call.
-  func session(_ find: (String) -> String?) -> String? {
-    lock.withLock {
+  /// The session that `find` places the shim in, or nil. It keeps the first answer of `find` for the run, and
+  /// another request of the run waits for that call. It keeps nothing when `find` throws, so the next request
+  /// calls `find` again.
+  func session(_ find: (String) throws -> String?) rethrows -> String? {
+    try lock.withLock {
       if let placed { return placed }
-      let found = place.flatMap(find)
+      let found = try place.flatMap(find)
       placed = .some(found)
       return found
     }

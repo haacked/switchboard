@@ -103,6 +103,12 @@ private func shim(below parent: Int, pid: Int = 300, word: String = mark) -> [St
     #expect(calls == 1)
   }
 
+  @Test func aRunCallsALookupThatThrewAgain() {
+    let client = HostCLIClient(site: .host("mini"), place: place)
+    #expect(throws: APIError.self) { try client.session { _ in throw APIError("unread") } }
+    #expect(client.session { _ in "a" } == "a")
+  }
+
   @Test func aRunWithoutAPlaceIsPlacedNowhereWithoutALookup() {
     let client = HostCLIClient(site: .host("mini"), place: nil)
     #expect(client.session { _ in "a" } == nil)

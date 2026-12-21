@@ -441,6 +441,7 @@ private let standInScript = #"""
   hold) : >"$1"; while [ ! -e "$2" ]; do /bin/sleep 0.05; done; printf held ;;
   quick) printf ok ;;
   flood) trap '' PIPE; /usr/bin/head -c "$1" /dev/zero; exec /bin/sleep 30 ;;
+  orphan) /bin/sleep 1 & printf '%s' "$$" >"$1.tmp"; mv "$1.tmp" "$1" ;;
   esac
   """#
 
@@ -613,6 +614,67 @@ extension HostCLIRunner {
       #expect(output.stderr.count < 16 * mib + 4_096)
       #expect(!output.stderr.isEmpty, "the runner added no reason to stderr")
     }
+  }
+
+  // MARK: The run's client
+
+  /// The program's child keeps stdout open, so the run goes on after the program exits. The OS can give the
+  /// program's pid to another process then, so the pid names no client. The run calls `cancelled` until it ends,
+  /// so each lookup there happens while the run goes on.
+  @Test(.timeLimit(.minutes(1)))
+  func aProgramThatExitedHasNoClientWhileItsRunGoesOn() throws {
+    try withStandIn { folder, program in
+      let runner = HostCLIRunner(program: program)
+      let client = HostCLIClient(site: .host("mini"), place: nil)
+      var whileRunning: [HostCLIClient?] = []
+      var afterExit: [HostCLIClient?] = []
+
+      _ = try runner.run(
+        host: "mini", client: client, profile: allowAll, argv: ["orphan", "\(folder)/pid"],
+        environment: ["PATH": "/usr/bin:/bin"], cwd: "/", stdin: Data(),
+        cancelled: {
+          guard let pid = (try? String(contentsOfFile: "\(folder)/pid", encoding: .utf8)).flatMap({ Int($0) }) else {
+            return false
+          }
+          if kill(pid_t(pid), 0) == 0 {
+            whileRunning.append(runner.client(pid: pid))
+          } else {
+            afterExit.append(runner.client(pid: pid))
+          }
+          return false
+        }
+      ) { $0 }
+
+      #expect(!afterExit.isEmpty, "the run ended with the program")
+      #expect(afterExit.allSatisfy { $0 == nil })
+      #expect(whileRunning.allSatisfy { $0 === client })
+    }
+  }
+
+  @Test func aPidNamesItsClientOnlyWhileTheProgramRuns() {
+    let runner = HostCLIRunner(program: "/usr/bin/true")
+    let client = HostCLIClient(site: .host("mini"), place: nil)
+    var running = true
+    _ = runner.register(client, isRunning: { running }) { 4242 }
+
+    #expect(runner.client(pid: 4242) === client)
+    running = false
+    #expect(runner.client(pid: 4242) == nil)
+  }
+
+  /// The OS gave the pid of a run that ended to a later run before the first run let go of it.
+  @Test func aRunThatEndsLeavesItsPidToALaterRunWithTheSamePid() {
+    let runner = HostCLIRunner(program: "/usr/bin/true")
+    let earlier = HostCLIClient(site: .host("mini"), place: nil)
+    let later = HostCLIClient(site: .host("mini"), place: nil)
+    _ = runner.register(earlier, isRunning: { false }) { 4242 }
+    _ = runner.register(later, isRunning: { true }) { 4242 }
+
+    runner.unregister(earlier, pid: 4242)
+
+    #expect(runner.client(pid: 4242) === later)
+    runner.unregister(later, pid: 4242)
+    #expect(runner.client(pid: 4242) == nil)
   }
 
   // MARK: The slots

@@ -211,7 +211,7 @@ enum BoxShim {
     def start_holder():
         """Starts a child that runs until its stdin closes, and returns it with the request's place.
 
-        It returns (None, None) when the child can't start.
+        It raises when the child can't start, so no command reaches sbd without a place.
 
         The child's argv holds the SHA-256 of the place. Every process on the host can read that argv, but only this
         shim knows the place. sbd finds the child by the hash and places the request in the session whose pane the
@@ -226,8 +226,8 @@ enum BoxShim {
             holder = subprocess.Popen(
                 ["/bin/sh", "-c", "read line", mark],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            return None, None
+        except OSError as error:
+            raise RuntimeError("can't start the process that shows Switchboard which session runs sb: %s" % error)
         return holder, place
 
 
@@ -237,17 +237,14 @@ enum BoxShim {
         try:
             return send_cli(argv, place)
         finally:
-            if holder is not None:
-                holder.stdin.close()
-                holder.wait()
+            holder.stdin.close()
+            holder.wait()
 
 
     def send_cli(argv, place):
         # The shim sits at <home>/bin/sb-shim, as spool-drop finds it.
         home = os.environ.get("SB_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        args = {"argv": argv, "cwd": os.getcwd()}
-        if place:
-            args["place"] = place
+        args = {"argv": argv, "cwd": os.getcwd(), "place": place}
         if os.environ.get("SB_SESSION_ID"):
             args["session"] = os.environ["SB_SESSION_ID"]
         # sb on the Mac reads CLAUDECODE as sb on this host would, so it goes as set, even when empty.

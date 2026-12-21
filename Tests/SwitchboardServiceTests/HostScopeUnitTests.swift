@@ -938,15 +938,35 @@ private func ids(_ answer: Response) -> [String] {
       dead.val.7 &+= 1
       let sender = { (client: HostCLIClient, token: audit_token_t) -> Sender in
         try Self.whileRunning(client, pid: pid, in: service) {
-          service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
+          try service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
         }
       }
 
       #expect(try sender(Self.placed(on: .host("mini")), live) == .session("m1"))
       #expect(try sender(Self.placed(on: .host("other")), live) == .unverified)
       #expect(try sender(Self.placed(on: .host("mini")), dead) == .unverified)
+      #expect(try sender(HostCLIClient(site: .host("mini"), place: nil), live) == .unverified)
+    }
+  }
+
+  /// A run whose host sbd can't read fails its request and names the host, so a session's `send` never goes out
+  /// with no sender. The failure is not kept, so the run's next request reads the host again.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunWhoseHostSbdCantReadFailsItsRequest() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
       let unread = HostCLIClient(site: .host("mini"), place: Self.place)
-      #expect(try sender(unread, live) == .unverified)
+      try Self.whileRunning(unread, pid: pid, in: service) {
+        for _ in 0..<2 {
+          #expect {
+            try service.sender(of: "send", origin: .remote(.host("mini")), caller: me)
+          } throws: { error in
+            "\(error)".contains("sbd couldn't read mini's processes")
+          }
+        }
+        #expect(unread.session { _ in "m1" } == "m1")
+      }
     }
   }
 
@@ -1002,8 +1022,8 @@ private func ids(_ answer: Response) -> [String] {
   static func whileRunning<T>(
     _ client: HostCLIClient, pid: Int, in service: Service, _ body: () throws -> T
   ) throws -> T {
-    _ = service.hostCLIRunner.register(client) { pid }
-    defer { service.hostCLIRunner.unregister(pid: pid) }
+    _ = service.hostCLIRunner.register(client, isRunning: { true }) { pid }
+    defer { service.hostCLIRunner.unregister(client, pid: pid) }
     return try body()
   }
 

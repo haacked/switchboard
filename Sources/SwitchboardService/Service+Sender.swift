@@ -62,7 +62,9 @@ extension Service {
       }
       return .web(device)
     }
-    if case .remote(let key) = origin { return Self.unplacedOps.contains(op) ? .unverified : hostSender(key, caller) }
+    if case .remote(let key) = origin {
+      return Self.unplacedOps.contains(op) ? .unverified : try hostSender(key, caller)
+    }
     guard case .client(let pid, let token) = caller else { return .sbd }
     if Self.unplacedOps.contains(op) { return .unverified }
     // A walk that stops before launchd (pid 1) read only part of the chain.
@@ -88,14 +90,19 @@ extension Service {
   /// that of a run's `sb` and its token from the connect names a live process. Every other client, such as a
   /// process on the host that writes to the forward, is `.unverified`. The run is the session that `HostPlacement`
   /// finds for its shim in a fresh read of the site's panes and processes, which sbd installs as the site's. A run
-  /// that the read doesn't place, or whose read fails, is `.unverified`. It runs off the state queue, because it
-  /// reads the site.
-  func hostSender(_ key: SiteKey, _ caller: Caller) -> Sender {
+  /// that the read doesn't place is `.unverified`. It throws when the read fails, so a session's request never
+  /// runs as no session's because sbd couldn't read the host. It runs off the state queue, because it reads the site.
+  func hostSender(_ key: SiteKey, _ caller: Caller) throws -> Sender {
     guard case .client(let pid?, let token?) = caller, let client = hostCLIRunner.client(pid: pid),
       client.site == key, appCode.isLive(token)
     else { return .unverified }
-    let found = client.session { place in
-      guard let read = try? readSnapshot(onSite: key) else { return nil }
+    let found = try client.session { place in
+      let read: Snapshot
+      do { read = try readSnapshot(onSite: key) } catch {
+        throw APIError(
+          "sbd couldn't read \(key.host)'s processes, so it can't tell which session sent this, and it did nothing: \(error). Try again"
+        )
+      }
       return hostSession(place: place, in: read, on: key)
     }
     return found.map(Sender.session) ?? .unverified

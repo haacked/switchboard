@@ -646,6 +646,29 @@ private let noStdin: [[String]] = [
     }
   }
 
+  /// The user's process limit keeps the shim from starting the child. Without the child sbd would run the command
+  /// as no session's, so the shim sends nothing.
+  @Test(.timeLimit(.minutes(1)))
+  func aShimThatCantStartItsChildExits1AndSendsNothing() throws {
+    try withBench { b in
+      // The limit is set inside Python, because a python3 that a version manager wraps forks before it runs Python.
+      let limited = """
+        import resource, runpy, sys
+        resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))
+        sys.argv = sys.argv[1:]
+        runpy.run_path(sys.argv[0], run_name="__main__")
+        """
+      let run = try b.start(b.python, ["-c", limited, b.shim, "cli", "send", "s2", "hi"])
+
+      let result = try #require(run.waitForBytes(10), "the shim still runs")
+
+      #expect(result.status == 1)
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(stderr.hasPrefix("sb: can't start the process that shows Switchboard which session runs sb"), "\(stderr)")
+      #expect(b.accept(0.2) == nil, "the shim sent the command")
+    }
+  }
+
   /// Decision 16: a command's answer could be stale after a reconnect.
   @Test(.timeLimit(.minutes(1)))
   func theCliRequestIsNeverSpooled() throws {

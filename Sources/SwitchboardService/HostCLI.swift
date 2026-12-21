@@ -189,8 +189,9 @@ final class HostCLIRunner: @unchecked Sendable {
   let deadline: TimeInterval
   private let lock = NSLock()
   private var running: [String: Int] = [:]
-  /// The client of each run, by the pid of its program, from its start until it exits.
-  private var clients: [Int: HostCLIClient] = [:]
+  /// The client of each run, by the pid of its program, from its start until `unregister`. `isRunning` says
+  /// whether the program still runs.
+  private var clients: [Int: (client: HostCLIClient, isRunning: () -> Bool)] = [:]
 
   init(program: String, sandboxExec: String = "/usr/bin/sandbox-exec", deadline: TimeInterval = defaultDeadline) {
     self.program = program
@@ -198,20 +199,27 @@ final class HostCLIRunner: @unchecked Sendable {
     self.deadline = deadline
   }
 
-  /// The client of the run whose program has the pid, while it runs.
-  func client(pid: Int) -> HostCLIClient? { lock.withLock { clients[pid] } }
+  /// The client of the run whose program has the pid, while the program runs. A program that exited has no
+  /// client, because the OS can give its pid to another process before the run ends.
+  func client(pid: Int) -> HostCLIClient? {
+    lock.withLock { clients[pid].flatMap { $0.isRunning() ? $0.client : nil } }
+  }
 
-  /// Makes `client` the client of the program that `start` starts and returns the pid of, until `unregister`.
-  /// `client(pid:)` waits while `start` runs, so the program's first request can't miss its client.
-  func register(_ client: HostCLIClient, start: () throws -> Int) rethrows -> Int {
+  /// Makes `client` the client of the program that `start` starts and returns the pid of, while `isRunning`
+  /// answers true and until `unregister`. `client(pid:)` waits while `start` runs, so the program's first request
+  /// can't miss its client.
+  func register(_ client: HostCLIClient, isRunning: @escaping () -> Bool, start: () throws -> Int) rethrows -> Int {
     try lock.withLock {
       let pid = try start()
-      clients[pid] = client
+      clients[pid] = (client, isRunning)
       return pid
     }
   }
 
-  func unregister(pid: Int) { _ = lock.withLock { clients.removeValue(forKey: pid) } }
+  /// Ends `client`'s hold of the pid. It leaves the pid to a later run that the OS gave the same pid.
+  func unregister(_ client: HostCLIClient, pid: Int) {
+    lock.withLock { if clients[pid]?.client === client { clients[pid] = nil } }
+  }
 
   /// Runs the program under the profile with exactly `environment`, in `cwd`, with `stdin`, and makes `client`
   /// the run's client while the program runs. It throws, and runs nothing, when the host's slots are taken. It throws when `sandbox-exec` is missing, can't read the profile
@@ -255,11 +263,11 @@ final class HostCLIRunner: @unchecked Sendable {
     process.standardOutput = output
     process.standardError = errors
     // sandbox-exec execs sb, so sb keeps this pid.
-    let pid = try register(client) {
+    let pid = try register(client, isRunning: { process.isRunning }) {
       do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
       return Int(process.processIdentifier)
     }
-    defer { unregister(pid: pid) }
+    defer { unregister(client, pid: pid) }
     var run = Run(process: process, stdin: stdin, input: input, output: output, errors: errors)
     let reason = run.wait(seconds: deadline, cancelled: cancelled, host: host)
     if let reason {
