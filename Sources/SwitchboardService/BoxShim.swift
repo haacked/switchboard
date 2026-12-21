@@ -223,8 +223,10 @@ enum BoxShim {
         place = os.urandom(16).hex()
         mark = "sb-place-" + hashlib.sha256(place.encode("ascii")).hexdigest()
         try:
+            # The child gets no environment. A shell that inherits TMOUT ends `read` after that many seconds. A
+            # shell that inherits an exported function named `read` runs that function in place of `read`.
             holder = subprocess.Popen(
-                ["/bin/sh", "-c", "read line", mark],
+                ["/bin/sh", "-c", "read line", mark], env={},
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as error:
             raise RuntimeError("can't start the process that shows Switchboard which session runs sb: %s" % error)

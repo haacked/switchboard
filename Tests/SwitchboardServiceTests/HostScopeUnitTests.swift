@@ -60,6 +60,47 @@ private func withSessions(
   }
 }
 
+/// A request on mini's socket from a client with this test's pid, and what sbd answers. `isRun` says whether a
+/// `cli` run that sbd placed in `m1` has that pid, and `exits` when the run's `sb` exits. A nil `refusal` is a
+/// request that succeeds.
+struct SenderCase: Sendable, CustomTestStringConvertible {
+  enum Exit: Sendable { case never, beforeTheRequest, afterSbdFoundTheSender }
+
+  var testDescription: String
+  var isRun = true
+  var exits = Exit.never
+  var op = "link-add"
+  var args: [String: JSON] = ["session": "m1", "url": "https://example.com/a"]
+  var refusal: String?
+}
+
+private let senderCases = [
+  SenderCase(testDescription: "a run that keeps running adds a link to its session"),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session adds a link", exits: .afterSbdFoundTheSender),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session can't name another session as its caller",
+    exits: .afterSbdFoundTheSender, args: ["session": "m2", "url": "https://example.com/a", "caller": "m2"],
+    refusal: "the request names m2 as its caller, but it runs inside"),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session can't send as another session",
+    exits: .afterSbdFoundTheSender, op: "send", args: ["session": "m1", "text": "hi", "from": "m2"],
+    refusal: "the request names m2 as its from, but it runs inside"),
+  SenderCase(
+    testDescription: "a run that keeps running can't send as another session",
+    op: "send", args: ["session": "m1", "text": "hi", "from": "m2"],
+    refusal: "the request names m2 as its from, but it runs inside"),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session lists the host's sessions",
+    exits: .afterSbdFoundTheSender, op: "ls", args: [:]),
+  SenderCase(
+    testDescription: "a run that exited before its request arrived runs as no session",
+    exits: .beforeTheRequest, refusal: "Claude can add or remove links only from inside its own session"),
+  SenderCase(
+    testDescription: "a client that is no run runs as no session", isRun: false,
+    refusal: "Claude can add or remove links only from inside its own session"),
+]
+
 /// A service that holds the sessions of `withSessions` and three sessions on the perSession host boxes: `b1` and
 /// `b2`, which have box records, and `p1`, which has none and so runs at the host itself.
 private func withBoxSessions(_ body: (Service) throws -> Void) throws {
@@ -938,7 +979,8 @@ private func ids(_ answer: Response) -> [String] {
       dead.val.7 &+= 1
       let sender = { (client: HostCLIClient, token: audit_token_t) -> Sender in
         try Self.whileRunning(client, pid: pid, in: service) {
-          try service.hostSender(.host("mini"), .client(pid: pid, auditToken: token))
+          try service.hostSender(
+            .host("mini"), .client(pid: pid, auditToken: token), read: service.readSnapshot(onSite:))
         }
       }
 
@@ -1005,6 +1047,78 @@ private func ids(_ answer: Response) -> [String] {
           #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
         }
         #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
+      }
+    }
+  }
+
+  /// sbd decides the sender of a host's request once, before `afterHostAuthorize` runs. A run whose `sb` exits
+  /// there keeps the session that sbd placed it in, so the op runs as that session's or is refused as that
+  /// session's. It never runs as no session's.
+  @Test(.timeLimit(.minutes(2)), arguments: senderCases)
+  func aHostsRequestRunsWithTheSenderThatSbdFoundFirst(row: SenderCase) throws {
+    try withSessions { service in
+      service.queue.sync { service.entries["m2"] = Service.Entry(session: session("m2", host: "mini")) }
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let running = OSAllocatedUnfairLock(initialState: row.exits != .beforeTheRequest)
+      if row.exits == .afterSbdFoundTheSender { service.afterHostAuthorize = { running.withLock { $0 = false } } }
+      let client = Self.placed(on: .host("mini"))
+      if row.isRun { _ = service.hostCLIRunner.register(client, isRunning: { running.withLock { $0 } }) { pid } }
+      defer { service.hostCLIRunner.unregister(client, pid: pid) }
+
+      let answer = service.handleOnLargeStack(
+        Request(op: row.op, args: .object(row.args)), origin: .remote(.host("mini")), caller: me)
+      settle(service)
+
+      if let refusal = row.refusal {
+        #expect(!answer.ok)
+        #expect(answer.error?.contains(refusal) == true, "\(answer.error ?? "")")
+        #expect(try service.logged().isEmpty)
+      } else {
+        #expect(answer.ok, "\(answer.error ?? "")")
+      }
+    }
+  }
+
+  /// The placement read is a use of the site from before it starts until it ends, so the idle check of a hogli
+  /// site never closes the link under it. A run that sbd placed, and a run with no place, read nothing.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "a run with a place whose read answers", "a run with a place whose read throws", "a run that sbd placed",
+      "a run with no place",
+    ])
+  func thePlacementReadIsAUseOfTheSite(row: String) throws {
+    try withSessions { service in
+      let key = SiteKey.host("mini")
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let client =
+        switch row {
+        case "a run that sbd placed": Self.placed(on: key)
+        case "a run with no place": HostCLIClient(site: key, place: nil)
+        default: HostCLIClient(site: key, place: Self.place)
+        }
+      let uses = { service.queue.sync { service.siteStates[key]?.uses ?? 0 } }
+      var duringRead: [Int] = []
+
+      let sender = Result {
+        try Self.whileRunning(client, pid: pid, in: service) {
+          try service.hostSender(key, me) { _ in
+            duringRead.append(uses())
+            if row.hasSuffix("throws") { throw APIError("no answer") }
+            return Service.Snapshot()
+          }
+        }
+      }
+
+      #expect(duringRead == (row.hasPrefix("a run with a place") ? [1] : []))
+      #expect(uses() == 0)
+      switch row {
+      case "a run with a place whose read throws":
+        #expect(throws: (any Error).self) { try sender.get() }
+      case "a run that sbd placed": #expect(try sender.get() == .session("m1"))
+      default: #expect(try sender.get() == .unverified)
       }
     }
   }

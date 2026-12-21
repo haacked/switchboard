@@ -635,20 +635,22 @@ public final class Service {
           reply($0)
         }
       }
-      reply(try route(request, origin: .mac, caller: caller, hookGone: hookGone))
+      // `sender` takes a snapshot, so it runs before `route`'s state queue block.
+      let sender = try sender(of: request.op, origin: .mac, caller: caller)
+      reply(try route(request, from: sender, origin: .mac, caller: caller, hookGone: hookGone))
     } catch {
       if !replied { reply(.failure("\(error)")) }
     }
   }
 
-  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned. In the state queue
-  /// block that runs the op, each session that a host's request names is checked again to be on that host: by
-  /// `requireOnHost`, or for the parent of `new` and `spawn`, by `create`.
-  func route(_ request: Request, origin: RequestOrigin, caller: Caller, hookGone: @escaping @Sendable () -> Bool) throws
-    -> Response
-  {
-    // `sender` takes a snapshot, so it runs before the state queue block.
-    let sender = try sender(of: request.op, origin: origin, caller: caller)
+  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned, as the request of
+  /// `sender`, which `sender(of:origin:caller:)` found for it. In the state queue block that runs the op, each
+  /// session that a host's request names is checked again to be on that host: by `requireOnHost`, or for the parent
+  /// of `new` and `spawn`, by `create`.
+  func route(
+    _ request: Request, from sender: Sender, origin: RequestOrigin, caller: Caller,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     let request = try attributed(request, by: sender)
     if Self.appWriteOps.contains(request.op) {
       return try .success(

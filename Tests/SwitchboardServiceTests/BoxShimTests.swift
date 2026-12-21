@@ -646,6 +646,39 @@ private let noStdin: [[String]] = [
     }
   }
 
+  /// The shim's environment can tell a shell to end `read` early or to run other code first. The child is a shell,
+  /// and it runs until the answer whatever the shim's environment holds. `TMOUT=1` ends the `read` of a shell that
+  /// takes it after 1 s, so each row looks for the child 1.5 s after the request.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "nothing more", "TMOUT=1", "an exported function named read", "ENV names a script that exits",
+    ])
+  func theChildRunsUntilTheAnswerWhateverTheShimsEnvironmentHolds(environment: String) throws {
+    try withBench { b in
+      let exits = "\(b.home)/exits.sh"
+      try Data("exit 0\n".utf8).write(to: URL(fileURLWithPath: exits))
+      let more: [String: String] =
+        switch environment {
+        case "TMOUT=1": ["TMOUT": "1"]
+        case "an exported function named read": ["BASH_FUNC_read%%": "() { exit 0; }"]
+        case "ENV names a script that exits": ["ENV": exits]
+        default: [:]
+        }
+      let run = try b.cli(["ls"], env: more)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let place = try #require(try b.request(fd)["args"]?["place"]?.string)
+
+      usleep(1_500_000)
+      let held = HostPlacement.carriers(of: place, in: ProcessTable.readLocal())
+      try b.answer(fd, cliAnswer(status: 0))
+      _ = try #require(run.wait(5))
+
+      #expect(held.map(\.ppid) == [Int(run.process.processIdentifier)], "\(held)")
+    }
+  }
+
   /// The user's process limit keeps the shim from starting the child. Without the child sbd would run the command
   /// as no session's, so the shim sends nothing.
   @Test(.timeLimit(.minutes(1)))

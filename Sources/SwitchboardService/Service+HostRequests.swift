@@ -5,13 +5,14 @@ extension Service {
   /// The one entry for a request that arrived on a site's socket. `handle` sends every request with origin
   /// `.remote(key)` here before any other op code. A hook goes to `handleHostHook`, and `cli` to `hostCLI`. Any
   /// other op runs only when `HostScope.authorize` admits it, and then with the request that `authorize`
-  /// returned. `reply` gets the answer, and it throws only before it replies.
+  /// returned and the sender that sbd found before it. A client that exits after that doesn't change the sender.
+  /// `reply` gets the answer, and it throws only before it replies.
   func handleHostRequest(
     _ request: Request, site key: SiteKey, caller: Caller, hookGone: @escaping @Sendable () -> Bool,
     reply: (Response) -> Void
   ) throws {
-    // `sender` refuses the phone page here, because a hook and `cli` never reach `route`.
-    _ = try sender(of: request.op, origin: .remote(key), caller: caller)
+    // `sender` runs for every op, so it refuses a hook or a `cli` from the phone page too.
+    let sender = try sender(of: request.op, origin: .remote(key), caller: caller)
     switch request.op {
     case "hook":
       reply(try handleHostHook(request.args, from: key, hookGone: hookGone))
@@ -22,7 +23,7 @@ extension Service {
         try HostScope.authorize(request, site: key, sessions: entries.values.map(\.session))
       }
       afterHostAuthorize?()
-      reply(try route(authorized, origin: .remote(key), caller: caller, hookGone: hookGone))
+      reply(try route(authorized, from: sender, origin: .remote(key), caller: caller, hookGone: hookGone))
     }
   }
 }

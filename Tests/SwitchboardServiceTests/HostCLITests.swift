@@ -636,8 +636,10 @@ extension HostCLIRunner {
           guard let pid = (try? String(contentsOfFile: "\(folder)/pid", encoding: .utf8)).flatMap({ Int($0) }) else {
             return false
           }
+          // The lookup comes first. A program that is alive after it was alive during it.
+          let found = runner.client(pid: pid)
           if kill(pid_t(pid), 0) == 0 {
-            whileRunning.append(runner.client(pid: pid))
+            whileRunning.append(found)
           } else {
             afterExit.append(runner.client(pid: pid))
           }
