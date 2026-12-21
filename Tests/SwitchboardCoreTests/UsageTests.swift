@@ -267,9 +267,13 @@ let legacyWithoutASession = Data(
       rollout(checked: threeHoursAgo).reported(now: now) == "reported \(ago(threeHoursAgo, now: now)) ago")
   }
 
-  /// sbd read a live reading at `checked`, so its age says nothing about how old the limits are.
-  @Test func aLiveCodexReadingSaysNothingAboutWhenItWasReported() {
-    #expect(live(checked: threeHoursAgo).reported(now: now) == nil)
+  /// sbd keeps a live reading when later live reads fail, and records no error, so only the age shows it is old.
+  @Test func anOldLiveCodexReadingSaysWhenSbdReadIt() {
+    #expect(live(checked: threeHoursAgo).reported(now: now) == "read \(ago(threeHoursAgo, now: now)) ago")
+  }
+
+  @Test func aRecentLiveCodexReadingSaysNothingAboutItsAge() {
+    #expect(live(checked: now - 5 * 60_000).reported(now: now) == nil)
   }
 
   @Test func aClaudeReadingSaysNothingAboutWhenItWasReported() {

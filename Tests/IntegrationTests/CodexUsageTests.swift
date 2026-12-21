@@ -282,6 +282,46 @@ import Testing
     #expect(second.error == nil)
   }
 
+  /// A reset shows at the next live read, without a Codex turn.
+  @Test func aLaterLiveReadReplacesTheEarlierOne() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    try sbd.writeCodexRateLimits(folder)
+    let first = try sbd.usage(of: ".codex-work")
+    expectLiveLimits(first)
+    try sbd.writeCodexRateLimits(
+      folder, text: #"{"rateLimits":{"primary":{"usedPercent":3,"windowDurationMins":10080,"resetsAt":1797800000}}}"#)
+
+    let second = try sbd.usage(of: ".codex-work")
+
+    #expect(second.limits.map(\.percent) == [3])
+    #expect(second.source == nil)
+    #expect(second.error == nil)
+  }
+
+  /// A live read that keeps failing is logged once. A success makes the next failure count as a first one again.
+  @Test func sbdLogsTheFirstOfEachRunOfFailedLiveReads() throws {
+    let fake = try FakeUsage()
+    let sbd = try instance(fake)
+    let folder = sbd.account(".codex-work")
+    func failures() throws -> [Substring] {
+      try String(contentsOfFile: sbd.home.log, encoding: .utf8).split(separator: "\n")
+        .filter { $0.contains("can't read the live Codex limits of \(folder)") }
+    }
+
+    _ = try sbd.usageRows()
+    _ = try sbd.usageRows()
+    #expect(try failures().count == 1)
+    #expect(try failures().first?.contains("no stub-rate-limits.json") == true, "\(try failures())")
+
+    try sbd.writeCodexRateLimits(folder)
+    _ = try sbd.usageRows()
+    try sbd.removeCodexRateLimits(folder)
+    _ = try sbd.usageRows()
+    #expect(try failures().count == 2)
+  }
+
   /// A rollout that Codex wrote after the live reading is newer, so it replaces the live reading.
   @Test func aRolloutNewerThanTheLiveReadingReplacesIt() throws {
     let fake = try FakeUsage()

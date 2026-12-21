@@ -24,8 +24,8 @@ final class StdioRPC {
   /// that waits, and SIGKILL `killGrace` seconds later. The run stops
   /// waiting for the program's output and exit `3 * killGrace` seconds after
   /// the timeout, because a child of the program can keep the pipes open. A
-  /// `Failure` from `body` gains the program's stderr. `name` names the
-  /// program in failures.
+  /// `Failure` from `body` stops the program with the same signals at once,
+  /// and gains the program's stderr. `name` names the program in failures.
   static func run<T>(
     executable: String, args: [String], env: [String: String], timeout: Double, name: String,
     _ body: (StdioRPC) throws -> T
@@ -72,7 +72,7 @@ final class StdioRPC {
       return try body(client)
     } catch let failure as Failure {
       try? stdin.fileHandleForWriting.close()
-      if p.isRunning { p.terminate() }
+      exit.stop(pid)
       _ = errDone.wait(timeout: limit)
       let err = String(decoding: errData.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
       throw err.isEmpty ? failure : Failure(description: "\(failure.description): \(oneLine(err, max: 300))")

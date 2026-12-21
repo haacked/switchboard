@@ -114,11 +114,16 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   /// Whether the last read failed and no earlier reading has limits to show.
   public var failedWithoutLimits: Bool { limits.isEmpty && error != nil }
 
-  /// When Codex reported the limits of a `rollout` reading, such as "reported 3h ago", or nil for a reading
-  /// that sbd fetched. A rollout reading is as old as the account's last Codex turn.
+  /// The age at which a live Codex reading shows when sbd read it: two polls at the default interval.
+  private static let liveAgeShownMs: Int64 = 10 * 60_000
+
+  /// How old a Codex reading's limits are, or nil for a Claude reading and for a live Codex reading that sbd read
+  /// recently. It is "reported 3h ago" for a `rollout` reading, which is as old as the account's last Codex turn.
+  /// It is "read 3h ago" for an older live reading. sbd keeps one after live reads fail, and records no error.
   public func reported(now: Int64 = nowMs()) -> String? {
-    guard source == .rollout, let checked, !limits.isEmpty else { return nil }
-    return "reported \(ago(checked, now: now)) ago"
+    guard agent == .codex, let checked, !limits.isEmpty else { return nil }
+    if source == .rollout { return "reported \(ago(checked, now: now)) ago" }
+    return now - checked > Self.liveAgeShownMs ? "read \(ago(checked, now: now)) ago" : nil
   }
 
   /// What a reader shows in place of limits when a read that did not fail found none, or nil.

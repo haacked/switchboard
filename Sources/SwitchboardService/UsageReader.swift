@@ -14,6 +14,8 @@ final class UsageReader: @unchecked Sendable {
   private var timer: DispatchSourceTimer?
   private let lock = NSLock()
   private var readings: [String: AccountUsage] = [:]
+  /// The folders of the Codex accounts whose last live read failed. `lock` guards it.
+  private var failingLiveReads: Set<String> = []
 
   init(service: Service, settings: UsageSettings) {
     self.service = service
@@ -192,7 +194,7 @@ final class UsageReader: @unchecked Sendable {
     var usage = AccountUsage(name: account.name, folder: account.folder, agent: .codex)
     do {
       let (codex, env) = try requireCodexLogin(account)
-      if let live = Self.liveCodexLimits(codex, env: env) {
+      if let live = liveCodexLimits(account, codex: codex, env: env) {
         usage.limits = live
         usage.checked = nowMs()
       } else if let rollout = try CodexRollout.rateLimits(home: account.folder, on: service.mac.machine) {
@@ -227,11 +229,25 @@ final class UsageReader: @unchecked Sendable {
     return (codex, env)
   }
 
-  /// The limits that `codex app-server` answers `account/rateLimits/read` with, or nil when the read fails or
+  /// The account's limits from `codex app-server`, or nil when the read fails. It logs the first failure and no
+  /// other until a read succeeds, because an API-key login fails every read.
+  private func liveCodexLimits(_ account: CodexAccount, codex: String, env: [String: String]) -> [UsageLimit]? {
+    do {
+      let limits = try Self.readLiveCodexLimits(codex, env: env)
+      lock.withLock { _ = failingLiveReads.remove(account.folder) }
+      return limits
+    } catch {
+      let isFirst = lock.withLock { failingLiveReads.insert(account.folder).inserted }
+      if isFirst { logLine("can't read the live Codex limits of \(account.folder): \(error)") }
+      return nil
+    }
+  }
+
+  /// The limits that `codex app-server` answers `account/rateLimits/read` with. It throws when the read fails or
   /// the answer has no usable window. app-server exits when its stdin closes, before it answers a request that
   /// is still open, so the read waits for the answer before `StdioRPC.run` closes stdin.
-  private static func liveCodexLimits(_ codex: String, env: [String: String]) -> [UsageLimit]? {
-    let result = try? StdioRPC.run(
+  private static func readLiveCodexLimits(_ codex: String, env: [String: String]) throws -> [UsageLimit] {
+    let result = try StdioRPC.run(
       executable: codex, args: ["app-server"], env: env, timeout: codexAppServerTimeout, name: "codex app-server"
     ) { rpc in
       _ = try rpc.request(
@@ -239,7 +255,10 @@ final class UsageReader: @unchecked Sendable {
       try rpc.send(["method": "initialized"])
       return try rpc.request("account/rateLimits/read", ["excludeResetCreditDetails": true])
     }
-    return result.flatMap(CodexRollout.liveLimits)
+    guard let limits = CodexRollout.liveLimits(result) else {
+      throw APIError("codex app-server reported no usable limit window")
+    }
+    return limits
   }
 
   /// Throws `SignedOut` when `codex login status` exits 1 and says the account
