@@ -312,8 +312,9 @@ import Testing
 
     _ = try sbd.usageRows()
     _ = try sbd.usageRows()
-    #expect(try failures().count == 1)
-    #expect(try failures().first?.contains("no stub-rate-limits.json") == true, "\(try failures())")
+    let logged = try failures()
+    #expect(logged.count == 1)
+    #expect(logged.first?.contains("no stub-rate-limits.json") == true, "\(logged)")
 
     try sbd.writeCodexRateLimits(folder)
     _ = try sbd.usageRows()
