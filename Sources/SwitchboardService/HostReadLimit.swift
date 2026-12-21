@@ -13,17 +13,27 @@ struct HostReadLimit: Sendable {
     deadline = Date().addingTimeInterval(seconds)
   }
 
-  /// `machine`, except that each member sends nothing once the deadline passed. A read that no request waits for
-  /// then ends at its next command, so the host's shell is free for other commands sooner.
+  /// `machine`, except that a call that starts after the deadline sends nothing. A read that no request waits for
+  /// then ends after the call that it is in, so the host's shell is free for other commands sooner.
   func gate(_ machine: any Machine) -> any Machine {
-    GatedMachine(base: machine) { [deadline, seconds] in
-      if Date() > deadline { throw APIError("the read passed its limit of \(Int(seconds)) s") }
+    GatedMachine(base: machine) { [self] in
+      if hasPassed { throw missed("the read") }
     }
   }
 
-  /// Runs `body` on its own thread, and returns its result, or nil when `body` does not return by the deadline.
-  func run<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T? { LargeStackThread.run(until: deadline, body) }
+  /// Runs `body` on its own thread and returns its result. It throws an error that names `what` when `body` does not
+  /// return by the deadline.
+  func run<T: Sendable>(_ what: String, _ body: @escaping @Sendable () -> T) throws -> T {
+    let read = LargeStackThread.run(until: deadline) { [self] () -> T? in
+      let value = body()
+      // A gated machine answers nil, false, or none after the deadline, so a late result can be cut short.
+      return hasPassed ? nil : value
+    }
+    guard case .some(.some(let value)) = read else { throw missed(what) }
+    return value
+  }
 
-  /// The error text for `what` when `run` returned nil.
-  func missed(_ what: String) -> String { "\(what) did not finish within \(Int(seconds)) s" }
+  private var hasPassed: Bool { Date() > deadline }
+
+  private func missed(_ what: String) -> APIError { APIError("\(what) did not finish within \(Int(seconds)) s") }
 }

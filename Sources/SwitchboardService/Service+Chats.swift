@@ -100,13 +100,12 @@ extension Service {
       return (id, transcriptFinder(id, within: readLimit), try sent.flatMap { try sentMark($0, of: id) })
     }
     let limit = args["limit"]?.int ?? 50
-    let read = readLimit.run { () -> [ChatMessage] in
+    let messages = try readLimit.run("the read of \(id)'s transcript") { () -> [ChatMessage] in
       guard let transcript = findTranscript() else { return [] }
       // A `/clear` or a reset starts another conversation, so a mark from an earlier one names another file.
       let usable = mark.flatMap { transcript.isFile(of: $0.conversation) ? $0 : nil }
       return transcript.messages(limit: limit, mark: usable)
     }
-    guard let messages = read else { throw APIError(readLimit.missed("the read of \(id)'s transcript")) }
     return try JSON(encoding: assistantOnly ? messages.filter { $0.role == .assistant } : messages)
   }
 

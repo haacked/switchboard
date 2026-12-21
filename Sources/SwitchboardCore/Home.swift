@@ -147,8 +147,8 @@ public struct Config: Codable, Equatable, Sendable {
   public var machineLog = false
   /// How long a request that needs a remote host waits for the host's link. Only tests change it.
   public var hostWaitSeconds: Double = 15
-  /// How long a request such as `reply` waits for its read of a session's transcript or folders. It stays below the
-  /// 30 s that a `Client` call waits by default. Only tests change it.
+  /// How long a request such as `reply` waits for its read of a session's transcript. It stays below the 30 s that
+  /// a `Client` call waits by default. Only tests change it.
   public var hostReadSeconds: Double = 20
   /// How long after claude's SessionStart sbd waits before it pastes a message. 1.5 s covers the redraws of
   /// claude's prompt that Phase 0 measured. Only tests change it.

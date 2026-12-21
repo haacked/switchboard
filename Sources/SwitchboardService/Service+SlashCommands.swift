@@ -2,18 +2,22 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
+  /// How long `slash-commands` waits for its reads. A host with many skills needs one command for each skill's file,
+  /// so this is longer than `Config.hostReadSeconds`. It stays below the 60 s that `sb slash` waits.
+  static let slashReadSeconds = 50.0
+
   /// The `slash-commands` request: the commands that the user can type in
   /// the session's claude. It reads the transcript and the folders off the
   /// state queue. A repeat request on the same transcript reads only the
   /// lines added since the last one. For a Manager conversation or the
   /// operator, each row carries the label of the hook's decision, and the
   /// rows include the plugin skills that only the user can call. It fails
-  /// when the reads take longer than `Config.hostReadSeconds`.
+  /// when the reads take longer than `slashReadSeconds`.
   func slashCommands(_ args: JSON) throws -> JSON {
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
       return ["commands": [], "listing": false]
     }
-    let limit = HostReadLimit(seconds: config.hostReadSeconds)
+    let limit = HostReadLimit(seconds: Service.slashReadSeconds)
     let (id, findTranscript, account, cwd, machine, cached, decide) = try queue.sync {
       () -> (
         String, () -> (any Conversation)?, String?, String, any Machine, (path: String, state: SkillListing.State)?,
@@ -28,7 +32,7 @@ extension Service {
         slashListings[id], managerSkillDecider(id)
       )
     }
-    let read = limit.run { [self] () -> (commands: [SlashCommand], listed: Bool) in
+    let read = try limit.run("the read of \(id)'s commands") { [self] () -> (commands: [SlashCommand], listed: Bool) in
       let listing = skillListing(id, findTranscript: findTranscript, cached: cached)
       // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
       // scan.
@@ -44,7 +48,6 @@ extension Service {
       }
       return (commands, listing != nil)
     }
-    guard let read else { throw APIError(limit.missed("the read of \(id)'s commands")) }
     return ["commands": try JSON(encoding: read.commands), "listing": .bool(read.listed)]
   }
 

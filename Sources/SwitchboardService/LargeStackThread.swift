@@ -13,7 +13,11 @@ enum LargeStackThread {
   }
 
   /// Runs `body` on a new thread and returns its result. The calling thread waits.
-  static func run<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T {
+  static func run<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T { run(until: nil, body)! }
+
+  /// Runs `body` on a new thread and returns its result, or nil when `body` has not returned by `deadline`. The
+  /// calling thread waits only until then. A late `body` runs on, and its result is dropped.
+  static func run<T: Sendable>(until deadline: Date?, _ body: @escaping @Sendable () -> T) -> T? {
     let result = OSAllocatedUnfairLock<T?>(initialState: nil)
     let done = DispatchSemaphore(value: 0)
     start {
@@ -21,21 +25,11 @@ enum LargeStackThread {
       result.withLock { $0 = value }
       done.signal()
     }
-    done.wait()
-    return result.withLock { $0 }!
-  }
-
-  /// Runs `body` on a new thread and returns its result when `body` returns by `deadline`, or nil when it returns
-  /// later. The calling thread waits only until `deadline`. A late `body` runs on, and its result is dropped.
-  static func run<T: Sendable>(until deadline: Date, _ body: @escaping @Sendable () -> T) -> T? {
-    let result = OSAllocatedUnfairLock<T?>(initialState: nil)
-    let done = DispatchSemaphore(value: 0)
-    start {
-      let value = body()
-      if Date() <= deadline { result.withLock { $0 = value } }
-      done.signal()
+    if let deadline {
+      guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success else { return nil }
+    } else {
+      done.wait()
     }
-    guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success else { return nil }
     return result.withLock { $0 }
   }
 }

@@ -302,7 +302,7 @@ private let sessionCard =
   }
 
   /// A stopped shell on the box answers no command. `sb reply` then answers with the Stop hook's reply once
-  /// `hostReadSeconds` passed, and `sb context` fails, instead of both waiting past the CLI's timeout.
+  /// `hostReadSeconds` passed, and `sb context` fails.
   @Test func aHostThatDoesNotAnswerGivesTheStopHooksReply() throws {
     let sbd = try Instance.remote(config: ["hostReadSeconds": 2])
     let s = try sbd.startOnHost(prompt: "hello")

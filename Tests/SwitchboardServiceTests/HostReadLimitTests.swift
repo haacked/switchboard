@@ -1,50 +1,36 @@
 import Foundation
 import Testing
-import os
 
 @testable import SwitchboardCore
 @testable import SwitchboardService
 
-/// A machine whose every path exists. It counts the calls of `exists`.
-private struct CountingMachine: InertMachine {
-  let calls = OSAllocatedUnfairLock(initialState: 0)
-
-  func run(_ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?) throws
-    -> CommandResult
-  {
-    CommandResult(status: 0, stdout: "", stderr: "", timedOut: false)
-  }
-
-  func exists(_ path: String) -> Bool {
-    calls.withLock { $0 += 1 }
-    return true
-  }
-}
-
 @Suite struct HostReadLimitTests {
-  @Test func aReadThatEndsInTimeReturnsItsResult() {
+  @Test func aReadThatEndsInTimeReturnsItsResult() throws {
     let limit = HostReadLimit(seconds: 5)
 
-    #expect(limit.run { "read" } == "read")
+    #expect(try limit.run("the read") { "read" } == "read")
   }
 
-  @Test func aReadThatOutlastsTheLimitReturnsNilAtTheDeadline() {
-    let limit = HostReadLimit(seconds: 0.5)
+  @Test func aReadThatOutlastsTheLimitThrowsAtTheDeadline() {
+    let limit = HostReadLimit(seconds: 1)
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
 
     let started = Date()
-    let result = limit.run { () -> String in
-      release.wait()
-      return "late"
-    }
+    let error = #expect(throws: APIError.self) { try limit.run("the read") { release.wait() } }
 
-    #expect(result == nil)
-    #expect(Date().timeIntervalSince(started) < 3)
+    #expect(error.map { "\($0)" } == "the read did not finish within 1 s")
+    #expect(Date().timeIntervalSince(started) < 4)
   }
 
-  @Test func aGatedMachineSendsNothingOnceTheLimitPassed() throws {
-    let base = CountingMachine()
+  @Test func aReadThatFindsNothingInTimeIsNotATimeout() throws {
+    let limit = HostReadLimit(seconds: 5)
+
+    #expect(try limit.run("the read") { nil as String? } == nil)
+  }
+
+  @Test func aGatedMachineSendsNothingOnceTheLimitPassed() {
+    let base = CallRecorder()
     let limit = HostReadLimit(seconds: 0.2)
     let gated = limit.gate(base)
     #expect(gated.exists("/a"))
@@ -53,10 +39,7 @@ private struct CountingMachine: InertMachine {
 
     #expect(!gated.exists("/a"))
     #expect(throws: APIError.self) { try gated.run("/bin/true", [], env: nil, input: nil, timeout: nil) }
-    #expect(base.calls.withLock { $0 } == 1)
-  }
-
-  @Test func theErrorTextNamesTheLimit() {
-    #expect(HostReadLimit(seconds: 20).missed("the read") == "the read did not finish within 20 s")
+    #expect(base.calls == ["exists /a"])
+    #expect(base.runs.isEmpty)
   }
 }

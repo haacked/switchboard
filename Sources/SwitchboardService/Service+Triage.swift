@@ -245,12 +245,10 @@ extension Service {
       let facts = entries[id]!.facts
       return (id, transcriptFinder(id, within: limit), facts.lastReply, facts.turnRunning)
     }
-    let read = limit.run { findTranscript()?.tail().lastReply }
-    let text = read ?? nil
+    let read = Result { try limit.run("the read of \(id)'s transcript") { findTranscript()?.tail().lastReply } }
+    let text = try? read.get()
     guard let reply = text ?? hooked else {
-      if read == nil {
-        throw APIError("\(limit.missed("the read of \(id)'s transcript")), and its Stop hook reported no reply")
-      }
+      _ = try read.get()
       throw APIError("\(id) has no reply yet")
     }
     return [
@@ -276,8 +274,8 @@ extension Service {
       return (id, item?.ref, anchor, transcriptFinder(id, within: limit))
     }
     let steps = min(max(args["steps"]?.int ?? ItemContext.defaultSteps, 1), ItemContext.maxSteps)
-    guard let read = limit.run({ findTranscript()?.context(anchor: anchor, steps: steps) }) else {
-      throw APIError(limit.missed("the read of \(id)'s transcript"))
+    let read = try limit.run("the read of \(id)'s transcript") {
+      findTranscript()?.context(anchor: anchor, steps: steps)
     }
     return try JSON(
       encoding: ItemContext(
@@ -287,7 +285,7 @@ extension Service {
 
   /// Runs on the state queue. It returns a function that finds the session's
   /// transcript, so that the file checks and the folder search run off the queue.
-  /// With a `limit`, the transcript's machine sends nothing once the limit passed.
+  /// With a `limit`, it gives the transcript the machine that `limit.gate` returns.
   func transcriptFinder(_ id: String, within limit: HostReadLimit? = nil) -> () -> (any Conversation)? {
     let e = entries[id]!
     let session = e.session
