@@ -154,6 +154,109 @@ private struct Lifecycle {
     #expect(terminals["socket"]?.string.map(real) == real("\(sbd.boxSB)/tmux.sock"))
     #expect(terminals["claude"] == .string("\(id)-claude"))
     #expect(terminals["shell"] == .string("\(id)-shell"))
+    let destination = try #require(try sbd.hosts().first { $0.name == "mini" }?.destination)
+    #expect(terminals["route"]?["destination"] == .string(destination))
+    #expect(terminals["route"]?["ssh"] == .string(Instance.sshStub))
+  }
+
+  /// tmux attach needs a terminal, so the test runs the attach command's ssh with `has-session` in place of
+  /// `attach-session`. It reaches the box's tmux only through the link's master.
+  private func probe(_ terminals: Terminals) throws -> CommandResult {
+    let command = terminals.attachCommand(.claude).map { $0 == "attach-session" ? "has-session" : $0 }
+    return try runCommand(command[0], Array(command.dropFirst()))
+  }
+
+  @Test func theAttachCommandOfARemoteSessionReachesTheBoxesPaneThroughTheLinksMaster() throws {
+    let sbd = try Instance.remote()
+    try sbd.makeBoxFolder()
+    let id = try sbd.id(of: try sbd.newOnHost("~/sb-box-repo"))
+
+    let terminals = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+    let r = try probe(terminals)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    let client = sbd.sshStubLog.split(separator: "\n").compactMap { JSON.parse(String($0))?["argv"]?.array }
+      .last { $0.contains("-t") }
+    #expect(client?.contains("ProxyCommand=/usr/bin/false") == true, "\(sbd.sshStubLog)")
+  }
+
+  @Test func aReconnectGivesTheTerminalsARouteThroughTheNewMaster() throws {
+    let sbd = try Instance.remote()
+    try sbd.makeBoxFolder()
+    let id = try sbd.id(of: try sbd.newOnHost("~/sb-box-repo"))
+    let before = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+
+    try sbd.dropLink("mini")
+    // The terminals request fails while the link is down.
+    try sbd.waitFor("the link's next connection") {
+      let now = try? sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+      return now?.route.map { $0.connection != before.route?.connection } ?? false
+    }
+    let after = try sbd.client.call("terminals", ["session": .string(id)], as: Terminals.self)
+
+    #expect(try #require(after.route).connection != (try #require(before.route).connection))
+    #expect(try probe(after).status == 0)
+  }
+
+  /// The app asks for a session's terminals again when `preparing` ends. A reconcile that fails while the link stays
+  /// connected refuses them, and the tick runs it again after `reconcileRetryMs`.
+  @Test func aSessionReadsPreparingWhileItsConnectedHostIsUnreadAndGetsItsTerminalsAfter() throws {
+    let sbd = try Instance.remote()
+    let s = try start(sbd)
+    let terminals: () throws -> Terminals = {
+      try sbd.client.call("terminals", ["session": .string(s.id), "launch": false], as: Terminals.self)
+    }
+    let read = try sbd.get(s.id)
+    let before = try terminals()
+    try sbd.dropLinkAndRefuse("ssh: connect to host mini.local port 22: Operation timed out")
+    let down = try sbd.get(s.id)
+
+    // The reconcile can't read a spool without read permission, and the link stays connected.
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sbd.boxSpool)
+    try sbd.restoreLink()
+    try sbd.waitForHost("mini", "the reconcile to fail on the new connection") {
+      $0.link == .connected && $0.error?.contains("spool.jsonl") == true
+    }
+    let unread = try sbd.get(s.id)
+    let refused = #expect(throws: (any Error).self) { try terminals() }
+    let stillUnread = try sbd.get(s.id)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sbd.boxSpool)
+    try sbd.advanceClock(31_000)
+    try sbd.waitFor("the tick's reconcile", timeout: 45) { try !sbd.events(s.id, kind: "link_up").isEmpty }
+    let ready = try sbd.get(s.id)
+    let after = try terminals()
+
+    #expect(read.preparing == nil)
+    #expect(down.preparing == nil)
+    #expect(unread.link == .connected)
+    #expect(unread.preparing == true)
+    #expect("\(try #require(refused))".contains("spool.jsonl"))
+    #expect(stillUnread.preparing == true)
+    #expect(ready.link == .connected)
+    #expect(ready.preparing == nil)
+    #expect(try #require(after.route).connection != (try #require(before.route).connection))
+  }
+
+  /// sbd runs a failed setup again only for a request, so the session is not `preparing`, and the app shows the
+  /// error without a spinner.
+  @Test func aSessionWhoseHostsSetupFailedIsNotPreparing() throws {
+    let sbd = try Instance.remote()
+    let s = try start(sbd)
+    let sessions = "\(sbd.boxSB)/sessions"
+
+    // Setup refuses to run when .sb/sessions is a link.
+    try FileManager.default.moveItem(atPath: sessions, toPath: "\(sessions)-real")
+    try FileManager.default.createSymbolicLink(atPath: sessions, withDestinationPath: "\(sessions)-real")
+    try sbd.dropLink("mini")
+    let host = try sbd.waitForHost("mini", "setup to fail on the next connection", timeout: 45) {
+      $0.link == .connected && $0.error?.contains("is a link") == true
+    }
+    let failed = try sbd.get(s.id)
+
+    #expect(host.link == .connected)
+    #expect(failed.link == .connected)
+    #expect(failed.preparing == nil)
   }
 
   @Test func theLauncherOfARemoteSessionIsWrittenOnTheBoxAndNotOnThisMac() throws {
@@ -438,14 +541,15 @@ private struct Lifecycle {
     #expect(try !sbd.sb("screen", s.id).contains("look at this"))
   }
 
-  @Test func attachingToARemoteSessionIsRefused() throws {
+  /// The test's sb has no terminal, so the box's tmux refuses the attach. Its refusal shows that ssh reached it.
+  @Test func attachingToARemoteSessionRunsTheBoxesTmuxOverSSH() throws {
     let sbd = try Instance.remote()
     let s = try start(sbd)
 
     let r = try sbd.run("attach", s.id)
 
-    #expect(r.status != 0)
-    #expect(r.stderr.contains("sb attach can't reach a session on a host yet"), "\(r.stderr)")
+    #expect(r.stderr.contains("not a terminal"), "\(r.stderr)")
+    #expect(sbd.sshStubLog.contains("\"-t\""), "\(sbd.sshStubLog)")
   }
 
   /// The move may refuse as a whole or skip the session. Either way it names the reason and moves nothing.

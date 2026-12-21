@@ -268,6 +268,33 @@ private func canonicalJSON(_ value: Any) throws -> String {
     #expect(triage.first?.triage?.options.map(\.label) == ["Trust", "Exit"])
   }
 
+  /// Exit leaves the chat's claude stopped at the dialog, so the Inbox lists the exit's rule item until the user opens
+  /// the chat and the dialog shows again (#647).
+  @Test func aChatThatExitsAtTheTrustDialogIsInTriage() throws {
+    let sbd = try Instance()
+    let account = try #require(sbd.inheritedAccount)
+    try #require(!ClaudeAccount(folder: account).isDefault)
+    FileManager.default.createFile(atPath: "\(sbd.home.path)/ask-trust", contents: nil)
+    let flags = try addGroup(sbd)
+    let c = try decode(SessionSummary.self, sbd.sb("chat", flags.id, "--json"))
+    try waitForTrustCard(sbd, c.id)
+
+    _ = try answer(sbd, "deny", c.id)
+
+    try sbd.waitFor(c.id, "the exit's reason") { $0.reason.hasPrefix("claude exited at the folder trust prompt") }
+    let exited = try sbd.triage()
+    #expect(exited.map(\.id) == [c.id])
+    #expect(exited.first?.triage?.source == .rule)
+    #expect(exited.first?.claudeBlocked == true)
+
+    try sbd.sb("open", c.id)
+    try waitForTrustCard(sbd, c.id)
+    let reopened = try sbd.triage()
+    #expect(reopened.map(\.id) == [c.id])
+    #expect(reopened.first?.triage?.source == .card)
+    #expect(reopened.first?.claudeBlocked == nil)
+  }
+
   // MARK: The trust card
 
   @Test func aWorkSessionAtTheTrustDialogShowsATrustCard() throws {

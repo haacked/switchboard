@@ -18,10 +18,12 @@ extension Service {
   }
 
   private func hostStatus(_ host: HostConfig, link: HostLink?) -> HostStatus {
+    let repos = host.repos.isEmpty ? nil : host.repos
     guard let link else {
       let boxes = entries.values.filter { $0.session.host == host.name && $0.session.box != nil }.count
       return HostStatus(
-        name: host.name, kind: host.kind.rawValue, boxes: host.layout == .perSession && boxes > 0 ? boxes : nil)
+        name: host.name, kind: host.kind.rawValue, boxes: host.layout == .perSession && boxes > 0 ? boxes : nil,
+        layout: host.layout.rawValue, repos: repos)
     }
     let status = link.status
     let key = SiteKey.host(host.name)
@@ -31,7 +33,7 @@ extension Service {
       name: host.name, kind: host.kind.rawValue, destination: link.destination, link: status.state,
       since: status.since, failures: status.failures, retryAt: status.retryAt,
       error: status.error ?? site?.setupError ?? site?.reconcileError ?? (hogli ? boxError(key) : nil),
-      box: hogli ? host.workspace.flatMap(coderList.status) : nil)
+      box: hogli ? host.workspace.flatMap(coderList.status) : nil, layout: host.layout.rawValue, repos: repos)
   }
 
   /// The config of the host with the name. It throws for a name that config.json does not list and for an invalid

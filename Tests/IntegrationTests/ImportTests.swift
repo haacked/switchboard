@@ -3,7 +3,7 @@ import SwitchboardCore
 import Testing
 
 /// A row of `claude agents --json`. A row with a job is a background session.
-private func agent(
+func agent(
   _ id: String, cwd: String, name: String? = nil, pid: Int? = nil, status: String? = nil, job: String? = nil
 ) -> JSON {
   var row: [String: JSON] = [
@@ -18,6 +18,26 @@ private func agent(
     row["state"] = .string(pid == nil ? "stopped" : "blocked")
   }
   return .object(row)
+}
+
+/// A process whose command starts with `argv0`. The stub claude's name makes it look like the claude that
+/// `claude agents` lists.
+func stubClaude(
+  argv0: String = "claude-stub", ignoringTerm: Bool = false, backgroundTask: Bool = false
+) throws -> Process {
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: "/bin/bash")
+  // With job control on, a background command leads its own process group, as a background Bash job does.
+  let task = backgroundTask ? "set -m; sleep 20 & " : ""
+  p.arguments = ["-c", "\(task)\(ignoringTerm ? "trap '' TERM; " : "")exec -a '\(argv0)' sleep 60"]
+  try p.run()
+  let pid = p.processIdentifier
+  for _ in 0..<100 {
+    let r = try runCommand("/bin/ps", ["-p", "\(pid)", "-o", "command="])
+    if r.stdout.hasPrefix(argv0) { break }
+    Thread.sleep(forTimeInterval: 0.05)
+  }
+  return p
 }
 
 /// The time in whole seconds, so that a transcript's ISO 8601 timestamp gives
@@ -412,26 +432,6 @@ private func reasons(_ result: ImportResult) -> [String: String] {
 
     #expect(imported.refused.isEmpty)
     #expect(Set(imported.imported.map(\.claudeSessionId)) == [ids.live, ids.job])
-  }
-
-  /// A process whose command starts with `argv0`. The stub claude's name makes it look like the claude that
-  /// `claude agents` lists.
-  private func stubClaude(
-    argv0: String = "claude-stub", ignoringTerm: Bool = false, backgroundTask: Bool = false
-  ) throws -> Process {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/bash")
-    // With job control on, a background command leads its own process group, as a background Bash job does.
-    let task = backgroundTask ? "set -m; sleep 20 & " : ""
-    p.arguments = ["-c", "\(task)\(ignoringTerm ? "trap '' TERM; " : "")exec -a '\(argv0)' sleep 60"]
-    try p.run()
-    let pid = p.processIdentifier
-    for _ in 0..<100 {
-      let r = try runCommand("/bin/ps", ["-p", "\(pid)", "-o", "command="])
-      if r.stdout.hasPrefix(argv0) { break }
-      Thread.sleep(forTimeInterval: 0.05)
-    }
-    return p
   }
 
   @Test func stopExitsOnlyAnIdleInteractiveClaudeThatRunsTheSession() throws {

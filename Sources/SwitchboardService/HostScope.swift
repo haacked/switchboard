@@ -103,7 +103,8 @@ enum HostScope {
       "host-connect", "host-setup", "host-doctor",
       "slash-commands", "removed-ls", "manager-pin", "manager-model", "operator-model", "operator-judge",
       "item-context", "manager-mcp-request", "operator", "operator-chat",
-      "operator-report", "operator-reports", "wait-approve", "wait-check", "quick-ask", "ref-details", "pause",
+      "operator-report", "operator-reports", "operator-tasks", "finish-task", "wait-approve", "wait-check", "quick-ask",
+      "ref-details", "pause",
       "pause-reminder", "pause-keep-waiting", "snooze", "unsnooze",
       "highlight",
       "schedule",
@@ -113,6 +114,7 @@ enum HostScope {
       "rm-cancel", "rm-keep", "rm-retry",
       "removal-notices", "removal-notice-dismiss",
       "host-disconnect", "live", "live-next", "auto-mode", "open-shell", "auto-remove", "autocontinue", "snapshots",
+      "reclaim", "restore",
       "poll", "poll-health", "sources",
       "repos",
       "repo-add",
@@ -124,7 +126,7 @@ enum HostScope {
       "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
       "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
       "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "headless-usage",
-      "draft-post", "draft-check", "issues",
+      "stats", "draft-post", "draft-check", "issues",
       "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm", "issues-settings",
       "issues-dismiss", "link-open",
       // They read the PostHog key from this Mac's Keychain. selfdriving-key writes it there. selfdriving-run starts a
@@ -139,6 +141,9 @@ enum HostScope {
       refused[op] = "the ArgoCD login runs on the Mac, in its browser"
     }
     refused["answer"] = "only you can answer a card, from the Switchboard app"
+    // A terminal on this Mac can't clear the chat either, so the refusal names the app.
+    refused["operator-clear"] = Service.operatorClearRefusal
+    refused["profile"] = "only this Mac's user reads or changes the profile"
     return refused
   }()
 
@@ -323,7 +328,8 @@ extension SessionFacts {
   /// The facts without what this Mac's GitHub login read, and without what sbd derived from it: the PR, its
   /// comments, dependencies, merge and review-request attempts, the model's briefs, the drafts' targets, the
   /// cleanup checks, the board moves, and the outcome of a wait that the GitHub poller resolved. The turn summary
-  /// goes too, because its model call read the session's summary with its PR. The hold of a question about a
+  /// and the last ask's summary go too, because their model calls read the session's summary with its PR. The
+  /// last ask's reply stays, so the host's item of a kept ask falls back to that reply. The hold of a question about a
   /// decision goes too, because its saved verdict and item can come from the PR. The host then sees the verdict and
   /// the item of the clarifying turn.
   var withoutGitHub: SessionFacts {
@@ -343,6 +349,10 @@ extension SessionFacts {
     f.boardBack = nil
     f.triage = nil
     f.heldAsk = nil
+    if var ask = f.lastAsk?.value, ask.triage != nil {
+      ask.triage = nil
+      f.lastAsk = Box(ask)
+    }
     if var card = f.sessionSummary?.value, card.seen != nil {
       card.seen = nil
       f.sessionSummary = Box(card)

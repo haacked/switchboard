@@ -81,6 +81,9 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     Literal("Next Needing You", "j"),
     Literal("Next Session", "}"),
     Literal("Previous Session", "{"),
+    Literal("Next Inbox Item", "]", [.command, .option]),
+    Literal("Previous Inbox Item", "[", [.command, .option]),
+    Literal("Open Operator", "o", [.command, .option]),
     Literal("Open Manager", "m", [.command, .shift]),
     Literal("Search Sessions…", "k"),
     Literal("Ask Switchboard…", "k", [.command, .shift]),
@@ -111,10 +114,10 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(binding.modifiers.rawValue == literal.modifiers.rawValue, "\(entry)")
   }
 
-  /// Open Operator Transcript is the ⌥ alternate of Open Manager. It inherits ⇧⌘M and adds ⌥, so App.swift has no
-  /// literal for it.
-  @Test func theOperatorTranscriptAlternateIsOptionShiftCommandM() throws {
-    let entry = try #require(AppShortcut.entry(menuTitle: "Open Operator Transcript"))
+  /// Open Follow-through Transcript is the ⌥ alternate of Open Manager. It inherits ⇧⌘M and adds ⌥, so App.swift has
+  /// no literal for it.
+  @Test func theFollowThroughTranscriptAlternateIsOptionShiftCommandM() throws {
+    let entry = try #require(AppShortcut.entry(menuTitle: "Open Follow-through Transcript"))
 
     #expect(entry.kind == .menuAlternate)
     #expect(Exact(entry.keys[0]) == Exact("m", [.command, .shift, .option]))
@@ -176,12 +179,13 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
   static let areas: [ShortcutArea: Set<AppShortcut>] = [
     .navigation: [
       .showInbox, .showBoard, .showIssues, .showLoops, .showSelfDriving, .filterSessions, .back, .forward,
-      .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .searchSessions, .quickAsk, .focusList,
-      .keyboardShortcuts,
+      .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
+      .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose,
     ],
     .sessions: [
-      .newSession, .newSessionInGroup, .newConversation, .importSessions, .openManager, .openOperatorTranscript,
+      .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
+      .openFollowThroughTranscript,
       .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
       .reloadImport,
     ],
@@ -201,8 +205,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(Set(AppShortcut.allCases.filter { $0.area == area }) == Self.areas[area])
   }
 
-  @Test func onlyTheOperatorTranscriptIsAMenuAlternate() {
-    #expect(AppShortcut.allCases.filter { $0.kind == .menuAlternate } == [.openOperatorTranscript])
+  @Test func onlyTheFollowThroughTranscriptIsAMenuAlternate() {
+    #expect(AppShortcut.allCases.filter { $0.kind == .menuAlternate } == [.openFollowThroughTranscript])
   }
 
   /// ⇧⌘↩, the Inbox field's ⌘↩, Issues' and Follow-up's ⌘↩, and Import's ⌘R.
@@ -271,9 +275,12 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
   static let expected: [Expected] = [
     Expected(entry: .nextSession, glyphs: "⇧⌘]"),
     Expected(entry: .previousSession, glyphs: "⇧⌘["),
+    Expected(entry: .nextInboxItem, glyphs: "⌥⌘]"),
+    Expected(entry: .previousInboxItem, glyphs: "⌥⌘["),
     Expected(entry: .back, glyphs: "⌘["),
     Expected(entry: .forward, glyphs: "⌘]"),
-    Expected(entry: .openOperatorTranscript, glyphs: "⌥⇧⌘M"),
+    Expected(entry: .openFollowThroughTranscript, glyphs: "⌥⇧⌘M"),
+    Expected(entry: .openOperator, glyphs: "⌥⌘O"),
     Expected(entry: .focusList, glyphs: "⌘L"),
     Expected(entry: .markDone, glyphs: "⇧⌘D"),
     Expected(entry: .stopClaude, glyphs: "⌘."),

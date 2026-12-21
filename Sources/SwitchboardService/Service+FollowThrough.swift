@@ -545,14 +545,14 @@ extension Service {
         commit: liveCommit ?? pr.mergeCommit ?? mergeCommit(of: pr)))
   }
 
-  /// The action's outcome for a verdict that does not act. A hold's message goes once per head and base tip. A
-  /// question about the reply carries the approval that would let `input` act.
+  /// The action's outcome for a verdict that does not act. A hold's message goes once per the hold's own key, or
+  /// else once per head and base tip. A question about the reply carries the approval that would let `input` act.
   private func outcome(of verdict: MergeGuard.Verdict, input: MergeGuard.Input?) -> ActionOutcome {
     switch verdict {
     case .act:
       return .judgment(question: "sbd could not decide whether to merge")
-    case .hold(let reason, let message):
-      let key = input.map { "\($0.live?.head ?? "")@\($0.baseTip ?? "")" }
+    case .hold(let reason, let message, let ownKey):
+      let key = ownKey ?? input.map { "\($0.live?.head ?? "")@\($0.baseTip ?? "")" }
       return .hold(reason: reason, message: message, messageKey: message == nil ? nil : key)
     case .rearm:
       return .rearm

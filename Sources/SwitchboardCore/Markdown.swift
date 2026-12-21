@@ -126,9 +126,9 @@ public enum MarkdownBlock: Equatable, Sendable {
   case list(number: Int?, items: [Item])
   case code(language: String?, text: String)
   /// `alert` is set for a GitHub alert. An alert's blocks leave out the `[!KIND]` line.
-  /// `source` is the quote's Markdown without one level of `>`, as a copy button copies it. An alert's `source`
-  /// keeps its `[!KIND]` line. A quote inside another quote has an empty `source`, because its lines also carry
-  /// the outer quote's markers.
+  /// `source` is the quote's Markdown without one level of `>`. An alert's `source` keeps its `[!KIND]` line.
+  /// A quote inside another quote has an empty `source`, because its lines also carry the outer quote's markers.
+  /// A quote with an empty `source` shows no copy button.
   case quote([MarkdownBlock], alert: AlertKind? = nil, source: String)
   /// Every row has one cell for each header cell.
   case table(header: [MarkdownText], alignments: [Alignment], rows: [[MarkdownText]])
@@ -141,7 +141,16 @@ public enum MarkdownBlock: Equatable, Sendable {
 
   public static func parse(_ markdown: String) -> [MarkdownBlock] {
     let lines = sourceLines(markdown)
-    return withDocument(markdown, options: CMARK_OPT_SOURCEPOS) { blocks(of: $0, depth: 0, lines: lines) } ?? []
+    return withDocument(markdown, options: CMARK_OPT_SOURCEPOS) {
+      blocks(of: $0, depth: 0, lines: lines, sources: nil)
+    } ?? []
+  }
+
+  /// Collects the quotes and code blocks that a parse reads, for `sourceBlocks`.
+  private final class Sources {
+    var found: [SourceBlock] = []
+    /// Whether the parse read a container past the depth limit as text.
+    var flattened = false
   }
 
   /// Parses `markdown` and passes the document to `body`, or returns nil when cmark-gfm fails.
@@ -176,10 +185,16 @@ public enum MarkdownBlock: Equatable, Sendable {
   /// A table has this many columns at most. A wider table loses the columns past it.
   static let maxColumns = 64
 
-  private static func blocks(of parent: Node, depth: Int, lines: [Substring]) -> [MarkdownBlock] {
+  /// `sources` gets each code block and each quote of `parent` that no other quote encloses.
+  private static func blocks(
+    of parent: Node, depth: Int, lines: [Substring], sources: Sources?
+  ) -> [MarkdownBlock] {
     guard depth <= maxDepth else {
-      let text = plainText(parent)
-      return text.isEmpty ? [] : [.paragraph(MarkdownText(stringLiteral: text))]
+      if let sources {
+        sources.flattened = true
+        collect(under: parent, lines: lines, into: sources)
+      }
+      return flattened(parent)
     }
     var builder = BlockBuilder(depth: depth)
     var footnotes: [Footnote] = []
@@ -189,17 +204,47 @@ public enum MarkdownBlock: Equatable, Sendable {
         builder.html(literal(node))
       case "footnote_definition":
         footnotes.append(
-          Footnote(number: footnotes.count + 1, blocks: blocks(of: node, depth: depth + 1, lines: lines)))
+          Footnote(
+            number: footnotes.count + 1,
+            blocks: blocks(of: node, depth: depth + 1, lines: lines, sources: sources)))
       default:
-        if let block = block(node, depth: builder.depth, lines: lines) { builder.append(block) }
+        if let block = block(node, depth: builder.depth, lines: lines, sources: sources) { builder.append(block) }
       }
     }
+    if builder.skippedDetails, let sources { sources.flattened = true }
     var blocks = builder.finish()
     if !footnotes.isEmpty { blocks.append(.footnotes(footnotes)) }
     return blocks
   }
 
-  private static func block(_ node: Node, depth: Int, lines: [Substring]) -> MarkdownBlock? {
+  /// The one paragraph that a container past the depth limit becomes.
+  private static func flattened(_ parent: Node) -> [MarkdownBlock] {
+    let text = plainText(parent)
+    return text.isEmpty ? [] : [.paragraph(MarkdownText(stringLiteral: text))]
+  }
+
+  /// Adds the code blocks and outermost quotes under a container past the depth limit. Claude Code draws them at
+  /// any depth. Such a quote has no parsed blocks. The walk uses cmark's iterator, so it needs no recursion.
+  private static func collect(under parent: Node, lines: [Substring], into sources: Sources) {
+    guard let iterator = cmark_iter_new(parent) else { return }
+    defer { cmark_iter_free(iterator) }
+    var quote: Node?
+    while case let event = cmark_iter_next(iterator), event != CMARK_EVENT_DONE {
+      guard let node = cmark_iter_get_node(iterator), node != parent else { continue }
+      if event == CMARK_EVENT_EXIT {
+        if node == quote { quote = nil }
+      } else if quote == nil, kind(node) == "code_block" {
+        sources.found.append(SourceBlock(kind: .code, text: codeText(node)))
+      } else if quote == nil, kind(node) == "block_quote" {
+        quote = node
+        if let source = quoteSource(node, lines: lines) {
+          sources.found.append(SourceBlock(kind: .quote, text: source))
+        }
+      }
+    }
+  }
+
+  private static func block(_ node: Node, depth: Int, lines: [Substring], sources: Sources?) -> MarkdownBlock? {
     switch kind(node) {
     case "paragraph":
       // At depth 0 the paragraph is outside every list, quote, and `<details>`. cmark-gfm leaves a paragraph inside
@@ -215,18 +260,32 @@ public enum MarkdownBlock: Equatable, Sendable {
       let items = children(node).map { item in
         Item(
           checked: kind(item) == "tasklist" ? cmark_gfm_extensions_get_tasklist_item_checked(item) : nil,
-          blocks: blocks(of: item, depth: depth + 1, lines: lines))
+          blocks: blocks(of: item, depth: depth + 1, lines: lines, sources: sources))
       }
       return .list(number: number, items: items)
     case "code_block":
       let info = string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
-      return .code(language: info, text: codeText(node))
+      let text = codeText(node)
+      sources?.found.append(SourceBlock(kind: .code, text: text))
+      return .code(language: info, text: text)
     case "block_quote":
-      let blocks = blocks(of: node, depth: depth + 1, lines: lines)
-      let source = quoteSource(node, lines: lines) ?? ""
+      // The quote's own collector finds a container inside the quote that is past the depth limit. Its blocks
+      // are part of the quote, so they are not source blocks.
+      let inside = sources.map { _ in Sources() }
+      let blocks = blocks(of: node, depth: depth + 1, lines: lines, sources: inside)
+      // A quote that holds a flattened quote is flattened too.
+      if inside?.flattened == true { sources?.flattened = true }
+      let source = quoteSource(node, lines: lines)
       // GitHub reads an alert only at the top level of the document.
-      return cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT && firstLineIsPlainText(node)
-        ? quote(alerting: blocks, source: source) : .quote(blocks, source: source)
+      let topLevel = cmark_node_get_type(cmark_node_parent(node)) == CMARK_NODE_DOCUMENT
+      let parsed =
+        topLevel && firstLineIsPlainText(node)
+        ? quote(alerting: blocks, source: source ?? "") : .quote(blocks, source: source ?? "")
+      if let source, case .quote(let blocks, let alert, _) = parsed {
+        sources?.found.append(
+          SourceBlock(kind: .quote, text: source, blocks: inside?.flattened == true ? nil : blocks, alert: alert))
+      }
+      return parsed
     case "thematic_break":
       return .rule
     case "table":
@@ -359,26 +418,15 @@ public enum MarkdownBlock: Equatable, Sendable {
 }
 
 extension MarkdownBlock {
-  /// The block quotes and code blocks of `markdown`, in order, as a copy button copies them. A code block inside
-  /// a quote is part of the quote.
+  /// The block quotes and code blocks of `markdown`, in order. A code block inside a quote is part of the quote.
+  /// They come from the parse that `parse` runs, so a quote holds the blocks and the alert that `parse` gives it.
   public static func sourceBlocks(in markdown: String) -> [SourceBlock] {
     let lines = sourceLines(markdown)
-    var found: [SourceBlock] = []
-    func walk(_ parent: Node, depth: Int) {
-      guard depth <= maxDepth else { return }
-      for node in children(parent) {
-        switch kind(node) {
-        case "code_block":
-          found.append(SourceBlock(kind: .code, text: codeText(node)))
-        case "block_quote":
-          if let text = quoteSource(node, lines: lines) { found.append(SourceBlock(kind: .quote, text: text)) }
-        default:
-          walk(node, depth: depth + 1)
-        }
-      }
+    let sources = Sources()
+    withDocument(markdown, options: CMARK_OPT_SOURCEPOS) {
+      _ = blocks(of: $0, depth: 0, lines: lines, sources: sources)
     }
-    withDocument(markdown, options: CMARK_OPT_SOURCEPOS) { walk($0, depth: 0) }
-    return found
+    return sources.found
   }
 
   /// The fence language of a Mermaid diagram.
@@ -517,6 +565,8 @@ private struct BlockBuilder {
   private var frames = [Frame()]
   /// The `<details>` tags that went past the depth limit and opened no frame.
   private var skipped = 0
+  /// Whether a `<details>` tag went past the depth limit, which reads its summary and body as one paragraph.
+  private(set) var skippedDetails = false
   private let base: Int
 
   init(depth: Int) { base = depth }
@@ -551,6 +601,7 @@ private struct BlockBuilder {
           frames.append(Frame(open: tag.attributes["open"] != nil))
         } else {
           skipped += 1
+          skippedDetails = true
         }
       case ("details", true):
         flush()

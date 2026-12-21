@@ -161,7 +161,7 @@ private func boardSessions() -> BoardModel {
   /// rows that the detail pane does not show.
   enum BoardSource: String, CaseIterable, Sendable {
     case inbox, issues, board, inboxCard, sessionCard, search, notification, back, forward, recentPlace,
-      nextNeedingYou, sidebarRow, plainSelection, createdSession
+      nextNeedingYou, nextInboxItem, sidebarRow, plainSelection, createdSession
 
     /// Shows the Board with `ids` selected on it and history to go back or forward to session `c`.
     @MainActor func arrange(_ model: BoardModel, selecting ids: Set<String>) {
@@ -187,6 +187,7 @@ private func boardSessions() -> BoardModel {
       case .forward: model.goForward()
       case .recentPlace: model.go(to: NavLocation(place: .session("c"), terminal: false))
       case .nextNeedingYou: model.selectNextNeedingYou()
+      case .nextInboxItem: model.selectAdjacentInboxItem(by: 1)
       case .sidebarRow: model.sidebarSelection.wrappedValue = ["c"]
       case .plainSelection: model.selection = "c"
       case .createdSession: model.selectUnlisted("new")

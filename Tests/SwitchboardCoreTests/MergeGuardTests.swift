@@ -81,7 +81,13 @@ extension MergeGuard.Verdict {
 
   /// The message that a hold sends to the subject, or nil.
   var holdMessage: String? {
-    if case .hold(_, let message) = self { return message }
+    if case .hold(_, let message, _) = self { return message }
+    return nil
+  }
+
+  /// What a hold's message goes to the subject once per, or nil.
+  var holdMessageKey: String? {
+    if case .hold(_, _, let key) = self { return key }
     return nil
   }
 

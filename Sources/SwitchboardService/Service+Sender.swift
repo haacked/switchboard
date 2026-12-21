@@ -1,13 +1,17 @@
 import Foundation
 import SwitchboardCore
 
-/// Who sbd found sent a request. Only `app` and `sbd` act for the user. A request's own fields can take away what
-/// its sender may do, but they never add to it.
+/// Who sbd found sent a request. Only `app`, `sbd`, and `web` act for the user. A request's own fields never add to
+/// what its sender may do. They can take away from an `app` or `sbd` request, and `attributed` drops them from a
+/// `web` request.
 enum Sender: Equatable {
   /// sbd's own code, or a test that calls `handle` directly.
   case sbd
   /// The Switchboard app beside sbd.
   case app
+  /// The phone page, for the enrolled device that the associated value names. It may send only a `choose`, and the
+  /// `send` or `answer` that the `choose` makes.
+  case web(String)
   /// A client on this Mac that runs below the panes or the tracked runs of exactly this session, or a `cli` run for
   /// a host whose shim `HostPlacement` placed in this session.
   case session(String)
@@ -31,6 +35,9 @@ extension Service {
   static let unreadPlaceRefusal =
     "sbd couldn't read the app's parent processes or tmux's panes, so it can't confirm that the app sent this, and it did nothing. Try again"
 
+  /// The ops that the request made by a phone page's `choose` may have.
+  static let webChosenOps: Set<String> = ["send", "answer"]
+
   /// The ops whose `from` names the session that sends the request.
   static let senderFromOps: Set<String> = [
     "send", "send-group", "chat", "manager", "operator", "operator-chat", "pause", "resume",
@@ -48,6 +55,13 @@ extension Service {
     of op: String, origin: RequestOrigin, caller: Caller,
     ancestors: (Int) -> Set<Int>? = Processes.ancestors(of:)
   ) throws -> Sender {
+    // A `.web` caller acts for the user. The branches below would place it as sbd.
+    if case .web(let device, let chosen) = caller {
+      guard case .mac = origin, chosen ? Self.webChosenOps.contains(op) : op == "choose" else {
+        throw APIError("`\(op)` can't come from the phone page. Do it on your Mac")
+      }
+      return .web(device)
+    }
     if case .remote(let key) = origin { return Self.unplacedOps.contains(op) ? .unverified : hostSender(key, caller) }
     guard case .client(let pid, let token) = caller else { return .sbd }
     if Self.unplacedOps.contains(op) { return .unverified }
@@ -97,7 +111,9 @@ extension Service {
     return HostPlacement.session(place: place, in: read, sessions: ids)
   }
 
-  /// The request with the sender fields that `sender` supports. A request from the app or sbd stays as it is. Every
+  /// The request with the sender fields that `sender` supports. A request from the app or sbd stays as it is. A
+  /// request from the phone page is the user's. It loses each field that would make it Claude's: `by`,
+  /// `insideClaude`, `caller`, and `from`. It gets `via: web` and the `device` that signed it. Every
   /// other request gets `by: claude` and `insideClaude`, so no request field makes it the user's. A session's
   /// request gets the session as its `caller`, and as its `from` for an op in `senderFromOps`. It refuses a
   /// request that names another session in either. An unverified request loses both, because sbd can't tell which
@@ -105,6 +121,12 @@ extension Service {
   func attributed(_ request: Request, by sender: Sender) throws -> Request {
     if sender == .sbd || sender == .app { return request }
     var args = request.args.object ?? [:]
+    if case .web(let device) = sender {
+      for key in ["by", "insideClaude", "caller", "from"] { args[key] = nil }
+      args["via"] = "web"
+      args["device"] = .string(device)
+      return Request(op: request.op, args: .object(args))
+    }
     args["by"] = .string(Author.claude.rawValue)
     args["insideClaude"] = true
     let keys = Self.senderFromOps.contains(request.op) ? ["caller", "from"] : ["caller"]
@@ -121,7 +143,7 @@ extension Service {
       }
     case .unverified:
       for key in keys { args[key] = nil }
-    case .sbd, .app:
+    case .sbd, .app, .web:
       break
     }
     return Request(op: request.op, args: .object(args))
