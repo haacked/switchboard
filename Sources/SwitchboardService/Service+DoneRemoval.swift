@@ -134,7 +134,7 @@ extension Service {
         do {
           // `checkRemoval` checks nothing for a removal that keeps the worktree.
           let checked: ReleaseTargets =
-            t.worktree ? try removalCheck(t) : (repo: nil, branch: nil, supacode: false, pr: t.pr)
+            t.worktree ? try removalCheck(t) : (repo: nil, branch: nil, supacode: false, pr: t.pr, branchName: nil)
           return .success(
             .init(
               id: id, name: t.session.name, pr: t.pr?.number, worktree: t.worktree ? t.session.cwd : nil,

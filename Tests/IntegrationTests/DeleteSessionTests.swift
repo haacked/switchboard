@@ -592,11 +592,8 @@ extension Instance {
   @Test func deletesTheRemoteBranchOfTheRemoteTheBranchTracks() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    let mirror = "\(sbd.home.path)/mirror.git"
-    try sbd.git(sbd.home.path, "init", "-q", "--bare", mirror)
     // The remote is the PR's repo under another name and URL form, so the delete may reach it.
-    try sbd.git(repo, "remote", "add", "mirror", "git@github.com:PostHog/posthog.git")
-    try sbd.git(repo, "config", "url.\(mirror).insteadOf", "git@github.com:PostHog/posthog.git")
+    let mirror = try addRemote(sbd, repo, "mirror", url: "git@github.com:PostHog/posthog.git")
     try sbd.git(s.cwd, "push", "-q", "-u", "mirror", Self.mergedBranch)
     let r = try sbd.deleteDoneSession(s.id)
     #expect(r.status == 0, Comment(rawValue: r.stderr))
@@ -740,13 +737,13 @@ extension Instance {
 
   private static let forkURL = "https://github.com/contributor/posthog.git"
 
-  /// Adds the remote `contributor`, whose GitHub URL git rewrites to a bare repo on disk. Returns that repo's path.
-  private func addContributorFork(_ sbd: Instance, _ repo: String) throws -> String {
-    let fork = "\(sbd.home.path)/fork.git"
-    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
-    try sbd.git(repo, "remote", "add", "contributor", Self.forkURL)
-    try sbd.git(repo, "config", "url.\(fork).insteadOf", Self.forkURL)
-    return fork
+  /// Adds the remote `name`, whose `url` git rewrites to a bare repo on disk. Returns that repo's path.
+  private func addRemote(_ sbd: Instance, _ repo: String, _ name: String, url: String) throws -> String {
+    let bare = "\(sbd.home.path)/\(name).git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", bare)
+    try sbd.git(repo, "remote", "add", name, url)
+    try sbd.git(repo, "config", "url.\(bare).insteadOf", url)
+    return bare
   }
 
   /// The folder switched to the head of #122896, which merged at its tip, as `gh pr checkout` does. The delete
@@ -787,7 +784,7 @@ extension Instance {
   @Test func keepsTheRemoteBranchOfASwitchedBranchThatTracksAFork() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, _) = try doneSessionWithRemote(github)
-    let fork = try addContributorFork(sbd, repo)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
     try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
 
     let r = try sbd.deleteDoneSession(s.id)
@@ -806,7 +803,7 @@ extension Instance {
   @Test func keepsAnOriginBranchWithTheNameOfAForksHead() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    _ = try addContributorFork(sbd, repo)
+    _ = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
     try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
     try sbd.git(s.cwd, "push", "-q", "-u", "origin", Self.switchedBranch)
 
@@ -858,7 +855,7 @@ extension Instance {
   @Test func reportsNoKeptRemoteBranchWhenTheForksBranchIsAlreadyGone() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, _) = try doneSessionWithRemote(github)
-    let fork = try addContributorFork(sbd, repo)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
     try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
     try sbd.git(fork, "branch", "-D", Self.switchedBranch)
 
@@ -872,7 +869,7 @@ extension Instance {
   @Test func keepsTheRemoteBranchWhenThePushURLNamesAFork() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    let fork = try addContributorFork(sbd, repo)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
     try switchToMergedHead(github, sbd, s)
     try sbd.git(s.cwd, "push", "-q", fork, Self.switchedBranch)
     try sbd.git(repo, "remote", "set-url", "--push", "origin", Self.forkURL)
@@ -891,10 +888,7 @@ extension Instance {
     let github = try FakeGitHub()
     let (sbd, repo, s, _) = try doneSessionWithRemote(github)
     let url = "https://oauth2:s3cr3t@git.example.com/acme/widgets.git"
-    let mirror = "\(sbd.home.path)/mirror.git"
-    try sbd.git(sbd.home.path, "init", "-q", "--bare", mirror)
-    try sbd.git(repo, "remote", "add", "mirror", url)
-    try sbd.git(repo, "config", "url.\(mirror).insteadOf", url)
+    let mirror = try addRemote(sbd, repo, "mirror", url: url)
     try switchToMergedHead(github, sbd, s)
     // The poller finds no PR for a branch that tracks this host, so the branch tracks it only after the poll.
     try sbd.git(s.cwd, "push", "-q", "-u", "mirror", Self.switchedBranch)

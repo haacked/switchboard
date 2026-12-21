@@ -2617,8 +2617,10 @@ public final class Service {
   }
 
   /// What `checkRemoval` returns: the repo, the branch to delete with its tip, whether Supacode locked the
-  /// worktree, and the PR as `provenPR` finds it.
-  typealias ReleaseTargets = (repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?)
+  /// worktree, the PR as `provenPR` finds it, and the branch whose remote branch goes.
+  typealias ReleaseTargets = (
+    repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?, branchName: String?
+  )
 
   /// The command whose run inside a session `rm` refuses when the session's worktree would go.
   static let removalCommand = "sb rm --worktree"
@@ -2736,8 +2738,7 @@ public final class Service {
       session, pr: entry.pr, sharedWith: entry.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: site)
     // A local branch that is already gone still has its remote branch checked.
-    let switched = check.folderGone ? lastReadMergedBranch(session, pr: checked.pr) : nil
-    if remoteBranch, let repo = checked.repo, let name = checked.branch?.name ?? switched ?? session.branch {
+    if remoteBranch, let repo = checked.repo, let name = checked.branchName {
       check.remoteTarget = (repo, try trackedRemote(repo, name, at: site), name)
     }
     return check
@@ -2928,28 +2929,29 @@ public final class Service {
   /// when `worktree` is set, and with `branch` the branch to delete and its
   /// tip. The branch is nil when the folder and the branch are both gone, and
   /// when Supacode locked the worktree and origin/main doesn't contain the tip.
-  /// `supacode` is true when Supacode locked the worktree.
+  /// `supacode` is true when Supacode locked the worktree. `branchName` names the branch even when it is already gone.
   /// The checks run git and read the folder at `site`. They count the PR only as
   /// `provenPR` finds it, and return that PR for the steps after them.
   func checkRemoval(
     _ session: Session, pr: PullRequest?, sharedWith: String?, folderGone: Bool, worktree: Bool, branch: Bool,
     at site: any SessionSite
   ) throws -> ReleaseTargets {
-    guard worktree else { return (nil, nil, false, pr) }
+    guard worktree else { return (nil, nil, false, pr, nil) }
     let pr = try provenPR(pr, of: session, in: folderGone ? session.repo ?? session.cwd : session.cwd, at: site)
     let merged = pr?.state == .merged
     if folderGone {
       let (repo, entry) = try checkGoneWorktree(session, mergedPR: merged, at: site)
-      let checked = branch ? try checkGoneBranchIsMerged(repo, entry, session, pr: pr, at: site) : nil
-      return (repo, checked, false, pr)
+      let name = goneBranch(entry, session, pr: pr)
+      let checked = branch ? try checkGoneBranchIsMerged(repo, name, session, pr: pr, at: site) : nil
+      return (repo, checked, false, pr, name)
     }
     let (repo, supacode) = try checkWorktreeIsLossless(
       session, mergedPR: merged, sharedWith: sharedWith, onlyBuildOutputIgnored: false, at: site)
-    guard branch else { return (repo, nil, supacode, pr) }
+    guard branch else { return (repo, nil, supacode, pr, session.branch) }
     let checked =
       supacode
       ? try supacodeBranch(session, pr: pr, at: site) : try checkBranchIsMerged(session, pr: pr, at: site)
-    return (repo, checked, supacode, pr)
+    return (repo, checked, supacode, pr, checked?.name ?? session.branch)
   }
 
   /// The session's repo, or throws when sbd made no worktree for the session. When the repo folder is
@@ -3018,24 +3020,25 @@ public final class Service {
     }
   }
 
-  /// `checkBranchIsMerged` for a session whose folder is gone: the branch is the one that the worktree's `entry`
-  /// lists, else the session's own. With no `entry`, as after `sb cleanup`, `lastReadMergedBranch` comes before the
-  /// session's own. A branch that is already gone leaves nothing to delete, so it returns nil.
+  /// `checkBranchIsMerged` for a session whose folder is gone, on the branch that `goneBranch` names. A branch that is
+  /// already gone leaves nothing to delete, so it returns nil.
   private func checkGoneBranchIsMerged(
-    _ repo: String, _ entry: WorktreeEntry?, _ session: Session, pr: PullRequest?, at site: any SessionSite
+    _ repo: String, _ name: String?, _ session: Session, pr: PullRequest?, at site: any SessionSite
   ) throws -> (name: String, tip: String)? {
-    let switched = entry == nil ? lastReadMergedBranch(session, pr: pr) : entry?.branch
-    guard let name = switched ?? session.branch, try branchExists(repo, name, at: site) else { return nil }
+    guard let name, try branchExists(repo, name, at: site) else { return nil }
     try requireOwnOrMerged(name, of: session, pr: pr)
     let branch = (name: name, tip: try gitOutput(repo, ["rev-parse", "refs/heads/\(name)"], at: site))
     try recheckBranch(repo, branch.name, pr: pr, ignoring: session.cwd, at: site)
     return branch
   }
 
-  /// The branch that the poller last read from the session's folder, or nil unless it is the merged PR's head. It
-  /// runs off the state queue.
-  private func lastReadMergedBranch(_ session: Session, pr: PullRequest?) -> String? {
-    queue.sync { entries[session.id]?.branch }.flatMap { mergedPR(pr, of: $0)?.head }
+  /// The branch of a session whose folder is gone: the one that the worktree's `entry` lists. With no `entry`, as
+  /// after `sb cleanup`, it is the branch that the poller last read from the folder, when that is the merged PR's
+  /// head. Otherwise it is the session's own. It runs off the state queue.
+  private func goneBranch(_ entry: WorktreeEntry?, _ session: Session, pr: PullRequest?) -> String? {
+    if let entry { return entry.branch ?? session.branch }
+    let lastRead = queue.sync { entries[session.id]?.branch }
+    return lastRead.flatMap { mergedPR(pr, of: $0)?.head } ?? session.branch
   }
 
   /// The remote that the branch tracks, or origin.
@@ -3062,8 +3065,7 @@ public final class Service {
     let listed = try runGit(
       repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
     guard listed.status == 0 else {
-      throw APIError(
-        "git ls-remote can't read \(branch): \(listed.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+      throw APIError("git ls-remote can't read \(branch): \(listed.problem)")
     }
     guard let tip = listed.stdout.split(whereSeparator: \.isWhitespace).first.map(String.init) else { return false }
     try requireNotBase(branch, of: pr)
@@ -3127,8 +3129,7 @@ public final class Service {
       // `config --get-all` exits 1 when the key is unset.
       let r = try runGit(repo, ["config", "--get-all", "remote.\(remote).\(key)"], at: site)
       guard r.status == 0 || r.status == 1 else {
-        throw APIError(
-          "git can't read the URL of the branch's remote: \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+        throw APIError("git can't read the URL of the branch's remote: \(r.problem)")
       }
       urls += r.stdout.split(separator: "\n").map(String.init)
     }
@@ -3137,8 +3138,8 @@ public final class Service {
     }
     for url in urls {
       let found = ForgeRepo(remoteURL: url, gitlabHosts: config.gitlab.hostSet)
-      if let found, found.isRepo(of: pr) { continue }
-      let named = found.map { "\($0)" } ?? "a URL that names no GitHub or GitLab repo"
+      if found?.isRepo(of: pr) == true { continue }
+      let named = found?.description ?? "a URL that names no GitHub or GitLab repo"
       throw APIError("\(remote) is \(named), not \(pr.repo), the repo of #\(pr.number). Keep the remote branch.")
     }
   }
