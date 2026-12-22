@@ -81,11 +81,21 @@ public struct Pause: Codable, Equatable, Sendable {
     }
 
     /// "<name> answered in Slack: <link>", or for a reply that sbd surfaced without a judgment, "<name> replied in
-    /// Slack, and sbd couldn't check whether it answers (<note>): <link>".
+    /// Slack, and sbd couldn't check whether it answers: <link>". It leaves out `note`, because sbd copies this line
+    /// into events, digests, and the resume message, which a remote host can read.
     public var line: String {
-      let why = SlackThreadStatus.clipped(note ?? "no reason", max: 200)
-      let action = judged ? "answered in Slack" : "replied in Slack, and sbd couldn't check whether it answers (\(why))"
+      let action = judged ? "answered in Slack" : "replied in Slack, and sbd couldn't check whether it answers"
       return Wait.slackReplyLine(name: name, action: action, link: link)
+    }
+
+    /// The answer without its note. The note is the Slack judge's sentence, or the error of its failed call, which
+    /// can quote claude's output. The judge reads Slack with this Mac's login, and a session on a host can name the
+    /// thread and the question in a card's `pause` option. The note could then tell the host what a private reply
+    /// says.
+    public var withoutJudgeNote: Answer {
+      var answer = self
+      answer.note = nil
+      return answer
     }
   }
 
@@ -205,6 +215,13 @@ public struct Pause: Codable, Equatable, Sendable {
   /// keeps its pause, so it keeps the blocker too.
   public static func blocker(_ session: Session) -> String? {
     session.pause.map { "paused by \($0.byText)" }
+  }
+
+  /// The pause with its answer's `withoutJudgeNote`.
+  public var withoutJudgeNote: Pause {
+    var pause = self
+    pause.answer = answer?.withoutJudgeNote
+    return pause
   }
 
   /// The message that the resume sends: `override` verbatim, else the stored message verbatim, else

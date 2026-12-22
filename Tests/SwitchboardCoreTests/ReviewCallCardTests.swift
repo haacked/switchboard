@@ -431,8 +431,8 @@ extension TriageCardTests {
 /// The two actions only send the session a message that sbd builds, so a session's card can't name them.
 extension TriageCardTests {
   @Suite struct ReviewThreadActions {
-    @Test func theWritableActionsStayTheFive() {
-      #expect(Set(TriageAction.writable) == [.send, .reply, .merge, .wait, .done])
+    @Test func theWritableActionsStayTheSix() {
+      #expect(Set(TriageAction.writable) == [.send, .reply, .merge, .wait, .pause, .done])
     }
 
     @Test(arguments: [TriageAction.evaluateThreads, .addressThreads])
@@ -522,8 +522,8 @@ extension TriageCardTests {
     }
 
     @Test(arguments: [TriageAction.evaluateThreads, .addressThreads])
-    func neitherActionWaitsOnGh(_ action: TriageAction) {
-      #expect(!action.waitsOnGh)
+    func neitherActionIsSlow(_ action: TriageAction) {
+      #expect(!action.isSlow)
     }
 
     @Test(arguments: [TriageAction.evaluateThreads, .addressThreads])

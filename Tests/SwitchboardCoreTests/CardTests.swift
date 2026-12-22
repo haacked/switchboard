@@ -509,13 +509,18 @@ func sendDecided(_ card: Int64, _ decision: String, t: Int64 = 20) -> Event {
 
 /// A `trust_dialog` event 5, as sbd records it when it reads Claude Code's
 /// workspace trust dialog off the screen, so its card's id is 5. A nil
-/// prompt is recorded as null, as for a launch without a prompt.
+/// prompt is recorded as null, as for a launch without a prompt. A nil
+/// repository leaves its key out. An empty one is a repository that sbd
+/// could not read.
 func trustDialog(
-  id: Int64 = 5, t: Int64 = 3, folder: String = "/w/repo", prompt: String? = "hello", launch: Int64 = 1
+  id: Int64 = 5, t: Int64 = 3, folder: String = "/w/repo", prompt: String? = "hello", launch: Int64 = 1,
+  repository: String? = nil
 ) -> Event {
-  Event(
-    id: id, session: "s1", t: t, kind: "trust_dialog",
-    data: ["folder": .string(folder), "prompt": prompt.map(JSON.string) ?? .null, "launch": .number(Double(launch))])
+  var data: [String: JSON] = [
+    "folder": .string(folder), "prompt": prompt.map(JSON.string) ?? .null, "launch": .number(Double(launch)),
+  ]
+  if let repository { data["repository"] = .string(repository) }
+  return Event(id: id, session: "s1", t: t, kind: "trust_dialog", data: .object(data))
 }
 
 /// The `trust_closed` event that keeps the launch's prompt after claude
@@ -529,17 +534,27 @@ func trustClosed(_ card: Int64 = 5, prompt: String? = "hello", t: Int64 = 6) -> 
 /// A launch that stopped at the trust dialog: sbd started claude with the
 /// prompt at t = 1, recorded `running` without a SessionStart, and read the
 /// dialog for that launch.
-func trustLaunch(folder: String = "/w/repo", prompt: String? = "hello") -> [Event] {
+func trustLaunch(folder: String = "/w/repo", prompt: String? = "hello", repository: String? = nil) -> [Event] {
   [
     event("started", 1, ["prompt": prompt.map(JSON.string) ?? .null]), event("running", 2),
-    trustDialog(folder: folder, prompt: prompt, launch: 1),
+    trustDialog(folder: folder, prompt: prompt, launch: 1, repository: repository),
   ]
 }
 
 /// The card that a `trust_dialog` event opens for the folder.
-func trustCard(_ folder: String = "/w/repo") -> Card { facts(trustLaunch(folder: folder)).cards[0] }
+func trustCard(_ folder: String = "/w/repo", repository: String? = nil) -> Card {
+  facts(trustLaunch(folder: folder, repository: repository)).cards[0]
+}
 
 @Suite struct TrustCards {
+  /// sbd reads the dialog again once a wider pane shows what Yes trusts. Only an unread card gives way.
+  @Test(arguments: [("", Int64(9)), ("/w/main", 5)])
+  func aLaterTrustDialogReplacesOnlyACardThatNeedsTheTerminal(_ repository: String, _ id: Int64) {
+    let later = trustDialog(id: 9, t: 5, folder: "/w/tree", repository: "/w/other")
+
+    #expect(facts(trustLaunch(repository: repository) + [later]).cards.map(\.id) == [id])
+  }
+
   @Test func aTrustDialogOpensATrustCard() throws {
     let card = try #require(facts(trustLaunch()).cards.first)
 
@@ -560,6 +575,59 @@ func trustCard(_ folder: String = "/w/repo") -> Card { facts(trustLaunch(folder:
 
   @Test func aTrustCardOfALaunchWithoutAPromptHasAnEmptyInput() {
     #expect(facts(trustLaunch(prompt: nil)).cards.first?.input == [:])
+  }
+
+  @Test(arguments: ["/w/main", ""])
+  func aTrustCardsInputKeepsTheRepository(_ repository: String) {
+    #expect(
+      facts(trustLaunch(repository: repository)).cards.first?.input
+        == ["prompt": "hello", "repository": .string(repository)])
+  }
+
+  @Test(
+    arguments: [
+      (nil, TrustDialog.Repository.none), ("/w/main", .named("/w/main")), ("/w/repo", .named("/w/repo")),
+      ("", .unnamed),
+    ] as [(String?, TrustDialog.Repository)])
+  func aTrustCardReadsItsRepository(_ repository: String?, _ expected: TrustDialog.Repository) {
+    #expect(trustCard(repository: repository).trustRepository == expected)
+  }
+
+  @Test func anUnnamedRepositoryIsRecordedAsAnEmptyPath() {
+    #expect(TrustDialog.Repository.unnamed.recorded == "")
+  }
+
+  @Test func aTrustCardWithoutARepositoryHasNoNote() {
+    #expect(trustCard().trustNote() == nil)
+  }
+
+  @Test(arguments: ["/w/main", "/w/repo"])
+  func aTrustCardsNoteNamesTheWholeRepository(_ repository: String) throws {
+    let note = try #require(trustCard(repository: repository).trustNote())
+
+    #expect(note.contains(repository))
+    #expect(note.contains("whole repository"))
+  }
+
+  @Test func aTrustCardsNoteForAnUnnamedRepositorySaysToAnswerInTheTerminal() throws {
+    let note = try #require(trustCard(repository: "").trustNote())
+
+    #expect(note.contains("terminal"))
+    #expect(!note.contains("whole repository"))
+  }
+
+  @Test(arguments: [nil, "/w/main", ""])
+  func aTrustCardsReasonNamesOnlyTheFolder(_ repository: String?) {
+    #expect(trustCard(repository: repository).reason == "trust the folder /w/repo")
+  }
+
+  /// An MCP tool can take an input that is also named `repository`.
+  @Test func aPermissionCardsRepositoryInputIsNoTrustNote() {
+    let call: [String: JSON] = ["repository": "/w/main"]
+    let card = facts(promptTurn(tool("mcp__git__log", call, id: "m1"), tool("mcp__git__log", call))).cards[0]
+
+    #expect(card.trustRepository == TrustDialog.Repository.none)
+    #expect(card.trustNote() == nil)
   }
 
   /// The prompt goes back to the queue with its own `sent` event, so it keeps the send's details.
@@ -665,8 +733,9 @@ func trustCard(_ folder: String = "/w/repo") -> Card { facts(trustLaunch(folder:
     #expect(!trustCard().offers(.autoMode))
   }
 
-  @Test func aTrustCardSurvivesEncoding() throws {
-    let card = trustCard()
+  @Test(arguments: [nil, "/w/main", ""])
+  func aTrustCardSurvivesEncoding(_ repository: String?) throws {
+    let card = trustCard(repository: repository)
 
     #expect(try JSONCoding.decode(Card.self, from: try JSONCoding.encode(card)) == card)
   }

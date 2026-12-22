@@ -51,9 +51,9 @@ extension Service {
     }
     guard allow else { return try closeScriptProposal(card, .denied) }
     // A request with `group` comes from a project chat's scoped MCP server, as the add path reads it.
-    guard case .client = caller, Self.isUser(args), args["group"] == nil else {
-      throw APIError("only you can allow a script, from the Switchboard app")
-    }
+    let refusal = "only you can allow a script, from the Switchboard app"
+    guard args["group"] == nil else { throw APIError(refusal) }
+    try requireApp(args, caller: caller, refusal)
     guard nowMs() < proposal.expires else {
       _ = try closeScriptProposal(card, .expired)
       throw APIError("card \(card.id) expired, so no script was stored")

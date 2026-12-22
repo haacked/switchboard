@@ -465,15 +465,15 @@ private final class TypingView: NSView, NSTextInputClient {
   /// lists its key.
   @MainActor
   @Test func aHiddenMainViewsShowEntryIsNotAvailable() {
-    let entries = AppShortcut.available(showing: offlineModel().shownMainViews)
+    let entries = AppShortcut.available(in: offlineModel().tabs)
 
-    #expect(!entries.contains(.showSelfDriving))
-    #expect(entries.contains(.showLoops))
+    #expect(!entries.contains(.showView(5)))
+    #expect(entries.contains(.showView(4)))
   }
 
   @MainActor
   @Test func aShownMainViewsShowEntryIsAvailable() {
-    #expect(AppShortcut.available(showing: selfDrivingModel().shownMainViews).contains(.showSelfDriving))
+    #expect(AppShortcut.available(in: selfDrivingModel().tabs).contains(.showView(5)))
   }
 
   @Test func everyOtherEntryExistsOnMacOS14() {

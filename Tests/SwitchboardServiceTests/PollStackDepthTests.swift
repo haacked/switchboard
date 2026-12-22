@@ -102,4 +102,33 @@ private func peakStack(size: Int = 2 << 20, _ body: @escaping () -> Void) throws
     try #require(!e.facts.summaryCalls.isEmpty, "the summary must run, not skip")
     #expect(peak <= Self.budget, "the event used \(peak / 1024) KB of stack")
   }
+
+  /// The tick runs on a GCD thread. A due schedule of a stopped session launches claude inside it, and the launch's
+  /// event evaluates the session.
+  @Test func aTickWhoseDueScheduleLaunchesClaudeFitsAGCDThread() throws {
+    // `true` stands in for tmux. It lists no pane and accepts every command.
+    let h = try PollerHarness(tmux: "/usr/bin/true")
+    let (home, service) = (h.home, h.service)
+    let cwd = "\(home.path)/work/\(sessionId)"
+    try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+    var s = Session(id: sessionId, name: "widgets", cwd: cwd, claudeSessionId: "c-\(sessionId)", created: 5)
+    s.started = true
+    s.claudeConfigDir = "\(cwd)/claude"
+    s.schedules = [Schedule(id: "r1", prompt: "tick one", every: 1_800_000, next: 1, by: .you, created: 1)]
+    try service.store.save(s)
+    service.queue.sync {
+      service.entries[sessionId] = Service.Entry(session: s)
+      _ = service.record(sessionId, "UserPromptSubmit", ["hook_event_name": "UserPromptSubmit", "prompt": "Open it."])
+      _ = service.record(sessionId, "Stop", ["hook_event_name": "Stop", "last_assistant_message": "Opened #42."])
+      _ = service.record(sessionId, "exited")
+    }
+    service.triageJobs.waitUntilAllOperationsAreFinished()
+
+    let peak = try peakStack { service.tick() }
+
+    let e = try #require(service.queue.sync { service.entries[sessionId] })
+    try #require(e.session.schedules?.first?.last?.outcome == .resumed, "\(String(describing: e.session.schedules))")
+    try #require(e.inFlight != nil, "the schedule must launch claude with its prompt")
+    #expect(peak <= Self.budget, "the tick used \(peak / 1024) KB of stack")
+  }
 }

@@ -456,9 +456,17 @@ private func blockedChatSummary(
 /// One input shape of the Risk 3 table, with the mark that every surface must show for it.
 struct ChatMarkRow: Sendable, CustomTestStringConvertible {
   var name: String
-  var summary: SessionSummary?
+  /// Built when the row's test runs. The rows together overflow a test thread's stack in a debug build, because a
+  /// `SessionSummary` takes kilobytes of it.
+  var summary: @Sendable () -> SessionSummary?
   var expected: ChatMark
   var testDescription: String { name }
+
+  init(name: String, summary: @autoclosure @escaping @Sendable () -> SessionSummary?, expected: ChatMark) {
+    self.name = name
+    self.summary = summary
+    self.expected = expected
+  }
 }
 
 @Suite struct ChatMarks {
@@ -606,7 +614,7 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
 
   @Test(arguments: rows)
   func theMarkFollowsThePrecedence(_ row: ChatMarkRow) {
-    #expect(ChatMark(row.summary) == row.expected)
+    #expect(ChatMark(row.summary()) == row.expected)
   }
 
   /// A send card waits on the user to send or cancel its message, though it stays out of the Inbox.

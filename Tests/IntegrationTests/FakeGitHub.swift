@@ -330,7 +330,7 @@ final class FakeGitHub {
     for node in try FakeGitHub.recorded("github-bodies.json") {
       if let id = node["id"]?.string { bodies[id] = node }
     }
-    _ = FakeGitHub.ignoreSIGPIPE
+    _ = ignoreSIGPIPE
     // The thread holds the fake weakly, so deinit closes the socket, which
     // ends the thread's accept.
     Thread.detachNewThread { [weak self] in
@@ -358,10 +358,6 @@ final class FakeGitHub {
     close(fd)
     streamLock.withLock { for stream in streams { close(stream.fd) } }
   }
-
-  /// A write to a client that closed its stream fails with EPIPE instead of ending the test process. macOS refuses
-  /// SO_NOSIGPIPE on a socket whose peer has already closed.
-  private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 
   var url: String { "http://127.0.0.1:\(port)" }
 

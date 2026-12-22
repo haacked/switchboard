@@ -1035,7 +1035,7 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
     #expect(model.terminalInsert(for: "oc") == nil)
   }
 
-  /// sbd's idle clear can give a stopped chat a new conversation while its start waits for a live slot.
+  /// A clear can give a stopped chat a new conversation while its start waits for a live slot.
   @Test(arguments: InsertConversation.allCases)
   func aRefreshForgetsAnExampleWhoseConversationEnded(_ conversation: InsertConversation) throws {
     let model = appliedModel([InsertDelivery.chat(live: false)])

@@ -26,20 +26,30 @@ extension Service {
 
   /// Records `trust_dialog` for each claude that shows the trust dialog,
   /// which opens a trust card. It checks a claude that runs with no hook
-  /// since its launch, once per launch. It captures the screens off the
-  /// state queue.
+  /// since its launch, once per launch. While the open card can only be
+  /// answered in the terminal, it checks again, because a wider pane shows a
+  /// path that a narrow one wrapped. It captures the screens off the state
+  /// queue.
   func noteTrustDialogs() {
     let screens = claudeScreens { e in
-      !e.facts.hookSinceLaunch && e.facts.trustLaunch != e.facts.lastLaunch && supports(.trustDialog, e.session)
+      !e.facts.hookSinceLaunch
+        && (e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true)
+        && supports(.trustDialog, e.session)
     }
     guard !screens.isEmpty else { return }
     queue.sync {
       for s in screens {
-        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, f.trustLaunch != s.launch, !f.hookSinceLaunch,
-          let folder = ClaudeScreen.dialog(s.screen).flatMap(ClaudeScreen.trustFolder)
+        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, !f.hookSinceLaunch,
+          let cwd = entries[s.id]?.session.cwd,
+          let trust = ClaudeScreen.dialog(s.screen).flatMap(ClaudeScreen.trustDialog),
+          f.trustLaunch != s.launch || (f.trustCard?.trustNeedsTerminal == true && trust.repository != .unnamed)
         else { continue }
         var data = launchPromptData(s.id, f)
-        data["folder"] = .string(folder)
+        // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
+        data["folder"] = .string(trust.folder ?? cwd)
+        data["repository"] = trust.repository.recorded.map(JSON.string)
+        // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
+        if data["sent"] == nil, f.trustLaunch == s.launch { data["sent"] = f.trustCard?.input["sent"] }
         record(s.id, "trust_dialog", .object(data))
       }
     }

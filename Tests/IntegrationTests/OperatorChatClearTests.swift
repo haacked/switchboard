@@ -398,12 +398,18 @@ import Testing
     #expect(reset.data["reason"]?.string == "idle", "\(reset.data.text)")
   }
 
-  @Test func zeroIdleSecondsKeepsAFinishedTask() throws {
+  @Test func theTickKeepsAFinishedTaskByDefault() throws {
     let sbd = try Instance()
-    try setChat(sbd, ["clearAfterIdleSeconds": 0, "staleTaskSeconds": 0])
     let (chat, _) = try finishedChat(sbd)
 
-    try expectNoReset(sbd, chat.id, step: 3_600_000)
+    try expectNoReset(sbd, chat.id, step: 86_400_000)
+  }
+
+  @Test func theTickKeepsAnOpenTaskByDefault() throws {
+    let sbd = try Instance()
+    let chat = try chats.idleChat(sbd)
+
+    try expectNoReset(sbd, chat.id, step: 86_400_000)
   }
 
   @Test func theTickClearsAnOpenTaskAfterItsStaleTime() throws {

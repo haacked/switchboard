@@ -385,9 +385,10 @@ public enum Decision: Equatable, Sendable {
 
 extension Card {
   /// The card for Claude Code's trust dialog, from a `trust_dialog` event. Its
-  /// summary and cwd are the folder that the dialog shows. Its input holds
-  /// the prompt that the launch carried, which Exit keeps for the next start,
-  /// and the id of the prompt's `sent` event.
+  /// summary and cwd are the folder that the dialog shows, or the session's
+  /// folder when sbd can't read the dialog's. Its input holds the prompt that
+  /// the launch carried, which Exit keeps for the next start, the id of the
+  /// prompt's `sent` event, and the `repository` that `trustRepository` reads.
   init(trustDialog event: Event) {
     let folder = event.data["folder"]?.string ?? ""
     self.init(decision: event, kind: .trust, tool: "trust", summary: folder)
@@ -396,8 +397,30 @@ extension Card {
       input["prompt"] = .string(prompt)
       if let sent = event.data["sent"], sent.int != nil { input["sent"] = sent }
     }
+    if let repository = event.data["repository"]?.string { input["repository"] = .string(repository) }
     self.input = .object(input)
     cwd = folder
+  }
+
+  /// The repository that a trust card's Yes trusts.
+  public var trustRepository: TrustDialog.Repository {
+    kind == .trust ? .init(recorded: input["repository"]?.string) : .none
+  }
+
+  /// Whether only the terminal can answer this trust card, because sbd can't
+  /// read what Yes trusts.
+  public var trustNeedsTerminal: Bool { trustRepository == .unnamed }
+
+  /// What a trust card says about the repository that Yes trusts. `format`
+  /// writes the repository's path.
+  public func trustNote(path format: (String) -> String = { $0 }) -> String? {
+    switch trustRepository {
+    case .none: nil
+    case .named(let path):
+      "Trust covers the whole repository at \(format(path)), including anything added there later."
+    case .unnamed:
+      "Switchboard can't read what Trust covers from the dialog. Answer it in the terminal."
+    }
   }
 }
 
@@ -476,6 +499,7 @@ extension SessionFacts {
       if let card { cards.remove(at: card) }
     case "trust_dialog":
       trustLaunch = d["launch"]?.int.map(Int64.init)
+      if trustCard?.trustNeedsTerminal == true { cards.removeAll { $0.kind == .trust } }
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
     case "account_dialog":
       // sbd records the open card's dialog again when a resized pane draws another menu.

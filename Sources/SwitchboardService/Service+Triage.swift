@@ -4,8 +4,11 @@ import SwitchboardCore
 extension Service {
   /// `caller` sent the request. A `choose` passes it on with `origin`, so the request that the option makes checks
   /// the sender of the click as that request's own command does. A `choose` from the phone page passes its caller
-  /// on with `chosen` set. That caller may send only the `send` or `answer` that the option makes.
-  func triageRequest(_ request: Request, origin: RequestOrigin, caller: Caller) throws -> Response {
+  /// on with `chosen` set. That caller may send only the `send` or `answer` that the option makes. A chosen request
+  /// that reads a Slack thread first checks `hookGone`, so it sets nothing for a client that is gone.
+  func triageRequest(
+    _ request: Request, origin: RequestOrigin, caller: Caller, hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     let args = request.args
     switch request.op {
     case "triage":
@@ -13,7 +16,7 @@ extension Service {
     case "choose":
       let chosen = try queue.sync { try chooseRequest(args, caller: caller) }
       let next: Caller = if case .web(let device, _) = caller { .web(device: device, chosen: true) } else { caller }
-      return handle(chosen, origin: origin, caller: next)
+      return handle(chosen, origin: origin, caller: next, hookGone: hookGone)
     case "summary-set":
       return .success(
         try queue.sync {
@@ -168,6 +171,13 @@ extension Service {
       var wait = try option.wait.map { try JSON(encoding: $0).object ?? [:] } ?? [:]
       wait["session"] = session
       return Request(op: "wait", args: .object(wait))
+    case .pause:
+      guard let link = option.until ?? args["text"]?.string, !link.allSatisfy(\.isWhitespace) else {
+        throw APIError("\(option.label) needs the link of the Slack message, as its text")
+      }
+      var pause: [String: JSON] = ["session": session, "until": .string(try SlackThreadRef.requireLink(link))]
+      if let reason = option.reason { pause["reason"] = .string(reason) }
+      return Request(op: "pause", args: .object(pause))
     case .done:
       return Request(op: "done", args: ["session": session])
     case .evaluateThreads:

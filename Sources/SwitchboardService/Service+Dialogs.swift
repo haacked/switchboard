@@ -67,9 +67,9 @@ extension Service {
   }
 
   /// Picks Trust or Exit in the trust card's dialog, then waits up to 3 s for
-  /// that dialog to leave. The dialog lists No, exit first and highlights it,
-  /// so Enter alone exits claude. Claude can show another startup dialog
-  /// after Trust, so only the card's own dialog counts.
+  /// that dialog to leave. The dialog lists No, exit first, and either item
+  /// can have the highlight. Claude can show another startup dialog after
+  /// Trust, so only the card's own dialog counts.
   func typeTrust(_ trust: Bool, _ card: Card) throws {
     if trust {
       try typeStartupChoice(card, "Trust", ClaudeScreen.isTrustYes, key: "Down")
