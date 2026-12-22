@@ -266,6 +266,23 @@ private func mouseEvent(_ type: NSEvent.EventType) -> NSEvent? {
     #expect(ActivityKinds.accepts(nav))
   }
 
+  /// `show` refuses a source with no tab, so the test sets the main view itself.
+  @Test func aSourceIsRecordedWithoutItsId() throws {
+    let model = activityModel()
+    let source = MainView.source("linear")
+
+    model.track(source.activityCommand, input: "key") { model.mainView = source }
+    try settlePending(model)
+    model.show(.board)
+    try settlePending(model)
+
+    #expect(events(model, "command").first?.data["name"] == "showSource")
+    #expect(events(model, "nav").first?.data["to"] == "source")
+    #expect(events(model, "nav").last?.data["from"] == "source")
+    #expect(model.activity.buffer.allSatisfy { ActivityKinds.accepts($0) })
+    #expect(!String(describing: model.activity.buffer).contains("linear"))
+  }
+
   @Test func theOperatorsTranscriptIsItsOwnPlace() throws {
     var op = needsItem("swb_ap234")
     op.kind = .operator

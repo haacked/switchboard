@@ -18,6 +18,7 @@ extension BoardModel {
     case .issues: return .issues
     case .loops: return .loops
     case .selfDriving: return .selfDriving
+    case .source(let id): return .source(id)
     }
   }
 
@@ -86,6 +87,8 @@ extension BoardModel {
       moveLoop(by: step)
     case .selfDriving:
       moveReport(by: step)
+    case .source:
+      break
     }
     requestListFocus()
   }
@@ -101,7 +104,7 @@ extension BoardModel {
     case .board:
       let id = currentBoardCard
       return board.first { $0.id == id }
-    case .issues, .loops, .selfDriving: return nil
+    case .issues, .loops, .selfDriving, .source: return nil
     }
   }
 
@@ -147,7 +150,7 @@ extension BoardModel {
     switch visibleView {
     case nil: return target
     case .inbox: return inboxShowsTerminal(target) ? target : nil
-    case .board, .issues, .loops, .selfDriving: return nil
+    case .board, .issues, .loops, .selfDriving, .source: return nil
     }
   }
 
