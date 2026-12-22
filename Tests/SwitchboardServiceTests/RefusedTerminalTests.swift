@@ -35,6 +35,8 @@ private enum FailingFork {
       errno = atoi(number);
       return -1;
     }
+    // Without SIP, as on CI, a pane's shell also gets the variable. The shell is arm64e, so it can't load this library.
+    __attribute__((constructor)) static void hide(void) { unsetenv("DYLD_INSERT_LIBRARIES"); }
     __attribute__((used, section("__DATA,__interpose")))
     static struct { void *to, *from; } pair = { (void *)failing, (void *)forkpty };
     """
