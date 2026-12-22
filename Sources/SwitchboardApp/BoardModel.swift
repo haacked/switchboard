@@ -181,7 +181,7 @@ final class BoardModel: ObservableObject {
   var presentingSheet: Bool {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
-      || loopEditor != nil
+      || pausingUntilReply != nil || loopEditor != nil
       || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
@@ -263,6 +263,8 @@ final class BoardModel: ObservableObject {
   @Published var slashCommands: [String: [SlashCommand]] = [:]
   /// Options whose click is on its way to sbd, as "<session>/<number>".
   @Published var choosing: Set<String> = []
+  /// The clicked item's ref for each option in `choosing`.
+  private var choosingRefs: [String: String] = [:]
   /// Cards whose answer is on its way to sbd. Their views stay disabled
   /// until sbd replies, so a second click can't answer again.
   @Published var answering: Set<Int64> = []
@@ -279,6 +281,16 @@ final class BoardModel: ObservableObject {
   @Published var pickingSnoozeTime: String?
   /// The session whose pause end the Pick a Time… sheet of the Pause menu asks for.
   @Published var pickingPauseTime: String?
+  /// The open Until a Slack Reply… sheet of the Pause menu. Closing it cancels its request.
+  @Published var pausingUntilReply: PauseUntilReplyState? {
+    didSet {
+      guard pausingUntilReply == nil else { return }
+      pauseUntilReplyCancel?.cancel()
+      pauseUntilReplyCancel = nil
+    }
+  }
+  /// Cancels the sheet's request in flight. Only the request that holds this token may change the sheet.
+  var pauseUntilReplyCancel: CallCancel?
   /// The session whose next reminder the Pick a Time… sheet of the Remind Me Again menu asks for.
   @Published var pickingReminderTime: String?
   /// The session whose notes the Notes… sheet of a session row's context menu shows.
@@ -504,6 +516,11 @@ final class BoardModel: ObservableObject {
   /// Sends one request to sbd. Tests replace it.
   lazy var send: @Sendable (String, [String: JSON]) throws -> JSON = { [client = self.client] op, args in
     try client.call(op, args, timeout: 300)
+  }
+  /// Sends one request to sbd that a cancel can end. Tests replace it.
+  lazy var sendCancellable: @Sendable (String, [String: JSON], CallCancel) throws -> JSON = {
+    [client = self.client] op, args, cancel in
+    try client.call(op, args, timeout: 300, cancel: cancel)
   }
   /// Sends one request to sbd as the app quits. It gives up after 1 s, so a busy sbd can't hold the quit. Tests
   /// replace it.
@@ -1792,6 +1809,7 @@ final class BoardModel: ObservableObject {
     let merge = action.isMerge
     if merge, merging.contains(session) { return }
     guard choosing.insert(key).inserted else { return }
+    choosingRefs[key] = ref
     var args: [String: JSON] = [
       "session": .string(session), "option": .string(String(number)), "ref": .string(ref),
       "action": .string(action.rawValue),
@@ -1805,8 +1823,16 @@ final class BoardModel: ObservableObject {
       "choose", args, on: action.isSlow ? slowWork : nil, then: { _ in sent?() },
       finally: {
         self.choosing.remove(key)
+        self.choosingRefs[key] = nil
         if merge { self.merging.remove(session) }
       }, advance: inboxAdvance(for: session))
+  }
+
+  /// Whether the session's option with the number runs. A later item's option with the same number counts too, unless
+  /// `ref` names the item that the user clicked.
+  func isChoosing(_ session: String, option number: Int, on ref: String? = nil) -> Bool {
+    let key = "\(session)/\(number)"
+    return choosing.contains(key) && (ref == nil || choosingRefs[key] == ref)
   }
 
   /// Review thread root ids as sbd reads them: sorted strings, because event JSON can't hold every Int64 exactly.

@@ -72,8 +72,8 @@ let sessionCard = TriageSummary(
     #expect(result.dropped.isEmpty)
   }
 
-  @Test func theWritableActionsAreTheFiveThatASessionMayName() {
-    #expect(Set(TriageAction.writable) == [.send, .reply, .merge, .wait, .done])
+  @Test func theWritableActionsAreTheSixThatASessionMayName() {
+    #expect(Set(TriageAction.writable) == [.send, .reply, .merge, .wait, .pause, .done])
   }
 
   /// sbd alone adds `dismiss`, `allow`, `deny`, and `answer`. A name that is
@@ -1097,7 +1097,7 @@ let staleCardShapes: [StaleCardShape] = [
 
   /// The model reads text that PR comments and other sessions wrote, so it
   /// may offer only `send` and `reply`.
-  @Test(arguments: ["merge", "wait", "done", "dismiss", "allow", "deny", "answer"])
+  @Test(arguments: ["merge", "wait", "pause", "done", "dismiss", "allow", "deny", "answer"])
   func dropsAModelOptionThatIsNotSendOrReply(_ action: String) throws {
     var option: [String: JSON] = ["label": "Do it", "action": .string(action)]
     if action == "wait" { option["wait"] = ["kind": "ci", "target": "98"] }
@@ -1352,5 +1352,182 @@ let staleCardShapes: [StaleCardShape] = [
     let title = try scriptItem(proposedFacts(command)).title
 
     #expect(!title.unicodeScalars.contains { $0.properties.generalCategory == .control }, "\(title)")
+  }
+}
+
+// MARK: Pause options
+
+extension TriageCardTests {
+  /// A `pause` option pauses the session until an answer in a Slack thread. Its link is the only thing that decides
+  /// the condition, so a card never keeps a link that names anything else.
+  @Suite struct PauseOptions {
+    static let root = LinkFixtures.slackRoot
+    static let label = "Pause until Ana replies"
+
+    static func pauseCard(_ fields: [String: JSON] = [:]) -> JSON {
+      card(options: [.object(["label": .string(label), "action": "pause"].merging(fields) { $1 })])
+    }
+
+    static func option(until: String? = nil, reason: String? = nil, label: String = PauseOptions.label) -> TriageOption
+    {
+      TriageOption(label: label, action: .pause, until: until, reason: reason)
+    }
+
+    @Test func keepsTheLinkAndTheReason() throws {
+      let result = try cleaned(Self.pauseCard(["until": .string(Self.root), "reason": "Does Ana agree to v2?"]))
+
+      #expect(result.card.options == [Self.option(until: Self.root, reason: "Does Ana agree to v2?")])
+      #expect(result.dropped.isEmpty)
+    }
+
+    @Test func trimsTheLinkAndTheReason() throws {
+      let result = try cleaned(
+        Self.pauseCard(["until": .string("  \(Self.root)\n"), "reason": "  Does Ana agree to v2? \n"]))
+
+      #expect(result.card.options == [Self.option(until: Self.root, reason: "Does Ana agree to v2?")])
+      #expect(result.dropped.isEmpty)
+    }
+
+    @Test func keepsAnOptionWithoutALink() throws {
+      let result = try cleaned(Self.pauseCard(["reason": "Does Ana agree to v2?"]))
+
+      #expect(result.card.options == [Self.option(reason: "Does Ana agree to v2?")])
+      #expect(result.dropped.isEmpty)
+    }
+
+    @Test(arguments: [JSON.null, .string(""), .string("  \n\t")])
+    func aNullOrBlankLinkMeansNoLink(_ until: JSON) throws {
+      let result = try cleaned(Self.pauseCard(["until": until]))
+
+      #expect(result.card.options == [Self.option()])
+      #expect(result.dropped.isEmpty)
+    }
+
+    @Test(arguments: [JSON.null, .string(""), .string("  \n\t")])
+    func aNullOrBlankReasonMeansNoReason(_ reason: JSON) throws {
+      let result = try cleaned(Self.pauseCard(["until": .string(Self.root), "reason": reason]))
+
+      #expect(result.card.options == [Self.option(until: Self.root)])
+      #expect(result.dropped.isEmpty)
+    }
+
+    @Test(arguments: [
+      "2h", "#12", "session:x", "null", "https://github.com/acme/widgets/pull/12",
+      "https://example.slack.com/archives/C0EXAMPLE01", "see \(root)",
+    ])
+    func dropsALinkThatIsNotASlackThreadAndSaysWhy(_ until: String) throws {
+      let result = try cleaned(Self.pauseCard(["until": .string(until)]))
+
+      #expect(result.card.options.isEmpty)
+      #expect(result.dropped.count == 1)
+      #expect(result.dropped.first?.contains(Self.label) == true, "\(result.dropped)")
+      #expect(result.dropped.first?.contains("Copy link") == true, "\(result.dropped)")
+    }
+
+    @Test(arguments: [
+      JSON.number(12), .number(1_794_965_000), .bool(true), .array([.string(root)]), .object(["url": .string(root)]),
+    ])
+    func dropsALinkThatIsNotText(_ until: JSON) throws {
+      let result = try cleaned(Self.pauseCard(["until": until]))
+
+      #expect(result.card.options.isEmpty)
+      #expect(result.dropped.count == 1)
+      #expect(result.dropped.first?.contains(Self.label) == true, "\(result.dropped)")
+    }
+
+    @Test func keepsALongLinkWhole() throws {
+      let long = Self.root + "?cid=" + String(repeating: "x", count: 1_500)
+
+      let result = try cleaned(Self.pauseCard(["until": .string(long)]))
+
+      #expect(result.card.options.map(\.until) == [long])
+    }
+
+    /// The start of this link names a thread, so a cut would keep a link that the session never gave.
+    @Test func dropsALinkOverTheURLLimitInsteadOfCuttingIt() throws {
+      let long = Self.root + "?cid=" + String(repeating: "x", count: ExternalLink.urlLimit)
+
+      let result = try cleaned(Self.pauseCard(["until": .string(long)]))
+
+      #expect(result.card.options.isEmpty)
+      #expect(result.dropped.count == 1)
+    }
+
+    @Test func keepsAReasonAtTheLimit() throws {
+      let reason = String(repeating: "r", count: Pause.reasonLimit)
+
+      #expect(try cleaned(Self.pauseCard(["reason": .string(reason)])).card.options.map(\.reason) == [reason])
+    }
+
+    @Test func dropsAReasonOverTheLimitAndNamesTheLimit() throws {
+      let reason = String(repeating: "r", count: Pause.reasonLimit + 1)
+
+      let result = try cleaned(Self.pauseCard(["until": .string(Self.root), "reason": .string(reason)]))
+
+      #expect(result.card.options.isEmpty)
+      #expect(result.dropped.count == 1)
+      #expect(result.dropped.first?.contains("\(Pause.reasonLimit)") == true, "\(result.dropped)")
+    }
+
+    @Test(arguments: ["pause", "send"])
+    func anEventWithoutTheFieldsDecodes(_ action: String) throws {
+      let raw: JSON = ["label": "Go", "action": .string(action)]
+
+      let option = try JSONCoding.convert(raw, to: TriageOption.self)
+
+      #expect(option.until == nil)
+      #expect(option.reason == nil)
+    }
+
+    @Test func theSummaryEventRoundTripsTheFields() throws {
+      let summary = TriageSummary(
+        title: "t", kind: .approval, summary: "s",
+        options: [Self.option(until: Self.root, reason: "Does \"v2\" work?\\")])
+
+      let decoded = try JSONCoding.decode(TriageSummary.self, from: try summaryEvent(1, 0, summary).data.text)
+
+      #expect(decoded == summary)
+    }
+
+    /// The session writes the label, so the effect names the thread that the link gives.
+    @Test func theEffectNamesTheLinksThreadAndNotTheLabels() {
+      let effect = Self.option(until: Self.root, label: "Pause until C0DECOY replies").effect(mergeMethod: nil)
+
+      #expect(effect.contains("Slack thread in C0EXAMPLE01"), "\(effect)")
+      #expect(!effect.contains("C0DECOY"), "\(effect)")
+      #expect(effect.contains("Only later replies count"), "\(effect)")
+    }
+
+    @Test func theEffectWithoutALinkSaysThatTheUserGivesTheThread() {
+      let effect = Self.option(label: "Pause until C0DECOY replies").effect(mergeMethod: nil)
+
+      #expect(effect.contains("the Slack thread"), "\(effect)")
+      #expect(!effect.contains("C0DECOY"), "\(effect)")
+      #expect(effect.contains("Only later replies count"), "\(effect)")
+    }
+
+    /// The cards in the help's examples, as a session would copy them.
+    static func helpExamples() throws -> [TriageCard.Cleaned] {
+      try TriageCard.instructions.components(separatedBy: "<<'EOF'").dropFirst()
+        .compactMap { JSON.parse($0.components(separatedBy: "\n  EOF")[0]) }
+        .map { try cleaned($0) }
+    }
+
+    @Test func theHelpShowsAPauseOptionWithoutALinkBesideASlackDraft() throws {
+      let example = try #require(
+        try Self.helpExamples().first { $0.card.options.contains { $0.action == .pause } })
+
+      #expect(example.dropped.isEmpty)
+      #expect(example.card.options.filter { $0.action == .pause }.map(\.until) == [nil])
+      #expect(!example.card.drafts.isEmpty)
+    }
+
+    @Test func theHelpDocumentsThePauseFieldsAndPrefersItOverAReplyWait() {
+      let help = TriageCard.instructions.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+
+      #expect(help.contains("\"until\""))
+      #expect(help.contains("\"reason\""))
+      #expect(help.range(of: "(?i)prefer[^.]*reply", options: .regularExpression) != nil, "\(help)")
+    }
   }
 }

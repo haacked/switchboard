@@ -445,6 +445,104 @@ func answerLine(_ ts: String, name: String = "Other") -> String {
     #expect(try sbd.client.sessions().allSatisfy { $0.waits.isEmpty })
   }
 
+  // MARK: The Inbox's pause option
+
+  static let pauseLabel = "Pause until Ana replies"
+
+  /// A session whose card offers one pause option with the fields.
+  private func offerPause(_ sbd: Instance, _ fields: [String: JSON] = [:]) throws -> SessionSummary {
+    let option: [String: JSON] = ["label": .string(Self.pauseLabel), "action": "pause"]
+    try sbd.writeCard(
+      "c1",
+      JSON.object(["summary": "I wait on Ana in Slack.", "options": [.object(option.merging(fields) { $1 })]]).text)
+    let worker = try sbd.new(prompt: "card c1", name: "worker")
+    return try sbd.waitFor(worker.id, "the worker's card with the pause option", timeout: 30) {
+      $0.triage?.options.contains { $0.action == .pause } == true && $0.state == .needsYou && $0.claudePid != nil
+    }
+  }
+
+  private func expectNeverPaused(_ sbd: Instance, _ id: String) throws {
+    #expect(try sbd.pauseField(id) == nil)
+    #expect(try sbd.pauseEvents(id, "paused").isEmpty)
+    #expect(try sbd.get(id).live)
+  }
+
+  /// The option's link decides the thread, so a text that names another thread changes nothing.
+  @Test(arguments: [[], ["--text", SlackFixtures.secondThread]] as [[String]])
+  func choosingAPauseOptionWithALinkPausesOnThatThreadWithItsReason(_ more: [String]) throws {
+    let sbd = try Instance(config: SlackFixtures.config)
+    let worker = try offerPause(sbd, ["until": .string(SlackExample.root), "reason": "Does Ana agree to v2?"])
+
+    let r = try sbd.run(["choose", worker.id, Self.pauseLabel] + more)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    let until = try sbd.slackCondition(worker.id)
+    #expect(until["kind"] == "reply", "\(until)")
+    #expect(until["url"]?.string == SlackExample.root, "\(until)")
+    #expect(try sbd.pauseField(worker.id)?["reason"]?.string == "Does Ana agree to v2?")
+  }
+
+  @Test func aPauseOptionWithoutALinkTakesTheLinkFromText() throws {
+    let sbd = try Instance(config: SlackFixtures.config)
+    let worker = try offerPause(sbd, ["reason": "Does Ana agree to v2?"])
+    #expect(try sbd.sb("next").contains("--text"))
+
+    let r = try sbd.run(["choose", worker.id, Self.pauseLabel, "--text", SlackExample.root])
+
+    #expect(r.status == 0, "\(r.stderr)")
+    let until = try sbd.slackCondition(worker.id)
+    #expect(until["kind"] == "reply", "\(until)")
+    #expect(until["url"]?.string == SlackExample.root, "\(until)")
+    #expect(try sbd.pauseField(worker.id)?["reason"]?.string == "Does Ana agree to v2?")
+  }
+
+  @Test func aPauseOptionOnAThreadThatCantBeReadIsRefused() throws {
+    let sbd = try Self.instance(for: .denied)
+    let worker = try offerPause(sbd, ["until": .string(SlackExample.root)])
+
+    let r = try sbd.run(["choose", worker.id, Self.pauseLabel])
+
+    #expect(r.status != 0, "\(r.stdout)")
+    #expect(r.stderr.contains("can't read the Slack thread"), "\(r.stderr)")
+    try expectNeverPaused(sbd, worker.id)
+  }
+
+  // MARK: A client that gives up during the read
+
+  enum PausingRequest: String, CaseIterable, Sendable { case pause, choose }
+
+  /// sbd sets no pause for a client that closed its connection before the read ended. A pause of another session
+  /// runs to its end after that read, so a pause from the cancelled request would show by then.
+  @Test(arguments: PausingRequest.allCases)
+  func aRequestCancelledDuringTheReadSetsNoPause(_ op: PausingRequest) throws {
+    let sbd = try Instance(config: SlackFixtures.config)
+    let link = JSON.string(SlackExample.root)
+    let s = try op == .pause ? sbd.liveIdle() : offerPause(sbd, ["until": link])
+    let next = try sbd.liveIdle("next")
+    let args: [String: JSON] =
+      op == .pause
+      ? ["session": .string(s.id), "until": link] : ["session": .string(s.id), "option": .string(Self.pauseLabel)]
+    let token = CallCancel()
+    let client = sbd.client
+    try sbd.writeSlackSwitch("slack-hold")
+    defer { sbd.removeSlackSwitch("slack-hold") }
+    let call = Outcome.detached { try client.call(op.rawValue, args, timeout: 200, cancel: token) }
+    try sbd.waitFor("the check's read of the thread", timeout: 30) { !sbd.rootAsks().isEmpty }
+
+    token.cancel()
+    try #require(call.done.wait(timeout: .now() + 15 * Instance.timeoutScale) == .success)
+    #expect(throws: CancellationError.self) { try call.result?.get() }
+    sbd.removeSlackSwitch("slack-hold")
+    try sbd.waitFor("the read to end", timeout: 30) {
+      try sbd.headlessUsageRows().contains {
+        $0["kind"]?.string == "slackThreads" && ($0["calls"]?.int ?? 0) > ($0["errors"]?.int ?? 0)
+      }
+    }
+    try sbd.pauseJSON(next.id, ["--until", SlackExample.root])
+
+    try expectNeverPaused(sbd, s.id)
+  }
+
   // MARK: The check and the poll agree (Risk 3)
 
   enum ThreadShape: String, CaseIterable, Sendable {

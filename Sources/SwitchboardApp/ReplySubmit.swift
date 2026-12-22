@@ -2,12 +2,19 @@ import SwiftUI
 import SwitchboardCore
 
 extension TextOption {
-  /// Runs the option's action with the trimmed text.
+  /// Runs the option's action with the trimmed text. A pause takes only a link to a Slack thread. For any other text
+  /// it sends nothing and returns the refusal.
+  @discardableResult
   static func submit(
     _ text: Binding<String>, session: String, ref: String, option number: Int, action: TriageAction,
     to model: BoardModel
-  ) {
-    submit(text) { model.choose(session, ref: ref, option: number, action: action, text: $0, sent: $1) }
+  ) -> String? {
+    var link: String?
+    if action == .pause, !trimmed(text.wrappedValue).isEmpty {
+      do { link = try SlackThreadRef.requireLink(text.wrappedValue) } catch { return "\(error)" }
+    }
+    submit(text) { model.choose(session, ref: ref, option: number, action: action, text: link ?? $0, sent: $1) }
+    return nil
   }
 
   /// Hands the trimmed text to `send` with a closure to run once sbd accepts it. The field keeps the text until

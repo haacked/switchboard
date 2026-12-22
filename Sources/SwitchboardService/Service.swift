@@ -770,7 +770,7 @@ public final class Service {
     case "import":
       return .success(try JSON(encoding: importSessions(request.args)))
     case "triage", "choose", "reply", "summary-set", "item-context":
-      return try triageRequest(request, origin: origin, caller: caller)
+      return try triageRequest(request, origin: origin, caller: caller, hookGone: hookGone)
     case "answer":
       return try .success(
         prepared(request, origin: origin) { try answer(request.args, origin: origin, caller: caller) })

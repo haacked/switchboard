@@ -21,8 +21,9 @@ enum GroupPause {
   }
 }
 
-/// The Pause menu: Until Resumed, then the presets of the Snooze menu and Pick a Time…. A preset pauses the
-/// session until that time, and sbd then resumes it.
+/// The Pause menu: Until Resumed, then the presets of the Snooze menu and Pick a Time…, then Until a Slack
+/// Reply…. A preset pauses the session until that time, and sbd then resumes it. An answer in Slack only moves the
+/// session to Needs you.
 struct PauseMenuItems: View {
   @EnvironmentObject var model: BoardModel
   let id: String
@@ -34,6 +35,9 @@ struct PauseMenuItems: View {
       Button("Until Resumed") { model.pause(id) }.help(PauseBanner.pauseHelp)
       Divider()
       TimePresetItems(pick: { model.pickingPauseTime = id }, choose: { model.pause(id, until: $0) })
+      Divider()
+      Button("Until a Slack Reply…") { model.openPauseUntilReply(id) }
+        .help("Pause the session and move it to Needs you when someone answers in a Slack thread")
     } label: {
       if let systemImage { Label("Pause", systemImage: systemImage) } else { Text("Pause") }
     }

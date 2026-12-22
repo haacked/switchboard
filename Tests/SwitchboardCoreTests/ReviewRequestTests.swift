@@ -308,11 +308,11 @@ extension ReviewRequestTests {
       #expect(action.needsClick)
     }
 
-    @Test func onlyMergeAndRequestReviewWaitOnGh() {
-      #expect(TriageAction.allCases.filter(\.isSlow) == [.merge, .requestReview])
+    @Test func onlyActionsThatWaitOnGhOrSlackAreSlow() {
+      #expect(Set(TriageAction.allCases.filter(\.isSlow)) == [.merge, .requestReview, .wait, .pause])
     }
 
-    @Test(arguments: [TriageAction.send, .reply, .wait, .done])
+    @Test(arguments: [TriageAction.send, .reply, .wait, .pause, .done])
     func sessionActionsDoNotNeedAClick(_ action: TriageAction) {
       #expect(!action.needsClick)
     }
