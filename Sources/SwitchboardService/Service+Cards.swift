@@ -214,7 +214,7 @@ extension Service {
         data["continues"] = true
       }
       request.resolve(hookOutput(reply.decision, for: id))
-      if extra == .autoMode { try update(id) { $0.autoMode = true } }
+      if extra == .autoMode { try update(id, keepUnsaved: true) { $0.autoMode = true } }
       return answered("hook")
     }
     // The hook can close after the check above.

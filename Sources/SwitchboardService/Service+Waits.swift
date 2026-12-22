@@ -328,12 +328,13 @@ extension Service {
       }
     }
     if let changedAt { extra["changedAt"] = .number(Double(changedAt)) }
-    try closeWait(id, wait, extra: extra)
+    try closeWait(id, wait, acted: wait.then == .resume, extra: extra)
   }
 
-  /// Removes the wait from `holder` and records `wait-resolved` with `extra`.
-  func closeWait(_ holder: String, _ wait: Wait, extra: [String: JSON]) throws {
-    try update(holder) { $0.waits = ($0.waits ?? []).filter { $0.id != wait.id } }
+  /// Removes the wait from `holder` and records `wait-resolved` with `extra`. `acted` says that sbd sent the
+  /// wait's message or ran its action, so the wait goes from memory even when the store can't save that.
+  func closeWait(_ holder: String, _ wait: Wait, acted: Bool, extra: [String: JSON]) throws {
+    try update(holder, keepUnsaved: acted) { $0.waits = ($0.waits ?? []).filter { $0.id != wait.id } }
     record(holder, "wait-resolved", try waitEventData(wait, extra))
   }
 

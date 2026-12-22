@@ -53,9 +53,8 @@ extension Service {
     return resolving.intersection(session.openTodos.map(\.id))
   }
 
-  /// Runs `change` on each session in `ids` in one store transaction. `update` changes the entry before it saves,
-  /// so when the store refuses, this puts each entry's session back as it was and throws. It runs on the state
-  /// queue.
+  /// Runs `change` on each session in `ids` in one store transaction. When the store refuses a later session or the
+  /// commit, this puts each entry's session back as it was and throws. It runs on the state queue.
   func updateOrRestore(_ ids: [String], _ change: (String, inout Session) -> Void) throws {
     guard !ids.isEmpty else { return }
     let before = ids.map { entries[$0]?.session }
@@ -111,17 +110,9 @@ extension Service {
     }
   }
 
-  /// Clears the session's removal, so its state comes from its events again. When the store can't save the change,
-  /// the removal stays and this throws. It runs on the state queue.
+  /// Clears the session's removal, so its state comes from its events again. It runs on the state queue.
   private func clearRemoval(_ id: String) throws {
-    let removal = entries[id]?.session.removal
-    do {
-      try update(id) { $0.removal = nil }
-    } catch {
-      // `fold` can run inside `store.transaction`, so this can't use `updateOrRestore`.
-      entries[id]?.session.removal = removal
-      throw error
-    }
+    try update(id) { $0.removal = nil }
   }
 
   /// Clears a failed removal after a main-session prompt, a launch, a resume, `undone`, or `unpaused`. It clears
@@ -194,9 +185,9 @@ extension Service {
         continue
       }
       do {
-        try updateOrRestore([id]) { _, s in
-          s.removal = nil
-          s.keptDoneSince = s.doneSince
+        try update(id) {
+          $0.removal = nil
+          $0.keptDoneSince = $0.doneSince
         }
       } catch {
         result.refused.append(.init(id: id, name: session.name, reason: "\(error)"))
@@ -262,7 +253,13 @@ extension Service {
         continue
       }
       removal.state = .running
-      logFailure("can't record that the removal of \(id) runs") { try update(id) { $0.removal = removal } }
+      do {
+        try update(id) { $0.removal = removal }
+      } catch {
+        // `rm-cancel` would still clear a removal that memory shows as queued, while the job deletes its files.
+        failRemoval(id, APIError("sbd couldn't record that the delete runs: \(error)"))
+        continue
+      }
       return (id, removal)
     }
   }
@@ -346,7 +343,7 @@ extension Service {
       return
     }
     logFailure("can't record that the removal of \(id) failed") {
-      try update(id) {
+      try update(id, keepUnsaved: true) {
         $0.removal?.state = .failed
         $0.removal?.error = "\(error)"
       }

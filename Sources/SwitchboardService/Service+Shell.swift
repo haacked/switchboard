@@ -33,7 +33,7 @@ extension Service {
   /// Starts the shell, then records it as open. A shell that fails to start stays closed.
   func openShell(_ id: String) throws {
     try startShell(id)
-    if entries[id]?.session.shellClosed == true { try update(id) { $0.shellClosed = nil } }
+    if entries[id]?.session.shellClosed == true { try update(id, keepUnsaved: true) { $0.shellClosed = nil } }
   }
 
   /// Starts a missing shell pane, and starts a dead one again.

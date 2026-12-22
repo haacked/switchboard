@@ -115,7 +115,10 @@ extension Service {
     guard let e = entries[id] else { return }
     let since = verdict.state == .done ? e.session.doneSince ?? max(e.facts.stateSince, startedAt) : nil
     guard since != e.session.doneSince else { return }
-    logFailure("can't record when \(id) entered Done") { try update(id) { $0.doneSince = since } }
+    // A `doneSince` that outlived its Done would make the next Done look old enough for the sweep.
+    logFailure("can't record when \(id) entered Done") {
+      try update(id, keepUnsaved: true) { $0.doneSince = since }
+    }
     // A session that comes back to Done before the job reaches it would otherwise go before its new age passed.
     if since == nil { dropUnstartedAutoRemoval(id) }
   }

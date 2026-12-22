@@ -54,7 +54,7 @@ extension Service {
     status.kind = .running
     status.retryAt = nil
     if let approval { status.approval = approval }
-    try setActionStatus(holder, wait.id, status)
+    try updateWait(holder, wait.id) { $0.actionStatus = status }
     followThroughQueue.async { [self] in runAction(holder, wait.id) }
   }
 
@@ -94,13 +94,18 @@ extension Service {
     }
   }
 
+  /// Records how a run of the action went. Memory keeps the status when the save fails, so the wait never stays
+  /// running.
   private func setActionStatus(_ holder: String, _ waitId: String, _ status: ActionStatus?) throws {
-    try updateWait(holder, waitId) { $0.actionStatus = status }
+    try updateWait(holder, waitId, keepUnsaved: true) { $0.actionStatus = status }
   }
 
-  /// Applies `change` to the stored wait `waitId` of `holder`, and changes nothing else. It runs on the state queue.
-  func updateWait(_ holder: String, _ waitId: String, _ change: (inout Wait) -> Void) throws {
-    try update(holder) {
+  /// Applies `change` to the stored wait `waitId` of `holder`, and changes nothing else. `keepUnsaved` is `update`'s.
+  /// It runs on the state queue.
+  func updateWait(
+    _ holder: String, _ waitId: String, keepUnsaved: Bool = false, _ change: (inout Wait) -> Void
+  ) throws {
+    try update(holder, keepUnsaved: keepUnsaved) {
       $0.waits = $0.waits?.map { w in
         guard w.id == waitId else { return w }
         var w = w
@@ -253,7 +258,7 @@ extension Service {
           data["commit"] = merged.commit.map(JSON.string) ?? .null
           lastSbdMerges[merged.repo.lowercased()] = merged
         }
-        try closeWait(holder, wait, extra: ["outcome": .string(detail), "action": .object(data)])
+        try closeWait(holder, wait, acted: true, extra: ["outcome": .string(detail), "action": .object(data)])
         if let subject, entries[subject] != nil {
           var event: [String: JSON] = [
             "wait": .string(waitId), "action": .string(action.kind.rawValue), "result": .string(result),
