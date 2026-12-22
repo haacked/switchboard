@@ -398,6 +398,10 @@ public final class Service {
   var usageReader: UsageReader?
   var selfDriving: SelfDrivingPoller?
   var selfDrivingClaims: SelfDrivingClaims?
+  /// The sources of work items, by id. sbd sets it once, before it takes requests.
+  var itemSources: [String: any WorkItemSource] = [:]
+  /// The items that a start is in flight on.
+  let itemSlots = ActionSlots()
   var argoCD: ArgoCDAuth?
   /// Why the Trunk poller couldn't read trunk, such as a missing login.
   var trunkProblem: String?
@@ -567,6 +571,7 @@ public final class Service {
     let poller = SelfDrivingPoller(settings: config.selfDriving)
     selfDriving = poller
     selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
+    itemSources = Self.workItemSources(config.extensions)
     argoCD = ArgoCDAuth(settings: config.argocd)
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
@@ -658,6 +663,9 @@ public final class Service {
     case "hook":
       return try handleHook(request.args, caller: caller, hookGone: hookGone)
     case "new":
+      guard request.args["item"] == nil else {
+        throw APIError("a new session can't name a work item. Start the item from the Switchboard app")
+      }
       return try .success(
         JSON(
           encoding: newSession(
@@ -791,6 +799,8 @@ public final class Service {
       "selfdriving-start", "selfdriving-release":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
+    case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
+      return .success(try itemsRequest(request.op, request.args, origin: origin, caller: caller))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))
@@ -1646,6 +1656,7 @@ public final class Service {
       }
       probe.name = args.name ?? args.branch ?? (path as NSString).lastPathComponent
       probe.planMode = args.planMode
+      probe.item = args.item.map { Box($0) }
       if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
       return account.folder
     }
@@ -1798,6 +1809,7 @@ public final class Service {
     session.host = args.host
     session.box = box.map { Box($0) }
     session.issue = args.issue
+    session.item = args.item.map { Box($0) }
     configure(&session)
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
     if session.kind.isConversation { session.shellClosed = true }
@@ -3623,6 +3635,7 @@ public final class Service {
     out.decisionsDelivery = facts.decisionsDelivery
     out.followup = s.followup
     out.selfDrivingReport = s.selfDrivingReport
+    out.item = s.item
     out.created = s.created
     out.account = s.claudeConfigDir
     out.agent = s.runningAgent

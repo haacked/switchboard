@@ -124,6 +124,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var issue: IssueRef?
   /// The PostHog self-driving report that `selfdriving-start` started the session on.
   public var selfDrivingReport: SelfDrivingReportRef?
+  /// The work item that `items-start` started the session on.
+  public var item: Box<WorkItemRef>?
   /// The name of the remote host that the session runs on, as config.json lists it. Nil means this Mac.
   public var host: String?
   /// The devbox that the session's perSession host made for it, or nil for a session on any other site.
@@ -573,6 +575,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var issues: [SessionIssue]?
   /// The PostHog self-driving report that the session works on.
   public var selfDrivingReport: SelfDrivingReportRef?
+  /// The work item that the session works on.
+  public var item: Box<WorkItemRef>?
   /// The remote host that the session runs on, or nil for this Mac.
   public var host: String?
   /// The state of the host's link, or nil for a session on this Mac and for a host that has no link.

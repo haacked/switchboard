@@ -59,6 +59,9 @@ enum HostScope {
     ),
     // No `images`, so the path that reads image files never runs.
     "send": Rule(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    "items-sources": Rule(keys: []),
+    "items": Rule(keys: ["source", "view"]),
+    "item": Rule(keys: ["source", "id"]),
     "summary-set": Rule(keys: ["session", "card"], refs: ["session"]),
     // From a host, the op refuses every group but the one of the session that `session` names.
     "group-show": Rule(keys: ["session", "group"], refs: ["session"]),
@@ -133,6 +136,8 @@ enum HostScope {
       // this Mac.
       "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
       "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+      // The source runs on this Mac with this Mac's login, and a start makes a session here.
+      "items-refresh", "items-start", "items-do", "items-release",
     ] {
       refused[op] = actsHere
     }

@@ -1,0 +1,585 @@
+import Foundation
+import Testing
+import os
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+private let hosts: [String: JSON] = [
+  "mini": ["kind": "ssh", "destination": .string(LinkBench.destination)],
+  "other": ["kind": "ssh", "destination": "haacked@other.local"],
+]
+
+private let fixtureId = "fixture"
+/// Part of the refusal of a caller that isn't the app.
+private let appOnly = "only from the Switchboard app"
+private let mini = RequestOrigin.remote(.host("mini"))
+
+private func listed(_ id: String, source: String = fixtureId, session: String? = nil) -> WorkItem {
+  WorkItem(
+    source: source, id: id, title: "Rotate the key", url: "https://example.com/item", caption: [], badges: [],
+    status: nil, section: nil, rank: nil, repo: "acme/ledger", createdAt: nil, updatedAt: nil, session: session)
+}
+
+/// A detail that Ana holds, so a start of it that passes every check answers `heldBy` and needs no checkout.
+private func held(_ id: String, source: String = fixtureId, session: String? = nil) -> WorkItemDetail {
+  WorkItemDetail(
+    item: listed(id, source: source, session: session), fields: [], body: "The key leaked.",
+    holder: WorkItemHolder(name: "Ana", since: nil, isYou: false))
+}
+
+/// A source that counts the calls that reach it.
+private final class CountingSource: WorkItemSource {
+  struct Calls: Equatable {
+    var detail = 0
+    var perform = 0
+    var refreshAges: [Int64] = []
+  }
+
+  private let log = OSAllocatedUnfairLock(initialState: Calls())
+  private let items: [WorkItem]
+  private let answer: @Sendable (String) throws -> WorkItemDetail
+
+  init(items: [WorkItem], answer: @escaping @Sendable (String) throws -> WorkItemDetail) {
+    self.items = items
+    self.answer = answer
+  }
+
+  var calls: Calls { log.withLock { $0 } }
+
+  var descriptor: SourceDescriptor {
+    SourceDescriptor(
+      id: fixtureId, title: "Fixture", symbol: "tray", kind: .builtIn,
+      views: [SourceDescriptor.View(id: "open", title: "Open"), SourceDescriptor.View(id: "mine", title: "Mine")],
+      actions: [SourceDescriptor.Action(id: "snooze", title: "Snooze", confirm: "Snooze this item?")], state: .ready,
+      count: nil, runsCode: false)
+  }
+
+  func list(view: String) -> WorkItemList {
+    WorkItemList(
+      source: fixtureId, view: view, items: items, polledAt: 5, error: nil, total: items.count, truncated: false)
+  }
+
+  func refresh(view: String, olderThan ms: Int64) -> WorkItemList {
+    log.withLock { $0.refreshAges.append(ms) }
+    return list(view: view)
+  }
+
+  func detail(id: String) throws -> WorkItemDetail {
+    log.withLock { $0.detail += 1 }
+    return try answer(id)
+  }
+
+  func perform(action: String, id: String) throws -> JSON {
+    log.withLock { $0.perform += 1 }
+    return ["action": .string(action), "id": .string(id)]
+  }
+}
+
+/// A session on this Mac, or on `host`, that works on the item when `item` names one.
+private func worker(_ id: String, host: String? = nil, item: String? = nil, source: String = fixtureId) -> Session {
+  var s = Session(id: id, name: "name-\(id)", cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
+  s.host = host
+  s.started = true
+  s.item = item.map { Box(WorkItemRef(source: source, id: $0, title: "Rotate the key", url: nil)) }
+  return s
+}
+
+/// A service that never loads, so it starts no tmux server and no claude. Its code lookup takes the test process,
+/// outside every pane, as the app. Its one source is `source`, and it holds `sessions`.
+private func withItems(
+  _ source: CountingSource = CountingSource(items: [listed("SEC-12")]) { held($0) }, sessions: [Session] = [],
+  config extra: [String: JSON] = [:], _ body: (Service, CountingSource) throws -> Void
+) throws {
+  let config: [String: JSON] = ["claude": "/usr/bin/true", "tmux": "/usr/bin/true"].merging(extra) { $1 }
+  try withHostService(hosts: hosts, config: config) { service, _ in
+    let folder = try service.trustTestProcessAsTheApp()
+    defer { folder.remove() }
+    service.queue.sync {
+      service.itemSources = [fixtureId: source]
+      for s in sessions { service.entries[s.id] = Service.Entry(session: s) }
+      // `sender` reads the installed snapshot, so it stays as the test sets it.
+      service.mac.snapshot.taken = .max
+    }
+    try body(service, source)
+  }
+}
+
+private func ask(
+  _ service: Service, _ op: String, _ args: [String: JSON], from origin: RequestOrigin = .mac,
+  caller: Caller = testProcessAsApp
+) -> Response {
+  service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: origin, caller: caller)
+}
+
+private func sessionIds(_ service: Service) -> [String] { service.queue.sync { service.entries.keys.sorted() } }
+
+private func startResult(_ response: Response) throws -> ItemStart {
+  try JSONCoding.convert(try #require(response.result, "\(response.error ?? "")"), to: ItemStart.self)
+}
+
+/// Each op that starts or acts, with arguments that the app's request gets past the caller check with. They claim
+/// the user, which no request field can.
+private let writes: [(op: String, args: [String: JSON])] = [
+  ("items-start", ["source": "fixture", "id": "SEC-12", "by": "you", "insideClaude": false]),
+  ("items-do", ["source": "fixture", "id": "SEC-12", "action": "snooze", "by": "you", "insideClaude": false]),
+  ("items-release", ["session": "w1", "by": "you", "insideClaude": false]),
+]
+
+// MARK: - Who may start or act
+
+@Suite struct ItemsServiceTests {
+  /// The control of every refusal below: the app's requests reach the source.
+  @Test func theAppsRequestsReachTheSource() throws {
+    try withItems(sessions: [worker("w1", item: "SEC-40")]) { service, source throws in
+      let start = ask(service, "items-start", writes[0].args)
+      let act = ask(service, "items-do", writes[1].args)
+      let release = ask(service, "items-release", writes[2].args)
+
+      #expect(try startResult(start).heldBy?.name == "Ana")
+      #expect(act.result == ["action": "snooze", "id": "SEC-12"], "\(act.error ?? "")")
+      #expect(release.error?.contains("holds no claim on an item") == true, "\(release.error ?? "ok")")
+      #expect(source.calls.detail == 1)
+      #expect(source.calls.perform == 1)
+      #expect(sessionIds(service) == ["w1"])
+    }
+  }
+
+  @Test(
+    arguments: [
+      Named("sbd's own code", Caller.inProcess), Named("a client whose pid sbd couldn't read", .client(pid: nil)),
+      Named("a terminal", .client(pid: Int(getpid()))),
+    ] as [Named<Caller>])
+  func aCallerThatIsNotTheAppReachesNoSource(_ caller: Named<Caller>) throws {
+    try withItems(sessions: [worker("w1")]) { service, source in
+      for (op, args) in writes {
+        let response = ask(service, op, args, caller: caller.value)
+
+        #expect(!response.ok, "\(op)")
+        #expect(response.error?.contains(appOnly) == true, "\(op): \(response.error ?? "ok")")
+      }
+
+      #expect(source.calls == CountingSource.Calls())
+      #expect(sessionIds(service) == ["w1"])
+    }
+  }
+
+  /// The test process is the app's code here too, so only its place below the pane refuses it.
+  @Test(arguments: [SessionKind.work, .manager, .chat, .operator], [Pane.claude, .shell])
+  func aCallerBelowASessionsPaneReachesNoSource(_ kind: SessionKind, _ pane: Pane) throws {
+    try withItems(sessions: [session("w1", kind)]) { service, source in
+      service.queue.sync {
+        service.mac.snapshot.panes[service.paneName("w1", pane)] = live(Int(getpid()))
+      }
+
+      for (op, args) in writes {
+        let response = ask(service, op, args)
+
+        #expect(!response.ok, "\(op)")
+        #expect(response.error?.contains(appOnly) == true, "\(op): \(response.error ?? "ok")")
+      }
+
+      #expect(source.calls == CountingSource.Calls())
+      #expect(sessionIds(service) == ["w1"])
+    }
+  }
+
+  @Test func aHostStartsAndActsOnNothing() throws {
+    try withItems(sessions: [worker("w1", host: "mini")]) { service, source in
+      let refresh: (op: String, args: [String: JSON]) = ("items-refresh", ["source": "fixture", "view": "open"])
+      for (op, args) in writes + [refresh] {
+        let bare = args.filter { $0.key != "by" && $0.key != "insideClaude" }
+        #expect(!ask(service, op, bare, from: mini, caller: .client(pid: nil)).ok, "\(op)")
+      }
+
+      #expect(source.calls == CountingSource.Calls())
+      #expect(sessionIds(service) == ["w1"])
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func thePhonePageStartsAndActsOnNothing(_ chosen: Bool) throws {
+    try withItems(sessions: [worker("w1")]) { service, source in
+      for (op, args) in writes {
+        #expect(!ask(service, op, args, caller: .web(device: "phone-1", chosen: chosen)).ok, "\(op)")
+      }
+
+      #expect(source.calls == CountingSource.Calls())
+      #expect(sessionIds(service) == ["w1"])
+    }
+  }
+
+  // MARK: The start's checks
+
+  /// Each detail has a holder, so a start that skipped the check would answer `heldBy` and not an error.
+  @Test(arguments: [
+    Named("another id", held("SEC-13")), Named("another case of the id", held("sec-12")),
+    Named("another source", held("SEC-12", source: "issues")), Named("a longer id", held("SEC-12 ")),
+  ])
+  func aDetailOfAnotherItemStartsNothing(_ other: Named<WorkItemDetail>) throws {
+    let answer = other.value
+    try withItems(CountingSource(items: [listed("SEC-12")]) { _ in answer }) { service, source in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+
+      #expect(!response.ok, "\(response.result?.text ?? "")")
+      #expect(source.calls.detail == 1)
+      #expect(sessionIds(service).isEmpty)
+    }
+  }
+
+  /// sbd refuses the key whatever its value is.
+  @Test(
+    arguments: [
+      ("host", "mini"), ("host", "local"), ("host", .null), ("takeover", true), ("takeover", false),
+      ("takeover", .null),
+    ] as [(String, JSON)])
+  func aStartWithAHostOrATakeoverIsRefusedBeforeTheDetail(_ key: String, _ value: JSON) throws {
+    try withItems { service, source in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12", key: value])
+
+      #expect(!response.ok, "\(response.result?.text ?? "")")
+      #expect(response.error?.contains(appOnly) == false)
+      if key == "host" {
+        #expect(
+          response.error?.contains("can't start an item's session on a host yet") == true, "\(response.error ?? "")")
+      }
+      #expect(source.calls.detail == 0)
+    }
+  }
+
+  @Test(arguments: ["--dangerously-skip-permissions", "--dangerously-skip-permissions=true"])
+  func aStartIsRefusedWhileClaudeArgsSkipPermissions(_ flag: String) throws {
+    try withItems(config: ["claudeArgs": ["--model", "opus", .string(flag)]]) { service, source in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+
+      #expect(!response.ok, "\(response.result?.text ?? "")")
+      #expect(response.error?.contains("--dangerously-skip-permissions") == true, "\(response.error ?? "")")
+      #expect(source.calls.detail == 0)
+    }
+  }
+
+  @Test(arguments: [("preset", "nope"), ("group", "nope")])
+  func aStartThatNamesAnUnknownPresetOrProjectIsRefusedBeforeTheDetail(_ key: String, _ value: String) throws {
+    try withItems { service, source in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12", key: .string(value)])
+
+      #expect(!response.ok, "\(response.result?.text ?? "")")
+      #expect(response.error?.contains("nope") == true, "\(response.error ?? "")")
+      #expect(source.calls.detail == 0)
+    }
+  }
+
+  @Test func anActionThatTheSourceDoesNotListIsRefused() throws {
+    try withItems { service, source in
+      let response = ask(service, "items-do", ["source": "fixture", "id": "SEC-12", "action": "delete"])
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("delete") == true, "\(response.error ?? "")")
+      #expect(source.calls.perform == 0)
+    }
+  }
+
+  // MARK: One session per item
+
+  @Test(arguments: [nil, "mini"] as [String?])
+  func aSessionOnTheItemRefusesAStart(_ host: String?) throws {
+    try withItems(sessions: [worker("wkey7", host: host, item: "SEC-12")]) { service, source in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+
+      #expect(!response.ok, "\(response.result?.text ?? "")")
+      #expect(response.error?.contains("wkey7") == true, "\(response.error ?? "")")
+      #expect(source.calls.detail == 0)
+    }
+  }
+
+  @Test(arguments: [
+    Named("another item", worker("w1", item: "SEC-13")), Named("another case of the id", worker("w1", item: "sec-12")),
+    Named("another source", worker("w1", item: "SEC-12", source: "issues")), Named("no item", worker("w1")),
+  ])
+  func aSessionOnAnythingElseLeavesTheItemFree(_ other: Named<Session>) throws {
+    try withItems(sessions: [other.value]) { service, source throws in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+
+      #expect(try startResult(response).heldBy?.name == "Ana")
+      #expect(source.calls.detail == 1)
+    }
+  }
+
+  @Test func sessionWorkingFindsTheSessionByTheExactSourceAndId() throws {
+    try withItems(sessions: [worker("w1", item: "SEC-12"), worker("w2")]) { service, _ in
+      service.queue.sync {
+        #expect(service.sessionWorking(onItem: "SEC-12", of: "fixture") == "w1")
+        #expect(service.sessionWorking(onItem: "sec-12", of: "fixture") == nil)
+        #expect(service.sessionWorking(onItem: "SEC-12", of: "issues") == nil)
+        #expect(service.sessionWorking(onItem: "SEC-1", of: "fixture") == nil)
+      }
+    }
+  }
+
+  /// The first start waits in `detail`, so the second arrives while the first holds the item.
+  @Test(.timeLimit(.minutes(1)))
+  func aSecondStartOfTheItemIsRefusedWhileTheFirstRuns() throws {
+    let entered = DispatchSemaphore(value: 0)
+    let gate = DispatchSemaphore(value: 0)
+    let source = CountingSource(items: [listed("SEC-12")]) { id in
+      entered.signal()
+      guard gate.wait(timeout: .now() + 30) == .success else { throw APIError("the gate stayed closed") }
+      return held(id)
+    }
+    try withItems(source) { service, source in
+      nonisolated(unsafe) let service = service
+      let first = OSAllocatedUnfairLock<Response?>(initialState: nil)
+      let done = DispatchSemaphore(value: 0)
+      Thread.detachNewThread {
+        let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+        first.withLock { $0 = response }
+        done.signal()
+      }
+      try #require(entered.wait(timeout: .now() + 20) == .success, "the first start never read the detail")
+
+      let second = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+      gate.signal()
+      try #require(done.wait(timeout: .now() + 20) == .success, "the first start never ended")
+
+      #expect(second.error?.contains("already in flight") == true, "\(second.error ?? "ok")")
+      #expect(source.calls.detail == 1)
+      #expect(try startResult(try #require(first.withLock { $0 })).heldBy?.name == "Ana")
+      gate.signal()
+      let third = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+      #expect(try startResult(third).heldBy?.name == "Ana")
+    }
+  }
+
+  @Test func aStartWhoseDetailFailsLeavesTheItemFree() throws {
+    let source = CountingSource(items: [listed("SEC-12")]) { _ in throw APIError("the tracker is down") }
+    try withItems(source) { service, source in
+      for _ in 0..<2 {
+        let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
+        #expect(response.error?.contains("the tracker is down") == true, "\(response.error ?? "ok")")
+      }
+
+      #expect(source.calls.detail == 2)
+    }
+  }
+
+  // MARK: `new` with an item
+
+  /// Only `items-start` sets a session's item, so `new` refuses the key from every caller and whatever its value is.
+  @Test(
+    arguments: [
+      Named("the app", (RequestOrigin.mac, testProcessAsApp)), Named("sbd", (.mac, Caller.inProcess)),
+      Named("a terminal", (.mac, .client(pid: Int(getpid())))), Named("a host", (mini, .client(pid: nil))),
+    ] as [Named<(RequestOrigin, Caller)>],
+    [["source": "fixture", "id": "SEC-12", "title": "Rotate the key"], .null, "SEC-12"] as [JSON])
+  func newWithAnItemIsRefused(_ sender: Named<(RequestOrigin, Caller)>, _ item: JSON) throws {
+    try withItems { service, _ in
+      let (origin, caller) = sender.value
+
+      let response = ask(service, "new", ["path": "/nonexistent/repo", "item": item], from: origin, caller: caller)
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("item") == true, "\(response.error ?? "")")
+      #expect(sessionIds(service).isEmpty)
+    }
+  }
+}
+
+// MARK: - Reads
+
+/// `items-sources`, `items`, `item`, and `items-refresh`.
+@Suite struct ItemsReadServiceTests {
+  private static let ids = ["SEC-1", "SEC-2", "SEC-3", "SEC-4"]
+
+  /// This Mac's `lmac7` works on SEC-1, mini's `mbox4` on SEC-2, and other's `obox9` on SEC-3. No session works on
+  /// SEC-4. The source claims a session for each item, which sbd must replace.
+  private func withWorkers(_ body: (Service) throws -> Void) throws {
+    let source = CountingSource(items: Self.ids.map { listed($0, session: "forged") }) { held($0, session: "forged") }
+    let sessions = [
+      worker("lmac7", item: "SEC-1"), worker("mbox4", host: "mini", item: "SEC-2"),
+      worker("obox9", host: "other", item: "SEC-3"),
+    ]
+    try withItems(source, sessions: sessions) { service, _ in try body(service) }
+  }
+
+  private func list(_ response: Response) throws -> WorkItemList {
+    try JSONCoding.convert(try #require(response.result, "\(response.error ?? "")"), to: WorkItemList.self)
+  }
+
+  @Test func thisMacSeesTheSessionOfEveryItem() throws {
+    try withWorkers { service throws in
+      let answer = ask(service, "items", ["source": "fixture", "view": "open"])
+
+      #expect(try list(answer).items.map(\.session) == ["lmac7", "mbox4", "obox9", nil])
+    }
+  }
+
+  /// The raw answer is checked too, so a session id in any other field also fails.
+  @Test func aHostSeesOnlyItsOwnSessionsInTheList() throws {
+    try withWorkers { service throws in
+      let answer = ask(
+        service, "items", ["source": "fixture", "view": "open"], from: mini, caller: .client(pid: nil))
+
+      #expect(try list(answer).items.map(\.session) == [nil, "mbox4", nil, nil])
+      let text = answer.result?.text ?? ""
+      #expect(!text.contains("lmac7") && !text.contains("obox9") && !text.contains("forged"), "\(text)")
+    }
+  }
+
+  @Test(arguments: [("SEC-1", nil), ("SEC-2", "mbox4"), ("SEC-3", nil), ("SEC-4", nil)] as [(String, String?)])
+  func aHostSeesOnlyItsOwnSessionOnAnItem(_ id: String, _ expected: String?) throws {
+    try withWorkers { service in
+      let answer = ask(
+        service, "item", ["source": "fixture", "id": .string(id)], from: mini, caller: .client(pid: nil))
+
+      let detail = try JSONCoding.convert(
+        try #require(answer.result, "\(answer.error ?? "")"), to: WorkItemDetail.self)
+      #expect(detail.item.id == id)
+      #expect(detail.item.session == expected)
+      let text = answer.result?.text ?? ""
+      #expect(!text.contains("lmac7") && !text.contains("obox9") && !text.contains("forged"), "\(text)")
+    }
+  }
+
+  @Test(arguments: [("SEC-1", "lmac7"), ("SEC-3", "obox9"), ("SEC-4", nil)] as [(String, String?)])
+  func thisMacSeesTheSessionOfAnItem(_ id: String, _ expected: String?) throws {
+    try withWorkers { service in
+      let answer = ask(service, "item", ["source": "fixture", "id": .string(id)])
+
+      let detail = try JSONCoding.convert(
+        try #require(answer.result, "\(answer.error ?? "")"), to: WorkItemDetail.self)
+      #expect(detail.item.session == expected)
+    }
+  }
+
+  @Test func aHostReadsTheSourcesAsThisMacDoes() throws {
+    try withItems { service, _ in
+      let fromHost = ask(service, "items-sources", [:], from: mini, caller: .client(pid: nil))
+      let fromMac = ask(service, "items-sources", [:])
+
+      #expect(fromHost.ok, "\(fromHost.error ?? "")")
+      #expect(fromHost.result == fromMac.result)
+      #expect(fromMac.result?.array?.map { $0["id"] } == ["fixture"])
+    }
+  }
+
+  /// Anyone on this Mac may read. A terminal and a session's pane are not the app.
+  @Test(arguments: ["items-sources", "items", "item", "items-refresh"])
+  func aTerminalMayRead(_ op: String) throws {
+    try withItems { service, _ in
+      let args: [String: [String: JSON]] = [
+        "items": ["source": "fixture", "view": "open"], "item": ["source": "fixture", "id": "SEC-12"],
+        "items-refresh": ["source": "fixture", "view": "open", "maxAgeSeconds": 0],
+      ]
+
+      let answer = ask(service, op, args[op] ?? [:], caller: .client(pid: Int(getpid())))
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+    }
+  }
+
+  @Test func anUnknownSourceIsAnErrorThatNamesIt() throws {
+    try withItems { service, _ in
+      for (op, args) in [
+        ("items", ["source": "nope", "view": "open"]), ("items-refresh", ["source": "nope", "view": "open"]),
+        ("item", ["source": "nope", "id": "SEC-12"]), ("items-start", ["source": "nope", "id": "SEC-12"]),
+        ("items-do", ["source": "nope", "id": "SEC-12", "action": "snooze"]),
+      ] as [(String, [String: JSON])] {
+        let answer = ask(service, op, args)
+
+        #expect(answer.error?.contains("nope") == true, "\(op): \(answer.error ?? "ok")")
+      }
+    }
+  }
+
+  @Test(arguments: ["items", "items-refresh"])
+  func anUnknownViewIsAnErrorThatNamesIt(_ op: String) throws {
+    try withItems { service, source in
+      let answer = ask(service, op, ["source": "fixture", "view": "nope"])
+
+      #expect(answer.error?.contains("nope") == true, "\(answer.error ?? "ok")")
+      #expect(source.calls.refreshAges.isEmpty)
+    }
+  }
+
+  @Test(arguments: ["items", "items-refresh"])
+  func withoutAViewTheFirstViewIsRead(_ op: String) throws {
+    try withItems { service, _ throws in
+      #expect(try list(ask(service, op, ["source": "fixture"])).view == "open")
+    }
+  }
+
+  // MARK: What a source returns
+
+  /// A source passes on its tracker's text, so sbd cleans it on every read.
+  @Test(arguments: ["items", "items-refresh", "item"])
+  func theTextOfASourceIsCleaned(_ op: String) throws {
+    var raw = listed("SEC-12")
+    raw.title = "Ro\u{1B}]0;owned\u{7}tate"
+    raw.url = "javascript:alert(1)"
+    raw.repo = "../ledger"
+    let detail = WorkItemDetail(item: raw, body: "one\u{0}two")
+    try withItems(CountingSource(items: [raw]) { _ in detail }) { service, _ in
+      let answer = ask(service, op, ["source": "fixture", "id": "SEC-12"])
+
+      let result = try #require(answer.result, "\(answer.error ?? "")")
+      let item = try #require(op == "item" ? result["item"] : result["items"]?.array?.first)
+      #expect(item["id"] == "SEC-12")
+      #expect(item["url"] == nil && item["repo"] == nil, "\(item.text)")
+      let title = try #require(item["title"]?.string)
+      #expect(title.hasSuffix("tate") && !title.unicodeScalars.contains { $0.value < 0x20 }, "\(title)")
+      if op == "item" { #expect(result["body"] == "onetwo", "\(result.text)") }
+    }
+  }
+
+  /// The last item is over the cap, so its view is one item larger than the list.
+  @Test(arguments: [0, 1])
+  func aListIsCutAtTheCapAndSaysSo(_ over: Int) throws {
+    let items = (0..<WorkItems.maxItems + over).map { listed("SEC-\($0)") }
+    try withItems(CountingSource(items: items) { held($0) }) { service, _ in
+      let list = try list(ask(service, "items", ["source": "fixture"]))
+
+      #expect(list.items.map(\.id) == items.prefix(WorkItems.maxItems).map(\.id))
+      #expect(list.truncated == (over > 0))
+      #expect(list.total == items.count)
+    }
+  }
+
+  /// Without the check, the other item would carry the session of the item that the request names.
+  @Test func aReadThatAnswersAnotherItemIsAnError() throws {
+    try withItems(CountingSource(items: []) { _ in held("SEC-13") }, sessions: [worker("w1", item: "SEC-12")]) {
+      service, _ in
+      let answer = ask(service, "item", ["source": "fixture", "id": "SEC-12"])
+
+      #expect(!answer.ok, "\(answer.result?.text ?? "")")
+    }
+  }
+
+  @Test func aListReadsNoDetailAndDoesNotRefresh() throws {
+    try withItems { service, source in
+      #expect(ask(service, "items", ["source": "fixture", "view": "open"]).ok)
+      #expect(ask(service, "items-sources", [:]).ok)
+
+      #expect(source.calls == CountingSource.Calls())
+    }
+  }
+
+  @Test func theRefreshPassesTheAgeInMilliseconds() throws {
+    try withItems { service, source in
+      let answer = ask(service, "items-refresh", ["source": "fixture", "view": "open", "maxAgeSeconds": 30])
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+      #expect(source.calls.refreshAges == [30_000])
+    }
+  }
+
+  /// A Double that Int64 can't hold stops the process when sbd converts it. The test passes when the call returns.
+  @Test(arguments: [1e17, -1e17, 1e300])
+  func aRefreshWithAnAgeFarFromZeroAnswers(_ seconds: Double) throws {
+    try withItems { service, _ in
+      let answer = ask(
+        service, "items-refresh", ["source": "fixture", "view": "open", "maxAgeSeconds": .number(seconds)])
+
+      #expect(answer.ok || answer.error != nil)
+    }
+  }
+}

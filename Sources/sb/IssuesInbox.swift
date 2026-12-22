@@ -43,10 +43,7 @@ private func issueSource(_ a: Args, _ words: [String]) {
   if a.values["--host"] != nil { die("sb issues source can't name a GitLab source yet") }
   // sb ignores a flag it doesn't know or doesn't read here, so one meant to name a GitLab source would act on the
   // GitHub source.
-  let unread = a.switches.subtracting(["--json"]).union(Set(a.allValues.keys).subtracting(["--label", "--person"]))
-  if let unknown = unread.sorted().first {
-    die("sb issues source doesn't take \(unknown)")
-  }
+  requireKnownFlags(a, "issues source", switches: ["--json"], values: ["--label", "--person"])
   var args = a.strings(["--label": "label", "--person": "person"])
   let result: JSON
   switch words.first {

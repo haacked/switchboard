@@ -60,3 +60,28 @@ The stub plays the hook payloads that `bin/test --claude` records in `Tests/Inte
 `spikes/phase0/` holds the Phase 0 tests that measured the Claude Code and GitHub behaviors this relies on.
 
 `SwitchboardCore/Deploys.swift` reads PostHog's deploy signals: the deploy comment on PostHog/posthog PRs, the PostHog/charts state files, and the charts deploy runs' sync jobs. `SwitchboardCore/DeployWaits.swift` turns them into a deploy wait's outcome, and `GitHubPoller+Deploys.swift` makes the REST calls.
+
+## Work items from a fixture
+
+A work item source lists tickets, issues, or findings from an outside tool, and every source answers the same requests (`Sources/SwitchboardService/WorkItemSource.swift`). The one source so far is `fixture`, which reads a JSON file, for tests and for work on the app. Name the file in `config.json` and restart sbd:
+
+```json
+{"extensions": {"fixture": "~/items.json"}}
+```
+
+```json
+{
+  "views": [{"id": "open", "title": "Open"}, {"id": "mine", "title": "Mine"}],
+  "actions": [{"id": "snooze", "title": "Snooze", "confirm": "Snooze this item?"}],
+  "items": [
+    {
+      "id": "SEC-12", "title": "Rotate the key", "url": "https://example.com/SEC-12", "repo": "acme/ledger",
+      "views": ["mine"], "body": "The key is 400 days old.", "fields": [{"label": "Team", "value": "Infra"}]
+    }
+  ]
+}
+```
+
+An item needs only an `id` and a `title`. An item without `views` is in every view, and a file without `views` has one view, `all`. An item with a `holder`, such as `{"name": "Ana", "isYou": false}`, can't start. `sb items` lists the sources, `sb items fixture --view mine` lists a view, `--refresh` reads the file again, and `sb items show fixture SEC-12` shows one item.
+
+sbd takes a start, an action, or a release only from the Switchboard app, so `sb items start` from a terminal is refused. A start makes a worktree on `<branchPrefix><source>-<id>-<title>` and a session in manual mode, and puts the item's id, URL, title, and body inside tags that its first prompt marks as data. One session at a time works on an item. sbd refuses a start under a Codex account, or with `--dangerously-skip-permissions` in `claudeArgs`, because the session would not stay in manual mode.
