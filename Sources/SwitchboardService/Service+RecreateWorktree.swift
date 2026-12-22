@@ -3,22 +3,36 @@ import SwitchboardCore
 
 /// `resume` of a session whose worktree folder is gone.
 extension Service {
-  /// Recreates the worktree of the stopped session that a `resume` names, when sbd made the worktree and its folder is
-  /// gone. The new folder has the path of the old one, and the branch that the old one had checked out, at that
-  /// branch's tip. It never creates a branch and never takes one from a remote, because a remote's branch can lack
-  /// commits that the session made.
-  ///
-  /// It returns why it can't recreate the worktree, and nil when it did or when the request needs no worktree. It
-  /// throws an error that a retry can pass, such as `GitUnanswered`. It runs off the state queue.
-  func recreateWorktree(for request: Request, origin: RequestOrigin) throws -> FolderGone? {
+  /// Runs a `resume` request, and first recreates the worktree of the session that it names when `beginRecreate` says
+  /// that the request needs one. It runs off the state queue.
+  func resume(_ request: Request, origin: RequestOrigin) throws -> JSON {
     guard let (session, lastBranch, refusal) = try queue.sync(execute: { try beginRecreate(request, origin: origin) })
-    else { return nil }
-    defer {
-      queue.sync {
-        recreating.remove(session.id)
-        starting.remove(session.id)
-      }
+    else { return try prepared(request, origin: origin) { try resumeRequest(request.args, origin: origin, gone: nil) } }
+    var held = true
+    defer { if held { queue.sync { endRecreate(session.id) } } }
+    let gone = try recreateWorktree(session, lastBranch: lastBranch, refusal: refusal)
+    return try prepared(request, origin: origin) {
+      // The hold ends in the block that starts claude. Otherwise a tick could start claude first for a due wait or a
+      // queued message, and this resume would fail with "already running".
+      endRecreate(session.id)
+      held = false
+      return try resumeRequest(request.args, origin: origin, gone: gone)
     }
+  }
+
+  /// Ends the hold that `beginRecreate` took. It runs on the state queue.
+  private func endRecreate(_ id: String) {
+    recreating.remove(id)
+    starting.remove(id)
+  }
+
+  /// Recreates the worktree of a stopped session, whose folder is gone. The new folder has the path of the old one,
+  /// and the branch that the old one had checked out, at that branch's tip. It never creates a branch and never takes
+  /// one from a remote, because a remote's branch can lack commits that the session made.
+  ///
+  /// It returns why it can't recreate the worktree, such as `refusal`, and nil when it did. It throws an error that a
+  /// retry can pass, such as `GitUnanswered`. It runs off the state queue.
+  private func recreateWorktree(_ session: Session, lastBranch: String?, refusal: String?) throws -> FolderGone? {
     do {
       if let refusal { throw APIError(refusal) }
       let made = try addWorktree(session, lastBranch: lastBranch)
@@ -52,13 +66,12 @@ extension Service {
     _ request: Request, origin: RequestOrigin
   ) throws -> (session: Session, lastBranch: String?, refusal: String?)? {
     // A request that `resumeRequest` refuses must not leave a worktree behind.
-    guard (try? requireOnHost(request, origin: origin)) != nil,
-      request.args["message"] == nil || request.args["prompt"] == nil,
-      case .session(let id)? = try? pauseTarget(request.args), let e = entries[id],
+    // A host can name only its own sessions, and sbd recreates only this Mac's worktrees.
+    guard case .mac = origin,
+      case .session(let id)? = (try? resumeArguments(request.args))?.target, let e = entries[id],
       canRecreateWorktree(e), beingDeletedRefusal(id) == nil, e.session.reclaim == nil,
       reclaimedFolderRefusal(e.session) == nil, (try? mac.folderGone(e.session.cwd)) == true
     else { return nil }
-    if case .remote = origin, e.session.pause != nil { return nil }
     if let refusal = busyRefusal(id) { throw refusal }
     let refusal =
       claudeState(id) == .stopped
@@ -108,13 +121,16 @@ extension Service {
     // which the check above refused.
     let added = try runGit(
       repo, ["worktree", "add"] + (old == nil ? [] : ["-f"]) + [cwd, branch], at: mac, limit: .unlimited)
-    guard mac.machine.isFolder(cwd) else { throw APIError("git worktree add: \(added.problem)") }
+    // git exits 128 when something else made the folder first, and that folder isn't sbd's to use or remove. A failed
+    // `post-checkout` hook gives git its own status and leaves the new folder.
+    guard added.status != 128, mac.machine.isFolder(cwd) else {
+      throw APIError("git worktree add: \(added.problem)")
+    }
     let head = try worktreeEntry(repo, holding: cwd, at: mac)
     guard head?.branch == branch, head?.head == commit else {
       _ = try? gitOutput(repo, ["worktree", "remove", "--force", cwd], at: mac, limit: .unlimited)
       throw APIError("\(branch) changed while git checked it out. Resume again.")
     }
-    // git removes the folder when the checkout fails, so only a `post-checkout` hook can fail and leave it.
     if added.status != 0 { logLine("git worktree add for \(session.id) made \(cwd), then failed: \(added.problem)") }
     return (branch, commit)
   }
@@ -123,11 +139,14 @@ extension Service {
   /// worktree in a rebase or a bisect as detached.
   private func uses(_ entry: WorktreeEntry, _ branch: String) throws -> Bool {
     if entry.branch == branch { return true }
-    guard entry.branch == nil, mac.machine.isFolder(entry.path) else { return false }
+    // Neither a rebase nor a bisect can continue in a folder that lost its `.git`, and git can't read that folder.
+    guard entry.branch == nil, mac.machine.exists("\(entry.path)/.git") else { return false }
     let admin = try gitOutput(entry.path, ["rev-parse", "--absolute-git-dir"], at: mac)
-    return ["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"].contains { file in
-      let held = try? String(contentsOfFile: "\(admin)/\(file)", encoding: .utf8)
-      return ["refs/heads/\(branch)", branch].contains(held?.trimmingCharacters(in: .whitespacesAndNewlines))
+    // `rebase --update-refs` also moves each branch that `update-refs` lists.
+    let files = ["rebase-merge/head-name", "rebase-merge/update-refs", "rebase-apply/head-name", "BISECT_START"]
+    return files.contains { file in
+      let lines = (try? String(contentsOfFile: "\(admin)/\(file)", encoding: .utf8))?.split(separator: "\n") ?? []
+      return lines.contains { $0 == "refs/heads/\(branch)" || $0 == branch }
     }
   }
 
@@ -159,8 +178,19 @@ extension Service {
     "`" + (["git", "-C", repo] + args).map(shellWord).joined(separator: " ") + "`"
   }
 
-  /// The refusal while `recreateWorktree` checks out the session's folder, or nil. It runs on the state queue.
+  /// The refusal while `resume` recreates the session's folder, or nil. Two sessions can share a folder, so
+  /// it covers each session in the folder. It runs on the state queue.
   func recreatingRefusal(_ id: String) -> APIError? {
-    recreating.contains(id) ? APIError("sbd is recreating the worktree of \(mention(id))") : nil
+    guard let session = entries[id]?.session, session.host == nil else { return nil }
+    return recreatingRefusal(folder: session.cwd)
+  }
+
+  /// The refusal for a folder on this Mac that `resume` is recreating, or a folder inside it, or nil. It runs on the
+  /// state queue.
+  func recreatingRefusal(folder: String) -> APIError? {
+    let holder = recreating.first { id in
+      entries[id].map { Self.folder(folder, isAtOrInside: $0.session.cwd) } == true
+    }
+    return holder.map { APIError("sbd is recreating the worktree of \(mention($0))") }
   }
 }

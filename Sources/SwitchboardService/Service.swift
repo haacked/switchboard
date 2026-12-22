@@ -278,8 +278,9 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
-  /// The sessions whose worktree `resume` is recreating. `requireFolder` refuses them, so nothing starts in a folder
-  /// that git still fills. They are in `starting` too, so no removal takes the folder.
+  /// The sessions whose worktree `resume` is recreating. `requireFolder` and `prepareFolder`'s callers refuse their
+  /// folders, so no other session starts in one before the resume starts claude. They are in `starting` too, so no
+  /// removal takes the folder.
   var recreating: Set<String> = []
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
@@ -739,9 +740,7 @@ public final class Service {
         })
     case "resume":
       // Recreating a worktree checks out a whole repo, so it runs before the state queue block.
-      let gone = try recreateWorktree(for: request, origin: origin)
-      return try .success(
-        prepared(request, origin: origin) { try resumeRequest(request.args, origin: origin, gone: gone) })
+      return try .success(resume(request, origin: origin))
     case "pause":
       // A Slack condition's read can take minutes, so it runs before the state queue block.
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
@@ -1662,7 +1661,9 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
-      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
+      if let refusal = self.queue.sync(execute: {
+        self.reclaimedFolderRefusal(folder: cwd, site: nil) ?? self.recreatingRefusal(folder: cwd)
+      }) {
         return refusal.description
       }
       guard let codexFolder, let codexProject else { return nil }

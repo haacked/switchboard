@@ -392,17 +392,23 @@ extension Service {
     entries[id]?.pending.insert(QueuedMessage(text: text, sent: sent), at: 0)
   }
 
+  /// What a `resume` request asks for. It throws for a request that sbd refuses whatever the session's state is. It
+  /// runs on the state queue.
+  func resumeArguments(_ args: JSON) throws -> (target: PauseTarget, text: String?, by: Author, from: String?) {
+    let target = try pauseTarget(args)
+    let message = args["message"]?.string
+    let prompt = args["prompt"]?.string
+    if message != nil && prompt != nil { throw APIError("resume takes a message or a prompt, not both") }
+    let (by, from) = try asker(args)
+    return (target, (message ?? prompt).flatMap(nonBlank), by, from)
+  }
+
   /// Resumes the session or each paused session of the group that the request names, with the request's
   /// message, else each pause's own. A session that isn't paused launches with the message as its prompt, or
   /// queues the message behind the messages that already wait. A group skips a session that isn't paused. `gone` says
   /// why `recreateWorktree` couldn't put the named session's folder back.
   func resumeRequest(_ args: JSON, origin: RequestOrigin, gone: FolderGone?) throws -> JSON {
-    let target = try pauseTarget(args)
-    let message = args["message"]?.string
-    let prompt = args["prompt"]?.string
-    if message != nil && prompt != nil { throw APIError("resume takes a message or a prompt, not both") }
-    let text = (message ?? prompt).flatMap(nonBlank)
-    let (by, from) = try asker(args)
+    let (target, text, by, from) = try resumeArguments(args)
     let resumeOne = { (id: String) in
       let other = from == id ? nil : from
       try self.unpause(

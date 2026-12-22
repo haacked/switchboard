@@ -145,7 +145,7 @@ extension Service {
   /// folder. For a session on a host, it throws `HostUnread` unless the host answered the check, so a folder
   /// is reported gone only when the host said so. It throws `FolderGone` only when the site confirms that the
   /// folder does not exist. A folder that the site can't read throws an error that a later retry can pass, and so does
-  /// a folder that git still fills.
+  /// a folder whose worktree `resume` is recreating.
   func requireFolder(_ session: Session) throws {
     try refuseNotStarted(session)
     if let refusal = recreatingRefusal(session.id) { throw refusal }

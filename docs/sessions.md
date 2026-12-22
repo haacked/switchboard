@@ -34,13 +34,14 @@ When a session's PR merges and its worktree has no uncommitted file, the poller 
 
 ## Resuming after a worktree is gone
 
-When you resume a session on this Mac whose worktree folder was deleted, with **Resume** in the app or `sb resume <session>`, sbd recreates the worktree that it made for the session at the same path, on the branch that the folder last had checked out, and then resumes the conversation there. The folder gets that branch's current commit. Uncommitted changes and ignored files, such as `node_modules`, don't come back. A message, opening the session, a wait that comes due, and resuming a whole project don't recreate a worktree; their error names the `sb resume` command that does.
+When you resume a session on this Mac whose worktree folder was deleted, with **Resume** in the app or `sb resume <session>`, sbd recreates the worktree that it made for the session at the same path, on the branch that the folder last had checked out, and then resumes the conversation there. When git no longer has a record of the worktree, as after `git worktree prune`, sbd uses the branch that it last read from the folder, or else the one the session started on. The folder gets that branch's current commit. Uncommitted changes and ignored files, such as `node_modules`, don't come back. A message, opening the session, a wait that comes due, and resuming a whole project don't recreate a worktree; their error names the `sb resume` command that does.
 
-sbd never picks another branch or commit for you. It refuses, says what is missing, and leaves the repository as it was when:
+When sbd can't use that branch, it doesn't try another one. It refuses, says what is missing, and leaves the repository as it was when:
 
-- the repository itself is gone. sbd doesn't use another clone, even one that has a branch of the same name.
-- the branch is no longer in the repository. When a remote had it at the last fetch, the error gives the `git branch` command that takes the remote's copy, because that copy can lack commits that were never pushed.
+- the repository itself is gone, and sbd doesn't know exactly one other checkout that still lists the worktree, such as the same repository at a new path. A clone that only has a branch of the same name doesn't count.
+- the branch is no longer in the repository. When a remote had it at the last fetch, the error gives the `git branch` command that takes the remote's copy. sbd doesn't run it for you, because that copy can lack commits that were never pushed.
 - another worktree has the branch checked out or is rebasing or bisecting it, the folder had no branch checked out, or git keeps the worktree locked.
+- claude still runs in the deleted folder. Stop it with `sb stop <session>` and resume again.
 
 A worktree that `sb cleanup` removed after its PR merged stays removed, and so does a folder that sbd didn't make.
 
