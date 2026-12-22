@@ -524,7 +524,9 @@ extension Service {
       if let check { s.gate?.last = check }
     }
     save(&ran)
-    logFailure("can't save the run of schedule \(schedule.id) of \(id)") { try changeSchedule(id, schedule.id, save) }
+    logFailure("can't save the run of schedule \(schedule.id) of \(id)") {
+      try changeSchedule(id, schedule.id, keepUnsaved: true, save)
+    }
     var data: [String: JSON] = ["outcome": .string(run.outcome.rawValue), "skipped": .number(Double(run.skipped))]
     data["schedule"] = try? JSON(encoding: ran)
     if let error = run.error { data["error"] = .string(error) }
@@ -541,9 +543,11 @@ extension Service {
     return try JSON(encoding: schedule)
   }
 
-  /// Changes one schedule of the session and saves the session's row.
-  func changeSchedule(_ id: String, _ scheduleId: String, _ change: (inout Schedule) -> Void) throws {
-    try update(id) { $0.changeSchedule(scheduleId, change) }
+  /// Changes one schedule of the session and saves the session's row. `keepUnsaved` is `update`'s.
+  func changeSchedule(
+    _ id: String, _ scheduleId: String, keepUnsaved: Bool = false, _ change: (inout Schedule) -> Void
+  ) throws {
+    try update(id, keepUnsaved: keepUnsaved) { $0.changeSchedule(scheduleId, change) }
   }
 
   private func scheduleRow(_ id: String, _ schedule: Schedule) -> ScheduleRow {

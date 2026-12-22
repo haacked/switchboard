@@ -155,3 +155,25 @@ func onLargeStack<T: Sendable>(_ body: @escaping () throws -> T) throws -> T {
   nonisolated(unsafe) let body = body
   return try LargeStackThread.run { Result(catching: body) }.get()
 }
+
+/// Runs `sql` on the database of the home.
+func changeSchema(_ home: Home, _ sql: String) throws {
+  let r = try runCommand("/usr/bin/sqlite3", ["-cmd", ".timeout 5000", home.database, sql])
+  try #require(r.status == 0, "sqlite3 failed: \(r.stderr)")
+}
+
+/// What the error of a save that `refuseSessionSaves` refused contains.
+let refusedSave = "save refused by the test"
+
+/// Makes the store refuse each save of a session for which the SQL `condition` holds, and keep every other write. The
+/// condition reads the new row as `NEW`.
+func refuseSessionSaves(_ home: Home, when condition: String = "1") throws {
+  // `Store.save` writes with INSERT OR REPLACE.
+  try changeSchema(
+    home,
+    "CREATE TRIGGER refuse_session BEFORE INSERT ON sessions WHEN \(condition) "
+      + "BEGIN SELECT RAISE(ABORT, '\(refusedSave)'); END;")
+}
+
+/// Ends what `refuseSessionSaves` started.
+func allowSessionSaves(_ home: Home) throws { try changeSchema(home, "DROP TRIGGER refuse_session;") }
