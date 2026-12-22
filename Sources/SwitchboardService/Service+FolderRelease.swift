@@ -232,7 +232,7 @@ extension Service {
       waitAtGate("hold-sweep")
       guard let session = queue.sync(execute: { entries[id]?.session }), session.host == nil else { return }
       // An older snapshot can lack a job that started below a pane since, and the sweep would stop that job.
-      guard let snapshot = buildSnapshot(), !snapshot.processes.all.isEmpty else {
+      guard let snapshot = buildSnapshot() else {
         return logLine("kept the leftover processes of \(id): sbd can't read the panes and their processes")
       }
       let staysDone = { [self] in
@@ -241,8 +241,9 @@ extension Service {
       }
       let stop: PaneStop? = queue.sync {
         install(snapshot)
-        guard staysDone() else { return nil }
-        let kept = processes(of: id).descendants(of: livePanePids(id) + [Int(getpid())])
+        let table = processes(of: id)
+        guard staysDone(), !table.all.isEmpty else { return nil }
+        let kept = table.descendants(of: livePanePids(id) + [Int(getpid())])
         return PaneStop(claudePid: nil, processes: [:], spared: paneAncestry().union(kept), caller: ancestry)
       }
       guard let stop else { return }
