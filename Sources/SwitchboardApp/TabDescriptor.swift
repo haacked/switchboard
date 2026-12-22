@@ -4,7 +4,7 @@ struct TabDescriptor: Identifiable, Equatable {
   let view: MainView
   let title: String
   let symbol: String
-  /// The menu shortcut that shows the view. `strip` sets it. It is nil for a view that has none.
+  /// The menu shortcut that shows the view. `withShortcuts` sets it. It is nil for a view that has none.
   private(set) var shortcut: AppShortcut?
 
   var id: MainView { view }
@@ -30,7 +30,7 @@ struct TabDescriptor: Identifiable, Equatable {
   var menuTitle: String { "Show \(title)" }
 
   /// `tabs` with their shortcuts, which go by position. A tab past the last number key has none.
-  static func strip(_ tabs: [TabDescriptor]) -> [TabDescriptor] {
+  static func withShortcuts(_ tabs: [TabDescriptor]) -> [TabDescriptor] {
     tabs.enumerated().map { i, tab in
       var tab = tab
       tab.shortcut = AppShortcut.viewPositions.contains(i + 1) ? .showView(i + 1) : nil

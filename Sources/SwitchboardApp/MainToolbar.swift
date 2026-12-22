@@ -60,7 +60,7 @@ private struct AccountItems: ToolbarContent {
 }
 
 /// Inbox, Board, Issues, Loops, and Self-driving while it shows. No segment is selected while a session shows.
-private struct ViewPicker: View {
+struct ViewPicker: View {
   @EnvironmentObject var model: BoardModel
 
   /// The picker's tooltip, which names each tab that it offers with its shortcut.

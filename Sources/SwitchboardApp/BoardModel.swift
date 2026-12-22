@@ -896,7 +896,7 @@ final class BoardModel: ObservableObject {
   /// sbd's last `selfdriving` answer shows it.
   var tabs: [TabDescriptor] {
     let showsSelfDriving = selfDrivingList?.shown == true
-    return TabDescriptor.strip(
+    return TabDescriptor.withShortcuts(
       MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }.map { TabDescriptor($0) })
   }
 

@@ -13,7 +13,7 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
 
 @Suite struct TabDescriptorTests {
   @Test func aHiddenMiddleTabLeavesNoGapInTheNumbers() {
-    let tabs = TabDescriptor.strip([.inbox, .issues, .loops].map { TabDescriptor($0) })
+    let tabs = TabDescriptor.withShortcuts([.inbox, .issues, .loops].map { TabDescriptor($0) })
 
     #expect(tabs.map(\.view) == [.inbox, .issues, .loops])
     #expect(tabs.map(\.shortcut) == numbered(3))
@@ -21,14 +21,14 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
   }
 
   @Test func aTabAfterTheNinthHasNoShortcut() {
-    let tabs = TabDescriptor.strip((1...10).map { TabDescriptor(.source("s\($0)")) })
+    let tabs = TabDescriptor.withShortcuts((1...10).map { TabDescriptor(.source("s\($0)")) })
 
     #expect(tabs.map(\.shortcut) == numbered(9) + [nil])
   }
 
   /// The source's own title and symbol name its tab, not its id.
   @Test func aSourceTabShowsTheNamesItWasGiven() {
-    let tabs = TabDescriptor.strip([
+    let tabs = TabDescriptor.withShortcuts([
       TabDescriptor(.inbox), TabDescriptor(linear, title: "Linear issues", symbol: "bolt"),
     ])
 
@@ -75,6 +75,22 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
     let model = showsSelfDriving ? selfDrivingModel() : offlineModel()
 
     #expect(model.tabs.map(\.shortcut) == numbered(showsSelfDriving ? 5 : 4))
+  }
+
+  @Test(arguments: [false, true])
+  func theOverlayListsNoNumberKeyPastTheLastTab(_ showsSelfDriving: Bool) {
+    let model = showsSelfDriving ? selfDrivingModel() : offlineModel()
+    let positions = AppShortcut.viewPositions.map(AppShortcut.showView)
+
+    let listed = AppShortcut.available(in: model.tabs).filter { positions.contains($0) }
+
+    #expect(listed == (1...(showsSelfDriving ? 5 : 4)).map(AppShortcut.showView))
+  }
+
+  @Test func thePickersTooltipNamesEachTabWithItsKey() {
+    #expect(
+      ViewPicker.help(TabDescriptor.builtIn)
+        == "Show the Inbox (⌘1), the Board (⌘2), Issues (⌘3), Loops (⌘4), or Self-driving (⌘5)")
   }
 
   @Test func aHiddenSelfDrivingPlaceKeepsItsTitle() {

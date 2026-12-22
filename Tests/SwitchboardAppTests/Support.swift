@@ -557,7 +557,7 @@ final class FakeSelfDrivingSbd: Sendable {
 
 extension TabDescriptor {
   /// The strip while every built-in view shows.
-  static let builtIn = strip(MainView.allCases.map { TabDescriptor($0) })
+  static let builtIn = withShortcuts(MainView.allCases.map { TabDescriptor($0) })
 }
 
 /// The lookups for `TabDescriptor.builtIn`. The app passes its model's tabs instead.
