@@ -162,6 +162,14 @@ private struct Bench {
     return host.panePid("exited") == nil
   }
 
+  /// Starts a program that keeps running when it loses its terminal, and returns the terminal's path.
+  func createPaneThatOutlivesItsTerminal() throws -> String {
+    try host.create("a", cwd: "/tmp", env: [:], command: "trap '' HUP; exec sleep 60")
+    let read = { try host.run(["display-message", "-p", "-t", "=a:", $0]).trimmingCharacters(in: .newlines) }
+    try #require(waitUntil(seconds: 10) { (try? read("#{pane_current_command}")) == "sleep" })
+    return try read("#{pane_tty}")
+  }
+
   func createExitedPane(env: [String: String] = [:], deadMessage: String? = "stopped") throws {
     try host.create("a", cwd: "/tmp", env: env, command: "true", deadMessage: deadMessage)
     try #require(waitUntil(seconds: 10) { host.isDead("a") == true })
@@ -480,27 +488,22 @@ struct RefusedTerminalTests {
     #expect(panes.split(separator: "\n").contains("\(broken) 0"), "\(panes)")
   }
 
-  /// tmux 3.8 prints no pid for a pane whose program closed its terminal and still runs, as it does for a broken one.
-  @Test func respawnLeavesARunningProgramThatClosesItsTerminal() throws {
+  /// tmux 3.8 prints no pid for a pane whose program lost its terminal and still runs, as it does for a broken one.
+  /// The test revokes the terminal, because on macOS 26 tmux doesn't see a program close its own.
+  @Test func respawnLeavesARunningProgramThatLosesItsTerminal() throws {
     let bench = try Bench(ForkError.refused[0])
     defer { bench.stop() }
     let host = bench.host
-    try """
-    trap 'touch \(bench.dir)/closed; exec sleep 60 <&- >&- 2>&-' USR1
-    while :; do sleep 0.1; done
-
-    """.write(toFile: "\(bench.dir)/closer.sh", atomically: true, encoding: .utf8)
-    try host.create("a", cwd: "/tmp", env: [:], command: "exec /bin/zsh -f \(bench.dir)/closer.sh")
+    let terminal = try bench.createPaneThatOutlivesItsTerminal()
     let pid = try #require(try bench.pane()).pid
     let id = try bench.paneId()
     let hidesPid = try bench.printsNoPidWithoutATerminal()
-    var closed = false
+    var revoked = false
     var hidden = false
     var dead: Bool?
     bench.machine.after = { ran in
       guard ran.contains("respawn-pane") else { return }
-      kill(pid_t(pid), SIGUSR1)
-      closed = waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(bench.dir)/closed") }
+      revoked = revoke(terminal) == 0
       if hidesPid { hidden = waitUntil(seconds: 10) { host.panePid("a") == nil } }
       dead = host.isDead("a")
     }
@@ -508,7 +511,7 @@ struct RefusedTerminalTests {
     let error = #expect(throws: APIError.self) { try host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") }
 
     #expect(error?.description.hasSuffix("still active") == true, "\(String(describing: error))")
-    #expect(closed)
+    #expect(revoked)
     #expect(hidden == hidesPid)
     #expect(dead == false)
     #expect(bench.machine.seen.last?.contains("respawn-pane") == true, "\(bench.machine.seen)")
@@ -518,17 +521,18 @@ struct RefusedTerminalTests {
     try bench.expectServerSurvived()
   }
 
-  /// tmux runs `respawn-pane` on a pane whose program closed its terminal, though it reports the pane as running.
+  /// tmux runs `respawn-pane` on a pane whose program lost its terminal, though it reports the pane as running.
   @Test(arguments: [(ForkError.refused[0], 1), (ForkError.other, 0)])
   private func respawnOfAPaneWithoutATerminalLeavesNoBrokenPane(_ failure: ForkError, panes: Int) throws {
     let bench = try Bench(failure)
     defer { bench.stop() }
     let host = bench.host
-    try host.create("a", cwd: "/tmp", env: [:], command: "exec sleep 60 <&- >&- 2>&-")
+    let terminal = try bench.createPaneThatOutlivesItsTerminal()
     let id = try bench.paneId()
     try bench.refuse(1)
+    try #require(revoke(terminal) == 0)
 
-    // tmux refuses with "still active", and opens no terminal, until it sees that the program closed its own.
+    // tmux refuses with "still active", and opens no terminal, until it sees that the pane lost its own.
     #expect(
       waitUntil(seconds: 10) {
         do { try host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") } catch {
