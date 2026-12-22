@@ -54,6 +54,15 @@ import Testing
     #expect(model.presentingSheet)
   }
 
+  @Test func theOpenPauseUntilReplySheetCountsAsASheet() {
+    let model = offlineModel()
+    #expect(!model.presentingSheet)
+    model.openPauseUntilReply("s1")
+    #expect(model.presentingSheet)
+    model.pausingUntilReply = nil
+    #expect(!model.presentingSheet)
+  }
+
   @Test func theOpenNotesSheetCountsAsASheet() {
     let model = offlineModel()
     #expect(!model.presentingSheet)

@@ -514,7 +514,7 @@ struct OtherAnswer: View {
   var focus: FocusState<DecisionFocus?>.Binding
 
   var body: some View {
-    let trimmed = ReplyOption.trimmed(draft.text)
+    let trimmed = draft.text.trimmed
     OptionCardChrome(ticked: answered != nil, interactive: false) {
       VStack(alignment: .leading, spacing: 8) {
         OptionCardLabel(mark: .none, title: "Other answer", note: answered.map { "Your answer: \($0)" })
@@ -544,7 +544,7 @@ struct OtherAnswer: View {
 
   /// Sends the trimmed text as the decision's answer, as a reply option sends its text.
   static func submit(_ text: Binding<String>, session: String, ref: String, decision: Int, to model: BoardModel) {
-    ReplyOption.submit(text) { model.answerDecision(session, ref: ref, number: decision, .text($0), answered: $1) }
+    TextOption.submit(text) { model.answerDecision(session, ref: ref, number: decision, .text($0), answered: $1) }
   }
 }
 
