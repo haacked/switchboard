@@ -95,12 +95,15 @@ public struct NewSession: Codable, Sendable {
   /// The issue that the session works on, as `sb issue` reads it. It links the session to an issue in another
   /// repo, or one that the branch name doesn't number.
   public var issue: IssueRef?
+  /// The work item that the session works on. Only `items-start` sets it, and sbd refuses a `new` request that names
+  /// one, because `items-start` checks who asks and that no other session works on the item.
+  public var item: WorkItemRef?
 
   public init(
     path: String, branch: String? = nil, base: String? = nil, name: String? = nil, worktree: Bool? = nil,
     prompt: String? = nil, model: String? = nil, parent: String? = nil, account: String? = nil, group: String? = nil,
     autoMode: Bool? = nil, planMode: Bool? = nil, manualMode: Bool? = nil, host: String? = nil,
-    issue: IssueRef? = nil
+    issue: IssueRef? = nil, item: WorkItemRef? = nil
   ) {
     self.path = path
     self.branch = branch
@@ -117,6 +120,7 @@ public struct NewSession: Codable, Sendable {
     self.manualMode = manualMode
     self.host = host
     self.issue = issue
+    self.item = item
   }
 }
 

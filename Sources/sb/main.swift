@@ -655,6 +655,19 @@ let usage = """
                                   the cached issues first, else GitHub. #N needs
                                   --repo
 
+  Work items, from the sources that config.json's extensions sets up:
+    items                         list the sources and their views
+    items <source> [--view V] [--refresh]
+                                  list a view's items. --refresh reads them again
+    items show <source> <item>    show one item: its fields, holder, and body
+    items start <source> <item> [--preset P] [--project <project>] [--path FOLDER]
+                                  start a session on the item in a worktree, in
+                                  manual mode. sbd takes start, do, and release
+                                  only from the Switchboard app
+    items do <source> <item> <action>
+                                  run one of the source's actions on the item
+    items release <session>       release the session's claim on its item
+
   Self-driving, PostHog's self-driving inbox reports for your reviewers:
     self-driving                  list the cached reports by priority, then age
     self-driving show <id>        read one report from PostHog: its state and
@@ -836,7 +849,7 @@ struct Args {
       "--set", "--description", "--artifact", "--kind", "--version", "--limit", "--org", "--next",
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
-      "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again",
+      "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -1583,6 +1596,8 @@ case "issues":
   issues(a)
 case "self-driving":
   selfDriving(a)
+case "items":
+  items(a)
 case "argocd":
   argoCD(a)
 case "ref":
