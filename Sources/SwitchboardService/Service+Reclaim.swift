@@ -492,35 +492,36 @@ extension Service {
   }
 
   /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
-  /// folder. The paths match as text, or with their symlinks resolved on this Mac. A folder that is gone still
-  /// matches, because `resolved` resolves the part of its path that exists. The resolved paths match in any letter case,
-  /// because sbd can't read the case of a folder that is gone, and a Mac's volume usually ignores it.
+  /// folder. The paths match as text, or with their symlinks resolved on this Mac. Names that are gone match in any
+  /// letter case, because sbd can't read how the volume spells them.
   static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
     if path(folder, isAtOrInside: root) { return true }
-    return path(resolved(folder).lowercased(), isAtOrInside: resolved(root).lowercased())
+    let (folder, root) = (resolved(folder), resolved(root))
+    guard !root.gone.isEmpty else { return path(folder.real, isAtOrInside: root.real) }
+    // A folder inside one that is gone has the same deepest folder that exists.
+    return folder.real == root.real && folder.gone.count >= root.gone.count
+      && zip(folder.gone, root.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
   }
 
-  /// The absolute path with every symlink resolved in the part of it that exists on this Mac. A symlink whose target
-  /// is gone counts as the target's path.
-  private static func resolved(_ path: String) -> String {
-    guard path.hasPrefix("/") else { return path }
+  /// The deepest folder of the path that exists on this Mac, with every symlink resolved, and the names below it that
+  /// are gone. A symlink whose target is gone counts as the target's path.
+  private static func resolved(_ path: String) -> (real: String, gone: [String]) {
+    guard path.hasPrefix("/") else { return (path, []) }
     var rest = path
     var gone: [String] = []
     var links = 0
     while true {
-      if let real = realPath(rest) {
-        // The part that is gone holds no symlink, so `.` and `..` in it collapse as text.
-        return (gone.reduce(real) { ($0 as NSString).appendingPathComponent($1) } as NSString).standardizingPath
-      }
-      guard rest != "/" else { return path }
+      if let real = realPath(rest) { return (real, gone) }
+      guard rest != "/" else { return (path, []) }
       let parent = (rest as NSString).deletingLastPathComponent
       // The kernel follows at most 32 symlinks in one path.
       if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: rest) {
         links += 1
         rest = target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target)
       } else {
-        gone.insert((rest as NSString).lastPathComponent, at: 0)
+        let name = (rest as NSString).lastPathComponent
+        if name != "." { gone.insert(name, at: 0) }
         rest = parent
       }
     }

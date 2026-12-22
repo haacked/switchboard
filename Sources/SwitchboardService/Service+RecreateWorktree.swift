@@ -106,8 +106,8 @@ extension Service {
     // outlives its removed session by up to its kill grace, and a folder that is gone can have another spelling here.
     let mayWorkHere = { [self] (other: String) -> Bool in
       guard let session = entries[other]?.session else { return true }
-      // This session's folder is gone, so a folder that exists is another one.
-      return session.host == nil && (try? mac.folderGone(session.cwd)) != false
+      // This session's folder is gone, so a folder that sbd can see is another one.
+      return session.host == nil && !mac.machine.isFolder(session.cwd)
     }
     if let run = runsInFlight.values.first(where: { mayWorkHere($0.session) }) {
       throw APIError(

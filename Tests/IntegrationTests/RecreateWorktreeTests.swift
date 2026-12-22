@@ -967,7 +967,7 @@ import Testing
     "the session's own schedule", "another session at the physical path", "another session at a symlink to the folder",
     "another session at the physical path, with the folder's parent gone too",
     "another session at the path in other letter case", "another session in another folder that is gone",
-    "another session that is removed while its run ends",
+    "another session that is removed while its run ends", "another session in a folder that sbd can't read",
   ])
   func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: String) throws {
     let sbd = try Instance(startingSbd: false)
@@ -994,7 +994,7 @@ import Testing
           let name = (path as NSString).lastPathComponent
           path = "\((path as NSString).deletingLastPathComponent)/\(name.uppercased())"
           try #require(path.hasSuffix("/\(name)") == false && exists(path))
-        } else if row.contains("another folder") {
+        } else if row.contains("another folder") || row.contains("can't read") {
           path = "\(home)/elsewhere"
           try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         }
@@ -1013,6 +1013,13 @@ import Testing
     }
     if row.contains("parent gone") { try FileManager.default.removeItem(atPath: "\(home)/root/worktrees") }
     if row.contains("another folder") { try FileManager.default.removeItem(atPath: "\(home)/elsewhere") }
+    if row.contains("can't read") {
+      try FileManager.default.removeItem(atPath: "\(home)/elsewhere")
+      // `stat` of a symlink to a folder below a file fails with ENOTDIR.
+      try "x".write(toFile: "\(home)/file", atomically: true, encoding: .utf8)
+      try FileManager.default.createSymbolicLink(
+        atPath: "\(home)/elsewhere", withDestinationPath: "\(home)/file/folder")
+    }
     // The run ignores SIGTERM, so it lives until sbd's SIGKILL 5 seconds later. The removal comes last before the
     // resume, so that the resume arrives in that time.
     let error = try refusal(sbd, s, repo: repo) { if row.contains("removed") { try sbd.sb("rm", owner) } }
