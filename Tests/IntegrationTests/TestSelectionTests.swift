@@ -10,10 +10,12 @@ private func packageJSON() throws -> Data {
   func product(_ name: String, _ package: String) -> [String: Any] {
     ["product": [name, package, NSNull(), NSNull()] as [Any]]
   }
-  func target(_ name: String, _ type: String, exclude: [String] = [], _ dependencies: [[String: Any]]) -> [String: Any]
-  {
+  func target(
+    _ name: String, _ type: String, path: String? = nil, exclude: [String] = [], _ dependencies: [[String: Any]]
+  ) -> [String: Any] {
     [
-      "name": name, "type": type, "path": NSNull(), "exclude": exclude, "dependencies": dependencies,
+      "name": name, "type": type, "path": path.map { $0 as Any } ?? NSNull(), "exclude": exclude,
+      "dependencies": dependencies,
       "resources": [Any](), "settings": [Any](),
     ]
   }
@@ -25,7 +27,9 @@ private func packageJSON() throws -> Data {
     target("sbd", "executable", [byName("SwitchboardService")]),
     target("sb", "executable", [byName("SwitchboardCore")]),
     target("SwitchboardApp", "executable", [byName("SwitchboardCore"), product("SwiftTerm", "SwiftTerm")]),
-    target("SwitchboardCoreTests", "test", exclude: ["Fixtures"], [byName("SwitchboardCore")]),
+    target("FxTestSupport", "regular", path: "Tests/FxTestSupport", [byName("SwitchboardCore")]),
+    target(
+      "SwitchboardCoreTests", "test", exclude: ["Fixtures"], [byName("SwitchboardCore"), byName("FxTestSupport")]),
     target("SwitchboardServiceTests", "test", [byName("SwitchboardService"), byName("SwitchboardCore")]),
     target("SwitchboardAppTests", "test", [byName("SwitchboardApp"), byName("SwitchboardCore")]),
     target(
@@ -77,6 +81,7 @@ private let baselineFiles: [String: String] = [
   "\(srcDir)/sbd/main.swift": "import SwitchboardService\n\nprint(fxService())\n",
   "\(srcDir)/sb/main.swift": "import SwitchboardCore\n\nprint(fxCore())\n",
   "\(srcDir)/SwitchboardApp/App.swift": "import SwitchboardCore\n\nlet fxLaunched = fxCore()\n",
+  "Tests/FxTestSupport/Support.swift": "import SwitchboardCore\n\npublic func fxSupport() -> Int { fxCore() }\n",
   "Tests/SwitchboardCoreTests/FxCoreTests.swift": suiteFile("FxCoreTests", "parses"),
   "Tests/SwitchboardCoreTests/Fixtures/sample.json": "{}\n",
   "Tests/SwitchboardServiceTests/FxServiceTests.swift": suiteFile("FxServiceTests", "starts", "stops"),
@@ -506,6 +511,9 @@ private let sourceCases: [SelectionCase] = [
   SelectionCase(
     name: "sbd", change: { try $0.edit("\(srcDir)/sbd/main.swift") },
     filters: [sourceScanSuite]),
+  SelectionCase(
+    name: "a library in the Tests folder", change: { try $0.edit("Tests/FxTestSupport/Support.swift") },
+    filters: [wholeTarget("SwitchboardCoreTests")]),
   SelectionCase(
     name: "sb", change: { try $0.edit("\(srcDir)/sb/main.swift") },
     filters: [sourceScanSuite]),

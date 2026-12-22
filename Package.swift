@@ -30,8 +30,13 @@ let package = Package(
       name: "SwitchboardApp",
       dependencies: ["SwitchboardCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
       swiftSettings: swift5),
+    // Uses `@testable import`, so a release build of every target fails. Build products by name in release mode.
+    .target(
+      name: "SwitchboardTestSupport", dependencies: ["SwitchboardCore"], path: "Tests/SwitchboardTestSupport",
+      swiftSettings: swift5),
     .testTarget(
-      name: "SwitchboardCoreTests", dependencies: ["SwitchboardCore"], exclude: ["Fixtures"], swiftSettings: swift5),
+      name: "SwitchboardCoreTests", dependencies: ["SwitchboardCore", "SwitchboardTestSupport"], exclude: ["Fixtures"],
+      swiftSettings: swift5),
     .testTarget(
       name: "SwitchboardServiceTests", dependencies: ["SwitchboardService", "SwitchboardCore"], swiftSettings: swift5),
     .testTarget(

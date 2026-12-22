@@ -431,6 +431,43 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectEveryJob(try repo.run([appFile]))
   }
 
+  // MARK: Libraries that only tests use
+
+  /// A library in the Tests folder. The unit tests use it.
+  private static func helperTargets(
+    integration: [[String: Any]]? = nil, extra: [[String: Any]] = []
+  ) -> [[String: Any]] {
+    packageTargets(
+      integrationDependencies: integration,
+      extra: [
+        target("FxTestSupport", "regular", path: "Tests/FxTestSupport", [byName("SwitchboardCore")]),
+        target("FxHelperTests", "test", [byName("FxTestSupport")]),
+      ] + extra)
+  }
+
+  private static let helperFile = "Tests/FxTestSupport/Helpers.swift"
+
+  @Test func aLibraryThatOnlyUnitTestsUseRunsTheLastPartOnly() throws {
+    let repo = try CIJobsRepo(targets: Self.helperTargets())
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: false)
+  }
+
+  @Test func aLibraryThatIntegrationTestsUseRunsEveryPartWithoutGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(integration: [byName("SwitchboardCore"), byName("FxTestSupport")]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: allParts, gui: false)
+  }
+
+  /// The library is in the Tests folder, but gui-test builds it into a tool.
+  @Test func aLibraryThatANonTestTargetUsesRunsGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(extra: [target("FxTool", "executable", [byName("FxTestSupport")])]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+  }
+
   // MARK: Files that IntegrationTests reads at run time
 
   @Test(
