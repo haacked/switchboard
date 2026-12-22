@@ -1217,7 +1217,7 @@ struct BoardCard: View {
             if let pause = s.pause { PausedBadge(pause: pause, due: s.pauseDue) }
             if let reclaim = s.reclaim { ReclaimedBadge(reclaim: reclaim.value) }
             Text(statusLine)
-              .font(.caption2).foregroundStyle(.secondary)
+              .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
           }
         }
         .opacity(s.boardCardOpacity)
