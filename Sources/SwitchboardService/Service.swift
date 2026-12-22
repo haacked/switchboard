@@ -302,6 +302,11 @@ public final class Service {
   var sendingAboutDecisions: Set<String> = []
   /// The sessions that the removal job takes next, in order.
   var removalOrder: [String] = []
+  /// The processes that queued each removal, as `Caller.sweepAncestry` reads them, by session id. A removal that has
+  /// none here, as after a restart of sbd, sweeps nothing when it keeps the worktree.
+  var removalCallers: [String: Set<Int>] = [:]
+  /// Stops the leftover processes of sessions that the user marked done, one session at a time, off the state queue.
+  let sweepQueue = DispatchQueue(label: "sbd.sweep")
   /// The timer that starts a pass of the removal job at the earliest `notBefore` of the queued removals.
   var removalWake: DispatchWorkItem?
   /// The main checkout of each session folder that a lookup read, or nil for
@@ -782,6 +787,22 @@ public final class Service {
       return .success(try JSON(encoding: importSessions(request.args)))
     case "triage", "choose", "reply", "summary-set", "item-context":
       return try triageRequest(request, origin: origin, caller: caller, hookGone: hookGone)
+    case "done":
+      let since = nowMs()
+      let (id, marked) = try prepared(request, origin: origin) {
+        (try lookup(request.args), try dispatch(request.op, request.args, origin: origin))
+      }
+      if request.args["done"]?.bool != false { sweepAfterDone(id, caller: caller, since: since) }
+      return .success(marked)
+    case "rm-retry":
+      let sender = caller.sweepAncestry()
+      return try .success(
+        prepared(request, origin: origin) {
+          let id = try lookup(request.args)
+          let queued = try dispatch(request.op, request.args, origin: origin)
+          removalCallers[id] = sender
+          return queued
+        })
     case "answer":
       return try .success(
         prepared(request, origin: origin) { try answer(request.args, origin: origin, caller: caller) })
@@ -2521,8 +2542,8 @@ public final class Service {
   }
 
   /// Waits while the gate file exists in the home. Only a test instance has
-  /// gates, and they run on the paste queue or the removal queue, never on
-  /// the state queue.
+  /// gates, and they run on the paste queue, the removal queue, or the sweep
+  /// queue, never on the state queue.
   func waitAtGate(_ gate: String) {
     while gateIsClosed(gate) { usleep(50_000) }
   }
@@ -2603,7 +2624,8 @@ public final class Service {
   /// A removal of the worktree refuses a caller inside a session on this Mac before anything stops, as
   /// `beginPaneStop` describes. It refuses a session that the removal job holds, or that another `rm` or
   /// `cleanup` is removing. With `whileIdle`, it throws `TurnRunsError` instead of stopping a turn that runs or a
-  /// message on its way when the stop would begin.
+  /// message on its way when the stop would begin. A removal that keeps the worktree stops the session's own
+  /// processes, as `sweepLeftovers` describes, before it returns.
   func remove(_ args: JSON, caller: Caller, whileIdle: Bool = false) throws -> JSON {
     let resolving = try resolveArgument(args)
     let removesWorktree = args["worktree"]?.bool == true
@@ -2618,7 +2640,7 @@ public final class Service {
     let flags =
       (removesWorktree ? ["--worktree"] : []) + (removesBranch ? ["--delete-branch"] : [])
       + (removesRemoteBranch ? ["--delete-remote-branch"] : [])
-    let ancestry = removesWorktree ? try caller.ancestry(command: Self.removalCommand) : nil
+    let ancestry = try caller.removalAncestry(worktree: removesWorktree)
     do {
       let id: String = try queue.sync {
         let id = try lookup(args)
@@ -2630,7 +2652,7 @@ public final class Service {
       defer { queue.sync { _ = removing.remove(id) } }
       let released = try removeAtSite(
         id, worktree: removesWorktree, branch: removesBranch, remoteBranch: removesRemoteBranch,
-        resolving: resolving, ancestry: ancestry, whileIdle: whileIdle, by: .rm
+        resolving: resolving, caller: ancestry, whileIdle: whileIdle, by: .rm
       ) { check, stopped, site in
         try releaseFiles(
           check.session, repo: stopped.repo, branch: stopped.branch, supacode: stopped.supacode, pr: stopped.pr,
@@ -2664,9 +2686,11 @@ public final class Service {
   /// `release` in one scope of the site, so on a host every check and git command runs on one connection, and the
   /// scope's machine refuses each command once one got no answer. `release` gets the scope's site. Then
   /// `forgetRemoved` forgets the session. For the job, `forgetRemoved` also stores a removal notice for a branch or
-  /// remote branch that stayed. `whileIdle` goes to `stopAndCheckAgain`. It runs off the state queue.
+  /// remote branch that stayed. `whileIdle` goes to `stopAndCheckAgain`. A removal that keeps the worktree then runs
+  /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. It runs off
+  /// the state queue.
   func removeAtSite(
-    _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, ancestry: Set<Int>?,
+    _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, caller: Set<Int>?,
     whileIdle: Bool = false, by runner: RemovalRunner,
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
@@ -2685,13 +2709,15 @@ public final class Service {
     }
     return try withSiteUse(site) {
       try awaitSite(site)
+      var kept: PaneStop?
       var released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
         let check = try checkBeforeRemoval(
           entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
         let stopped = try stopAndCheckAgain(
-          check, worktree: worktree, branch: branch, resolving: resolving, for: runner, ancestry: ancestry,
+          check, worktree: worktree, branch: branch, resolving: resolving, for: runner, caller: caller,
           whileIdle: whileIdle, scope: scope)
-        return try release(check, stopped, scope.site)
+        kept = stopped.kept
+        return try release(check, stopped.targets, scope.site)
       }
       waitAtGate("hold-removal-forget")
       if let keptBox { released.box = keptBox }
@@ -2700,6 +2726,7 @@ public final class Service {
       }
       let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
       try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+      if let kept { sweepLeftovers(of: entry.session, kept) }
       // The removal answers after PostHog answers the release of the session's claim.
       if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
       return released
@@ -2784,12 +2811,12 @@ public final class Service {
   /// since the checks, whose record the store can't delete, or whose scope's
   /// check fails. With `whileIdle`, it throws `TurnRunsError` for a session
   /// whose turn runs or whose message is on its way. It returns what
-  /// `checkRemoval` returns when it runs again after the stop. It runs off
-  /// the state queue.
+  /// `checkRemoval` returns when it runs again after the stop, and what
+  /// `stopForRemoval` returns. It runs off the state queue.
   func stopAndCheckAgain(
     _ check: RemovalSubject, worktree: Bool, branch: Bool, resolving: Set<String>, for runner: RemovalRunner,
-    ancestry: Set<Int>?, whileIdle: Bool = false, scope: SiteScope
-  ) throws -> ReleaseTargets {
+    caller: Set<Int>?, whileIdle: Bool = false, scope: SiteScope
+  ) throws -> (targets: ReleaseTargets, kept: PaneStop?) {
     let session = check.session
     let fresh = try freshSnapshot(of: session)
     let stop: PaneStop? = try queue.sync {
@@ -2807,14 +2834,18 @@ public final class Service {
       if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
       // A run sbd started is below no pane, so no pane stop reaches it.
       cancelRuns(of: session.id)
-      if worktree { return try beginPaneStop(session.id, ancestry: ancestry, command: Self.removalCommand) }
-      try stopForRemoval(session, at: site(for: session))
-      return nil
+      if worktree {
+        // The processes that queued a removal don't wait inside this call, so the job makes no inside check.
+        return try beginPaneStop(
+          session.id, ancestry: runner == .rm ? caller : nil, queuedBy: caller ?? [], command: Self.removalCommand)
+      }
+      return try stopForRemoval(session, caller: caller, at: site(for: session))
     }
-    if let stop { try finishPaneStop(session, stop, again: runner.again) }
-    return try checkRemoval(
+    if worktree, let stop { try finishPaneStop(session, stop, again: runner.again) }
+    let targets = try checkRemoval(
       session, pr: check.pr, sharedWith: check.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: scope.site)
+    return (targets, worktree ? nil : stop)
   }
 
   /// What `releaseFiles` removed, and the error that kept each branch that stayed.
