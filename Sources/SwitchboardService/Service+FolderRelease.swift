@@ -92,16 +92,22 @@ extension Service {
   func beginPaneStop(_ id: String, ancestry: Set<Int>?, command: String) throws -> PaneStop {
     try requireRead(id)
     if let refusal = insideRefusal(id, ancestry, command: command) { throw refusal }
-    let table = self.processes(of: id)
-    let processes = Dictionary(
-      uniqueKeysWithValues: table.descendants(of: livePanePids(id)).map { ($0, table.row($0)?.startTime ?? 0) })
+    var stop = recordPanes(id, caller: ancestry ?? [])
     try closePane(id, .shell, at: site(of: id))
-    var claudePid: Int?
     if case .running(let pid) = claudeState(id) {
       try stopClaude(id, pid)
-      claudePid = pid
+      stop.claudePid = pid
     }
-    return PaneStop(claudePid: claudePid, processes: processes, spared: paneAncestry(), caller: ancestry ?? [])
+    return stop
+  }
+
+  /// The record of every process at or below the session's live panes, before anything stops. It runs on the state
+  /// queue, after `install` of a fresh snapshot.
+  func recordPanes(_ id: String, caller: Set<Int>) -> PaneStop {
+    let table = processes(of: id)
+    let processes = Dictionary(
+      uniqueKeysWithValues: table.descendants(of: livePanePids(id)).map { ($0, table.row($0)?.startTime ?? 0) })
+    return PaneStop(claudePid: nil, processes: processes, spared: paneAncestry(), caller: caller)
   }
 
   /// Returns once claude has exited, the Claude pane is closed, every process
