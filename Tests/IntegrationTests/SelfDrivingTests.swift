@@ -1351,26 +1351,33 @@ private final class BackgroundCall: Sendable {
     #expect(try h.list().claimsToRelease == 0)
   }
 
-  /// The list drops the session before PostHog answers the release. `rm --done` answers only after PostHog does.
-  @Test func rmDoneWaitsForAReleaseThatPostHogStillHolds() throws {
-    let h = try SelfDrivingHarness()
+  /// Runs `sb rm --done` on a session with a claim, and returns it while it waits for the release that the fake holds.
+  /// The caller releases the fake.
+  private func rmDoneInItsWait(_ h: SelfDrivingHarness) throws -> (rm: BackgroundSb, session: String) {
     let s = try h.started()
     try h.sbd.sb("done", s.id)
     h.fake.hold(FakePostHog.claimTool)
-    defer { h.fake.release() }
-
     let rm = try BackgroundSb(h.sbd, ["rm", "--done", "--yes", "--json"])
     try h.sbd.waitFor("the release") { !h.fake.claimCalls(.release).isEmpty }
     try h.sbd.waitFor("the session to go") { try h.sessions().isEmpty }
-
     // `sb rm --done` polls the list each second, so it sees the session gone within these 3 s.
-    #expect(!rm.exits(within: 3), "rm --done answered before PostHog answered the release")
+    try #require(!rm.exits(within: 3), "rm --done answered before PostHog answered the release")
+    return (rm, s.id)
+  }
+
+  /// The list drops the session before PostHog answers the release. `rm --done` answers only after PostHog does.
+  @Test func rmDoneWaitsForAReleaseThatPostHogStillHolds() throws {
+    let h = try SelfDrivingHarness()
+    defer { h.fake.release() }
+    let (rm, session) = try rmDoneInItsWait(h)
+
     // A removal without a claim doesn't wait for another session's release.
     _ = try h.sbd.client.call("selfdriving-wait", ["sessions": ["swb_other"]], timeout: 5)
     h.fake.release()
     let r = try rm.finish(within: 30)
+
     #expect(r.status == 0, "\(r.stderr)")
-    #expect(JSON.parse(r.stdout)?["removed"] == [.string(s.id)], "\(r.stdout)")
+    #expect(JSON.parse(r.stdout)?["removed"] == [.string(session)], "\(r.stdout)")
     #expect(r.stderr.isEmpty, "\(r.stderr)")
     #expect(try h.list().claimsToRelease == 0)
   }
@@ -1378,21 +1385,14 @@ private final class BackgroundCall: Sendable {
   /// The session is already deleted when the wait for its release fails, so `rm --done` warns and still reports it.
   @Test func rmDoneReportsTheRemovalWhenSbdDiesDuringTheRelease() throws {
     let h = try SelfDrivingHarness()
-    let s = try h.started()
-    try h.sbd.sb("done", s.id)
-    h.fake.hold(FakePostHog.claimTool)
     defer { h.fake.release() }
+    let (rm, session) = try rmDoneInItsWait(h)
 
-    let rm = try BackgroundSb(h.sbd, ["rm", "--done", "--yes", "--json"])
-    try h.sbd.waitFor("the release") { !h.fake.claimCalls(.release).isEmpty }
-    try h.sbd.waitFor("the session to go") { try h.sessions().isEmpty }
-    // `sb rm --done` polls the list each second, so after these 3 s it waits for the release.
-    try #require(!rm.exits(within: 3), "rm --done answered before PostHog answered the release")
     h.sbd.killSbd()
-
     let r = try rm.finish(within: 30)
+
     #expect(r.status == 0, "\(r.stderr)")
-    #expect(JSON.parse(r.stdout)?["removed"] == [.string(s.id)], "\(r.stdout)")
+    #expect(JSON.parse(r.stdout)?["removed"] == [.string(session)], "\(r.stdout)")
     #expect(r.stderr.contains("can't tell whether sbd released the PostHog claims"), "\(r.stderr)")
   }
 
