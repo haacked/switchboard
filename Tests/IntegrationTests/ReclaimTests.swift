@@ -969,8 +969,9 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
   }
 
   /// sbd can't stop the command of a restore that it already started, and the command runs in a folder inside the
-  /// one that the resume would recreate.
-  @Test func aRestoreThatRunsInAFolderInsideTheGoneWorktreeRefusesTheResume() throws {
+  /// one that the resume would recreate. A restore outlives its removed session by up to 5 seconds.
+  @Test(arguments: [false, true])
+  func aRestoreThatRunsInAFolderInsideTheGoneWorktreeRefusesTheResume(sessionRemoved: Bool) throws {
     let github = try FakeGitHub()
     let (sbd, outer) = try reclaimable(github)
     let nested = try Repos.create("\(outer.cwd)/nested", origin: "https://github.com/\(repository).git")
@@ -982,12 +983,18 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try write("\(nested)/node_modules/left-pad/index.js", "module.exports = pad")
     try sbd.stop(inner.id)
     try sbd.reclaimed(inner)
+    if sessionRemoved {
+      let stub = try String(contentsOfFile: sbd.restoreStub, encoding: .utf8)
+      try stub.replacingOccurrences(of: "#!/bin/sh\n", with: "#!/bin/sh\ntrap '' TERM\n")
+        .write(toFile: sbd.restoreStub, atomically: true, encoding: .utf8)
+    }
     FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
     defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
     try sbd.sb("restore", inner.id)
     try sbd.waitFor("the inner session's restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
     try FileManager.default.removeItem(atPath: outer.cwd)
     let mark = try sbd.lastEventId(outer.id)
+    if sessionRemoved { try sbd.sb("rm", inner.id) }
 
     let refused = try sbd.run("resume", outer.id)
 

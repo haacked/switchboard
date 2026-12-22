@@ -102,18 +102,21 @@ extension Service {
     // the queue.
     if e.session.reclaim?.state == .reclaiming || restoresInFlight.contains(id) { return nil }
     if let refusal = busyRefusal(id) { throw refusal }
-    // sbd can't keep a run or a restore that it already dispatched from starting its command in the folder.
-    let inFolder = { [self] (other: String) -> Bool in
-      guard let session = entries[other]?.session, session.host == nil else { return false }
-      return Self.folder(session.cwd, isAtOrInside: e.session.cwd)
+    // sbd can't keep a run or a restore that it already dispatched from starting its command in the folder. A job
+    // outlives its removed session by up to its kill grace, and a folder that is gone can have another spelling here.
+    let mayWorkHere = { [self] (other: String) -> Bool in
+      guard let session = entries[other]?.session else { return true }
+      // This session's folder is gone, so a folder that exists is another one.
+      return session.host == nil && (try? mac.folderGone(session.cwd)) != false
     }
-    if let run = runsInFlight.values.first(where: { inFolder($0.session) }) {
+    if let run = runsInFlight.values.first(where: { mayWorkHere($0.session) }) {
       throw APIError(
-        "a schedule of \(mention(run.session)) runs a command in \(e.session.cwd). Resume again when that run ends.")
+        "a schedule of \(mention(run.session)) runs a command, and sbd can't rule out that it works in \(e.session.cwd). Resume again when that run ends."
+      )
     }
-    if let restore = restoresInFlight.first(where: inFolder) {
+    if let restore = restoresInFlight.first(where: mayWorkHere) {
       throw APIError(
-        "the restore of \(mention(restore)) runs its command in \(e.session.cwd). Resume again when that restore ends."
+        "the restore of \(mention(restore)) runs a command, and sbd can't rule out that it works in \(e.session.cwd). Resume again when that restore ends."
       )
     }
     let refusal =

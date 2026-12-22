@@ -89,10 +89,12 @@ import Testing
   /// worktree records as they were. It returns the error without the session's folder and mention, because both can
   /// hold the branch's name.
   private func refusal(
-    _ sbd: Instance, _ s: SessionSummary, repo: String? = nil, sourceLocation: SourceLocation = #_sourceLocation
+    _ sbd: Instance, _ s: SessionSummary, repo: String? = nil, sourceLocation: SourceLocation = #_sourceLocation,
+    justBefore: () throws -> Void = {}
   ) throws -> String {
     let mark = try sbd.lastEventId(s.id)
     let before = try repo.map { try repoState(sbd, $0) }
+    try justBefore()
 
     let r = try sbd.run("resume", s.id, "--message", "go on")
 
@@ -959,10 +961,13 @@ import Testing
   }
 
   /// sbd can't keep a run that it already dispatched from starting its command in the folder. Each row is whose
-  /// schedule runs and how that session's path names the folder. The worktree root is a symlink's path.
+  /// schedule runs and how that session's path names the folder. The worktree root is a symlink's path. sbd can't
+  /// place the run of a removed session or of one whose own folder is gone, so it refuses for those too.
   @Test(arguments: [
     "the session's own schedule", "another session at the physical path", "another session at a symlink to the folder",
     "another session at the physical path, with the folder's parent gone too",
+    "another session at the path in other letter case", "another session in another folder that is gone",
+    "another session that is removed while its run ends",
   ])
   func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: String) throws {
     let sbd = try Instance(startingSbd: false)
@@ -976,14 +981,22 @@ import Testing
     let hold = "\(home)/run-hold"
     FileManager.default.createFile(atPath: hold, contents: nil)
     defer { try? FileManager.default.removeItem(atPath: hold) }
+    var owner = ""
     let (s, tip) = try goneSession(sbd, repo) { s in
       try #require(s.cwd.hasPrefix("\(home)/link/"), Comment(rawValue: s.cwd))
-      var owner = s.id
+      owner = s.id
       if row.hasPrefix("another session") {
         var path = "\(home)/root/\(s.cwd.dropFirst("\(home)/link/".count))"
         if row.contains("symlink") {
           path = "\(home)/alias"
           try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: s.cwd)
+        } else if row.contains("letter case") {
+          let name = (path as NSString).lastPathComponent
+          path = "\((path as NSString).deletingLastPathComponent)/\(name.uppercased())"
+          try #require(path.hasSuffix("/\(name)") == false && exists(path))
+        } else if row.contains("another folder") {
+          path = "\(home)/elsewhere"
+          try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         }
         let created = try sbd.client.call("new", ["path": .string(path), "prompt": "hello"], as: SessionSummary.self)
         let other = try sbd.waitFor(created.id, "the first reply") { $0.lastReply == "Done: hello" }
@@ -993,14 +1006,16 @@ import Testing
       }
       try sbd.sb(
         "schedule", owner, "--every", "1h", "--script",
-        ": > '\(started)'; while [ -e '\(hold)' ]; do sleep 0.1; done")
+        "trap '' TERM; : > '\(started)'; while [ -e '\(hold)' ]; do sleep 0.1; done")
       try sbd.advanceClock(2 * WaitFolderGoneTests.hourMs)
       try sbd.tickThrice()
       try sbd.waitFor("the script's run to start", timeout: 30) { exists(started) }
     }
     if row.contains("parent gone") { try FileManager.default.removeItem(atPath: "\(home)/root/worktrees") }
-
-    let error = try refusal(sbd, s, repo: repo)
+    if row.contains("another folder") { try FileManager.default.removeItem(atPath: "\(home)/elsewhere") }
+    // The run ignores SIGTERM, so it lives until sbd's SIGKILL 5 seconds later. The removal comes last before the
+    // resume, so that the resume arrives in that time.
+    let error = try refusal(sbd, s, repo: repo) { if row.contains("removed") { try sbd.sb("rm", owner) } }
 
     #expect(error.contains("runs a command"), "\(error)")
     try FileManager.default.removeItem(atPath: hold)

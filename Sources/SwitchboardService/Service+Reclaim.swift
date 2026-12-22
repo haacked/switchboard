@@ -493,11 +493,12 @@ extension Service {
 
   /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
   /// folder. The paths match as text, or with their symlinks resolved on this Mac. A folder that is gone still
-  /// matches, because `resolved` resolves the part of its path that exists.
+  /// matches, because `resolved` resolves the part of its path that exists. The resolved paths match in any letter case,
+  /// because sbd can't read the case of a folder that is gone, and a Mac's volume usually ignores it.
   static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
     if path(folder, isAtOrInside: root) { return true }
-    return path(resolved(folder), isAtOrInside: resolved(root))
+    return path(resolved(folder).lowercased(), isAtOrInside: resolved(root).lowercased())
   }
 
   /// The absolute path with every symlink resolved in the part of it that exists on this Mac. A symlink whose target
@@ -508,7 +509,10 @@ extension Service {
     var gone: [String] = []
     var links = 0
     while true {
-      if let real = realPath(rest) { return gone.reduce(real) { ($0 as NSString).appendingPathComponent($1) } }
+      if let real = realPath(rest) {
+        // The part that is gone holds no symlink, so `.` and `..` in it collapse as text.
+        return (gone.reduce(real) { ($0 as NSString).appendingPathComponent($1) } as NSString).standardizingPath
+      }
       guard rest != "/" else { return path }
       let parent = (rest as NSString).deletingLastPathComponent
       // The kernel follows at most 32 symlinks in one path.
