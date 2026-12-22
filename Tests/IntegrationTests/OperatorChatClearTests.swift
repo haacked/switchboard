@@ -406,6 +406,20 @@ import Testing
     try expectNoReset(sbd, chat.id, step: 3_600_000)
   }
 
+  @Test func theTickKeepsAFinishedTaskByDefault() throws {
+    let sbd = try Instance()
+    let (chat, _) = try finishedChat(sbd)
+
+    try expectNoReset(sbd, chat.id, step: 86_400_000)
+  }
+
+  @Test func theTickKeepsAnOpenTaskByDefault() throws {
+    let sbd = try Instance()
+    let chat = try chats.idleChat(sbd)
+
+    try expectNoReset(sbd, chat.id, step: 86_400_000)
+  }
+
   @Test func theTickClearsAnOpenTaskAfterItsStaleTime() throws {
     let sbd = try Instance()
     try setChat(sbd, ["staleTaskSeconds": 60])
