@@ -191,9 +191,10 @@ extension Attention {
 }
 
 extension SessionFacts {
-  /// "idle for N days" once the session had no activity for more than `Attention.staleAfterMs`, else nil.
-  func longIdle(now: Int64) -> String? {
-    let idle = now - lastActivity
+  /// "idle for N days" once the session had no activity for more than `Attention.staleAfterMs`, else nil. `since` is
+  /// the last activity that counts, which is `lastActivity` by default.
+  func longIdle(now: Int64, since: Int64? = nil) -> String? {
+    let idle = now - (since ?? lastActivity)
     return idle > Attention.staleAfterMs ? "idle for \(idle / Attention.dayMs) days" : nil
   }
 

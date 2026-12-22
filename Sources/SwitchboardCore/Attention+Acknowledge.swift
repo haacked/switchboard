@@ -28,8 +28,11 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   /// The verdict's `holdKinds`. An `ack` that an older sbd recorded has none.
   public var kinds: [Hold.Kind]?
   /// The `SessionFacts.summaryAsk` that the user acknowledged. An acknowledgment of a rule's item keeps
-  /// the value of the acknowledgment before it. Nil when neither covers one.
+  /// the value of the acknowledgment before it at the same head commit. Nil when neither covers one.
   public var ask: Int64?
+  /// The `SessionFacts.sessionSummaryId` of the session's card that the acknowledged item showed. Nil when the item
+  /// showed no such card, and in an `ack` that an older sbd recorded.
+  public var card: Int64?
   /// When the `ack` event was recorded. The event's time sets it, so the
   /// event's data leaves it out.
   public var at: Int64?
@@ -48,7 +51,10 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   public init(_ verdict: Verdict, _ facts: SessionFacts, shown: Verdict? = nil) {
     self.init(
       state: verdict.state, reason: verdict.reason, head: facts.pr?.headSha, kinds: Self.shownKinds(verdict, facts))
-    ask = (shown ?? verdict).source == .reply ? facts.summaryAsk : facts.acknowledgment?.ask
+    ask = (shown ?? verdict).source == .reply ? facts.summaryAsk : facts.acknowledgedAsk
+    if let ref = Triage.sessionSummaryRef(facts, verdict), Triage.item(facts, verdict, kind: .work)?.ref == ref {
+      card = facts.sessionSummaryId
+    }
   }
 
   /// The kinds of the holds that the verdict's item shows. A rule that leads the verdict can show beside the reply's
@@ -63,7 +69,11 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   /// Whether the user saw this verdict. When both sides have hold kinds, the state and the head must match, and the
   /// user must have seen every kind that the verdict shows. A changed count or name in a reason then keeps the
   /// acknowledgment. A hold of a new kind ends it. Without kinds, the reason must match too.
+  ///
+  /// The reply's verdict shows the turn's `summaryAsk`. An acknowledgment of that ask covers it at the same head,
+  /// whatever rule led the item when the user acknowledged.
   public func covers(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
+    if verdict.source == .reply, let ask, ask == facts.summaryAsk { return head == facts.pr?.headSha }
     guard let kinds, let now = Self.shownKinds(verdict, facts) else { return coversReason(verdict, facts) }
     return state == verdict.state && head == facts.pr?.headSha && now.allSatisfy(kinds.contains)
   }

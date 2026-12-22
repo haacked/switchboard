@@ -280,6 +280,112 @@ extension OpenAskTests {
       #expect(shownVerdict(f, s, at: expired + 1).acknowledged)
     }
 
+    /// The session and the event once `rule` no longer applies, with no new turn.
+    private func ended(_ rule: LeadingRule, at t: Int64, head: String = samplePRHead) throws -> (Session, Event) {
+      switch rule {
+      case .overdueWait: (session(), event("wait-cleared", t))
+      case .conflict: (session(), try prEvent(t, samplePR(headSha: head)))
+      case .readyToMerge, .uncommittedChanges: throw RuleStays()
+      }
+    }
+
+    private struct RuleStays: Error {}
+
+    @Test(arguments: [LeadingRule.overdueWait, .conflict])
+    func anAcknowledgedDecisionStaysAcknowledgedWhenItsRuleEnds(_ rule: LeadingRule) throws {
+      var f = try decisionBehind(rule)
+      try acknowledge(&f, rule.session(), at: 10)
+      try acknowledge(&f, rule.session(), at: 20)
+      let (s, end) = try ended(rule, at: 30)
+
+      f.apply(end)
+
+      try #require(Attention.evaluate(s, f, now: 31).source == .reply)
+      let v = shownVerdict(f, s, at: 31)
+      #expect(v.state == .waiting, "\(v.reason)")
+      #expect(v.acknowledged)
+      #expect(Triage.item(f, v, kind: s.kind) == nil)
+    }
+
+    @Test(arguments: [LeadingRule.overdueWait, .conflict])
+    func aDecisionBehindARuleThatEndsNeedsItsOwnAck(_ rule: LeadingRule) throws {
+      var f = try decisionBehind(rule)
+      try acknowledge(&f, rule.session(), at: 10)
+      let (s, end) = try ended(rule, at: 30)
+
+      f.apply(end)
+
+      try expectTheDecision(f, s, at: 31)
+    }
+
+    @Test func anAcknowledgedDecisionComesBackAtANewHeadCommit() throws {
+      var f = try decisionBehind(.conflict)
+      try acknowledge(&f, at: 10)
+      try acknowledge(&f, at: 20)
+      let (s, end) = try ended(.conflict, at: 30, head: "head2")
+
+      f.apply(end)
+
+      try expectTheDecision(f, s, at: 31)
+    }
+
+    /// The second acknowledgment of the rule covers the new head commit, where the user hasn't seen the decision.
+    @Test func anAckOfTheRuleAtANewHeadCommitLeavesTheDecision() throws {
+      var f = try decisionBehind(.conflict)
+      try acknowledge(&f, at: 10)
+      try acknowledge(&f, at: 20)
+      f.apply(try prEvent(30, samplePR(headSha: "head2", mergeable: .conflicting)))
+      let item = try #require(Triage.item(f, shownVerdict(f, at: 31), kind: .work))
+      #expect(item.askBehind)
+
+      try acknowledge(&f, at: 40)
+
+      try expectTheDecision(f, session(), at: 41)
+    }
+
+    @Test(arguments: [LeadingRule.overdueWait, .conflict])
+    func anAcknowledgedDecisionWhoseRuleEndedComesBackAfterTheRecheckTime(_ rule: LeadingRule) throws {
+      var f = try decisionBehind(rule)
+      try acknowledge(&f, rule.session(), at: 10)
+      try acknowledge(&f, rule.session(), at: 20)
+      let (s, end) = try ended(rule, at: 30)
+      f.apply(end)
+
+      let v = shownVerdict(f, s, at: 20 + RecheckSettings().acknowledgedMs)
+
+      #expect(v.state == .needsYou)
+      #expect(v.reason.contains("time to recheck"), "\(v.reason)")
+    }
+
+    @Test(arguments: [LeadingRule.overdueWait, .conflict])
+    func theDecisionOfALaterStopIsNotAcknowledgedOnceTheRuleEnds(_ rule: LeadingRule) throws {
+      var f = try decisionBehind(rule)
+      try acknowledge(&f, rule.session(), at: 10)
+      try acknowledge(&f, rule.session(), at: 20)
+      let (s, end) = try ended(rule, at: 30)
+      f.apply(end)
+
+      f.apply(stop(40, 40, quietAsk))
+      f.apply(try modelSummary(forStop: 40, at: 41, title: "Pick a cache size"))
+
+      try expectTheDecision(f, s, at: 50, title: "Pick a cache size")
+    }
+
+    /// The acknowledgment of a reply covers no rule that leads it later.
+    @Test func anOverdueWaitLeadsAfterTheAckOfADecisionThatNoRuleLed() throws {
+      let s = LeadingRule.overdueWait.session()
+      var f = try LeadingRule.overdueWait.endedTurn(quietAsk)
+      f.apply(try modelSummary(at: 2))
+      try acknowledge(&f, at: 3)
+      try #require(shownVerdict(f, at: 4).acknowledged)
+
+      let v = shownVerdict(f, s, at: 10)
+
+      #expect(v.state == .needsYou)
+      #expect(v.source == .rule)
+      #expect(Triage.item(f, v, kind: s.kind)?.askBehind == false)
+    }
+
     @Test func oneAckCoversADecisionThatNoRuleLeads() throws {
       var f = facts([event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, quietAsk)])
       f.apply(try modelSummary(at: 6))
@@ -567,6 +673,132 @@ extension OpenAskTests {
     @Test func autoContinueLeavesAnOfferIdleForMoreThanTwoDays() throws {
       #expect(try continueBlocker(idleFor: Attention.staleAfterMs + hourMs) != nil)
     }
+
+    /// Whether auto-continue answers the offer at `now`, after the `ack`, `unack`, and `note` events at `events`.
+    private func continues(after events: [(kind: String, t: Int64)], now: Int64) throws -> Bool {
+      var f = facts(try OpenAskShape.offer.events())
+      for (kind, t) in events {
+        if kind == "ack" { try acknowledge(&f, at: t) } else { f.apply(event(kind, t)) }
+      }
+      var input = AutoContinueInput(
+        session: session(), facts: f, verdict: Attention.evaluate(session(), f, now: now), now: now)
+      input.live = 1
+      return AutoContinue.blocker(input) == nil
+    }
+
+    private static let old = Attention.staleAfterMs + hourMs
+
+    /// An `ack` and an `unack` say nothing about the offer, so neither restarts the 2 days. Other activity does.
+    @Test(arguments: [
+      (["ack"], hourMs, hourMs, true),
+      (["ack"], hourMs, old, false),
+      (["ack"], old, hourMs, false),
+      (["ack", "unack"], old, hourMs, false),
+      (["note"], old, hourMs, true),
+      (["ack", "note"], old, hourMs, true),
+      (["note", "ack"], old, hourMs, true),
+      (["note", "ack"], old, old, false),
+    ])
+    func onlyActivityBesidesAnAckRestartsAutoContinuesTwoDays(
+      _ kinds: [String], _ idle: Int64, _ later: Int64, _ sends: Bool
+    ) throws {
+      let events = kinds.enumerated().map { (kind: $1, t: idle + Int64($0)) }
+
+      #expect(try continues(after: events, now: idle + later) == sends)
+    }
+
+    /// A host's spool can deliver an event after the `ack` with the event's own time.
+    @Test func aLateEventWithAnOldTimeDoesNotCountTheAckAsActivity() throws {
+      #expect(try !continues(after: [("ack", Self.old), ("note", 10)], now: Self.old + hourMs))
+    }
+
+    /// An item that doesn't show the card, such as a due pause, leaves the card unseen.
+    @Test func anAckOfAnItemThatHidesTheCardLeavesTheCardInTheInbox() throws {
+      var f = facts(try OpenAskShape.card.events())
+      let paused = pausedSession(pauseOf(since: 4, remindAt: 5))
+      try #require(Attention.evaluate(paused, f, now: 10).pauseDue != nil)
+
+      try acknowledge(&f, paused, at: 10)
+
+      #expect(f.acknowledgment?.card == nil)
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
+    }
+
+    /// The Stale rule counts an `ack` as activity, so the acknowledged offer keeps its state for 2 more days.
+    @Test func anAckOfAnOldOfferStillHoldsOffStale() throws {
+      var f = facts(try OpenAskShape.offer.events())
+      try acknowledge(&f, at: Self.old)
+
+      #expect(Attention.evaluate(session(), f, now: Self.old + hourMs).state == .canContinue)
+    }
+
+    /// The card that `sb summary set` records at `t` once the turn has ended.
+    private func cardAfterTheTurn(_ card: TriageSummary = sessionCard, at t: Int64) throws -> Event {
+      try summaryEvent(9, t, card)
+    }
+
+    /// A session whose overdue wait the user acknowledged and then cleared, with no new turn.
+    private func acknowledgedWaitThenCleared() throws -> SessionFacts {
+      let waiter = LeadingRule.overdueWait.session()
+      var f = facts(launched + [event("UserPromptSubmit", 1, ["prompt": "go"]), stop(1, 3, "Done.")])
+      try #require(Attention.evaluate(waiter, f, now: 10).overdueWaits == ["w1"])
+      try acknowledge(&f, waiter, at: 10)
+      try #require(f.acknowledgment?.kinds == [.wait])
+      f.apply(event("wait-cleared", 20))
+      return f
+    }
+
+    @Test func aCardThatArrivesAfterTheAckOfARuleStaysInTheInbox() throws {
+      var f = try acknowledgedWaitThenCleared()
+
+      f.apply(try cardAfterTheTurn(at: 30))
+
+      let v = Attention.evaluate(session(), f, now: afterStale)
+      #expect(v.state == .needsYou, "\(v.state): \(v.reason)")
+      #expect(Triage.item(f, v, kind: .work)?.source == .session)
+    }
+
+    @Test func aCardThatArrivesAfterTheAckOfARuleGoesStaleOnceTheUserAcknowledgesIt() throws {
+      var f = try acknowledgedWaitThenCleared()
+      f.apply(try cardAfterTheTurn(at: 30))
+
+      try acknowledge(&f, at: 40)
+
+      #expect(Attention.evaluate(session(), f, now: 40 + Attention.staleAfterMs).state == .needsYou)
+      #expect(Attention.evaluate(session(), f, now: 40 + Attention.staleAfterMs + 1).state == .stale)
+    }
+
+    @Test func aCardWithoutChoicesThatArrivesAfterTheAckOfARuleGoesStale() throws {
+      var f = try acknowledgedWaitThenCleared()
+
+      f.apply(
+        try cardAfterTheTurn(TriageSummary(title: "Read the result", kind: .info, summary: "The cache works."), at: 30))
+
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == .stale)
+    }
+
+    /// The second card replaces the one that the user acknowledged.
+    @Test func aNewCardAfterTheAckOfACardStaysInTheInbox() throws {
+      var f = facts(try OpenAskShape.card.events())
+      try acknowledge(&f, at: 10)
+      var next = sessionCard
+      next.title = "Pick how to land #43"
+
+      f.apply(try summaryEvent(12, 20, next))
+
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
+    }
+
+    /// An `ack` from before the acknowledgment recorded its card says nothing about which card the user saw.
+    @Test func anAckThatNamesNoCardLeavesTheCardInTheInbox() throws {
+      var f = facts(try OpenAskShape.card.events())
+      let v = Attention.evaluate(session(), f, now: 10)
+      let ack = Acknowledgment(state: v.state, reason: v.reason, head: nil, kinds: [.wait])
+
+      f.apply(event("ack", 10, try #require(try JSON(encoding: ack).object)))
+
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
+    }
   }
 }
 
@@ -645,6 +877,21 @@ extension OpenAskTests {
       let v = Attention.evaluate(s, f, now: checkAt)
 
       #expect(v.state == .waiting, "\(v.state): \(v.reason)")
+    }
+
+    /// Every Waiting verdict on a ready PR that needs a review reads Ready for review, which is outside the Inbox. The
+    /// overdue wait that a job holds reads as the wait did before its recheck time.
+    @Test(arguments: [hourMs, checkAt])
+    func aHeldWaitOnAPRThatNeedsAReviewIsReadyForReview(_ t: Int64) throws {
+      let pr = samplePR(
+        reviewDecision: .reviewRequired, checks: "SUCCESS", reviewRequests: ["bob"], reviewDecisionRead: true)
+      let f = try prFacts(pr, then: [jobCount(1, at: 4)])
+
+      let v = Attention.evaluate(ciWaiter(), f, now: t)
+
+      #expect(v.state == .readyForReview, "\(v.state): \(v.reason)")
+      #expect(v.reason.contains("CI on #1"), "\(v.reason)")
+      #expect(v.reason.contains(RunningWork.job.line) == (t == checkAt), "\(v.reason)")
     }
 
     @Test func theWaitNeedsYouOnceTheJobEnds() {

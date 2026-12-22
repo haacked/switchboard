@@ -30,7 +30,7 @@ extension Service {
         throw APIError("\(e.session.name) isn't ready for a review request: \(verdict.reason)")
       }
       if dismiss {
-        try acknowledge(id, verdict)
+        try acknowledge(id, verdict, ruleOnly: true)
         return (id, pr, try JSON(encoding: summary(id)))
       }
       if reviewers != nil, !requestingReview.insert(id).inserted {

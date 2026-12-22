@@ -48,6 +48,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// True when a prompt that the user sent arrived after `lastReply` was written. Nil otherwise.
   public var userPromptSinceReply: Bool?
   public var lastActivity: Int64 = 0
+  /// `lastActivity` without the `ack` and `unack` events. An acknowledgment says that the user saw the item, not that
+  /// the user still wants what the session offered.
+  public var lastActivityBesidesAck: Int64 = 0
   /// The number of replies that claude finished in the main session. Only a
   /// chat's or a Manager conversation's summary shows it.
   public var replies = 0
@@ -356,7 +359,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   public mutating func apply(_ event: Event) {
     let d = event.data
-    if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
+    if SessionFacts.activityKinds.contains(event.kind) {
+      lastActivity = max(lastActivity, event.t)
+      if event.kind != "ack", event.kind != "unack" {
+        lastActivityBesidesAck = max(lastActivityBesidesAck, event.t)
+      }
+    }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
     let reply = mainReply(event)
@@ -413,7 +421,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       permissionMode = d["permission_mode"]?.string
     case "imported":
       // The transcript's last line, not the import, is the session's last activity.
-      if let t = d["lastActivity"]?.int { lastActivity = Int64(t) }
+      if let t = d["lastActivity"]?.int {
+        lastActivity = Int64(t)
+        lastActivityBesidesAck = lastActivity
+      }
       lastReply = d["lastReply"]?.string
       promptSinceReply = false
       userPromptSinceReply = nil
@@ -546,7 +557,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         promptSinceReply = false
         userPromptSinceReply = nil
       }
-      if let activity = d["lastActivity"]?.int { lastActivity = Int64(activity) }
+      if let activity = d["lastActivity"]?.int {
+        // sbd records the later of the transcript's time and `lastActivity`, which can be an `ack`.
+        if Int64(activity) > lastActivity { lastActivityBesidesAck = Int64(activity) }
+        lastActivity = Int64(activity)
+      }
     case "SubagentStart":
       if let id = d["agent_id"]?.string { subagents.insert(id) }
     case "SubagentStop":

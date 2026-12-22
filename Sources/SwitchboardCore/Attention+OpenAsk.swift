@@ -19,21 +19,27 @@ extension SessionFacts {
   }
 
   /// Whether the turn has a `summaryAsk` that the user hasn't acknowledged.
-  var summaryAskWaits: Bool { acknowledgment?.ask != lastStop && summaryAsk != nil }
+  var summaryAskWaits: Bool { acknowledgedAsk != lastStop && summaryAsk != nil }
+
+  /// The `Acknowledgment.ask` of an acknowledgment at the PR's current head commit. A new head commit ends an
+  /// acknowledgment, so the ask then waits again.
+  var acknowledgedAsk: Int64? {
+    guard let acknowledgment, acknowledgment.head == pr?.headSha else { return nil }
+    return acknowledgment.ask
+  }
 
   /// Whether a card, a question, or an offer of the session waits for the user, who has neither answered nor
   /// acknowledged it. The last reply of an imported session that sbd never started doesn't count, because an import
   /// can bring in a transcript that the user left long ago. `reply` is `Attention.classify` of `askReply`.
   func openAskWaits(_ reply: ReplyKind) -> Bool {
     guard lastStop != 0 || lastLaunch != nil else { return false }
-    // An acknowledgment without kinds can be of a prompt from earlier in the turn, so its reason must be the reply's.
-    let ack = acknowledgment.flatMap {
-      $0.kinds != nil || $0.reason == Attention.replyVerdict(reply).reason ? $0 : nil
-    }
-    if sessionSummary?.value.asks == true { return ack == nil }
+    if sessionSummary?.value.asks == true { return acknowledgment?.card != sessionSummaryId }
     if reply != .other {
       guard !promptSinceReply || openAsk != nil else { return false }
-      guard let ack else { return true }
+      // An acknowledgment without kinds can be of a prompt from earlier in the turn, so its reason must be the reply's.
+      guard let ack = acknowledgment, ack.kinds != nil || ack.reason == Attention.replyVerdict(reply).reason else {
+        return true
+      }
       return ack.kinds?.contains(reply.holdKind) == false
     }
     return summaryAskWaits

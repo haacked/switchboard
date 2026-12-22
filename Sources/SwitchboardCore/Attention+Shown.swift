@@ -11,7 +11,18 @@ extension Attention {
     _ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64, messageStartsTurn: Bool = false
   ) -> Verdict {
     let queued = queuedTurn(verdict, messageStartsTurn: messageStartsTurn)
-    return snoozed(acknowledged(queued, facts, now: now, acknowledgedMs: acknowledgedMs), facts, now: now)
+    let acknowledged = acknowledged(queued, facts, now: now, acknowledgedMs: acknowledgedMs)
+    return snoozed(heldAsk(acknowledged, facts), facts, now: now)
+  }
+
+  /// The held-ask layer of `shown`. A clarifying turn can hold decisions that showed in place of an acknowledged
+  /// rule. `evaluate` then keeps the rule's state, and the Inbox shows the state that the decisions had.
+  static func heldAsk(_ verdict: Verdict, _ facts: SessionFacts) -> Verdict {
+    guard verdict.savedAtAsk, AttentionState.inbox.contains(verdict.state), let state = facts.heldAsk?.verdict.shown
+    else { return verdict }
+    var out = verdict
+    out.state = state
+    return out
   }
 
   /// The queued-turn layer of `shown`. The queued message will start the session's next turn, and that turn
