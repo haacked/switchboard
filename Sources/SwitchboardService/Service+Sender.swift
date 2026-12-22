@@ -23,13 +23,14 @@ enum Sender: Equatable {
 }
 
 extension Service {
-  /// The ops that read no sender field and that the app and the sessions send often. `sender` gives a client's
-  /// request of one of them `.unverified` without reading the client's processes.
+  /// Ops that read no sender field. The app and the sessions send most of them often. `group-show` and `item` are
+  /// here so that a host's request for them doesn't read the host. `sender` gives a client's request of one of them
+  /// `.unverified` without reading the client's processes.
   static let unplacedOps: Set<String> = [
     "hook", "ping", "ls", "get", "events", "screen", "terminals", "chat-log", "triage", "item-context", "reply",
     "hosts",
-    "snapshots", "activity", "usage", "poll-health", "live", "group-ls", "accounts", "repos",
-    "followup-ls", "group-suggest", "plan-proposals", "issues", "selfdriving", "items", "items-sources",
+    "snapshots", "activity", "usage", "poll-health", "live", "group-ls", "group-show", "accounts", "repos",
+    "followup-ls", "group-suggest", "plan-proposals", "issues", "selfdriving", "items", "items-sources", "item",
     "removal-notices", "removed-ls",
   ]
 
@@ -48,10 +49,11 @@ extension Service {
   /// the token still names a live process whose executable resolves to the same file as `appCode.appPath`, and its
   /// parents reach launchd outside every session pane, tracked run, and sbd's tmux server. A client that connects
   /// and then execs the app fails, because the token from its connect names the program that connected. A client
-  /// below exactly one session is that session while its token names a live process. A request of an op in `unplacedOps` is `.unverified`. It throws
-  /// when the client runs the app but sbd can't read its parents up to launchd or tmux's panes, so a request from the
-  /// app never runs as Claude's. `hostSender` decides the sender of a request on a host's socket. `ancestors` reads a pid's parents.
-  /// It runs off the state queue, because it takes a snapshot.
+  /// below exactly one session is that session while its token names a live process. A request of an op in
+  /// `unplacedOps` is `.unverified`. It throws when the client runs the app but sbd can't read its parents up to
+  /// launchd or tmux's panes, so a request from the app never runs as Claude's. `hostSender` decides the sender of a
+  /// request on a host's socket. `ancestors` reads a pid's parents. It runs off the state queue, because it takes a
+  /// snapshot.
   func sender(
     of op: String, origin: RequestOrigin, caller: Caller,
     ancestors: (Int) -> Set<Int>? = Processes.ancestors(of:)
@@ -103,7 +105,7 @@ extension Service {
       do {
         // The install happens inside the use. A box that a removal forgets during the read stays registered until
         // the use ends, and the end then drops what the install wrote.
-        return try withSiteUse(try remoteSite(key)) { hostSession(place: place, in: try read(key), on: key) }
+        return try withSiteUse(try remoteSite(key)) { installAndPlace(place, in: try read(key), on: key) }
       } catch {
         throw APIError(
           "sbd couldn't read \(key.host)'s processes, so it can't tell which session sent this, and it did nothing: \(error). Try again"
@@ -113,9 +115,9 @@ extension Service {
     return found.map(Sender.session) ?? .unverified
   }
 
-  /// The session among site `key`'s sessions that `HostPlacement` finds for `place` in `read`, after sbd installs
-  /// `read` as the site's. It runs off the state queue.
-  func hostSession(place: String, in read: Snapshot, on key: SiteKey) -> String? {
+  /// Installs `read` as site `key`'s snapshot, then answers the session among the site's sessions that
+  /// `HostPlacement` finds for `place` in it. It runs off the state queue.
+  func installAndPlace(_ place: String, in read: Snapshot, on key: SiteKey) -> String? {
     let ids = queue.sync {
       install(read, onSite: key)
       return entries.values.map(\.session).filter { $0.siteKey == key }.map(\.id)

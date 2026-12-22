@@ -222,11 +222,11 @@ final class HostCLIRunner: @unchecked Sendable {
   }
 
   /// Runs the program under the profile with exactly `environment`, in `cwd`, with `stdin`, and makes `client`
-  /// the run's client while the program runs. It throws, and runs nothing, when the host's slots are taken. It throws when `sandbox-exec` is missing, can't read the profile
-  /// (exit 65), or can't run the program (exit 71 with nothing on stdout), so the program never runs without
-  /// its sandbox. It passes the output to `finish` while the run still holds its slot. A caller that sends the
-  /// output in `finish` keeps the slot until the send ends, so a client that never reads its answers holds at
-  /// most `slotsPerHost` of them.
+  /// the run's client while the program runs. It throws, and runs nothing, when the host's slots are taken. It
+  /// throws when `sandbox-exec` is missing, can't read the profile (exit 65), or can't run the program (exit 71 with
+  /// nothing on stdout), so the program never runs without its sandbox. It passes the output to `finish` while the
+  /// run still holds its slot. A caller that sends the output in `finish` keeps the slot until the send ends, so a
+  /// client that never reads its answers holds at most `slotsPerHost` of them.
   func run<T>(
     host: String, client: HostCLIClient, profile: String, argv: [String], environment: [String: String],
     cwd: String, stdin: Data, cancelled: @escaping () -> Bool, finish: (HostCLIOutput) throws -> T

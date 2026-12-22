@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 @testable import SwitchboardService
@@ -668,6 +669,32 @@ extension HostCLIRunner {
     #expect(runner.client(pid: 4242) === client)
     running = false
     #expect(runner.client(pid: 4242) == nil)
+  }
+
+  /// The program can send its first request before `start` returns its pid. The lookup for that request waits for
+  /// the pid, so it finds the client.
+  @Test(.timeLimit(.minutes(1)))
+  func aLookupWhileTheProgramStartsWaitsForItsClient() {
+    let runner = HostCLIRunner(program: "/usr/bin/true")
+    let client = HostCLIClient(site: .host("mini"), place: nil)
+    let found = OSAllocatedUnfairLock<HostCLIClient?>(initialState: nil)
+    let (looking, looked) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+
+    _ = runner.register(client, isRunning: { true }) {
+      Thread.detachNewThread {
+        looking.signal()
+        let seen = runner.client(pid: 4242)
+        found.withLock { $0 = seen }
+        looked.signal()
+      }
+      looking.wait()
+      // A lookup that doesn't wait ends in this time, before the pid has a client.
+      usleep(200_000)
+      return 4242
+    }
+
+    #expect(looked.wait(timeout: .now() + 5) == .success)
+    #expect(found.withLock { $0 } === client)
   }
 
   /// The OS gave the pid of a run that ended to a later run before the first run let go of it.

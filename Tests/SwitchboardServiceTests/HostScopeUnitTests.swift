@@ -1049,12 +1049,13 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
-  /// The recheck covers every session that the request names, not only `session`. mini's `m2` leaves and a local
-  /// session takes its id after `authorize` checked it.
+  /// The recheck covers every session that the request names, not only `session`, and the `from` that sbd writes for
+  /// a `send` from a run that it placed in `m2`. mini's `m2` leaves and a local session takes its id after `authorize`
+  /// checked it.
   @Test(
     .timeLimit(.minutes(2)),
     arguments: [
-      ("events", ["sessions": ["m1", "m2"]]),
+      ("send", ["session": "m1", "text": "hello", "from": "m2"]), ("events", ["sessions": ["m1", "m2"]]),
       ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
     ] as [(String, [String: JSON])])
   func anOpWhoseOtherSessionLeftTheHostAfterTheCheckFailsAndChangesNothing(op: String, args: [String: JSON]) throws {
@@ -1065,7 +1066,12 @@ private func ids(_ answer: Response) -> [String] {
       }
       let before = try service.logged()
 
-      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let pid = Int(getpid())
+      let caller: Caller = op == "send" ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
+      let answer = try Self.whileRunning(Self.placed(on: .host("mini"), in: "m2"), pid: pid, in: service) {
+        service.handleOnLargeStack(
+          Request(op: op, args: .object(args)), origin: .remote(.host("mini")), caller: caller)
+      }
       settle(service)
 
       #expect(!answer.ok)
@@ -1155,9 +1161,9 @@ private func ids(_ answer: Response) -> [String] {
         read.panes = [pane: PaneRow(pid: 100, dead: false, clients: 0, server: 50)]
         return read
       }
-      #expect(service.hostSession(place: place, in: readWithPane("m1-claude"), on: .host("mini")) == "m1")
-      #expect(service.hostSession(place: place, in: readWithPane("o1-claude"), on: .host("mini")) == nil)
-      #expect(service.hostSession(place: place, in: readWithPane("l1-claude"), on: .host("mini")) == nil)
+      #expect(service.installAndPlace(place, in: readWithPane("m1-claude"), on: .host("mini")) == "m1")
+      #expect(service.installAndPlace(place, in: readWithPane("o1-claude"), on: .host("mini")) == nil)
+      #expect(service.installAndPlace(place, in: readWithPane("l1-claude"), on: .host("mini")) == nil)
     }
   }
 
@@ -1169,7 +1175,7 @@ private func ids(_ answer: Response) -> [String] {
       let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
       let origin = RequestOrigin.remote(.host("mini"))
       try Self.whileRunning(Self.placed(on: .host("mini")), pid: pid, in: service) { () throws in
-        for op in ["ls", "get", "events"] {
+        for op in ["ls", "get", "events", "group-show", "item"] {
           #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
         }
         #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
@@ -1294,10 +1300,10 @@ private func ids(_ answer: Response) -> [String] {
 
   static let place = "0123456789abcdef0123456789abcdef"
 
-  /// A `cli` run's client on `site` that sbd already placed in m1.
-  static func placed(on site: SiteKey) -> HostCLIClient {
+  /// A `cli` run's client on `site` that sbd already placed in `session`.
+  static func placed(on site: SiteKey, in session: String = "m1") -> HostCLIClient {
     let client = HostCLIClient(site: site, place: place)
-    _ = client.session { _ in "m1" }
+    _ = client.session { _ in session }
     return client
   }
 

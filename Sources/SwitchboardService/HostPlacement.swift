@@ -37,8 +37,7 @@ enum HostPlacement {
     let carriers = carriers(of: place, in: table)
     guard carriers.count == 1 else { return nil }
     var ancestry: Set<Int> = []
-    var pid = carriers[0].pid
-    while Processes.isValidPid(pid), ancestry.insert(pid).inserted, let row = table.row(pid) { pid = row.ppid }
+    table.insertAncestry(of: carriers[0].pid, into: &ancestry)
     guard ancestry.contains(1) else { return nil }
     let inside = sessions.filter { id in
       [Pane.claude, .shell].contains { pane in
