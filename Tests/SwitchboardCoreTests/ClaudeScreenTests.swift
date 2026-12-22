@@ -709,6 +709,28 @@ private let toolScreens: [ToolScreen] = [
     #expect(results(&watch, [card, question], screens) == [[], [], [], []])
   }
 
+  /// sbd types into no such dialog, but it still sees that the dialog shows and then leaves.
+  @Test(arguments: [false, true])
+  func aQuestionCardStaysUntilItsDialogWithoutATopLeaves(_ hookClosed: Bool) throws {
+    var watch = DialogWatch()
+    var card = questionCard("Which fruit?", header: "Fruit")
+    card.hookClosed = hookClosed
+    let clipped = Array(try dialog("355-question").dropFirst())
+    let screens = Array(repeating: clipped.joined(separator: "\n"), count: 3) + ["", ""]
+
+    #expect(!ClaudeScreen.shows(card, clipped))
+    #expect(results(&watch, [card], screens) == [[], [], [], [], [card.id]])
+  }
+
+  @Test func aQuestionsDialogWithoutATopIsAMissForACardWhoseDialogLeft() throws {
+    var watch = DialogWatch()
+    var card = bashCard(capturedCommand)
+    card.hookClosed = true
+    let question = DialogWatchChecks.withId(questionCard("Which fruit?", header: "Fruit"), 5)
+    let clipped = try dialog("355-question").dropFirst().joined(separator: "\n")
+    #expect(results(&watch, [card, question], [clipped, clipped]) == [[], [card.id]])
+  }
+
   @Test func aQuestionsOwnDialogIsAMissForAnOpenPermissionCard() throws {
     var watch = DialogWatch()
     let card = bashCard(capturedCommand)
@@ -891,6 +913,18 @@ func writeRestartCard(restarted: Bool = true) throws -> Card {
     let card = editCard()
 
     let refusal = typingRefusal(card, screen: try DialogWatchChecks().editWithItsTopScrolledOff())
+
+    #expect(refusal == TypingRefusal.scrolledOff(card.id))
+  }
+
+  /// Each cut leaves the question's text on the screen.
+  @Test(arguments: 1...3)
+  func aQuestionDialogWhoseTopScrolledOffIsRefusedAsScrolledOff(_ cut: Int) throws {
+    let card = questionCard("Which fruit?", header: "Fruit")
+    let lines = try dialog("355-question").dropFirst(cut)
+    try #require(lines.contains { $0.contains("Which fruit?") })
+
+    let refusal = typingRefusal(card, screen: lines.joined(separator: "\n"))
 
     #expect(refusal == TypingRefusal.scrolledOff(card.id))
   }
@@ -1408,7 +1442,7 @@ private let pathRows: [PathRow] = [
 
 /// A way to cut a trust dialog's top rows off, as a short pane does.
 enum TrustCut: CaseIterable, Sendable {
-  case rule, title, aboveTheMenu, aboveYes
+  case rule, title, aboveTheMenu, aboveYes, aboveTheFooter
 
   func rows(_ dialog: [String]) throws -> [String] {
     let start: Int? =
@@ -1417,6 +1451,7 @@ enum TrustCut: CaseIterable, Sendable {
       case .title: 2
       case .aboveTheMenu: dialog.firstIndex { $0.contains("No, exit") }
       case .aboveYes: dialog.firstIndex { $0.contains("Yes, I trust") }
+      case .aboveTheFooter: dialog.count - 1
       }
     return Array(dialog.dropFirst(try #require(start)))
   }
@@ -1668,7 +1703,7 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     #expect(!ClaudeScreen.shows(questionCard("Which fruit?", header: "No, exit"), try screen.dialog()))
   }
 
-  /// A trust dialog whose top rows scrolled off still takes keys, so no question card may claim it. The card's
+  /// A trust dialog whose top rows scrolled off still takes keys, so sbd types into none for a question card. The card's
   /// question is in every footer, and its header is the No item.
   @Test(arguments: trustScreens.map(\.fixture) + [olderTrustScreen.fixture], TrustCut.allCases)
   func aTrustDialogWithItsTopCutOffShowsNoQuestionCard(_ fixture: String, _ cut: TrustCut) throws {
@@ -1680,21 +1715,44 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
       try #require(ClaudeScreen.trustDialog(lines) == nil)
       try #require(lines.contains { $0.contains("to confirm") })
       #expect(!ClaudeScreen.shows(card, lines))
-      #expect(!ClaudeScreen.mayShow(card, lines))
       #expect(throws: APIError.self) { try ClaudeScreen.typingDialog(card, screen: lines.joined(separator: "\n")) }
     }
   }
 
-  /// sbd can't tell such a question's dialog from a trust dialog without its title, so the terminal answers it.
-  @Test(arguments: ["No, exit", trustFolderLabel, trustBothLabel, trustRepositoryLabel, trustHomeLabel])
-  func aQuestionDialogWithATrustMenuItemShowsNoCard(_ label: String) throws {
-    let lines = try redrawnDialog("355-question", "    2. Pear", ["    2. \(label)"])
+  /// Control: a trust dialog under a title that sbd doesn't know starts with its rule, and its No item keeps a question card
+  /// off it. The card's question is in the footer, and its header is the No item.
+  @Test(
+    arguments: [
+      ("trust-open", " Accessing workspace:", " Accessing workspaces:"),
+      ("trust-355-plain", " Trust this folder?", " Trust this workspace?"),
+      ("trust-355-worktree", " Trust this repository?", " Trust everything here?"),
+    ], [" ❯ No, exit", "   No, exit"])
+  func aTrustDialogWithAnUnknownTitleShowsNoQuestionCard(_ title: (String, String, String), _ no: String) throws {
+    let card = questionCard("to confirm", header: "No, exit")
+    let lines = try redrawnDialog(title.0, [(title.1, [title.2]), (" ❯ No, exit", [no])])
+    try #require(ClaudeScreen.trustDialog(lines) == nil)
+    try #require(lines.first.map(ClaudeScreen.isRule) == true)
+
+    #expect(!ClaudeScreen.shows(card, lines))
+    #expect(!ClaudeScreen.mayShow(card, lines))
+    #expect(throws: APIError.self) { try ClaudeScreen.typingDialog(card, screen: lines.joined(separator: "\n")) }
+  }
+
+  /// Control: sbd can't tell such a question's dialog from a trust dialog under a title that it doesn't know, so the terminal
+  /// answers it.
+  @Test(arguments: ["    2. No, exit", "  ❯ 2. No, exit", "    No, exit", "  ❯ No, exit   "])
+  func aQuestionDialogWithTheTrustDialogsNoItemShowsNoCard(_ row: String) throws {
+    let lines = try redrawnDialog("355-question", "    2. Pear", [row])
 
     #expect(!ClaudeScreen.shows(questionCard("Which fruit?", header: "Fruit"), lines))
   }
 
-  /// Control: a question's own dialog shows its card when an option only holds a trust item's words.
-  @Test(arguments: ["No, exit the loop", "Yes, I trust this folder now", "Say No, exit"])
+  /// Control: a question's own dialog shows its card when an option is a trust dialog's Yes, or only holds a trust
+  /// item's words.
+  @Test(arguments: [
+    trustFolderLabel, trustBothLabel, trustRepositoryLabel, trustHomeLabel, "No, exit the loop",
+    "Yes, I trust this folder now", "Say No, exit",
+  ])
   func aQuestionDialogWithAnotherOptionStillShowsItsCard(_ label: String) throws {
     let lines = try redrawnDialog("355-question", "    2. Pear", ["    2. \(label)"])
 
@@ -1715,7 +1773,8 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
   }
 
   /// The capture keeps a row's trailing spaces, which the path or padding can hold, so sbd reads no such path.
-  @Test(arguments: pathRows, [" ", "   ", "\u{A0} "])
+  /// U+0600 joins the space after it into one character.
+  @Test(arguments: pathRows, [" ", "   ", "\u{A0} ", "\u{600} ", "e\u{301}\u{600} "])
   func aPathRowThatEndsInASpaceIsUnread(_ row: PathRow, _ end: String) throws {
     let lines = try row.dialog(end)
     let unread = row.later ? TrustDialog(folder: row.folder, repository: .unnamed) : unreadTrust
@@ -1735,6 +1794,17 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     let lines = try dialog(screen.fixture).map { $0.hasPrefix(" /") || $0.hasPrefix(" Opened") ? $0 : $0 + "   " }
 
     #expect(ClaudeScreen.trustDialog(lines) == screen.dialog)
+  }
+
+  /// A combining mark joins the slash before it into one character, and the path still starts with a slash.
+  @Test(arguments: pathRows)
+  func aPathThatStartsWithASlashAndACombiningMarkIsRead(_ row: PathRow) throws {
+    let path = "/\u{301}" + (row.names == .repository ? row.repository ?? "" : row.folder).dropFirst()
+    let lines = try redrawnDialog(row.fixture, row.line, [row.line.replacingOccurrences(of: " /", with: " /\u{301}")])
+    try #require(!path.hasPrefix("/"))
+    let read = try #require(ClaudeScreen.trustDialog(lines))
+
+    #expect(row.names == .repository ? read.repository == .named(path) : read.folder == path)
   }
 
   /// A Linux filesystem keeps two spellings of one character as two folders.
@@ -1760,13 +1830,32 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     ("Yes, I trust this folder and its parents", false, false), ("Yes, I trust this", false, false),
     ("No", false, false), ("2. No", false, false), ("No, exit now", false, false), ("No, exit.", false, false),
     ("❯ Yes, I trust this folder", false, false), (trustBothLabel, true, false), ("2. \(trustBothLabel)", true, false),
-    (trustHomeLabel, true, false), (trustRepositoryLabel, true, false), ("2. \(trustRepositoryLabel)", true, false),
+    (trustHomeLabel, false, false), ("2. \(trustHomeLabel)", false, false), (trustRepositoryLabel, true, false),
+    ("2. \(trustRepositoryLabel)", true, false),
     ("Yes, I trust this folder and its repositories", false, false), ("\(trustBothLabel) forever", false, false),
     ("\(trustRepositoryLabel) and its parents", false, false), ("Yes, I trust this repo", false, false),
   ])
   func isTrustYesAndIsTrustNo(_ item: String, _ yes: Bool, _ no: Bool) {
     #expect(ClaudeScreen.isTrustYes(item) == yes)
     #expect(ClaudeScreen.isTrustNo(item) == no)
+  }
+
+  /// No card names what the home folder's Yes trusts, so sbd never presses Enter on it, whatever the title says.
+  @Test(arguments: [
+    ("trust-open", " Accessing workspace:"), ("trust-355-plain", " Trust this folder?"),
+    ("trust-355-worktree", " Trust this repository?"),
+    ("trust-355-worktree", " Trust this repository and your home folder?"),
+  ])
+  func theHomeFoldersYesHighlightedIsNotTrustYes(_ fixture: String, _ title: String) throws {
+    let yes = try #require((trustScreens + [olderTrustScreen]).first { $0.fixture == fixture }?.yes)
+    let lines = try redrawnDialog(fixture, [(" ❯ No, exit", ["   No, exit"]), ("   \(yes)", [" ❯ \(trustHomeLabel)"])])
+      .map { $0 == " Trust this repository?" ? title : $0 }
+    try #require(lines.contains(title))
+    let item = try #require(ClaudeScreen.highlighted(lines))
+
+    #expect(item == trustHomeLabel)
+    #expect(!ClaudeScreen.isTrustYes(item))
+    #expect(!ClaudeScreen.isTrustNo(item))
   }
 
   /// A permission card's typed Yes must not pick the trust dialog's Yes.

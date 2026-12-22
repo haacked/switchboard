@@ -32,14 +32,14 @@ public enum ClaudeScreen {
   /// A trust dialog must name the card's folder and the card's repository, so
   /// that Trust never covers a repository that the card doesn't name. It is
   /// the dialog of no other kind of card, even when it holds a question's
-  /// mark. A trust dialog whose title scrolled off still shows its menu, so
-  /// a question card never claims a dialog with a trust menu item.
+  /// mark. A question's dialog must start with its top rule, because any row
+  /// of a dialog without its top can hold a mark. It never has a "No, exit"
+  /// row, as an unknown trust dialog has.
   public static func shows(_ card: Card, _ dialog: [String]) -> Bool {
     if let trust = trustDialog(dialog) { return card.kind == .trust && asksAbout(trust, card) }
     if card.kind == .trust { return false }
     guard card.kind == .permission else {
-      if dialog.contains(where: { isDashedRule($0) || isTrustItem($0) }) { return false }
-      return card.marks.contains { mark in dialog.contains { $0.contains(mark) } }
+      return dialog.first.map(isRule) == true && holdsMark(card, dialog)
     }
     if let call = FileCall(card) { return call.shows(dialog, cwd: card.cwd) }
     guard let (shown, command) = commandBlock(card, dialog) else { return false }
@@ -50,8 +50,10 @@ public enum ClaudeScreen {
   /// which open card a dialog belongs to. Claude Code breaks a token that is
   /// wider than the pane in the middle, so this ignores white space. `shows`
   /// decides what sbd may type. A file tool's `shows` already ignores white
-  /// space.
+  /// space. A question's dialog may be its card's when the top rule scrolled
+  /// off, so that the card still leaves once the dialog does.
   public static func mayShow(_ card: Card, _ dialog: [String]) -> Bool {
+    if card.kind == .question { return trustDialog(dialog) == nil && holdsMark(card, dialog) }
     guard card.kind == .permission, FileCall(card) == nil else { return shows(card, dialog) }
     guard let (shown, command) = commandBlock(card, dialog) else { return false }
     return squeezed(shown.joined()) == squeezed(command)
@@ -78,6 +80,13 @@ public enum ClaudeScreen {
     throw APIError(
       "the terminal shows a dialog that sbd can't match to card \(card.id), such as one whose path the pane cuts. "
         + "Widen the terminal, or answer it there")
+  }
+
+  /// Whether a row holds one of the question card's marks, in a dialog with
+  /// no dashed rule and no "No, exit" row.
+  private static func holdsMark(_ card: Card, _ dialog: [String]) -> Bool {
+    !dialog.contains { isDashedRule($0) || isTrustNoRow($0) }
+      && card.marks.contains { mark in dialog.contains { $0.contains(mark) } }
   }
 
   /// Whether the trust dialog names the card's folder and repository. A
@@ -144,10 +153,8 @@ public enum ClaudeScreen {
   /// The rows of a wrapped path don't show whether a space ended a row, and
   /// a later row can start with the words that follow a path. So a path
   /// counts only when it is one whole row, and a dialog with any other
-  /// folder has no folder. A path can end in a Unicode space, so only ASCII
-  /// spaces come off a row. The capture keeps the spaces that end a row,
-  /// which can be the path's own or padding, so a path row that ends in a
-  /// space is no path.
+  /// folder has no folder. `path` reads each path row. The other rows can end
+  /// in ASCII spaces.
   public static func trustDialog(_ dialog: [String]) -> TrustDialog? {
     let lines = dialog.map { $0.trimmingCharacters(in: asciiSpace) }
     guard lines.count > 2, isRule(lines[0]), let (title, below) = trustTitle(lines) else { return nil }
@@ -156,10 +163,7 @@ public enum ClaudeScreen {
     guard let phrase = trustTitles[title], let body = below.lastIndex(where: { $0.hasPrefix(phrase) }) else {
       return .unread
     }
-    guard !below[..<body].indices.contains(where: { !lines[$0].isEmpty && dialog[$0].hasSuffix(" ") }) else {
-      return .unread
-    }
-    let rows = below[..<body].filter { !$0.isEmpty }
+    let rows = (below.startIndex..<body).filter { !lines[$0].isEmpty }.map { dialog[$0] }
     switch title {
     case "Trust this repository?":
       return repositoryDialog(rows)
@@ -167,9 +171,19 @@ public enum ClaudeScreen {
       // Yes covers more than a repository, so no card can name it.
       return TrustDialog(folder: repositoryDialog(rows).folder, repository: .unnamed)
     default:
-      guard rows.count == 1, rows[0].hasPrefix("/") else { return .unread }
-      return TrustDialog(folder: rows[0], repository: laterRepository(lines[body...], untrimmed: dialog))
+      guard rows.count == 1, let folder = path(rows[0]) else { return .unread }
+      return TrustDialog(folder: folder, repository: laterRepository(dialog[body...]))
     }
+  }
+
+  /// The path that a captured row holds after its indent and `label`, or nil when it holds none. A path can end in a
+  /// Unicode space, so only the indent's ASCII spaces come off. The spaces that end a captured row can be the path's
+  /// own or padding, so a row that ends in an ASCII space holds no path. A space or a slash can join a scalar next
+  /// to it into one character, so this compares scalars.
+  private static func path(_ row: String, after label: String = "") -> String? {
+    let shown = row.unicodeScalars.drop { $0 == " " }
+    let path = shown.dropFirst(label.unicodeScalars.count)
+    return shown.starts(with: label.unicodeScalars) && path.first == "/" && path.last != " " ? String(path) : nil
   }
 
   private static let asciiSpace = CharacterSet(charactersIn: " ")
@@ -200,15 +214,10 @@ public enum ClaudeScreen {
   /// then "Opened from" and the folder on one row when the folder is a linked
   /// worktree. Without that row the repository is also the folder. Any other
   /// rows are unread. Claude Code starts each row of a wrapped path with a
-  /// bar, so such a row is no path.
+  /// bar, so such a row is no path. The rows come as the capture holds them.
   private static func repositoryDialog(_ rows: [String]) -> TrustDialog {
-    let opened = "Opened from "
-    guard let repository = rows.first, repository.hasPrefix("/"), rows.count <= 2 else { return .unread }
-    guard let second = rows.dropFirst().first else {
-      return TrustDialog(folder: repository, repository: .named(repository))
-    }
-    let folder = String(second.dropFirst(opened.count))
-    guard second.hasPrefix(opened), folder.hasPrefix("/") else { return .unread }
+    guard let repository = rows.first.flatMap({ path($0) }), rows.count <= 2 else { return .unread }
+    let folder = rows.count == 2 ? path(rows[1], after: "Opened from ") : repository
     return TrustDialog(folder: folder, repository: .named(repository))
   }
 
@@ -217,32 +226,30 @@ public enum ClaudeScreen {
   /// that starts with "Saying yes". A short pane draws no blank row above the
   /// label, and a narrow pane wraps it, so the label only has to end the
   /// text above the path. Text that mentions a repository in any other form
-  /// makes it `unnamed`, as a wrapped path does, and so does a path row that
-  /// ends in a space. `untrimmed` holds the dialog's rows at the same indices.
-  private static func laterRepository(_ lines: ArraySlice<String>, untrimmed: [String]) -> TrustDialog.Repository {
-    let named = lines.indices.first { row in
-      lines[row].hasPrefix("/") && squeezed(lines[..<row].joined()).hasSuffix("Thisfolderispartoftherepositoryat:")
-        && lines[(row + 1)...].first?.hasPrefix("Saying yes") == true
+  /// makes it `unnamed`, as a wrapped path does, and so does a row that
+  /// `path` reads no path from. The rows come as the capture holds them.
+  private static func laterRepository(_ rows: ArraySlice<String>) -> TrustDialog.Repository {
+    let named = rows.indices.lazy.compactMap { row in
+      squeezed(rows[..<row].joined()).hasSuffix("Thisfolderispartoftherepositoryat:")
+        && rows[(row + 1)...].first?.drop { $0 == " " }.hasPrefix("Saying yes") == true ? path(rows[row]) : nil
     }
-    if let named { return untrimmed[named].hasSuffix(" ") ? .unnamed : .named(lines[named]) }
-    return lines.contains { $0.lowercased().contains("repository") } ? .unnamed : .none
+    if let path = named.first { return .named(path) }
+    return rows.contains { $0.lowercased().contains("repository") } ? .unnamed : .none
   }
 
-  /// Whether a menu item is the trust dialog's Yes. The item doesn't show
-  /// what Yes trusts, because a narrow pane shortens it. `shows` checks that.
+  /// Whether a menu item is a trust dialog's Yes that a card can name. The item doesn't show what Yes trusts, because
+  /// a narrow pane shortens it. `shows` checks that. No card names the Yes that also trusts the home folder, so it is
+  /// no Yes here, and sbd never presses Enter on it.
   public static func isTrustYes(_ item: String) -> Bool {
-    ["folder", "folder and its repository", "repository", "repository and my home folder"]
-      .contains { isItem(item, "Yes, I trust this \($0)") }
+    ["folder", "folder and its repository", "repository"].contains { isItem(item, "Yes, I trust this \($0)") }
   }
 
   /// Whether a menu item is the trust dialog's No, which exits claude.
   public static func isTrustNo(_ item: String) -> Bool { isItem(item, "No, exit") }
 
-  /// Whether a dialog's row is one of the trust dialog's menu items, with or without the highlight.
-  private static func isTrustItem(_ row: String) -> Bool {
-    let item = row.replacingOccurrences(of: "^ *(❯ )?", with: "", options: .regularExpression)
-      .trimmingCharacters(in: .whitespaces)
-    return isTrustYes(item) || isTrustNo(item)
+  /// Whether a dialog's row is the trust dialog's No item, with or without the highlight.
+  private static func isTrustNoRow(_ row: String) -> Bool {
+    isTrustNo(highlighted([row]) ?? row.trimmingCharacters(in: .whitespaces))
   }
 
   /// Whether a menu item is a permission dialog's plain Yes.
