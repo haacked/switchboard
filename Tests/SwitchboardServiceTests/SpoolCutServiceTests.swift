@@ -151,10 +151,9 @@ private let hostTexts = [
     let names = ["a\nb", huge, String(repeating: "x", count: 5_000)] + (0..<50).map { "z\($0)" }
     let spool = names.enumerated().reduce(Data()) { $0 + line($1.offset, session: $1.element) }
 
-    let note = Service.setAsideNote(
-      Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini", folder: "/h/.sb")
+    let note = Service.setAsideNote(Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini")
 
-    #expect(note.contains("moving 54 spool lines to /h/.sb/spool-unknown.jsonl"))
+    #expect(note.contains("moving 54 spool lines to spool-unknown.jsonl, because"))
     #expect(note.contains(#""a\nb" (2)"#))
     #expect(note.contains("48 more"))
     #expect(!note.contains("\n"))
@@ -167,10 +166,10 @@ private let hostTexts = [
   func aLogEntryThatQuotesTextFromAHostStaysOnOneShortLine(text: Int) {
     let text = hostTexts[text]
 
-    let note = Service.setAsideNote(Spool.parse(line(1, session: text)).lines, host: "mini", folder: "/h/.sb")
+    let note = Service.setAsideNote(Spool.parse(line(1, session: text)).lines, host: "mini")
     let quoted = Service.logQuoted(text, max: 200)
 
-    #expect(note.contains("moving 1 spool lines to /h/.sb/spool-unknown.jsonl"))
+    #expect(note.contains("moving 1 spool lines to spool-unknown.jsonl, because"))
     #expect(note.hasSuffix(#"" (1)"#))
     for entry in [note, quoted] {
       let scalars = entry.unicodeScalars.map(\.value)

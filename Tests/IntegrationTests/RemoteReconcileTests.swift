@@ -450,7 +450,7 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
     #expect(log.contains("moving 1 spool lines to"))
     #expect(log.contains(#""zzzzzz" (1)"#))
-    #expect(log.contains("moved the 1 spool lines to"))
+    #expect(log.contains("moved the 1 spool lines to spool-unknown.jsonl\n"))
   }
 
   /// The link drops before the cut's answer reaches sbd. The next read of the spool can lack the moved lines, so the
@@ -472,6 +472,9 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
       let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
       return log.contains("moving 1 spool lines to") && log.contains(#""zzzzzz" (1)"#)
     }
+    // sbd writes the entry of a completed move only after the shim's answer, which never came.
+    _ = try sbd.settledEvents()
+    #expect(try !String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("moved the 1 spool lines to"))
   }
 
   /// A line that sbd did not record, of a session that it holds or that sbd can't read, stops the cut. It stays, and

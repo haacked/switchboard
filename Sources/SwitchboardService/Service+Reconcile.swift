@@ -126,7 +126,7 @@ extension Service {
     let drop = BoxShim.drop(cut, digest: digest)
     // sbd names the lines before the cut, because after a cut with no answer the next read of the spool can lack them.
     if !cut.setAside.isEmpty {
-      logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder, folder: facts.folder))
+      logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder))
     }
     // An unanswered cut throws here. The cut may then have run, which the next reconcile finds out.
     let r = try site.confirmed("the spool cut") { machine in
@@ -142,8 +142,7 @@ extension Service {
       return
     }
     if !cut.setAside.isEmpty {
-      logLine(
-        "host \(key.folder): moved the \(cut.setAside.count) spool lines to \(facts.folder)/\(BoxShim.unknownSpool)")
+      logLine("host \(key.folder): moved the \(cut.setAside.count) spool lines to \(BoxShim.unknownSpool)")
     }
     queue.sync { setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut.length }) }
   }
@@ -224,12 +223,13 @@ extension Service {
   }
 
   /// What the log says before a cut that sets lines aside: their count, and the sessions that they name. The host
-  /// chooses the names, so the text escapes them, shortens them, and lists only the first few.
-  static func setAsideNote(_ lines: [SpoolLine], host: String, folder: String) -> String {
+  /// chooses the names, so the text escapes them, shortens them, and lists only the first few. The host also chooses
+  /// the path of its folder, so the text names only the file.
+  static func setAsideNote(_ lines: [SpoolLine], host: String) -> String {
     let counts = Dictionary(grouping: lines, by: \.session).mapValues(\.count).sorted { $0.key < $1.key }
     var names = counts.prefix(5).map { "\(logQuoted($0.key, max: 40)) (\($0.value))" }
     if counts.count > names.count { names.append("\(counts.count - names.count) more") }
-    return "host \(host): moving \(lines.count) spool lines to \(folder)/\(BoxShim.unknownSpool), because sbd holds "
+    return "host \(host): moving \(lines.count) spool lines to \(BoxShim.unknownSpool), because sbd holds "
       + "no session of their ids: \(names.joined(separator: ", "))"
   }
 
