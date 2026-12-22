@@ -174,7 +174,10 @@ private struct WorkItemsHeader: View {
 }
 
 /// The rows. j and k move around the ends, ↓ and ↑ stop at them, and Return opens the item's session or starts one.
-private struct WorkItemRows: View {
+struct WorkItemRows: View {
+  /// The first word of the list's click anchor. The ids of the list's items follow it.
+  static let anchor = "item-rows"
+
   @EnvironmentObject var model: BoardModel
   let source: SourceDescriptor
   let sections: [WorkItemSection]
@@ -203,6 +206,7 @@ private struct WorkItemRows: View {
         }
       }
     }
+    .clickAnchor(([Self.anchor] + sections.flatMap(\.items).map(\.id)).joined(separator: " "))
   }
 }
 

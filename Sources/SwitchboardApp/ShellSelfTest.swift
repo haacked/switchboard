@@ -639,6 +639,10 @@ import SwitchboardCore
       return found.isEmpty ? "none" : ordered.map(\.text).joined(separator: ",")
     }
 
+    static func anchorNames(prefix: String) -> [String] {
+      roots.flatMap { ClickAnchorView.all(prefix: prefix, in: $0) }.map(\.name)
+    }
+
     private static var viewPicker: NSSegmentedControl? {
       window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) }).first
     }

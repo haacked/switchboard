@@ -128,8 +128,16 @@ import SwitchboardCore
     }
 
     /// The rows that the window drew in the list from the top down, such as `item-row-A:in,item-row-B:in`, or `none`.
+    /// On macOS 26 the anchor of a removed row stays in the window, so this leaves out each row that the list's own
+    /// anchor doesn't name.
     private static func drawnRows() -> String {
-      ShellSelfTest.anchors(prefix: "item-row-", container: "items-list", drawnOrder: true)
+      let listed = ShellSelfTest.anchorNames(prefix: WorkItemRows.anchor).flatMap {
+        $0.split(separator: " ").dropFirst()
+      }
+      let rows = ShellSelfTest.anchors(prefix: "item-row-", container: "items-list", drawnOrder: true)
+        .split(separator: ",")
+        .filter { row in listed.contains { row.hasPrefix("item-row-\($0):") } }
+      return rows.isEmpty ? "none" : rows.joined(separator: ",")
     }
 
     private static func snapshot(_ name: String) {
