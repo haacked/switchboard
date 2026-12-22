@@ -531,6 +531,12 @@ extension Service {
     )
   }
 
+  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied or that `resume` is
+  /// recreating, or nil. It runs on the state queue.
+  func startRefusal(folder: String) -> APIError? {
+    reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
+  }
+
   /// Starts the restore of a reclaimed session that holds a message or a recorded request to start claude. It runs
   /// on the state queue.
   func restoreIfAsked(_ id: String) {

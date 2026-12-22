@@ -278,7 +278,7 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
-  /// The sessions whose worktree `resume` is recreating. `requireFolder` and `prepareFolder`'s callers refuse their
+  /// The sessions whose worktree `resume` is recreating. `requireFolder` and `startRefusal` refuse their
   /// folders, so no other session starts in one before the resume starts claude. They are in `starting` too, so no
   /// removal takes the folder.
   var recreating: Set<String> = []
@@ -1661,11 +1661,7 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
-      if let refusal = self.queue.sync(execute: {
-        self.reclaimedFolderRefusal(folder: cwd, site: nil) ?? self.recreatingRefusal(folder: cwd)
-      }) {
-        return refusal.description
-      }
+      if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd) }) { return refusal.description }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }

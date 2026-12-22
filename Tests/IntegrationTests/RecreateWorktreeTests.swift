@@ -39,6 +39,11 @@ import Testing
     try sbd.git(repo, "update-ref", "-d", "refs/heads/\(branch)")
   }
 
+  /// Makes a commit on top of `tip` with the same files, which no branch holds yet.
+  private func childCommit(_ repo: String, of tip: String) throws -> String {
+    try Repos.git(repo, Repos.identity + ["commit-tree", "\(tip)^{tree}", "-p", tip, "-m", "moved"])
+  }
+
   /// Checks that the folder is back on `branch` at `tip`, and that claude resumed the same conversation once and
   /// answered "go on".
   private func expectResumed(
@@ -109,8 +114,7 @@ import Testing
     let sbd = try Instance()
     let repo = try sbd.makeRepo()
     let (s, tip) = try goneSession(sbd, repo)
-    let moved = try Repos.git(
-      repo, Repos.identity + ["commit-tree", "\(tip)^{tree}", "-p", tip, "-m", "moved"])
+    let moved = try childCommit(repo, of: tip)
     try sbd.git(repo, "update-ref", "refs/heads/\(branch)", moved)
     let mark = try sbd.lastEventId(s.id)
 
@@ -187,8 +191,7 @@ import Testing
     let sbd = try Instance()
     let repo = try sbd.makeRepo()
     let (s, tip) = try goneSession(sbd, repo)
-    let moved = try Repos.git(
-      repo, Repos.identity + ["commit-tree", "\(tip)^{tree}", "-p", tip, "-m", "moved"])
+    let moved = try childCommit(repo, of: tip)
     try writeScript("\(repo)/.git/hooks/post-checkout", "git update-ref 'refs/heads/\(branch)' \(moved)")
 
     let error = try refusal(sbd, s)

@@ -6,16 +6,15 @@ extension Service {
   /// Runs a `resume` request, and first recreates the worktree of the session that it names when `beginRecreate` says
   /// that the request needs one. It runs off the state queue.
   func resume(_ request: Request, origin: RequestOrigin) throws -> JSON {
-    guard let (session, lastBranch, refusal) = try queue.sync(execute: { try beginRecreate(request, origin: origin) })
-    else { return try prepared(request, origin: origin) { try resumeRequest(request.args, origin: origin, gone: nil) } }
-    var held = true
-    defer { if held { queue.sync { endRecreate(session.id) } } }
-    let gone = try recreateWorktree(session, lastBranch: lastBranch, refusal: refusal)
+    let begun = try queue.sync { try beginRecreate(request, origin: origin) }
+    var held = begun?.session.id
+    defer { if let held { queue.sync { endRecreate(held) } } }
+    let gone = try begun.flatMap { try recreateWorktree($0.session, lastBranch: $0.lastBranch, refusal: $0.refusal) }
     return try prepared(request, origin: origin) {
       // The hold ends in the block that starts claude. Otherwise a tick could start claude first for a due wait or a
       // queued message, and this resume would fail with "already running".
-      endRecreate(session.id)
-      held = false
+      if let id = held { endRecreate(id) }
+      held = nil
       return try resumeRequest(request.args, origin: origin, gone: gone)
     }
   }
@@ -145,7 +144,7 @@ extension Service {
     // `rebase --update-refs` also moves each branch that `update-refs` lists.
     let files = ["rebase-merge/head-name", "rebase-merge/update-refs", "rebase-apply/head-name", "BISECT_START"]
     return files.contains { file in
-      let lines = (try? String(contentsOfFile: "\(admin)/\(file)", encoding: .utf8))?.split(separator: "\n") ?? []
+      let lines = mac.machine.text("\(admin)/\(file)")?.split(separator: "\n") ?? []
       return lines.contains { $0 == "refs/heads/\(branch)" || $0 == branch }
     }
   }
