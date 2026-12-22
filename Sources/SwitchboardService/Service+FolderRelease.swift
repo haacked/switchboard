@@ -49,6 +49,12 @@ public enum Caller: Sendable {
     guard case .client(let pid, _) = self else { return [] }
     return pid.flatMap(Processes.ancestors(of:))
   }
+
+  /// The caller's processes for a removal: `ancestry`, which throws for an unreadable client, when the worktree goes,
+  /// and `sweepAncestry` when it stays.
+  func removalAncestry(worktree: Bool) throws -> Set<Int>? {
+    worktree ? try ancestry(command: Service.removalCommand) ?? [] : sweepAncestry()
+  }
 }
 
 extension Service {
@@ -138,12 +144,7 @@ extension Service {
     guard site.hostName == nil else { return try finishRemotePaneStop(session, stop, again: again, at: site) }
     // `checkRemoval` refuses a folder that another session runs in only while the folder exists.
     let countsUsers = try !site.folderGone(session.cwd) || folderIsTheSessionsAlone(session, at: site)
-    let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
-    var found = try sessionProcesses(session, stop, countingUsers: countsUsers, at: site)
-    while !found.sorted.foreign.isEmpty, Date() < deadline {
-      Thread.sleep(forTimeInterval: 0.25)
-      found = try sessionProcesses(session, stop, countingUsers: countsUsers, at: site)
-    }
+    let found = try settledProcesses(session, stop, countingUsers: countsUsers, at: site) { !$0.foreign.isEmpty }
     guard found.sorted.foreign.isEmpty else {
       throw APIError(
         SessionProcesses.refusal(
@@ -164,7 +165,7 @@ extension Service {
   private func sessionProcesses(
     _ session: Session, _ stop: PaneStop, countingUsers: Bool, at site: any SessionSite
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
-    let before = try site.processes()
+    let before = countingUsers ? try site.processes() : nil
     let users = countingUsers ? try site.folderUsers(session.cwd) : []
     let table = try site.processes()
     var sorted = SessionProcesses.classify(
@@ -176,12 +177,25 @@ extension Service {
     return (sorted, table)
   }
 
+  /// `sessionProcesses`, read again every 0.25 s for up to `stopWaitSeconds` while `waits` holds for the result.
+  private func settledProcesses(
+    _ session: Session, _ stop: PaneStop, countingUsers: Bool, at site: any SessionSite,
+    while waits: (SessionProcesses) -> Bool
+  ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
+    let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
+    var found = try sessionProcesses(session, stop, countingUsers: countingUsers, at: site)
+    while waits(found.sorted), Date() < deadline {
+      Thread.sleep(forTimeInterval: 0.25)
+      found = try sessionProcesses(session, stop, countingUsers: countingUsers, at: site)
+    }
+    return found
+  }
+
   /// Stops the session's own processes when its folder stays, as after `done` or an `rm` that keeps the worktree. It
-  /// first waits up to `stopWaitSeconds` for the claude that `stop` names. A foreign process refuses nothing here,
-  /// and gets no signal. The processes that use the folder count only while `folderIsTheSessionsAlone` holds.
-  /// Otherwise only the processes that `stop` recorded do. A process that started after `limit`, in microseconds
-  /// since the epoch, gets no signal. sbd asks `wanted` right before it signals. A failure is logged. A session on a
-  /// host keeps its processes, because a host's process list holds no start times. It runs off the state queue.
+  /// signals only the processes that `SessionProcesses.detached` returns and that started by `limit`, in microseconds
+  /// since the epoch, and only while `wanted` holds. A foreign process refuses nothing here. A failure is logged. A
+  /// session on a host keeps its processes, because a host's process list holds no start times. It runs off the state
+  /// queue.
   func sweepLeftovers(
     of session: Session, _ stop: PaneStop, startedBy limit: Int64 = .max, while wanted: () -> Bool = { true }
   ) {
@@ -189,17 +203,13 @@ extension Service {
     logFailure("can't stop the leftover processes of \(session.id)") {
       let site = self.site(for: session)
       if let pid = stop.claudePid { _ = try waitForExit([pid], seconds: config.stopWaitSeconds, at: site) }
-      let countsUsers = try folderIsTheSessionsAlone(session, at: site)
-      let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
-      var found = try sessionProcesses(session, stop, countingUsers: countsUsers, at: site)
       // A job of the shell pane has the pane's terminal until the pane's shell exits.
-      while found.sorted.foreign.contains(where: { $0.reason == .terminal && stop.processes[$0.pid] != nil }),
-        Date() < deadline
-      {
-        Thread.sleep(forTimeInterval: 0.25)
-        found = try sessionProcesses(session, stop, countingUsers: countsUsers, at: site)
+      _ = try settledProcesses(session, stop, countingUsers: false, at: site) {
+        $0.foreign.contains { $0.reason == .terminal }
       }
-      let own = found.sorted.own.filter { $0.value <= limit }
+      let found = try sessionProcesses(
+        session, stop, countingUsers: try folderIsTheSessionsAlone(session, at: site), at: site)
+      let own = found.sorted.detached(in: found.table, recorded: stop.processes).filter { $0.value <= limit }
       guard !own.isEmpty, wanted() else { return }
       try stopLeftovers(own, of: session, at: site)
     }
@@ -210,34 +220,35 @@ extension Service {
   /// that serve the whole Mac, such as `hogli watch`, which inherits the `SB_SESSION_ID` of the session that
   /// happened to start it. It runs off the state queue.
   private func folderIsTheSessionsAlone(_ session: Session, at site: any SessionSite) throws -> Bool {
-    guard queue.sync(execute: { sessionInFolder(of: session) == nil }) else { return false }
-    if try site.folderGone(session.cwd) { return true }
-    // A submodule's `.git` file names a folder under `modules`.
-    guard let link = site.machine.text("\(session.cwd)/.git"), link.hasPrefix("gitdir: ") else { return false }
-    let admin = link.dropFirst("gitdir: ".count).trimmingCharacters(in: .whitespacesAndNewlines)
-    return ((admin as NSString).deletingLastPathComponent as NSString).lastPathComponent == "worktrees"
+    if try !site.folderGone(session.cwd) {
+      guard let git = GitStalls.gitFile(in: session.cwd, on: site.machine), git.common != git.folder else {
+        return false
+      }
+    }
+    return queue.sync { sessionInFolder(of: session) == nil }
   }
 
   /// Stops the session's own processes after the user marked it done, on `sweepQueue`. A reopened session resumes its
   /// conversation, so claude, both panes, and every process below them keep running, and so does each run that sbd
-  /// started. A process that started after `since` belongs to work that came after the mark. The sweep signals nothing
-  /// once the session is no longer done, or after claude launched in it.
-  func sweepAfterDone(_ id: String, caller: Caller, since: Date) {
+  /// started. A process that started after `since`, in milliseconds since the epoch, belongs to work that came after the
+  /// mark. The sweep signals nothing once the session is no longer done, or after claude launched in it.
+  func sweepAfterDone(_ id: String, caller: Caller, since: Int64) {
     // The client can exit before the sweep runs, so its ancestry is read now.
     guard let ancestry = caller.sweepAncestry() else {
       return logLine("kept the leftover processes of \(id): sbd can't tell which process marked it done")
     }
-    let markedAt = nowMs()
     sweepQueue.async { [self] in
       waitAtGate("hold-sweep")
       guard let session = queue.sync(execute: { entries[id]?.session }), session.host == nil else { return }
+      // `stop` records no process here, so only a use of the folder can find one.
+      guard (try? folderIsTheSessionsAlone(session, at: site(for: session))) == true else { return }
       // An older snapshot can lack a job that started below a pane since, and the sweep would stop that job.
       guard let snapshot = buildSnapshot() else {
         return logLine("kept the leftover processes of \(id): sbd can't read the panes and their processes")
       }
       let staysDone = { [self] in
         guard let e = entries[id], e.session.done, beingDeletedRefusal(id) == nil else { return false }
-        return (e.facts.lastLaunch ?? 0) < markedAt
+        return (e.facts.lastLaunch ?? 0) < since
       }
       let stop: PaneStop? = queue.sync {
         install(snapshot)
@@ -247,7 +258,7 @@ extension Service {
         return PaneStop(claudePid: nil, processes: [:], spared: paneAncestry().union(kept), caller: ancestry)
       }
       guard let stop else { return }
-      sweepLeftovers(of: session, stop, startedBy: Int64(since.timeIntervalSince1970 * 1_000_000)) {
+      sweepLeftovers(of: session, stop, startedBy: since * 1000) {
         queue.sync(execute: staysDone)
       }
     }

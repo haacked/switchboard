@@ -254,7 +254,8 @@ let usage = """
     done <session>, undone <session>
                                   mark it done, or not. done also stops the
                                   detached processes that the session left in
-                                  its worktree. claude and its jobs keep running
+                                  its worktree on this Mac. claude and its jobs
+                                  keep running
     wait <session> <note>         wait on something by hand
     wait [<session>] --kind K [--target T] [--who W] [--env E] [--service S]
          [--state S] [--until WHEN] [--since WHEN] [--note N]

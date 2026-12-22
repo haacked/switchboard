@@ -150,6 +150,19 @@ struct SessionProcesses {
     return result
   }
 
+  /// The session's own processes that no other live program waits on: each one that `recorded` holds or that launchd
+  /// adopted, and the own processes below those.
+  func detached(in table: ProcessTable, recorded: [Int: Int64]) -> [Int: Int64] {
+    own.filter { pid, _ in
+      var next = pid
+      while own[next] != nil, let row = table.row(next) {
+        if recorded[next] != nil || row.isOrphan { return true }
+        next = row.ppid
+      }
+      return false
+    }
+  }
+
   /// The refusal for foreign processes in the session's folder `cwd`. `again` is the clause, in lower case, that
   /// tells the user how to try again.
   static func refusal(

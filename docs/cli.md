@@ -43,7 +43,7 @@ sb link add <session> https://example.com/rfc --title "Flag RFC"   # any http or
 sb link rm <session> <id>    # a session deletes a link that Claude added on itself; only the app removes a link you added or hides one that sbd found
 sb issue <session> 174       # sets the issue that the tile shows; also owner/name#174 or an issue URL
 sb issue <session> --clear
-sb done <session>            # also stops the detached processes that the session left in its worktree; claude and its jobs keep running
+sb done <session>            # also stops the detached processes that the session left in its worktree; claude and its jobs keep running. A session on a host keeps its processes
 sb pause <session> --reason "free CPU" --until "#1190"   # stops claude and holds its messages until #1190 merges or you resume it. A merge request URL names a GitLab merge request the same way, and in a GitLab session on this Mac a bare #12 is the session's own project's !12.
 sb pause <project> --until 2h  # pauses each session in the project; --project <project> when a session has the same name
 sb pause <session> --reason "waiting on the deploy" --remind-after 5d   # moves it to Needs you in 5 days; it stays paused and its messages stay held

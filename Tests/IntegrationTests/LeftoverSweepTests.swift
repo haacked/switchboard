@@ -93,6 +93,28 @@ enum KeptFolder: String, CaseIterable, Sendable, CustomTestStringConvertible {
     #expect(Processes.exists(Int(pid)), "sbd ended \(pid)")
   }
 
+  /// The parent stands for an editor that the session's shell opened: it runs on outside the worktree, and its child
+  /// works in the worktree with the session's `SB_SESSION_ID`.
+  @Test(arguments: KeptFolder.allCases)
+  func sparesAMarkedProcessWhoseParentStillRuns(_ how: KeptFolder) throws {
+    let sbd = try Instance(config: Instance.shortStopWait)
+    let s = try sbd.worktreeSession(try sbd.repoWithOrigin())
+    let strays = Strays(sbd)
+    strays.pidFiles = ["child.pid"]
+    defer { strays.killAll() }
+    let parent = try startOrphan(
+      s, strays, arguments: [s.cwd, "\(sbd.home.path)/child.pid"],
+      until: { _ in sbd.stubPid("child.pid").map(runsSleep) ?? false },
+      "cd / && { /bin/sh -c '(cd \"$2\" && exec \"$1\" 100) & echo $! > \"$3\"; wait' sh \"$2\" \"$3\" \"$4\" </dev/null >/dev/null 2>&1 & echo $! > \"$1\"; }"
+    )
+    let child = try #require(sbd.stubPid("child.pid"))
+    try #require(ProcessTable.readLocal().row(Int(child))?.ppid == Int(parent))
+
+    try request(how, sbd, s)
+
+    #expect(Processes.exists(Int(child)), "sbd ended \(child)")
+  }
+
   @Test(arguments: KeptFolder.allCases)
   func sparesAnOrphanInAWorktreeThatAnotherSessionRunsIn(_ how: KeptFolder) throws {
     let sbd = try Instance(config: Instance.shortStopWait)
@@ -128,8 +150,7 @@ enum KeptFolder: String, CaseIterable, Sendable, CustomTestStringConvertible {
   }
 
   /// A detached script of the session removes the session. The script and its sb meet every rule for the session's
-  /// own processes, and only their part in the request spares them.
-  /// `rm --done` hands the removal to sbd's removal job. With `--worktree`, the job refuses while the script works in
+  /// own processes, and only their part in the request spares them. `rm --done` hands the removal to sbd's removal job. With `--worktree`, the job refuses while the script works in
   /// the worktree, so only the script's own result shows that sbd spared it.
   @Test(arguments: [[], ["--done", "--yes"], ["--done", "--worktree", "--yes"]])
   func rmSparesTheDetachedScriptThatSentIt(flags: [String]) throws {
@@ -159,13 +180,9 @@ enum KeptFolder: String, CaseIterable, Sendable, CustomTestStringConvertible {
     let strays = Strays(sbd)
     defer { strays.killAll() }
     let own = try startOrphan(s, strays)
-    let others = Process()
-    others.executableURL = URL(fileURLWithPath: "\(sbd.home.path)/orphan-bin/sleep")
-    others.arguments = ["100"]
-    others.currentDirectoryURL = URL(fileURLWithPath: s.cwd)
-    others.environment = ["SB_SESSION_ID": "swb_other"]
-    try others.run()
-    strays.spawned.append(others)
+    try strays.spawn(
+      "\(sbd.home.path)/orphan-bin/sleep", ["100"], cwd: s.cwd, environment: ["SB_SESSION_ID": "swb_other"])
+    let others = try #require(strays.spawned.last)
     try sbd.waitFor("the other process to run sleep") { runsSleep(others.processIdentifier) }
     try FileManager.default.removeItem(atPath: s.cwd)
 

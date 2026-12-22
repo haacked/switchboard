@@ -76,7 +76,7 @@ func startOrphan(
   until ready: (pid_t) -> Bool = runsSleep,
   _ script: String = "\"$2\" 100 </dev/null >/dev/null 2>&1 & echo $! > \"$1\""
 ) throws -> pid_t {
-  let file = "orphan.pid"
+  let file = "orphan-\(s.id).pid"
   strays.pidFiles.append(file)
   let path = "\(strays.sbd.home.path)/\(file)"
   let sleep = "\(strays.sbd.home.path)/orphan-bin/sleep"

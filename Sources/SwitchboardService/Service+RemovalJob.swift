@@ -90,8 +90,6 @@ extension Service {
         $0.removal?.notBefore = nowMs()
         $0.removal?.error = nil
       }
-      // The retry's sender is unknown here, so a removal that keeps the worktree then sweeps nothing.
-      removalCallers[id] = nil
       removalOrder.append(id)
       runRemovals()
       return try JSON(encoding: summary(id))
@@ -299,7 +297,7 @@ extension Service {
       var trash: String?
       _ = try removeAtSite(
         id, worktree: removal.worktree, branch: removal.branch, remoteBranch: removal.remoteBranch,
-        resolving: Set(removal.resolve), ancestry: nil, sweepCaller: queue.sync { removalCallers[id] },
+        resolving: Set(removal.resolve), caller: queue.sync { removalCallers[id] },
         whileIdle: removal.auto && inTrash == nil, by: .job
       ) { check, checked, site in
         trash = try releaseThroughTrash(check, checked, removal, inTrash: inTrash)
