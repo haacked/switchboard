@@ -1971,6 +1971,30 @@ public final class Service {
     _ id: String, prompt: String?, sent: Event? = nil, by author: MessageAuthor = .you, from: String? = nil,
     trigger: LaunchTrigger
   ) throws {
+    let (local, resume, mode) = try openClaudePane(id, prompt: prompt)
+    noteLaunch(id, prompt: prompt, sent: sent)
+    var launched: [String: JSON] = [
+      "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
+      "permission_mode": mode.map(JSON.string) ?? .null,
+      "trigger": .string(trigger.rawValue),
+    ]
+    // A pause before claude reads the prompt queues it again with this author.
+    if prompt != nil, author == .claude {
+      launched["promptBy"] = .string(author.rawValue)
+      launched["promptFrom"] = from.map(JSON.string) ?? .null
+    }
+    record(id, resume ? "resumed" : "started", .object(launched))
+    // The block carries only the number of notes. A resumed conversation therefore hears a change it missed as a
+    // notice at its next prompt.
+    if !resume { hearGroupContext(id) }
+  }
+
+  /// Starts claude in the session's pane. Returns whether the session runs on this Mac, whether claude resumes its
+  /// conversation, and the permission mode that it starts in.
+  ///
+  /// It is separate from `startClaude` because its copies of the session take tens of KB of a debug frame, which would
+  /// stay on the stack while `record` evaluates the session.
+  private func openClaudePane(_ id: String, prompt: String?) throws -> (local: Bool, resume: Bool, mode: String?) {
     // A session on a host runs under the host's Claude login, with the host's hook settings and no shared
     // MCP servers or `claudeArgs` of this Mac. It gets the triage nudge, because claude on the host runs `sb`
     // through the host's wrapper. This Mac's trust file and groups do not apply.
@@ -2039,6 +2063,11 @@ public final class Service {
         logLine("can't record the start of \(id): \(error)")
       }
     }
+    return (local, resume, start.mode)
+  }
+
+  /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
+  private func noteLaunch(_ id: String, prompt: String?, sent: Event?) {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
@@ -2049,20 +2078,6 @@ public final class Service {
     entries[id]?.inFlight =
       prompt.flatMap { $0.isEmpty ? nil : InFlight(nowMs(), startsTurn: !SlashCommand.isBuiltIn(prompt: $0)) }
     entries[id]?.launchSent = prompt == nil ? nil : sent?.id
-    var launched: [String: JSON] = [
-      "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
-      "permission_mode": start.mode.map(JSON.string) ?? .null,
-      "trigger": .string(trigger.rawValue),
-    ]
-    // A pause before claude reads the prompt queues it again with this author.
-    if prompt != nil, author == .claude {
-      launched["promptBy"] = .string(author.rawValue)
-      launched["promptFrom"] = from.map(JSON.string) ?? .null
-    }
-    record(id, resume ? "resumed" : "started", .object(launched))
-    // The block carries only the number of notes. A resumed conversation therefore hears a change it missed as a
-    // notice at its next prompt.
-    if !resume { hearGroupContext(id) }
   }
 
   /// Whether the session's conversation has a transcript. `--resume` fails
@@ -3451,61 +3466,7 @@ public final class Service {
       superviseCodexSessions(now: now)
       // Pauses, removals, and conversations' activity change the owners of the operator's items without an event.
       syncOperatorItems()
-      for id in entries.keys.sorted() {
-        let live = entries[id]?.facts.live ?? false
-        switch claudeState(id) {
-        case .running(let pid):
-          // SessionStart marks claude live. A claude that runs for 10 s with
-          // no SessionStart, because its hook failed, counts as live too. A
-          // claude whose SessionStart arrived and whose SessionEnd followed
-          // is exiting, and stays not live.
-          if live || entries[id]?.facts.startedSinceLaunch == true {
-            entries[id]?.unreportedSince = nil
-          } else if let e = entries[id], Self.awaitsFirstThread(e) {
-            record(id, "running")
-            entries[id]?.unreportedSince = nil
-            deliverPending(id, after: config.pasteSettleSeconds)
-          } else if let since = entries[id]?.unreportedSince {
-            if now - since > Service.unreportedMs {
-              record(id, "running")
-              entries[id]?.unreportedSince = nil
-            }
-          } else {
-            entries[id]?.unreportedSince = now
-          }
-          let jobs = backgroundJobs(pid, in: processes(of: id))
-          if jobs > 0 { entries[id]?.lastJobSeen = now }
-          // A running turn outranks the job rule. The tick records the count after the turn ends.
-          if live, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
-          if let e = entries[id] {
-            if Pause.blocker(e.session) != nil {
-              enforcePause(id, now: now)
-            } else if stopPolicy.idleStopDue(stopInput(e, jobs: jobs, now: now), now: now) {
-              try? stop(id, reason: "idle for \(config.idleStopSeconds) s")
-            }
-          }
-        case .stopped:
-          entries[id]?.unreportedSince = nil
-          // Exit typed in the terminal, a stop, or a crash ends claude at the trust dialog.
-          if let card = entries[id]?.facts.trustCard { closeTrust(card) }
-          // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
-          // Without the event, the session reads Working until `launchPromptWindowMs` passes.
-          if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
-          // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
-          entries[id]?.startedFromQueue = false
-          relaunchIfDue(id, now: now)
-        case .starting:
-          entries[id]?.unreportedSince = nil
-        case .unknown:
-          break
-        }
-        if var e = entries[id] {
-          let verdict = track(e.session, &e.facts, now: now)
-          entries[id] = e
-          afterTrack(id, verdict)
-          checkUnknownPosts(id)
-        }
-      }
+      for id in entries.keys.sorted() { superviseSession(id, now: now) }
       noteViewed(now: now)
       runQueuedStarts(now: now)
       // A resolved `resume` wait and a schedule's run can launch claude.
@@ -3537,6 +3498,66 @@ public final class Service {
     noteTrustDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()
+  }
+
+  /// Records what the tick's snapshot shows about the session's claude, and tracks the session's state.
+  ///
+  /// It is separate from `tick` because its copies of the entry take over 100 KB of a debug frame. In `tick`, that
+  /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
+  private func superviseSession(_ id: String, now: Int64) {
+    let live = entries[id]?.facts.live ?? false
+    switch claudeState(id) {
+    case .running(let pid):
+      // SessionStart marks claude live. A claude that runs for 10 s with
+      // no SessionStart, because its hook failed, counts as live too. A
+      // claude whose SessionStart arrived and whose SessionEnd followed
+      // is exiting, and stays not live.
+      if live || entries[id]?.facts.startedSinceLaunch == true {
+        entries[id]?.unreportedSince = nil
+      } else if let e = entries[id], Self.awaitsFirstThread(e) {
+        record(id, "running")
+        entries[id]?.unreportedSince = nil
+        deliverPending(id, after: config.pasteSettleSeconds)
+      } else if let since = entries[id]?.unreportedSince {
+        if now - since > Service.unreportedMs {
+          record(id, "running")
+          entries[id]?.unreportedSince = nil
+        }
+      } else {
+        entries[id]?.unreportedSince = now
+      }
+      let jobs = backgroundJobs(pid, in: processes(of: id))
+      if jobs > 0 { entries[id]?.lastJobSeen = now }
+      // A running turn outranks the job rule. The tick records the count after the turn ends.
+      if live, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
+      if let e = entries[id] {
+        if Pause.blocker(e.session) != nil {
+          enforcePause(id, now: now)
+        } else if stopPolicy.idleStopDue(stopInput(e, jobs: jobs, now: now), now: now) {
+          try? stop(id, reason: "idle for \(config.idleStopSeconds) s")
+        }
+      }
+    case .stopped:
+      entries[id]?.unreportedSince = nil
+      // Exit typed in the terminal, a stop, or a crash ends claude at the trust dialog.
+      if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+      // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
+      // Without the event, the session reads Working until `launchPromptWindowMs` passes.
+      if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
+      // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
+      entries[id]?.startedFromQueue = false
+      relaunchIfDue(id, now: now)
+    case .starting:
+      entries[id]?.unreportedSince = nil
+    case .unknown:
+      break
+    }
+    if var e = entries[id] {
+      let verdict = track(e.session, &e.facts, now: now)
+      entries[id] = e
+      afterTrack(id, verdict)
+      checkUnknownPosts(id)
+    }
   }
 
   var stopPolicy: StopPolicy { StopPolicy(idleStopSeconds: config.idleStopSeconds) }
