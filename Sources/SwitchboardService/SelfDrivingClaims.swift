@@ -70,6 +70,14 @@ final class SelfDrivingClaims: @unchecked Sendable {
     queue.sync {}
   }
 
+  /// `selfdriving-wait`: waits for `queue` when sbd still has a claim of one of `sessions`. A session's deletion puts
+  /// its release on `queue` before any client can see the session gone, so the wait covers that release. It doesn't
+  /// wait for the retry of a release that failed. It runs off the state queue.
+  func waitForClaims(of sessions: [String]) throws {
+    let claims = try service.queue.sync { try service.store.selfDrivingClaims() }
+    if claims.contains(where: { $0.session.map(sessions.contains) == true }) { waitForQueue() }
+  }
+
   // MARK: Start
 
   /// `selfdriving-start`: claims the report and starts a session on it in manual mode. It answers `heldBy` when

@@ -1351,6 +1351,30 @@ private final class BackgroundCall: Sendable {
     #expect(try h.list().claimsToRelease == 0)
   }
 
+  /// The list drops the session before PostHog answers the release. `rm --done` answers only after PostHog does.
+  @Test func rmDoneWaitsForAReleaseThatPostHogStillHolds() throws {
+    let h = try SelfDrivingHarness()
+    let s = try h.started()
+    try h.sbd.sb("done", s.id)
+    h.fake.hold(FakePostHog.claimTool)
+    defer { h.fake.release() }
+
+    let rm = try BackgroundSb(h.sbd, ["rm", "--done", "--yes", "--json"])
+    try h.sbd.waitFor("the release") { !h.fake.claimCalls(.release).isEmpty }
+    try h.sbd.waitFor("the session to go") { try h.sessions().isEmpty }
+
+    // `sb rm --done` polls the list each second, so it sees the session gone within these 3 s.
+    #expect(!rm.exits(within: 3), "rm --done answered before PostHog answered the release")
+    // A removal without a claim doesn't wait for another session's release.
+    _ = try h.sbd.client.call("selfdriving-wait", ["sessions": ["swb_other"]], timeout: 5)
+    h.fake.release()
+    let r = try rm.finish(within: 30)
+    #expect(r.status == 0, "\(r.stderr)")
+    #expect(JSON.parse(r.stdout)?["removed"] == [.string(s.id)], "\(r.stdout)")
+    #expect(r.stderr.isEmpty, "\(r.stderr)")
+    #expect(try h.list().claimsToRelease == 0)
+  }
+
   /// sbd attaches the session's PR before it releases, so a report with an open PR stays in review.
   @Test(arguments: Removal.allCases)
   func removingASessionWithAPRAttachesItThenReleases(_ removal: Removal) throws {
@@ -1362,7 +1386,6 @@ private final class BackgroundCall: Sendable {
 
     try removal.remove(h, s)
 
-    try h.sbd.waitFor("the release") { !h.fake.claimCalls(.release).isEmpty }
     let calls = h.fake.claimCalls.map { $0.claimKind }
     let attach = try #require(calls.firstIndex(of: .attach))
     let release = try #require(calls.firstIndex(of: .release))

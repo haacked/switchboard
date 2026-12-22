@@ -121,6 +121,7 @@ enum PlannedScope {
     "issues-settings", "issues-dismiss", "link-open", "wait-check",
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+    "selfdriving-wait",
     "items-refresh", "items-start", "items-do", "items-release",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
     "profile", "stats",
