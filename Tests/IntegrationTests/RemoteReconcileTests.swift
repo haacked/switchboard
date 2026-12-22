@@ -444,6 +444,30 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     let lines = Spool.parse(aside).lines
     #expect(lines.map(\.id.text) == [moved["id"]?.string])
     #expect(lines.first?.payload["probe"]?.string == stranger)
+    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+    #expect(log.contains("moved 1 spool lines to"))
+    #expect(log.contains(#""zzzzzz" (1)"#))
+  }
+
+  /// The link drops before the cut's answer reaches sbd. The next read of the spool can lack the moved lines, so the
+  /// log names them now.
+  @Test func aCutWithNoAnswerLogsTheLinesThatItMayHaveMoved() throws {
+    let sbd = try Instance.remoteWithGates()
+    let s = try idle(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
+    try sbd.spoolProbe("stranger-\(UUID().uuidString)", session: "zzzzzz")
+
+    try sbd.holdBoxGate(.spoolDrop)
+    try sbd.restoreLink()
+    try sbd.waitFor("the spool cut to reach the box", timeout: 45) { sbd.boxGateReached(.spoolDrop) }
+    try sbd.dropLinkAndRefuse(refusal)
+    try sbd.releaseBoxGate(.spoolDrop)
+
+    try sbd.waitFor("the log of the lines", timeout: 45) {
+      let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+      return log.contains("may have moved 1 spool lines to") && log.contains(#""zzzzzz" (1)"#)
+    }
   }
 
   /// A line that sbd did not record, of a session that it holds or that sbd can't read, stops the cut. It stays, and

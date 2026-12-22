@@ -9,8 +9,9 @@ enum BoxShim {
   /// sbd. It prints sbd's answer only for a hook that waits, which is the rule of `HostHook.waits`. It exits 0
   /// and prints nothing on any failure, because Claude Code shows a failed hook in the conversation.
   /// `sb-shim spool-drop <count> <sha256> [<n>]` is the spool cut. It exits 0 only after it removed exactly the
-  /// first `count` bytes of the spool and, with `n`, appended the `n` lines that stdin numbers to `unknownSpool`.
-  /// See `spool_drop` for what it checks first.
+  /// first `count` bytes of the spool and, with `n`, appended to `unknownSpool` the `n` lines whose zero-based numbers
+  /// stdin holds as a JSON array. It prints an error that stops it on stderr. See `spool_drop` for what it checks
+  /// first.
   /// `sb-shim cli <argv…>` sends the argv in one `cli` request to `$SB_HOME/sbd.sock`, writes the bytes of the
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
@@ -166,24 +167,45 @@ enum BoxShim {
             os.close(fd)
 
 
+    def write_rest(source, rest):
+        """Writes what is left to read of the source to a new file at <rest> and syncs it."""
+        # A drop that ended early can leave this file. A link at this name must not be written through.
+        try:
+            os.unlink(rest)
+        except FileNotFoundError:
+            pass
+        fd = os.open(rest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        try:
+            while True:
+                block = source.read(1 << 20)
+                if not block:
+                    break
+                while block:
+                    block = block[os.write(fd, block):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
     def spool_drop(arguments):
         """Removes the first <count> bytes of the spool and returns True, or removes nothing and returns False.
 
         It removes them only when the spool's folder is a folder and not a link, and when, under the spool lock,
         the file starts with <count> bytes whose SHA-256 is <digest> and those bytes are whole spool lines. The
         file is replaced in one rename, so a drop that ends early leaves the file from before or the file without
-        the bytes. A third argument is the count of lines among those bytes that stdin numbers. Those lines are in
-        spool-unknown.jsonl before the rename, so a drop that ends early can leave them in both files.
+        the bytes. A third argument is the count of lines to set aside, whose zero-based numbers stdin holds as a
+        JSON array. Those lines are in spool-unknown.jsonl before the rename, so a drop that ends early can leave
+        them in both files.
         """
         if len(arguments) not in (2, 3):
             return False
         count, digest = arguments[:2]
-        aside = []
+        numbers = []
         if len(arguments) == 3:
             if not re.fullmatch(r"[0-9]{1,18}", arguments[2]):
                 return False
-            aside = lines_aside(int(arguments[2]))
-            if aside is None:
+            numbers = lines_aside(int(arguments[2]))
+            if numbers is None:
                 return False
         if not re.fullmatch(r"[0-9]{1,18}", count) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             return False
@@ -203,31 +225,16 @@ enum BoxShim {
                 if len(head) != count or hashlib.sha256(head).hexdigest() != digest:
                     return False
                 if count == 0:
-                    return not aside
+                    return not numbers
                 lines = head[:-1].split(b"\n")
                 if not head.endswith(b"\n") or not all(spool_line(raw) for raw in lines):
                     return False
-                if aside and aside[-1] >= len(lines):
+                if numbers and numbers[-1] >= len(lines):
                     return False
-                aside = [lines[number] for number in aside]
+                aside = [lines[number] for number in numbers]
                 del lines
                 rest = path + ".drop"
-                # A drop that ended early can leave this file. A link at this name must not be written through.
-                try:
-                    os.unlink(rest)
-                except FileNotFoundError:
-                    pass
-                fd = os.open(rest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-                try:
-                    while True:
-                        block = source.read(1 << 20)
-                        if not block:
-                            break
-                        while block:
-                            block = block[os.write(fd, block):]
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                write_rest(source, rest)
             if aside:
                 set_aside(home, aside)
             # A hook opens the spool by its name after it takes the lock, so the next hook appends to this file.
@@ -329,8 +336,14 @@ enum BoxShim {
                 hook()
             elif drops and spool_drop(sys.argv[2:]):
                 status = 0
-        except BaseException:
-            pass
+        except BaseException as error:
+            # Claude Code shows a failed hook in the conversation, so only the drop prints its error.
+            if drops:
+                try:
+                    sys.stderr.write("%s: %s\n" % (type(error).__name__, error))
+                    sys.stderr.flush()
+                except BaseException:
+                    pass
         os._exit(status)
 
     """#

@@ -136,19 +136,21 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
     }
   }
 
-  /// The host chooses the session names in its spool, so a name can hold a newline and there can be many of them.
+  /// The host chooses the session names in its spool, so a name can hold a newline or a Character of any
+  /// size, and there can be many of them.
   @Test func theLogOfTheLinesSetAsideStaysOnOneShortLine() {
-    let names = ["a\nb", String(repeating: "x", count: 5_000)] + (0..<50).map { "z\($0)" }
+    let huge = "a" + String(repeating: "\u{301}", count: 5_000)
+    let names = ["a\nb", huge, String(repeating: "x", count: 5_000)] + (0..<50).map { "z\($0)" }
     let spool = names.enumerated().reduce(Data()) { $0 + line($1.offset, session: $1.element) }
 
     let note = Service.setAsideNote(
-      Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini", folder: "/h/.sb")
+      Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini", folder: "/h/.sb", verb: "moved")
 
-    #expect(note.contains("moved 53 spool lines to /h/.sb/spool-unknown.jsonl"))
+    #expect(note.contains("moved 54 spool lines to /h/.sb/spool-unknown.jsonl"))
     #expect(note.contains(#""a\nb" (2)"#))
-    #expect(note.contains("47 more"))
+    #expect(note.contains("48 more"))
     #expect(!note.contains("\n"))
-    #expect(note.count < 500)
+    #expect(note.utf8.count < 1_000)
   }
 
   /// The store lists the id as removed, and sbd holds a session of that id. The line's event may still be one

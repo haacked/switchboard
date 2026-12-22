@@ -71,17 +71,23 @@ final class DropBench {
     try drop(arguments: [String(count ?? prefix.count), spoolDigest(prefix)])
   }
 
-  /// Starts the shim and returns at once.
-  func start(_ arguments: [String], input: Data = Data(), session: String = "s1") throws -> Process {
+  /// Starts the shim with the standard input, a `Pipe` or a `FileHandle`, and returns at once.
+  func launch(_ arguments: [String], stdin: Any, session: String = "s1") throws -> Process {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: python)
     p.arguments = [shim] + arguments
     p.environment = environment.merging(["SB_SESSION_ID": session]) { $1 }
-    let stdin = Pipe()
     p.standardInput = stdin
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     try p.run()
+    return p
+  }
+
+  /// Starts the shim with the input on a pipe and returns at once.
+  func start(_ arguments: [String], input: Data = Data(), session: String = "s1") throws -> Process {
+    let stdin = Pipe()
+    let p = try launch(arguments, stdin: stdin, session: session)
     stdin.fileHandleForWriting.write(input)
     try stdin.fileHandleForWriting.close()
     return p

@@ -39,26 +39,24 @@ extension DropBench {
     return lstat(path, &info) == 0 ? Int(info.st_size) : 0
   }
 
-  /// Runs `sb-shim spool-drop <count> <sha256> <n>` for the prefix, with the list as JSON on stdin.
+  /// The shim's arguments and stdin that sbd sends for the prefix and the numbers of the lines to set aside.
+  func request(_ prefix: Data, setAside numbers: [Int]) -> (arguments: [String], input: Data?) {
+    BoxShim.drop(SpoolCut(length: prefix.count, setAside: numbers), digest: spoolDigest(prefix))
+  }
+
+  /// Runs the drop that sbd sends for the prefix and the numbers.
   func drop(_ prefix: Data, setAside numbers: [Int]) throws -> CommandResult {
-    try drop(
-      arguments: [String(prefix.count), spoolDigest(prefix), String(numbers.count)], input: Data("\(numbers)".utf8))
+    let request = self.request(prefix, setAside: numbers)
+    return try runCommand(python, [shim] + request.arguments, env: environment, input: request.input, timeout: 30)
   }
 
   /// Starts a drop and returns at once. The list comes from a file, so a shim that is killed can't block the test on
   /// a full pipe.
   func start(_ prefix: Data, setAside numbers: [Int]) throws -> Process {
     let list = "\(home)/numbers.json"
-    try write(Data("\(numbers)".utf8), to: list)
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: python)
-    p.arguments = [shim, "spool-drop", String(prefix.count), spoolDigest(prefix), String(numbers.count)]
-    p.environment = environment
-    p.standardInput = try FileHandle(forReadingFrom: URL(fileURLWithPath: list))
-    p.standardOutput = FileHandle.nullDevice
-    p.standardError = FileHandle.nullDevice
-    try p.run()
-    return p
+    let request = self.request(prefix, setAside: numbers)
+    try write(try #require(request.input), to: list)
+    return try launch(request.arguments, stdin: FileHandle(forReadingFrom: URL(fileURLWithPath: list)))
   }
 }
 
@@ -327,6 +325,7 @@ private let badLists = [
       expectRefused(r)
       #expect(b.spool == covered + behind)
       #expect(try FileManager.default.contentsOfDirectory(atPath: b.asidePath).isEmpty)
+      #expect(r.stderr.contains("spool-unknown.jsonl"), "the shim does not name the file: \(r.stderr)")
     }
   }
 
@@ -413,6 +412,28 @@ private let badLists = [
       expectRefused(r)
       #expect(b.spool == covered + behind)
       #expect(b.aside == spoolLine(90))
+    }
+  }
+
+  /// A limit on the size of a file stands in for a full disk: the open succeeds, and the append fails partway.
+  @Test(.timeLimit(.minutes(1)))
+  func anAppendThatFailsPartwayLeavesBothFilesAsTheyWere() throws {
+    try withDropBench { b in
+      let lines = (0..<40).map { spoolLine($0, session: "gone", padding: 300) }
+      let old = spoolLine(90)
+      try b.write(joined(lines) + behind, to: b.spoolPath)
+      try b.write(old, to: b.asidePath)
+      let request = b.request(joined(lines), setAside: Array(lines.indices))
+
+      // 8 blocks of 512 bytes. The kept rest is smaller, and the moved lines are larger.
+      let r = try runCommand(
+        "/bin/sh", ["-c", "ulimit -f 8; exec \"$@\"", "sh", b.python, b.shim] + request.arguments,
+        env: b.environment, input: request.input, timeout: 30)
+
+      expectRefused(r)
+      #expect(r.stderr.contains("OSError"), "the append did not fail: \(r.stderr)")
+      #expect(b.spool == joined(lines) + behind)
+      #expect(b.aside == old)
     }
   }
 

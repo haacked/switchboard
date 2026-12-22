@@ -77,7 +77,8 @@ private let mixed: [(name: String, spool: Data)] = [
 
 /// The spool cut is destructive. sbd removes a spool line only when this sbd recorded that line's id, or the
 /// line's session is one that this sbd removed, and it sets aside a line of a session that it doesn't know. The cut
-/// is the longest prefix of whole lines in which every line meets one of these. Each test asserts the exact bytes that stay in the file.
+/// is the longest prefix of whole lines in which every line meets one of these. Each test asserts the exact bytes
+/// that stay in the file.
 @Suite struct SpoolCutTests {
   // MARK: What is cut
 
