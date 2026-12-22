@@ -45,6 +45,7 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     var input: JSON?
     /// The id of the PermissionRequest event, which is also the id of its card.
     var card: Int64
+    var t: Int64
   }
 
   /// How many messages and wakeups it remembers. Some never arrive as a prompt, such as `/compact`.
@@ -65,8 +66,9 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     let tool = d["tool_name"]?.string ?? ""
     switch event.kind {
     case "sent" where !Self.userSent(d) && d["resends"] == nil:
-      // A pause can hold a launch prompt that the launch event already named.
-      if d["held"]?.bool != true || !isRemembered(d["text"]?.string) { Self.remember(d["text"]?.string, in: &messages) }
+      // A pause puts an unread launch prompt back at the front of the queue. The launch event already named it.
+      let requeued = d["held"]?.bool == true && d["first"]?.bool == true
+      if !requeued || !isRemembered(d["text"]?.string) { Self.remember(d["text"]?.string, in: &messages) }
     case "started" where d["promptBy"]?.string == MessageAuthor.claude.rawValue,
       "resumed" where d["promptBy"]?.string == MessageAuthor.claude.rawValue:
       // A launch prompt can have its own `sent` event, which comes first.
@@ -79,7 +81,7 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     case "UserPromptSubmit" where !event.fromSubagent:
       applyPrompt(d["prompt"]?.string ?? "", at: event.t)
     case "PermissionRequest" where d[Card.releasedKey] == nil:
-      requests.append(Request(tool: tool, input: Self.input(tool, d), card: event.id))
+      requests.append(Request(tool: tool, input: Self.input(tool, d), card: event.id, t: event.t))
     case "answered":
       requests.removeAll { $0.card == d["card"]?.int.map(Int64.init) }
       // claude asks whether to trust the folder before it reads the first prompt.
@@ -94,8 +96,14 @@ public struct InterventionLog: Codable, Equatable, Sendable {
       guard !requests.isEmpty,
         let i = requests.firstIndex(where: { $0.tool == tool && $0.input == Self.input(tool, d) })
       else { return }
-      requests.remove(at: i)
-      all.append(Intervention(t: event.t, kind: tool == Self.questionTool ? .question : .permission))
+      let request = requests.remove(at: i)
+      if tool == Self.questionTool {
+        all.append(Intervention(t: event.t, kind: .question))
+      } else {
+        // An allowed call can run for a long time, so its end says little about when the user allowed it.
+        let allowed = Intervention(t: request.t, kind: .permission)
+        all.insert(allowed, at: (all.lastIndex { $0.t <= allowed.t } ?? -1) + 1)
+      }
     case "Stop", "StopFailure", "SessionEnd", "Interrupt":
       if !event.fromSubagent { requests = [] }
     default:

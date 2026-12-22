@@ -93,6 +93,22 @@ import Testing
         tool("PostToolUseFailure", "Bash", ["command": "rm x"])) == [.question, .permission])
   }
 
+  /// A call can end long after the user allowed it, such as after the PR merged.
+  @Test func anAllowInTheTerminalHasTheTimeOfItsRequest() {
+    let (a, b): (JSON, JSON) = (["command": "a"], ["command": "b"])
+    let question = tool("PermissionRequest", "AskUserQuestion", ["questions": ["q"]])
+    let start = [prompt("Build it"), tool("PermissionRequest", "Bash", a)]
+    let ended = tool("PostToolUse", "Bash", a)
+    func times(_ steps: [Step]) -> [Int64] { log(start + steps).all.map(\.t) }
+
+    #expect(times([ended]) == [2])
+    #expect(times([tool("PostToolUseFailure", "Bash", a)]) == [2])
+    #expect(times([Step(kind: "answered", data: ["card": 2, "behavior": "allow"]), ended]) == [3])
+    #expect(times([question, tool("PostToolUse", "AskUserQuestion", ["questions": ["q"]]), ended]) == [2, 4])
+    #expect(times([question, Step(kind: "answered", data: ["card": 3, "answers": ["Yes"]]), ended]) == [2, 4])
+    #expect(times([tool("PermissionRequest", "Bash", b), tool("PostToolUse", "Bash", b), ended]) == [2, 3])
+  }
+
   @Test func aCallThatNeededNoPermissionDoesNotCount() {
     #expect(kinds(prompt("Build it"), tool("PostToolUse", "Bash", ["command": "ls"])).isEmpty)
   }
@@ -146,12 +162,23 @@ import Testing
       kinds(prompt("Build it"), prompt("[Cross-session idle notice] \"x\", which you asked about, is idle")).isEmpty)
   }
 
-  /// A launch records its prompt's author, and a pause that holds the unread prompt records a `sent` for it too.
-  @Test(arguments: [false, true]) func aLaunchPromptFromClaudeCountsOnlyWhenTheUserRepeatsIt(_ held: Bool) {
-    let launch = Step(kind: "resumed", data: ["prompt": "Go on", "promptBy": "claude"])
-    let hold = Step(kind: "sent", data: ["text": "Go on", "by": "claude", "held": true])
-    #expect(
-      log([prompt("Build it"), launch] + (held ? [hold] : []) + [prompt("Go on"), prompt("Go on")]).all.count == 1)
+  /// A launch event names its prompt. A pause that holds the unread prompt records a `sent` with `first` for it too.
+  @Test(arguments: [
+    (["launch"], 1), (["launch", "requeue"], 1), (["requeue"], 1), (["plain"], 1), (["held"], 1),
+    (["held", "held"], 2), (["plain", "held"], 2), (["launch", "held"], 2), (["launch", "requeue", "held"], 2),
+    (["held", "held", "held"], 3),
+  ])
+  func eachMessageFromClaudeExcusesOnePrompt(_ sources: [String], _ messages: Int) {
+    let steps: [String: Step] = [
+      "launch": Step(kind: "resumed", data: ["prompt": "Go on", "promptBy": "claude"]),
+      "requeue": Step(kind: "sent", data: ["text": "Go on", "by": "claude", "held": true, "first": true]),
+      "held": Step(kind: "sent", data: ["text": "Go on", "by": "claude", "held": true]),
+      "plain": sent("Go on", by: "claude"),
+    ]
+    let sends = [prompt("Build it")] + sources.map { steps[$0]! }
+    let prompts = Array(repeating: prompt("Go on"), count: messages)
+    #expect(log(sends + prompts).all.isEmpty)
+    #expect(log(sends + prompts + [prompt("Go on")]).all.count == 1)
   }
 
   @Test func theFirstPromptAfterAnImportCountsWhenTheConversationHadOne() {
