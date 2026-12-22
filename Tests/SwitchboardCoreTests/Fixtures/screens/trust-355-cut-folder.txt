@@ -1,0 +1,13 @@
+
+────────────────────────────────────────
+ Trust this repository?
+ /private/tmp/claude-501/r
+ Opened from /pri… [+17 chars] …01/w
+ Files here can run code without
+ asking.
+ Learn more
+ ❯ No, exit
+   Yes, I trust this repository
+ enter to confirm · esc to cancel
+
+

@@ -178,12 +178,14 @@ public enum ClaudeScreen {
 
   /// The path that a captured row holds after its indent and `label`, or nil when it holds none. A path can end in a
   /// Unicode space, so only the indent's ASCII spaces come off. The spaces that end a captured row can be the path's
-  /// own or padding, so a row that ends in an ASCII space holds no path. A space or a slash can join a scalar next
+  /// own or padding, so a row that ends in an ASCII space holds no path. Claude Code cuts a long path with "…" in a
+  /// short pane, so a row that holds one names no path either. A space or a slash can join a scalar next
   /// to it into one character, so this compares scalars.
   private static func path(_ row: String, after label: String = "") -> String? {
     let shown = row.unicodeScalars.drop { $0 == " " }
     let path = shown.dropFirst(label.unicodeScalars.count)
-    return shown.starts(with: label.unicodeScalars) && path.first == "/" && path.last != " " ? String(path) : nil
+    return shown.starts(with: label.unicodeScalars) && path.first == "/" && path.last != " " && !path.contains("…")
+      ? String(path) : nil
   }
 
   private static let asciiSpace = CharacterSet(charactersIn: " ")
@@ -225,16 +227,22 @@ public enum ClaudeScreen {
   /// 2.1.351 draws a label, the repository's path on one row, and a sentence
   /// that starts with "Saying yes". A short pane draws no blank row above the
   /// label, and a narrow pane wraps it, so the label only has to end the
-  /// text above the path. Text that mentions a repository in any other form
-  /// makes it `unnamed`, as a wrapped path does, and so does a row that
-  /// `path` reads no path from. The rows come as the capture holds them.
+  /// text above the path. A short pane can draw another label, such as "Trust
+  /// repo and home folder:". Every form comes between the link and the menu,
+  /// so Yes trusts only the folder when the link is right above the menu.
+  /// Any other text makes the repository `unnamed`. The rows come as the
+  /// capture holds them.
   private static func laterRepository(_ rows: ArraySlice<String>) -> TrustDialog.Repository {
     let named = rows.indices.lazy.compactMap { row in
       squeezed(rows[..<row].joined()).hasSuffix("Thisfolderispartoftherepositoryat:")
         && rows[(row + 1)...].first?.drop { $0 == " " }.hasPrefix("Saying yes") == true ? path(rows[row]) : nil
     }
     if let path = named.first { return .named(path) }
-    return rows.contains { $0.lowercased().contains("repository") } ? .unnamed : .none
+    let text = squeezed(rows.joined()).replacingOccurrences(of: "❯", with: "").lowercased()
+    let folderOnly = ["securityguide", "learnmore"].contains {
+      text.hasSuffix("\($0)no,exityes,itrustthisfolderentertoconfirm·esctocancel")
+    }
+    return folderOnly && !text.contains("repository") ? .none : .unnamed
   }
 
   /// Whether a menu item is a trust dialog's Yes that a card can name. The item doesn't show what Yes trusts, because

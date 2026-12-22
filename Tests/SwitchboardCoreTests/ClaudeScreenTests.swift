@@ -1555,6 +1555,43 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     }
   }
 
+  /// In a short pane, 2.1.351 names the repository that holds the home folder without the word "repository", and a
+  /// narrow pane shortens Yes to the folder's label.
+  @Test func theCompactLabelOfARepositoryIsUnnamed() throws {
+    let lines = try dialog("trust-351-home-compact")
+    try #require(lines.contains(" Trust repo and home folder:"))
+    try #require(lines.contains("   \(trustFolderLabel)"))
+
+    #expect(
+      ClaudeScreen.trustDialog(lines) == TrustDialog(folder: "/private/tmp/claude-501/h/p", repository: .unnamed))
+    #expect(!ClaudeScreen.shows(trustCard("/private/tmp/claude-501/h/p"), lines))
+  }
+
+  /// Any text between the link and the menu can name what Yes trusts.
+  @Test(arguments: ["trust-open", "trust-351-plain", "trust-355-plain"], [" Trust the whole re…", " Also /w/main"])
+  func unknownTextAboveTheMenuIsUnnamed(_ fixture: String, _ row: String) throws {
+    let lines = try redrawnDialog(fixture, " ❯ No, exit", [row, " ❯ No, exit"])
+
+    #expect(ClaudeScreen.trustDialog(lines)?.repository == .unnamed)
+  }
+
+  /// Control: 2.1.351 lists what the folder's settings do above the link, which must not make the folder unread.
+  @Test func aFolderWithSettingsIsReadable() throws {
+    let folder = "\(capturedScratch)/v3/f/allow"
+    let lines = try dialog("trust-351-settings")
+
+    #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: folder, repository: .none))
+    #expect(ClaudeScreen.shows(trustCard(folder), lines))
+  }
+
+  /// A short pane of 2.1.355 cuts the middle out of the worktree's path.
+  @Test func aPathThatClaudeCutIsUnread() throws {
+    let lines = try dialog("trust-355-cut-folder")
+    try #require(lines.contains { $0.contains("Opened from /") && $0.contains("…") })
+
+    #expect(ClaudeScreen.trustDialog(lines) == unreadTrust)
+  }
+
   /// A short pane drops the blank rows, so the safety text and the repository's label are one paragraph.
   @Test(arguments: trustScreens + [olderTrustScreen])
   func readsTheDialogInAShortPane(_ screen: TrustScreen) throws {
