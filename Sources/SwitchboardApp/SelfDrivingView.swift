@@ -141,28 +141,16 @@ private struct SelfDrivingListHeader: View {
 /// cloud task. A Run takes a click on Run in PostHog.
 private struct ReportRows: View {
   @EnvironmentObject var model: BoardModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @FocusState private var focused: Bool
   let reports: [InboxReport]
 
   var body: some View {
     let current = model.currentReport?.id
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 2) {
-          ForEach(reports) { report in
-            ReportRow(report: report, current: report.id == current).id(report.id)
-              .simultaneousGesture(TapGesture().onEnded { focused = true })
-          }
-        }
-        .padding(.vertical, 6)
-      }
-      .listKeys(.selfDriving, $focused, model: model) {
-        model.moveReport(by: $0, wrap: $1)
-      } open: {
-      }
-      .onChange(of: model.reportJumps) {
-        if let id = model.currentReport?.id { proxy.scrollTo(id, reduceMotion: reduceMotion) }
+    ListRows(list: .selfDriving, jumps: model.reportJumps, current: { model.currentReport?.id }) {
+      model.moveReport(by: $0, wrap: $1)
+    } open: {
+    } content: { focus in
+      ForEach(reports) { report in
+        ReportRow(report: report, current: report.id == current).id(report.id).rowTaps(focus)
       }
     }
   }

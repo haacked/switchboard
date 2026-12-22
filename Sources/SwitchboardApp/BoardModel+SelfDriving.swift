@@ -78,6 +78,11 @@ extension BoardModel {
       selfDrivingList = list
       rereadClaimedDetails(of: list.reports)
     }
+    leaveHiddenMainView()
+  }
+
+  /// Moves the main view to the Inbox when no tab shows it any more. A selected session stays selected.
+  func leaveHiddenMainView() {
     guard !shownMainViews.contains(mainView) else { return }
     withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
   }

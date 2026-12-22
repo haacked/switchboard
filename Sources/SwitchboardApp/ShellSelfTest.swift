@@ -250,14 +250,9 @@ import SwitchboardCore
         return StackChip.text(for: stack) + " | "
           + stack.entries.reversed().map { "\($0.number)" }.joined(separator: ",")
       case "toolbar-segments":
-        guard
-          let control = window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) })
-            .first
-        else { return "none" }
-        return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
+        return toolbarSegments()
       case "frame":
-        guard let anchor = windowAnchor(rest) else { return "none" }
-        return size(anchor.bounds)
+        return frame(of: rest)
       case "rect":
         guard let anchor = windowAnchor(rest) else { return "none" }
         let rect = anchor.convert(anchor.bounds, to: nil)
@@ -294,18 +289,33 @@ import SwitchboardCore
     ]
 
     private static func menuShortcutMismatches(_ model: BoardModel) -> [String] {
-      let entries = AppShortcut.available(in: model.tabs).filter {
-        $0.kind == .menu || $0.kind == .menuAlternate
+      let menus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu.map { refreshedMenu($0.title) ?? $0 } }
+      let items = menus.flatMap(\.items).compactMap { item -> MenuKey? in
+        guard let key = item.keyEquivalent.first, !(item.action.map(systemActions.contains) ?? false) else {
+          return nil
+        }
+        let mask = item.keyEquivalentModifierMask
+        let modifiers = EventModifiers(Self.modifierPairs.filter { mask.contains($0.0) }.map(\.1))
+        return MenuKey(title: item.title, press: AppShortcut.Press(key, modifiers))
       }
+      return menuShortcutMismatches(items, in: model.tabs)
+    }
+
+    /// A menu item that has a key.
+    struct MenuKey {
+      var title: String
+      var press: AppShortcut.Press
+    }
+
+    /// How the keys of the menu `items` differ from the shortcuts of the app that offers `tabs`.
+    static func menuShortcutMismatches(_ items: [MenuKey], in tabs: [TabDescriptor]) -> [String] {
+      let entries = AppShortcut.available(in: tabs).filter { $0.kind == .menu || $0.kind == .menuAlternate }
       var found: [String] = []
       var carried: Set<AppShortcut> = []
-      let menus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu.map { refreshedMenu($0.title) ?? $0 } }
-      for item in menus.flatMap(\.items) {
-        guard let key = item.keyEquivalent.first, !(item.action.map(systemActions.contains) ?? false) else { continue }
-        let mask = item.keyEquivalentModifierMask
-        let press = AppShortcut.Press(key, EventModifiers(Self.modifierPairs.filter { mask.contains($0.0) }.map(\.1)))
+      for item in items {
+        let press = item.press
         let keys = AppShortcut.glyphs(KeyboardShortcut(KeyEquivalent(press.key), modifiers: press.modifiers))
-        guard let entry = AppShortcut.entry(menuTitle: item.title, in: model.tabs) else {
+        guard let entry = AppShortcut.entry(menuTitle: item.title, in: tabs) else {
           if !AppShortcut.systemPresses.contains(press) { found.append("unlisted \(item.title) \(keys)") }
           continue
         }
@@ -513,7 +523,7 @@ import SwitchboardCore
     /// its window key. A sidebar row needs the window, because the window's handling of the mouse-down selects the row.
     /// With `firstMouse`, the hit view's class takes a first click. On macOS 26 a bordered Button in a scroll view or a
     /// sheet is not an AppKit button, so a mouse-down sent to the hit view does nothing. The click needs the window.
-    private static func click(anchor name: String, throughWindow: Bool, firstMouse: Bool = false) -> String {
+    static func click(anchor name: String, throughWindow: Bool, firstMouse: Bool = false) -> String {
       let (window, point, hit): (NSWindow, NSPoint, NSView)
       do { (window, point, hit) = try target(anchor: name) } catch { return error.reason }
       if firstMouse { acceptFirstMouse(hit) }
@@ -565,7 +575,7 @@ import SwitchboardCore
       return "sidebar \(Int(sidebar.frame.width.rounded()))"
     }
 
-    private static func setWidth(_ arg: String) -> String {
+    static func setWidth(_ arg: String) -> String {
       guard let window else { return "no window" }
       if arg == "restore" {
         guard let saved = savedFrame else { return "restored" }
@@ -589,7 +599,7 @@ import SwitchboardCore
       return "width \(Int(window.contentView?.frame.width ?? 0))"
     }
 
-    private static func anchors(prefix: String, container: String?) -> String {
+    static func anchors(prefix: String, container: String?) -> String {
       var found: [String] = []
       for root in roots {
         // The frame view is the window's whole area. A content view can be larger than it, and a click outside it
@@ -610,6 +620,18 @@ import SwitchboardCore
       }
       return found.isEmpty ? "none" : found.sorted().joined(separator: ",")
     }
+
+    /// The labels of the view picker's segments.
+    static func toolbarSegments() -> String {
+      guard
+        let control = window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) })
+          .first
+      else { return "none" }
+      return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
+    }
+
+    /// The width and height of the anchor.
+    static func frame(of anchor: String) -> String { windowAnchor(anchor).map { size($0.bounds) } ?? "none" }
 
     static func toolbarReport(_ items: [(title: String?, visible: Bool)]) -> String {
       items.compactMap { item in
@@ -744,7 +766,7 @@ import SwitchboardCore
       return NSPoint(x: buttonX + offset, y: frame.maxY + 9)
     }
 
-    private static var window: NSWindow? { TerminalSelfTest.window }
+    static var window: NSWindow? { TerminalSelfTest.window }
 
     /// The content views of the main window and the app's other visible windows, the main window's first. A popover
     /// draws in a window of its own. A closed popover's window stays in `NSApp.windows` with its content, ordered out.
