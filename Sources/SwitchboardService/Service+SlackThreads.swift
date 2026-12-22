@@ -39,6 +39,8 @@ struct SlackProbe {
 struct SlackCaller: Sendable {
   var env: [String: String]
   var account: ClaudeAccount
+  /// Ends the call's claude once it returns true.
+  var cancelled: @Sendable () -> Bool = { false }
 }
 
 /// sbd's own account has no usage left for a Slack call.
@@ -237,6 +239,7 @@ extension Service {
     case .pause(let link):
       // A group pause refuses a Slack condition itself.
       guard case .session = try pauseTarget(args) else { return nil }
+      try refuseSlackPauseWhenDone(args)
       target = link
     case .wait(let wait):
       let id = try lookup(args)
@@ -250,8 +253,10 @@ extension Service {
   /// A thread with a row reads from the row's `oldest`, as the poll does. It refuses while the poll is off or the
   /// account has no usage left. It returns nil for any other request. `wait` is the `wait` request's arguments when
   /// the caller already decoded them. It runs on the request's thread, outside the state queue and `slackQueue`,
-  /// because the read can take minutes. It throws when `clientGone` reports after the read that the client closed.
-  func probeSlackThread(for request: Request, wait: WaitRequest? = nil, clientGone: () -> Bool) throws -> SlackProbe? {
+  /// because the read can take minutes. The read ends when `clientGone` turns true, and then it throws.
+  func probeSlackThread(
+    for request: Request, wait: WaitRequest? = nil, clientGone: @escaping @Sendable () -> Bool
+  ) throws -> SlackProbe? {
     guard let candidate = SlackProbeCandidate(request, wait: wait) else { return nil }
     let setup = try queue.sync {
       () throws -> (ref: SlackThreadRef, url: String, ask: SlackPoll.Ask, slack: SlackCaller, now: Int64)? in
@@ -264,7 +269,11 @@ extension Service {
       return (ref, url, ask, slack, nowMs())
     }
     guard let setup else { return nil }
-    let outcome = runSlackPoll([setup.ask], setup.slack, model: config.slack.model, now: setup.now)
+    var slack = setup.slack
+    slack.cancelled = clientGone
+    let outcome = runSlackPoll([setup.ask], slack, model: config.slack.model, now: setup.now)
+    // A client with a shorter timeout can disconnect during the read. Its caller saw a failure, so sbd sets nothing.
+    if clientGone() { throw APIError("cancelled") }
     let connector = "the claude.ai Slack connector of \(Self.label(setup.slack.account))"
     switch outcome {
     case .failure(let error):
@@ -275,8 +284,6 @@ extension Service {
           "can't read the Slack thread \(setup.url) with \(connector): \(error.reason). sbd would never see a reply")
       }
     }
-    // A client with a shorter timeout can disconnect during the read. Its caller saw a failure, so sbd sets nothing.
-    if clientGone() { throw APIError("cancelled") }
     return SlackProbe(ref: setup.ref, ask: setup.ask, outcome: outcome, now: setup.now)
   }
 
@@ -290,10 +297,23 @@ extension Service {
     }
   }
 
-  /// Stores the probe's read in its thread's row, so the first scheduled poll reads only what came after it. It runs
-  /// on the state queue.
-  func applySlackProbe(_ probe: SlackProbe) {
+  /// Refuses a Slack pause condition on a session that is marked done. `waitHolders` leaves that session out, so sbd
+  /// would never see the answer. The session can be marked done during the thread's read, so `route` checks again
+  /// after it. It runs on the state queue.
+  func refuseSlackPauseWhenDone(_ args: JSON) throws {
+    guard case .session(let id) = try pauseTarget(args), let session = entries[id]?.session, session.done else {
+      return
+    }
+    throw APIError(
+      "\(session.name) is marked done, so sbd wouldn't look for the answer. Mark it not done first")
+  }
+
+  /// Stores the probe's read in its thread's row, so the first scheduled poll reads only what came after it. Then it
+  /// throws when the client is gone, because a request can wait on a host for seconds after the read, and the client
+  /// can cancel meanwhile. It runs on the state queue.
+  func applySlackProbe(_ probe: SlackProbe, clientGone: () -> Bool) throws {
     applySlackPoll(probe.outcome, asks: [(key: probe.ref.key, ask: probe.ask)], now: probe.now)
+    if clientGone() { throw APIError("cancelled") }
   }
 
   /// Learns the user's Slack id when this run doesn't know it yet, then reads the threads. It runs on `slackQueue`
@@ -367,7 +387,8 @@ extension Service {
       let call = headlessCall(
         kind, session: nil,
         arguments: SlackPoll.arguments(model: model, schema: schema, system: system, allowed: allowed, deny: deny),
-        input: input, env: slack.env, folder: home.path, timeout: timeout, onLine: handler.onLine, parse: parse)
+        input: input, env: slack.env, folder: home.path, timeout: timeout, cancelled: slack.cancelled,
+        onLine: handler.onLine, parse: parse)
       return (call.result, handler.extraTools)
     }
     let first = attempt(deny: slackAccounts.withLock { $0[folder]?.deny ?? [] })

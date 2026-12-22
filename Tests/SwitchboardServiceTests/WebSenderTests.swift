@@ -59,6 +59,7 @@ private let card: JSON = [
     ["label": "Ship it", "action": "send", "message": "ship it"],
     ["label": "Tell it", "action": "reply"],
     ["label": "Done", "action": "done"],
+    ["label": "Pause until Ana replies", "action": "pause"],
   ],
 ]
 
@@ -282,6 +283,17 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       try service.addLiveWithCard()
       var args = try service.choice("s1", 0)
       args[field] = nil
+
+      #expect(refusesFromThePhone(service.choose(args)))
+    }
+  }
+
+  @Test func thePhonePageCantPickAPause() throws {
+    try withService { service, _ in
+      try service.addLiveWithCard()
+      var args = try service.choice("s1", 3)
+      try #require(args["action"] == "pause")
+      args["text"] = "https://example.slack.com/archives/C0EXAMPLE01/p1794965000000100"
 
       #expect(refusesFromThePhone(service.choose(args)))
     }
