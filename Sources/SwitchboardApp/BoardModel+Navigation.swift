@@ -22,6 +22,12 @@ extension BoardModel {
     }
   }
 
+  /// Moves the main view to the Inbox when no tab shows it any more. A selected session stays selected.
+  func leaveHiddenMainView() {
+    guard !shownMainViews.contains(mainView) else { return }
+    withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
+  }
+
   /// Asks the list that `listFocusTarget` names to take keyboard focus.
   func requestListFocus() { listFocusRequests += 1 }
 
@@ -87,14 +93,14 @@ extension BoardModel {
       moveLoop(by: step)
     case .selfDriving:
       moveReport(by: step)
-    case .source:
-      break
+    case .source(let id):
+      moveItem(of: id, by: step)
     }
     requestListFocus()
   }
 
   /// The session whose Claude terminal ⌘T and Return go into: the selected session, else the current Inbox
-  /// item or Board card. The Issues, Loops, and Self-driving views draw no terminal.
+  /// item or Board card. The Issues, Loops, Self-driving, and source views draw no terminal.
   var terminalTarget: SessionSummary? {
     switch visibleView {
     case nil: return selected

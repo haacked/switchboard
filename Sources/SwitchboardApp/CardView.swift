@@ -19,9 +19,9 @@ struct CardView: View {
   /// Leaves out the tool call and the group message's text and targets,
   /// which the Inbox's Details section shows.
   var compact = false
-  /// Offers Open Terminal beside a hook-closed card's caption, and on a trust
-  /// card that only the terminal can answer. The Inbox shows the session's
-  /// summary in place of its terminal.
+  /// Offers Open Terminal beside a hook-closed card's caption, on an account
+  /// card, and on a trust card that only the terminal can answer. The Inbox
+  /// shows the session's summary in place of its terminal.
   var offersTerminal = false
 
   var body: some View {
@@ -46,6 +46,7 @@ struct CardView: View {
       case .question: questions
       case .send: groupMessage
       case .trust: trust
+      case .account: account
       case .mcp: mcpRequest
       case .script: scriptProposal
       }
@@ -107,6 +108,39 @@ struct CardView: View {
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."
       )
       .secondaryCaption()
+    }
+  }
+
+  private var account: some View {
+    let dialog = card.accountDialog
+    let picks = dialog?.canPick == true
+    return VStack(alignment: .leading, spacing: 8) {
+      Text("Claude Code asks which account continues this session").font(.headline)
+      Self.textBox("Logged in as \(card.summary)", maxHeight: 40)
+      if picks {
+        HStack {
+          Button("Copy and continue") { model.answer(card, behavior: "allow") }
+            .buttonStyle(.borderedProminent)
+          Button("Exit") { model.answer(card, behavior: "deny") }
+        }
+      }
+      HStack(alignment: .firstTextBaseline) {
+        Text(
+          verbatim: picks
+            ? "Copy and continue copies the session to this login. "
+              + (dialog?.keepsMessage == true
+                ? "Exit stops Claude Code and keeps your message for the next start. "
+                : "Exit stops Claude Code. ")
+              + "To sign in as another account, choose Change login in the terminal."
+            : "Switchboard can't read the prompt's menu, as when the terminal is too narrow for it. "
+              + "Answer it in the terminal."
+        )
+        .secondaryCaption()
+        if offersTerminal {
+          Spacer(minLength: 8)
+          OpenTerminalButton().controlSize(.small)
+        }
+      }
     }
   }
 

@@ -59,7 +59,8 @@ private struct AccountItems: ToolbarContent {
   }
 }
 
-/// Inbox, Board, Issues, Loops, and Self-driving while it shows. No segment is selected while a session shows.
+/// Inbox, Board, Issues, Loops, Self-driving while it shows, and the work item sources. No segment is selected while a
+/// session shows.
 struct ViewPicker: View {
   @EnvironmentObject var model: BoardModel
 

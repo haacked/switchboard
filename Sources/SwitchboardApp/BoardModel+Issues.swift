@@ -164,7 +164,7 @@ extension BoardModel {
     guard row.bucket != .workedOn, let preset = preset ?? issuePreset, startsOnGitHub(row), beginStart(row.id) else {
       return
     }
-    UserDefaults.standard.set(preset.name, forKey: Self.lastIssuePresetKey)
+    rememberPreset(preset)
     sendStart(row, preset: preset.name, path: path)
   }
 
@@ -186,6 +186,11 @@ extension BoardModel {
     guard row.issue.host != nil else { return true }
     issueErrors[row.id] = Issues.gitlabStartRefusal
     return false
+  }
+
+  /// Makes the preset the one that the next Start uses, in Issues and in every work item source.
+  func rememberPreset(_ preset: IssuePreset) {
+    UserDefaults.standard.set(preset.name, forKey: Self.lastIssuePresetKey)
   }
 
   /// Marks the issue as starting and clears its last error, or returns false while a Start of it is on its way.
