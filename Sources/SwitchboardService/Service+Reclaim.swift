@@ -493,20 +493,37 @@ extension Service {
 
   /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
   /// folder. The paths match as text, or with their symlinks resolved on this Mac. Names that are gone match in any
-  /// letter case, because sbd can't read how the volume spells them.
-  static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
+  /// letter case, because sbd can't read how the volume spells them. Tests pass `resolve` to change a folder between
+  /// two lookups.
+  static func folder(
+    _ folder: String, isAtOrInside root: String,
+    resolve: (String) -> (real: String, gone: [String]) = { resolved($0) }
+  ) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
     if path(folder, isAtOrInside: root) { return true }
-    let (folder, root) = (resolved(folder), resolved(root))
-    guard !root.gone.isEmpty else { return path(folder.real, isAtOrInside: root.real) }
+    var inner = resolve(folder)
+    var outer = resolve(root)
+    // git can make the folder between the two lookups. The answers then describe two states of the disk.
+    for _ in 0..<5 {
+      let again = resolve(folder)
+      if again == inner { break }
+      inner = again
+      outer = resolve(root)
+    }
+    // The whole paths still match when the folder appeared and went away again between the lookups.
+    let whole = { (split: (real: String, gone: [String])) in
+      split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
+    }
+    if path(whole(inner), isAtOrInside: whole(outer)) { return true }
+    guard !outer.gone.isEmpty else { return false }
     // A folder inside one that is gone has the same deepest folder that exists.
-    return folder.real == root.real && folder.gone.count >= root.gone.count
-      && zip(folder.gone, root.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+    return inner.real == outer.real && inner.gone.count >= outer.gone.count
+      && zip(inner.gone, outer.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
   }
 
   /// The deepest folder of the path that exists on this Mac, with every symlink resolved, and the names below it that
   /// are gone. A symlink whose target is gone counts as the target's path.
-  private static func resolved(_ path: String) -> (real: String, gone: [String]) {
+  static func resolved(_ path: String) -> (real: String, gone: [String]) {
     guard path.hasPrefix("/") else { return (path, []) }
     var rest = path
     var gone: [String] = []

@@ -52,6 +52,41 @@ import Testing
     #expect(Service.folder("\(base)/\(path)", isAtOrInside: "\(base)/real/topic") == matches)
   }
 
+  /// git makes or deletes the folder while sbd compares the paths. The folder changes between existing and gone just
+  /// before each lookup in `changes`, counted from 0.
+  @Test(
+    arguments: ["real/topic", "link/topic", "link/topic/nested", "link/TOPIC"], [[1], [2], [1, 2], Array(1...20)])
+  func aFolderThatChangesBetweenTheLookupsStillMatches(path: String, changes: [Int]) throws {
+    for startsGone in [true, false] {
+      let base = "/tmp/\(UUID().uuidString)"
+      defer { try? FileManager.default.removeItem(atPath: base) }
+      let topic = "\(base)/real/topic"
+      try FileManager.default.createDirectory(atPath: topic, withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(atPath: "\(base)/link", withDestinationPath: "\(base)/real")
+      if path.contains("TOPIC") {
+        // Only the lookup after the change can match two spellings, and only on a volume that ignores letter case.
+        guard changes.count == 1, FileManager.default.fileExists(atPath: "\(base)/real/TOPIC") else { continue }
+      }
+      if startsGone { try FileManager.default.removeItem(atPath: topic) }
+      var lookup = 0
+
+      // `root` differs from every `path` as text, so the comparison always resolves both.
+      let matches = Service.folder("\(base)/\(path)", isAtOrInside: "\(base)/link/../real/topic") {
+        if changes.contains(lookup) {
+          if FileManager.default.fileExists(atPath: topic) {
+            try? FileManager.default.removeItem(atPath: topic)
+          } else {
+            try? FileManager.default.createDirectory(atPath: topic, withIntermediateDirectories: true)
+          }
+        }
+        lookup += 1
+        return Service.resolved($0)
+      }
+
+      #expect(matches, "startsGone: \(startsGone)")
+    }
+  }
+
   /// On a volume that keeps letter case, two folders whose names differ only in case are two folders.
   @Test func foldersThatExistMatchByTheVolumesOwnSpelling() throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
