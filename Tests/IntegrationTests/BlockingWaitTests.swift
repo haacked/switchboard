@@ -214,6 +214,26 @@ import Testing
     #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
   }
 
+  /// The proxy holds the answer that has the event, so the signal arrives while sb reads it.
+  @Test func aSignalWhileSbReadsTheResolvedEventExits0WithTheEvent() throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: "wait-resolved")
+    let (blocked, id) = try blockOnManual(sbd, s, env: ["SB_HOME": proxy.home.path])
+
+    try sbd.sb("wait", s.id, "--id", id, "--resolve", "Alex answered")
+    try sbd.waitFor("sb's read of the wait-resolved event") { proxy.isHolding }
+    kill(blocked.pid, SIGTERM)
+    // A signal handler on another thread would start to exit in this time.
+    usleep(500_000)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
+  }
+
   @Test func aWaitSetByNameResolvesAfterTheSessionIsRenamed() throws {
     let sbd = try Instance()
     let s = try sbd.idleSession(name: "alpha")
