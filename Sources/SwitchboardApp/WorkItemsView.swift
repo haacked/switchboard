@@ -7,6 +7,8 @@ struct WorkItemsView: View {
   @EnvironmentObject var model: BoardModel
   let sourceID: String
 
+  static let searchPrompt = "Search items"
+
   var body: some View {
     // The tab closes a moment after sbd drops its source.
     if let source = model.itemSource(sourceID) {
@@ -101,8 +103,6 @@ private struct WorkItemsHeader: View {
   /// How many items the list shows after the search.
   let shown: Int
 
-  static let searchPrompt = "Search items"
-
   var body: some View {
     let list = model.itemList(of: source.id)
     let refreshing = model.isRefreshingItems(source.id)
@@ -133,7 +133,7 @@ private struct WorkItemsHeader: View {
         .clickAnchor("items-refresh")
       }
       TextField(
-        Self.searchPrompt,
+        WorkItemsView.searchPrompt,
         text: Binding(get: { query }, set: { model.work.queries[source.id] = $0 })
       )
       .textFieldStyle(.roundedBorder)

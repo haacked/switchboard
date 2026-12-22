@@ -3,9 +3,10 @@ import SwitchboardCore
 
 #if DEBUG
   /// A scripted walk through a work item source's tab, run by `bin/test-gui items` with SB_ITEMS_TEST=<source id> and
-  /// SB_SHELL_TEST, which makes the click anchors that it reads. In a window 1024 pt wide it opens the tab, switches
-  /// the view, searches, shows a notice, clicks Start on the item that SB_ITEMS_TEST_START names, and opens its
-  /// session. Each step logs what the window shows to standard error, and the app quits at the end.
+  /// SB_SHELL_TEST, which makes the click anchors that it reads. In a window 1024 pt wide it opens the tab, picks
+  /// another view in the view picker, types in the search field, shows a notice, clicks Start on the item that
+  /// SB_ITEMS_TEST_START names, and opens its session. Each step logs what the window shows to standard error, and the
+  /// app quits at the end. The view and search steps log the rows that the window drew, in the order of their ids.
   @MainActor
   enum ItemsSelfTest {
     static func start(_ model: BoardModel) {
@@ -30,25 +31,29 @@ import SwitchboardCore
       await drawn()
       log("tab: \(ShellSelfTest.toolbarSegments())")
       log("rows: \(rows().joined(separator: ","))")
+      log("drawn: \(drawnRows())")
       log("panes: \(ShellSelfTest.anchors(prefix: "items-", container: nil))")
       snapshot("items-list")
 
-      let views = model.itemSource(source)?.views.map(\.id) ?? []
-      let first = rows()
+      let views = model.itemSource(source)?.views ?? []
+      let first = drawnRows()
       if let other = views.dropFirst().first {
-        model.showItems(other, of: source)
-        _ = await WakeSelfTest.until(20) { model.itemList(of: source) != nil }
-        log("view \(other): \(rows().joined(separator: ","))")
-        model.showItems(views[0], of: source)
-        _ = await WakeSelfTest.until(20) { rows() == first }
+        log("pick \(other.id): \(ShellSelfTest.pick(other.title))")
+        _ = await WakeSelfTest.until(20) { model.itemList(of: source)?.view == other.id && drawnRows() != first }
+        log("view \(other.id): \(drawnRows())")
+        log("pick \(views[0].id): \(ShellSelfTest.pick(views[0].title))")
+        _ = await WakeSelfTest.until(20) { drawnRows() == first }
       }
-      model.work.queries[source] = item
-      log("search: \(rows().joined(separator: ","))")
-      model.work.queries[source] = "no item says this"
-      await drawn()
-      log("no match: \(rows().count) rows")
+      let search = { ShellSelfTest.fill(placeholder: WorkItemsView.searchPrompt, with: $0, submit: false) }
+      log("type: \(search(item))")
+      _ = await WakeSelfTest.until(10) { drawnRows() != first }
+      log("search: \(drawnRows())")
+      log("type: \(search(" no item says this"))")
+      _ = await WakeSelfTest.until(10) { drawnRows() == "none" }
+      log("no match: \(drawnRows())")
       snapshot("items-no-match")
       model.work.queries[source] = nil
+      _ = await WakeSelfTest.until(10) { drawnRows() == first }
 
       // Each poll puts sbd's state back, so this sets the state again until the window draws the notice.
       let notice = { ShellSelfTest.anchors(prefix: "items-notice", container: nil) }
@@ -98,6 +103,9 @@ import SwitchboardCore
     private static func shownIDs(_ model: BoardModel, _ source: String) -> [String] {
       model.shownItems(of: source).map(\.id)
     }
+
+    /// The rows that the window drew in the list, such as `item-row-A:in,item-row-B:in`, or `none`.
+    private static func drawnRows() -> String { ShellSelfTest.anchors(prefix: "item-row-", container: "items-list") }
 
     private static func snapshot(_ name: String) {
       if let folder = ShellSelfTest.folder { Snapshot.write(to: "\(folder)/\(name).png") }

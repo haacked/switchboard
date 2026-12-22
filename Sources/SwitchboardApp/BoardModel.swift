@@ -987,8 +987,10 @@ final class BoardModel: ObservableObject {
       let issues = readFollowups ? try? client.call("issues", as: IssueList.self) : nil
       let selfDriving = readFollowups ? try? client.call("selfdriving", as: SelfDrivingList.self) : nil
       let itemSources = readFollowups ? try? client.call("items-sources", as: [SourceDescriptor].self) : nil
-      let itemList = page.flatMap {
-        try? client.call("items", ["source": .string($0.source), "view": .string($0.view)], as: WorkItemList.self)
+      let itemRead = page.map { page in
+        Result {
+          try client.call("items", ["source": .string(page.source), "view": .string(page.view)], as: WorkItemList.self)
+        }
       }
       let usage = readUsage ? try? client.usage() : nil
       let pollHealth = readPollHealth ? try? client.call("poll-health", as: PollHealth.self) : nil
@@ -1003,7 +1005,7 @@ final class BoardModel: ObservableObject {
         if let issues, self.issueList != issues { self.issueList = issues }
         if let selfDriving { self.apply(selfDrivingList: selfDriving) }
         if let itemSources { self.apply(itemSources: itemSources) }
-        if let page, let itemList { self.apply(itemList: itemList, for: page) }
+        if let page, let itemRead { self.apply(itemRead: itemRead, for: page) }
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
         if let notices, self.removalNotices != notices { self.removalNotices = notices }
@@ -1095,6 +1097,7 @@ final class BoardModel: ObservableObject {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
       }
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
+      forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }

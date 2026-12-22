@@ -24,8 +24,8 @@ struct WorkItemState {
   var reads = 0
   /// The row that the read on its way to sbd is for.
   var reading: WorkItem?
-  /// Whether the detail can be old although it fits the row: the user refreshed the source after the last read began,
-  /// or that read failed.
+  /// Whether the detail can be old although it fits the row: sbd read the source or the user refreshed it after the
+  /// last read began, or that read failed.
   var isStale = false
   /// Whether a Start is on its way to sbd.
   var starting = false
@@ -56,6 +56,10 @@ struct WorkItemsState {
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
   var sources: [SourceDescriptor] = []
   var lists: [Page: WorkItemList] = [:]
+  /// Why the last poll of each list failed.
+  var readErrors: [Page: String] = [:]
+  /// When sbd last read each source, as its last answer said, in ms.
+  var polledAt: [String: Int64] = [:]
   /// How many refreshes of each source are on their way.
   var refreshes: [String: Int] = [:]
   /// Why the last refresh of each source failed, by source.
@@ -94,11 +98,11 @@ enum WorkItemsContent: Equatable {
     return sections.isEmpty ? .noMatch : .sections(sections)
   }
 
-  /// Why the last read failed, or nil when it worked.
+  /// Why the last read failed, or nil when it worked. A source that sbd never read says why first, because the app's
+  /// list and its requests are then about views that this sbd doesn't have.
   static func failure(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?) -> String? {
-    if let failure = list?.error ?? refusal { return failure }
     if case .failed(let message) = state { return message }
-    return nil
+    return list?.error ?? refusal
   }
 
   var sections: [WorkItemSection] {
@@ -168,10 +172,12 @@ extension BoardModel {
   func itemSource(_ id: String) -> SourceDescriptor? { work.sources.first { $0.id == id } }
 
   /// Publishes sbd's sources when they differ from the shown ones. When the shown source is gone, the main view moves
-  /// to the Inbox.
+  /// to the Inbox. A source that sbd never read lists only its default views, so it keeps the views that the app last
+  /// listed for it, and the tab keeps showing their items.
   func apply(itemSources sources: [SourceDescriptor]) {
     let drawable = sources.map { source in
       var source = source
+      if case .failed = source.state, let last = itemSource(source.id) { source.views = last.views }
       if source.title.isEmpty { source.title = source.id }
       let hasSymbol = NSImage(systemSymbolName: source.symbol, accessibilityDescription: nil) != nil
       if !hasSymbol { source.symbol = MainView.source(source.id).symbol }
@@ -195,13 +201,19 @@ extension BoardModel {
 
   func itemsContent(of source: SourceDescriptor) -> WorkItemsContent {
     .of(
-      source.state, list: itemList(of: source.id), refusal: work.refusals[source.id]?.text,
+      source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id),
       query: work.queries[source.id] ?? "")
   }
 
   /// Why the items on screen can be out of date: the last read failed after an earlier one worked.
   func itemsWarning(of source: SourceDescriptor) -> String? {
-    WorkItemsContent.failure(source.state, list: itemList(of: source.id), refusal: work.refusals[source.id]?.text)
+    WorkItemsContent.failure(source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id))
+  }
+
+  /// Why the app's last request for the source's items failed: the refresh that sbd refused, else the poll of the
+  /// shown view.
+  private func itemsRefusal(of source: String) -> String? {
+    work.refusals[source]?.text ?? itemView(of: source).flatMap { work.readErrors[.init(source: source, view: $0)] }
   }
 
   /// The source and the view whose list the window shows, which each poll reads.
@@ -210,13 +222,49 @@ extension BoardModel {
     return .init(source: source, view: view)
   }
 
+  /// Stores the poll's answer for the page. A failed poll keeps the page's list, and the tab shows why it failed until
+  /// sbd answers a list for the page.
+  func apply(itemRead read: Result<WorkItemList, Error>, for page: WorkItemsState.Page) {
+    switch read {
+    case .success(let list): apply(itemList: list, for: page)
+    case .failure(let error): if work.readErrors[page] != "\(error)" { work.readErrors[page] = "\(error)" }
+    }
+  }
+
   /// Stores the list. A list that sbd read after a refused refresh clears the refusal. An older one keeps it, because
-  /// sbd answers from its cache.
+  /// sbd answers from its cache. An sbd that has not read the source since it started answers no items, so the items
+  /// of the app's last read stay, with that answer's error.
   func apply(itemList list: WorkItemList, for page: WorkItemsState.Page) {
+    if work.readErrors[page] != nil { work.readErrors[page] = nil }
     if let refusal = work.refusals[page.source], let polledAt = list.polledAt, polledAt > refusal.askedAt {
       work.refusals[page.source] = nil
     }
+    let reread = noteRead(of: page.source, at: list.polledAt)
+    var list = list
+    if list.polledAt == nil, var last = work.lists[page], last.polledAt != nil {
+      last.error = list.error
+      list = last
+    }
     if work.lists[page] != list { work.lists[page] = list }
+    if reread, let item = currentItem(of: page.source) { loadItem(item) }
+  }
+
+  /// Records when sbd last read the source. A time that differs from the last one the app saw makes the source's
+  /// details stale, and the function then returns true. A read after sbd's clock went back has an earlier time.
+  private func noteRead(of source: String, at polledAt: Int64?) -> Bool {
+    guard let polledAt else { return false }
+    let last = work.polledAt[source]
+    guard polledAt != last else { return false }
+    work.polledAt[source] = polledAt
+    guard last != nil else { return false }
+    markDetailsStale(of: source)
+    return true
+  }
+
+  private func markDetailsStale(of source: String) {
+    var items = work.items
+    for key in items.keys where key.source == source { items[key]?.isStale = true }
+    work.items = items
   }
 
   /// Shows another view of the source. sbd answers from its cache, so this reads no tracker.
@@ -235,13 +283,10 @@ extension BoardModel {
     work.refreshes[source, default: 0] += 1
     perform(
       "items-refresh", args, on: itemWork,
-      then: { _ in
+      then: { reply in
         self.work.refusals[source] = nil
-        if seconds == 0 {
-          var items = self.work.items
-          for key in items.keys where key.source == source { items[key]?.isStale = true }
-          self.work.items = items
-        }
+        _ = self.noteRead(of: source, at: (try? JSONCoding.convert(reply, to: WorkItemList.self))?.polledAt)
+        if seconds == 0 { self.markDetailsStale(of: source) }
         if let item = self.currentItem(of: source) { self.loadItem(item) }
       },
       failed: { self.work.refusals[source] = .init(text: "\($0)", askedAt: askedAt) },
@@ -333,6 +378,18 @@ extension BoardModel {
 
   func openItemSession(_ item: WorkItem) {
     if let session = itemSession(item) { selectUnlisted(session) }
+  }
+
+  /// Clears the session of each cached row that names a session that `list` drops. sbd's next list of the items
+  /// clears it too. Until then Open Session would select a session that no refresh lists.
+  func forgetItemSessions(keeping list: [SessionSummary]) {
+    let gone = Set(allSessions.map(\.id)).subtracting(list.map(\.id))
+    guard !gone.isEmpty else { return }
+    for (page, cached) in work.lists {
+      for i in cached.items.indices where cached.items[i].session.map(gone.contains) == true {
+        work.lists[page]?.items[i].session = nil
+      }
+    }
   }
 
   // MARK: Actions
@@ -428,6 +485,8 @@ extension BoardModel {
         } else if let holder = answer?.heldBy {
           self.work.items[key]?.heldBy = holder
           self.endStart(item, error: nil)
+          // A read that began before this answer knows no holder, so a new read takes its place.
+          self.readItem(item)
         } else {
           self.endStart(item, error: "sbd's answer to the start names no session and no holder")
         }

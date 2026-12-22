@@ -105,9 +105,10 @@
 # click, sends a message, and checks that the Inbox stays on it.
 # The items check restarts sbd with a fixture work item source and a checkout of its repository. Through the app's
 # ItemsSelfTest, in a window 1024 pt wide, it checks that the source's tab is in the view picker, that the list shows the
-# items by rank and the detail beside it, that the other view and the search show their items, that a source that needs a
-# sign-in shows a notice, that a click on Start makes a session, and that the session header shows the item inside it
-# and stays at most 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd.
+# items by rank and the detail beside it, that a pick in the list's view picker and text typed in the search field
+# change the rows that the window draws, that a source that needs a sign-in shows a notice, that a click on Start makes
+# a session, and that the session header shows the item inside it and stays at most 80 pt tall. It then removes the
+# session, puts the old config.json back, and restarts sbd.
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
@@ -1972,11 +1973,14 @@ check_items() {
   says width "width 1024"
   logged "tab: " && [[ $line == *",Fixture"* ]] || fail "the view picker has no tab for the source: $line"
   says rows "SEC-12,SEC-13"
+  says drawn "item-row-SEC-12:in,item-row-SEC-13:in"
   logged "panes: " && [[ $line != *":out"* && $line == *"items-detail:in"* && $line == *"items-list:in"* ]] ||
     fail "the list and the detail are not both inside the window at 1024 pt: $line"
-  says "view mine" "SEC-13"
-  says search "SEC-12"
-  says "no match" "0 rows"
+  says "pick mine" ran
+  says "view mine" "item-row-SEC-13:in"
+  says "pick open" ran
+  says search "item-row-SEC-12:in"
+  says "no match" none
   says notice "items-notice:in"
   says start "item-start:in"
   logged "started: " || fail "Start made no session: $(grep itemstest "$shots/app.log" | tail -n 2)"

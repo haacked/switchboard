@@ -539,7 +539,7 @@ import SwitchboardCore
 
     /// Types `text` into the text field whose placeholder is `placeholder`, in any of the app's windows, as an input
     /// method inserts it. With `submit`, it then presses Return in the field.
-    private static func fill(placeholder: String, with text: String, submit: Bool) -> String {
+    static func fill(placeholder: String, with text: String, submit: Bool) -> String {
       guard let field = roots.lazy.compactMap({ TerminalSelfTest.textField(placeholder: placeholder, in: $0) }).first
       else { return "no field \(placeholder)" }
       guard field.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() as? NSTextView else {
@@ -550,6 +550,15 @@ import SwitchboardCore
       // The field editor ends editing on a new line, and the field then runs its SwiftUI onSubmit.
       editor.insertNewline(nil)
       return "submitted"
+    }
+
+    /// Chooses `title` in the pop-up button that offers it, in any of the app's windows, as a click on its menu item
+    /// does.
+    static func pick(_ title: String) -> String {
+      let offers = { (popup: NSPopUpButton) in refreshed(popup.menu ?? NSMenu()).indexOfItem(withTitle: title) >= 0 }
+      guard let menu = roots.lazy.compactMap({ $0.firstDescendant(NSPopUpButton.self, where: offers)?.menu }).first
+      else { return "no pop-up button offers \(title)" }
+      return run(title, in: menu)
     }
 
     /// Moves the sidebar's edge to `arg` points from the window's leading edge, or only reads it when `arg` is empty.
