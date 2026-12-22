@@ -187,6 +187,7 @@ struct ContentView: View {
       UntilPicker(
         session: id, verb: "Pause", apply: { model.pause(id, until: $0) }, close: { model.pickingPauseTime = nil })
     }
+    .sheet(model, presenting: \.pausingUntilReply) { PauseUntilReplySheet(state: $0) }
     .sheet(model, presenting: \.pickingReminderTime) { id in
       UntilPicker(
         session: id, verb: "Remind Me", apply: { model.remindAgain(id, at: $0) },

@@ -181,7 +181,7 @@ final class BoardModel: ObservableObject {
   var presentingSheet: Bool {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
-      || loopEditor != nil
+      || pausingUntilReply != nil || loopEditor != nil
       || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
@@ -263,6 +263,8 @@ final class BoardModel: ObservableObject {
   @Published var slashCommands: [String: [SlashCommand]] = [:]
   /// Options whose click is on its way to sbd, as "<session>/<number>".
   @Published var choosing: Set<String> = []
+  /// The clicked item's ref for each option in `choosing`.
+  private var choosingRefs: [String: String] = [:]
   /// Cards whose answer is on its way to sbd. Their views stay disabled
   /// until sbd replies, so a second click can't answer again.
   @Published var answering: Set<Int64> = []
@@ -279,6 +281,16 @@ final class BoardModel: ObservableObject {
   @Published var pickingSnoozeTime: String?
   /// The session whose pause end the Pick a Time… sheet of the Pause menu asks for.
   @Published var pickingPauseTime: String?
+  /// The open Until a Slack Reply… sheet of the Pause menu. Closing it cancels its request.
+  @Published var pausingUntilReply: PauseUntilReplyState? {
+    didSet {
+      guard pausingUntilReply == nil else { return }
+      pauseUntilReplyCancel?.cancel()
+      pauseUntilReplyCancel = nil
+    }
+  }
+  /// Cancels the sheet's request in flight. Only the request that holds this token may change the sheet.
+  var pauseUntilReplyCancel: CallCancel?
   /// The session whose next reminder the Pick a Time… sheet of the Remind Me Again menu asks for.
   @Published var pickingReminderTime: String?
   /// The session whose notes the Notes… sheet of a session row's context menu shows.
@@ -505,6 +517,11 @@ final class BoardModel: ObservableObject {
   lazy var send: @Sendable (String, [String: JSON]) throws -> JSON = { [client = self.client] op, args in
     try client.call(op, args, timeout: 300)
   }
+  /// Sends one request to sbd that a cancel can end. Tests replace it.
+  lazy var sendCancellable: @Sendable (String, [String: JSON], CallCancel) throws -> JSON = {
+    [client = self.client] op, args, cancel in
+    try client.call(op, args, timeout: 300, cancel: cancel)
+  }
   /// Sends one request to sbd as the app quits. It gives up after 1 s, so a busy sbd can't hold the quit. Tests
   /// replace it.
   lazy var sendAtQuit: @Sendable (String, [String: JSON]) throws -> JSON = { [client = self.client] op, args in
@@ -548,9 +565,9 @@ final class BoardModel: ObservableObject {
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
-  /// Merges wait on gh for up to 120 s, and review requests for up to 60 s.
+  /// Actions that can wait minutes on another service, such as a merge, which waits on gh for up to 120 s.
   /// They run apart from other actions and from each other.
-  private let merges = DispatchQueue(label: "switchboard.merges", attributes: .concurrent)
+  let slowWork = DispatchQueue(label: "switchboard.slow", attributes: .concurrent)
   /// A plan apply waits for sbd's GitHub poll and then writes to GitHub, so
   /// it runs apart from other actions too. An artifact attach runs here because
   /// it can wait for the group's chat to start.
@@ -573,7 +590,7 @@ final class BoardModel: ObservableObject {
   var pendingFocus: SessionLink.Target? { focusWait?.target }
   private static let focusRefreshLimit = 3
   private var loaded = false
-  private var followupsRead = Date.distantPast
+  private(set) var followupsRead = Date.distantPast
   /// Whether the next refresh reads `followup-ls` and the other lists that it reads every 5 s.
   var followupsDue: Bool { Date().timeIntervalSince(followupsRead) >= 5 }
   /// sbd reads the usage every few minutes, so the app asks once a minute.
@@ -1752,7 +1769,7 @@ final class BoardModel: ObservableObject {
   }
 
   func merge(_ id: String) {
-    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: merges, advance: inboxAdvance(for: id))
+    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: slowWork, advance: inboxAdvance(for: id))
   }
 
   /// Takes the session's item out of the Inbox, or with `undo` puts it back.
@@ -1792,6 +1809,7 @@ final class BoardModel: ObservableObject {
     let merge = action.isMerge
     if merge, merging.contains(session) { return }
     guard choosing.insert(key).inserted else { return }
+    choosingRefs[key] = ref
     var args: [String: JSON] = [
       "session": .string(session), "option": .string(String(number)), "ref": .string(ref),
       "action": .string(action.rawValue),
@@ -1802,11 +1820,19 @@ final class BoardModel: ObservableObject {
     if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
     perform(
-      "choose", args, on: action.waitsOnGh ? merges : nil, then: { _ in sent?() },
+      "choose", args, on: action.isSlow ? slowWork : nil, then: { _ in sent?() },
       finally: {
         self.choosing.remove(key)
+        self.choosingRefs[key] = nil
         if merge { self.merging.remove(session) }
       }, advance: inboxAdvance(for: session))
+  }
+
+  /// Whether the session's option with the number runs. With `ref`, it counts only when the user clicked it on that
+  /// item. Without `ref`, a later item's option with the same number counts too.
+  func isChoosing(_ session: String, option number: Int, on ref: String? = nil) -> Bool {
+    let key = "\(session)/\(number)"
+    return choosing.contains(key) && (ref == nil || choosingRefs[key] == ref)
   }
 
   /// Review thread root ids as sbd reads them: sorted strings, because event JSON can't hold every Int64 exactly.
@@ -2210,7 +2236,7 @@ final class BoardModel: ObservableObject {
       .subtracting([key]).intersection(postingDrafts)
     let advance = inboxAdvance(for: session, finishes: inboxItemFinishes(session, posting: number), drafts: posting)
     performOnce(
-      key, in: \.postingDrafts, "draft-post", args, on: merges,
+      key, in: \.postingDrafts, "draft-post", args, on: slowWork,
       then: { _ in
         self.draftErrors[key] = nil
         let field = self.replyField(session: session, ref: ref, number: number)
@@ -2234,7 +2260,7 @@ final class BoardModel: ObservableObject {
     let key = MessageDrafts.replyKey(session: session, ref: ref, number: number)
     performOnce(
       key, in: \.checkingDrafts, "draft-check", ["session": .string(session), "draft": .number(Double(number))],
-      on: merges, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
+      on: slowWork, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
   }
 
   func draft(for card: Card) -> CardView.Draft {

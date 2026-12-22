@@ -66,6 +66,17 @@ extension SlackThreadRef {
     else { return nil }
     return (url, target, ref)
   }
+
+  /// The URL of the Slack thread that `text` links to, as `link` cleans it. It refuses any other text, so a time or
+  /// a PR in a field for a Slack link never becomes another pause condition.
+  public static func requireLink(_ text: String) throws -> String {
+    guard let link = link(text) else {
+      throw APIError(
+        "\"\(oneLine(text, max: 80))\" isn't a link to a Slack message. In Slack, open the message's menu and choose "
+          + "Copy link")
+    }
+    return link.url
+  }
 }
 
 /// Which Slack links sbd reads.

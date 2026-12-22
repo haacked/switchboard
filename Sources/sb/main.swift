@@ -487,10 +487,12 @@ let usage = """
                                   such as send its message or merge. A reply option
                                   sends T. On a pick-any card, options separated by
                                   commas (1,3) go as one reply. Request review requests
-                                  the reviewers in T. Address review comments fixes the
-                                  threads whose ids --threads lists, or else the legit
-                                  ones. sbd takes card, report, merge, and review
-                                  options only from the Switchboard app
+                                  the reviewers in T. A pause option without a link
+                                  takes T as the Slack message link. Address review
+                                  comments fixes the threads whose ids --threads lists,
+                                  or else the legit ones. sbd takes card, report,
+                                  merge, and review options only from the Switchboard
+                                  app
     decide <session>              the decisions of the session's item, each with its
                                   options and its answer so far. sbd takes an answer,
                                   --submit, --discard, --resend, and --ask only from
