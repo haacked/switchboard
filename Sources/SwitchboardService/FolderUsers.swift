@@ -24,16 +24,29 @@ extension Processes {
   /// them. The working folder of a background ssh multiplexer is not a use,
   /// because ssh never reads or writes it after it starts. macOS lets a
   /// process read only its own user's processes, so the processes of root and
-  /// of other users are left out. An empty list comes back when the folder
-  /// doesn't exist, because its path can't be resolved.
+  /// of other users are left out. For a process whose working folder was
+  /// deleted, the kernel still reports the path that the folder had, so a
+  /// folder that doesn't exist has users too.
   static func using(_ folder: String) -> [FolderUser] {
-    guard let root = realPath(folder) else { return [] }
+    guard let root = kernelPath(folder) else { return [] }
     let me = getpid()
     return allPids().filter { $0 != me }.compactMap { pid in
       firstUse(of: pid) { $0 == root || $0.hasPrefix(root + "/") }.map {
         FolderUser(pid: Int(pid), use: $0.use, path: $0.path)
       }
     }
+  }
+
+  /// The path as the kernel reports it, with every symlink resolved. For a path that doesn't exist, it resolves the
+  /// deepest folder above it that does. It is nil for a relative path, and for one that can't be read.
+  private static func kernelPath(_ path: String) -> String? {
+    guard path.hasPrefix("/") else { return nil }
+    if let real = realPath(path) { return real }
+    guard errno == ENOENT else { return nil }
+    let url = URL(fileURLWithPath: path)
+    let parent = url.deletingLastPathComponent().path
+    guard parent != path, let real = kernelPath(parent) else { return nil }
+    return (real as NSString).appendingPathComponent(url.lastPathComponent)
   }
 
   private static func allPids() -> [pid_t] {

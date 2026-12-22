@@ -252,6 +252,10 @@ let usage = """
                                   A project resumes each paused session in it
     pause|resume --project P ...  name the project when a session has its name
     done <session>, undone <session>
+                                  mark it done, or not. done also stops the
+                                  detached processes that the session left in
+                                  its worktree on this Mac. claude and its jobs
+                                  keep running
     wait <session> <note>         wait on something by hand
     wait [<session>] --kind K [--target T] [--who W] [--env E] [--service S]
          [--state S] [--until WHEN] [--since WHEN] [--note N]
@@ -386,8 +390,9 @@ let usage = """
                                   account, host, and waits stay. Refuses the
                                   session that runs it
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
-                                  remove the session, and its worktree with --worktree, which refuses
-                                  uncommitted files, unpushed commits, and a folder sbd didn't make.
+                                  remove the session and stop the processes that it started. --worktree
+                                  also removes its worktree, and refuses uncommitted files, unpushed
+                                  commits, and a folder sbd didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
                                   --delete-remote-branch also deletes the branch on its remote, and keeps
@@ -538,7 +543,8 @@ let usage = """
                                   the rules that the prompt suggests, as cards
                                   describes them. Some save to a settings
                                   file. On a folder trust prompt, it trusts the
-                                  folder
+                                  folder, and the whole repository when cards
+                                  names one
     deny [--card N] <session> [message]
                                   deny it. With a message, Claude reads it and
                                   goes on. Without one, the turn stops. On a
