@@ -31,7 +31,9 @@ extension Service {
       } catch {
         // A resume that sbd refuses starts no restore, so the failed restore waits for `sb restore` as before.
         if failed, entries[id]?.session.reclaim?.state == .reclaimed {
-          logFailure("can't keep the failed restore of \(id)") { try updateReclaim(id) { $0?.state = .failed } }
+          logFailure("can't keep the failed restore of \(id)") {
+            try updateReclaim(id, keepUnsaved: true) { $0?.state = .failed }
+          }
         }
         throw error
       }

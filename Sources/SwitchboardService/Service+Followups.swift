@@ -72,8 +72,7 @@ extension Service {
   }
 
   private func save(_ session: Session) throws {
-    entries[session.id] = Entry(session: session)
-    try store.save(session)
+    try addEntry(session)
     record(session.id, "followup", try JSON(encoding: session.followup))
   }
 

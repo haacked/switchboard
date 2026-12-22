@@ -155,10 +155,8 @@ extension Service {
   @Test func aForgetThatTheStoreRefusesRecordsNoName() throws {
     try withService { service, home in
       try service.addLive("sgcctv", name: "zsh-startup-for-switchboard")
-      let r = try runCommand(
-        "/usr/bin/sqlite3",
-        [home.database, "CREATE TRIGGER block BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'blocked'); END;"])
-      try #require(r.status == 0, Comment(rawValue: r.stderr))
+      try changeSchema(
+        home, "CREATE TRIGGER block BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'blocked'); END;")
 
       #expect(throws: (any Error).self) {
         try service.queue.sync { try service.forgetSession("sgcctv", resolving: []) }

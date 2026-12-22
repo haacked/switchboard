@@ -51,8 +51,7 @@ extension Service {
       session.parent = parent
       session.group = group
       session.docket = DocketSession(pullRequest: review.pullRequest, url: review.url)
-      entries[session.id] = Entry(session: session)
-      try store.save(session)
+      try addEntry(session)
       record(session.id, "docket", ["review": try JSON(encoding: review)])
       docketPoll.last = nowMs()
       return summary(session.id)

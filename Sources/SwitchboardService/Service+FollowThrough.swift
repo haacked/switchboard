@@ -54,7 +54,7 @@ extension Service {
     status.kind = .running
     status.retryAt = nil
     if let approval { status.approval = approval }
-    try setActionStatus(holder, wait.id, status)
+    try updateWait(holder, wait.id) { $0.actionStatus = status }
     followThroughQueue.async { [self] in runAction(holder, wait.id) }
   }
 
@@ -94,13 +94,18 @@ extension Service {
     }
   }
 
+  /// Records how a run of the action went. Memory keeps the status when the save fails, so the wait never stays
+  /// running.
   private func setActionStatus(_ holder: String, _ waitId: String, _ status: ActionStatus?) throws {
-    try updateWait(holder, waitId) { $0.actionStatus = status }
+    try updateWait(holder, waitId, keepUnsaved: true) { $0.actionStatus = status }
   }
 
-  /// Applies `change` to the stored wait `waitId` of `holder`, and changes nothing else. It runs on the state queue.
-  func updateWait(_ holder: String, _ waitId: String, _ change: (inout Wait) -> Void) throws {
-    try update(holder) {
+  /// Applies `change` to the stored wait `waitId` of `holder`, and changes nothing else. `keepUnsaved` is `update`'s.
+  /// It runs on the state queue.
+  func updateWait(
+    _ holder: String, _ waitId: String, keepUnsaved: Bool = false, _ change: (inout Wait) -> Void
+  ) throws {
+    try update(holder, keepUnsaved: keepUnsaved) {
       $0.waits = $0.waits?.map { w in
         guard w.id == waitId else { return w }
         var w = w
@@ -218,11 +223,9 @@ extension Service {
     status.retryAt = nil
     status.asked = status.judged
     status.subjectSince = since
-    do {
+    // Memory keeps the park when the save fails. A hold in its place would run the judge and report again.
+    logFailure("can't save the park of wait \(waitId) of \(holder) after the judge asked") {
       try setActionStatus(holder, waitId, status)
-    } catch {
-      logLine("can't park wait \(waitId) of \(holder) after the judge asked: \(error)")
-      holdAfterFailure(holder, waitId, "sbd could not record the judge's question")
     }
   }
 
@@ -253,7 +256,7 @@ extension Service {
           data["commit"] = merged.commit.map(JSON.string) ?? .null
           lastSbdMerges[merged.repo.lowercased()] = merged
         }
-        try closeWait(holder, wait, extra: ["outcome": .string(detail), "action": .object(data)])
+        try closeWait(holder, wait, acted: true, extra: ["outcome": .string(detail), "action": .object(data)])
         if let subject, entries[subject] != nil {
           var event: [String: JSON] = [
             "wait": .string(waitId), "action": .string(action.kind.rawValue), "result": .string(result),
@@ -266,7 +269,7 @@ extension Service {
           try recordReport(detail, needsYou: false, about: about, on: try ensureOperator(), wait: waitId)
         }
         if action.kind == .merge, let repo = subject.flatMap({ entries[$0]?.facts.pr?.repo }) {
-          try retryHeldMerges(in: repo)
+          retryHeldMerges(in: repo)
         }
       case .hold(let reason, let message, let key):
         var status = old
@@ -341,7 +344,7 @@ extension Service {
   }
 
   /// Makes the held merges in `repo` due now, because a merge that one of them held behind just finished.
-  private func retryHeldMerges(in repo: String) throws {
+  private func retryHeldMerges(in repo: String) {
     let now = nowMs()
     for id in entries.keys.sorted() {
       for wait in entries[id]?.session.waits ?? [] {
@@ -349,7 +352,7 @@ extension Service {
           let pr = wait.session.flatMap({ entries[$0.id]?.facts.pr }), Dependencies.sameRepo(pr.repo, repo)
         else { continue }
         status.retryAt = now
-        try setActionStatus(id, wait.id, status)
+        logFailure("can't save that wait \(wait.id) of \(id) is due") { try setActionStatus(id, wait.id, status) }
       }
     }
   }
