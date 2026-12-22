@@ -55,9 +55,9 @@ struct SwitchboardApp: App {
           .disabled(model.presentingSheet)
       }
       CommandGroup(after: .sidebar) {
-        ForEach(model.shownMainViews, id: \.self) { view in
-          Button("Show \(view.title)") { model.track(view.activityCommand) { model.show(view) } }
-            .shortcut(view.shortcut)
+        ForEach(model.tabs) { tab in
+          Button(tab.menuTitle) { model.track(tab.view.activityCommand) { model.show(tab.view) } }
+            .shortcut(tab.shortcut)
         }
         Button("Filter Sessions…") { model.track(.filterSessions) { model.showingFilter.toggle() } }
           .shortcut(.filterSessions)

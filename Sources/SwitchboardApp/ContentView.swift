@@ -121,6 +121,7 @@ struct ContentView: View {
         case .main(.issues): IssuesView()
         case .main(.loops): LoopsView()
         case .main(.selfDriving): SelfDrivingView()
+        case .main(.source): EmptyView()
         }
       }
       // The delete dialog is on the split view. Two dialogs on one view can hide each other.

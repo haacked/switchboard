@@ -294,7 +294,7 @@ import SwitchboardCore
     ]
 
     private static func menuShortcutMismatches(_ model: BoardModel) -> [String] {
-      let entries = AppShortcut.available(showing: model.shownMainViews).filter {
+      let entries = AppShortcut.available(in: model.tabs).filter {
         $0.kind == .menu || $0.kind == .menuAlternate
       }
       var found: [String] = []
@@ -305,7 +305,7 @@ import SwitchboardCore
         let mask = item.keyEquivalentModifierMask
         let press = AppShortcut.Press(key, EventModifiers(Self.modifierPairs.filter { mask.contains($0.0) }.map(\.1)))
         let keys = AppShortcut.glyphs(KeyboardShortcut(KeyEquivalent(press.key), modifiers: press.modifiers))
-        guard let entry = AppShortcut.entry(menuTitle: item.title) else {
+        guard let entry = AppShortcut.entry(menuTitle: item.title, in: model.tabs) else {
           if !AppShortcut.systemPresses.contains(press) { found.append("unlisted \(item.title) \(keys)") }
           continue
         }
