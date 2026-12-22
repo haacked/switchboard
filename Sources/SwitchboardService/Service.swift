@@ -458,6 +458,7 @@ public final class Service {
   /// Slack calls read and write it from more than one thread. No call holds the lock while claude runs.
   let slackAccounts = OSAllocatedUnfairLock(initialState: [String: SlackAccountState]())
   let keeper: SnapshotKeeper
+  let tokenReader: TokenReader
 
   /// The panes and processes from one tmux and ps pass.
   struct Snapshot {
@@ -493,6 +494,7 @@ public final class Service {
     self.sbPath = sbPath
     self.hostCLIRunner = HostCLIRunner(program: sbPath)
     self.keeper = SnapshotKeeper(path: home.database, every: config.snapshotEvery)
+    self.tokenReader = TokenReader(database: home.database, machine: mac.machine)
     self.liveCap = config.liveCap
     self.defaultAutoMode = config.autoMode
     self.openShellByDefault = config.openShell
@@ -814,6 +816,9 @@ public final class Service {
     case "stats":
       // The GitHub counts wait on GitHub, so the request runs off the state queue.
       return .success(try JSON(encoding: userStats(request.args)))
+    case "session-tokens":
+      // It waits for transcript reads, so it runs off the state queue.
+      return .success(try JSON(encoding: sessionTokens(request.args)))
     case "ref-details":
       // A fetch waits on GitHub, so it runs off the state queue.
       return .success(try JSON(encoding: referenceDetails(request.args)))
@@ -1324,6 +1329,7 @@ public final class Service {
     default:
       break
     }
+    trackTokens(after: event)
     return (event, answer)
   }
 

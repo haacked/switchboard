@@ -1,0 +1,123 @@
+import Foundation
+import SwitchboardCore
+import os
+
+/// Reads the tokens that sessions' claudes used from their transcripts into the store. Its reads run one at a time on
+/// its own queue and its own database connection, so a long transcript never holds the state queue.
+final class TokenReader: @unchecked Sendable {
+  private let database: String
+  private let machine: any Machine
+  private let queue = DispatchQueue(label: "sbd.tokens", qos: .utility)
+  /// Only `queue` uses it.
+  private var store: Store?
+  /// The sessions whose read is queued and has not started.
+  private let queued = OSAllocatedUnfairLock(initialState: Set<String>())
+
+  init(database: String, machine: any Machine) {
+    self.database = database
+    self.machine = machine
+  }
+
+  /// Queues a read of what the session's transcripts gained. A read that is already queued covers this one.
+  func read(session: String) {
+    guard queued.withLock({ $0.insert(session).inserted }) else { return }
+    queue.async { [self] in
+      queued.withLock { _ = $0.remove(session) }
+      readTranscripts(session)
+    }
+  }
+
+  /// Queues a read of every recorded transcript. It first records the transcripts of `sessions`, in order, from
+  /// their events. A session with a recorded transcript already has them all.
+  func readAll(recording sessions: [String] = []) {
+    queue.async { [self] in
+      for id in sessions {
+        logFailure("can't record the transcripts of \(id)") { try connection().recordTranscripts(session: id) }
+      }
+      readTranscripts(nil)
+    }
+  }
+
+  /// Whether the reads that were queued before this call finished within `seconds`.
+  func wait(seconds: Double) -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    queue.async { done.signal() }
+    return done.wait(timeout: .now() + seconds) == .success
+  }
+
+  private func connection() throws -> Store {
+    if let store { return store }
+    let opened = try Store(path: database)
+    store = opened
+    return opened
+  }
+
+  private func readTranscripts(_ session: String?) {
+    logFailure("can't list the transcripts to read tokens from") {
+      let store = try connection()
+      for (path, owner) in try store.transcripts(session: session) {
+        let files = [(path, false)] + TokenTranscript.subagentFiles(of: path, on: machine).map { ($0, true) }
+        for (file, subagent) in files {
+          logFailure("can't read the tokens of \(file)") {
+            try TokenTranscript.read(
+              file, from: store.tokenBytes(file), subagentFile: subagent, on: machine, now: nowMs()
+            ) { requests, bytes in
+              try store.save(tokenRequests: requests, session: owner, path: file, bytes: bytes)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+extension Service {
+  /// The events after which a transcript has gained requests.
+  private static let tokenEvents: Set<String> = ["Stop", "StopFailure", "Interrupt", "SubagentStop", "SessionEnd"]
+
+  /// How long `session-tokens` waits for the reads.
+  static let tokenWaitSeconds = 10.0
+
+  /// Whether sbd reads the session's tokens. The transcripts of a session on a host are not on this Mac, and Codex
+  /// writes no Claude transcript.
+  func readsTokens(of session: Session) -> Bool { session.host == nil && session.agent != .codex }
+
+  func tokenSession(_ e: Entry, removed: Int64? = nil) -> TokenSession {
+    TokenSession(e.session, branch: e.branch, pr: e.facts.pr, removed: removed)
+  }
+
+  /// Records the transcript that a SessionStart names, and queues a read after an event that ends a turn. It runs on
+  /// the state queue.
+  func trackTokens(after event: Event) {
+    guard let session = entries[event.session]?.session, readsTokens(of: session) else { return }
+    if event.kind == "SessionStart", let path = event.data["transcript_path"]?.string {
+      logFailure("can't record the transcript of \(session.id)") {
+        try store.recordTranscripts(session: session.id, path: path)
+      }
+    } else if Self.tokenEvents.contains(event.kind) {
+      tokenReader.read(session: session.id)
+    }
+  }
+
+  /// Queues a read of what every transcript gained while sbd did not run. The first run after an update that adds the
+  /// token tables reads the existing sessions' transcripts from their start. The oldest session goes first, so a
+  /// request that a fork copied belongs to the session that made it.
+  func startTokenReads() {
+    let sessions = queue.sync { entries.values.map(\.session).filter { $0.started && readsTokens(of: $0) } }
+    tokenReader.readAll(recording: sessions.sorted { ($0.created, $0.id) < ($1.created, $1.id) }.map(\.id))
+  }
+
+  /// The `session-tokens` request. It first reads what the transcripts gained, because a running turn has fired no
+  /// event yet. When the reads take longer than `tokenWaitSeconds`, it answers what the store has and sets `reading`.
+  /// It runs off the state queue.
+  func sessionTokens(_ args: JSON) throws -> SessionTokensReport {
+    let since = try sinceMs(args)
+    tokenReader.readAll()
+    let finished = tokenReader.wait(seconds: Self.tokenWaitSeconds)
+    // The live sessions come first, so a session that is removed between the two reads is in one of them.
+    let live = queue.sync { entries.mapValues { tokenSession($0) } }
+    let store = try Store(path: home.database)
+    let info = try store.removedTokenSessions().merging(live) { $1 }
+    return .build(try store.tokenRows(since: since ?? 0), info: info, since: since, reading: !finished)
+  }
+}

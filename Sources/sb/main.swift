@@ -79,6 +79,9 @@ let usage = """
                                   weekly limits, and when each resets
     usage headless [--since 7d]   sum the tokens of sbd's own claude -p calls
                                   per day and kind
+    usage sessions [--since 7d]   sum the tokens of each session's claude and its
+                                  subagents, removed sessions included. --json
+                                  splits them by day, model, and subagent
     manager [<conv>] [<text>]     open a Manager conversation, a session that manages
                                   the others: the one named by id or name, else the
                                   most recent, starting one the first time. With

@@ -14,10 +14,12 @@ public struct SessionRemoval: Equatable, Sendable {
   public var group: SessionGroup?
   /// The record of the session's PostHog claim to save in the same transaction, marked for release.
   public var claim: SelfDrivingClaim?
+  /// What the session's token totals keep about it, or nil for a session whose transcripts sbd doesn't read.
+  public var tokens: TokenSession?
 
   public init(
     id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil,
-    claim: SelfDrivingClaim? = nil
+    claim: SelfDrivingClaim? = nil, tokens: TokenSession? = nil
   ) {
     self.id = id
     self.name = name
@@ -25,6 +27,7 @@ public struct SessionRemoval: Equatable, Sendable {
     self.host = host
     self.group = group
     self.claim = claim
+    self.tokens = tokens
   }
 }
 
@@ -64,6 +67,14 @@ public final class Store {
     // `delete(session:)` leaves a session's headless calls, so the counts outlive the session.
     "CREATE TABLE IF NOT EXISTS headless_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, kind TEXT NOT NULL, session TEXT, model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, error TEXT)",
     "CREATE INDEX IF NOT EXISTS headless_calls_t ON headless_calls (t)",
+    // `delete(session:)` leaves the four token tables, so the totals outlive the session, and sbd can still read what
+    // the session's transcripts gained before the removal.
+    "CREATE TABLE IF NOT EXISTS token_transcripts (path TEXT PRIMARY KEY, session TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS token_transcripts_session ON token_transcripts (session)",
+    "CREATE TABLE IF NOT EXISTS token_files (path TEXT PRIMARY KEY, bytes INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS token_requests (key TEXT PRIMARY KEY, session TEXT NOT NULL, t INTEGER NOT NULL, model TEXT NOT NULL, subagent INTEGER NOT NULL, advisor INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS token_requests_t ON token_requests (t)",
+    "CREATE TABLE IF NOT EXISTS token_sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS resolved_todos (id INTEGER PRIMARY KEY, session TEXT, name TEXT, repo TEXT, branch TEXT, pr INTEGER, note TEXT, text TEXT, by TEXT, added INTEGER, resolved INTEGER, how TEXT)",
     "CREATE TABLE IF NOT EXISTS host_events (id TEXT PRIMARY KEY, host TEXT, session TEXT)",
     "CREATE TABLE IF NOT EXISTS removed_host_sessions (id TEXT NOT NULL, host TEXT NOT NULL, PRIMARY KEY (id, host))",
@@ -144,6 +155,12 @@ public final class Store {
     if let group = removal.group { try save(group: group) }
     if let claim = removal.claim { try save(claim: claim) }
     for todo in removal.todos { try insert(todo) }
+    if let tokens = removal.tokens {
+      // The event log names the transcripts, so this runs before the delete of the events.
+      try insertTranscripts(session: removal.id)
+      try run(
+        "INSERT OR REPLACE INTO token_sessions (id, json) VALUES (?, ?)", [removal.id, try JSONCoding.encode(tokens)])
+    }
     try run("DELETE FROM sessions WHERE id = ?", [removal.id])
     try run("DELETE FROM events WHERE session = ?", [removal.id])
     try run("DELETE FROM snapshots WHERE session = ?", [removal.id])
@@ -544,6 +561,82 @@ public final class Store {
             cacheWrite: row.optionalInt(8) ?? 0)
         }, error: row.optionalText(9))
     }
+  }
+
+  // MARK: Session tokens
+
+  /// Records the transcripts that the session's SessionStart events name, unless the session already has one. With
+  /// `path`, it then records that transcript as the session's, even when another session had it.
+  public func recordTranscripts(session: String, path: String? = nil) throws {
+    try transaction {
+      try insertTranscripts(session: session)
+      guard let path else { return }
+      try run(
+        "INSERT INTO token_transcripts (path, session) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET session = excluded.session",
+        [path, session])
+    }
+  }
+
+  private func insertTranscripts(session: String) throws {
+    let known = try query("SELECT 1 FROM token_transcripts WHERE session = ? LIMIT 1", [session]) { _ in true }
+    guard known.isEmpty else { return }
+    try run(
+      "INSERT OR IGNORE INTO token_transcripts (path, session) SELECT json_extract(data, '$.transcript_path') AS path, session FROM events WHERE session = ? AND kind = 'SessionStart' AND path IS NOT NULL GROUP BY path ORDER BY min(id)",
+      [session])
+  }
+
+  /// The recorded transcripts in the order that sbd recorded them, for one session or for all.
+  public func transcripts(session: String? = nil) throws -> [(path: String, session: String)] {
+    try query(
+      "SELECT path, session FROM token_transcripts\(session == nil ? "" : " WHERE session = ?") ORDER BY rowid",
+      session.map { [$0] } ?? []
+    ) { ($0.text(0), $0.text(1)) }
+  }
+
+  /// How many bytes of the transcript file sbd has read.
+  public func tokenBytes(_ path: String) throws -> UInt64 {
+    try query("SELECT bytes FROM token_files WHERE path = ?", [path]) { UInt64($0.int(0)) }.first ?? 0
+  }
+
+  /// Saves the requests that the file's bytes up to `bytes` hold, in one transaction, so a crash reads them again or
+  /// not at all. A request that another line, file, or session already recorded keeps its owner and its time. It takes
+  /// the counts of the line with more output tokens.
+  public func save(tokenRequests: [TokenRequest], session: String, path: String, bytes: UInt64) throws {
+    try transaction {
+      for r in tokenRequests {
+        try run(
+          "INSERT INTO token_requests (key, session, t, model, subagent, advisor, input, output, cache_read, cache_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET input = excluded.input, output = excluded.output, cache_read = excluded.cache_read, cache_write = excluded.cache_write WHERE excluded.output > output",
+          [
+            r.key, session, r.t, r.model, r.subagent ? 1 : 0, r.advisor ? 1 : 0, r.usage.input, r.usage.output,
+            r.usage.cacheRead, r.usage.cacheWrite,
+          ])
+      }
+      try run("INSERT OR REPLACE INTO token_files (path, bytes) VALUES (?, ?)", [path, Int64(bytes)])
+    }
+  }
+
+  /// The sums of the requests at or after `since`, by session, and then by local day, model, and kind of caller.
+  public func tokenRows(since: Int64 = 0) throws -> [String: [TokenRow]] {
+    let rows = try query(
+      "SELECT session, strftime('%Y-%m-%d', t / 1000, 'unixepoch', 'localtime') AS day, model, subagent, advisor, count(*), sum(input), sum(output), sum(cache_read), sum(cache_write) FROM token_requests WHERE t >= ? GROUP BY session, day, model, subagent, advisor ORDER BY session, day, model, subagent, advisor",
+      [since]
+    ) { row in
+      (
+        row.text(0),
+        TokenRow(
+          day: row.text(1), model: row.text(2), subagent: row.int(3) != 0, advisor: row.int(4) != 0,
+          requests: Int(row.int(5)),
+          usage: TokenCounts(
+            input: Int(row.int(6)), output: Int(row.int(7)), cacheRead: Int(row.int(8)), cacheWrite: Int(row.int(9))))
+      )
+    }
+    return Dictionary(grouping: rows, by: \.0).mapValues { $0.map(\.1) }
+  }
+
+  /// What the totals of the removed sessions keep about them, by session id.
+  public func removedTokenSessions() throws -> [String: TokenSession] {
+    let rows: [TokenSession] = try jsonRows("SELECT json FROM token_sessions")
+    return Dictionary(uniqueKeysWithValues: rows.map { ($0.session, $0) })
   }
 
   // MARK: Activity log

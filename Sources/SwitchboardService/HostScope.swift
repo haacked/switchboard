@@ -125,6 +125,7 @@ enum HostScope {
       "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
       "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
       "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "headless-usage",
+      "session-tokens",
       "stats", "draft-post", "draft-check", "issues",
       "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm", "issues-settings",
       "issues-dismiss", "link-open",
