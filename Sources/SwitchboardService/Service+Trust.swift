@@ -26,12 +26,15 @@ extension Service {
 
   /// Records `trust_dialog` for each claude that shows the trust dialog,
   /// which opens a trust card. It checks a claude that runs with no hook
-  /// since its launch, once per launch. It captures the screens off the
-  /// state queue.
+  /// since its launch, once per launch. While the open card can only be
+  /// answered in the terminal, it checks again, because a wider pane shows a
+  /// path that a narrow one wrapped. It captures the screens off the state
+  /// queue.
   func noteTrustDialogs() {
     let due: [(id: String, pane: String, launch: Int64?, site: any SessionSite)] = queue.sync {
       entries.keys.sorted().compactMap { id in
-        guard let e = entries[id], !e.facts.hookSinceLaunch, e.facts.trustLaunch != e.facts.lastLaunch,
+        guard let e = entries[id], !e.facts.hookSinceLaunch,
+          e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true,
           supports(.trustDialog, e.session), case .running = claudeState(id), let site = try? site(of: id)
         else { return nil }
         return (id, paneName(id, .claude), e.facts.lastLaunch, site)
@@ -41,10 +44,13 @@ extension Service {
     let screens = due.map { ($0, try? $0.site.screen($0.pane)) }
     queue.sync {
       for case (let s, let screen?) in screens {
-        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, f.trustLaunch != s.launch, !f.hookSinceLaunch,
-          let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog)
+        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, !f.hookSinceLaunch,
+          let cwd = entries[s.id]?.session.cwd,
+          let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog),
+          f.trustLaunch != s.launch || (f.trustCard?.trustNeedsTerminal == true && trust.repository != .unnamed)
         else { continue }
-        var data: [String: JSON] = ["folder": .string(trust.folder)]
+        // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
+        var data: [String: JSON] = ["folder": .string(trust.folder ?? cwd)]
         data["repository"] = trust.repository.recorded.map(JSON.string)
         data["prompt"] = f.lastLaunchPrompt.map(JSON.string)
         data["sent"] = entries[s.id]?.launchSent.map { .number(Double($0)) }

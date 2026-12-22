@@ -545,6 +545,40 @@ private func canonicalJSON(_ value: Any) throws -> String {
     #expect(try events(sbd, s.id, "answered").isEmpty)
   }
 
+  /// The stub draws the repository as a path that sbd can't read.
+  @Test func aTrustDialogThatSbdCannotReadOpensACardThatOnlyTheTerminalAnswers() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "~/dev/repo")
+
+    let s = try newWork(sbd)
+
+    let card = try waitForTrustCard(sbd, s.id)
+    #expect(card.cwd == s.cwd)
+    #expect(card.trustNeedsTerminal)
+    let result = try sbd.run("allow", s.id)
+    #expect(result.status != 0)
+    #expect(result.stderr.contains("Answer it in the terminal"))
+    #expect(try events(sbd, s.id, "answered").isEmpty)
+  }
+
+  /// A path that a narrow pane wrapped can be read once the pane is wider.
+  @Test func aDialogThatSbdCanReadLaterReplacesTheCard() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "~/dev/repo")
+    let s = try newWork(sbd)
+    #expect(try waitForTrustCard(sbd, s.id).trustNeedsTerminal)
+    try showRepository(sbd, "/Users/me/dev/repo")
+
+    try sbd.press(s.id, "Up")
+
+    let after = try sbd.waitFor(s.id, "the card that names the repository") {
+      $0.cards.map(\.trustRepository) == [.named("/Users/me/dev/repo")]
+    }
+    #expect(after.cards.first?.cwd == real(sbd.work))
+    _ = try answer(sbd, "allow", s.id)
+    try sbd.waitFor(s.id, "the launch prompt's reply") { $0.lastReply == "Done: hello" }
+  }
+
   /// Exit has the same guard: a dialog for another folder takes no keys.
   @Test func denyRefusesWhenTheDialogShowsAnotherFolder() throws {
     let sbd = try instance()

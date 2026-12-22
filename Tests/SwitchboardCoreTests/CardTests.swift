@@ -547,6 +547,14 @@ func trustCard(_ folder: String = "/w/repo", repository: String? = nil) -> Card 
 }
 
 @Suite struct TrustCards {
+  /// sbd reads the dialog again once a wider pane shows what Yes trusts. Only an unread card gives way.
+  @Test(arguments: [("", Int64(9)), ("/w/main", 5)])
+  func aLaterTrustDialogReplacesOnlyACardThatNeedsTheTerminal(_ repository: String, _ id: Int64) {
+    let later = trustDialog(id: 9, t: 5, folder: "/w/tree", repository: "/w/other")
+
+    #expect(facts(trustLaunch(repository: repository) + [later]).cards.map(\.id) == [id])
+  }
+
   @Test func aTrustDialogOpensATrustCard() throws {
     let card = try #require(facts(trustLaunch()).cards.first)
 
@@ -605,6 +613,7 @@ func trustCard(_ folder: String = "/w/repo", repository: String? = nil) -> Card 
     let note = try #require(trustCard(repository: "").trustNote())
 
     #expect(note.contains("terminal"))
+    #expect(!note.contains("whole repository"))
   }
 
   @Test(arguments: [nil, "/w/main", ""])

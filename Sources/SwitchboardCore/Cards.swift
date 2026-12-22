@@ -365,10 +365,10 @@ public enum Decision: Equatable, Sendable {
 
 extension Card {
   /// The card for Claude Code's trust dialog, from a `trust_dialog` event. Its
-  /// summary and cwd are the folder that the dialog shows. Its input holds
-  /// the prompt that the launch carried, which Exit keeps for the next start,
-  /// the id of the prompt's `sent` event, and the `repository` that
-  /// `trustRepository` reads.
+  /// summary and cwd are the folder that the dialog shows, or the session's
+  /// folder when sbd can't read the dialog's. Its input holds the prompt that
+  /// the launch carried, which Exit keeps for the next start, the id of the
+  /// prompt's `sent` event, and the `repository` that `trustRepository` reads.
   init(trustDialog event: Event) {
     let folder = event.data["folder"]?.string ?? ""
     self.init(decision: event, kind: .trust, tool: "trust", summary: folder)
@@ -399,7 +399,7 @@ extension Card {
     case .named(let path):
       "Trust covers the whole repository at \(format(path)), including anything added there later."
     case .unnamed:
-      "Trust covers a whole repository that Switchboard can't read from the dialog. Answer it in the terminal."
+      "Switchboard can't read what Trust covers from the dialog. Answer it in the terminal."
     }
   }
 }
@@ -476,6 +476,7 @@ extension SessionFacts {
       if let card { cards.remove(at: card) }
     case "trust_dialog":
       trustLaunch = d["launch"]?.int.map(Int64.init)
+      if trustCard?.trustNeedsTerminal == true { cards.removeAll { $0.kind == .trust } }
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
     case "SessionStart":
       cards.removeAll { $0.kind == .trust }

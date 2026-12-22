@@ -209,6 +209,8 @@ func redrawnDialog(_ fixture: String, _ line: String, _ rows: [String]) throws -
 /// The cwd of the session whose tool dialogs Claude Code 2.1.355 drew.
 private let toolCwd = "\(capturedScratch)/mock/work"
 
+private let solidRule = String(repeating: "─", count: 12)
+
 private func questionCard(_ question: String, header: String) -> Card {
   let input: JSON = ["questions": [["question": .string(question), "header": .string(header), "options": []]]]
   return facts(promptTurn(ask(input), ask(input, id: nil))).cards[0]
@@ -1036,6 +1038,28 @@ func writeRestartCard(restarted: Bool = true) throws -> Card {
     #expect(ClaudeScreen.shows(editCard(), try redrawnDialog("edit-open", " 1  alpha", [" 1  beta"])))
   }
 
+  /// A file's name can be a row of the characters that draw the dialog's top rule.
+  @Test func anEditOfAFileNamedLikeARuleShowsItsCard() throws {
+    let name = String(repeating: "─", count: 10)
+    let lines = try redrawnDialog("edit-open", " notes.txt", [" \(name)"])
+
+    #expect(ClaudeScreen.shows(editCard("\(capturedCwd)/\(name)"), lines))
+    #expect(!ClaudeScreen.shows(editCard(), lines))
+  }
+
+  @Test(arguments: [
+    ([solidRule, " Edit file", " notes.txt"], ["Edit file", "notes.txt"]),
+    (["", solidRule, "", " Read file", ""], ["Read file"]),
+    ([solidRule, solidRule, " Edit file", "", " notes.txt"], ["Edit file", "notes.txt"]),
+    ([solidRule, " Edit file", " \(solidRule)"], ["Edit file", solidRule]),
+    ([solidRule, " Edit file", "", solidRule, " notes.txt"], ["Edit file", solidRule, "notes.txt"]),
+  ])
+  func aDashedBlocksHeadDropsOnlyTheLeadingRuleAndBlankRows(_ above: [String], _ head: [String]) {
+    let dashes = String(repeating: "╌", count: 12)
+
+    #expect(ClaudeScreen.dashedBlock(above + [dashes, " 1  alpha", dashes])?.head == head)
+  }
+
   /// The capture ends a blank line's row at its line number.
   @Test(arguments: [" 1  alpha", " 3  gamma"])
   func aBlankFileLineShowsTheCard(_ line: String) throws {
@@ -1235,26 +1259,35 @@ struct TrustScreen: Sendable {
   var folder: String
   var repository: String?
   var yes: String
+  /// Whether the pane wraps a path. sbd reads no wrapped path.
+  var wrapped = false
 
   var dialog: TrustDialog {
-    TrustDialog(folder: folder, repository: repository.map(TrustDialog.Repository.named) ?? TrustDialog.Repository.none)
+    if wrapped { return unreadTrust }
+    return TrustDialog(
+      folder: folder, repository: repository.map(TrustDialog.Repository.named) ?? TrustDialog.Repository.none)
   }
 }
+
+/// What sbd reads from a trust dialog whose folder it can't read.
+private let unreadTrust = TrustDialog(folder: nil, repository: .unnamed)
 
 private let trustScreens: [TrustScreen] = [
   TrustScreen(
     fixture: "trust-351-worktree", folder: capturedWorktree, repository: capturedRepo, yes: trustBothLabel),
   TrustScreen(
-    fixture: "trust-351-worktree-50", folder: capturedWorktree, repository: capturedRepo, yes: trustBothLabel),
+    fixture: "trust-351-worktree-50", folder: capturedWorktree, repository: capturedRepo, yes: trustBothLabel,
+    wrapped: true),
   TrustScreen(
-    fixture: "trust-351-worktree-narrow", folder: capturedWorktree, repository: capturedRepo, yes: trustFolderLabel),
+    fixture: "trust-351-worktree-narrow", folder: capturedWorktree, repository: capturedRepo, yes: trustFolderLabel,
+    wrapped: true),
   TrustScreen(fixture: "trust-351-plain", folder: capturedPlain, yes: trustFolderLabel),
   TrustScreen(fixture: "trust-355-plain", folder: capturedPlain, yes: trustFolderLabel),
   TrustScreen(
     fixture: "trust-355-worktree", folder: capturedWorktree, repository: capturedRepo, yes: trustRepositoryLabel),
   TrustScreen(
     fixture: "trust-355-worktree-narrow", folder: capturedWorktree, repository: capturedRepo,
-    yes: trustRepositoryLabel),
+    yes: trustRepositoryLabel, wrapped: true),
   TrustScreen(
     fixture: "trust-355-subfolder", folder: capturedRepo, repository: capturedRepo, yes: trustRepositoryLabel),
 ]
@@ -1262,17 +1295,22 @@ private let trustScreens: [TrustScreen] = [
 private let olderTrustScreen = TrustScreen(
   fixture: "trust-open", folder: capturedTrustFolder, yes: trustFolderLabel)
 
-/// A captured trust dialog with one line redrawn, so that it mentions a repository that sbd can't read.
+/// A captured trust dialog with one line redrawn, so that it mentions a repository that sbd can't read. The folder
+/// is nil when sbd can't read it either.
 struct UnnamedRepository: Sendable {
   var fixture: String
-  var folder: String
+  var folder: String?
   var line: String
   var rows: [String]
 
   func dialog() throws -> [String] { try redrawnDialog(fixture, line, rows) }
 }
 
-private let unreadPaths: [UnnamedRepository] = [[""], [" ~/dev/repo"], [" cap/repo"], [" the folder above it"]].map {
+private let unreadPaths: [UnnamedRepository] = [
+  [""], [" ~/dev/repo"], [" cap/repo"], [" the folder above it"], [" │ \(capturedRepo)"],
+  [" │ /private/tmp/sbrev/cap/My Projects/a/long/big", " │ repo"], [" /private/tmp/sbrev/cap/My", " Projects"],
+  [" \(capturedRepo)", " Saying no"],
+].map {
   UnnamedRepository(fixture: "trust-351-worktree", folder: capturedWorktree, line: " \(capturedRepo)", rows: $0)
 }
 
@@ -1283,7 +1321,7 @@ private let rewordedParagraphs: [UnnamedRepository] = [
       + "commands.",
     rows: [" Yes covers that whole repository, including anything added there later."]),
   UnnamedRepository(
-    fixture: "trust-355-plain", folder: capturedPlain, line: " Files here can run code without asking. Learn more",
+    fixture: "trust-355-plain", folder: nil, line: " Files here can run code without asking. Learn more",
     rows: [" Saying yes also trusts the repository that holds this folder."]),
 ]
 
@@ -1298,17 +1336,21 @@ private let mentionsOnlyInYes: [UnnamedRepository] = [
     rows: ["   \(trustBothLabel)"]),
 ]
 
-/// Unread paths under the title "Trust this repository?". The card's folder is the path that sbd can read.
+/// Rows under the title "Trust this repository?" that are not one whole path, or one and "Opened from" with one. sbd
+/// then reads no folder either. A wrapped path can hide a space at the end of a row, and its next row can start
+/// with "Opened from".
 private let unreadRepositoryRows: [UnnamedRepository] = [
-  UnnamedRepository(
-    fixture: "trust-355-worktree", folder: capturedWorktree, line: " \(capturedRepo)", rows: [" ~/dev/repo"]),
-  UnnamedRepository(
-    fixture: "trust-355-worktree", folder: capturedRepo, line: " Opened from \(capturedWorktree)",
-    rows: [" Opened from ~/dev/tree"]),
-  UnnamedRepository(
-    fixture: "trust-355-worktree", folder: capturedRepo, line: " Opened from \(capturedWorktree)",
-    rows: [" Opened from"]),
-]
+  [" ~/dev/repo"], [" ~/dev/repo", " Opened from \(capturedWorktree)"],
+  [" \(capturedRepo)", " Opened from ~/dev/tree"], [" \(capturedRepo)", " Opened from"],
+  [" \(capturedRepo)", " Opened from archive"], [" \(capturedRepo)", " Opened from/archive"],
+  [" \(capturedRepo)", " \(capturedWorktree)"], [" \(capturedRepo)", " Opened from \(capturedWorktree)", " /w/more"],
+  [" │ \(capturedRepo)"], [" │ \(capturedRepo)", " │ Opened from \(capturedWorktree)"],
+  [" │ \(capturedRepo)", " │ Opened from", " │ \(capturedWorktree)"],
+  [" │ /private/tmp/sbrev/cap/My Projects/a/long/big", " │ repo"],
+  [" │ /private/tmp/sbrev/cap/M\u{FD} Projects/a/long/big", " │ repo"],
+  [" │ /private/tmp/sbrev/cap/My Projects/a/long/big", " │ Opened from archive"],
+  [" │ /Users/me/", " │ Opened from/repo"],
+].map { UnnamedRepository(fixture: "trust-355-subfolder", folder: nil, line: " \(capturedRepo)", rows: $0) }
 
 /// The title that 2.1.355 draws when the repository is the home folder, on one row and wrapped.
 private let homeRepositories: [UnnamedRepository] = [
@@ -1326,12 +1368,6 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
   try redrawnDialog(fixture, rows).filter { !$0.allSatisfy(\.isWhitespace) }
 }
 
-/// A captured trust dialog with its path drawn as `rows`, in a pane that the first row fills.
-private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) throws -> [String] {
-  let lines = try redrawnDialog(fixture, line, rows)
-  return [String(repeating: "─", count: rows[0].count + 1)] + lines.dropFirst()
-}
-
 @Suite struct ClaudeScreenTrust {
   @Test(arguments: trustScreens + [olderTrustScreen])
   func readsTheFolderAndTheRepository(_ screen: TrustScreen) throws {
@@ -1339,12 +1375,12 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
   }
 
   @Test(arguments: trustScreens + [olderTrustScreen])
-  func showsTheCardWithTheSameFolderAndRepository(_ screen: TrustScreen) throws {
+  func showsTheCardWithTheSameFolderAndRepositoryUnlessAPathWraps(_ screen: TrustScreen) throws {
     let lines = try dialog(screen.fixture)
     let card = trustCard(screen.folder, repository: screen.repository)
 
-    #expect(ClaudeScreen.shows(card, lines))
-    #expect(ClaudeScreen.mayShow(card, lines))
+    #expect(ClaudeScreen.shows(card, lines) == !screen.wrapped)
+    #expect(ClaudeScreen.mayShow(card, lines) == !screen.wrapped)
   }
 
   /// Yes would trust something that the card does not say.
@@ -1369,14 +1405,20 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
     #expect(ClaudeScreen.trustDialog(try screen.dialog()) == expected)
   }
 
-  /// A card for an unnamed repository does not match either, because two unread repositories can differ.
+  /// A card for an unnamed repository does not match either, because two unread repositories can differ. The card
+  /// of a dialog without a readable folder names the session's folder.
   @Test(arguments: unnamedRepositories, [nil, "", capturedRepo, "~/dev/repo"])
   func anUnnamedRepositoryShowsNoCard(_ screen: UnnamedRepository, _ repository: String?) throws {
     let lines = try screen.dialog()
-    let card = trustCard(screen.folder, repository: repository)
+    let card = trustCard(screen.folder ?? capturedWorktree, repository: repository)
 
     #expect(!ClaudeScreen.shows(card, lines))
     #expect(!ClaudeScreen.mayShow(card, lines))
+  }
+
+  @Test(arguments: [TrustDialog.Repository.none, .named(capturedRepo), .unnamed])
+  func aDialogWithoutAFolderNamesNoRepository(_ repository: TrustDialog.Repository) {
+    #expect(TrustDialog(folder: nil, repository: repository) == unreadTrust)
   }
 
   @Test(arguments: [
@@ -1384,7 +1426,7 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
   ])
   func aFolderNamedRepositoryIsNoMentionOfOne(_ fixture: String, _ captured: String) throws {
     let folder = "/Users/me/dev/repository"
-    let lines = try wrappedDialog(fixture, " \(captured)", [" │ /Users/me/dev/", " │ repository"])
+    let lines = try redrawnDialog(fixture, " \(captured)", [" \(folder)"])
 
     #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: folder, repository: .none))
     #expect(ClaudeScreen.shows(trustCard(folder), lines))
@@ -1400,64 +1442,27 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
     #expect(!lines.contains { $0.contains("Mencken") || $0.contains("(oo)") })
   }
 
-  /// Claude Code breaks a path that is wider than the pane in the middle of a word.
+  /// A wrapped path can hide a space at the end of a row, so sbd reads a folder only from one whole row. The last
+  /// two rows wrap at a space before words that also start the text below the folder.
   @Test(arguments: [
-    [" /Users/me/.sb/cha", " ts/g4rvrf"], [" /Users/me/.sb/chats/g4rvrf"], [" /Users/me/", " .sb/chats/", " g4rvrf"],
+    [" /Users/me/.sb/cha", " ts/g4rvrf"], [" /Users/me/", " .sb/chats/", " g4rvrf"],
     [" /Users/me/.sb/chats/g4rvr", "f"],
+    [" │ /Users/me/.sb/cha", " │ ts/g4rvrf"], [" │ \(capturedTrustFolder)"],
+    [" \(capturedTrustFolder)", " Quick safety check: mine"], [" \(capturedTrustFolder)", " Files here can run code"],
+    [" \(capturedTrustFolder)", " Files here can run code", " Quick safety check: mine"],
   ])
-  func readsAWrappedFolder(_ rows: [String]) throws {
-    let lines = try wrappedDialog("trust-open", capturedTrustLine, rows)
-
-    #expect(ClaudeScreen.trustDialog(lines) == olderTrustScreen.dialog)
+  func aFolderThatIsNotOneWholeRowIsUnread(_ rows: [String]) throws {
+    for lines in [
+      try redrawnDialog("trust-open", capturedTrustLine, rows),
+      try shortDialog("trust-open", [(capturedTrustLine, rows)]),
+    ] {
+      #expect(ClaudeScreen.trustDialog(lines) == unreadTrust)
+      #expect(!ClaudeScreen.shows(trustCard(capturedTrustFolder), lines))
+    }
   }
 
-  /// The rows are those that 2.1.355 draws in a pane of 50 columns.
-  @Test func readsAPathThatWrapsAtASpace() throws {
-    let lines = try redrawnDialog(
-      "trust-355-worktree-narrow",
-      [
-        (" │ /private/tmp/claude-501/s/786357863488/scratch", [" │ /private/tmp/sbrev/cap/My Projects/a/long/big"]),
-        (" │ pad/cap/repo", [" │ repo"]),
-      ])
-    let repository = "/private/tmp/sbrev/cap/My Projects/a/long/big repo"
-
-    #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: capturedWorktree, repository: .named(repository)))
-  }
-
-  @Test func readsAFolderBelowItsOpenedFromLabel() throws {
-    let lines = try redrawnDialog(
-      "trust-355-worktree-narrow",
-      [
-        (
-          " │ Opened from /private/tmp/claude-501/s/78635786",
-          [" │ Opened from", " │ /private/tmp/claude-501/s/786357863488/scratch"]
-        ), (" │ 3488/scratchpad/cap/wt", [" │ pad/cap/wt"]),
-      ])
-
-    #expect(
-      ClaudeScreen.trustDialog(lines) == TrustDialog(folder: capturedWorktree, repository: .named(capturedRepo)))
-  }
-
-  @Test func aRepositoryRowThatStartsLikeTheLabelIsNoLabel() throws {
-    let lines = try wrappedDialog(
-      "trust-355-subfolder", " \(capturedRepo)", [" │ /Users/me/", " │ Opened from/repo"])
-    let repository = "/Users/me/Opened from/repo"
-
-    #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: repository, repository: .named(repository)))
-  }
-
-  /// 2.1.351 draws these rows with the highlight on either item.
-  @Test(arguments: [
-    [], [(" ❯ No, exit", ["   No, exit"]), ("   \(trustBothLabel)", [" ❯ \(trustBothLabel)"])],
-  ])
-  func aShortPaneHidesTheRepositoryButNotTheFolder(_ rows: [(String, [String])]) throws {
-    let lines = try shortDialog("trust-351-worktree", rows)
-
-    #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: capturedWorktree, repository: .unnamed))
-  }
-
-  @Test(
-    arguments: trustScreens.filter { $0.fixture.hasPrefix("trust-355") || $0.repository == nil } + [olderTrustScreen])
+  /// A short pane drops the blank rows, so the safety text and the repository's label are one paragraph.
+  @Test(arguments: trustScreens + [olderTrustScreen])
   func readsTheDialogInAShortPane(_ screen: TrustScreen) throws {
     #expect(ClaudeScreen.trustDialog(try shortDialog(screen.fixture)) == screen.dialog)
   }
@@ -1529,13 +1534,12 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
     #expect(ClaudeScreen.trustDialog(lines) == nil)
   }
 
-  /// A dialog whose line below the title is not a path names no folder,
-  /// because the next paragraph's prose would read as one.
+  /// A dialog with a trust title always opens a card, also when the line below the title is not a path.
   @Test(arguments: [[""], [" Review this folder"], [" ~/dev/repo"], [" dev/repo"]])
-  func aTrustDialogWithoutAFolderLineNamesNoFolder(_ rows: [String]) throws {
+  func aTrustDialogWithoutAFolderLineIsUnread(_ rows: [String]) throws {
     let lines = try redrawnDialog("trust-open", capturedTrustLine, rows)
 
-    #expect(ClaudeScreen.trustDialog(lines) == nil)
+    #expect(ClaudeScreen.trustDialog(lines) == unreadTrust)
   }
 
   @Test(arguments: trustScreens + [olderTrustScreen])
@@ -1559,12 +1563,6 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
     #expect(ClaudeScreen.isTrustYes(item))
     #expect(!ClaudeScreen.isTrustNo(item))
     #expect(ClaudeScreen.trustDialog(lines) == screen.dialog)
-  }
-
-  @Test func showsATrustCardForItsWrappedFolder() throws {
-    let lines = try wrappedDialog("trust-open", capturedTrustLine, [" /Users/me/.sb/cha", " ts/g4rvrf"])
-
-    #expect(ClaudeScreen.shows(trustCard(capturedTrustFolder), lines))
   }
 
   @Test(arguments: [
@@ -1594,13 +1592,38 @@ private func wrappedDialog(_ fixture: String, _ line: String, _ rows: [String]) 
     #expect(!ClaudeScreen.shows(trustCard(capturedTrustFolder), lines))
   }
 
-  /// Keys for a permission card must never land on the trust dialog.
-  @Test(arguments: trustScreens + [olderTrustScreen])
-  func theTrustDialogShowsNoPermissionOrQuestionCard(_ screen: TrustScreen) throws {
-    let lines = try dialog(screen.fixture)
+  /// Keys for a permission or question card must never land on the trust dialog. Every trust dialog holds the
+  /// question's header.
+  @Test(arguments: trustScreens.map(\.fixture) + [olderTrustScreen.fixture])
+  func theTrustDialogShowsNoPermissionOrQuestionCard(_ fixture: String) throws {
+    let lines = try dialog(fixture)
 
-    #expect(!ClaudeScreen.shows(bashCard(capturedCommand), lines))
-    #expect(!ClaudeScreen.shows(fruitCard(), lines))
+    for card in [bashCard(capturedCommand), readCard(), questionCard("Which fruit?", header: "No, exit")] {
+      #expect(!ClaudeScreen.shows(card, lines), "\(card.tool)")
+      #expect(!ClaudeScreen.mayShow(card, lines), "\(card.tool)")
+    }
+  }
+
+  @Test(arguments: unnamedRepositories)
+  func aTrustDialogThatSbdCannotReadShowsNoQuestionCard(_ screen: UnnamedRepository) throws {
+    #expect(!ClaudeScreen.shows(questionCard("Which fruit?", header: "No, exit"), try screen.dialog()))
+  }
+
+  /// A Linux filesystem keeps two spellings of one character as two folders.
+  @Test(arguments: [
+    ("caf\u{E9}", "caf\u{E9}", true), ("cafe\u{301}", "cafe\u{301}", true), ("caf\u{E9}", "cafe\u{301}", false),
+    ("cafe\u{301}", "caf\u{E9}", false),
+  ])
+  func showsATrustCardOnlyForPathsWithTheSameBytes(_ card: String, _ shown: String, _ same: Bool) throws {
+    let lines = try redrawnDialog(
+      "trust-355-worktree",
+      [
+        (" \(capturedRepo)", [" /w/\(shown)"]),
+        (" Opened from \(capturedWorktree)", [" Opened from /w/\(shown)/tree"]),
+      ])
+
+    #expect(ClaudeScreen.shows(trustCard("/w/\(shown)/tree", repository: "/w/\(card)"), lines) == same)
+    #expect(ClaudeScreen.shows(trustCard("/w/\(card)/tree", repository: "/w/\(shown)"), lines) == same)
   }
 
   @Test(arguments: [
