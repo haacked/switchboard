@@ -1307,9 +1307,11 @@ public final class Service {
       if current == session.claudeSessionId {
         recordResumeReady(id, before, at: event.t)
       } else {
-        try update(id) {
-          $0.claudeSessionId = current
-          $0.codeMode = nil
+        logFailure("can't save the new conversation of \(id)") {
+          try update(id, keepUnsaved: true) {
+            $0.claudeSessionId = current
+            $0.codeMode = nil
+          }
         }
       }
       checkFolderRule(session, payload)
@@ -1336,7 +1338,9 @@ public final class Service {
       // The facts count only the user's prompts. A message that sbd sent on its own, such as a wait's outcome, names
       // no conversation.
       if let after = entries[id]?.facts, after.prompts > before.prompts {
-        try nameConversation(id, prompt: payload["prompt"]?.string)
+        logFailure("can't name the conversation \(id)") {
+          try nameConversation(id, prompt: payload["prompt"]?.string)
+        }
       }
       // A host's hook answer never reaches claude, so a host session keeps its digest, its replies, and its group's
       // changes unheard.
@@ -1865,8 +1869,7 @@ public final class Service {
       }
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
-    entries[id] = Entry(session: session)
-    try store.save(session)
+    try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
       record(parent, "child", ["child": .string(id)])
@@ -1883,13 +1886,28 @@ public final class Service {
     return summary(id)
   }
 
-  func update(_ id: String, _ change: (inout Session) throws -> Void) throws {
+  /// Saves the changed session, then changes it in memory. When the store refuses the save, it throws, and the
+  /// session in memory stays as it was. It runs on the state queue.
+  ///
+  /// With `keepUnsaved`, memory keeps the change although the save failed, and this still throws. Pass it when the old
+  /// value in memory would be false or would make sbd repeat work, such as after a message went out. Without it, do
+  /// the work that the change describes only after `update` returns.
+  func update(_ id: String, keepUnsaved: Bool = false, _ change: (inout Session) throws -> Void) throws {
     guard var session = entries[id]?.session else { throw APIError("no session \(id)") }
     try change(&session)
+    let saved = Result { try store.save(session) }
+    if !keepUnsaved { try saved.get() }
     entries[id]?.session = session
-    try store.save(session)
     // The operator's waits, and whether a session may own an item, decide which sessions show the operator's items.
     syncOperatorItems()
+    try saved.get()
+  }
+
+  /// Saves a new session, then adds its entry. When the store refuses the save, it throws and adds nothing. It runs on
+  /// the state queue.
+  func addEntry(_ session: Session) throws {
+    try store.save(session)
+    entries[session.id] = Entry(session: session)
   }
 
   /// Gives the session a new name, unless the name breaks `sb get Operator`. A naming call that has not answered
@@ -2050,9 +2068,13 @@ public final class Service {
     let claudeArgs =
       local ? launchClaudeArgs(session, refreshSettings ? config.launchSettings : session.launchSettings) : []
     if refreshSettings || clearCodeMode {
-      try update(id) {
-        if refreshSettings { $0.launchSettings = config.launchSettings }
-        if clearCodeMode { $0.codeMode = nil }
+      // A caller can have stored the prompt's `sent` event already, so a save that fails doesn't stop the launch. A
+      // retry would send the prompt again.
+      logFailure("can't save the launch settings of \(id)") {
+        try update(id, keepUnsaved: true) {
+          if refreshSettings { $0.launchSettings = config.launchSettings }
+          if clearCodeMode { $0.codeMode = nil }
+        }
       }
       session = entries[id]!.session
     }
@@ -2088,7 +2110,8 @@ public final class Service {
     }
     markStarting(name)
     if !session.started {
-      try update(id) { $0.started = true }
+      // Claude has the prompt now, so a throw would make the caller send it again.
+      logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
       do {
         try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
       } catch {

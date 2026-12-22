@@ -19,7 +19,7 @@ extension Service {
       }
     }
     if (e.session.highlighted == true) != on {
-      try updateOrRestore([id]) { _, s in s.highlighted = on ? true : nil }
+      try update(id) { $0.highlighted = on ? true : nil }
       record(id, on ? "highlighted" : "unhighlighted", ["by": .string(by.rawValue)])
     }
     return try JSON(encoding: summary(id))
@@ -29,15 +29,8 @@ extension Service {
   /// flag stays set. The next verdict tries again.
   func clearHighlightOnDone(_ id: String, _ verdict: Verdict) {
     guard verdict.state == .done, entries[id]?.session.highlighted == true else { return }
-    do {
-      try update(id) { $0.highlighted = nil }
-    } catch {
-      // `fold` can run inside `store.transaction`. This can't use `updateOrRestore`, because that opens its own
-      // transaction. `update` changes the entry before it saves, so the flag goes back here.
-      entries[id]?.session.highlighted = true
-      logLine("can't clear the highlight of \(id): \(error)")
-      return
-    }
+    let cleared = logFailure("can't clear the highlight of \(id)") { try update(id) { $0.highlighted = nil } }
+    guard cleared else { return }
     record(id, "unhighlighted", ["by": "sbd", "why": "done"])
   }
 }

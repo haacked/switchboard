@@ -107,11 +107,12 @@ extension Service {
     return folder
   }
 
-  /// Changes the session's box record and saves the session. It runs on the state queue.
+  /// Changes the session's box record and saves the session. The record holds what the box did and when sbd tries
+  /// again, so memory keeps the change when the save fails. It runs on the state queue.
   func updateBox(_ id: String, _ change: (inout BoxRecord) -> Void) throws {
     guard var box = entries[id]?.session.box?.value else { return }
     change(&box)
-    try update(id) { $0.box = Box(box) }
+    try update(id, keepUnsaved: true) { $0.box = Box(box) }
   }
 
   /// The user name of Coder's login, which sbd reads once per run. It runs off the state queue.

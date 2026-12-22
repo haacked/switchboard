@@ -113,7 +113,7 @@ extension Service {
     guard failure != 0 else { return true }
     queue.sync {
       _ = logFailure("can't clear the trash path of \(session.id)'s removal") {
-        try update(session.id) { $0.removal?.trash = nil }
+        try update(session.id, keepUnsaved: true) { $0.removal?.trash = nil }
       }
     }
     if failure == EXDEV { return false }
@@ -171,7 +171,7 @@ extension Service {
       )
     }
     try releaseWorktree(session, repo: repo, folderGone: true, at: mac)
-    try queue.sync { try update(session.id) { $0.removal?.released = true } }
+    try queue.sync { try update(session.id, keepUnsaved: true) { $0.removal?.released = true } }
     waitAtGate("hold-removal-released")
   }
 

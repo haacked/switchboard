@@ -60,15 +60,12 @@ extension Service {
   func recordCodeModeRefusal(_ id: String, _ cause: CodeModeRefusal, launchedAt: Int64) {
     guard let e = entries[id] else { return }
     let first = e.session.codeMode != true
-    var retry = first && cause.retryCanHelp
+    let retry = first && cause.retryCanHelp
     let prompt = requeueLaunchPrompt(id, e.facts.lastLaunchPrompt, sent: e.launchSent)
     // The conversation needs Code Mode on whatever the cause, so a resume after the organization allows it succeeds.
     if first {
-      do {
-        try update(id) { $0.codeMode = true }
-      } catch {
-        logLine("\(id): can't turn Code Mode on for its resumes: \(error)")
-        retry = false
+      logFailure("can't save Code Mode as on for the resumes of \(id)") {
+        try update(id, keepUnsaved: true) { $0.codeMode = true }
       }
     }
     record(
