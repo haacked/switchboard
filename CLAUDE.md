@@ -2,9 +2,15 @@
 
 A macOS app and background service that run many Claude Code sessions and show which ones need the user. See README.md for the user-facing description.
 
-## Plan
+## What to read first
 
-The design plan is `~/dev/haacked/notes/Dev/repositories/haacked/switchboard/plans/switchboard.md`. Read it before starting work. It records the decisions, the measurements behind them, and the phases. Work starts with its Phase 0 tests.
+Start from the task's brief or issue and the code it touches. Read more only when one of these applies, and then read only the part you need:
+
+- **You need to know how a feature behaves now:** search the file for its area in `docs/`, such as `docs/inbox.md` or `docs/sessions.md`, with `grep -n <term> docs/<area>.md | cut -c1-200`, then read the lines that match. Don't read a whole file, because some are over 40 KB. `docs/how-it-works.md` is short and covers how `sbd`, `sb`, and the app fit together.
+- **The task names a plan:** read that plan. Plans are in `~/dev/haacked/notes/Dev/repositories/haacked/switchboard/plans/`, and finished ones are in `archive/` there.
+- **The change alters the architecture or reverses a design decision, or the code and docs don't say why something works as it does:** read the matching section of the design plan, `switchboard.md` in that plans folder. List its sections with `grep -n '^#'`, then read one by its line numbers. Never read the whole file, which is 90 KB.
+
+The design plan is history. It was last updated on 2026-11-12, and its phases are not a to-do list. Where it disagrees with the code or `docs/`, follow the code and `docs/`.
 
 ## Names
 
@@ -17,6 +23,7 @@ The design plan is `~/dev/haacked/notes/Dev/repositories/haacked/switchboard/pla
 
 - Swift for the app and the service.
 - Sessions run the unmodified `claude` CLI under the user's Claude subscription. Never call the Claude API with a subscription login.
+- Try a change against a private `sbd` with its own short `SB_HOME`, such as `/tmp/sb-try`. Never test against the user's running `sbd`, whose state is in `~/.sb`.
 - This Mac builds with Xcode 27.2 (Swift 6.4), which xcode-select selects. The Command Line Tools alone can't build the app, because the SwiftUI macros in the macOS 27 SDK need a plugin that only Xcode ships. The service, the CLI, and the app bundle build with SwiftPM.
 
 ## Building and testing
