@@ -80,9 +80,10 @@ final class UsageReader: @unchecked Sendable {
     lock.withLock {
       fresh.map { reading in
         var reading = reading
-        // A failed read keeps the limits of the last good one.
+        // A failed read keeps the limits and credits of the last good one.
         if reading.error != nil, let old = readings[reading.folder] {
           reading.limits = old.limits
+          reading.credits = old.credits
           reading.checked = old.checked
         }
         readings[reading.folder] = reading
@@ -103,7 +104,9 @@ final class UsageReader: @unchecked Sendable {
     var usage = AccountUsage(name: account.name, folder: account.folder, email: oauth?["emailAddress"]?.string)
     do {
       let token = try accessToken(account)
-      usage.limits = try Usage.parse(try fetch(token), plan: oauth?["planDisplayName"]?.string)
+      let data = try fetch(token)
+      usage.limits = try Usage.parse(data, plan: oauth?["planDisplayName"]?.string)
+      usage.credits = Usage.credits(data)
       usage.checked = nowMs()
     } catch {
       usage.fail(with: error)
