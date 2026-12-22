@@ -47,10 +47,27 @@ import Testing
 
     let broken = try runCommand(
       sbd, ["--check-prompts"], env: ["SB_PROMPTS_DIR": empty], input: Data(), timeout: 30, cwd: empty)
-    let found = try runCommand(sbd, ["--check-prompts"], env: [:], input: Data(), timeout: 30, cwd: empty)
+    let found = try runCommand(
+      sbd, ["--check-prompts", "--home", empty], env: [:], input: Data(), timeout: 30, cwd: empty)
 
     #expect(broken.status == 1 && broken.stderr.contains("can't read prompt \(empty)/"), "\(broken.stderr)")
     #expect(found.status == 0 && found.stdout.contains("prompts ok"), "\(found.stderr)")
+  }
+
+  @Test func checkPromptsReportsABadOverrideAndAStrayFile() throws {
+    let home = try scratch()
+    defer { try? FileManager.default.removeItem(atPath: home) }
+    let prompts = "\(home)/prompts"
+    try write("Judge {{thread}}.\n", to: "\(prompts)/review-evaluate.md")
+    try write("Hi.\n", to: "\(prompts)/operator.md")
+
+    let r = try runCommand(
+      "\(Instance.bin)/sbd", ["--home", home, "--check-prompts"], env: [:], input: Data(), timeout: 30, cwd: home)
+
+    #expect(r.status == 1, "\(r.stdout)\(r.stderr)")
+    #expect(r.stderr.contains("\(prompts)/review-evaluate.md") && r.stderr.contains("{{thread}}"), "\(r.stderr)")
+    #expect(r.stderr.contains("\(prompts)/operator.md"), "\(r.stderr)")
+    #expect(!r.stdout.contains("prompts ok"), "\(r.stdout)")
   }
 
   @Test func serviceInstallCreatesTheLaunchAgentsFolder() throws {

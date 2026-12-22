@@ -12,6 +12,7 @@ func fail(_ message: String) -> Never {
 }
 
 var homePath: String?
+var checkPrompts = false
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
   switch arg {
@@ -19,18 +20,28 @@ while let arg = args.popFirst() {
   case "--version":
     print("sbd \(Version.text)")
     exit(0)
-  case "--check-prompts":
-    // bin/bundle runs this on the finished app, so a bundle that lacks its prompts fails the build.
-    do { print("prompts ok: \(try Prompts.load().directory.path)") } catch { fail("\(error)") }
-    exit(0)
+  case "--check-prompts": checkPrompts = true
   default: fail("unknown argument \(arg). Usage: sbd [--home <folder>] [--check-prompts]")
   }
 }
 
-// A missing or broken prompt file stops sbd here, before it takes the lock or serves a client.
-do { try Prompts.load() } catch { fail("\(error). Reinstall Switchboard with bin/install.") }
-
 let home = Home(path: homePath)
+let promptOverrides = URL(fileURLWithPath: home.prompts)
+
+// A missing or broken prompt file stops sbd here, before it takes the lock or serves a client.
+let prompts: PromptLibrary
+do { prompts = try Prompts.load(overrides: promptOverrides) } catch {
+  fail(checkPrompts ? "\(error)" : "\(error). Reinstall Switchboard with bin/install.")
+}
+if checkPrompts {
+  // bin/bundle runs this on the finished app, so a bundle that lacks its prompts fails the build.
+  guard prompts.problems.isEmpty else { fail(prompts.problems.joined(separator: "\nsbd: ")) }
+  print("prompts ok: \(prompts.directory.path)")
+  exit(0)
+}
+// sbd logs a broken override of the user's and sends the shipped text in its place.
+for problem in prompts.problems { logLine(problem) }
+
 do { try home.create() } catch { fail("can't create \(home.path): \(error)") }
 // The lock lives as long as this process. O_CLOEXEC keeps the terminals that
 // sbd starts from inheriting it, which would hold the lock after sbd exits.
