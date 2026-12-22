@@ -629,9 +629,8 @@ import SwitchboardCore
         button.performClick(nil)
         return "pressed \(label)"
       }
-      guard let view = item.view, view.window === window else {
-        return "no view in \(label): \(type(of: item)), action \(item.action.map(NSStringFromSelector) ?? "none")"
-      }
+      guard let view = item.view else { return "no view in \(label)" }
+      guard view.window === window else { return "the view of \(label) is not in the window" }
       let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
       let result = press(at: point)
       return result.hasPrefix("posted on ") ? "pressed \(label)" : result

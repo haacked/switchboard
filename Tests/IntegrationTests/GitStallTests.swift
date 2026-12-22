@@ -15,7 +15,7 @@ extension Instance {
 /// thousands of packs from a slow disk. git opens `objects/info/commit-graph` before it reads a commit, and the open of
 /// a named pipe waits until a writer opens it, which nothing does. Commands that read only refs, the index, or the
 /// config still answer. Returns the pipe's path.
-private func stallObjects(_ dir: String) throws -> String {
+private func stallCommitReads(_ dir: String) throws -> String {
   let common = try Repos.git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
   let pipe = "\(common)/objects/info/commit-graph"
   try FileManager.default.createDirectory(atPath: "\(common)/objects/info", withIntermediateDirectories: true)
@@ -44,7 +44,7 @@ private func timeoutsLogged(_ sbd: Instance) throws -> Int {
     let counted = try sbd.waitFor(s.id, "the PR and its count") {
       $0.pr?.number == DepotTests.number && $0.divergence != nil
     }.divergence
-    let pipe = try stallObjects(s.cwd)
+    let pipe = try stallCommitReads(s.cwd)
     defer { unlink(pipe) }
     github.change(DepotTests.number) { $0["title"] = "Renamed while git hangs" }
 
@@ -70,7 +70,7 @@ private func timeoutsLogged(_ sbd: Instance) throws -> Int {
   @Test func aGitThatDoesNotAnswerKeepsTheWorktree() throws {
     let sbd = try Instance(config: ["gitTimeoutSeconds": 1])
     let s = try sbd.worktreeSession(try sbd.repoWithOrigin())
-    let pipe = try stallObjects(s.cwd)
+    let pipe = try stallCommitReads(s.cwd)
     defer { unlink(pipe) }
 
     let r = try sbd.deleteSession(s.id)
