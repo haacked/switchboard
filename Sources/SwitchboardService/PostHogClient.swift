@@ -78,8 +78,8 @@ struct PostHogClient {
     } catch {
       let error = (error as? MCPError).map { PostHogMCP.error($0, tool: tool) } ?? SelfDrivingError(wrapping: error)
       throw SelfDrivingError(
-        code: error.code, message: PostHogMCP.redact(error.message, key: key),
-        scopes: error.scopes.map { PostHogMCP.redact($0, key: key) })
+        code: error.code, message: error.message.redacting(key),
+        scopes: error.scopes.map { $0.redacting(key) })
     }
   }
 
@@ -90,9 +90,7 @@ struct PostHogClient {
     let connection = try MCPConnection(over: http, params: PostHogMCP.initializeParams)
     let result = try connection.callTool("exec", ["command": .string(PostHogMCP.execCommand(tool: tool, args: args))])
     // `exec` puts the inner tool's output in the text, so this doesn't read `structuredContent`.
-    let text = MCPClient.text(of: result)
-    guard let output = JSON.parse(text) else { throw MCPError.notJSON(tool: tool, text: text) }
-    return output
+    return try MCPClient.textAnswer(of: result, tool: tool)
   }
 }
 
@@ -107,7 +105,7 @@ enum PostHogKey {
     try saving.withLock {
       let service = SelfDriving.keychainService
       func failure(_ text: String) -> SelfDrivingError {
-        SelfDrivingError(code: .other, message: oneLine(PostHogMCP.redact(text, key: key), max: 300))
+        SelfDrivingError(code: .other, message: oneLine(text.redacting(key), max: 300))
       }
       let account: String
       do {
@@ -152,7 +150,7 @@ enum PostHogKey {
       throw noKey
     case .failed(let reason, let stdout):
       let key = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-      throw SelfDrivingError(code: .other, message: oneLine(PostHogMCP.redact(reason, key: key), max: 300))
+      throw SelfDrivingError(code: .other, message: oneLine(reason.redacting(key), max: 300))
     }
   }
 }

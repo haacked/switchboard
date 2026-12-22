@@ -1,6 +1,5 @@
 import Foundation
 import SwitchboardCore
-import os
 
 /// MCP's stdio transport. It runs the server program and exchanges one JSON message per line with it.
 final class MCPStdioTransport: MCPTransport {
@@ -15,7 +14,7 @@ final class MCPStdioTransport: MCPTransport {
   private let timeout: Double
   private let end: Date
   private var reader: UnixSocket.LineReader
-  private let errors = OSAllocatedUnfairLock(initialState: Data())
+  private let errors: PipeDrain
   private let errorsEnded = DispatchGroup()
   private let kill: DispatchWorkItem
 
@@ -50,18 +49,9 @@ final class MCPStdioTransport: MCPTransport {
     } catch {
       throw MCPError.launch("can't run \(program): \(error.localizedDescription)")
     }
-    errorsEnded.enter()
-    // A queue of its own reads stderr. A full stderr pipe then can't stall the program. The reader starts after the
-    // launch, because a launch that throws leaves the pipe's write end open and the read would never end.
-    DispatchQueue(label: "mcp.stderr").async { [errors, errorsEnded] in
-      // Each chunk is stored as it arrives, because a child of the server can keep the pipe from ending.
-      while true {
-        let chunk = stderr.fileHandleForReading.availableData
-        if chunk.isEmpty { break }
-        errors.withLock { $0.append(chunk) }
-      }
-      errorsEnded.leave()
-    }
+    // The drain keeps a full stderr pipe from stalling the program. It starts after the launch, because a launch that
+    // throws leaves the pipe's write end open and the read would never end.
+    errors = PipeDrain(stderr, label: "mcp.stderr", errorsEnded)
     queue.asyncAfter(deadline: .now() + timeout, execute: kill)
   }
 
@@ -89,7 +79,7 @@ final class MCPStdioTransport: MCPTransport {
     try? input.fileHandleForWriting.close()
     if process.isRunning { process.terminate() }
     _ = errorsEnded.wait(timeout: .now() + Self.stderrGrace)
-    return String(decoding: errors.withLock { $0 }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    return String(decoding: errors.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private func write(_ data: Data) throws {

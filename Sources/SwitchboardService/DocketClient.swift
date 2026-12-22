@@ -11,21 +11,6 @@ final class DocketClient {
 
   struct Failure: Error, CustomStringConvertible {
     let description: String
-
-    init(description: String) { self.description = description }
-
-    init(_ error: MCPError) {
-      switch error {
-      // sbd ends docket at the deadline.
-      case .exited, .timedOut: description = "docket exited"
-      case .rpc(let method, let error):
-        description = error["message"]?.string ?? "docket answered \(method) with an error"
-      case .tool(let name, let text): description = text.isEmpty ? "docket's \(name) failed" : text
-      case .notJSON(let tool, _): description = "docket's \(tool) returned no JSON"
-      case .tooLarge(let limit): description = "docket's answer is over \(limit / 1_000_000) MB"
-      case .launch, .transport, .http, .redirected, .notJSONRPC, .noResult: description = "\(error)"
-      }
-    }
   }
 
   /// Runs `<docket> mcp` with `env`, initializes the session, and passes the
@@ -57,7 +42,7 @@ final class DocketClient {
   /// Calls a docket tool and returns its structured result. A tool error
   /// throws with docket's text.
   func call(_ tool: String, _ arguments: JSON = [:]) throws -> JSON {
-    try MCPClient.answer(of: try connection.callTool(tool, arguments), tool: tool)
+    try connection.answer(tool, arguments)
   }
 
   /// The open reviews, which `list_reviews` reads from claude and GitHub first.
@@ -85,5 +70,20 @@ final class DocketClient {
   /// A review from a tool result's `review`, or from an element of `reviews`.
   static func review(_ value: JSON) throws -> DocketReview {
     try snakeCase.decode(DocketReview.self, from: Data(value.text.utf8))
+  }
+}
+
+extension DocketClient.Failure {
+  init(_ error: MCPError) {
+    switch error {
+    // sbd ends docket at the deadline.
+    case .exited, .timedOut: description = "docket exited"
+    case .rpc(let method, let error):
+      description = error["message"]?.string ?? "docket answered \(method) with an error"
+    case .tool(let name, let text): description = text.isEmpty ? "docket's \(name) failed" : text
+    case .notJSON(let tool, _): description = "docket's \(tool) returned no JSON"
+    case .tooLarge(let limit): description = "docket's answer is over \(limit / 1_000_000) MB"
+    case .launch, .transport, .http, .redirected, .notJSONRPC, .noResult: description = "\(error)"
+    }
   }
 }

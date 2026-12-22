@@ -106,11 +106,11 @@ struct PostHogRESTClient {
     var request = URLRequest(url: url)
     request.setValue("Bearer \(http.key)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    let (status, _, body) = try http.send(request)
+    let (status, body) = try http.send(request)
     guard status == 200 else {
       var error = PostHogREST.classify(status: status, body: body, host: appURL.host ?? appURL.absoluteString)
-      error.message = PostHogMCP.redact(error.message, key: http.key)
-      error.scopes = error.scopes.map { PostHogMCP.redact($0, key: http.key) }
+      error.message = error.message.redacting(http.key)
+      error.scopes = error.scopes.map { $0.redacting(http.key) }
       throw error
     }
     guard let value = JSON.parse(body) else {

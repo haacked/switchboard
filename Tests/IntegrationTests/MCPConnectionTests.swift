@@ -4,8 +4,6 @@ import Testing
 
 @testable import SwitchboardService
 
-private typealias MCP = SwitchboardCore.MCPClient
-
 private let token = "tok_FAKE_51c9"
 
 /// The `MCPError` that `body` throws.
@@ -35,7 +33,7 @@ private func over(limitBy bytes: Int) -> JSON {
   }
 
   private func call(_ tool: String, deadline: TimeInterval = 30) throws -> JSON {
-    try MCP.answer(of: try connect(deadline: deadline).callTool(tool, ["q": 1]), tool: tool)
+    try connect(deadline: deadline).answer(tool, ["q": 1])
   }
 
   @Test func theHandshakeOpensOneSessionThatEveryLaterRequestCarries() throws {
@@ -173,7 +171,7 @@ private func over(limitBy bytes: Int) -> JSON {
   }
 
   private func call(_ tool: String, _ mode: String = "", timeout: Double = 30) throws -> JSON {
-    try run(mode, timeout: timeout) { try MCP.answer(of: try $0.callTool(tool, [:]), tool: tool) }
+    try run(mode, timeout: timeout) { try $0.answer(tool, [:]) }
   }
 
   @Test func itListsEveryPageAndCallsTools() throws {

@@ -17,10 +17,10 @@ struct PostHogHTTP {
   }
 
   /// Sends the request. It redacts the body before the caller reads it.
-  func send(_ request: URLRequest) throws -> (status: Int, headers: [String: String], body: String) {
+  func send(_ request: URLRequest) throws -> (status: Int, body: String) {
     do {
-      let (status, headers, data) = try http.send(request)
-      return (status, headers, String(decoding: data, as: UTF8.self).redacting(key))
+      let (status, _, data) = try http.send(request)
+      return (status, String(decoding: data, as: UTF8.self).redacting(key))
     } catch OperationHTTP.Failure.timedOut(let seconds) {
       throw SelfDrivingError(code: .other, message: "PostHog did not answer within \(Int(seconds)) s")
     } catch OperationHTTP.Failure.failed(let error) {

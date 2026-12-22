@@ -36,10 +36,15 @@ final class MCPConnection {
     }
   }
 
-  /// Calls the tool and returns its result, which `MCPClient.answer(of:tool:)` reads. A result with `isError` throws.
+  /// Calls the tool and returns its raw result. A result with `isError` throws.
   func callTool(_ name: String, _ arguments: JSON) throws -> JSON {
     let result = try request("tools/call", MCPClient.toolCall(name: name, arguments: arguments))
     return try MCPClient.checked(result, tool: name)
+  }
+
+  /// Calls the tool and returns its answer, which `MCPClient.answer(of:tool:)` reads from the result.
+  func answer(_ name: String, _ arguments: JSON) throws -> JSON {
+    try MCPClient.answer(of: try callTool(name, arguments), tool: name)
   }
 
   private func request(_ method: String, _ params: JSON) throws -> JSON {

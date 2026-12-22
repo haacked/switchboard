@@ -250,27 +250,27 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
   static let key = "phx_FAKEKEY_9f3c2e"
 
   @Test func theKeyInsideAMessageIsReplaced() {
-    #expect(PostHogMCP.redact("bad header Bearer \(Self.key) sent", key: Self.key) == "bad header Bearer [key] sent")
+    #expect("bad header Bearer \(Self.key) sent".redacting(Self.key) == "bad header Bearer [key] sent")
   }
 
   @Test func everyCopyOfTheKeyIsReplaced() {
-    #expect(PostHogMCP.redact("\(Self.key) and \(Self.key)", key: Self.key) == "[key] and [key]")
+    #expect("\(Self.key) and \(Self.key)".redacting(Self.key) == "[key] and [key]")
   }
 
   @Test func theKeyAtEitherEndIsReplaced() {
-    #expect(PostHogMCP.redact("\(Self.key) middle \(Self.key)", key: Self.key) == "[key] middle [key]")
+    #expect("\(Self.key) middle \(Self.key)".redacting(Self.key) == "[key] middle [key]")
   }
 
   @Test func theKeyRunTogetherWithItselfIsReplaced() {
-    #expect(!PostHogMCP.redact("\(Self.key)\(Self.key)", key: Self.key).contains(Self.key))
+    #expect(!"\(Self.key)\(Self.key)".redacting(Self.key).contains(Self.key))
   }
 
   @Test func aMessageWithoutTheKeyIsUnchanged() {
-    #expect(PostHogMCP.redact("nothing secret here", key: Self.key) == "nothing secret here")
+    #expect("nothing secret here".redacting(Self.key) == "nothing secret here")
   }
 
   @Test func anEmptyKeyChangesNothing() {
-    #expect(PostHogMCP.redact("nothing secret here", key: "") == "nothing secret here")
+    #expect("nothing secret here".redacting("") == "nothing secret here")
   }
 }
 

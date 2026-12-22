@@ -144,7 +144,8 @@ extension JSON {
   /// The value without the secret in any string. A JSON escape can spell the secret in a way that only decoding shows,
   /// so a redacted body can still hold it.
   public func redacting(_ secret: String) -> JSON {
-    switch self {
+    if secret.isEmpty { return self }
+    return switch self {
     case .string(let s): .string(s.redacting(secret))
     case .array(let a): .array(a.map { $0.redacting(secret) })
     case .object(let o): .object(o.mapValues { $0.redacting(secret) })

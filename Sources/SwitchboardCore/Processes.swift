@@ -111,8 +111,8 @@ func runCommand(
   }
   // Reads both pipes while the program runs, so a full pipe can't stall it.
   let group = DispatchGroup()
-  let outData = Drain(out, label: "runCommand.stdout", group)
-  let errData = Drain(err, label: "runCommand.stderr", group)
+  let outData = PipeDrain(out, label: "runCommand.stdout", group)
+  let errData = PipeDrain(err, label: "runCommand.stderr", group)
   guard exit.wait(until: deadline.map { $0 + 3 * killGrace } ?? .distantFuture) else {
     // `terminationStatus` raises an exception that Swift can't catch while the program runs.
     exit.keep(p)
@@ -169,10 +169,11 @@ private final class ExitWait: @unchecked Sendable {
 
 /// Reads a pipe to its end on a queue of its own. A global queue gets no thread while a caller waits in
 /// `runCommand` on every thread of Swift's cooperative pool, as parallel tests do.
-private final class Drain: Sendable {
+public final class PipeDrain: Sendable {
   private let state = OSAllocatedUnfairLock(initialState: (bytes: Data(), stopped: false))
 
-  init(_ pipe: Pipe, label: String, _ group: DispatchGroup) {
+  /// Starts to read. `group` holds one more entry until the pipe ends.
+  public init(_ pipe: Pipe, label: String, _ group: DispatchGroup) {
     group.enter()
     DispatchQueue(label: label).async { [state] in
       let reader = pipe.fileHandleForReading
@@ -190,7 +191,8 @@ private final class Drain: Sendable {
     }
   }
 
-  var bytes: Data { state.withLock { $0.bytes } }
+  /// What has arrived so far.
+  public var bytes: Data { state.withLock { $0.bytes } }
 
   /// Stops collecting. The reader drops the chunk it waits for and closes the pipe when that chunk arrives.
   func stop() { state.withLock { $0.stopped = true } }

@@ -54,6 +54,11 @@ public enum MCPClient {
   /// The answer in a tool result: its `structuredContent` when it has one, else its text blocks parsed as JSON.
   public static func answer(of result: JSON, tool: String) throws -> JSON {
     if let structured = result["structuredContent"], structured != .null { return structured }
+    return try textAnswer(of: result, tool: tool)
+  }
+
+  /// The text blocks of a tool result, parsed as JSON.
+  public static func textAnswer(of result: JSON, tool: String) throws -> JSON {
     let text = text(of: result)
     guard let parsed = JSON.parse(text) else { throw MCPError.notJSON(tool: tool, text: text) }
     return parsed

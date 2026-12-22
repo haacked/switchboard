@@ -137,8 +137,6 @@ private final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
     if let error { return finish(.failure(error)) }
     guard let http = task.response as? HTTPURLResponse else { return finish(.failure(URLError(.badServerResponse))) }
-    var headers: [String: String] = [:]
-    for (k, v) in http.allHeaderFields { headers["\(k)".lowercased()] = "\(v)" }
-    finish(.success((http.statusCode, headers, state.withLock { $0.body })))
+    finish(.success((http.statusCode, http.lowercasedHeaders, state.withLock { $0.body })))
   }
 }

@@ -92,7 +92,4 @@ public enum PostHogMCP {
     let list = rest[..<(rest.firstIndex(of: ".") ?? rest.endIndex)]
     return list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
   }
-
-  /// The text with every copy of the key replaced by `[key]`.
-  public static func redact(_ text: String, key: String) -> String { text.redacting(key) }
 }
