@@ -94,8 +94,10 @@ final class BlockingWait {
   }
 
   /// Clears the wait and exits with `exitCode`. When the wait is already
-  /// gone, it reports how it ended instead.
+  /// gone, it reports how it ended instead. A signal that came during the
+  /// last request sets the exit code in place of `exitCode`.
   private func cancel(exitCode: Int32) -> Never {
+    let exitCode = signals.next(within: 0).map { 128 + $0 } ?? exitCode
     do {
       _ = try client.call("clear-wait", ["session": .string(session), "wait": .string(waitId)])
     } catch is SbdUnreachable {
@@ -111,11 +113,8 @@ final class BlockingWait {
   /// the wait is set, any error but `SbdUnreachable` clears it first.
   private func fail(_ error: Error) -> Never {
     let unreachable = error is SbdUnreachable
-    if !unreachable && !waitId.isEmpty {
-      warn("\(error)")
-      cancel(exitCode: 1)
-    }
     warn("\(error)")
+    if !unreachable && !waitId.isEmpty { cancel(exitCode: 1) }
     exit(unreachable ? BlockingWait.unreachable : 1)
   }
 }

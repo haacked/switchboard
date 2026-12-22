@@ -234,6 +234,28 @@ import Testing
     #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
   }
 
+  /// The proxy holds the answer that has the new wait, so the signal arrives before sb knows the wait's id. The
+  /// timeout passes before the release, and the signal still sets the exit code.
+  @Test func aSignalWhileSbdSetsTheWaitClearsItAndExits143() throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: #""then":"caller""#)
+    let blocked = try block(
+      sbd, [s.id, "--block", "--timeout", "1", "--kind", "manual", "--note", "ask Alex"],
+      env: ["SB_HOME": proxy.home.path])
+
+    try sbd.waitFor("sbd's answer to the wait request") { proxy.isHolding }
+    #expect(try sbd.get(s.id).waits.count == 1)
+    kill(blocked.pid, SIGTERM)
+    usleep(1_200_000)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == 143, Comment(rawValue: r.stderr))
+    #expect(try sbd.get(s.id).waits.isEmpty)
+  }
+
   @Test func aWaitSetByNameResolvesAfterTheSessionIsRenamed() throws {
     let sbd = try Instance()
     let s = try sbd.idleSession(name: "alpha")
