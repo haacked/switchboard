@@ -635,6 +635,22 @@ func replyFixture(_ name: String) throws -> String {
     #expect(trust.summary.contains("trust `/w/__tests__` before"))
   }
 
+  @Test func aTrustCardsSummaryNamesTheWholeRepository() throws {
+    let trust = try #require(item(facts(trustLaunch(folder: "/w/tree", repository: "/w/main"))))
+
+    #expect(trust.summary.contains("/w/tree"))
+    #expect(trust.summary.contains("at `/w/main`,"))
+    #expect(trust.summary.contains("whole repository"))
+  }
+
+  @Test func aTrustCardsSummaryForAnUnnamedRepositorySaysToAnswerInTheTerminal() throws {
+    let trust = try #require(item(facts(trustLaunch(repository: ""))))
+
+    #expect(trust.summary.contains("terminal"))
+    #expect(trust.options.map(\.detail) == ["Answer it in the terminal", "Answer it in the terminal"])
+    #expect(trust.options.allSatisfy { !$0.recommended })
+  }
+
   @Test func anExitAtTheTrustDialogIsARuleItem() throws {
     let trust = try #require(item(facts(trustLaunch() + [trustClosed(5)])))
 
