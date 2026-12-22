@@ -52,9 +52,6 @@ final class Lines: @unchecked Sendable {
 /// line to the server's stdin and reads one reply line per request. `init`
 /// sends `initialize` and `notifications/initialized`, as Claude Code does.
 final class MCPClient {
-  /// A write to a server that exited fails with EPIPE instead of killing the test process.
-  private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
-
   private let process = Process()
   private let input = Pipe()
   private let output = Lines()
@@ -86,7 +83,7 @@ final class MCPClient {
   }
 
   init(command: String, args: [String], env: [String: String], cwd: String? = nil) throws {
-    _ = MCPClient.ignoreSIGPIPE
+    _ = ignoreSIGPIPE
     process.executableURL = URL(fileURLWithPath: command)
     process.arguments = args
     process.environment = env

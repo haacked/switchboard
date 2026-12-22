@@ -270,7 +270,7 @@ final class FakePostHog: @unchecked Sendable {
     }
     fd = listener
     port = Int(UInt16(bigEndian: addr.sin_port))
-    _ = FakePostHog.ignoreSIGPIPE
+    _ = ignoreSIGPIPE
     // The thread holds the fake weakly, so deinit closes the socket, which ends the thread's accept.
     Thread.detachNewThread { [weak self] in
       while true {
@@ -291,9 +291,6 @@ final class FakePostHog: @unchecked Sendable {
     close(fd)
     release()
   }
-
-  /// A held answer to an sbd that a test killed fails with EPIPE instead of ending the test process.
-  private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 
   /// The URL for config.json's `selfDriving.url`.
   var url: String { "http://127.0.0.1:\(port)/mcp" }
