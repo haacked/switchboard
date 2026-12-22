@@ -84,7 +84,7 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
 
     let listed = AppShortcut.available(in: model.tabs).filter { positions.contains($0) }
 
-    #expect(listed == (1...(showsSelfDriving ? 5 : 4)).map(AppShortcut.showView))
+    #expect(listed == numbered(showsSelfDriving ? 5 : 4))
   }
 
   @Test func thePickersTooltipNamesEachTabWithItsKey() {
