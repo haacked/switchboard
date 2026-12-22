@@ -195,7 +195,7 @@ public final class PipeDrain: Sendable {
   public var bytes: Data { state.withLock { $0.bytes } }
 
   /// Stops collecting. The reader drops the chunk it waits for and closes the pipe when that chunk arrives.
-  func stop() { state.withLock { $0.stopped = true } }
+  public func stop() { state.withLock { $0.stopped = true } }
 }
 
 /// The text in single quotes, for a command that a POSIX shell runs. It is correct for every

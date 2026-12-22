@@ -12,7 +12,7 @@ final class MCPStdioTransport: MCPTransport {
   private let input = Pipe()
   private let output = Pipe()
   private let timeout: Double
-  private let end: Date
+  private let end: DispatchTime
   private var reader: UnixSocket.LineReader
   private let errors: PipeDrain
   private let errorsEnded = DispatchGroup()
@@ -21,7 +21,7 @@ final class MCPStdioTransport: MCPTransport {
   /// Starts the program. The deadline of `timeout` seconds starts now. The caller must call `close`.
   init(program: String, arguments: [String], environment: [String: String], timeout: Double) throws {
     self.timeout = timeout
-    end = Date().addingTimeInterval(timeout)
+    end = .now() + timeout
     reader = UnixSocket.LineReader(
       fd: output.fileHandleForReading.fileDescriptor, maxLineBytes: MCPConnection.maxAnswerBytes)
     let stderr = Pipe()
@@ -78,7 +78,7 @@ final class MCPStdioTransport: MCPTransport {
   func terminate() -> String {
     try? input.fileHandleForWriting.close()
     if process.isRunning { process.terminate() }
-    _ = errorsEnded.wait(timeout: .now() + Self.stderrGrace)
+    if errorsEnded.wait(timeout: .now() + Self.stderrGrace) == .timedOut { errors.stop() }
     return String(decoding: errors.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
@@ -103,15 +103,13 @@ final class MCPStdioTransport: MCPTransport {
     } catch is UnixSocket.LineTimedOut {
       throw MCPError.timedOut(timeout)
     } catch is UnixSocket.LineTooLong {
+      // The server can be blocked on writing the rest of the line, and then it never sees that stdin closed.
+      if process.isRunning { process.terminate() }
       throw MCPError.tooLarge(limit: MCPConnection.maxAnswerBytes)
     } catch {
       throw MCPError.exited
     }
     guard let line else { throw MCPError.exited }
-    // The reader checks a line only while it waits for more of it.
-    guard line.count <= MCPConnection.maxAnswerBytes else {
-      throw MCPError.tooLarge(limit: MCPConnection.maxAnswerBytes)
-    }
     return line
   }
 }

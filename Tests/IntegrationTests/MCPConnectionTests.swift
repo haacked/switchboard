@@ -179,6 +179,9 @@ private func over(limitBy bytes: Int) -> JSON {
       #expect(try connection.listTools().map { $0["name"]?.string } == ["structured", "text", "prose", "broken"])
       #expect(try connection.callTool("structured", [:])["structuredContent"] == ["items": [["id": "A-1"]]])
       #expect(try failure { try connection.callTool("broken", [:]) } == .tool(name: "broken", text: "no such item"))
+      #expect(
+        try failure { try connection.callTool("absent", [:]) }
+          == .rpc(method: "tools/call", error: ["code": -32602, "message": "unknown tool absent"]))
     }
   }
 
@@ -193,8 +196,13 @@ private func over(limitBy bytes: Int) -> JSON {
     #expect(try call("structured", "noisy") == ["items": [["id": "A-1"]]])
   }
 
-  @Test func anAnswerOverTheLimitFails() throws {
+  /// The server blocks on the rest of its answer, so only a signal ends it before the 30 s deadline.
+  @Test func anAnswerOverTheLimitFailsBeforeTheDeadline() throws {
+    let start = Date()
+
     #expect(try failure { try call("structured", "big") } == .tooLarge(limit: MCPConnection.maxAnswerBytes))
+
+    #expect(Date().timeIntervalSince(start) < 20)
   }
 
   /// python3 can take over a second to start under load, so the deadline leaves room for the handshake.

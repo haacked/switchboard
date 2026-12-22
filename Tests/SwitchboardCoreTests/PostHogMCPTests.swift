@@ -114,7 +114,7 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
       let result = try MCPClient.reply(body: body, contentType: "application/json", id: 3, method: "tools/call")
       _ = try MCPClient.checked(result, tool: "exec")
     } catch let error as MCPError {
-      throw PostHogMCP.error(error, tool: "inbox-reports-list")
+      throw PostHogMCP.error(error)
     }
   }
 
@@ -168,13 +168,15 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
     (MCPError.timedOut(30), "PostHog did not answer within 30 s"),
     (.transport("offline"), "the request to PostHog failed: offline"),
     (.noResult, "PostHog's answer has no result"),
-    (.notJSON(tool: "exec", text: "a\nb"), "PostHog's inbox-reports-list answered text that isn't JSON: a b"),
+    (
+      .notJSON(tool: "inbox-reports-list", text: "a\nb"),
+      "PostHog's inbox-reports-list answered text that isn't JSON: a b"
+    ),
     (.redirected(to: "https://b:443"), "PostHog redirected the request to another server, https://b:443"),
     (.tooLarge(limit: 2_000_000), "PostHog's answer is over 2 MB"),
   ])
   func anotherFailureIsOther(_ error: MCPError, _ message: String) {
-    #expect(
-      PostHogMCP.error(error, tool: "inbox-reports-list") == SelfDrivingError(code: .other, message: message))
+    #expect(PostHogMCP.error(error) == SelfDrivingError(code: .other, message: message))
   }
 }
 

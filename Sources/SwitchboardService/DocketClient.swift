@@ -77,13 +77,11 @@ extension DocketClient.Failure {
   init(_ error: MCPError) {
     switch error {
     // sbd ends docket at the deadline.
-    case .exited, .timedOut: description = "docket exited"
-    case .rpc(let method, let error):
-      description = error["message"]?.string ?? "docket answered \(method) with an error"
+    case .timedOut: description = MCPError.exited.message(server: "docket")
     case .tool(let name, let text): description = text.isEmpty ? "docket's \(name) failed" : text
     case .notJSON(let tool, _): description = "docket's \(tool) returned no JSON"
-    case .tooLarge(let limit): description = "docket's answer is over \(limit / 1_000_000) MB"
-    case .launch, .transport, .http, .redirected, .notJSONRPC, .noResult: description = "\(error)"
+    case .exited, .rpc, .tooLarge, .launch, .transport, .http, .redirected, .notJSONRPC, .noResult:
+      description = error.message(server: "docket")
     }
   }
 }

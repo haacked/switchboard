@@ -76,7 +76,7 @@ struct PostHogClient {
     do {
       return try call(tool, args)
     } catch {
-      let error = (error as? MCPError).map { PostHogMCP.error($0, tool: tool) } ?? SelfDrivingError(wrapping: error)
+      let error = (error as? MCPError).map(PostHogMCP.error) ?? SelfDrivingError(wrapping: error)
       throw SelfDrivingError(
         code: error.code, message: error.message.redacting(key),
         scopes: error.scopes.map { $0.redacting(key) })

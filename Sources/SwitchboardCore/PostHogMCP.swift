@@ -42,22 +42,17 @@ public enum PostHogMCP {
     return headers
   }
 
-  /// The error for a failed operation of the inner tool `tool`. `error` names the tool `exec`, so its message can't.
-  public static func error(_ error: MCPError, tool: String) -> SelfDrivingError {
+  /// The error for a failed operation.
+  public static func error(_ error: MCPError) -> SelfDrivingError {
     func other(_ message: String) -> SelfDrivingError { SelfDrivingError(code: .other, message: message) }
     switch error {
     case .http(let status, let body): return classify(status: status, text: body)
     case .rpc(_, let error): return classify(status: 200, text: error["message"]?.string ?? error.text)
     case .tool(_, let text): return classify(status: 200, text: text)
-    case .timedOut(let seconds): return other("PostHog did not answer within \(Int(seconds)) s")
-    case .transport(let text): return other("the request to PostHog failed: \(text)")
-    case .notJSONRPC(let body): return other("PostHog's answer is not JSON-RPC: \(oneLine(body, max: 300))")
-    case .noResult: return other("PostHog's answer has no result")
-    case .notJSON(_, let text):
+    case .notJSON(let tool, let text):
       return other("PostHog's \(tool) answered text that isn't JSON: \(oneLine(text, max: 300))")
-    case .redirected(let origin): return other("PostHog redirected the request to another server, \(origin)")
-    case .tooLarge(let limit): return other("PostHog's answer is over \(limit / 1_000_000) MB")
-    case .launch, .exited: return other("\(error)")
+    case .timedOut, .transport, .notJSONRPC, .noResult, .redirected, .tooLarge, .launch, .exited:
+      return other(error.message(server: "PostHog"))
     }
   }
 

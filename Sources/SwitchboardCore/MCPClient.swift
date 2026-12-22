@@ -65,7 +65,8 @@ public enum MCPClient {
   }
 }
 
-/// Why an MCP operation failed. No case holds the token, because `MCPConnection` redacts what the server sent.
+/// Why an MCP operation failed. Over HTTP, no case holds the token, because `MCPHTTPTransport`
+/// redacts what the server sent.
 public enum MCPError: Error, Equatable, CustomStringConvertible {
   /// The program of a stdio server didn't start.
   case launch(String)
@@ -90,19 +91,22 @@ public enum MCPError: Error, Equatable, CustomStringConvertible {
   /// A tool result without `structuredContent` whose text isn't JSON.
   case notJSON(tool: String, text: String)
 
-  public var description: String {
+  public var description: String { message(server: "the MCP server") }
+
+  /// The error as text that calls the server `server`.
+  public func message(server: String) -> String {
     switch self {
     case .launch(let text): text
-    case .exited: "the MCP server exited"
-    case .timedOut(let seconds): "the MCP server did not answer within \(String(format: "%g", seconds)) s"
-    case .transport(let text): "the request to the MCP server failed: \(text)"
-    case .http(let status, let body): "the MCP server answered HTTP \(status): \(oneLine(body, max: 300))"
-    case .redirected(let origin): "the MCP server redirected the request to another server, \(origin)"
-    case .tooLarge(let limit): "the MCP server's answer is over \(limit / 1_000_000) MB"
-    case .notJSONRPC(let body): "the MCP server's answer is not JSON-RPC: \(oneLine(body, max: 300))"
+    case .exited: "\(server) exited"
+    case .timedOut(let seconds): "\(server) did not answer within \(String(format: "%g", seconds)) s"
+    case .transport(let text): "the request to \(server) failed: \(text)"
+    case .http(let status, let body): "\(server) answered HTTP \(status): \(oneLine(body, max: 300))"
+    case .redirected(let origin): "\(server) redirected the request to another server, \(origin)"
+    case .tooLarge(let limit): "\(server)'s answer is over \(limit / 1_000_000) MB"
+    case .notJSONRPC(let body): "\(server)'s answer is not JSON-RPC: \(oneLine(body, max: 300))"
     case .rpc(let method, let error):
-      error["message"]?.string ?? "the MCP server answered \(method) with an error"
-    case .noResult: "the MCP server's answer has no result"
+      error["message"]?.string ?? "\(server) answered \(method) with an error"
+    case .noResult: "\(server)'s answer has no result"
     case .tool(let name, let text): text.isEmpty ? "the tool \(name) failed" : text
     case .notJSON(let tool, let text): "the tool \(tool) answered text that isn't JSON: \(oneLine(text, max: 300))"
     }
