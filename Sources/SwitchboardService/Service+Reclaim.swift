@@ -720,7 +720,7 @@ extension Service {
     do {
       try launchHeld(id, reclaim.launch ?? .resume)
     } catch {
-      try updateReclaim(id, keepUnsaved: true) { $0 = reclaim }
+      logFailure("can't put the reclaim of \(id) back") { try updateReclaim(id, keepUnsaved: true) { $0 = reclaim } }
       refreshClaudeDeadMessage(id)
       throw error
     }

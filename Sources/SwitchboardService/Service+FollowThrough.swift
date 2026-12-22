@@ -269,7 +269,7 @@ extension Service {
           try recordReport(detail, needsYou: false, about: about, on: try ensureOperator(), wait: waitId)
         }
         if action.kind == .merge, let repo = subject.flatMap({ entries[$0]?.facts.pr?.repo }) {
-          try retryHeldMerges(in: repo)
+          retryHeldMerges(in: repo)
         }
       case .hold(let reason, let message, let key):
         var status = old
@@ -344,7 +344,7 @@ extension Service {
   }
 
   /// Makes the held merges in `repo` due now, because a merge that one of them held behind just finished.
-  private func retryHeldMerges(in repo: String) throws {
+  private func retryHeldMerges(in repo: String) {
     let now = nowMs()
     for id in entries.keys.sorted() {
       for wait in entries[id]?.session.waits ?? [] {
@@ -352,7 +352,7 @@ extension Service {
           let pr = wait.session.flatMap({ entries[$0.id]?.facts.pr }), Dependencies.sameRepo(pr.repo, repo)
         else { continue }
         status.retryAt = now
-        try setActionStatus(id, wait.id, status)
+        logFailure("can't save that wait \(wait.id) of \(id) is due") { try setActionStatus(id, wait.id, status) }
       }
     }
   }

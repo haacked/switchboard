@@ -335,13 +335,10 @@ extension Service {
   /// wait's message, ran its action, or gave up on a message whose session's folder is gone. The wait then goes from
   /// memory even when the store can't save that, and this logs the failed save and doesn't throw it.
   func closeWait(_ holder: String, _ wait: Wait, acted: Bool, extra: [String: JSON]) throws {
-    let remove = { (s: inout Session) in s.waits = (s.waits ?? []).filter { $0.id != wait.id } }
-    if acted {
-      logFailure("can't save that wait \(wait.id) of \(holder) ended") {
-        try update(holder, keepUnsaved: true, remove)
-      }
-    } else {
-      try update(holder, remove)
+    do {
+      try update(holder, keepUnsaved: acted) { $0.waits = ($0.waits ?? []).filter { $0.id != wait.id } }
+    } catch  where acted {
+      logLine("can't save that wait \(wait.id) of \(holder) ended: \(error)")
     }
     record(holder, "wait-resolved", try waitEventData(wait, extra))
   }

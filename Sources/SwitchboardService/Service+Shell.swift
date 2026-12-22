@@ -26,13 +26,12 @@ extension Service {
   /// host, the pane stays in the snapshot unless the host answered the close.
   func closeShell(_ id: String) throws {
     if entries[id]?.session.shellClosed != true {
-      if paneRow(id, .shell)?.dead == true {
-        // The shell already exited, so a throw would only keep its dead pane and fail the session's terminals.
-        logFailure("can't save that the shell of \(id) exited") {
-          try update(id, keepUnsaved: true) { $0.shellClosed = true }
-        }
-      } else {
-        try update(id) { $0.shellClosed = true }
+      let exited = paneRow(id, .shell)?.dead == true
+      do {
+        try update(id, keepUnsaved: exited) { $0.shellClosed = true }
+      } catch  where exited {
+        // A throw would only keep the dead pane and fail the session's terminals.
+        logLine("can't save that the shell of \(id) exited: \(error)")
       }
     }
     try closePane(id, .shell, at: site(of: id))
