@@ -49,12 +49,15 @@ private final class CountingSource: WorkItemSource {
   private let items: [WorkItem]
   private let error: String?
   private let listSource: String
+  private let total: Int?
+  private let id: String
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
     items: [WorkItem], title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
+    total: Int? = nil, id: String = fixtureId,
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
@@ -64,6 +67,8 @@ private final class CountingSource: WorkItemSource {
     self.actions = actions
     self.error = error
     self.listSource = listSource
+    self.total = total
+    self.id = id
     self.answer = answer
   }
 
@@ -71,12 +76,12 @@ private final class CountingSource: WorkItemSource {
 
   var descriptor: SourceDescriptor {
     SourceDescriptor(
-      id: fixtureId, title: title, symbol: "tray", kind: .builtIn, views: shownViews.withLock { $0 },
+      id: id, title: title, symbol: "tray", kind: .builtIn, views: shownViews.withLock { $0 },
       actions: actions, state: .ready, count: nil, runsCode: false)
   }
 
   func list(view: String) -> WorkItemList {
-    WorkItemList(source: listSource, view: view, items: items, polledAt: 5, error: error)
+    WorkItemList(source: listSource, view: view, items: items, polledAt: 5, error: error, total: total)
   }
 
   func refresh(olderThan ms: Int64) {
@@ -735,6 +740,29 @@ enum StartLeftover: CaseIterable, Sendable {
       #expect(answer.result?["items"]?.array?.compactMap { $0["id"]?.string } == ["SEC-12"], "\(answer.error ?? "")")
       #expect(answer.result?["source"] == "fixture")
       #expect(answer.result?["total"] == 1)
+    }
+  }
+
+  /// The source lists SEC-12 and two rows that sbd drops. A total over the rows counts items that the source left out.
+  @Test(arguments: [(nil, 1), (3, 1), (10, 8), (0, 1), (.min, 1)] as [(Int?, Int)])
+  func theTotalLeavesOutTheRowsThatSbdDrops(_ given: Int?, _ total: Int) throws {
+    let rows = [listed("SEC-12"), listed("SEC-13", source: "other"), listed("SEC\u{0}14")]
+    try withItems(CountingSource(items: rows, total: given) { held($0) }) { service, _ in
+      let answer = ask(service, "items", ["source": "fixture"])
+
+      #expect(answer.result?["items"]?.array?.count == 1, "\(answer.error ?? "")")
+      #expect(answer.result?["total"] == .number(Double(total)))
+      #expect(answer.result?["truncated"] == false)
+    }
+  }
+
+  @Test func aRowTakesItsSourcesSpelling() throws {
+    let source = CountingSource(items: [listed("SEC-12", source: "cafe\u{301}")], id: "caf\u{E9}") { held($0) }
+    try withItems(source) { service, _ in
+      let answer = ask(service, "items", ["source": "fixture"])
+
+      let spelling = answer.result?["items"]?.array?.first?["source"]?.string.map { Array($0.unicodeScalars) }
+      #expect(spelling == Array("caf\u{E9}".unicodeScalars), "\(answer.error ?? "")")
     }
   }
 

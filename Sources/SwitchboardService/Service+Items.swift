@@ -106,12 +106,17 @@ extension Service {
     let sessions = itemSessions(sourceId, for: origin)
     var list = list
     list.source = sourceId
-    list.items = list.items.filter { $0.source == sourceId }
-    list.total = list.total ?? list.items.count
+    let given = list.items.count
+    list.items = list.items.filter { $0.source == sourceId && WorkItems.validId($0.id) }
+    let dropped = given - list.items.count
+    list.total = max(max(list.total ?? given, 0) - dropped, list.items.count)
     list.truncated = list.truncated || list.items.count > WorkItems.maxItems
     list.items = list.items.prefix(WorkItems.maxItems).compactMap(WorkItems.cleaned)
     list.error = list.error.map(WorkItems.cleanedError)
-    for i in list.items.indices { list.items[i].session = sessions[list.items[i].id] }
+    for i in list.items.indices {
+      list.items[i].source = sourceId
+      list.items[i].session = sessions[list.items[i].id]
+    }
     return list
   }
 
