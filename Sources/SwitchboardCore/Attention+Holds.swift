@@ -87,7 +87,7 @@ extension Attention {
       let verdict = facts.pr?.state == .open && reply == .other ? Verdict(state: .waiting, reason: oneLine(line)) : nil
       out.append(Hold(kind: .dependency, verdict: verdict, line: line, holder: d.session == nil ? .machine : .session))
     }
-    if now - facts.lastActivity > staleAfterMs, !needsPRAction(facts) {
+    if now - facts.lastActivity > staleAfterMs, !needsPRAction(facts), !facts.openAskWaits(reply) {
       let v = Verdict(state: .stale, reason: "idle for \((now - facts.lastActivity) / dayMs) days")
       out.append(Hold(kind: .stale, verdict: v))
     }
@@ -161,11 +161,16 @@ extension Attention {
       rule.busyHold = .ended
       return nil
     }
-    let suffix = "; \(work.line)"
-    var v = Verdict(state: .waiting, reason: oneLine(rule.reason, max: 200 - suffix.count) + suffix)
+    var v = waiting(rule.reason, on: work.line)
     v.holdKinds = [work.kind, .pr]
     v.busyHold = .holds
     return Hold(kind: work.kind, verdict: v)
+  }
+
+  /// Waiting, with `reason` cut so that the line of the running work always shows.
+  static func waiting(_ reason: String, on work: String) -> Verdict {
+    let suffix = "; \(work)"
+    return Verdict(state: .waiting, reason: oneLine(reason, max: 200 - suffix.count) + suffix)
   }
 
   /// The background job hold. The Inbox shows it while a job runs or claude may still report one, unless the reply

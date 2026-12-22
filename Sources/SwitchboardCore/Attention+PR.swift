@@ -23,7 +23,9 @@ extension Attention {
       return Verdict(state: .done, reason: "\(what); \(next)\(facts.turnRunning ? " once it stops" : "")")
     }
     if facts.turnRunning { return nil }
-    return Verdict(state: .needsYou, reason: "\(what); commit or discard the uncommitted changes", kind: .review)
+    var v = Verdict(state: .needsYou, reason: "\(what); commit or discard the uncommitted changes", kind: .review)
+    v.replacedByTurn = true
+    return v
   }
 
   /// Done for a work session that never had a PR, once the user acknowledged the item of a last reply that asks
@@ -42,7 +44,7 @@ extension Attention {
   public static func awaitsFolderCheck(kind: SessionKind, _ facts: SessionFacts, now: Int64) -> Bool {
     guard kind == .work, facts.pr == nil, facts.prNumbers.isEmpty, !facts.turnRunning, facts.prompts > 0,
       facts.snooze == nil, !facts.subagentsRunning(now: now), !facts.jobsRunning(now: now),
-      case .other = classify(facts.askReply ?? ""), let ack = facts.acknowledgment
+      case .other = classify(facts.askReply ?? ""), let ack = facts.acknowledgment, !facts.summaryAskWaits
     else { return false }
     return ack.covers(replyVerdict(facts.askReply ?? ""), facts)
   }

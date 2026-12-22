@@ -27,6 +27,9 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   public var head: String?
   /// The verdict's `holdKinds`. An `ack` that an older sbd recorded has none.
   public var kinds: [Hold.Kind]?
+  /// The `SessionFacts.summaryAsk` that the user acknowledged. Nil when there was none, or when the user saw
+  /// only a rule's item.
+  public var ask: Int64?
   /// When the `ack` event was recorded. The event's time sets it, so the
   /// event's data leaves it out.
   public var at: Int64?
@@ -39,10 +42,13 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
     self.at = at
   }
 
-  /// The acknowledgment of the verdict for a session with these facts.
-  public init(_ verdict: Verdict, _ facts: SessionFacts) {
+  /// The acknowledgment of `evaluate`'s verdict for a session with these facts. `shown` is the verdict that the user
+  /// saw, when it can differ. It covers the `summaryAsk` only when the user saw the ask's own item, now or at the last
+  /// acknowledgment.
+  public init(_ verdict: Verdict, _ facts: SessionFacts, shown: Verdict? = nil) {
     self.init(
       state: verdict.state, reason: verdict.reason, head: facts.pr?.headSha, kinds: Self.shownKinds(verdict, facts))
+    ask = (shown ?? verdict).source == .reply ? facts.summaryAsk : facts.acknowledgment?.ask
   }
 
   /// The kinds of the holds that the verdict's item shows. A rule that leads the verdict can show beside the reply's
@@ -119,18 +125,26 @@ extension Attention {
   /// the acknowledgment. After that the verdict stays in the Inbox, and its
   /// reason says when the user acknowledged it. A failed login's verdict
   /// never moves, because the turn can't go on until the login works.
+  ///
+  /// The verdict gives way to the turn's ask that `askBehind` finds, so the ask stays in the Inbox until the
+  /// user acknowledges it too. After `acknowledgedMs` the rule comes back beside the ask.
   static func acknowledged(_ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64) -> Verdict {
     guard AttentionState.inbox.contains(verdict.state), !verdict.loginFailed, let ack = facts.acknowledgment,
       ack.covers(verdict, facts)
     else { return verdict }
-    var out = verdict
     let at = ack.at ?? now
-    if now >= at + acknowledgedMs {
+    let expired = now >= at + acknowledgedMs
+    var out = verdict
+    if expired {
       out.reason = "\(verdict.reason) (acknowledged \(Wait.formatTime(at)), time to recheck)"
-      return out
+    } else {
+      out.state = .waiting
+      out.acknowledged = true
     }
-    out.state = .waiting
-    out.acknowledged = true
-    return out
+    guard askBehind(verdict, facts), let title = facts.triage?.value.title else { return out }
+    var ask = replyVerdict(.question(title))
+    ask.replacedByTurn = true
+    if expired, verdict.source == .rule { ask.also = [out] + verdict.also }
+    return ask
   }
 }

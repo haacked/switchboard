@@ -138,6 +138,9 @@ public enum AutoContinue {
     if let last = f.autoContinues.last, last >= f.stateSince { return "already continued this offer" }
     if input.process == .stopped, let cap = input.liveCap, input.live >= cap { return "the live cap of \(cap) is full" }
     if !input.hasBudget { return "no quota left for \(input.account)" }
+    // An unanswered offer stays in Claude can continue, and the user may have moved on from an old one.
+    let idle = input.now - f.lastActivity
+    if f.lastActivity > 0, idle > Attention.staleAfterMs { return "idle for \(idle / Attention.dayMs) days" }
     return nil
   }
 }

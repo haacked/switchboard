@@ -25,12 +25,17 @@ struct AcknowledgeButton: View {
   var boxed = false
 
   private var undo: Bool { session.acknowledged == true }
-  private var detail: String { Self.detail(undo: undo, besideAsk: session.triage?.besideAsk == true) }
+  private var detail: String {
+    Self.detail(
+      undo: undo, besideAsk: session.triage?.besideAsk == true, askBehind: session.triage?.askBehind == true)
+  }
 
   /// What the button does. It sits among options that send text, so it says that it sends nothing. On an item that
-  /// shows a rule beside the session's question, it says that the question leaves with the rule.
-  static func detail(undo: Bool, besideAsk: Bool = false) -> String {
+  /// shows a rule beside the session's question, it says that the question leaves with the rule. On a
+  /// rule's item that hides the question, it says that the question comes next.
+  static func detail(undo: Bool, besideAsk: Bool = false, askBehind: Bool = false) -> String {
     if undo { return "Puts the session back in the Inbox." }
+    if askBehind { return "Sends nothing. The session's question takes the item's place in the Inbox." }
     let what = besideAsk ? "The session's question and the problems beside it leave" : "The item leaves"
     return "Sends nothing. \(what) the Inbox until something new holds the session or a new turn starts."
   }

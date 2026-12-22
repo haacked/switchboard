@@ -712,19 +712,23 @@ extension SessionFacts {
 extension Attention {
   /// Needs you after a wait resolved with `notify`, until the next prompt,
   /// even while other waits stay open. Needs you while an open wait is past
-  /// its recheck time, naming each overdue wait. Otherwise Waiting while the
-  /// session has an open wait.
+  /// its recheck time, naming each overdue wait, unless a background job or a
+  /// subagent runs. Otherwise Waiting while the session has an open wait.
   static func waitVerdict(_ waits: [Wait], _ facts: SessionFacts, now: Int64) -> Verdict? {
     if let outcome = facts.waitOutcome {
       return Verdict(state: .needsYou, reason: oneLine(outcome), kind: .info, byWaitRule: true)
     }
     guard !waits.isEmpty else { return nil }
+    let lines = waits.map(\.line).joined(separator: "; ")
     let overdue = waits.filter { $0.isOverdue(now: now) }
     if !overdue.isEmpty {
+      if let work = facts.backgroundWork(now: now) {
+        return waiting(lines, on: work.line)
+      }
       return Verdict(
         state: .needsYou, reason: oneLine(overdue.map(\.overdueLine).joined(separator: "; ")), kind: .info,
         byWaitRule: true, overdueWaits: overdue.map(\.id))
     }
-    return Verdict(state: .waiting, reason: oneLine(waits.map(\.line).joined(separator: "; ")))
+    return Verdict(state: .waiting, reason: oneLine(lines))
   }
 }

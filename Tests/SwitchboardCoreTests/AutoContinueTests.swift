@@ -290,6 +290,7 @@ private func blocker(_ change: (inout AutoContinueInput) -> Void) -> String? {
     input.busy = true
     input.facts.live = false
     input.facts.lastTouched = now - 5000
+    input.facts.lastActivity = now - 3 * Attention.dayMs
     input.facts.autoContinues = [now - 3 * minuteMs, now - 2 * minuteMs, now - minuteMs]
     input.process = .starting
     input.onScreen = true
@@ -312,6 +313,7 @@ private func blocker(_ change: (inout AutoContinueInput) -> Void) -> String? {
       ("already continued this offer", { $0.facts.stateSince = now }),
       ("the live cap of 12 is full", { $0.live = 0 }),
       ("no quota left for /a", { $0.hasBudget = true }),
+      ("idle for 3 days", { $0.facts.lastActivity = now }),
     ]
     for (reason, fix) in fixes {
       #expect(AutoContinue.blocker(input) == reason)
@@ -637,8 +639,8 @@ extension AutoContinueGuardTests.OpenPrompt {
     #expect(f.autoContinues == [1000])
   }
 
-  /// A continue that failed leaves the session to go Stale. One that succeeds
-  /// records a `sent` event, which is activity.
+  /// A continue that failed is not activity. One that succeeds records a
+  /// `sent` event, which is activity.
   @Test func aContinueIsNotActivity() {
     let f = facts([
       event("Stop", 1000, ["last_assistant_message": "Want me to run the tests?"]),

@@ -198,6 +198,46 @@ extension Instance {
     #expect(row["acknowledged"] == nil)
   }
 
+  /// The conflict's item leads the decision that the model's summary found, so each takes its own ack.
+  @Test func acknowledgingARuleLeavesTheDecisionBehindItInTheInbox() throws {
+    let github = try FakeGitHub()
+    github.change(MergeTests.number) { $0["mergeable"] = "CONFLICTING" }
+    let sbd = try Instance.withMergeStub(github)
+    let labels = ["Keep the disk cache", "Keep the memory cache"]
+    let answer: JSON = [
+      "title": "Pick a cache", "kind": "decision", "summary": "Both caches pass the tests.",
+      "options": .array(labels.map { ["label": .string($0), "message": .string("\($0).")] }),
+    ]
+    try answer.text.write(toFile: "\(sbd.home.path)/summary-answer.json", atomically: true, encoding: .utf8)
+    let s = try MergeTests().readySession(sbd)
+    try sbd.waitForTriageEvent(s.id)
+    try #require(try sbd.get(s.id).triage?.source == .rule)
+
+    try sbd.sb("ack", s.id)
+
+    let decision = try sbd.listed(s.id)
+    #expect(decision["state"]?.string == "needs_you")
+    #expect(decision["acknowledged"] == nil)
+    #expect(decision["triage"]?["title"]?.string == "Pick a cache")
+    #expect(decision["triage"]?["options"]?.array?.prefix(2).compactMap { $0["label"]?.string } == labels)
+    #expect(try sbd.triage().map(\.id).contains(s.id))
+
+    try sbd.sb("ack", s.id)
+
+    let waiting = try sbd.listed(s.id)
+    #expect(waiting["state"]?.string == "waiting")
+    #expect(waiting["acknowledged"]?.bool == true)
+    #expect(try !sbd.triage().map(\.id).contains(s.id))
+    #expect(try sbd.count("ack", of: s.id) == 2)
+
+    try sbd.sb("ack", "--undo", s.id)
+
+    let back = try sbd.listed(s.id)
+    #expect(back["state"]?.string == "needs_you")
+    #expect(back["acknowledged"] == nil)
+    #expect(try sbd.triage().map(\.id).contains(s.id))
+  }
+
   // Refusals
 
   /// The caller and the target can each name the session by its id, its
