@@ -1055,7 +1055,7 @@ private func ids(_ answer: Response) -> [String] {
   @Test(
     .timeLimit(.minutes(2)),
     arguments: [
-      ("send", ["session": "m1", "text": "hello", "from": "m2"]), ("events", ["sessions": ["m1", "m2"]]),
+      ("send", ["session": "m1", "text": "hello"]), ("events", ["sessions": ["m1", "m2"]]),
       ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
     ] as [(String, [String: JSON])])
   func anOpWhoseOtherSessionLeftTheHostAfterTheCheckFailsAndChangesNothing(op: String, args: [String: JSON]) throws {
