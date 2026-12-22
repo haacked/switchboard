@@ -98,7 +98,8 @@ extension Service {
         + "Move the file away on \(host) to let its sessions reconnect")
   }
 
-  /// Step 1: records the events of the spool's lines, then cuts the recorded lines from the spool. With
+  /// Step 1: records the events of the spool's lines, then cuts the recorded lines from the spool, and moves the
+  /// lines of sessions that sbd doesn't know to a file beside it, as `spoolCut` decides. With
   /// `recording` false, it records nothing and cuts the lines that the store already holds. A spooled
   /// PermissionRequest that sbd recorded before its live hook arrived would make the live hook dedup to an
   /// empty answer, so only the reconcile records.
@@ -109,30 +110,35 @@ extension Service {
     let data = try site.confirmed("the read of the spool") { try Service.readSpool($0, facts: facts, host: host) }
     let parsed = Spool.parse(data)
     if !data.isEmpty { logLine("host \(host): read \(data.count) bytes of spool in \(parsed.lines.count) lines") }
-    let cut = queue.sync { () -> Int in
+    let cut = queue.sync { () -> SpoolCut in
       if recording { recordSpool(parsed.lines, from: key) }
       let cut = spoolCut(parsed.lines, from: key.folder)
       setSpoolFloor(key, keeping: parsed.lines)
       return cut
     }
-    if recording, cut < parsed.complete {
-      let why = parsed.firstUnreadable == cut ? "is not a spool line" : "holds an event that sbd did not record"
-      logLine("host \(host): the spool line at byte \(cut) \(why), so it and the lines behind it stay in the spool")
+    if recording, cut.length < parsed.complete {
+      let why = parsed.firstUnreadable == cut.length ? "is not a spool line" : "holds an event that sbd did not record"
+      logLine(
+        "host \(host): the spool line at byte \(cut.length) \(why), so it and the lines behind it stay in the spool")
     }
-    guard cut > 0 else { return }
-    let digest = SHA256.hash(data: data.prefix(cut)).map { String(format: "%02x", $0) }.joined()
+    guard cut.length > 0 else { return }
+    let digest = SHA256.hash(data: data.prefix(cut.length)).map { String(format: "%02x", $0) }.joined()
+    let drop = BoxShim.drop(cut, digest: digest)
     // An unanswered cut throws here. The cut may then have run, which the next reconcile finds out.
     let r = try site.confirmed("the spool cut") { machine in
       try machine.run(
-        facts.python, [BoxShim.shimPath(for: facts), "spool-drop", String(cut), digest],
-        env: ["HOME": facts.home, "SB_HOME": facts.folder, "PATH": "/usr/bin:/bin"], input: nil,
+        facts.python, [BoxShim.shimPath(for: facts)] + drop.arguments,
+        env: ["HOME": facts.home, "SB_HOME": facts.folder, "PATH": "/usr/bin:/bin"], input: drop.input,
         timeout: Service.spoolSeconds)
     }
     guard r.status == 0 else {
-      logLine("host \(host): the shim refused to cut \(cut) bytes from the spool, so the spool is as it was")
+      logLine("host \(host): the shim refused to cut \(cut.length) bytes from the spool, so the spool is as it was")
       return
     }
-    queue.sync { setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut }) }
+    if !cut.setAside.isEmpty {
+      logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder, folder: facts.folder))
+    }
+    queue.sync { setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut.length }) }
   }
 
   /// Sets the host's spool floor after a read of its spool. `lines` are the read's lines that are still in the
@@ -191,19 +197,33 @@ extension Service {
     }
   }
 
-  /// The count of bytes at the start of the spool that sbd may remove. A line counts only when the store
-  /// holds its id for this site and its session, or the store lists its session as one that sbd removed from
-  /// this site and sbd holds no session of that id. `host` is the site's `SiteKey.folder`, which the store
-  /// records, so two boxes of one host never share the records. A store that can't answer counts as no. It runs on
-  /// the state queue.
-  func spoolCut(_ data: Data, from host: String) -> Int { spoolCut(Spool.parse(data).lines, from: host) }
+  /// The start of the spool that sbd may take out of it. sbd removes a line when the store holds its id for this
+  /// site and its session, or when the store lists its session as one that sbd removed from this site and sbd holds
+  /// no session of that id. It sets aside a line of a session that sbd neither holds nor removed from this site. A
+  /// line of a session that sbd holds, on any site, stays until its id is recorded. `host` is the site's
+  /// `SiteKey.folder`, which the store records, so two boxes of one host never share the records. When the store
+  /// can't answer for a line, the line stays. It runs on the state queue.
+  func spoolCut(_ data: Data, from host: String) -> SpoolCut { spoolCut(Spool.parse(data).lines, from: host) }
 
   /// `spoolCut` of the spool whose `Spool.parse` gave `lines`.
-  func spoolCut(_ lines: [SpoolLine], from host: String) -> Int {
-    let removed = (try? store.removedHostSessions(host: host)) ?? []
-    return Spool.cutLength(
-      lines, recorded: { (try? store.hasHostEvent($0.id, host: host, session: $0.session)) == true },
-      removed: { removed.contains($0) && entries[$0] == nil })
+  func spoolCut(_ lines: [SpoolLine], from host: String) -> SpoolCut {
+    let removed = try? store.removedHostSessions(host: host)
+    return Spool.cut(lines) { line in
+      guard let recorded = try? store.hasHostEvent(line.id, host: host, session: line.session) else { return .stay }
+      if recorded { return .remove }
+      guard entries[line.session] == nil, let removed else { return .stay }
+      return removed.contains(line.session) ? .remove : .setAside
+    }
+  }
+
+  /// What the log says after the host set lines aside: their count, and the sessions that they name. The host
+  /// chooses those names, so the text escapes them, shortens them, and lists only the first few.
+  static func setAsideNote(_ lines: [SpoolLine], host: String, folder: String) -> String {
+    let counts = Dictionary(grouping: lines, by: \.session).mapValues(\.count).sorted { $0.key < $1.key }
+    var names = counts.prefix(5).map { "\(truncated($0.key, max: 40).debugDescription) (\($0.value))" }
+    if counts.count > names.count { names.append("\(counts.count - names.count) more") }
+    return "host \(host): moved \(lines.count) spool lines to \(folder)/\(BoxShim.unknownSpool), because sbd holds no "
+      + "session of their ids: \(names.joined(separator: ", "))"
   }
 
   // MARK: claude agents

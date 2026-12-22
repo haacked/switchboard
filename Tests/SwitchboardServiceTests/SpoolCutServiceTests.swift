@@ -26,12 +26,26 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
     Event(session: session, t: 1_000, kind: "Notification", data: [:]), hostEvent: id, host: host)
 }
 
-/// The count of bytes that sbd asks a host to cut from its spool. sbd removes a line only when its store holds
-/// the line's id for that host and that session, or lists the line's session as one that it removed from that
-/// host. Each test names what stays in the file.
+/// The cut that sbd asks a host to make in its spool. sbd removes a line only when its store holds the line's id
+/// for that host and that session, or lists the line's session as one that it removed from that host. It sets
+/// aside a line of a session that it neither holds nor removed from that host. sbd holds `s1` in each test.
 @Suite struct SpoolCutServiceTests {
-  private func cut(_ service: Service, _ spool: Data, from host: String = "mini") -> Int {
+  private func plan(_ service: Service, _ spool: Data, from host: String = "mini") -> SpoolCut {
     service.queue.sync { service.spoolCut(spool, from: host) }
+  }
+
+  /// The length of a cut that sets nothing aside.
+  private func cut(_ service: Service, _ spool: Data, from host: String = "mini") -> Int {
+    let cut = plan(service, spool, from: host)
+    #expect(cut.setAside == [])
+    return cut.length
+  }
+
+  private func withHostService(_ body: (Service, Home) throws -> Void) throws {
+    try SwitchboardServiceTests.withHostService { service, home in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      try body(service, home)
+    }
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -79,13 +93,62 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aLineOfASessionThatSbdRemovedFromAnotherHostStopsTheCut() throws {
+  func aLineOfASessionThatSbdRemovedFromAnotherHostIsSetAside() throws {
     try withHostService { service, _ in
       try record(service, 1)
       try service.store.recordRemovedHostSession("gone", host: "other")
+      let spool = line(1) + line(2, session: "gone")
 
-      #expect(cut(service, line(1) + line(2, session: "gone")) == line(1).count)
+      #expect(plan(service, spool) == SpoolCut(length: spool.count, setAside: [1]))
     }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func theLinesOfASessionThatSbdNeverHeldAreSetAsideAndTheLinesBehindThemAreCut() throws {
+    try withHostService { service, _ in
+      try record(service, 3)
+      try service.store.recordRemovedHostSession("gone", host: "mini")
+      let spool =
+        line(1, session: "stranger") + line(2, session: "stranger") + line(3) + line(4, session: "gone")
+
+      #expect(plan(service, spool) == SpoolCut(length: spool.count, setAside: [0, 1]))
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aLineOfAHeldSessionThatSbdDidNotRecordStaysBeforeAndBehindAnUnknownSessionsLine() throws {
+    try withHostService { service, _ in
+      let stranger = line(1, session: "stranger")
+
+      #expect(plan(service, stranger + line(2) + stranger) == SpoolCut(length: stranger.count, setAside: [0]))
+      #expect(plan(service, line(2) + stranger) == SpoolCut())
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [nil, "other"])
+  func aLineOfASessionThatSbdHoldsElsewhereStays(host: String?) throws {
+    try withHostService { service, _ in
+      var elsewhere = remoteSession("elsewhere")
+      elsewhere.host = host
+      service.queue.sync { service.entries["elsewhere"] = Service.Entry(session: elsewhere) }
+
+      #expect(plan(service, line(1, session: "elsewhere")) == SpoolCut())
+    }
+  }
+
+  /// The host chooses the session names in its spool, so a name can hold a newline and there can be many of them.
+  @Test func theLogOfTheLinesSetAsideStaysOnOneShortLine() {
+    let names = ["a\nb", String(repeating: "x", count: 5_000)] + (0..<50).map { "z\($0)" }
+    let spool = names.enumerated().reduce(Data()) { $0 + line($1.offset, session: $1.element) }
+
+    let note = Service.setAsideNote(
+      Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini", folder: "/h/.sb")
+
+    #expect(note.contains("moved 53 spool lines to /h/.sb/spool-unknown.jsonl"))
+    #expect(note.contains(#""a\nb" (2)"#))
+    #expect(note.contains("47 more"))
+    #expect(!note.contains("\n"))
+    #expect(note.count < 500)
   }
 
   /// The store lists the id as removed, and sbd holds a session of that id. The line's event may still be one
@@ -144,6 +207,7 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
 
       #expect(answered == spool.count)
       #expect(cut(service, spool) == 0)
+      #expect(plan(service, line(3, session: "stranger")) == SpoolCut())
     }
   }
 }
