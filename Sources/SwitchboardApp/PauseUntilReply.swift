@@ -71,6 +71,7 @@ struct PauseUntilReplySheet: View {
   @EnvironmentObject var model: BoardModel
   let state: PauseUntilReplyState
   @State private var text: String
+  @FocusState private var linkFocused: Bool
 
   init(state: PauseUntilReplyState) {
     self.state = state
@@ -82,6 +83,7 @@ struct PauseUntilReplySheet: View {
       Text("Pause \(model.sessionNames.name(state.session)) until a Slack reply").font(.headline)
       TextField("Slack message link", text: $text)
         .textFieldStyle(.roundedBorder)
+        .focused($linkFocused)
         .disabled(state.phase == .checking)
         .onChange(of: text) { if state.refusal != nil { model.pausingUntilReply?.phase = .editing } }
       Text(
@@ -102,17 +104,22 @@ struct PauseUntilReplySheet: View {
     .padding(20)
     .frame(width: 420)
     .announcesRefusal(state.refusal)
+    // The field loses focus when the check disables it.
+    .onChange(of: state.refusal) { if state.refusal != nil { linkFocused = true } }
   }
 }
 
-/// Says that sbd reads a Slack thread before it pauses the session.
+/// Says that sbd reads a Slack thread before it pauses the session. VoiceOver reads it when it appears.
 struct SlackCheckProgress: View {
+  private static let text = "Checking the thread in Slack… This can take a couple of minutes."
+
   var body: some View {
     HStack(spacing: 6) {
       ProgressView().controlSize(.small)
-      Text("Checking the thread in Slack… This can take a couple of minutes.")
+      Text(Self.text)
         .font(.caption).foregroundStyle(.secondary)
     }
     .accessibilityElement(children: .combine)
+    .onAppear { AccessibilityNotification.Announcement(Self.text).post() }
   }
 }

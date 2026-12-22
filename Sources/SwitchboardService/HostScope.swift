@@ -280,8 +280,10 @@ extension Service {
 
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
-  /// repo that the host may read. A `wait-resolved` keeps its wait. It runs on the state queue.
+  /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
+  /// wrote. It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
+    let event = event.withoutJudgeNote
     let fromGitHub =
       Self.gitHubEventKinds.contains(event.kind)
       || (event.kind == "wait-resolved"
@@ -320,6 +322,36 @@ extension Service {
         "a deploy wait with a service from \(host) reads \(Wait.chartsRepository) with this Mac's login, which the repos of \(host) in \(home.config) don't name"
       )
     }
+  }
+}
+
+extension Pause {
+  /// The pause without the Slack judge's sentence. The judge reads Slack with this Mac's login, and a session on a
+  /// host can name the thread and the question in a card's `pause` option. The sentence could then tell the host what
+  /// a private reply says.
+  var withoutJudgeNote: Pause {
+    var pause = self
+    if pause.answer?.judged == true { pause.answer?.note = nil }
+    return pause
+  }
+}
+
+extension Event {
+  /// The event without what the Slack judge wrote: the verdict of `pause-judged`, and the note of an answer that the
+  /// event is, holds, or has in its pause.
+  fileprivate var withoutJudgeNote: Event {
+    func stripped(_ answer: JSON?) -> JSON? { answer?.object.map { .object($0.filter { $0.key != "note" }) } }
+    guard var data = data.object else { return self }
+    if kind == "pause-judged" { data["reason"] = nil }
+    if kind == "pause-answer" { data["note"] = nil }
+    if let answer = stripped(data["answer"]) { data["answer"] = answer }
+    if var pause = data["pause"]?.object, let answer = stripped(pause["answer"]) {
+      pause["answer"] = answer
+      data["pause"] = .object(pause)
+    }
+    var event = self
+    event.data = .object(data)
+    return event
   }
 }
 

@@ -682,6 +682,36 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  // MARK: Pauses
+
+  /// A card from the host can name any Slack thread, so what the judge says about a reply stays on this Mac.
+  @Test(.timeLimit(.minutes(1)), arguments: ["events", "ls", "get"])
+  func theSlackJudgesSentenceReachesThisMacAndNotTheHost(op: String) throws {
+    try withSessions { service in
+      let answer = Pause.Answer(
+        ts: "1794965246.462679", user: "U1", name: "Ana", link: "https://example.slack.com/x", judged: true,
+        note: "JUDGE-NOTE")
+      var pause = Pause(by: .you, since: 5)
+      pause.answer = answer
+      try service.queue.sync {
+        service.entries["m1"]?.session.pause = pause
+        _ = service.record("m1", "pause-judged", ["ts": "1", "reason": "JUDGE-NOTE"])
+        _ = service.record("m1", "pause-answer", try JSON(encoding: answer))
+        _ = service.record("m1", "paused", try JSON(encoding: pause))
+        _ = service.record("m1", "unpaused", ["pause": try JSON(encoding: pause)])
+      }
+      let request = Request(op: op, args: op == "get" ? ["session": "m1"] : [:])
+
+      let mac = service.handleOnLargeStack(request, origin: .mac)
+      let host = service.handleOnLargeStack(request, origin: .remote(.host("mini")))
+
+      #expect(mac.result?.text.contains("JUDGE-NOTE") == true, "\(mac)")
+      #expect(host.ok, "\(host.error ?? "")")
+      #expect(host.result?.text.contains("JUDGE-NOTE") == false, "\(host)")
+      #expect(host.result?.text.contains("Ana") == true, "\(host)")
+    }
+  }
+
   // MARK: Cards
 
   /// A host's request never counts as the user's, so it answers no card.

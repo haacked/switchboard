@@ -213,7 +213,8 @@ struct OptionList: View {
           let key = "\(item.ref)/\(i)"
           TextOption(
             session: session, ref: item.ref, number: i + 1, option: option,
-            text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 })
+            text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }),
+            shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut)
           )
           .id(key)
         } else if item.isTickable(option) {
@@ -331,6 +332,7 @@ struct TextOption: View {
   let number: Int
   let option: TriageOption
   @Binding var text: String
+  var shortcut = false
   /// Why the app refused the text.
   @State private var refusal: String?
 
@@ -345,7 +347,8 @@ struct TextOption: View {
       VStack(alignment: .leading, spacing: 8) {
         // The text field reads the whole label.
         OptionCardLabel(
-          mark: .none, title: option.label, description: option.detail, note: pauses ? effect : nil
+          mark: .none, title: option.label, description: option.detail, note: pauses ? effect : nil,
+          tag: option.recommended ? "Recommended" : nil, shortcut: shortcut
         )
         .accessibilityHidden(true)
         HStack {
@@ -358,6 +361,7 @@ struct TextOption: View {
           .accessibilityHint(pauses ? option.accessibilityHint(mergeMethod: nil) : option.detail ?? "")
           Button(verb, action: send)
             .disabled(trimmed.isEmpty || running)
+            .primaryShortcut(shortcut)
             .accessibilityLabel("\(verb): \(option.label)")
         }
         if pauses, model.isChoosing(session.id, option: number, on: ref) { SlackCheckProgress() }

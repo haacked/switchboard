@@ -522,7 +522,7 @@ extension TriageCardTests {
     }
 
     @Test(arguments: [TriageAction.evaluateThreads, .addressThreads])
-    func neitherActionWaitsOnGh(_ action: TriageAction) {
+    func neitherActionIsSlow(_ action: TriageAction) {
       #expect(!action.isSlow)
     }
 

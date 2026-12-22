@@ -250,8 +250,10 @@ extension Service {
   /// A thread with a row reads from the row's `oldest`, as the poll does. It refuses while the poll is off or the
   /// account has no usage left. It returns nil for any other request. `wait` is the `wait` request's arguments when
   /// the caller already decoded them. It runs on the request's thread, outside the state queue and `slackQueue`,
-  /// because the read can take minutes. It throws when `clientGone` reports after the read that the client closed.
-  func probeSlackThread(for request: Request, wait: WaitRequest? = nil, clientGone: () -> Bool) throws -> SlackProbe? {
+  /// because the read can take minutes. The read ends when `clientGone` turns true, and then it throws.
+  func probeSlackThread(
+    for request: Request, wait: WaitRequest? = nil, clientGone: @escaping @Sendable () -> Bool
+  ) throws -> SlackProbe? {
     guard let candidate = SlackProbeCandidate(request, wait: wait) else { return nil }
     let setup = try queue.sync {
       () throws -> (ref: SlackThreadRef, url: String, ask: SlackPoll.Ask, slack: SlackCaller, now: Int64)? in
@@ -264,7 +266,10 @@ extension Service {
       return (ref, url, ask, slack, nowMs())
     }
     guard let setup else { return nil }
-    let outcome = runSlackPoll([setup.ask], setup.slack, model: config.slack.model, now: setup.now)
+    let outcome = runSlackPoll(
+      [setup.ask], setup.slack, model: config.slack.model, now: setup.now, cancelled: clientGone)
+    // A client with a shorter timeout can disconnect during the read. Its caller saw a failure, so sbd sets nothing.
+    if clientGone() { throw APIError("cancelled") }
     let connector = "the claude.ai Slack connector of \(Self.label(setup.slack.account))"
     switch outcome {
     case .failure(let error):
@@ -275,8 +280,6 @@ extension Service {
           "can't read the Slack thread \(setup.url) with \(connector): \(error.reason). sbd would never see a reply")
       }
     }
-    // A client with a shorter timeout can disconnect during the read. Its caller saw a failure, so sbd sets nothing.
-    if clientGone() { throw APIError("cancelled") }
     return SlackProbe(ref: setup.ref, ask: setup.ask, outcome: outcome, now: setup.now)
   }
 
@@ -298,20 +301,24 @@ extension Service {
 
   /// Learns the user's Slack id when this run doesn't know it yet, then reads the threads. It runs on `slackQueue`
   /// or on a request's thread.
-  private func runSlackPoll(_ asks: [SlackPoll.Ask], _ slack: SlackCaller, model: String, now: Int64)
-    -> SlackPollOutcome
-  {
-    slackSelfId(slack, model: model).flatMap { selfId in
-      readSlackThreads(asks, selfId: selfId, slack, model: model, now: now).map { (selfId: selfId, reads: $0) }
+  private func runSlackPoll(
+    _ asks: [SlackPoll.Ask], _ slack: SlackCaller, model: String, now: Int64,
+    cancelled: @escaping @Sendable () -> Bool = { false }
+  ) -> SlackPollOutcome {
+    slackSelfId(slack, model: model, cancelled: cancelled).flatMap { selfId in
+      readSlackThreads(asks, selfId: selfId, slack, model: model, now: now, cancelled: cancelled)
+        .map { (selfId: selfId, reads: $0) }
     }
   }
 
   /// The user's Slack id, from a profile call when this run doesn't know it yet. A successful call caches the id.
-  func slackSelfId(_ slack: SlackCaller, model: String) -> Result<String, SlackPoll.ReadError> {
+  func slackSelfId(
+    _ slack: SlackCaller, model: String, cancelled: @escaping @Sendable () -> Bool = { false }
+  ) -> Result<String, SlackPoll.ReadError> {
     if let known = slackAccounts.withLock({ $0[slack.account.folder]?.selfId }) { return .success(known) }
     let profile = slackCall(
       .slackSelf, allowed: SlackPoll.profileTool, schema: SlackPoll.selfSchema, system: SlackPoll.selfSystem,
-      model: model, input: SlackPoll.selfInput, timeout: 60, slack, parse: SlackPoll.parseSelf)
+      model: model, input: SlackPoll.selfInput, timeout: 60, slack, cancelled: cancelled, parse: SlackPoll.parseSelf)
     switch profile {
     case .success(let id):
       slackAccounts.withLock { $0[slack.account.folder, default: SlackAccountState()].selfId = id }
@@ -324,12 +331,13 @@ extension Service {
   /// Reads the asked threads in one call. `selfId` is the user's Slack id, which a read excludes from the replies that
   /// aren't yours.
   func readSlackThreads(
-    _ asks: [SlackPoll.Ask], selfId: String, _ slack: SlackCaller, model: String, now: Int64
+    _ asks: [SlackPoll.Ask], selfId: String, _ slack: SlackCaller, model: String, now: Int64,
+    cancelled: @escaping @Sendable () -> Bool = { false }
   ) -> Result<[Result<SlackPoll.ThreadRead, SlackPoll.ReadError>], SlackPoll.ReadError> {
     slackCall(
       .slackThreads, allowed: SlackPoll.readTool, schema: SlackPoll.threadsSchema, system: SlackPoll.threadsSystem,
       model: model, input: SlackPoll.threadsInput(asks), timeout: 60 + 20 * Double(asks.count), slack,
-      parse: { try SlackPoll.parseThreads($0, asked: asks, you: selfId, now: now) })
+      cancelled: cancelled, parse: { try SlackPoll.parseThreads($0, asked: asks, you: selfId, now: now) })
   }
 
   /// Starts the judge of the session's Slack condition on `slackJudgeQueue`, and applies its result to the session on
@@ -358,7 +366,8 @@ extension Service {
   /// hold the lock while claude runs, so Slack calls on other threads don't wait. A failure comes back on one line.
   private func slackCall<T>(
     _ kind: HeadlessKind, allowed: String, schema: JSON, system: String, model: String, input: String,
-    timeout: Double, _ slack: SlackCaller, parse: (String) throws -> T
+    timeout: Double, _ slack: SlackCaller, cancelled: @escaping @Sendable () -> Bool = { false },
+    parse: (String) throws -> T
   ) -> Result<T, SlackPoll.ReadError> {
     let label = Self.label(slack.account)
     let folder = slack.account.folder
@@ -367,7 +376,8 @@ extension Service {
       let call = headlessCall(
         kind, session: nil,
         arguments: SlackPoll.arguments(model: model, schema: schema, system: system, allowed: allowed, deny: deny),
-        input: input, env: slack.env, folder: home.path, timeout: timeout, onLine: handler.onLine, parse: parse)
+        input: input, env: slack.env, folder: home.path, timeout: timeout, cancelled: cancelled,
+        onLine: handler.onLine, parse: parse)
       return (call.result, handler.extraTools)
     }
     let first = attempt(deny: slackAccounts.withLock { $0[folder]?.deny ?? [] })

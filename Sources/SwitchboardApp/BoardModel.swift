@@ -1828,8 +1828,8 @@ final class BoardModel: ObservableObject {
       }, advance: inboxAdvance(for: session))
   }
 
-  /// Whether the session's option with the number runs. A later item's option with the same number counts too, unless
-  /// `ref` names the item that the user clicked.
+  /// Whether the session's option with the number runs. With `ref`, it counts only when the user clicked it on that
+  /// item. Without `ref`, a later item's option with the same number counts too.
   func isChoosing(_ session: String, option number: Int, on ref: String? = nil) -> Bool {
     let key = "\(session)/\(number)"
     return choosing.contains(key) && (ref == nil || choosingRefs[key] == ref)

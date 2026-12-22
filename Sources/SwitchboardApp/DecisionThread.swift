@@ -78,7 +78,7 @@ struct DecisionThread: View {
   }
 
   private var canAsk: Bool {
-    !TextOption.trimmed(draft.text).isEmpty && list.askOffReason == nil
+    !draft.text.isBlank && list.askOffReason == nil
       && !model.deciding.contains("\(session)/ask")
   }
 

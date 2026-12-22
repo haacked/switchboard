@@ -532,12 +532,13 @@ func answerLine(_ ts: String, name: String = "Other") -> String {
     token.cancel()
     try #require(call.done.wait(timeout: .now() + 15 * Instance.timeoutScale) == .success)
     #expect(throws: CancellationError.self) { try call.result?.get() }
-    sbd.removeSlackSwitch("slack-hold")
-    try sbd.waitFor("the read to end", timeout: 30) {
+    // The stub holds the read, so only the cancel can end it.
+    try sbd.waitFor("the cancel to end the read", timeout: 30) {
       try sbd.headlessUsageRows().contains {
-        $0["kind"]?.string == "slackThreads" && ($0["calls"]?.int ?? 0) > ($0["errors"]?.int ?? 0)
+        $0["kind"]?.string == "slackThreads" && ($0["errors"]?.int ?? 0) > 0
       }
     }
+    sbd.removeSlackSwitch("slack-hold")
     try sbd.pauseJSON(next.id, ["--until", SlackExample.root])
 
     try expectNeverPaused(sbd, s.id)

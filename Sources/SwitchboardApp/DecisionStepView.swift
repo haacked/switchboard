@@ -514,7 +514,7 @@ struct OtherAnswer: View {
   var focus: FocusState<DecisionFocus?>.Binding
 
   var body: some View {
-    let trimmed = TextOption.trimmed(draft.text)
+    let trimmed = draft.text.trimmed
     OptionCardChrome(ticked: answered != nil, interactive: false) {
       VStack(alignment: .leading, spacing: 8) {
         OptionCardLabel(mark: .none, title: "Other answer", note: answered.map { "Your answer: \($0)" })

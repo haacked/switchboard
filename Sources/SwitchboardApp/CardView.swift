@@ -164,9 +164,9 @@ struct CardView: View {
 
   /// Whether Return in the deny message denies. A blank message does not, because a deny without a
   /// message stops Claude's turn.
-  static func deniesOnReturn(_ message: String) -> Bool { !TextOption.trimmed(message).isEmpty }
+  static func deniesOnReturn(_ message: String) -> Bool { !message.isBlank }
 
-  private var denyMessage: String { TextOption.trimmed(draft.message) }
+  private var denyMessage: String { draft.message.trimmed }
 
   private func deny() { model.answer(card, behavior: "deny", message: denyMessage) }
 
@@ -295,7 +295,7 @@ struct CardView: View {
   /// One answer per question: its typed text, or its picks in the options' order.
   private var answers: [String] {
     card.questions.enumerated().map { i, q in
-      let typed = TextOption.trimmed(draft.typed[i] ?? "")
+      let typed = (draft.typed[i] ?? "").trimmed
       if !typed.isEmpty { return typed }
       let picked = draft.picks[i] ?? []
       return q.options.map(\.label).filter(picked.contains).joined(separator: ", ")

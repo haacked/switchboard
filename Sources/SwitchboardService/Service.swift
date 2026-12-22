@@ -731,7 +731,11 @@ public final class Service {
       let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe { applySlackProbe(probe) }
+          if let probe {
+            applySlackProbe(probe)
+            // `prepared` can wait on a host for seconds, and the client can cancel meanwhile.
+            if hookGone() { throw APIError("cancelled") }
+          }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
     case "pause":
@@ -739,7 +743,11 @@ public final class Service {
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe { applySlackProbe(probe) }
+          if let probe {
+            applySlackProbe(probe)
+            // `prepared` can wait on a host for seconds, and the client can cancel meanwhile.
+            if hookGone() { throw APIError("cancelled") }
+          }
           return try pauseRequest(request.args, probed: probe?.ref)
         })
     // An advance runs a tick before the reply, so the stop rule sees the
@@ -3678,7 +3686,7 @@ public final class Service {
     if verdict.state == .readyForReview, let ready = facts.readySince { out.since = ready }
     if s.pause != nil || !e.pending.isEmpty { out.heldMessages = e.pending.count }
     if let pause = s.pause {
-      out.pause = pause
+      if case .remote = origin { out.pause = pause.withoutJudgeNote } else { out.pause = pause }
       out.pauseDue = verdict.pauseDue
       // A replay tracks each event under the current session, so the tracked state can start before the pause.
       if !s.done { out.since = pause.since }

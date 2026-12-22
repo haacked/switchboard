@@ -280,7 +280,7 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     #expect(model.pausingUntilReply?.phase == .editing)
   }
 
-  @Test func aCancelledRequestShowsNoError() async {
+  @Test func aCancelledRequestRecordsNoError() async {
     let stub = PauseStub(holds: { _ in true }, answer: { _ in throw CancellationError() })
     let (model, _) = board(stub)
     model.openPauseUntilReply("s1")
@@ -291,8 +291,7 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     stub.releaseAll()
     await drain(model)
 
-    #expect(model.pausingUntilReply == nil)
-    #expect(model.actionError == nil)
+    #expect(!model.activity.buffer.contains { $0.kind == "error" })
   }
 
   enum Late: String, CaseIterable, Sendable { case success, refusal }
