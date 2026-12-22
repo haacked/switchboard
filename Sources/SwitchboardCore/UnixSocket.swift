@@ -115,15 +115,15 @@ public enum UnixSocket {
     /// line at that time.
     public mutating func next(until end: DispatchTime? = nil) throws -> Data? {
       while true {
-        if let i = buffer[(buffer.startIndex + scanned)...].firstIndex(of: UInt8(ascii: "\n")) {
-          if let maxLineBytes, i - buffer.startIndex > maxLineBytes { throw LineTooLong(maxLineBytes: maxLineBytes) }
-          let line = Data(buffer[buffer.startIndex..<i])
-          buffer = Data(buffer[(i + 1)...])
+        let newline = buffer[(buffer.startIndex + scanned)...].firstIndex(of: UInt8(ascii: "\n"))
+        scanned = (newline ?? buffer.endIndex) - buffer.startIndex
+        if let maxLineBytes, scanned > maxLineBytes { throw LineTooLong(maxLineBytes: maxLineBytes) }
+        if let newline {
+          let line = Data(buffer[buffer.startIndex..<newline])
+          buffer = Data(buffer[(newline + 1)...])
           scanned = 0
           return line
         }
-        scanned = buffer.count
-        if let maxLineBytes, scanned > maxLineBytes { throw LineTooLong(maxLineBytes: maxLineBytes) }
         if let end, !UnixSocket.waitReady(fd, POLLIN, until: end) { throw LineTimedOut() }
         let n = read(fd, &chunk, chunk.count)
         if n == 0 {
@@ -149,9 +149,9 @@ public enum UnixSocket {
     while true {
       let now = DispatchTime.now()
       guard now < end else { return false }
-      let left = Double(end.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
+      let leftMs = Double(end.uptimeNanoseconds - now.uptimeNanoseconds) / 1e6
       var waiting = pollfd(fd: fd, events: Int16(events), revents: 0)
-      let n = poll(&waiting, 1, Int32(min(left * 1000 + 1, 60_000)))
+      let n = poll(&waiting, 1, Int32(min(leftMs + 1, 60_000)))
       if n > 0 || (n < 0 && errno != EINTR) { return true }
     }
   }
