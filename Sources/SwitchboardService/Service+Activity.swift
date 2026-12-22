@@ -8,7 +8,16 @@ extension Service {
   /// Sets the switch when the request names `enabled`, and returns the status. With `counts` false, the
   /// status leaves out the row count and the oldest row, which the app's frequent reads don't need.
   func activityRequest(_ args: JSON) throws -> JSON {
-    if let on = try activitySwitch.apply(args) { activityOn = on }
+    // An sbd that started with the log off can get this request before its first tick has ended the rows of the last
+    // run. The log stays off when sbd can't end them.
+    if args["enabled"]?.bool == true, !activityOn { try stopInbox() }
+    if let on = try activitySwitch.apply(args) {
+      if activityOn, !on { inboxOff = nowMs() }
+      activityOn = on
+      // A tick can come too late: sbd can stop before it, and the log can turn on again before it. The next tick
+      // tries again when this fails.
+      if !on { logFailure("can't end the Inbox items") { try stopInbox() } }
+    }
     guard args["counts"]?.bool != false else {
       return try JSON(encoding: ActivityStatus(enabled: activityOn, events: 0, oldest: nil))
     }
@@ -38,21 +47,26 @@ extension Service {
     else { return }
     let event = ActivityEvent(
       t: t, kind: "resume.ready", session: id,
-      data: ["trigger": .string(trigger.rawValue), "ms": .number(Double(t - launch))])
+      data: ["trigger": .string(trigger.rawValue), "ms": .number(Double(t - launch))], build: build)
     do { try store.append(activity: event) } catch { logLine("can't store resume.ready for \(id): \(error)") }
   }
 
   /// Stores the app's events that `ActivityKinds` accepts and that name no session or a session sbd knows,
-  /// while the log is on. It drops the rest.
+  /// while the log is on. It drops the rest, except that it keeps an `error` for a session that is gone, because a
+  /// request can fail for that reason. `ActivityKinds.accepts` checked that the event's session has the shape of a
+  /// session id. `build` in the request is the app's build, which each stored event gets.
   func activityRecord(_ args: JSON) throws -> JSON {
     let events = try JSONCoding.convert(args["events"] ?? .array([]), to: [ActivityEvent].self)
     guard activityOn else { return ["stored": 0, "refused": .number(Double(events.count))] }
     let now = nowMs()
-    let accepted = events.filter {
-      ActivityKinds.accepts($0, now: now) && $0.session.map { entries[$0] != nil } != false
+    let build = args["build"]?.string.flatMap { BuildInfo.isValid($0) ? $0 : nil }
+    let accepted = events.filter { event in
+      guard ActivityKinds.accepts(event, now: now) else { return false }
+      return event.kind == "error" || event.session.map { entries[$0] != nil } != false
     }
     try store.transaction {
-      for e in accepted {
+      for var e in accepted {
+        e.build = build
         try store.append(activity: e)
       }
     }
@@ -70,7 +84,8 @@ extension Service {
       ]
       if let delivery { data["delivery"] = .string(delivery.rawValue) }
       if let targets { data["targets"] = .number(Double(targets)) }
-      try store.append(activity: ActivityEvent(t: nowMs(), kind: "send", session: session, data: .object(data)))
+      try store.append(
+        activity: ActivityEvent(t: nowMs(), kind: "send", session: session, data: .object(data), build: build))
     }
   }
 
@@ -102,9 +117,22 @@ extension Service {
     return key
   }
 
-  func pruneActivityIfDue(now: Int64) {
-    guard now - activityPruned >= ActivityLog.pruneEveryMs else { return }
-    activityPruned = now
-    logFailure("can't prune the activity log") { try store.pruneActivity(before: now - ActivityLog.retentionMs) }
+  private var activityCalendar: Calendar { StatsBuckets.calendar(timeZone: nil, firstWeekday: nil) }
+
+  /// Once every `pruneEveryMs`, saves what the events say about the Inbox items, and moves the events older than the
+  /// log's retention into the daily counts.
+  func countActivityIfDue(now: Int64) {
+    guard now - activityCounted >= ActivityLog.pruneEveryMs else { return }
+    activityCounted = now
+    logFailure("can't count the activity log") { try store.countActivity(now: now, calendar: activityCalendar) }
+  }
+
+  func activityMetrics(_ args: JSON) throws -> JSON {
+    let weeks = args["weeks"]?.int ?? 8
+    guard args["weeks"] == nil || args["weeks"]?.int != nil, (1...520).contains(weeks) else {
+      throw APIError("weeks is a whole number from 1 to 520")
+    }
+    return try JSON(
+      encoding: store.activityMetrics(weeks: weeks, enabled: activityOn, now: nowMs(), calendar: activityCalendar))
   }
 }

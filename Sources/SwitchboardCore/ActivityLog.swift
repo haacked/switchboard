@@ -48,18 +48,23 @@ public struct ActivityEvent: Codable, Equatable, Sendable {
   public var kind: String
   public var session: String?
   public var data: JSON
+  /// The build of the process that recorded the event. sbd sets it from the batch, not from the app's event.
+  public var build: String?
 
-  public init(id: Int64? = nil, t: Int64, kind: String, session: String? = nil, data: JSON = [:]) {
+  public init(
+    id: Int64? = nil, t: Int64, kind: String, session: String? = nil, data: JSON = [:], build: String? = nil
+  ) {
     self.id = id
     self.t = t
     self.kind = kind
     self.session = session
     self.data = data
+    self.build = build
   }
 }
 
 public enum ActivityLog {
-  /// sbd deletes activity rows older than this, once every `pruneEveryMs`.
+  /// Once every `pruneEveryMs`, sbd deletes the days of activity rows older than this and writes their daily counts.
   public static let retentionMs: Int64 = 30 * Attention.dayMs
   public static let pruneEveryMs = Attention.dayMs
 }
@@ -273,7 +278,7 @@ public struct ActivityReport: Codable, Equatable, Sendable {
       maxMs: sorted.last!)
   }
 
-  private static func nearestRank(_ sorted: [Int64], _ p: Double) -> Int64 {
+  static func nearestRank(_ sorted: [Int64], _ p: Double) -> Int64 {
     sorted[max(0, Int((p * Double(sorted.count)).rounded(.up)) - 1)]
   }
 }
