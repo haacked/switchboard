@@ -42,9 +42,10 @@ extension Service {
     queue.sync {
       for case (let s, let screen?) in screens {
         guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, f.trustLaunch != s.launch, !f.hookSinceLaunch,
-          let folder = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustFolder)
+          let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog)
         else { continue }
-        var data: [String: JSON] = ["folder": .string(folder)]
+        var data: [String: JSON] = ["folder": .string(trust.folder)]
+        data["repository"] = trust.repository.recorded.map(JSON.string)
         data["prompt"] = f.lastLaunchPrompt.map(JSON.string)
         data["sent"] = entries[s.id]?.launchSent.map { .number(Double($0)) }
         data["launch"] = s.launch.map { .number(Double($0)) }

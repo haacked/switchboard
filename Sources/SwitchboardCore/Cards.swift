@@ -367,7 +367,8 @@ extension Card {
   /// The card for Claude Code's trust dialog, from a `trust_dialog` event. Its
   /// summary and cwd are the folder that the dialog shows. Its input holds
   /// the prompt that the launch carried, which Exit keeps for the next start,
-  /// and the id of the prompt's `sent` event.
+  /// the id of the prompt's `sent` event, and the `repository` that
+  /// `trustRepository` reads.
   init(trustDialog event: Event) {
     let folder = event.data["folder"]?.string ?? ""
     self.init(decision: event, kind: .trust, tool: "trust", summary: folder)
@@ -376,8 +377,26 @@ extension Card {
       input["prompt"] = .string(prompt)
       if let sent = event.data["sent"], sent.int != nil { input["sent"] = sent }
     }
+    if let repository = event.data["repository"]?.string { input["repository"] = .string(repository) }
     self.input = .object(input)
     cwd = folder
+  }
+
+  /// The repository that a trust card's Yes trusts.
+  public var trustRepository: TrustDialog.Repository {
+    kind == .trust ? .init(recorded: input["repository"]?.string) : .none
+  }
+
+  /// What a trust card says about the repository that Yes trusts. `format`
+  /// writes the repository's path.
+  public func trustNote(path format: (String) -> String = { ($0 as NSString).abbreviatingWithTildeInPath }) -> String? {
+    switch trustRepository {
+    case .none: nil
+    case .named(let path):
+      "Trust covers the whole repository at \(format(path)), including anything added there later."
+    case .unnamed:
+      "Trust covers a whole repository that Switchboard can't read from the dialog. Answer it in the terminal."
+    }
   }
 }
 

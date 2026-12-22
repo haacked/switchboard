@@ -92,11 +92,13 @@ struct CardView: View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Claude Code asks whether you trust this folder").font(.headline)
       Self.textBox(card.summary, maxHeight: 80)
+      if let note = card.trustNote() { Text(verbatim: note) }
       HStack {
         Button("Trust") { model.answer(card, behavior: "allow") }
           .buttonStyle(.borderedProminent)
         Button("Exit") { model.answer(card, behavior: "deny") }
       }
+      .disabled(card.trustRepository == .unnamed)
       Text(
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."
       )

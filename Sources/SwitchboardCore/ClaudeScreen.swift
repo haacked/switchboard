@@ -1,17 +1,19 @@
 import Foundation
 
 /// Reads the text of Claude Code's screen, as the terminal host captures it.
-/// The rules come from Claude Code 2.1.317's permission and question dialogs.
+/// The rules come from Claude Code 2.1.317's permission and question dialogs,
+/// and match those of 2.1.355.
 public enum ClaudeScreen {
   /// The lines of the dialog at the bottom of the screen, or nil when none
   /// shows. Claude Code hides the prompt box while a dialog shows, and every
-  /// dialog ends with a footer that offers Esc to cancel. The dialog starts at
+  /// dialog ends with a footer that offers Esc to cancel, which 2.1.351
+  /// writes in lowercase. The dialog starts at
   /// the first full-width rule below the conversation. The conversation also
   /// shows the tool call, so its lines are not part of the dialog.
   public static func dialog(_ screen: String) -> [String]? {
     let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     guard let footer = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
-      lines[footer].contains("Esc to cancel")
+      lines[footer].lowercased().contains("esc to cancel")
     else { return nil }
     let below = lines[..<footer].lastIndex(where: isConversation).map { $0 + 1 } ?? 0
     let start = lines[below..<footer].firstIndex(where: isRule) ?? below
@@ -27,8 +29,13 @@ public enum ClaudeScreen {
   /// card's when one of the card's marks appears in it. A question's dialog
   /// has no dashed rule. A permission dialog can show a question's mark in
   /// its rows, so a question card never claims a dialog with a dashed rule.
+  /// A trust dialog must name the card's folder and the card's repository, so
+  /// that Trust never covers a repository that the card doesn't name.
   public static func shows(_ card: Card, _ dialog: [String]) -> Bool {
-    if card.kind == .trust { return card.cwd != nil && trustFolder(dialog) == card.cwd }
+    if card.kind == .trust {
+      guard let trust = trustDialog(dialog), trust.repository != .unnamed else { return false }
+      return trust.folder == card.cwd && trust.repository == card.trustRepository
+    }
     guard card.kind == .permission else {
       if dialog.contains(where: isDashedRule) { return false }
       return card.marks.contains { mark in dialog.contains { $0.contains(mark) } }
@@ -52,9 +59,9 @@ public enum ClaudeScreen {
   /// The card's dialog on the screen, which sbd may type into. It throws why
   /// sbd may not when `shows` rejects the screen's dialog or no dialog
   /// shows. A dialog starts with a full-width rule, so a dialog without one
-  /// lost its top lines to the pane's height. The trust dialog shows only a
-  /// folder, so any other trust dialog gets the refusal that the terminal
-  /// doesn't show the card's dialog.
+  /// lost its top lines to the pane's height. A trust dialog that `shows`
+  /// rejects gets the refusal that the terminal doesn't show the card's
+  /// dialog.
   public static func typingDialog(_ card: Card, screen: String?) throws -> [String] {
     func notShown() -> APIError {
       APIError("the terminal doesn't show card \(card.id)'s dialog. Answer it in the terminal")
@@ -84,13 +91,13 @@ public enum ClaudeScreen {
   }
 
   /// The lines above a dialog's first dashed rule, without its leading rule
-  /// and blank lines, and the lines between its first two dashed rules.
+  /// and any blank line, and the lines between its first two dashed rules.
   static func dashedBlock(_ dialog: [String]) -> (head: [String], rows: ArraySlice<String>)? {
     guard let open = dialog.firstIndex(where: isDashedRule),
       let close = dialog[(open + 1)...].firstIndex(where: isDashedRule)
     else { return nil }
-    let head = dialog[..<open].map { $0.trimmingCharacters(in: .whitespaces) }.drop { $0.isEmpty || isRule($0) }
-    return (Array(head), dialog[(open + 1)..<close])
+    let head = dialog[..<open].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !isRule($0) }
+    return (head, dialog[(open + 1)..<close])
   }
 
   /// The text without any white space.
@@ -109,20 +116,72 @@ public enum ClaudeScreen {
       .trimmingCharacters(in: .whitespaces)
   }
 
-  /// The folder that Claude Code's workspace trust dialog names, or nil when
-  /// the dialog is another. The title "Accessing workspace:" follows the
-  /// dialog's top rule. The folder is the lines after the title up to the
-  /// next blank line. Claude Code breaks a path that is wider than the pane
-  /// in the middle, so the lines join with no separator.
-  public static func trustFolder(_ dialog: [String]) -> String? {
+  /// What Claude Code's workspace trust dialog asks about, or nil when the
+  /// dialog is another. The title follows the dialog's top rule, and the
+  /// folder's paragraph follows the title. In a repository, 2.1.355 shows the
+  /// repository there, then "Opened from" with the folder when that is a
+  /// linked worktree. 2.1.351 names a linked worktree's repository in a later
+  /// paragraph.
+  public static func trustDialog(_ dialog: [String]) -> TrustDialog? {
     let lines = dialog.map { $0.trimmingCharacters(in: .whitespaces) }
-    guard lines.count > 2, isRule(lines[0]), lines[1] == "Accessing workspace:" else { return nil }
-    let folder = lines[2...].drop { $0.isEmpty }.prefix { !$0.isEmpty }.joined()
-    return folder.hasPrefix("/") ? folder : nil
+    guard lines.count > 2, isRule(lines[0]) else { return nil }
+    let block = lines[2...].drop { $0.isEmpty }.prefix { !$0.isEmpty }
+    let rest = lines[block.endIndex...]
+    let rows = block.map(withoutBar)
+    switch lines[1] {
+    case "Accessing workspace:", "Trust this folder?":
+      guard let folder = path(rows) else { return nil }
+      return TrustDialog(folder: folder, repository: laterRepository(rest))
+    case "Trust this repository?":
+      let opened = "Opened from "
+      let split = rows.firstIndex { $0.hasPrefix(opened) } ?? rows.endIndex
+      guard let repository = path(rows[..<split]) else { return nil }
+      let folder = path([rows[split...].joined().dropFirst(opened.count)])
+      return TrustDialog(folder: folder ?? repository, repository: .named(repository))
+    default:
+      return nil
+    }
   }
 
-  /// Whether a menu item is the trust dialog's Yes.
-  public static func isTrustYes(_ item: String) -> Bool { isItem(item, "Yes, I trust this folder") }
+  /// The repository that the lines below the trust dialog's folder name. A
+  /// narrow pane wraps the label above the path, and shortens the Yes item to
+  /// one that doesn't mention the repository. Text that mentions a repository
+  /// in any other form makes it `unnamed`.
+  private static func laterRepository(_ lines: ArraySlice<String>) -> TrustDialog.Repository {
+    for paragraph in lines.split(whereSeparator: \.isEmpty) {
+      guard let start = paragraph.firstIndex(where: { withoutBar($0).hasPrefix("/") }),
+        squeezed(paragraph[..<start].joined()) == "Thisfolderispartoftherepositoryat:"
+      else { continue }
+      let wrapped = paragraph[start...].prefix { $0.hasPrefix(bar) }
+      let shown = wrapped.isEmpty ? paragraph[start...start] : wrapped
+      guard paragraph[shown.endIndex...].first?.hasPrefix("Saying yes") == true,
+        let repository = path(shown.map(withoutBar))
+      else { continue }
+      return .named(repository)
+    }
+    return lines.contains { $0.lowercased().contains("repository") } ? .unnamed : .none
+  }
+
+  /// Claude Code draws this before each line of a path that it wraps.
+  private static let bar = "│ "
+
+  private static func withoutBar(_ line: String) -> String {
+    String(line.trimmingPrefix(bar))
+  }
+
+  /// The absolute path on the rows, or nil when they hold none. Claude Code
+  /// breaks a path that is wider than the pane in the middle, so the rows
+  /// join with no separator.
+  private static func path(_ rows: some Sequence<some StringProtocol>) -> String? {
+    let path = rows.joined()
+    return path.hasPrefix("/") ? path : nil
+  }
+
+  /// Whether a menu item is the trust dialog's Yes. The item doesn't show
+  /// what Yes trusts, because a narrow pane shortens it. `shows` checks that.
+  public static func isTrustYes(_ item: String) -> Bool {
+    ["folder", "folder and its repository", "repository"].contains { isItem(item, "Yes, I trust this \($0)") }
+  }
 
   /// Whether a menu item is the trust dialog's No, which exits claude.
   public static func isTrustNo(_ item: String) -> Bool { isItem(item, "No, exit") }
@@ -230,6 +289,45 @@ public enum ClaudeScreen {
   static func isLabeledRule(_ line: String) -> Bool { line.first == "─" || line.last == "─" }
 
   static func isDashedRule(_ line: String) -> Bool { line.range(of: "^╌{10,}$", options: .regularExpression) != nil }
+}
+
+/// The folder and the repository that Claude Code's workspace trust dialog names.
+public struct TrustDialog: Equatable, Sendable {
+  /// The repository that Yes trusts as a whole.
+  public enum Repository: Equatable, Sendable {
+    /// Yes trusts only the folder.
+    case none
+    case named(String)
+    /// The dialog mentions a repository, and sbd can't read which one.
+    case unnamed
+
+    /// Reads the `repository` of a `trust_dialog` event. An empty path is
+    /// `unnamed`.
+    init(recorded path: String?) {
+      switch path {
+      case nil: self = .none
+      case "": self = .unnamed
+      case let path?: self = .named(path)
+      }
+    }
+
+    /// The event's `repository`, which `init(recorded:)` reads.
+    public var recorded: String? {
+      switch self {
+      case .none: nil
+      case .named(let path): path
+      case .unnamed: ""
+      }
+    }
+  }
+
+  public var folder: String
+  public var repository: Repository
+
+  public init(folder: String, repository: Repository) {
+    self.folder = folder
+    self.repository = repository
+  }
 }
 
 /// Decides when a card's dialog has left the screen. A check is a miss for a

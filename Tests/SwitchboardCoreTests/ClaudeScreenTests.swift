@@ -6,7 +6,8 @@ import Testing
 /// A screen that `TerminalHost.screen` captured from Claude Code 2.1.317.
 /// The `prompt-*` screens come from 2.1.322 with their colors. Their files
 /// store each ESC as ␛, because `gh pr diff` refuses a diff that holds raw
-/// escape sequences.
+/// escape sequences. The `355-*` and `trust-355-*` screens come from 2.1.355,
+/// and the `trust-351-*` screens come from 2.1.351.
 func screenFixture(_ name: String) throws -> String {
   let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/screens")
   return try String(contentsOf: dir.appendingPathComponent("\(name).txt"), encoding: .utf8)
@@ -124,6 +125,12 @@ func redrawnDialog(_ fixture: String, _ line: String, _ rows: [String]) throws -
     #expect(try dialog(fixture).last?.contains("Esc to cancel") == true)
   }
 
+  /// Claude Code 2.1.351 and later draw the footer in lowercase.
+  @Test(arguments: trustScreens.map(\.fixture) + toolScreens.map(\.fixture))
+  func anOpenDialogEndsAtItsLowercaseFooter(_ fixture: String) throws {
+    #expect(try dialog(fixture).last?.contains("esc to cancel") == true)
+  }
+
   @Test(arguments: ["perm-after-yes", "perm-after-esc", "q-after-esc", "edit-after-esc", "write-restart-after-esc"])
   func aScreenWithThePromptBoxShowsNoDialog(_ fixture: String) throws {
     #expect(ClaudeScreen.dialog(try screenFixture(fixture)) == nil)
@@ -177,12 +184,13 @@ func redrawnDialog(_ fixture: String, _ line: String, _ rows: [String]) throws -
       ClaudeScreen.dialog(screen) == [" Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"])
   }
 
-  @Test func aFooterAboveThePromptBoxIsNoDialog() {
+  @Test(arguments: ["Esc to cancel", "esc to cancel"])
+  func aFooterAboveThePromptBoxIsNoDialog(_ footer: String) {
     let screen = """
       ❯ print the footer
 
-      ⏺ Bash(echo "Esc to cancel")
-        ⎿  Esc to cancel
+      ⏺ Bash(echo "\(footer)")
+        ⎿  \(footer)
 
       ──────────────────────────────
       ❯
@@ -198,7 +206,64 @@ func redrawnDialog(_ fixture: String, _ line: String, _ rows: [String]) throws -
   }
 }
 
+/// The cwd of the session whose tool dialogs Claude Code 2.1.355 drew.
+private let toolCwd = "\(capturedScratch)/mock/work"
+
+private func questionCard(_ question: String, header: String) -> Card {
+  let input: JSON = ["questions": [["question": .string(question), "header": .string(header), "options": []]]]
+  return facts(promptTurn(ask(input), ask(input, id: nil))).cards[0]
+}
+
+/// A 2.1.355 tool dialog, the card it belongs to, and cards of the same tool that it doesn't.
+struct ToolScreen: Sendable {
+  var fixture: String
+  var card: Card
+  var others: [Card]
+}
+
+private let toolScreens: [ToolScreen] = [
+  ToolScreen(
+    fixture: "355-perm", card: bashCard("touch /tmp/sb-perm-test.txt && ls -la /tmp/sb-perm-test.txt"),
+    others: [bashCard("touch /tmp/sb-perm-test.txt"), bashCard("rm other.txt")]),
+  ToolScreen(
+    fixture: "355-question", card: questionCard("Which fruit?", header: "Fruit"),
+    others: [questionCard("Which snack?", header: "Snack")]),
+  ToolScreen(
+    fixture: "355-write", card: writeCard("\(toolCwd)/new.txt", "hello\nworld\n", cwd: toolCwd),
+    others: [
+      writeCard("\(toolCwd)/new.txt", "hello\nthere\n", cwd: toolCwd),
+      writeCard("\(toolCwd)/other.txt", "hello\nworld\n", cwd: toolCwd),
+    ]),
+  ToolScreen(
+    fixture: "355-edit", card: editCard("\(toolCwd)/notes.txt", new: "delta", cwd: toolCwd),
+    others: [
+      editCard("\(toolCwd)/notes.txt", new: "BETA", cwd: toolCwd),
+      editCard("\(toolCwd)/other.txt", new: "delta", cwd: toolCwd),
+    ]),
+  ToolScreen(
+    fixture: "355-read", card: readCard("/private/etc/hosts", cwd: toolCwd),
+    others: [readCard("/private/etc/passwd", cwd: toolCwd)]),
+]
+
 @Suite struct ClaudeScreenShows {
+  @Test(arguments: toolScreens)
+  func aDialogWithALowercaseFooterShowsItsCard(_ screen: ToolScreen) throws {
+    let lines = try dialog(screen.fixture)
+
+    #expect(ClaudeScreen.shows(screen.card, lines))
+    #expect(ClaudeScreen.mayShow(screen.card, lines))
+  }
+
+  @Test(arguments: toolScreens)
+  func aDialogWithALowercaseFooterShowsNoOtherCard(_ screen: ToolScreen) throws {
+    let lines = try dialog(screen.fixture)
+
+    for other in screen.others {
+      #expect(!ClaudeScreen.shows(other, lines), "\(other.summary)")
+      #expect(!ClaudeScreen.mayShow(other, lines), "\(other.summary)")
+    }
+  }
+
   @Test func thePermissionDialogShowsItsCard() throws {
     #expect(ClaudeScreen.shows(bashCard(capturedCommand), try dialog("perm-open")))
   }
@@ -281,7 +346,7 @@ func redrawnDialog(_ fixture: String, _ line: String, _ rows: [String]) throws -
 @Suite struct ClaudeScreenHighlighted {
   @Test(arguments: [
     ("perm-open", "1. Yes"), ("perm-down", "2. No"), ("q-open", "1. apple"), ("edit-open", "1. Yes"),
-    ("edit-multi", "1. Yes"), ("read-open", "1. Yes"),
+    ("edit-multi", "1. Yes"), ("read-open", "1. Yes"), ("355-perm", "1. Yes"), ("355-question", "1. Apple"),
     (
       "edit-down",
       "2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)"
@@ -1154,9 +1219,143 @@ let capturedTrustFolder = "/Users/me/.sb/chats/g4rvrf"
 /// The path line of the captured trust dialog, as `redrawnDialog` names it.
 let capturedTrustLine = " \(capturedTrustFolder)"
 
+/// The folder that held the sessions of the 2.1.351 and 2.1.355 captures.
+let capturedScratch = "/private/tmp/claude-501/s/786357863488/scratchpad"
+private let capturedPlain = "\(capturedScratch)/cap/plain"
+private let capturedWorktree = "\(capturedScratch)/cap/wt"
+private let capturedRepo = "\(capturedScratch)/cap/repo"
+
+private let trustFolderLabel = "Yes, I trust this folder"
+private let trustBothLabel = "Yes, I trust this folder and its repository"
+private let trustRepositoryLabel = "Yes, I trust this repository"
+
+/// A captured trust dialog, what it names, and its Yes item.
+struct TrustScreen: Sendable {
+  var fixture: String
+  var folder: String
+  var repository: String?
+  var yes: String
+
+  var dialog: TrustDialog {
+    TrustDialog(folder: folder, repository: repository.map(TrustDialog.Repository.named) ?? TrustDialog.Repository.none)
+  }
+}
+
+private let trustScreens: [TrustScreen] = [
+  TrustScreen(
+    fixture: "trust-351-worktree", folder: capturedWorktree, repository: capturedRepo, yes: trustBothLabel),
+  TrustScreen(
+    fixture: "trust-351-worktree-50", folder: capturedWorktree, repository: capturedRepo, yes: trustBothLabel),
+  TrustScreen(
+    fixture: "trust-351-worktree-narrow", folder: capturedWorktree, repository: capturedRepo, yes: trustFolderLabel),
+  TrustScreen(fixture: "trust-351-plain", folder: capturedPlain, yes: trustFolderLabel),
+  TrustScreen(fixture: "trust-355-plain", folder: capturedPlain, yes: trustFolderLabel),
+  TrustScreen(
+    fixture: "trust-355-worktree", folder: capturedWorktree, repository: capturedRepo, yes: trustRepositoryLabel),
+  TrustScreen(
+    fixture: "trust-355-worktree-narrow", folder: capturedWorktree, repository: capturedRepo,
+    yes: trustRepositoryLabel),
+  TrustScreen(
+    fixture: "trust-355-subfolder", folder: capturedRepo, repository: capturedRepo, yes: trustRepositoryLabel),
+]
+
+private let olderTrustScreen = TrustScreen(
+  fixture: "trust-open", folder: capturedTrustFolder, yes: trustFolderLabel)
+
+/// A captured trust dialog with one line redrawn, so that it mentions a repository that sbd can't read.
+struct UnnamedRepository: Sendable {
+  var fixture: String
+  var folder: String
+  var line: String
+  var rows: [String]
+
+  func dialog() throws -> [String] { try redrawnDialog(fixture, line, rows) }
+}
+
+private let unreadPaths: [UnnamedRepository] = [[""], [" ~/dev/repo"], [" cap/repo"], [" the folder above it"]].map {
+  UnnamedRepository(fixture: "trust-351-worktree", folder: capturedWorktree, line: " \(capturedRepo)", rows: $0)
+}
+
+private let rewordedParagraphs: [UnnamedRepository] = [
+  UnnamedRepository(
+    fixture: "trust-351-worktree", folder: capturedWorktree,
+    line: " Saying yes trusts that whole repository, including anything added there later, and its settings can run "
+      + "commands.",
+    rows: [" Yes covers that whole repository, including anything added there later."]),
+  UnnamedRepository(
+    fixture: "trust-355-plain", folder: capturedPlain, line: " Files here can run code without asking. Learn more",
+    rows: [" Saying yes also trusts the repository that holds this folder."]),
+]
+
+private let mentionsOnlyInYes: [UnnamedRepository] = [
+  UnnamedRepository(
+    fixture: "trust-351-plain", folder: capturedPlain, line: "   \(trustFolderLabel)", rows: ["   \(trustBothLabel)"]),
+  UnnamedRepository(
+    fixture: "trust-355-plain", folder: capturedPlain, line: "   \(trustFolderLabel)",
+    rows: ["   \(trustRepositoryLabel)"]),
+  UnnamedRepository(
+    fixture: "trust-open", folder: capturedTrustFolder, line: "   \(trustFolderLabel)",
+    rows: ["   \(trustBothLabel)"]),
+]
+
+private let unnamedRepositories = unreadPaths + rewordedParagraphs + mentionsOnlyInYes
+
 @Suite struct ClaudeScreenTrust {
-  @Test func findsTheTrustDialogAndItsFolder() throws {
-    #expect(ClaudeScreen.trustFolder(try dialog("trust-open")) == capturedTrustFolder)
+  @Test(arguments: trustScreens + [olderTrustScreen])
+  func readsTheFolderAndTheRepository(_ screen: TrustScreen) throws {
+    #expect(ClaudeScreen.trustDialog(try dialog(screen.fixture)) == screen.dialog)
+  }
+
+  @Test(arguments: trustScreens + [olderTrustScreen])
+  func showsTheCardWithTheSameFolderAndRepository(_ screen: TrustScreen) throws {
+    let lines = try dialog(screen.fixture)
+    let card = trustCard(screen.folder, repository: screen.repository)
+
+    #expect(ClaudeScreen.shows(card, lines))
+    #expect(ClaudeScreen.mayShow(card, lines))
+  }
+
+  /// Yes would trust something that the card does not say.
+  @Test(arguments: trustScreens + [olderTrustScreen])
+  func showsNoCardWithAnotherFolderOrRepository(_ screen: TrustScreen) throws {
+    let lines = try dialog(screen.fixture)
+    let repositories = [nil, "", capturedRepo, "\(capturedRepo)/", "\(capturedScratch)/cap", "/w/other"]
+    let others =
+      repositories.filter { $0 != screen.repository }.map { trustCard(screen.folder, repository: $0) }
+      + [trustCard("/w/other", repository: screen.repository)]
+
+    for card in others {
+      #expect(!ClaudeScreen.shows(card, lines), "\(card.summary) \(card.input)")
+      #expect(!ClaudeScreen.mayShow(card, lines), "\(card.summary) \(card.input)")
+    }
+  }
+
+  @Test(arguments: unnamedRepositories)
+  func aRepositoryThatCannotBeReadIsUnnamed(_ screen: UnnamedRepository) throws {
+    let expected = TrustDialog(folder: screen.folder, repository: .unnamed)
+
+    #expect(ClaudeScreen.trustDialog(try screen.dialog()) == expected)
+  }
+
+  /// A card for an unnamed repository does not match either, because two unread repositories can differ.
+  @Test(arguments: unnamedRepositories, [nil, "", capturedRepo, "~/dev/repo"])
+  func anUnnamedRepositoryShowsNoCard(_ screen: UnnamedRepository, _ repository: String?) throws {
+    let lines = try screen.dialog()
+    let card = trustCard(screen.folder, repository: repository)
+
+    #expect(!ClaudeScreen.shows(card, lines))
+    #expect(!ClaudeScreen.mayShow(card, lines))
+  }
+
+  @Test(arguments: [
+    ("trust-351-plain", capturedPlain), ("trust-355-plain", capturedPlain), ("trust-open", capturedTrustFolder),
+  ])
+  func aFolderNamedRepositoryIsNoMentionOfOne(_ fixture: String, _ captured: String) throws {
+    let folder = "/Users/me/dev/repository"
+    let lines = try redrawnDialog(fixture, " \(captured)", [" │ /Users/me/dev/", " │ repository"])
+
+    #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: folder, repository: .none))
+    #expect(ClaudeScreen.shows(trustCard(folder), lines))
   }
 
   /// The login shell's lines above the dialog are not conversation lines, so
@@ -1177,21 +1376,23 @@ let capturedTrustLine = " \(capturedTrustFolder)"
   func readsAWrappedFolder(_ rows: [String]) throws {
     let lines = try redrawnDialog("trust-open", capturedTrustLine, rows)
 
-    #expect(ClaudeScreen.trustFolder(lines) == capturedTrustFolder)
+    #expect(ClaudeScreen.trustDialog(lines) == olderTrustScreen.dialog)
   }
 
   @Test func findsNoDialogOnADeadPane() throws {
     #expect(ClaudeScreen.dialog(try screenFixture("trust-dead")) == nil)
   }
 
-  @Test(arguments: ["perm-open", "perm-down", "q-open", "edit-open", "write-open", "read-open"])
+  @Test(
+    arguments: ["perm-open", "perm-down", "q-open", "edit-open", "write-open", "read-open"]
+      + toolScreens.map(\.fixture))
   func aPermissionDialogIsNoTrustDialog(_ fixture: String) throws {
-    #expect(ClaudeScreen.trustFolder(try dialog(fixture)) == nil)
+    #expect(ClaudeScreen.trustDialog(try dialog(fixture)) == nil)
   }
 
   @Test(arguments: ["trust-dead", "prompt-empty", "prompt-typed", "perm-after-yes"])
   func aScreenWithoutADialogHasNoTrustFolder(_ fixture: String) throws {
-    #expect(ClaudeScreen.dialog(try screenFixture(fixture)).flatMap(ClaudeScreen.trustFolder) == nil)
+    #expect(ClaudeScreen.dialog(try screenFixture(fixture)).flatMap(ClaudeScreen.trustDialog) == nil)
   }
 
   /// The title must be the line right below the dialog's top rule.
@@ -1201,7 +1402,7 @@ let capturedTrustLine = " \(capturedTrustFolder)"
   func aTitleThatIsNotRightBelowTheRuleIsNoTrustDialog(_ rows: [String]) throws {
     let lines = try redrawnDialog("trust-open", " Accessing workspace:", rows)
 
-    #expect(ClaudeScreen.trustFolder(lines) == nil)
+    #expect(ClaudeScreen.trustDialog(lines) == nil)
   }
 
   @Test(arguments: [
@@ -1211,7 +1412,19 @@ let capturedTrustLine = " \(capturedTrustFolder)"
   func anotherTitleIsNoTrustDialog(_ title: String) throws {
     let lines = try redrawnDialog("trust-open", " Accessing workspace:", [title])
 
-    #expect(ClaudeScreen.trustFolder(lines) == nil)
+    #expect(ClaudeScreen.trustDialog(lines) == nil)
+  }
+
+  @Test(arguments: [
+    ("trust-355-plain", " Trust this folder?", " Trust this folder"),
+    ("trust-355-plain", " Trust this folder?", " Trust this workspace?"),
+    ("trust-355-worktree", " Trust this repository?", " Trust this repository"),
+    ("trust-355-worktree", " Trust this repository?", " Trust this repository? Yes"),
+  ])
+  func anotherTitleThanThe355OnesIsNoTrustDialog(_ fixture: String, _ line: String, _ title: String) throws {
+    let lines = try redrawnDialog(fixture, line, [title])
+
+    #expect(ClaudeScreen.trustDialog(lines) == nil)
   }
 
   /// A dialog whose line below the title is not a path names no folder,
@@ -1220,11 +1433,12 @@ let capturedTrustLine = " \(capturedTrustFolder)"
   func aTrustDialogWithoutAFolderLineNamesNoFolder(_ rows: [String]) throws {
     let lines = try redrawnDialog("trust-open", capturedTrustLine, rows)
 
-    #expect(ClaudeScreen.trustFolder(lines) == nil)
+    #expect(ClaudeScreen.trustDialog(lines) == nil)
   }
 
-  @Test func highlightsNoExitFirst() throws {
-    let item = try #require(ClaudeScreen.highlighted(try dialog("trust-open")))
+  @Test(arguments: trustScreens + [olderTrustScreen])
+  func highlightsNoExitFirst(_ screen: TrustScreen) throws {
+    let item = try #require(ClaudeScreen.highlighted(try dialog(screen.fixture)))
 
     #expect(item == "No, exit")
     #expect(ClaudeScreen.isTrustNo(item))
@@ -1233,22 +1447,16 @@ let capturedTrustLine = " \(capturedTrustFolder)"
 
   /// The highlight on Yes, as Down draws it, built from the capture so that
   /// nobody presses keys in a live session.
-  @Test func aHighlightMovedToYesIsTrustYes() throws {
+  @Test(arguments: trustScreens + [olderTrustScreen])
+  func aHighlightMovedToYesIsTrustYes(_ screen: TrustScreen) throws {
     let lines = try redrawnDialog(
-      "trust-open",
-      [(" ❯ No, exit", ["   No, exit"]), ("   Yes, I trust this folder", [" ❯ Yes, I trust this folder"])])
+      screen.fixture, [(" ❯ No, exit", ["   No, exit"]), ("   \(screen.yes)", [" ❯ \(screen.yes)"])])
     let item = try #require(ClaudeScreen.highlighted(lines))
 
-    #expect(item == "Yes, I trust this folder")
+    #expect(item == screen.yes)
     #expect(ClaudeScreen.isTrustYes(item))
-    #expect(ClaudeScreen.trustFolder(lines) == capturedTrustFolder)
-  }
-
-  @Test func showsATrustCardForItsFolder() throws {
-    let lines = try dialog("trust-open")
-
-    #expect(ClaudeScreen.shows(trustCard(capturedTrustFolder), lines))
-    #expect(ClaudeScreen.mayShow(trustCard(capturedTrustFolder), lines))
+    #expect(!ClaudeScreen.isTrustNo(item))
+    #expect(ClaudeScreen.trustDialog(lines) == screen.dialog)
   }
 
   @Test func showsATrustCardForItsWrappedFolder() throws {
@@ -1268,7 +1476,7 @@ let capturedTrustLine = " \(capturedTrustFolder)"
     #expect(!ClaudeScreen.mayShow(trustCard(folder), lines))
   }
 
-  @Test(arguments: ["perm-open", "q-open", "edit-open"])
+  @Test(arguments: ["perm-open", "q-open", "edit-open"] + toolScreens.map(\.fixture))
   func anotherDialogShowsNoTrustCard(_ fixture: String) throws {
     let lines = try dialog(fixture)
 
@@ -1285,8 +1493,9 @@ let capturedTrustLine = " \(capturedTrustFolder)"
   }
 
   /// Keys for a permission card must never land on the trust dialog.
-  @Test func theTrustDialogShowsNoPermissionOrQuestionCard() throws {
-    let lines = try dialog("trust-open")
+  @Test(arguments: trustScreens + [olderTrustScreen])
+  func theTrustDialogShowsNoPermissionOrQuestionCard(_ screen: TrustScreen) throws {
+    let lines = try dialog(screen.fixture)
 
     #expect(!ClaudeScreen.shows(bashCard(capturedCommand), lines))
     #expect(!ClaudeScreen.shows(fruitCard(), lines))
@@ -1297,7 +1506,10 @@ let capturedTrustLine = " \(capturedTrustFolder)"
     ("No, exit", false, true), ("1. No, exit", false, true), ("Yes", false, false), ("1. Yes", false, false),
     ("Yes, I trust this folder and its parents", false, false), ("Yes, I trust this", false, false),
     ("No", false, false), ("2. No", false, false), ("No, exit now", false, false), ("No, exit.", false, false),
-    ("❯ Yes, I trust this folder", false, false),
+    ("❯ Yes, I trust this folder", false, false), (trustBothLabel, true, false), ("2. \(trustBothLabel)", true, false),
+    (trustRepositoryLabel, true, false), ("2. \(trustRepositoryLabel)", true, false),
+    ("Yes, I trust this folder and its repositories", false, false), ("\(trustBothLabel) forever", false, false),
+    ("\(trustRepositoryLabel) and its parents", false, false), ("Yes, I trust this repo", false, false),
   ])
   func isTrustYesAndIsTrustNo(_ item: String, _ yes: Bool, _ no: Bool) {
     #expect(ClaudeScreen.isTrustYes(item) == yes)
@@ -1305,7 +1517,8 @@ let capturedTrustLine = " \(capturedTrustFolder)"
   }
 
   /// A permission card's typed Yes must not pick the trust dialog's Yes.
-  @Test func theTrustDialogsYesIsNotAPermissionsYes() {
-    #expect(!ClaudeScreen.isYes("Yes, I trust this folder"))
+  @Test(arguments: [trustFolderLabel, trustBothLabel, trustRepositoryLabel])
+  func theTrustDialogsYesIsNotAPermissionsYes(_ label: String) {
+    #expect(!ClaudeScreen.isYes(label))
   }
 }

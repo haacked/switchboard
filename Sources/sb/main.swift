@@ -538,7 +538,8 @@ let usage = """
                                   the rules that the prompt suggests, as cards
                                   describes them. Some save to a settings
                                   file. On a folder trust prompt, it trusts the
-                                  folder
+                                  folder, and the whole repository when cards
+                                  names one
     deny [--card N] <session> [message]
                                   deny it. With a message, Claude reads it and
                                   goes on. Without one, the turn stops. On a
