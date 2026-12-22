@@ -692,6 +692,9 @@ public struct Verdict: Equatable, Sendable {
   /// True when `Attention.shown` moved an acknowledged Inbox verdict to Waiting, or when an `unack` would reopen
   /// the operator's reports. In the second case the state stays as it was. Either way, an undo is possible.
   public var acknowledged = false
+  /// True when `Attention.shown` put the turn's ask in place of a verdict that the user acknowledged. An undo then
+  /// brings that verdict back.
+  public var replacesAcknowledged = false
   /// True when `Attention.requested` holds a rule verdict in Waiting while
   /// the session works on the user's request.
   public var requested = false

@@ -46,10 +46,4 @@ extension Attention {
   static func askBehind(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
     verdict.replacedByTurn && !verdict.fromOperator && facts.summaryAskWaits
   }
-
-  /// Whether the session's `summaryAsk` shows in place of `verdict`, which the user acknowledged. The shown verdict is
-  /// then not acknowledged.
-  public static func askReplacesAcknowledged(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
-    facts.acknowledgment?.covers(verdict, facts) == true && askBehind(verdict, facts)
-  }
 }

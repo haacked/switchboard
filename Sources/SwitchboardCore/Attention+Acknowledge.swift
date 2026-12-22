@@ -144,6 +144,7 @@ extension Attention {
     guard askBehind(verdict, facts), let title = facts.triage?.value.title else { return out }
     var ask = replyVerdict(.question(title))
     ask.replacedByTurn = true
+    ask.replacesAcknowledged = !expired
     if expired, verdict.source == .rule { ask.also = [out] + verdict.also }
     return ask
   }

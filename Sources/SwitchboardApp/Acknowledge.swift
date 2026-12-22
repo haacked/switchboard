@@ -35,7 +35,7 @@ struct AcknowledgeButton: View {
   /// rule's item that hides the question, it says that the question comes next.
   static func detail(undo: Bool, besideAsk: Bool = false, askBehind: Bool = false) -> String {
     if undo { return "Puts the session back in the Inbox." }
-    if askBehind { return "Sends nothing. The session's question takes the item's place in the Inbox." }
+    if askBehind { return "Sends nothing. \(TriageItem.askBehindDetail)" }
     let what = besideAsk ? "The session's question and the problems beside it leave" : "The item leaves"
     return "Sends nothing. \(what) the Inbox until something new holds the session or a new turn starts."
   }

@@ -16,8 +16,9 @@ extension Service {
       let reopensReports = e.session.kind == .operator && !e.facts.acknowledgedReports.isEmpty
       // An acknowledgment that finished a session without a PR shows as Done, not as acknowledged.
       let finished = Attention.finishedWithoutPR(kind: e.session.kind, e.facts, now: now) != nil
-      let behindAsk = Attention.askReplacesAcknowledged(verdict, e.facts)
-      guard shown(id, verdict, now: now).acknowledged || verdict.requested || reopensReports || finished || behindAsk
+      let shown = shown(id, verdict, now: now)
+      guard
+        shown.acknowledged || shown.replacesAcknowledged || verdict.requested || reopensReports || finished
       else {
         throw APIError("\(e.session.name) isn't acknowledged")
       }

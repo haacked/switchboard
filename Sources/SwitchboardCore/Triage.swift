@@ -304,6 +304,8 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// Whether a rule leads the item while the turn's summary asks something. Acknowledging the item puts the ask in
   /// its place.
   public var askBehind = false
+  /// What Acknowledge does on an item with `askBehind`.
+  public static let askBehindDetail = "The session's question takes the item's place in the Inbox."
 
   public init(
     title: String, kind: TriageKind, summary: String, options: [TriageOption] = [], callouts: [Callout] = [],
@@ -747,10 +749,10 @@ public enum Triage {
     } else {
       item = ruleItem(verdict)
       item.askBehind = Attention.askBehind(verdict, facts)
-      // A Ready to merge item offers Acknowledge as an option, which says there what the Acknowledge box says.
+      // A Ready to merge item offers Acknowledge as an option, so it has no Acknowledge box to say this.
       if item.askBehind {
         for i in item.options.indices where item.options[i].action == .dismiss {
-          item.options[i].detail = "The session's question takes the item's place in the Inbox."
+          item.options[i].detail = TriageItem.askBehindDetail
         }
       }
       addLastReply(facts, verdict, to: &item)

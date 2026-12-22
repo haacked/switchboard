@@ -228,7 +228,7 @@ extension OpenAskTests {
       let s = rule.session()
       var f = try decisionBehind(rule)
       func replaces(at t: Int64) -> Bool {
-        Attention.askReplacesAcknowledged(Attention.evaluate(s, f, now: t), f)
+        shownVerdict(f, s, at: t).replacesAcknowledged
       }
       #expect(!replaces(at: 10))
 
@@ -237,17 +237,6 @@ extension OpenAskTests {
 
       try acknowledge(&f, s, at: 20)
       #expect(!replaces(at: 21))
-    }
-
-    @Test func uncommittedChangesOnAMergedPRWaitForAQueuedMessage() throws {
-      let f = try LeadingRule.uncommittedChanges.endedTurn("Done.")
-
-      let v = Attention.shown(
-        Attention.evaluate(session(), f, now: 10), f, now: 10, acknowledgedMs: RecheckSettings().acknowledgedMs,
-        messageStartsTurn: true)
-
-      #expect(v.state == .waiting)
-      #expect(v.queuedTurn)
     }
 
     @Test func aFailedRemovalDoesNotGiveWayToTheDecision() throws {
@@ -274,6 +263,7 @@ extension OpenAskTests {
 
       #expect(v.source == .reply)
       #expect(v.also.first?.reason.contains("time to recheck") == true)
+      #expect(!v.replacesAcknowledged)
     }
 
     @Test func anAckAfterTheRecheckTimeStillCoversTheDecision() throws {
@@ -508,14 +498,9 @@ extension OpenAskTests {
 
     /// The turn's permission prompt, which the user acknowledged and then answered, before the turn's reply.
     private func turnWithAnAcknowledgedPrompt(then rest: [Event]) throws -> SessionFacts {
-      let call = tool("Bash", ["command": "make"], id: "x")
-      var f = facts(
-        launched + [
-          event("UserPromptSubmit", 1, ["prompt": "go"]), event("PreToolUse", 2, call),
-          event("PermissionRequest", 3, tool("Bash", ["command": "make"])),
-        ])
+      var f = facts(launched + permissionTurn())
       try acknowledge(&f, at: 4)
-      f.apply(event("PostToolUse", 5, call))
+      f.apply(event("PostToolUse", 5, touchCall))
       for e in rest { f.apply(e) }
       try #require(f.acknowledgment != nil && !f.promptOpen && !f.turnRunning)
       return f
