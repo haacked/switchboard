@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Sets each tracked file's modification time from the file's content.
+
+    bin/lib/content-mtimes
+
+A git checkout gives every file the time of the checkout. swift build compares
+a file's modification time with the one it recorded, so a restored .build
+folder then recompiles everything. This script derives each file's time from
+its git blob id. Equal content gets an equal time in every checkout, and
+different content gets a different time.
+
+It refuses to run when a tracked file differs from the index, because the blob
+id then does not describe the file's content. A build could otherwise keep the
+old object file of a changed source file.
+
+Run it at the root of the repository.
+"""
+
+import os
+import subprocess
+import sys
+
+# Every time lies in the 8.5 years before this one, 2020-01-01. swift build
+# also treats some inputs that are newer than the last build as changed.
+NEWEST = 1_577_836_800
+SECONDS = 1 << 28
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+
+
+def content_time(blob):
+    """Returns the time in nanoseconds for a blob id. It uses the id's first 23 hex digits."""
+    seconds = NEWEST - 1 - int(blob[:7], 16) % SECONDS
+    return seconds * 1_000_000_000 + int(blob[7:23], 16) % 1_000_000_000
+
+
+def main():
+    if git("diff", "--name-only"):
+        sys.exit("content-mtimes: a tracked file differs from the index, so its blob id does not describe it")
+    for entry in git("ls-files", "--stage", "-z").split(b"\0"):
+        if not entry:
+            continue
+        info, path = entry.split(b"\t", 1)
+        mode, blob, _ = info.decode().split()
+        if mode in ("100644", "100755", "120000"):
+            time = content_time(blob)
+            os.utime(path, ns=(time, time), follow_symlinks=False)
+
+
+main()
