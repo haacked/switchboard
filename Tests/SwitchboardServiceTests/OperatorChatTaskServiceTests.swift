@@ -648,7 +648,7 @@ extension Service {
         }
       }
       let shown = try #require(service.chatConversation)
-      // One second on, neither the idle limit nor the stale limit has passed, so only the user's request can clear.
+      // The idle and stale clears are off by default, so only the user's request can clear.
       let now = t0 + (seconds + 1) * 1000
       service.queue.sync { service.clearOperatorChatIfDue(now: now) }
 
