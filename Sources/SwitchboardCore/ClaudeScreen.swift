@@ -32,12 +32,13 @@ public enum ClaudeScreen {
   /// A trust dialog must name the card's folder and the card's repository, so
   /// that Trust never covers a repository that the card doesn't name. It is
   /// the dialog of no other kind of card, even when it holds a question's
-  /// mark.
+  /// mark. A trust dialog whose title scrolled off still shows its menu, so
+  /// a question card never claims a dialog with a trust menu item.
   public static func shows(_ card: Card, _ dialog: [String]) -> Bool {
     if let trust = trustDialog(dialog) { return card.kind == .trust && asksAbout(trust, card) }
     if card.kind == .trust { return false }
     guard card.kind == .permission else {
-      if dialog.contains(where: isDashedRule) { return false }
+      if dialog.contains(where: { isDashedRule($0) || isTrustItem($0) }) { return false }
       return card.marks.contains { mark in dialog.contains { $0.contains(mark) } }
     }
     if let call = FileCall(card) { return call.shows(dialog, cwd: card.cwd) }
@@ -143,13 +144,19 @@ public enum ClaudeScreen {
   /// The rows of a wrapped path don't show whether a space ended a row, and
   /// a later row can start with the words that follow a path. So a path
   /// counts only when it is one whole row, and a dialog with any other
-  /// folder has no folder.
+  /// folder has no folder. A path can end in a Unicode space, so only ASCII
+  /// spaces come off a row. The capture keeps the spaces that end a row,
+  /// which can be the path's own or padding, so a path row that ends in a
+  /// space is no path.
   public static func trustDialog(_ dialog: [String]) -> TrustDialog? {
-    let lines = dialog.map { $0.trimmingCharacters(in: .whitespaces) }
+    let lines = dialog.map { $0.trimmingCharacters(in: asciiSpace) }
     guard lines.count > 2, isRule(lines[0]), let (title, below) = trustTitle(lines) else { return nil }
     // A wrapped path's later row can start with the same words as the text below the folder, so the last row that
     // starts with them ends the folder's rows.
     guard let phrase = trustTitles[title], let body = below.lastIndex(where: { $0.hasPrefix(phrase) }) else {
+      return .unread
+    }
+    guard !below[..<body].indices.contains(where: { !lines[$0].isEmpty && dialog[$0].hasSuffix(" ") }) else {
       return .unread
     }
     let rows = below[..<body].filter { !$0.isEmpty }
@@ -161,9 +168,11 @@ public enum ClaudeScreen {
       return TrustDialog(folder: repositoryDialog(rows).folder, repository: .unnamed)
     default:
       guard rows.count == 1, rows[0].hasPrefix("/") else { return .unread }
-      return TrustDialog(folder: rows[0], repository: laterRepository(lines[body...]))
+      return TrustDialog(folder: rows[0], repository: laterRepository(lines[body...], untrimmed: dialog))
     }
   }
+
+  private static let asciiSpace = CharacterSet(charactersIn: " ")
 
   /// Each trust title, and the words that start the text below the folder. A
   /// short pane drops the blank rows, so only those words end the folder.
@@ -208,24 +217,33 @@ public enum ClaudeScreen {
   /// that starts with "Saying yes". A short pane draws no blank row above the
   /// label, and a narrow pane wraps it, so the label only has to end the
   /// text above the path. Text that mentions a repository in any other form
-  /// makes it `unnamed`, as a wrapped path does.
-  private static func laterRepository(_ lines: ArraySlice<String>) -> TrustDialog.Repository {
+  /// makes it `unnamed`, as a wrapped path does, and so does a path row that
+  /// ends in a space. `untrimmed` holds the dialog's rows at the same indices.
+  private static func laterRepository(_ lines: ArraySlice<String>, untrimmed: [String]) -> TrustDialog.Repository {
     let named = lines.indices.first { row in
       lines[row].hasPrefix("/") && squeezed(lines[..<row].joined()).hasSuffix("Thisfolderispartoftherepositoryat:")
         && lines[(row + 1)...].first?.hasPrefix("Saying yes") == true
     }
-    if let named { return .named(lines[named]) }
+    if let named { return untrimmed[named].hasSuffix(" ") ? .unnamed : .named(lines[named]) }
     return lines.contains { $0.lowercased().contains("repository") } ? .unnamed : .none
   }
 
   /// Whether a menu item is the trust dialog's Yes. The item doesn't show
   /// what Yes trusts, because a narrow pane shortens it. `shows` checks that.
   public static func isTrustYes(_ item: String) -> Bool {
-    ["folder", "folder and its repository", "repository"].contains { isItem(item, "Yes, I trust this \($0)") }
+    ["folder", "folder and its repository", "repository", "repository and my home folder"]
+      .contains { isItem(item, "Yes, I trust this \($0)") }
   }
 
   /// Whether a menu item is the trust dialog's No, which exits claude.
   public static func isTrustNo(_ item: String) -> Bool { isItem(item, "No, exit") }
+
+  /// Whether a dialog's row is one of the trust dialog's menu items, with or without the highlight.
+  private static func isTrustItem(_ row: String) -> Bool {
+    let item = row.replacingOccurrences(of: "^ *(❯ )?", with: "", options: .regularExpression)
+      .trimmingCharacters(in: .whitespaces)
+    return isTrustYes(item) || isTrustNo(item)
+  }
 
   /// Whether a menu item is a permission dialog's plain Yes.
   public static func isYes(_ item: String) -> Bool { isItem(item, "Yes") }

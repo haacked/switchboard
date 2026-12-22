@@ -53,7 +53,9 @@ extension Service {
         var data: [String: JSON] = ["folder": .string(trust.folder ?? cwd)]
         data["repository"] = trust.repository.recorded.map(JSON.string)
         data["prompt"] = f.lastLaunchPrompt.map(JSON.string)
-        data["sent"] = entries[s.id]?.launchSent.map { .number(Double($0)) }
+        // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
+        let kept = f.trustLaunch == s.launch ? f.trustCard?.input["sent"] : nil
+        data["sent"] = entries[s.id]?.launchSent.map { .number(Double($0)) } ?? kept
         data["launch"] = s.launch.map { .number(Double($0)) }
         record(s.id, "trust_dialog", .object(data))
       }

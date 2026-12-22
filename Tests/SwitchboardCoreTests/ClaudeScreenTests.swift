@@ -1252,6 +1252,7 @@ private let capturedRepo = "\(capturedScratch)/cap/repo"
 private let trustFolderLabel = "Yes, I trust this folder"
 private let trustBothLabel = "Yes, I trust this folder and its repository"
 private let trustRepositoryLabel = "Yes, I trust this repository"
+private let trustHomeLabel = "Yes, I trust this repository and my home folder"
 
 /// A captured trust dialog, what it names, and its Yes item.
 struct TrustScreen: Sendable {
@@ -1362,6 +1363,64 @@ private let homeRepositories: [UnnamedRepository] = [
 
 private let unnamedRepositories =
   unreadPaths + rewordedParagraphs + mentionsOnlyInYes + unreadRepositoryRows + homeRepositories
+
+/// One row of a captured trust dialog that holds a whole path, and what the dialog names.
+struct PathRow: Sendable {
+  enum Names: Sendable { case folder, repository, both }
+
+  var fixture: String
+  var line: String
+  var folder: String
+  var repository: String?
+  var names: Names
+  /// Whether the row is the repository of 2.1.351's later paragraph, which leaves the folder readable.
+  var later = false
+
+  /// The dialog with `end` drawn after the row's path.
+  func dialog(_ end: String) throws -> [String] { try redrawnDialog(fixture, line, [line + end]) }
+
+  /// The folder and the repository when the row's path ends in `end`.
+  func named(_ end: String) -> (folder: String, repository: String?) {
+    (names == .repository ? folder : folder + end, names == .folder ? repository : repository.map { $0 + end })
+  }
+}
+
+private let pathRows: [PathRow] = [
+  PathRow(fixture: "trust-open", line: capturedTrustLine, folder: capturedTrustFolder, names: .folder),
+  PathRow(fixture: "trust-351-plain", line: " \(capturedPlain)", folder: capturedPlain, names: .folder),
+  PathRow(fixture: "trust-355-plain", line: " \(capturedPlain)", folder: capturedPlain, names: .folder),
+  PathRow(
+    fixture: "trust-351-worktree", line: " \(capturedWorktree)", folder: capturedWorktree, repository: capturedRepo,
+    names: .folder),
+  PathRow(
+    fixture: "trust-351-worktree", line: " \(capturedRepo)", folder: capturedWorktree, repository: capturedRepo,
+    names: .repository, later: true),
+  PathRow(
+    fixture: "trust-355-worktree", line: " \(capturedRepo)", folder: capturedWorktree, repository: capturedRepo,
+    names: .repository),
+  PathRow(
+    fixture: "trust-355-worktree", line: " Opened from \(capturedWorktree)", folder: capturedWorktree,
+    repository: capturedRepo, names: .folder),
+  PathRow(
+    fixture: "trust-355-subfolder", line: " \(capturedRepo)", folder: capturedRepo, repository: capturedRepo,
+    names: .both),
+]
+
+/// A way to cut a trust dialog's top rows off, as a short pane does.
+enum TrustCut: CaseIterable, Sendable {
+  case rule, title, aboveTheMenu, aboveYes
+
+  func rows(_ dialog: [String]) throws -> [String] {
+    let start: Int? =
+      switch self {
+      case .rule: 1
+      case .title: 2
+      case .aboveTheMenu: dialog.firstIndex { $0.contains("No, exit") }
+      case .aboveYes: dialog.firstIndex { $0.contains("Yes, I trust") }
+      }
+    return Array(dialog.dropFirst(try #require(start)))
+  }
+}
 
 /// A captured dialog without its blank rows, as claude draws it in a short pane.
 private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) throws -> [String] {
@@ -1609,6 +1668,75 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     #expect(!ClaudeScreen.shows(questionCard("Which fruit?", header: "No, exit"), try screen.dialog()))
   }
 
+  /// A trust dialog whose top rows scrolled off still takes keys, so no question card may claim it. The card's
+  /// question is in every footer, and its header is the No item.
+  @Test(arguments: trustScreens.map(\.fixture) + [olderTrustScreen.fixture], TrustCut.allCases)
+  func aTrustDialogWithItsTopCutOffShowsNoQuestionCard(_ fixture: String, _ cut: TrustCut) throws {
+    let card = questionCard("to confirm", header: "No, exit")
+    let yes = try #require((trustScreens + [olderTrustScreen]).first { $0.fixture == fixture }?.yes)
+    let onYes = try redrawnDialog(fixture, [(" ❯ No, exit", ["   No, exit"]), ("   \(yes)", [" ❯ \(yes)"])])
+
+    for lines in [try cut.rows(try dialog(fixture)), try cut.rows(onYes)] {
+      try #require(ClaudeScreen.trustDialog(lines) == nil)
+      try #require(lines.contains { $0.contains("to confirm") })
+      #expect(!ClaudeScreen.shows(card, lines))
+      #expect(!ClaudeScreen.mayShow(card, lines))
+      #expect(throws: APIError.self) { try ClaudeScreen.typingDialog(card, screen: lines.joined(separator: "\n")) }
+    }
+  }
+
+  /// sbd can't tell such a question's dialog from a trust dialog without its title, so the terminal answers it.
+  @Test(arguments: ["No, exit", trustFolderLabel, trustBothLabel, trustRepositoryLabel, trustHomeLabel])
+  func aQuestionDialogWithATrustMenuItemShowsNoCard(_ label: String) throws {
+    let lines = try redrawnDialog("355-question", "    2. Pear", ["    2. \(label)"])
+
+    #expect(!ClaudeScreen.shows(questionCard("Which fruit?", header: "Fruit"), lines))
+  }
+
+  /// Control: a question's own dialog shows its card when an option only holds a trust item's words.
+  @Test(arguments: ["No, exit the loop", "Yes, I trust this folder now", "Say No, exit"])
+  func aQuestionDialogWithAnotherOptionStillShowsItsCard(_ label: String) throws {
+    let lines = try redrawnDialog("355-question", "    2. Pear", ["    2. \(label)"])
+
+    #expect(ClaudeScreen.shows(questionCard("Which fruit?", header: "Fruit"), lines))
+  }
+
+  /// A folder's name can end in a Unicode space, and another folder can have the name without it.
+  @Test(arguments: pathRows, ["\u{A0}", "\u{3000}", "\u{2009}", "\t", "\u{A0} \u{A0}"])
+  func aPathKeepsTheUnicodeSpaceThatEndsItsRow(_ row: PathRow, _ end: String) throws {
+    let lines = try row.dialog(end)
+    let named = row.named(end)
+
+    let repository = named.repository.map(TrustDialog.Repository.named) ?? TrustDialog.Repository.none
+
+    #expect(ClaudeScreen.trustDialog(lines) == TrustDialog(folder: named.folder, repository: repository))
+    #expect(ClaudeScreen.shows(trustCard(named.folder, repository: named.repository), lines))
+    #expect(!ClaudeScreen.shows(trustCard(row.folder, repository: row.repository), lines))
+  }
+
+  /// The capture keeps a row's trailing spaces, which the path or padding can hold, so sbd reads no such path.
+  @Test(arguments: pathRows, [" ", "   ", "\u{A0} "])
+  func aPathRowThatEndsInASpaceIsUnread(_ row: PathRow, _ end: String) throws {
+    let lines = try row.dialog(end)
+    let unread = row.later ? TrustDialog(folder: row.folder, repository: .unnamed) : unreadTrust
+
+    #expect(ClaudeScreen.trustDialog(lines) == unread)
+    for card in [
+      trustCard(row.folder, repository: row.repository),
+      trustCard(row.named(end).folder, repository: row.named(end).repository),
+    ] {
+      #expect(!ClaudeScreen.shows(card, lines))
+    }
+  }
+
+  /// Control: spaces that end a row without a path, or that pad a blank row, leave the paths readable.
+  @Test(arguments: trustScreens.filter { !$0.wrapped } + [olderTrustScreen])
+  func spacesThatEndTheOtherRowsLeaveThePathsReadable(_ screen: TrustScreen) throws {
+    let lines = try dialog(screen.fixture).map { $0.hasPrefix(" /") || $0.hasPrefix(" Opened") ? $0 : $0 + "   " }
+
+    #expect(ClaudeScreen.trustDialog(lines) == screen.dialog)
+  }
+
   /// A Linux filesystem keeps two spellings of one character as two folders.
   @Test(arguments: [
     ("caf\u{E9}", "caf\u{E9}", true), ("cafe\u{301}", "cafe\u{301}", true), ("caf\u{E9}", "cafe\u{301}", false),
@@ -1632,7 +1760,7 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     ("Yes, I trust this folder and its parents", false, false), ("Yes, I trust this", false, false),
     ("No", false, false), ("2. No", false, false), ("No, exit now", false, false), ("No, exit.", false, false),
     ("❯ Yes, I trust this folder", false, false), (trustBothLabel, true, false), ("2. \(trustBothLabel)", true, false),
-    (trustRepositoryLabel, true, false), ("2. \(trustRepositoryLabel)", true, false),
+    (trustHomeLabel, true, false), (trustRepositoryLabel, true, false), ("2. \(trustRepositoryLabel)", true, false),
     ("Yes, I trust this folder and its repositories", false, false), ("\(trustBothLabel) forever", false, false),
     ("\(trustRepositoryLabel) and its parents", false, false), ("Yes, I trust this repo", false, false),
   ])
@@ -1642,7 +1770,7 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
   }
 
   /// A permission card's typed Yes must not pick the trust dialog's Yes.
-  @Test(arguments: [trustFolderLabel, trustBothLabel, trustRepositoryLabel])
+  @Test(arguments: [trustFolderLabel, trustBothLabel, trustRepositoryLabel, trustHomeLabel])
   func theTrustDialogsYesIsNotAPermissionsYes(_ label: String) {
     #expect(!ClaudeScreen.isYes(label))
   }

@@ -579,6 +579,34 @@ private func canonicalJSON(_ value: Any) throws -> String {
     try sbd.waitFor(s.id, "the launch prompt's reply") { $0.lastReply == "Done: hello" }
   }
 
+  /// sbd keeps the id of the launch prompt's `sent` event in memory, which a restart forgets. The card that
+  /// replaces the first one keeps the id that the first one holds.
+  @Test func aCardReplacedAfterARestartOfSbdKeepsTheLaunchPromptsSentEvent() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "~/dev/repo")
+    let s = try decode(SessionSummary.self, sbd.sb("new", "--json", sbd.work))
+    try waitForTrustCard(sbd, s.id)
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "the stop") { $0.claudePid == nil && $0.cards.isEmpty }
+    try #require(try sbd.sb("send", s.id, "hello").contains("resumed"))
+    let first = try #require(
+      try sbd.waitFor(s.id, "the resume's trust card") { $0.cards.contains { $0.input["sent"] != nil } }.cards.first)
+    try #require(first.trustNeedsTerminal)
+    let sent = try #require(try events(sbd, s.id, "sent").last?.id)
+    try #require(first.input["sent"]?.int.map(Int64.init) == sent)
+
+    sbd.stopSbd()
+    try sbd.startSbd()
+    try showRepository(sbd, "/Users/me/dev/repo")
+    try sbd.press(s.id, "Up")
+
+    let after = try sbd.waitFor(s.id, "the card that names the repository") {
+      $0.cards.map(\.trustRepository) == [.named("/Users/me/dev/repo")]
+    }
+    #expect(after.cards.first?.input["prompt"] == "hello")
+    #expect(after.cards.first?.input["sent"] == first.input["sent"])
+  }
+
   /// Exit has the same guard: a dialog for another folder takes no keys.
   @Test func denyRefusesWhenTheDialogShowsAnotherFolder() throws {
     let sbd = try instance()
