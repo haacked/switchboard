@@ -428,10 +428,13 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     let s = try idle(sbd)
     let mark = try sbd.lastEventId(s.id)
     try drop(sbd, s, after: mark)
+    // sbd recorded the hooks of the session's start as they arrived, and their lines are still in the spool.
+    try Data().write(to: URL(fileURLWithPath: sbd.boxSpool))
     let (stranger, behind) = ("stranger-\(UUID().uuidString)", "behind-\(UUID().uuidString)")
     try sbd.spoolProbe(stranger, session: "zzzzzz")
     let moved = try #require(sbd.boxSpoolProbes(stranger).first)
     try sbd.spoolProbe(behind, session: s.id)
+    try #require(sbd.boxSpoolLines().first == moved, "the unknown session's line is not the first line of the spool")
 
     try reconnect(sbd, s, after: mark)
     _ = try sbd.settledEvents()
@@ -447,6 +450,7 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
     #expect(log.contains("moving 1 spool lines to"))
     #expect(log.contains(#""zzzzzz" (1)"#))
+    #expect(log.contains("moved the 1 spool lines to"))
   }
 
   /// The link drops before the cut's answer reaches sbd. The next read of the spool can lack the moved lines, so the

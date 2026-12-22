@@ -124,7 +124,7 @@ extension Service {
     guard cut.length > 0 else { return }
     let digest = SHA256.hash(data: data.prefix(cut.length)).map { String(format: "%02x", $0) }.joined()
     let drop = BoxShim.drop(cut, digest: digest)
-    // sbd logs this before the cut, because after a cut with no answer the next read of the spool can lack the lines.
+    // sbd names the lines before the cut, because after a cut with no answer the next read of the spool can lack them.
     if !cut.setAside.isEmpty {
       logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder, folder: facts.folder))
     }
@@ -138,8 +138,12 @@ extension Service {
     guard r.status == 0 else {
       logLine(
         "host \(host): the shim refused to cut \(cut.length) bytes from the spool, so the spool is as it was: "
-          + cappedScalars(r.problem, max: 200).debugDescription)
+          + Service.logQuoted(r.problem, max: 200))
       return
+    }
+    if !cut.setAside.isEmpty {
+      logLine(
+        "host \(key.folder): moved the \(cut.setAside.count) spool lines to \(facts.folder)/\(BoxShim.unknownSpool)")
     }
     queue.sync { setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut.length }) }
   }
@@ -223,10 +227,19 @@ extension Service {
   /// chooses the names, so the text escapes them, shortens them, and lists only the first few.
   static func setAsideNote(_ lines: [SpoolLine], host: String, folder: String) -> String {
     let counts = Dictionary(grouping: lines, by: \.session).mapValues(\.count).sorted { $0.key < $1.key }
-    var names = counts.prefix(5).map { "\(cappedScalars($0.key, max: 40).debugDescription) (\($0.value))" }
+    var names = counts.prefix(5).map { "\(logQuoted($0.key, max: 40)) (\($0.value))" }
     if counts.count > names.count { names.append("\(counts.count - names.count) more") }
     return "host \(host): moving \(lines.count) spool lines to \(folder)/\(BoxShim.unknownSpool), because sbd holds "
       + "no session of their ids: \(names.joined(separator: ", "))"
+  }
+
+  /// The text for one line of the log, in quotes and cut to `max` scalars. A host chooses the text, so every scalar
+  /// that is not printable ASCII is escaped. `String.debugDescription` leaves U+0085, U+2028, and U+2029 as they are,
+  /// and each of them ends a line.
+  static func logQuoted(_ text: String, max: Int) -> String {
+    // `escaped` also puts a backslash before an apostrophe, which Python's errors put around each path.
+    let scalars = cappedScalars(text, max: max).unicodeScalars.map { $0 == "'" ? "'" : $0.escaped(asASCII: true) }
+    return "\"" + scalars.joined() + "\""
   }
 
   // MARK: claude agents

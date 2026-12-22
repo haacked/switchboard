@@ -143,16 +143,27 @@ enum BoxShim {
         return numbers if all(a < b for a, b in zip(numbers, numbers[1:])) else None
 
 
+    def undo_append(fd, size):
+        """Cuts the file back to the size, and never extends a file that someone emptied."""
+        if os.fstat(fd).st_size > size:
+            os.ftruncate(fd, size)
+
+
     def set_aside(home, lines):
-        """Appends the lines to spool-unknown.jsonl and syncs it. It raises, and appends nothing, when it can't."""
-        flags = os.O_CREAT | os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
-        fd = os.open(os.path.join(home, "\#(unknownSpool)"), flags, 0o600)
+        """Appends the lines to spool-unknown.jsonl, and syncs the file and its folder.
+
+        It returns the open file and the size that the file had before. It raises, and appends nothing, when it
+        can't, or when the name does not lead to a file that holds the lines.
+        """
+        path = os.path.join(home, "\#(unknownSpool)")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 raise OSError("spool-unknown.jsonl is not a file")
             # A run that was killed can leave a part of a line at the end.
             torn = info.st_size > 0 and os.pread(fd, 1, info.st_size - 1) != b"\n"
+            size = info.st_size + torn + sum(len(line) + 1 for line in lines)
             try:
                 # Joining the lines first would hold a second copy of up to 64 MB.
                 with os.fdopen(fd, "ab", closefd=False) as out:
@@ -160,11 +171,23 @@ enum BoxShim {
                         out.write(b"\n")
                     out.writelines(line + b"\n" for line in lines)
                 os.fsync(fd)
+                # The sync of a file does not cover its name, which a new file has only in the folder.
+                folder = os.open(home, os.O_RDONLY)
+                try:
+                    os.fsync(folder)
+                finally:
+                    os.close(folder)
+                # Someone can delete, replace, or empty the file after the open, and the lines are then gone.
+                now = os.lstat(path)
+                if not os.path.samestat(now, info) or now.st_size < size:
+                    raise OSError("spool-unknown.jsonl changed during the append")
             except BaseException:
-                os.ftruncate(fd, info.st_size)
+                undo_append(fd, info.st_size)
                 raise
-        finally:
+        except BaseException:
             os.close(fd)
+            raise
+        return fd, info.st_size
 
 
     def write_rest(source, rest):
@@ -194,8 +217,10 @@ enum BoxShim {
         the file starts with <count> bytes whose SHA-256 is <digest> and those bytes are whole spool lines. The
         file is replaced in one rename, so a drop that ends early leaves the file from before or the file without
         the bytes. A third argument is the count of lines to set aside, whose zero-based numbers stdin holds as a
-        JSON array. Those lines are in spool-unknown.jsonl before the rename, so a drop that ends early can leave
-        them in both files.
+        JSON array. Those lines are in spool-unknown.jsonl, which is synced with its folder, before the rename. A
+        drop that fails removes the file that it staged for the rename, and takes the lines out of
+        spool-unknown.jsonl again unless the rename replaced the spool. A drop that is killed can leave them in both
+        files, and can leave the staged file.
         """
         if len(arguments) not in (2, 3):
             return False
@@ -234,11 +259,27 @@ enum BoxShim {
                 aside = [lines[number] for number in numbers]
                 del lines
                 rest = path + ".drop"
-                write_rest(source, rest)
-            if aside:
-                set_aside(home, aside)
-            # A hook opens the spool by its name after it takes the lock, so the next hook appends to this file.
-            os.replace(rest, path)
+                try:
+                    write_rest(source, rest)
+                    unknown = set_aside(home, aside) if aside else None
+                    try:
+                        # A hook opens the spool by its name after it takes the lock, so the next hook appends to
+                        # this file.
+                        os.replace(rest, path)
+                    except OSError:
+                        # The lines are still in the spool only when the spool is still the file that was read.
+                        if unknown and os.path.samestat(os.lstat(path), os.fstat(source.fileno())):
+                            undo_append(*unknown)
+                        raise
+                    finally:
+                        if unknown:
+                            os.close(unknown[0])
+                except BaseException:
+                    try:
+                        os.unlink(rest)
+                    except OSError:
+                        pass
+                    raise
             return True
         finally:
             os.close(lock)

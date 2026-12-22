@@ -52,7 +52,7 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let r = try b.drop(all)
 
       #expect(r.status == 0, "\(r.stderr)")
-      #expect(b.spool == Data())
+      #expect(FileManager.default.contents(atPath: b.spoolPath) == Data(), "the spool is not an empty file")
     }
   }
 

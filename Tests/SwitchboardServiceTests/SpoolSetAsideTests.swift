@@ -149,7 +149,7 @@ private let badLists = [
       let r = try b.drop(covered, setAside: [0, 1])
 
       #expect(r.status == 0, "\(r.stderr)")
-      #expect(b.spool == Data())
+      #expect(FileManager.default.contents(atPath: b.spoolPath) == Data(), "the spool is not an empty file")
       #expect(b.aside == covered)
     }
   }
@@ -276,6 +276,24 @@ private let badLists = [
       #expect(r.status == 0, "\(r.stderr)")
       #expect(b.spool == behind)
       #expect(b.aside == old + Data("\n".utf8) + covered)
+    }
+  }
+
+  /// A hard link is a second name of the same file, so the lines show under both names.
+  @Test(.timeLimit(.minutes(1)))
+  func aSetAsideFileWithASecondNameTakesTheMovedLines() throws {
+    try withDropBench { b in
+      let second = "\(b.home)/backup.jsonl"
+      try b.write(covered + behind, to: b.spoolPath)
+      try b.write(spoolLine(90), to: b.asidePath)
+      try FileManager.default.linkItem(atPath: b.asidePath, toPath: second)
+
+      let r = try b.drop(covered, setAside: [1])
+
+      #expect(r.status == 0, "\(r.stderr)")
+      #expect(b.spool == behind)
+      #expect(b.aside == spoolLine(90) + spoolLine(1, session: "gone"))
+      #expect(FileManager.default.contents(atPath: second) == b.aside)
     }
   }
 
@@ -412,6 +430,7 @@ private let badLists = [
       expectRefused(r)
       #expect(b.spool == covered + behind)
       #expect(b.aside == spoolLine(90))
+      #expect(b.type(b.stagedPath) == nil, "the drop left the file that it staged")
     }
   }
 
@@ -434,6 +453,7 @@ private let badLists = [
       #expect(r.stderr.contains("OSError"), "the append did not fail: \(r.stderr)")
       #expect(b.spool == joined(lines) + behind)
       #expect(b.aside == old)
+      #expect(b.type(b.stagedPath) == nil, "the drop left the file that it staged")
     }
   }
 
@@ -487,7 +507,8 @@ private let badLists = [
     try expectNoLossAfterAKill { _, _, _ in usleep(UInt32(milliseconds) * 1_000) }
   }
 
-  /// The kill arrives while the shim appends to the set-aside file, or between the append and the rename.
+  /// The kill arrives a few ms after the set-aside file starts to grow. The shim may have finished by then.
+  /// `SpoolDropStepTests.aKillAtAStepLosesNoNumberedLine` stops it at each exact step.
   @Test(.timeLimit(.minutes(3)), arguments: [0, 1, 3, 10])
   func aKillAfterTheSetAsideFileGrowsLosesNoNumberedLine(milliseconds: Int) throws {
     try expectNoLossAfterAKill { b, drop, oldSize in

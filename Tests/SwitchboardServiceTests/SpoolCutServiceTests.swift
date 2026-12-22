@@ -26,6 +26,14 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
     Event(session: session, t: 1_000, kind: "Notification", data: [:]), hostEvent: id, host: host)
 }
 
+/// Text that a host can put in a session name or on the shim's stderr: each character that ends a line, the two that
+/// a quoted text escapes, and names that are long in scalars and in bytes.
+private let hostTexts = [
+  "a\nb", "a\rb", "a\r\nb", "a\u{b}b", "a\u{c}b", "a\u{85}b", "a\u{2028}b", "a\u{2029}b", "a\"b", "a\\b",
+  "a" + String(repeating: "\u{301}", count: 5_000), String(repeating: "x", count: 5_000),
+  String(repeating: "\u{10FFFF}", count: 5_000),
+]
+
 /// The cut that sbd asks a host to make in its spool. sbd removes a line only when its store holds the line's id
 /// for that host and that session, or lists the line's session as one that it removed from that host. It sets
 /// aside a line of a session that it neither holds nor removed from that host. sbd holds `s1` in each test.
@@ -151,6 +159,33 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
     #expect(note.contains("48 more"))
     #expect(!note.contains("\n"))
     #expect(note.utf8.count < 1_000)
+  }
+
+  /// Each text is the only session name of a note, so the note renders it, and the whole of the shim's stderr in the
+  /// entry for a refused cut.
+  @Test(arguments: hostTexts.indices)
+  func aLogEntryThatQuotesTextFromAHostStaysOnOneShortLine(text: Int) {
+    let text = hostTexts[text]
+
+    let note = Service.setAsideNote(Spool.parse(line(1, session: text)).lines, host: "mini", folder: "/h/.sb")
+    let quoted = Service.logQuoted(text, max: 200)
+
+    #expect(note.contains("moving 1 spool lines to /h/.sb/spool-unknown.jsonl"))
+    #expect(note.hasSuffix(#"" (1)"#))
+    for entry in [note, quoted] {
+      let scalars = entry.unicodeScalars.map(\.value)
+      let endsALine = entry.contains { $0.isNewline }
+      #expect(!endsALine, "\(scalars)")
+      #expect(scalars.allSatisfy { $0 >= 0x20 && $0 < 0x7f })
+    }
+    #expect(note.utf8.count < 700)
+    #expect(quoted.utf8.count < 2_500)
+  }
+
+  @Test func aQuotedLogEntryEscapesOnlyWhatItMust() {
+    #expect(Service.logQuoted(#"No such file: '/h/a "b"\c'"#, max: 200) == #""No such file: '/h/a \"b\"\\c'""#)
+    #expect(Service.logQuoted("café", max: 200) == #""caf\u{00E9}""#)
+    #expect(Service.logQuoted("abcdef", max: 4) == #""abc\u{2026}""#)
   }
 
   /// The store lists the id as removed, and sbd holds a session of that id. The line's event may still be one
