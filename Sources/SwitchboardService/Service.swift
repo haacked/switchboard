@@ -136,6 +136,9 @@ public final class Service {
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
+    var accountDialogs = AccountDialogWatch()
+    /// sbd keeps it in memory only, so a restart reads each moved session's pane again.
+    var accountDialogPassed = AccountDialogPassed()
   }
 
   /// A message on its way to claude.
@@ -169,8 +172,11 @@ public final class Service {
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
   /// resume, a reclaimed session's wait for the restore, and a start that the live cap queued waits for its slot.
+  /// A claude that exited at the account dialog waits for a new message.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000,
+      !e.facts.exitedAtAccountDialog
+    else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -1997,11 +2003,11 @@ public final class Service {
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It ends an open trust card and reads the pane for a Code Mode refusal, as the tick does.
+  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
-    if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
@@ -2186,9 +2192,10 @@ public final class Service {
   /// message is on its way. A claude that shows a dialog at startup, such as
   /// the workspace trust dialog, has not reported SessionStart. A paused session takes no paste.
   /// A session that `awaitsFirstThread` counts from the launch once the tick marks it running.
+  /// A session takes no paste while `accountDialogHoldsPaste` holds it.
   func readyForPaste(_ id: String, now: Int64) -> Bool {
     guard let e = entries[id], Pause.blocker(e.session) == nil, e.facts.live, !e.facts.turnRunning,
-      e.facts.openPermission == nil, e.facts.openQuestion == nil
+      e.facts.openPermission == nil, e.facts.openQuestion == nil, !accountDialogHoldsPaste(e)
     else {
       return false
     }
@@ -2465,10 +2472,14 @@ public final class Service {
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
+    let followsMove = entries[id]?.facts.launchFollowsMove == true
     pasteQueue.async { [self] in
       waitAtGate("hold-paste")
       guard let site, let terminals,
-        !readsPromptBox || (try? site.screen(name, colors: true)).map(ClaudeScreen.promptIsEmpty) == true
+        !readsPromptBox
+          || (try? site.screen(name, colors: true)).map({
+            ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove)
+          }) == true
       else {
         queue.async { [self] in
           if entries[id]?.heldText != text {
@@ -2524,7 +2535,11 @@ public final class Service {
     entries[id]?.heldText = nil
     // The removal job can take the session after `deliverPending` let the paste start.
     // A pause that came after the paste was queued keeps the message for the resume.
-    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil {
+    // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
+    // dialog.
+    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil
+      || entries[id].map(accountDialogHoldsPaste) == true
+    {
       requeue(id, message)
       return false
     }
@@ -3556,6 +3571,7 @@ public final class Service {
     endIdleTurns()
     closeGoneDialogs()
     noteTrustDialogs()
+    noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()
   }
@@ -3599,8 +3615,8 @@ public final class Service {
       }
     case .stopped:
       entries[id]?.unreportedSince = nil
-      // Exit typed in the terminal, a stop, or a crash ends claude at the trust dialog.
-      if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+      // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
+      if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
       // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
       // Without the event, the session reads Working until `launchPromptWindowMs` passes.
       if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }

@@ -16,6 +16,22 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case mcp
     /// A script schedule that a session proposed, which waits for the user to allow or deny it.
     case script
+    /// Claude Code's dialog that asks which account continues a session that started under another, which shows
+    /// as claude resumes it.
+    case account
+
+    /// Whether the card is for a dialog that Claude Code shows as it starts, before it reads any prompt. sbd
+    /// answers it by typing into the terminal, and a stop or an exit at the dialog ends the card.
+    public var isStartupDialog: Bool { closedEvent != nil }
+
+    /// The event that ends a startup dialog's card when claude exits at the dialog, or nil for another kind.
+    public var closedEvent: String? {
+      switch self {
+      case .trust: "trust_closed"
+      case .account: "account_closed"
+      case .permission, .question, .send, .mcp, .script: nil
+      }
+    }
   }
 
   /// The id of the PermissionRequest event that opened the card.
@@ -60,6 +76,9 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// The payload key that marks a PermissionRequest that sbd handed back to the agent at once, as to Codex's
   /// reviewer in auto mode. Such a request opens no card and no prompt.
   public static let releasedKey = "sb_released"
+
+  /// The key in an account card's input that marks a message sent after claude's session ended at the dialog.
+  static let sentWhileExitingKey = "sentWhileExiting"
 
   /// The message that a deferred question's hook answers with.
   public static let deferMessage =
@@ -177,10 +196,10 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// Whether the card stays when its turn ends or its hook goes away: a
   /// deferred question, a group message, an MCP server request, or a script proposal, which only
   /// a decision closes. A trust card stays until claude starts or the trust
-  /// is answered.
+  /// is answered. An account card stays until its dialog leaves.
   public var outlivesTurn: Bool {
     switch kind {
-    case .send, .trust, .mcp, .script: true
+    case .send, .trust, .mcp, .script, .account: true
     case .permission, .question: deferred
     }
   }
@@ -194,6 +213,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .trust: "trust the folder \((summary as NSString).abbreviatingWithTildeInPath)"
     case .mcp: summary
     case .script: "approve a script: \(summary)"
+    case .account: "choose which account continues the session"
     }
   }
 
@@ -206,7 +226,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .permission:
       FileCall(self) != nil
         || tool == "Bash" && input["command"]?.string?.contains(where: { !$0.isWhitespace }) == true
-    case .send, .trust, .mcp, .script: false
+    case .send, .trust, .mcp, .script, .account: false
     }
   }
 
@@ -419,6 +439,9 @@ extension SessionFacts {
   /// The open card for Claude Code's trust dialog.
   public var trustCard: Card? { cards.first { $0.kind == .trust } }
 
+  /// The open card for a dialog that Claude Code shows as it starts, as `Card.Kind.isStartupDialog` decides.
+  public var startupDialogCard: Card? { cards.first { $0.kind.isStartupDialog } }
+
   /// Whether the session waits on a prompt that only the user can answer, as `Triage.hasBlockingPrompt` decides.
   public var hasBlockingPrompt: Bool {
     Triage.hasBlockingPrompt(cards: cards, openPrompt: openPermission != nil || openQuestion != nil)
@@ -478,15 +501,42 @@ extension SessionFacts {
       trustLaunch = d["launch"]?.int.map(Int64.init)
       if trustCard?.trustNeedsTerminal == true { cards.removeAll { $0.kind == .trust } }
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
+    case "account_dialog":
+      // sbd records the open card's dialog again when a resized pane draws another menu.
+      if let open = cards.firstIndex(where: { $0.kind == .account }) {
+        var input = cards[open].input.object ?? [:]
+        input["items"] = d["items"]
+        cards[open].input = .object(input)
+      } else {
+        cards.append(Card(accountDialog: event))
+      }
+    case "sent" where d["resends"] == nil:
+      // The exit holds back a launch for the messages that waited at the dialog, not for a later one.
+      exitedAtAccountDialog = false
+      // Exit in the terminal ends claude's session before the tick closes the card. A message that arrives
+      // between the two did not wait at the dialog.
+      if !live, let open = cards.firstIndex(where: { $0.kind == .account }) {
+        var input = cards[open].input.object ?? [:]
+        input[Card.sentWhileExitingKey] = true
+        cards[open].input = .object(input)
+      }
+    case "account_closed":
+      // A dialog that left the screen after an answer in the terminal moved no message to the queue.
+      if d["left"]?.bool != true {
+        exitedAtAccountDialog = card.map { cards[$0].input[Card.sentWhileExitingKey]?.bool != true } ?? true
+        promptOnItsWaySince = nil
+      }
+      if let card { cards.remove(at: card) }
     case "SessionStart":
+      // The account dialog shows after SessionStart, so its card stays.
       cards.removeAll { $0.kind == .trust }
     case "PostToolUse" where !event.fromSubagent, "PostToolUseFailure" where !event.fromSubagent:
       cards.removeAll { !$0.outlivesTurn && $0.isCall(tool, d["tool_input"]) }
     case "answered":
       guard let card else { return }
       let answered = cards.remove(at: card)
-      // A trust card's deny is Exit, which `trust_closed` records.
-      if answered.kind == .trust { return }
+      // A startup dialog's deny is Exit, which `trust_closed` or `account_closed` records.
+      if answered.kind.isStartupDialog { return }
       closePrompt(answered)
       // Claude Code sends no hook after the Escape that sbd typed.
       if d["interrupted"]?.bool == true {
@@ -523,8 +573,11 @@ extension SessionFacts {
       "Notification" where d["notification_type"]?.string == "idle_prompt":
       cards.removeAll { !$0.outlivesTurn }
     case "UserPromptSubmit":
-      // Only the user's own prompt answers a deferred question.
-      cards.removeAll { !$0.outlivesTurn || (userPrompt && $0.deferred) }
+      // Only the user's own prompt answers a deferred question. A main-session prompt shows that claude got past
+      // the account dialog.
+      cards.removeAll {
+        !$0.outlivesTurn || (userPrompt && $0.deferred) || ($0.kind == .account && !event.fromSubagent)
+      }
     default:
       break
     }

@@ -34,6 +34,20 @@ import Testing
     #expect(!policy.isQuiet(c))
   }
 
+  /// claude waits at the account dialog with the launch's prompt, which a stop would leave unread.
+  @Test func aClaudeAtTheAccountDialogIsNotQuiet() throws {
+    let c = idle(events: [accountDialog()])
+    try #require(c.facts.live && c.facts.cards.map(\.kind) == [.account])
+
+    #expect(!policy.isQuiet(c))
+  }
+
+  @Test func theIdleStopIsNeverDueForAClaudeAtTheAccountDialog() {
+    let c = idle(events: [accountDialog()])
+
+    #expect(!policy.idleStopDue(c, now: 10_000_000))
+  }
+
   @Test func theIdleStopIsDueAfterIdleStopSeconds() {
     #expect(!policy.idleStopDue(idle(start: 1000), now: 1000 + 600_000 - 1))
     #expect(policy.idleStopDue(idle(start: 1000), now: 1000 + 600_000))
@@ -173,6 +187,7 @@ import Testing
   enum Unstoppable: String, CaseIterable, Sendable {
     case runningTurn, openPermission, openQuestion, groupMessageCard, messageWaiting
     case runningJob, jobSeenFourSecondsAgo, subagent, starting, attached, openedLast, unreadRepository
+    case accountCard
   }
 
   func unstoppable(_ rule: Unstoppable, now: Int64) -> StopPolicy.Claude {
@@ -204,6 +219,7 @@ import Testing
       c = idle("bad")
       c.openedLast = true
     case .unreadRepository: c = idle("bad", rank: nil)
+    case .accountCard: c = idle("bad", events: [accountDialog()])
     }
     return c
   }

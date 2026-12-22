@@ -1,0 +1,87 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+⏺ Review rerun still going (~20 min in, 60-minute budget).
+
+  Ran 1 shell command 
+  ⎿  You've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+     /usage-credits to finish what you’re working on.
+
+⏺ Background command "Rerun review-code with a 60-minute timeout" completed (exit code 0)
+  ⎿  You've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+     /usage-credits to finish what you’re working on.
+
+⏺ Background command "Keep waiting for the review rerun" completed (exit code 0)
+  ⎿  You've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+     /usage-credits to finish what you’re working on.
+
+⏺ Background command "Wait for the review rerun" completed (exit code 0)
+  ⎿  You've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+     /usage-credits to finish what you’re working on.
+
+⏺ Background command "Keep waiting for the review rerun" completed (exit code 0)
+  ⎿  You've hit your weekly limit · resets Dec 13 at 7pm (UTC)
+     /usage-credits to finish what you’re working on.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  This session belongs to another account
+
+  Started as    another account
+  Logged in as  user@example.com
+
+    Exit Claude Code
+    Change login
+  ❯ Copy to user@example.com and continue
+
+
+  enter to confirm · esc to exit
