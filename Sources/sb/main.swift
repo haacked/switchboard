@@ -519,6 +519,11 @@ let usage = """
                                   answers in a turn that keeps its Inbox item. --no-wait
                                   prints the question's id
     reply <session>               the session's last reply, as Markdown
+    explain <session> [question]  answer a question about the session's last
+                                  reply, or explain it in plain words. The
+                                  answer comes from a separate claude that can
+                                  only read the transcript and the worktree, so
+                                  nothing enters the session. Ctrl-C ends it
     context <session> [--steps N] Claude's last steps up to the session's Inbox item, with
                                   N steps before it (5 by default)
     summary set [<session>]       record the session's Inbox card for this turn, as JSON
@@ -1554,6 +1559,8 @@ case "decide":
   decide(a)
 case "reply":
   replyCommand(a)
+case "explain":
+  explainCommand(a)
 case "context":
   contextCommand(a)
 case "slash":

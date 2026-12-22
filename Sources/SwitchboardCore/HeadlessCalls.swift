@@ -3,7 +3,7 @@ import Foundation
 /// The one-shot `claude -p` calls that sbd makes for itself.
 public enum HeadlessKind: String, Codable, Sendable {
   case triage, mergeBrief, planBrief, quickAsk, planUpdate, skillLabel, replyGate, ciFailure, topupPick, sessionName,
-    slackThreads, slackSelf, slackJudge
+    slackThreads, slackSelf, slackJudge, explain
   /// A headless schedule's run.
   case schedule
 }

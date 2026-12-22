@@ -136,6 +136,7 @@
 35 IntegrationTests.SessionJSONLinkTests
 34 IntegrationTests.SnapshotTests
 33 IntegrationTests.ShellPaneTests
+32 IntegrationTests.ExplainTests
 32 IntegrationTests.QuickAskTests
 32 IntegrationTests.RefDetailsTests
 31 IntegrationTests.UsageTests
