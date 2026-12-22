@@ -70,7 +70,7 @@ struct AgentLaunch {
   var resume: Bool
   var permissionMode: String?
   var model: String?
-  /// As `launchClaudeArgs` checked them, and empty on a host. Codex doesn't read them.
+  /// From `launchClaudeArgs`, and empty on a host. Codex doesn't read them.
   var claudeArgs: [String]
   var appendedPrompt: String?
   var prompt: String?

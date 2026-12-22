@@ -1426,7 +1426,10 @@ public final class Service {
     let (main, dir) = try worktreeLocation(path, branch, at: site)
     // The path can be a linked worktree, which goes away. The main checkout stays.
     let repo = try site.samePath(main, path) ? path : main
+    // Another session can have made the branch since `items-start` checked it, and the two would share a worktree.
+    let taken = APIError("branch \(branch) or its worktree exists in \(path)")
     if site.machine.exists(dir) {
+      guard args.item == nil else { throw taken }
       let other = try? gitOutput(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
       guard other == common else { throw APIError("\(dir) exists and is not a worktree of \(main)") }
       let current = (try? gitOutput(dir, ["branch", "--show-current"], at: site)) ?? ""
@@ -1437,6 +1440,7 @@ public final class Service {
       return (dir, branch, repo)
     }
     let exists = try branchExists(path, branch, at: site)
+    if exists, args.item != nil { throw taken }
     try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
     _ = try gitOutput(
       path, exists ? ["worktree", "add", dir, branch] : ["worktree", "add", "-b", branch, dir, args.base ?? "HEAD"],
@@ -1985,7 +1989,7 @@ public final class Service {
       local && (!resume || session.launchSettings == nil) && session.launchSettings != config.launchSettings
     let clearCodeMode = !resume && session.codeMode != nil
     let claudeArgs =
-      try local ? launchClaudeArgs(session, refreshSettings ? config.launchSettings : session.launchSettings) : []
+      local ? launchClaudeArgs(session, refreshSettings ? config.launchSettings : session.launchSettings) : []
     if refreshSettings || clearCodeMode {
       try update(id) {
         if refreshSettings { $0.launchSettings = config.launchSettings }

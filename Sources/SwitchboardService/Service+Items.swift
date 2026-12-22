@@ -24,7 +24,7 @@ extension Service {
       fallthrough
     case "items":
       let (source, view) = try itemView(args)
-      return try JSON(encoding: shown(source.list(view: view), to: origin))
+      return try JSON(encoding: shown(source.list(view: view), of: source, to: origin))
     case "item":
       let (source, id) = try itemNamed(args)
       var detail = try itemDetail(id, of: source)
@@ -36,10 +36,10 @@ extension Service {
     case "items-do":
       try requireApp(args, caller: caller, Self.itemsAppOnly)
       let (source, id) = try itemNamed(args)
-      let action = args["action"]?.string ?? ""
+      let asked = args["action"]?.string ?? ""
       let descriptor = cleanDescriptor(source)
-      guard descriptor.actions.contains(where: { $0.id == action }) else {
-        throw APIError("\(descriptor.id) has no action \(action)")
+      guard let action = descriptor.actions.first(where: { $0.id == asked })?.id else {
+        throw APIError("\(descriptor.id) has no action \(asked)")
       }
       return try source.perform(action: action, id: id)
     case "items-release":
@@ -71,7 +71,8 @@ extension Service {
     let source = try itemSource(args)
     let descriptor = cleanDescriptor(source)
     let views = descriptor.views.map(\.id)
-    guard let view = args["view"]?.string ?? views.first, views.contains(view) else {
+    // Swift compares two spellings of one character as equal, so the source gets its own spelling.
+    guard let asked = args["view"]?.string ?? views.first, let view = views.first(where: { $0 == asked }) else {
       throw APIError(
         "\(descriptor.id) has no view \(args["view"]?.string ?? ""). Its views: \(views.joined(separator: ", "))")
     }
@@ -98,11 +99,14 @@ extension Service {
     }
   }
 
-  /// The source's list with cleaned items, at most `WorkItems.maxItems` of them, and the sessions that `origin` may
-  /// read.
-  private func shown(_ list: WorkItemList, to origin: RequestOrigin) -> WorkItemList {
-    let sessions = itemSessions(list.source, for: origin)
+  /// The source's list with cleaned items of that source, at most `WorkItems.maxItems` of them, and the sessions that
+  /// `origin` may read.
+  private func shown(_ list: WorkItemList, of source: any WorkItemSource, to origin: RequestOrigin) -> WorkItemList {
+    let sourceId = source.descriptor.id
+    let sessions = itemSessions(sourceId, for: origin)
     var list = list
+    list.source = sourceId
+    list.items = list.items.filter { $0.source == sourceId }
     list.total = list.total ?? list.items.count
     list.truncated = list.truncated || list.items.count > WorkItems.maxItems
     list.items = list.items.prefix(WorkItems.maxItems).compactMap(WorkItems.cleaned)
@@ -154,7 +158,6 @@ extension Service {
       let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: issueSettings.allPresets) }
       return (group, preset ?? issueSettings.startPreset)
     }
-    try Self.requirePermissionChecks(config.claudeArgs)
     let detail = try itemDetail(id, of: source)
     if let holder = detail.holder { return ItemStart(heldBy: holder) }
     let prompt = WorkItems.prompt(detail, preset: preset)
@@ -209,19 +212,9 @@ extension Service {
     )
   }
 
-  /// The claudeArgs of a launch of the session with `settings`. It throws when they turn off the permission checks of
-  /// an item's session, because config.json can gain the flag after `items-start` checked it.
-  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) throws -> [String] {
-    let args = settings.args(current: config.claudeArgs)
-    if session.item != nil { try Self.requirePermissionChecks(args) }
-    return args
-  }
-
-  /// Throws when claudeArgs hold the flag that turns every permission check off, whatever the permission mode says.
-  private static func requirePermissionChecks(_ claudeArgs: [String]) throws {
-    let flag = "--dangerously-skip-permissions"
-    guard claudeArgs.contains(where: { $0 == flag || $0.hasPrefix("\(flag)=") }) else { return }
-    throw APIError(
-      "claudeArgs in config.json holds \(flag), and an item's session runs in manual mode, so sbd didn't start claude")
+  /// The claudeArgs of a launch of the session with `settings`, which are none for an item's session. An option there
+  /// can turn the permission checks off or take `--permission-mode` as its value, and sbd can't tell which ones do.
+  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) -> [String] {
+    session.item == nil ? settings.args(current: config.claudeArgs) : []
   }
 }

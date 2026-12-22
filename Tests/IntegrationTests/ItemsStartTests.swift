@@ -121,12 +121,15 @@ import Testing
 
   /// What became of the item's session before the second start.
   enum Later: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case working, paused, stopped, done, afterARestart
+    case working, idle, paused, stopped, done, afterARestart
 
     func reach(_ sbd: Instance, _ s: SessionSummary) throws {
       try sbd.waitFor(s.id, "the first reply", timeout: 30) { $0.lastReply != nil }
       switch self {
-      case .working: break
+      case .working:
+        try sbd.sb("send", s.id, "slow held")
+        try sbd.waitFor(s.id, "the held turn", timeout: 30) { $0.state == .working }
+      case .idle: break
       case .paused:
         try sbd.sb("pause", s.id)
         try sbd.waitFor(s.id, "the pause") { $0.pause != nil }
@@ -154,6 +157,7 @@ import Testing
 
     #expect(r.status != 0, "\(text(r))")
     #expect(r.stderr.contains(s.id), "\(text(r))")
+    if later == .working { #expect(try b.sbd.get(s.id).state == .working) }
   }
 
   @Test func aSecondStartIsRefusedWhileTheSessionIsBeingRemoved() throws {
@@ -284,13 +288,13 @@ import Testing
     #expect(start.started?.item?.value.id == "SEC-12")
   }
 
-  @Test func aStartIsRefusedWhileClaudeArgsSkipPermissions() throws {
-    let b = try ItemsBench(config: ["claudeArgs": ["--dangerously-skip-permissions"]])
+  @Test func aStartPassesNoClaudeArgs() throws {
+    let b = try ItemsBench(config: ["claudeArgs": ["--dangerously-skip-permissions", "--"]])
 
-    let r = try b.expectNoTrace { try b.tryStart() }
+    let s = try b.start()
 
-    #expect(r.status != 0, "\(text(r))")
-    #expect(r.stderr.contains("--dangerously-skip-permissions"), "\(text(r))")
+    #expect(try !b.sbd.launch(s).contains("--dangerously-skip-permissions"))
+    #expect(try b.sbd.launchMode(s) == "default")
   }
 
   /// sbd can't show that Codex would ask before it acts. The control is the same start outside the project, under the

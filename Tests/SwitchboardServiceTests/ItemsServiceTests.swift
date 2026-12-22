@@ -48,12 +48,14 @@ private final class CountingSource: WorkItemSource {
   private let title: String
   private let items: [WorkItem]
   private let error: String?
+  private let listSource: String
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
     items: [WorkItem], title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
-    error: String? = nil, answer: @escaping @Sendable (String) throws -> WorkItemDetail
+    error: String? = nil, listSource: String = fixtureId,
+    answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
     self.title = title
@@ -61,6 +63,7 @@ private final class CountingSource: WorkItemSource {
     self.refreshed = refreshed
     self.actions = actions
     self.error = error
+    self.listSource = listSource
     self.answer = answer
   }
 
@@ -73,7 +76,7 @@ private final class CountingSource: WorkItemSource {
   }
 
   func list(view: String) -> WorkItemList {
-    WorkItemList(source: fixtureId, view: view, items: items, polledAt: 5, error: error)
+    WorkItemList(source: listSource, view: view, items: items, polledAt: 5, error: error)
   }
 
   func refresh(olderThan ms: Int64) {
@@ -89,6 +92,15 @@ private final class CountingSource: WorkItemSource {
   func perform(action: String, id: String) throws -> JSON {
     log.withLock { $0.perform += 1 }
     return ["action": .string(action), "id": .string(id)]
+  }
+}
+
+/// A git repository with one empty commit.
+private func makeRepo(_ path: String) throws {
+  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+  for args in [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "first"]] {
+    let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+    try #require(try runCommand("/usr/bin/git", ["-C", path] + identity + args).status == 0)
   }
 }
 
@@ -263,33 +275,20 @@ private let writes: [(op: String, args: [String: JSON])] = [
     }
   }
 
-  @Test(arguments: ["--dangerously-skip-permissions", "--dangerously-skip-permissions=true"])
-  func aStartIsRefusedWhileClaudeArgsSkipPermissions(_ flag: String) throws {
-    try withItems(config: ["claudeArgs": ["--model", "opus", .string(flag)]]) { service, source in
-      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12"])
-
-      #expect(!response.ok, "\(response.result?.text ?? "")")
-      #expect(response.error?.contains("--dangerously-skip-permissions") == true, "\(response.error ?? "")")
-      #expect(source.calls.detail == 0)
-    }
-  }
-
-  /// config.json can gain the flag after the start, and a session that never launched takes the current claudeArgs.
-  @Test func aLaterLaunchOfAnItemsSessionIsRefusedWhileClaudeArgsSkipPermissions() throws {
-    let flagged = ["--model", "opus", "--dangerously-skip-permissions"]
-    try withItems(config: ["claudeArgs": .array(flagged.map(JSON.string))]) { service, _ in
-      try service.queue.sync { () throws in
-        let item = worker("w1", item: "SEC-12")
-        let clean = LaunchSettings(env: [:], claudeArgs: ["--model", "opus"])
-        let saved = LaunchSettings(env: [:], claudeArgs: flagged)
-
+  /// Each of these claudeArgs turns a permission check off or keeps `--permission-mode default` from taking effect.
+  @Test(arguments: [
+    ["--dangerously-skip-permissions"], ["--"], ["--permission-mode", "plan", "--allowedTools"],
+    ["--allowedTools", "Bash"],
+    ["--model", "opus"], [],
+  ])
+  func anItemsSessionLaunchesWithoutClaudeArgs(_ claudeArgs: [String]) throws {
+    try withItems(config: ["claudeArgs": .array(claudeArgs.map(JSON.string))]) { service, _ in
+      service.queue.sync {
+        let saved = LaunchSettings(env: [:], claudeArgs: claudeArgs)
         for settings in [nil, saved] {
-          #expect { try service.launchClaudeArgs(item, settings) } throws: {
-            "\($0)".contains("--dangerously-skip-permissions")
-          }
+          #expect(service.launchClaudeArgs(worker("w1", item: "SEC-12"), settings).isEmpty)
+          #expect(service.launchClaudeArgs(worker("w2"), settings) == claudeArgs)
         }
-        #expect(try service.launchClaudeArgs(item, clean) == ["--model", "opus"])
-        #expect(try service.launchClaudeArgs(worker("w2"), nil) == flagged)
       }
     }
   }
@@ -382,11 +381,7 @@ private let writes: [(op: String, args: [String: JSON])] = [
     try withItems(sessions: sessions, config: ["worktreeRoot": .string("\(root)/worktrees")]) { service, _ in
       let repo = "\(root)/ledger"
       let branch = "robin/fixture-sec-12-rotate-the-key"
-      try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
-      for args in [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "first"]] {
-        let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
-        try #require(try runCommand("/usr/bin/git", ["-C", repo] + identity + args).status == 0)
-      }
+      try makeRepo(repo)
       if left == .branch || left == .worktree {
         try #require(try runCommand("/usr/bin/git", ["-C", repo, "branch", branch]).status == 0)
       }
@@ -404,6 +399,38 @@ private let writes: [(op: String, args: [String: JSON])] = [
       #expect(error.contains("the folder \(folder)") == (left == .worktree || left == .folder), "\(error)")
       #expect(error.contains("Remove the session") == (left == .session), "\(error)")
       if left == .nothing { #expect(error == "boom") }
+    }
+  }
+
+  /// `new` can make a worktree on the item's branch after `items-start` found the branch free. A session without an
+  /// item reuses the worktree of its branch.
+  @Test(
+    arguments: [
+      (.nothing, false), (.nothing, true), (.branch, false), (.branch, true), (.worktree, false), (.worktree, true),
+    ] as [(StartLeftover, Bool)])
+  func anItemsSessionGetsAWorktreeOfItsOwn(_ there: StartLeftover, _ onAnItem: Bool) throws {
+    let root = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    try withItems(config: ["worktreeRoot": .string("\(root)/worktrees")]) { service, _ in
+      let repo = "\(root)/ledger"
+      let branch = "robin/fixture-sec-12"
+      try makeRepo(repo)
+      let plain = NewSession(path: repo, branch: branch)
+      let taken = there != .nothing
+      if there == .branch { try #require(try runCommand("/usr/bin/git", ["-C", repo, "branch", branch]).status == 0) }
+      if there == .worktree { _ = try service.prepareFolder(plain, at: service.mac) }
+      let args = onAnItem ? NewSession(path: repo, branch: branch, item: listed("SEC-12").ref) : plain
+
+      let made = Result { try service.prepareFolder(args, at: service.mac) }
+
+      switch made {
+      case .success(let folder):
+        #expect(!(taken && onAnItem), "\(folder.cwd)")
+        #expect(folder.branch == branch)
+      case .failure(let error):
+        #expect(taken && onAnItem, "\(error)")
+        #expect("\(error)".contains(branch), "\(error)")
+      }
     }
   }
 
@@ -694,6 +721,34 @@ enum StartLeftover: CaseIterable, Sendable {
       let answer = ask(service, op, ["source": "fixture"])
 
       #expect(answer.result?["error"] == "HTTP 500: bad", "\(answer.error ?? "")")
+    }
+  }
+
+  @Test(arguments: ["items", "items-refresh"], ["fixture", "other"])
+  func aListHoldsOnlyRowsOfItsSource(_ op: String, _ listSource: String) throws {
+    let source = CountingSource(
+      items: [listed("SEC-12"), listed("SEC-13", source: "other")], listSource: listSource
+    ) { held($0) }
+    try withItems(source, sessions: [worker("w1", item: "SEC-13")]) { service, _ in
+      let answer = ask(service, op, ["source": "fixture"])
+
+      #expect(answer.result?["items"]?.array?.compactMap { $0["id"]?.string } == ["SEC-12"], "\(answer.error ?? "")")
+      #expect(answer.result?["source"] == "fixture")
+      #expect(answer.result?["total"] == 1)
+    }
+  }
+
+  /// Swift compares the two spellings of é as equal.
+  @Test(arguments: [("items", "view"), ("items-refresh", "view"), ("items-do", "action")])
+  func theSourceGetsAnIdAsItsDescriptorSpellsIt(_ op: String, _ key: String) throws {
+    let source = CountingSource(
+      items: [], views: [.init(id: "\u{E9}", title: "E")], actions: [.init(id: "\u{E9}", title: "E")]
+    ) { held($0) }
+    try withItems(source) { service, _ in
+      let answer = ask(service, op, ["source": "fixture", "id": "SEC-12", key: "e\u{301}"])
+
+      let spelling = answer.result?[key]?.string.map { Array($0.unicodeScalars) }
+      #expect(spelling == ["\u{E9}"], "\(answer.error ?? "")")
     }
   }
 
