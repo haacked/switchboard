@@ -61,6 +61,17 @@ import Testing
     try JSONCoding.decode(Event.self, from: stdout.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
+  /// Records `Event.defaultLimit` notes, `note 0` first, in one commit. The next answer that sb gets then holds as many
+  /// events as one answer can.
+  func appendFullAnswer(_ sbd: Instance, _ s: SessionSummary) throws {
+    let store = try Store(path: sbd.home.database)
+    try store.transaction {
+      for i in 0..<Event.defaultLimit {
+        _ = try store.append(Event(session: s.id, t: nowMs(), kind: "note", data: ["text": .string("note \(i)")]))
+      }
+    }
+  }
+
   // MARK: Resolution
 
   /// The skills run `sb wait --block` inside the session, with no session argument.
@@ -291,13 +302,7 @@ import Testing
     // sb set its deadline before sbd set the wait.
     let deadline = Date().addingTimeInterval(timeout)
 
-    // sb reads none of the events before the commit, so its next answer holds `Event.defaultLimit` of them.
-    let store = try Store(path: sbd.home.database)
-    try store.transaction {
-      for i in 0..<Event.defaultLimit {
-        _ = try store.append(Event(session: s.id, t: nowMs(), kind: "note", data: ["text": .string("note \(i)")]))
-      }
-    }
+    try appendFullAnswer(sbd, s)
     try sbd.waitFor("sb's read of a full answer") { proxy.isHolding }
     let held = proxy.requests.count
     if let signal {
@@ -312,6 +317,33 @@ import Testing
     #expect(r.status == status, Comment(rawValue: r.stderr))
     #expect(Array(proxy.requests[held...]) == ["clear-wait"])
     #expect(try sbd.get(s.id).waits.isEmpty)
+  }
+
+  /// The event that ends the wait is after a full answer, so sb clears the wait before it reads the event. sbd refuses
+  /// that clear. With sbd gone, sb can't tell how the wait ended.
+  @Test(arguments: [(false, 0), (true, 3)] as [(Bool, Int32)])
+  func aRefusedClearExits0WithTheEventOr3WhenSbdIsGone(_ gone: Bool, _ status: Int32) throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: #"note \#(Event.defaultLimit / 2)""#)
+    let (blocked, id) = try blockOnManual(sbd, s, env: ["SB_HOME": proxy.home.path])
+
+    try appendFullAnswer(sbd, s)
+    try sbd.waitFor("sb's read of a full answer") { proxy.isHolding }
+    try sbd.sb("wait", s.id, "--id", id, "--resolve", "Alex answered")
+    if gone { proxy.hangUp(on: "events") }
+    kill(blocked.pid, SIGTERM)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == status, Comment(rawValue: r.stderr))
+    if gone {
+      #expect(r.stdout.isEmpty)
+      #expect(r.stderr.contains("can't read how"), Comment(rawValue: r.stderr))
+    } else {
+      #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
+    }
   }
 
   @Test func aReleasedProxyStopsListening() throws {

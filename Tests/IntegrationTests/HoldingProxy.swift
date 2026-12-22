@@ -8,10 +8,11 @@ final class HoldingProxy: @unchecked Sendable {
   private let upstream: String
   /// The SB_HOME that makes an sb connect to the proxy.
   let home: Home
-  /// Guards `holding` and `ops`.
+  /// Guards `holding`, `ops`, and `refusedOp`.
   private let lock = NSLock()
   private var holding = false
   private var ops: [String] = []
+  private var refusedOp: String?
   private let released = DispatchSemaphore(value: 0)
 
   init(_ sbd: Instance, holding text: String) throws {
@@ -53,6 +54,9 @@ final class HoldingProxy: @unchecked Sendable {
 
   func release() { released.signal() }
 
+  /// Closes the connection of each later request of the op without an answer, as an sbd that goes away does.
+  func hangUp(on op: String) { lock.withLock { refusedOp = op } }
+
   private func serve(_ fd: Int32) throws {
     UnixSocket.configure(fd, timeout: 60)
     let up = try UnixSocket.connect(path: upstream, timeout: 60)
@@ -61,7 +65,11 @@ final class HoldingProxy: @unchecked Sendable {
     var answers = UnixSocket.LineReader(fd: up)
     guard let request = try requests.next() else { return }
     let op = try JSONCoding.decode(Request.self, from: String(decoding: request, as: UTF8.self)).op
-    lock.withLock { ops.append(op) }
+    let refused = lock.withLock {
+      ops.append(op)
+      return op == refusedOp
+    }
+    if refused { return }
     try UnixSocket.write(up, request + Data("\n".utf8))
     guard let answer = try answers.next() else { return }
     let holds = lock.withLock {

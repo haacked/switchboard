@@ -115,7 +115,12 @@ final class BlockingWait {
       warn("can't reach sbd to clear \(session)'s wait \(waitId)")
       exit(BlockingWait.unreachable)
     } catch {
-      if let outcome = try? read() { report(outcome) }
+      do {
+        if let outcome = try read() { report(outcome) }
+      } catch {
+        warn("can't read how \(session)'s wait \(waitId) ended: \(error)")
+        if error is SbdUnreachable { exit(BlockingWait.unreachable) }
+      }
     }
     exit(exitCode)
   }
