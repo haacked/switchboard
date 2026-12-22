@@ -100,7 +100,7 @@ enum WorkItemsContent: Equatable {
 
   /// Why the last read failed, or nil when it worked. A source that sbd never read says why first, because the app's
   /// list and its requests are then about views that this sbd doesn't have. A failed request comes before the list's
-  /// own error, because a request that works clears its failure, so a failure that remains is newer than the list.
+  /// own error, because the list can come from sbd's cache.
   static func failure(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?) -> String? {
     if case .failed(let message) = state { return message }
     return refusal ?? list?.error
@@ -232,16 +232,14 @@ extension BoardModel {
     }
   }
 
-  /// Stores the list. A list that sbd read after a refused refresh clears the refusal, and so does one with an error
-  /// that the page's last list didn't have, because sbd then tried a read since. Any other list keeps the refusal,
-  /// because sbd answers from its cache. An sbd that has not read the source since it started answers no items, so the items
-  /// of the app's last read stay, with that answer's error.
+  /// Stores the list. A list that sbd read after a refused refresh clears the refusal. An older one keeps it, even
+  /// with a new error, because sbd answers from its cache and gives no time for a failed read. An sbd that has not
+  /// read the source since it started answers no items, so the items of the app's last read stay, with that answer's
+  /// error.
   func apply(itemList list: WorkItemList, for page: WorkItemsState.Page) {
     if work.readErrors[page] != nil { work.readErrors[page] = nil }
-    if let refusal = work.refusals[page.source] {
-      let readSince = list.polledAt.map { $0 > refusal.askedAt } ?? false
-      let failedSince = list.error != nil && list.error != work.lists[page]?.error
-      if readSince || failedSince { work.refusals[page.source] = nil }
+    if let refusal = work.refusals[page.source], let polledAt = list.polledAt, polledAt > refusal.askedAt {
+      work.refusals[page.source] = nil
     }
     let reread = noteRead(of: page.source, at: list.polledAt)
     var list = list

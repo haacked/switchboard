@@ -637,7 +637,7 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
   }
 
   /// The error in the list that sbd last answered, whether the last refresh failed, whether the last poll of the page
-  /// failed, and the warning above the rows. A failed request is newer than the list.
+  /// failed, and the warning above the rows. The app shows its own failed request first.
   @Test(arguments: [
     (String?.none, false, false, String?.none), ("bad file", false, false, "bad file"),
     (nil, false, true, "offline"), ("bad file", false, true, "offline"),
@@ -659,21 +659,28 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
     #expect(model.itemsContent(of: descriptor) == rows("A"))
   }
 
-  /// The error in the list that the app held when a refresh was refused, the error in the next list, which sbd answers
-  /// without a newer read that worked, and the warning.
-  @Test(arguments: [
-    (String?.none, String?.none, "refused"), (nil, "bad file", "bad file"), ("bad file", "bad file", "refused"),
-    ("bad file", "no file", "no file"), ("bad file", nil, "refused"),
-  ])
-  func anErrorThatAppearsAfterARefusedRefreshReplacesTheRefusal(
-    _ held: String?, _ next: String?, _ warning: String
+  /// The view of the next list after a refused refresh, the errors of the list that the app held for that view (an
+  /// empty array when it held none), the next list's error, whether sbd read the source after the refresh, and the
+  /// warning. sbd answers from its cache, so a new error alone doesn't show that sbd tried a read since.
+  @Test(
+    arguments: [
+      ("open", [String?.none], String?.none, false, "refused"), ("open", [nil], "bad file", false, "refused"),
+      ("open", ["bad file"], "bad file", false, "refused"), ("open", ["bad file"], "no file", false, "refused"),
+      ("open", ["bad file"], nil, false, "refused"), ("mine", [], "bad file", false, "refused"),
+      ("mine", [nil], "bad file", false, "refused"), ("open", [nil], nil, true, nil),
+      ("open", ["bad file"], "no file", true, "no file"), ("mine", [], nil, true, nil),
+    ] as [(String, [String?], String?, Bool, String?)])
+  func onlyAReadAfterARefusedRefreshClearsTheRefusal(
+    _ view: String, _ held: [String?], _ next: String?, _ readSince: Bool, _ warning: String?
   ) throws {
     let model = offlineModel()
     model.apply(itemSources: [source()])
-    model.apply(itemList: list([item("A")], error: held), for: openPage)
-    model.work.refusals["fixture"] = .init(text: "refused", askedAt: nowMs())
+    let page = WorkItemsState.Page(source: "fixture", view: view)
+    for error in held { model.apply(itemList: list([item("A")], error: error), for: page) }
+    model.work.refusals["fixture"] = .init(text: "refused", askedAt: 10)
+    model.work.viewPicks["fixture"] = view
 
-    model.apply(itemList: list([item("A")], error: next), for: openPage)
+    model.apply(itemList: list([item("A")], error: next, polledAt: readSince ? 11 : 1), for: page)
 
     #expect(model.itemsWarning(of: try #require(model.itemSource("fixture"))) == warning)
   }
