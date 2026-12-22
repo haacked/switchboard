@@ -532,8 +532,10 @@ private func reasons(_ result: ImportResult) -> [String: String] {
     #expect(imported.imported.map(\.name) == ["notes"])
   }
 
+  /// The test process connects as a terminal here. sbd refuses the app before the import's own check when it can't
+  /// read tmux's panes.
   @Test func stopRefusesWhenTmuxCannotTellWhetherSwitchboardOwnsTheClaude() throws {
-    let sbd = try Instance(accounts: ["A"])
+    let sbd = try Instance(accounts: ["A"], besideApp: true)
     let tree = try sbd.addWorktree(try sbd.makeRepo(), "haacked/tmux")
     // A Switchboard session starts the tmux server.
     let socket = try sbd.client.terminals(try sbd.new().id).socket

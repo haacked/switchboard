@@ -1227,7 +1227,7 @@ private final class BackgroundCall: Sendable {
 
     let text = h.outcome("selfdriving-start", ["id": .string(reportId), "takeoverClaimId": .string(otherClaimId)])
 
-    #expect(text.contains("only you can take over a report's claim"), "\(text)")
+    #expect(text.contains("can't confirm that the app sent this"), "\(text)")
     #expect(h.fake.claimCalls.isEmpty)
     #expect(h.fake.holder(of: reportId) == graceClaim)
   }
