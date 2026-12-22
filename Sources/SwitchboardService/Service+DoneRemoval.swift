@@ -116,6 +116,7 @@ extension Service {
       result.skipped += accepted.map { .init(id: $0, name: entries[$0]?.session.name ?? $0, reason: "\(error)") }
       return result
     }
+    for id in accepted { removalCallers[id] = options.sweepCaller }
     result.queued = accepted
     removalOrder += result.queued
     return result
@@ -176,6 +177,8 @@ extension Service {
     var worktree: Bool
     var remoteBranch: Bool
     var ancestry: Set<Int>?
+    /// The caller as `Caller.sweepAncestry` reads it.
+    var sweepCaller: Set<Int>? = []
     /// The open to-dos that the removal resolves, across every target.
     var resolve: Set<String> = []
 
@@ -189,6 +192,7 @@ extension Service {
       worktree = args["worktree"]?.bool == true
       remoteBranch = args["remote_branch"]?.bool == true
       ancestry = worktree ? try caller.ancestry(command: Service.removalCommand) : nil
+      sweepCaller = caller.sweepAncestry()
     }
   }
 

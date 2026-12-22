@@ -251,12 +251,19 @@ extension Service {
   /// Stops the session's claude before a removal that keeps the worktree. On a host, it refuses while the
   /// session's claude state is unknown, sends SIGTERM only after a fresh read on the host shows that the pid is still
   /// the claude below the session's Claude pane, and closes both panes from answers of the host, so the session is
-  /// never forgotten while its claude may still run there. It runs on the state queue.
-  func stopForRemoval(_ session: Session, at site: any SessionSite) throws {
+  /// never forgotten while its claude may still run there. For a session on this Mac, it returns what `sweepLeftovers`
+  /// needs once the panes are closed, or nil when `caller` is nil because sbd can't tell who sent the request. It
+  /// runs on the state queue.
+  func stopForRemoval(_ session: Session, caller: Set<Int>?, at site: any SessionSite) throws -> PaneStop? {
     try requireRead(session.id)
-    if case .running(let pid) = claudeState(session.id) { try stopClaude(session.id, pid) }
-    guard session.host != nil else { return }
+    var stop = session.host == nil ? caller.map { recordPanes(session.id, caller: $0) } : nil
+    if case .running(let pid) = claudeState(session.id) {
+      try stopClaude(session.id, pid)
+      stop?.claudePid = pid
+    }
+    guard session.host != nil else { return stop }
     for pane in [Pane.claude, .shell] { try closePane(session.id, pane, at: site) }
+    return nil
   }
 
   /// Removes the launcher folder of a session that sbd forgot. A failure leaves the folder, which nothing
