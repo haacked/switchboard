@@ -391,11 +391,12 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(model.itemsContent(of: descriptor) == .failed("offline"))
     #expect(model.actionError == nil)
 
-    model.send = { _, _ in .null }
+    let refreshed = try JSON(encoding: list([]))
+    model.send = { _, _ in refreshed }
     model.refreshItems("fixture", olderThan: 0)
     await settle { !model.isRefreshingItems("fixture") }
 
-    #expect(model.itemsContent(of: descriptor) == .loading)
+    #expect(model.itemsContent(of: descriptor) == .empty)
     #expect(model.itemsWarning(of: descriptor) == nil)
   }
 
@@ -417,13 +418,20 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(model.itemsWarning(of: descriptor) == nil)
   }
 
-  /// A model on the fixture's tab whose two items have details that fit their rows.
+  /// A model on the fixture's tab whose two items have details that fit their rows. sbd answers a refresh with the
+  /// same list.
   private func detailedModel(
     refuse: @escaping @Sendable (String, [String: JSON]) -> String? = { _, _ in nil }
   ) -> (BoardModel, SentRequests) {
     let (recording, sent) = recordingModel(refuse: refuse)
     let model = itemsModel([item("A"), item("B")], on: recording)
     for id in ["A", "B"] { model.work.items[item(id).key] = WorkItemState(detail: WorkItemDetail(item: item(id))) }
+    let send = model.send
+    let refreshed = try? JSON(encoding: list([item("A"), item("B")]))
+    model.send = { op, args in
+      let reply = try send(op, args)
+      return op == "items-refresh" ? refreshed ?? reply : reply
+    }
     return (model, sent)
   }
 
@@ -485,6 +493,19 @@ enum ItemReadReport: Sendable {
   case refresh(Int)
 }
 
+/// What sbd answers to an `items-refresh`.
+enum ItemRefreshReply: Sendable {
+  case list(WorkItemList)
+  case notAList
+  case refused
+}
+
+private func rows(_ ids: String...) -> WorkItemsContent {
+  .sections([WorkItemSection(title: nil, items: ids.map { item($0) })])
+}
+
+private let notAList = "sbd's answer to the refresh is not a list of items"
+
 @MainActor
 @Suite struct WorkItemFreshnessTests {
   /// A model on the fixture's tab whose list sbd read at 1, with details that fit the rows of A and B. `send` answers
@@ -528,26 +549,178 @@ enum ItemReadReport: Sendable {
     #expect(model.itemState(item("B")).reads == reads)
   }
 
-  /// sbd reads the source while a read of the detail is on its way, so that read's answer can be the old detail.
+  /// sbd reads the source while a read of the detail is on its way, so that read's answer can be the old detail. The
+  /// poll that reports sbd's read starts the new read, and the old answer lands last.
   @Test func aDetailReadThatSbdsReadOvertakesIsReadAgain() async throws {
     let model = itemsModel([item("A")])
     let release = DispatchSemaphore(value: 0)
     let reads = Counter()
-    let detail = try JSON(encoding: WorkItemDetail(item: item("A"), body: "old"))
+    let old = try JSON(encoding: WorkItemDetail(item: item("A"), body: "old"))
+    let new = try JSON(encoding: WorkItemDetail(item: item("A"), body: "new"))
     model.send = { op, _ in
       guard op == "item" else { return .null }
-      if reads.increment() == 1 { release.wait() }
-      return detail
+      guard reads.increment() == 1 else { return new }
+      release.wait()
+      return old
     }
     model.loadItem(item("A"))
     await settle { reads.value == 1 }
 
     model.apply(itemRead: .success(list([item("A")], polledAt: 2)), for: openPage)
+    await settle { model.itemState(item("A")).detail?.body == "new" }
     release.signal()
-    await settle { model.itemState(item("A")).detail != nil }
-    model.loadItem(item("A"))
+    await settle { model.itemState(item("A")).reading == nil }
+    try await Task.sleep(for: .milliseconds(100))
 
-    #expect(model.itemState(item("A")).reads == 2)
+    #expect(reads.value == 2)
+    #expect(model.itemState(item("A")).detail?.body == "new")
+  }
+
+  /// The list that the app holds of the view open, sbd's answer to the refresh, whether the poll that follows works
+  /// (nil for no poll), and what the tab then shows. The poll that works answers sbd's cache, which sbd read at 1.
+  @Test(arguments: [
+    (
+      WorkItemList?.none, ItemRefreshReply.list(list([item("A")], polledAt: 2)), Bool?.some(false), rows("A"),
+      String?.some("offline")
+    ),
+    (nil, .list(list([item("A")], polledAt: 2)), true, rows("A"), nil),
+    (nil, .list(list([item("A")], polledAt: 2)), nil, rows("A"), nil),
+    (list([item("B")]), .list(list([item("A")], polledAt: 2)), nil, rows("A"), nil),
+    (list([item("A")]), .list(list([item("A")], error: "unreadable")), nil, rows("A"), "unreadable"),
+    (list([item("A")]), .list(list([], error: "unreadable", polledAt: nil)), nil, rows("A"), "unreadable"),
+    (list([item("A")]), .notAList, true, rows("A"), notAList),
+    (list([item("A")]), .notAList, false, rows("A"), notAList),
+    (nil, .notAList, nil, .failed(notAList), notAList),
+    (list([item("A")]), .refused, true, rows("A"), "offline"),
+    (nil, .refused, nil, .failed("offline"), "offline"),
+  ])
+  func aRefreshsReplyIsStoredAsAPollsAnswer(
+    _ held: WorkItemList?, _ reply: ItemRefreshReply, _ poll: Bool?, _ content: WorkItemsContent, _ warning: String?
+  ) async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    if let held { model.apply(itemList: held, for: openPage) }
+    let descriptor = try #require(model.itemSource("fixture"))
+    let answer: JSON
+    if case .list(let answered) = reply { answer = try JSON(encoding: answered) } else { answer = .null }
+    model.send = { op, _ in
+      if op == "items-refresh", case .refused = reply { throw Refusal(description: "offline") }
+      return op == "items-refresh" ? answer : .null
+    }
+
+    model.refreshItems("fixture", olderThan: 60)
+    await settle { !model.isRefreshingItems("fixture") }
+    if let poll {
+      model.apply(
+        itemRead: poll ? .success(list([item("A")])) : .failure(Refusal(description: "offline")), for: openPage)
+    }
+
+    #expect(model.itemsContent(of: descriptor) == content)
+    #expect(model.itemsWarning(of: descriptor) == warning)
+  }
+
+  /// sbd answers a refresh with the source's first view, also while the tab shows another one.
+  @Test func aRefreshsReplyGoesToThePageOfItsView() async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    let mine = WorkItemsState.Page(source: "fixture", view: "mine")
+    model.work.viewPicks["fixture"] = "mine"
+    model.apply(itemList: list([item("B")]), for: mine)
+    let refreshed = try JSON(encoding: list([item("A")], polledAt: 2))
+    model.send = { op, _ in op == "items-refresh" ? refreshed : .null }
+
+    model.refreshItems("fixture", olderThan: 60)
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(model.shownItems(of: "fixture").map(\.id) == ["B"])
+    #expect(model.work.lists[openPage]?.items.map(\.id) == ["A"])
+  }
+
+  /// The error in the list that sbd last answered, whether the last refresh failed, whether the last poll of the page
+  /// failed, and the warning above the rows. A failed request is newer than the list.
+  @Test(arguments: [
+    (String?.none, false, false, String?.none), ("bad file", false, false, "bad file"),
+    (nil, false, true, "offline"), ("bad file", false, true, "offline"),
+    (nil, true, false, "refused"), ("bad file", true, false, "refused"),
+    (nil, true, true, "refused"), ("bad file", true, true, "refused"),
+  ])
+  func aFailedRequestIsShownBeforeTheListsOwnError(
+    _ listError: String?, _ refused: Bool, _ pollFailed: Bool, _ warning: String?
+  ) throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.apply(itemList: list([item("A")], error: listError), for: openPage)
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    if refused { model.work.refusals["fixture"] = .init(text: "refused", askedAt: nowMs()) }
+    if pollFailed { model.apply(itemRead: .failure(Refusal(description: "offline")), for: openPage) }
+
+    #expect(model.itemsWarning(of: descriptor) == warning)
+    #expect(model.itemsContent(of: descriptor) == rows("A"))
+  }
+
+  /// The error in the list that the app held when a refresh was refused, the error in the next list, which sbd answers
+  /// without a newer read that worked, and the warning.
+  @Test(arguments: [
+    (String?.none, String?.none, "refused"), (nil, "bad file", "bad file"), ("bad file", "bad file", "refused"),
+    ("bad file", "no file", "no file"), ("bad file", nil, "refused"),
+  ])
+  func anErrorThatAppearsAfterARefusedRefreshReplacesTheRefusal(
+    _ held: String?, _ next: String?, _ warning: String
+  ) throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.apply(itemList: list([item("A")], error: held), for: openPage)
+    model.work.refusals["fixture"] = .init(text: "refused", askedAt: nowMs())
+
+    model.apply(itemList: list([item("A")], error: next), for: openPage)
+
+    #expect(model.itemsWarning(of: try #require(model.itemSource("fixture"))) == warning)
+  }
+
+  /// A failed first poll of one view leaves the other views within reach.
+  @Test func aFailedFirstPollOfAViewKeepsTheOtherViews() throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.apply(itemList: list([item("A")]), for: openPage)
+    let descriptor = try #require(model.itemSource("fixture"))
+    let mine = WorkItemsState.Page(source: "fixture", view: "mine")
+
+    model.showItems("mine", of: "fixture")
+    model.apply(itemRead: .failure(Refusal(description: "offline")), for: mine)
+
+    let content = model.itemsContent(of: descriptor)
+    #expect(content == .failed("offline"))
+    #expect(try #require(WorkItemsNotice(content, source: "Fixture")).offersViews)
+    model.showItems("open", of: "fixture")
+    #expect(model.itemsContent(of: descriptor) == rows("A"))
+    #expect(model.itemsWarning(of: descriptor) == nil)
+  }
+
+  /// Only a failed read is about one view. The other notices are about the whole source.
+  @Test(arguments: [
+    (WorkItemsContent.failed("why"), true), (.needsSignIn, false), (.needsSettings, false), (.needsApproval, false),
+  ])
+  func onlyAFailedReadsNoticeOffersTheOtherViews(_ content: WorkItemsContent, _ offers: Bool) throws {
+    #expect(try #require(WorkItemsNotice(content, source: "Fixture")).offersViews == offers)
+  }
+
+  /// Whether the session list holds the row's session when Open Session runs, whether the next list holds it, and the
+  /// selection after that list. s9 is the session of a Start that no list has held yet.
+  @Test(arguments: [(true, true, String?.some("s1")), (true, false, nil), (false, true, "s9"), (false, false, "s9")])
+  func openSessionKeepsASessionSelectedOnlyWhileAListCanHoldIt(_ listed: Bool, _ next: Bool, _ selected: String?) throws
+  {
+    let session = listed ? "s1" : "s9"
+    var row = item("A")
+    row.session = session
+    let model = itemsModel([row], on: appliedModel([needsItem("s1"), needsItem("s2")]))
+
+    model.openItemSession(row)
+    #expect(model.selection == session)
+    model.apply(.success([needsItem("s2")] + (next ? [needsItem(session)] : [])), followups: nil)
+
+    #expect(model.selection == selected)
+    #expect(model.visibleView == (selected == nil ? .source("fixture") : nil))
   }
 
   /// The row's session, the session list after the refresh, and what the row then names and Open Session selects.

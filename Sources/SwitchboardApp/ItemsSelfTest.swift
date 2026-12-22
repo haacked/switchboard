@@ -3,10 +3,11 @@ import SwitchboardCore
 
 #if DEBUG
   /// A scripted walk through a work item source's tab, run by `bin/test-gui items` with SB_ITEMS_TEST=<source id> and
-  /// SB_SHELL_TEST, which makes the click anchors that it reads. In a window 1024 pt wide it opens the tab, picks
-  /// another view in the view picker, types in the search field, shows a notice, clicks Start on the item that
-  /// SB_ITEMS_TEST_START names, and opens its session. Each step logs what the window shows to standard error, and the
-  /// app quits at the end. The view and search steps log the rows that the window drew, in the order of their ids.
+  /// SB_SHELL_TEST, which makes the click anchors that it reads. In a window 1024 pt wide it opens the tab with the
+  /// toolbar's view picker, picks another view in the list's view picker, fails that view's read, picks the first view
+  /// again, types in the search field and empties it, shows a notice, clicks Start on the item that
+  /// SB_ITEMS_TEST_START names, and clicks Open Session. Each step logs what the window shows to standard error, and the
+  /// app quits at the end. The steps that log rows log the rows that the window drew, from the top down.
   @MainActor
   enum ItemsSelfTest {
     static func start(_ model: BoardModel) {
@@ -23,9 +24,16 @@ import SwitchboardCore
     private static func run(_ model: BoardModel, _ source: String, _ item: String) async {
       let view = MainView.source(source)
       guard await WakeSelfTest.until(60, { model.shownMainViews.contains(view) }) else { return log("no tab") }
-      model.show(view)
       guard await WakeSelfTest.until(20, { ShellSelfTest.window != nil }) else { return log("no window") }
       log("width: \(ShellSelfTest.setWidth("1024"))")
+      var press = "no tab"
+      _ = await WakeSelfTest.until(20) {
+        guard let index = model.tabs.firstIndex(where: { $0.view == view }) else { return false }
+        press = ShellSelfTest.pressToolbarSegment(index)
+        return press == "pressed"
+      }
+      log("open tab: \(press)")
+      guard await WakeSelfTest.until(10, { model.visibleView == view }) else { return log("the tab did not open") }
       let rows = { shownIDs(model, source) }
       guard await WakeSelfTest.until(20, { !rows().isEmpty && model.issuePreset != nil }) else { return log("no rows") }
       await drawn()
@@ -37,12 +45,23 @@ import SwitchboardCore
 
       let views = model.itemSource(source)?.views ?? []
       let first = drawnRows()
+      let notice = { ShellSelfTest.anchors(prefix: "items-notice", container: nil) }
       if let other = views.dropFirst().first {
         log("pick \(other.id): \(ShellSelfTest.pick(other.title))")
         _ = await WakeSelfTest.until(20) { model.itemList(of: source)?.view == other.id && drawnRows() != first }
         log("view \(other.id): \(drawnRows())")
+        // Each poll puts sbd's list back, so this sets the failure again until the window draws the notice.
+        let page = WorkItemsState.Page(source: source, view: other.id)
+        _ = await WakeSelfTest.until(10) {
+          model.work.lists[page] = nil
+          model.work.readErrors[page] = "The self-test failed this read"
+          return notice() != "none"
+        }
+        log("failed view: \(notice())")
+        snapshot("items-failed-view")
         log("pick \(views[0].id): \(ShellSelfTest.pick(views[0].title))")
         _ = await WakeSelfTest.until(20) { drawnRows() == first }
+        log("view \(views[0].id): \(drawnRows())")
       }
       let search = { ShellSelfTest.fill(placeholder: WorkItemsView.searchPrompt, with: $0, submit: false) }
       log("type: \(search(item))")
@@ -52,11 +71,11 @@ import SwitchboardCore
       _ = await WakeSelfTest.until(10) { drawnRows() == "none" }
       log("no match: \(drawnRows())")
       snapshot("items-no-match")
-      model.work.queries[source] = nil
+      log("type: \(search(""))")
       _ = await WakeSelfTest.until(10) { drawnRows() == first }
+      log("cleared: \(drawnRows())")
 
       // Each poll puts sbd's state back, so this sets the state again until the window draws the notice.
-      let notice = { ShellSelfTest.anchors(prefix: "items-notice", container: nil) }
       _ = await WakeSelfTest.until(10) {
         if let place = model.work.sources.firstIndex(where: { $0.id == source }) {
           model.work.sources[place].state = .needsSignIn
@@ -91,7 +110,11 @@ import SwitchboardCore
       log("open: \(open())")
       snapshot("items-started")
 
-      if let row = model.currentItem(of: source) { model.openItemSession(row) }
+      let opened = await WakeSelfTest.until(10) {
+        click = ShellSelfTest.click(anchor: "item-open-session", throughWindow: true, firstMouse: true)
+        return click.hasPrefix("clicked at ")
+      }
+      guard opened else { return log("Open Session: \(click)") }
       let badge = { ShellSelfTest.anchors(prefix: "session-item", container: "session-header") }
       _ = await WakeSelfTest.until(30) { model.selection == id && badge() != "none" }
       await drawn()
@@ -104,8 +127,10 @@ import SwitchboardCore
       model.shownItems(of: source).map(\.id)
     }
 
-    /// The rows that the window drew in the list, such as `item-row-A:in,item-row-B:in`, or `none`.
-    private static func drawnRows() -> String { ShellSelfTest.anchors(prefix: "item-row-", container: "items-list") }
+    /// The rows that the window drew in the list from the top down, such as `item-row-A:in,item-row-B:in`, or `none`.
+    private static func drawnRows() -> String {
+      ShellSelfTest.anchors(prefix: "item-row-", container: "items-list", drawnOrder: true)
+    }
 
     private static func snapshot(_ name: String) {
       if let folder = ShellSelfTest.folder { Snapshot.write(to: "\(folder)/\(name).png") }

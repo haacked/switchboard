@@ -25,15 +25,24 @@ private struct WorkItemsPane: View {
 
   var body: some View {
     if let notice = WorkItemsNotice(content, source: source.title) {
-      ContentUnavailableView {
-        Label(notice.title, systemImage: notice.symbol)
-      } description: {
-        Text(verbatim: notice.text).lineLimit(8).textSelection(.enabled)
-      } actions: {
-        Button("Try Again") { model.refreshItems(source.id, olderThan: 0) }
-          .disabled(model.isRefreshingItems(source.id))
+      VStack(alignment: .leading, spacing: 0) {
+        if notice.offersViews, source.views.count > 1 {
+          WorkItemViewPicker(source: source)
+            .fixedSize()
+            .padding(.horizontal, Design.listInset)
+            .padding(.vertical, Spacing.small)
+        }
+        ContentUnavailableView {
+          Label(notice.title, systemImage: notice.symbol)
+        } description: {
+          Text(verbatim: notice.text).lineLimit(8).textSelection(.enabled)
+        } actions: {
+          Button("Try Again") { model.refreshItems(source.id, olderThan: 0) }
+            .disabled(model.isRefreshingItems(source.id))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clickAnchor("items-notice")
       }
-      .clickAnchor("items-notice")
     } else {
       let items = content.items
       let current = model.currentItem(of: source.id, in: items)
@@ -72,6 +81,8 @@ struct WorkItemsNotice: Equatable {
   var title: String
   var symbol: String
   var text: String
+  /// Whether the notice is about one view of the source, so the tab still offers the other views.
+  var offersViews = false
 
   init?(_ content: WorkItemsContent, source: String) {
     switch content {
@@ -91,8 +102,25 @@ struct WorkItemsNotice: Equatable {
       title = "Couldn't read \(source)"
       symbol = "exclamationmark.triangle"
       text = why
+      offersViews = true
     case .loading, .empty, .noMatch, .sections: return nil
     }
+  }
+}
+
+private struct WorkItemViewPicker: View {
+  @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
+
+  var body: some View {
+    Picker(
+      "View",
+      selection: Binding(get: { model.itemView(of: source.id) ?? "" }, set: { model.showItems($0, of: source.id) })
+    ) {
+      ForEach(source.views, id: \.id) { Text(verbatim: $0.title).tag($0.id) }
+    }
+    .labelsHidden()
+    .help("Choose which items the list shows")
   }
 }
 
@@ -110,15 +138,7 @@ private struct WorkItemsHeader: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         if source.views.count > 1 {
-          Picker(
-            "View",
-            selection: Binding(
-              get: { model.itemView(of: source.id) ?? "" }, set: { model.showItems($0, of: source.id) })
-          ) {
-            ForEach(source.views, id: \.id) { Text(verbatim: $0.title).tag($0.id) }
-          }
-          .labelsHidden()
-          .help("Choose which items the list shows")
+          WorkItemViewPicker(source: source)
         } else {
           Text(verbatim: source.title).font(.headline).lineLimit(1)
         }

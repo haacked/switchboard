@@ -82,7 +82,7 @@ enum WorkItemsContent: Equatable {
   case noMatch
   case sections([WorkItemSection])
 
-  /// `list` is nil until sbd's first answer. `refusal` is why sbd refused the last refresh.
+  /// `list` is nil until sbd's first answer. `refusal` is why the app's last request for the list failed.
   static func of(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?, query: String) -> Self {
     switch state {
     case .needsSignIn: return .needsSignIn
@@ -99,10 +99,11 @@ enum WorkItemsContent: Equatable {
   }
 
   /// Why the last read failed, or nil when it worked. A source that sbd never read says why first, because the app's
-  /// list and its requests are then about views that this sbd doesn't have.
+  /// list and its requests are then about views that this sbd doesn't have. A failed request comes before the list's
+  /// own error, because a request that works clears its failure, so a failure that remains is newer than the list.
   static func failure(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?) -> String? {
     if case .failed(let message) = state { return message }
-    return list?.error ?? refusal
+    return refusal ?? list?.error
   }
 
   var sections: [WorkItemSection] {
@@ -210,8 +211,8 @@ extension BoardModel {
     WorkItemsContent.failure(source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id))
   }
 
-  /// Why the app's last request for the source's items failed: the refresh that sbd refused, else the poll of the
-  /// shown view.
+  /// Why the app's last request for the source's items failed: the refresh that failed, else the poll of the shown
+  /// view.
   private func itemsRefusal(of source: String) -> String? {
     work.refusals[source]?.text ?? itemView(of: source).flatMap { work.readErrors[.init(source: source, view: $0)] }
   }
@@ -231,13 +232,16 @@ extension BoardModel {
     }
   }
 
-  /// Stores the list. A list that sbd read after a refused refresh clears the refusal. An older one keeps it, because
-  /// sbd answers from its cache. An sbd that has not read the source since it started answers no items, so the items
+  /// Stores the list. A list that sbd read after a refused refresh clears the refusal, and so does one with an error
+  /// that the page's last list didn't have, because sbd then tried a read since. Any other list keeps the refusal,
+  /// because sbd answers from its cache. An sbd that has not read the source since it started answers no items, so the items
   /// of the app's last read stay, with that answer's error.
   func apply(itemList list: WorkItemList, for page: WorkItemsState.Page) {
     if work.readErrors[page] != nil { work.readErrors[page] = nil }
-    if let refusal = work.refusals[page.source], let polledAt = list.polledAt, polledAt > refusal.askedAt {
-      work.refusals[page.source] = nil
+    if let refusal = work.refusals[page.source] {
+      let readSince = list.polledAt.map { $0 > refusal.askedAt } ?? false
+      let failedSince = list.error != nil && list.error != work.lists[page]?.error
+      if readSince || failedSince { work.refusals[page.source] = nil }
     }
     let reread = noteRead(of: page.source, at: list.polledAt)
     var list = list
@@ -276,20 +280,26 @@ extension BoardModel {
 
   /// Asks sbd to read the source when its last read is older than `seconds`. The refresh that follows every request
   /// reads the shown list and the sources, because the read can also change the source's views, actions, and state.
-  /// The request names no view, because sbd refuses a view that its new read removed.
+  /// The request names no view, because sbd refuses a view that its new read removed. sbd answers the list of the
+  /// source's first view, which the app stores as it stores a poll's answer. An answer that is no list is a failed
+  /// refresh.
   func refreshItems(_ source: String, olderThan seconds: Int) {
     let args: [String: JSON] = ["source": .string(source), "maxAgeSeconds": .number(Double(seconds))]
     let askedAt = nowMs()
+    let refused = { (why: String) in self.work.refusals[source] = .init(text: why, askedAt: askedAt) }
     work.refreshes[source, default: 0] += 1
     perform(
       "items-refresh", args, on: itemWork,
       then: { reply in
+        guard let list = try? JSONCoding.convert(reply, to: WorkItemList.self) else {
+          return refused("sbd's answer to the refresh is not a list of items")
+        }
         self.work.refusals[source] = nil
-        _ = self.noteRead(of: source, at: (try? JSONCoding.convert(reply, to: WorkItemList.self))?.polledAt)
         if seconds == 0 { self.markDetailsStale(of: source) }
+        self.apply(itemList: list, for: .init(source: source, view: list.view))
         if let item = self.currentItem(of: source) { self.loadItem(item) }
       },
-      failed: { self.work.refusals[source] = .init(text: "\($0)", askedAt: askedAt) },
+      failed: { refused("\($0)") },
       finally: { self.work.refreshes[source, default: 1] -= 1 })
   }
 
@@ -376,8 +386,11 @@ extension BoardModel {
     Set(allSessions.compactMap { $0.item?.value }.filter { $0.source == source }.map(\.id))
   }
 
+  /// Selects the item's session. A session that Start just made waits for the refresh that lists it. A listed one
+  /// doesn't, so the refresh that drops it clears the selection.
   func openItemSession(_ item: WorkItem) {
-    if let session = itemSession(item) { selectUnlisted(session) }
+    guard let session = itemSession(item) else { return }
+    if allBoard.contains(where: { $0.id == session }) { selection = session } else { selectUnlisted(session) }
   }
 
   /// Clears the session of each cached row that names a session that `list` drops. sbd's next list of the items

@@ -612,8 +612,10 @@ import SwitchboardCore
       return "width \(Int(window.contentView?.frame.width ?? 0))"
     }
 
-    static func anchors(prefix: String, container: String?) -> String {
-      var found: [String] = []
+    /// The anchors whose names start with `prefix`, each with whether it lies inside the window and `container`. They
+    /// go by name, or with `drawnOrder` from the top of the window down.
+    static func anchors(prefix: String, container: String?, drawnOrder: Bool = false) -> String {
+      var found: [(text: String, anchor: ClickAnchorView)] = []
       for root in roots {
         // The frame view is the window's whole area. A content view can be larger than it, and a click outside it
         // hits nothing.
@@ -628,19 +630,30 @@ import SwitchboardCore
           let inside =
             (container == nil || box != nil)
             && anchorIsInside(frame, window: bounds, container: box.map { $0.convert($0.bounds, to: nil) })
-          found.append("\(anchor.name):\(inside ? "in" : "out")")
+          found.append(("\(anchor.name):\(inside ? "in" : "out")", anchor))
         }
       }
-      return found.isEmpty ? "none" : found.sorted().joined(separator: ",")
+      // The loop scrolls, so each anchor's place is read after it.
+      let top = { (anchor: ClickAnchorView) in anchor.convert(anchor.bounds, to: nil).maxY }
+      let ordered = drawnOrder ? found.sorted { top($0.anchor) > top($1.anchor) } : found.sorted { $0.text < $1.text }
+      return found.isEmpty ? "none" : ordered.map(\.text).joined(separator: ",")
+    }
+
+    private static var viewPicker: NSSegmentedControl? {
+      window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) }).first
     }
 
     /// The labels of the view picker's segments.
     static func toolbarSegments() -> String {
-      guard
-        let control = window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) })
-          .first
-      else { return "none" }
+      guard let control = viewPicker else { return "none" }
       return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
+    }
+
+    /// Selects the view picker's segment at `index` and sends the picker's action, as a click on the segment does.
+    static func pressToolbarSegment(_ index: Int) -> String {
+      guard let control = viewPicker, index < control.segmentCount else { return "no segment \(index)" }
+      control.selectedSegment = index
+      return control.sendAction(control.action, to: control.target) ? "pressed" : "no action"
     }
 
     /// The width and height of the anchor.

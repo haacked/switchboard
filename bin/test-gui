@@ -104,11 +104,12 @@
 # the Inbox moves to another item and that Go > Back returns to it. It then opens the first one with a Board double
 # click, sends a message, and checks that the Inbox stays on it.
 # The items check restarts sbd with a fixture work item source and a checkout of its repository. Through the app's
-# ItemsSelfTest, in a window 1024 pt wide, it checks that the source's tab is in the view picker, that the list shows the
-# items by rank and the detail beside it, that a pick in the list's view picker and text typed in the search field
-# change the rows that the window draws, that a source that needs a sign-in shows a notice, that a click on Start makes
-# a session, and that the session header shows the item inside it and stays at most 80 pt tall. It then removes the
-# session, puts the old config.json back, and restarts sbd.
+# ItemsSelfTest, in a window 1024 pt wide, it checks that the source's tab is in the view picker and that its segment
+# opens the tab, that the window draws the items from the top down by rank with the detail beside them, that a pick in
+# the list's view picker and text typed in the search field change the rows that the window draws, that a view whose read
+# failed still offers the other views, that a source that needs a sign-in shows a notice, that a click on Start makes a
+# session, and that a click on Open Session shows the session, whose header shows the item inside it and stays at most
+# 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd.
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
@@ -1971,6 +1972,7 @@ check_items() {
   wait_for 240 app_gone || fail "the self-test did not end: $(grep itemstest "$shots/app.log" | tail -n 1)"
   app_pid=''
   says width "width 1024"
+  says "open tab" pressed
   logged "tab: " && [[ $line == *",Fixture"* ]] || fail "the view picker has no tab for the source: $line"
   says rows "SEC-12,SEC-13"
   says drawn "item-row-SEC-12:in,item-row-SEC-13:in"
@@ -1978,9 +1980,12 @@ check_items() {
     fail "the list and the detail are not both inside the window at 1024 pt: $line"
   says "pick mine" ran
   says "view mine" "item-row-SEC-13:in"
+  says "failed view" "items-notice:in"
   says "pick open" ran
+  says "view open" "item-row-SEC-12:in,item-row-SEC-13:in"
   says search "item-row-SEC-12:in"
   says "no match" none
+  says cleared "item-row-SEC-12:in,item-row-SEC-13:in"
   says notice "items-notice:in"
   says start "item-start:in"
   logged "started: " || fail "Start made no session: $(grep itemstest "$shots/app.log" | tail -n 2)"
@@ -1997,7 +2002,7 @@ check_items() {
   cp "$shots/config.json.saved" "$home/config.json"
   restart_sbd
   save_shots
-  echo "ok: items (the tab, rank order, views, search, a notice, Start, the header badge, 1024 pt)"
+  echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt)"
 }
 
 if wants items; then check_items; fi
