@@ -146,6 +146,20 @@ private struct Bench {
       try host.run(["show-options", "-pqv", "-t", "=a:", "@sb-starting"]).isEmpty, sourceLocation: sourceLocation)
   }
 
+  /// Whether the pane would read as broken if tmux printed no pid for it. tmux 3.8 prints none while a program exits,
+  /// and for a program that closed its terminal.
+  func readsAsBrokenWithoutAPid() throws -> Bool {
+    let format = TerminalHost.brokenFormat.replacingOccurrences(of: "#{pane_pid}", with: "")
+    return try host.run(["display-message", "-p", "-t", "=a:", format]) == "1\n"
+  }
+
+  /// tmux 3.8 prints no pid for a pane without a terminal, and an exited pane has none.
+  func printsNoPidWithoutATerminal() throws -> Bool {
+    try host.create("exited", cwd: "/tmp", env: [:], command: "true")
+    try #require(waitUntil(seconds: 10) { host.isDead("exited") == true })
+    return host.panePid("exited") == nil
+  }
+
   func createExitedPane(env: [String: String] = [:], deadMessage: String? = "stopped") throws {
     try host.create("a", cwd: "/tmp", env: env, command: "true", deadMessage: deadMessage)
     try #require(waitUntil(seconds: 10) { host.isDead("a") == true })
@@ -300,11 +314,16 @@ struct RefusedTerminalTests {
     try bench.host.create("a", cwd: "/tmp", env: [:], command: "sleep 60")
     let pid = try #require(try bench.pane()).pid
 
+    var broken: Bool?
+    bench.machine.after = { ran in if ran.contains("respawn-pane") { broken = try? bench.readsAsBrokenWithoutAPid() } }
+
     #expect(throws: APIError.self) { try bench.host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") }
 
+    #expect(broken == false)
+    // A command that sbd sends after the refusal can get lost, so the pane's state can't depend on one.
+    #expect(bench.machine.seen.last?.contains("respawn-pane") == true, "\(bench.machine.seen)")
     #expect(try bench.pane()?.pid == pid)
     #expect(try bench.pane()?.livePids == [pid])
-    try bench.expectStartingOptionCleared()
     try bench.expectServerSurvived()
   }
 
@@ -472,20 +491,55 @@ struct RefusedTerminalTests {
     try host.create("a", cwd: "/tmp", env: [:], command: "exec /bin/zsh -f \(bench.dir)/closer.sh")
     let pid = try #require(try bench.pane()).pid
     let id = try bench.paneId()
+    let hidesPid = try bench.printsNoPidWithoutATerminal()
+    var closed = false
+    var hidden = false
+    var dead: Bool?
     bench.machine.after = { ran in
       guard ran.contains("respawn-pane") else { return }
       kill(pid_t(pid), SIGUSR1)
-      _ = waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(bench.dir)/closed") }
-      // tmux 3.7 keeps printing the pid, so the wait ends without it there.
-      _ = waitUntil(seconds: 1) { host.panePid("a") == nil }
+      closed = waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(bench.dir)/closed") }
+      if hidesPid { hidden = waitUntil(seconds: 10) { host.panePid("a") == nil } }
+      dead = host.isDead("a")
     }
 
     let error = #expect(throws: APIError.self) { try host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") }
 
     #expect(error?.description.hasSuffix("still active") == true, "\(String(describing: error))")
+    #expect(closed)
+    #expect(hidden == hidesPid)
+    #expect(dead == false)
+    #expect(bench.machine.seen.last?.contains("respawn-pane") == true, "\(bench.machine.seen)")
     #expect(try bench.paneId() == id)
     #expect(kill(pid_t(pid), 0) == 0)
-    try bench.expectStartingOptionCleared()
+    #expect(host.isDead("a") == false)
+    try bench.expectServerSurvived()
+  }
+
+  /// tmux runs `respawn-pane` on a pane whose program closed its terminal, though it reports the pane as running.
+  @Test(arguments: [(ForkError.refused[0], 1), (ForkError.other, 0)])
+  private func respawnOfAPaneWithoutATerminalLeavesNoBrokenPane(_ failure: ForkError, panes: Int) throws {
+    let bench = try Bench(failure)
+    defer { bench.stop() }
+    let host = bench.host
+    try host.create("a", cwd: "/tmp", env: [:], command: "exec sleep 60 <&- >&- 2>&-")
+    let id = try bench.paneId()
+    try bench.refuse(1)
+
+    // tmux refuses with "still active", and opens no terminal, until it sees that the program closed its own.
+    #expect(
+      waitUntil(seconds: 10) {
+        do { try host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") } catch {
+          return !"\(error)".hasSuffix("still active")
+        }
+        return true
+      })
+
+    #expect(try bench.refusalsLeft() == 0)
+    let left = (try? host.run(["list-panes", "-s", "-t", "=a", "-F", "#{pane_id}"])) ?? ""
+    #expect(left.split(separator: "\n").count == panes, "\(left)")
+    #expect(!left.split(separator: "\n").contains(Substring(id)))
+    if panes > 0 { try bench.expectRunning() }
     try bench.expectServerSurvived()
   }
 
@@ -504,7 +558,7 @@ struct RefusedTerminalTests {
     #expect(bench.machine.seen.last?.contains("respawn-pane") == true, "\(bench.machine.seen)")
   }
 
-  @Test(arguments: [nil, "", "50% #{pane_dead_status}", "done;", #"done\;"#] as [String?])
+  @Test(arguments: [nil, "", "50% #{pane_dead_status}", "done;", #"done\;"#, "done\r", "done\n"] as [String?])
   func aReplacedPaneKeepsItsExitMessage(_ message: String?) throws {
     let bench = try Bench(ForkError.refused[0])
     defer { bench.stop() }
@@ -527,6 +581,7 @@ struct RefusedTerminalTests {
     ("3.7, unmarked", "0", "-1", "", "1"),
     ("3.8", "0", "", "1", "1"),
     ("3.8, exiting", "0", "", "", "0"),
+    ("3.8, exiting after tmux refused a respawn", "0", "", "0", "0"),
     ("3.8, exited", "1", "", "1", "0"),
     ("3.7, exited", "1", "653", "1", "0"),
     ("any, running", "0", "653", "", "0"),

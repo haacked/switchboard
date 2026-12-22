@@ -230,9 +230,14 @@ final class TerminalHost {
     display(name, Self.deadFormat).map { $0 == "1" }
   }
 
-  /// A pane option that sbd sets while `respawn-pane` runs. tmux skips the call's later commands when one fails, so
-  /// a pane whose `respawn-pane` failed keeps it.
+  /// A pane option that sbd sets to `startingFormat` just before `respawn-pane` and removes after it. tmux skips the
+  /// call's later commands when one fails, so a pane whose `respawn-pane` failed keeps it.
   static let startingOption = "@sb-starting"
+
+  /// Prints 1 for a pane that has no terminal, and 0 for one whose `respawn-pane` tmux refuses with "still active".
+  /// A program that exits or closes its terminal leaves such a pane before tmux reports it as dead. tmux 3.8 prints
+  /// no pid for it. Earlier versions print the pid, and `brokenFormat` doesn't need the option there.
+  private static let startingFormat = "#{||:#{pane_dead},#{==:#{pane_pid},}}"
 
   /// Prints 1 for a broken pane: one whose `respawn-pane` got no terminal. `send-keys -R` on it crashes the tmux
   /// server, which ends every pane. Before tmux 3.8, a further `respawn-pane` does too, and tmux prints -1 as its pid.
@@ -350,15 +355,8 @@ final class TerminalHost {
     do {
       try run(Self.respawnArgs(pane.target, launch))
     } catch {
-      // Only a fork error leaves the pane broken. In tmux 3.8, a pane whose program closes its terminal looks the
-      // same.
-      guard "\(error)".contains("fork failed:") else {
-        // tmux skipped the command that removes the option.
-        if "\(error)".hasSuffix("still active") {
-          _ = try? run(["set-option", "-pu", "-t", pane.target, Self.startingOption])
-        }
-        throw error
-      }
+      // Only a fork error leaves the pane broken.
+      guard "\(error)".contains("fork failed:") else { throw error }
       guard Self.isRefusedTerminal(error) else {
         closeBrokenPane(pane.target)
         throw error
@@ -370,7 +368,7 @@ final class TerminalHost {
 
   static func respawnArgs(_ target: String, _ launch: [String]) -> [String] {
     let pane = ["-t", target]
-    return ["set-option", "-p"] + pane + [startingOption, "1", ";", "respawn-pane"] + pane + launch
+    return ["set-option", "-Fp"] + pane + [startingOption, startingFormat, ";", "respawn-pane"] + pane + launch
       + [";", "set-option", "-pu"] + pane + [startingOption]
   }
 
@@ -380,7 +378,10 @@ final class TerminalHost {
     do {
       // tmux prints a newline for an option that is set to nothing, and nothing for one that is not set.
       let format = try run(["show-options", "-pqv", "-t", broken, Self.deadMessageOption])
-      let keepFormat = format.isEmpty ? [] : [";"] + deadMessageFormatArgs(name, String(format.dropLast()))
+      // Swift reads a carriage return and the newline after it as one Character.
+      let keepFormat =
+        format.isEmpty
+        ? [] : [";"] + deadMessageFormatArgs(name, String(decoding: format.utf8.dropLast(), as: UTF8.self))
       try retryingRefusedTerminal(attempts: attempts) {
         try run(["new-window", "-t", "=\(name):"] + launch + keepFormat + [";"] + closeBrokenArgs(broken))
       }
