@@ -40,6 +40,8 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   case requestReview
   /// Sets the option's wait on the session.
   case wait
+  /// Pauses the session until someone answers in a Slack thread, as `sb pause --until` with the thread's link does.
+  case pause
   /// Marks the session done.
   case done
   /// Allows the session's held permission prompt.
@@ -62,13 +64,13 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   /// Whether the action is one of the two review thread options that `Triage.item` offers.
   public var isReviewThreads: Bool { self == .evaluateThreads || self == .addressThreads }
 
-  /// Whether a click waits on gh for up to two minutes, so the app runs it
+  /// Whether a click can wait minutes on another service, so the app runs it
   /// apart from its other actions. The switch has no default, so a new
-  /// action must state whether it waits on gh.
-  public var waitsOnGh: Bool {
+  /// action must state whether it is slow.
+  public var isSlow: Bool {
     switch self {
-    case .merge, .requestReview: true
-    case .send, .reply, .dismiss, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+    case .merge, .requestReview, .wait, .pause: true
+    case .send, .reply, .dismiss, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
       .addressThreads:
       false
     }
@@ -80,13 +82,15 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   public var needsClick: Bool {
     switch self {
     case .merge, .dismiss, .requestReview: true
-    case .send, .reply, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads, .addressThreads: false
+    case .send, .reply, .wait, .pause, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+      .addressThreads:
+      false
     }
   }
 
   /// The actions that a card from a session or the model may name. sbd adds
   /// the others to the cards that it builds from a held prompt or a PR.
-  public static let writable: [TriageAction] = [.send, .reply, .merge, .wait, .done]
+  public static let writable: [TriageAction] = [.send, .reply, .merge, .wait, .pause, .done]
 }
 
 /// A choice that the user clicks.
@@ -100,6 +104,10 @@ public struct TriageOption: Codable, Equatable, Sendable {
   public var recommended: Bool
   /// The wait that a `wait` option sets.
   public var wait: WaitRequest?
+  /// The link of the Slack thread that a `pause` option waits on. Without one, the user gives the link.
+  public var until: String?
+  /// What a `pause` option waits to hear. It becomes the pause's reason, which the judge of the replies reads.
+  public var reason: String?
   /// The hint in a `reply` option's empty text field.
   public var placeholder: String?
   /// What sbd's facts say against the option, such as "#12: review required" for an option that merges #12.
@@ -109,9 +117,13 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
   public var byRule: Bool?
 
+  /// Whether the user gives the link of the Slack thread, because a `pause` option has none.
+  public var needsThreadLink: Bool { action == .pause && until == nil }
+
   public init(
     label: String, detail: String? = nil, action: TriageAction = .send, message: String? = nil,
-    recommended: Bool = false, wait: WaitRequest? = nil, placeholder: String? = nil, caution: String? = nil
+    recommended: Bool = false, wait: WaitRequest? = nil, until: String? = nil, reason: String? = nil,
+    placeholder: String? = nil, caution: String? = nil
   ) {
     self.label = label
     self.detail = detail
@@ -119,6 +131,8 @@ public struct TriageOption: Codable, Equatable, Sendable {
     self.message = message
     self.recommended = recommended
     self.wait = wait
+    self.until = until
+    self.reason = reason
     self.placeholder = placeholder
     self.caution = caution
   }
@@ -134,6 +148,9 @@ public struct TriageOption: Codable, Equatable, Sendable {
     case .dismiss: return "Hides the merge card until the PR gets a new commit or a new turn starts"
     case .requestReview: return "Requests a review from the reviewers you pick"
     case .wait: return "Waits on \(wait?.kind ?? "manual")\(wait?.target.map { " \($0)" } ?? "")"
+    case .pause:
+      let thread = until.flatMap { SlackThreadRef.link($0)?.target.title } ?? "the Slack thread that you link"
+      return "Pauses the session until someone answers in \(thread). Only later replies count"
     case .done: return "Marks the session done"
     case .allow: return "Allows the prompt"
     case .allowAutoMode: return "Allows the prompt and switches the session to auto mode"
@@ -158,6 +175,9 @@ public struct TriageOption: Codable, Equatable, Sendable {
     message = try c.decodeIfPresent(String.self, forKey: .message)
     recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
     wait = try c.decodeIfPresent(WaitRequest.self, forKey: .wait)
+    // A blank link is no link, as `TriageCard.clean` reads it.
+    until = try c.decodeIfPresent(String.self, forKey: .until).flatMap { $0.isBlank ? nil : $0 }
+    reason = try c.decodeIfPresent(String.self, forKey: .reason)
     placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     caution = try c.decodeIfPresent(String.self, forKey: .caution)
     byRule = try c.decodeIfPresent(Bool.self, forKey: .byRule)

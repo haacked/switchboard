@@ -136,6 +136,9 @@ public enum TriageCard {
       let made = try wait.makeWait(id: "w", waiter: "", now: now) { Wait.SessionTarget(id: $0, name: $0) }
       if let action = made.action { throw armsAction(action.kind) }
       option.wait = wait
+    case .pause:
+      option.until = try text(raw["until"], "until").map(SlackThreadRef.requireLink)
+      option.reason = try Pause.cleanReason(text(raw["reason"], "reason"))
     default:
       break
     }
@@ -198,6 +201,13 @@ public enum TriageCard {
     guard let title = nonEmptyLine(raw["title"], max: labelLength) else { throw APIError("it has no title") }
     let body = String((raw["body"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(bodyLength))
     return Callout(kind: kind, title: title, body: body)
+  }
+
+  /// The whole text, or nil when it is absent, null, or blank. It refuses any other value.
+  static func text(_ value: JSON?, _ name: String) throws -> String? {
+    guard let value, value != .null else { return nil }
+    guard let text = value.string else { throw APIError("its \(name) is not text") }
+    return text.isBlank ? nil : text
   }
 
   /// The text on one line, cut to `max`, or nil when nothing remains.

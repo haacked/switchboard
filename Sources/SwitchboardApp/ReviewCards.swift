@@ -64,7 +64,7 @@ struct ReviewerPicker: View {
           dismiss()
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(picked.isEmpty || model.choosing.contains("\(session.id)/\(number)"))
+        .disabled(picked.isEmpty || model.isChoosing(session.id, option: number))
       }
     }
     .padding()
