@@ -1403,6 +1403,23 @@ extension TriageCardTests {
       #expect(result.dropped.isEmpty)
     }
 
+    /// A stored card skips `clean`, so the decoder reads a blank link as no link too. Any other text stays, and
+    /// `chooseRequest` checks it.
+    @Test(
+      arguments: [
+        (nil, nil), (JSON.null, nil), (.string(""), nil), (.string("  \n\t"), nil), (.string(root), root),
+        (.string("2h"), "2h"),
+      ] as [(JSON?, String?)])
+    func aStoredNullOrBlankLinkDecodesAsNoLink(_ stored: JSON?, _ until: String?) throws {
+      var fields: [String: JSON] = ["label": .string(Self.label), "action": "pause"]
+      fields["until"] = stored
+
+      let option = try JSONCoding.convert(JSON.object(fields), to: TriageOption.self)
+
+      #expect(option.until == until)
+      #expect(option.needsThreadLink == (until == nil))
+    }
+
     @Test(arguments: [JSON.null, .string(""), .string("  \n\t")])
     func aNullOrBlankReasonMeansNoReason(_ reason: JSON) throws {
       let result = try cleaned(Self.pauseCard(["until": .string(Self.root), "reason": reason]))

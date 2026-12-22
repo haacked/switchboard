@@ -175,7 +175,8 @@ public struct TriageOption: Codable, Equatable, Sendable {
     message = try c.decodeIfPresent(String.self, forKey: .message)
     recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
     wait = try c.decodeIfPresent(WaitRequest.self, forKey: .wait)
-    until = try c.decodeIfPresent(String.self, forKey: .until)
+    // A blank link is no link, as `TriageCard.clean` reads it.
+    until = try c.decodeIfPresent(String.self, forKey: .until).flatMap { $0.isBlank ? nil : $0 }
     reason = try c.decodeIfPresent(String.self, forKey: .reason)
     placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     caution = try c.decodeIfPresent(String.self, forKey: .caution)

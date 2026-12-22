@@ -281,7 +281,7 @@ extension Service {
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
   /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
-  /// wrote. It runs on the state queue.
+  /// or its failed call wrote. It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
     let event = event.withoutJudgeNote
     let fromGitHub =
@@ -325,33 +325,14 @@ extension Service {
   }
 }
 
-extension Pause.Answer {
-  /// The answer without the Slack judge's sentence. The judge reads Slack with this Mac's login, and a session on a
-  /// host can name the thread and the question in a card's `pause` option. The sentence could then tell the host what
-  /// a private reply says. The note of an answer that the judge didn't judge is sbd's own error, so it stays.
-  fileprivate var withoutJudgeNote: Pause.Answer {
-    var answer = self
-    if judged { answer.note = nil }
-    return answer
-  }
-}
-
-extension Pause {
-  /// The pause with its answer's `withoutJudgeNote`.
-  var withoutJudgeNote: Pause {
-    var pause = self
-    pause.answer = answer?.withoutJudgeNote
-    return pause
-  }
-}
-
 extension Event {
-  /// The event without what the Slack judge wrote. A pause or an answer that doesn't decode is left out.
+  /// The event without what the Slack judge or its failed call wrote. A `pause-judged` keeps only the reply's ts and
+  /// the count of failed calls. A pause or an answer that doesn't decode is left out.
   fileprivate var withoutJudgeNote: Event {
     var event = self
     switch kind {
     case "pause-judged":
-      event.data = .object((data.object ?? [:]).filter { $0.key != "reason" })
+      event.data = .object((data.object ?? [:]).filter { ["ts", "failures"].contains($0.key) })
     case "pause-answer":
       let answer = try? JSONCoding.convert(data, to: Pause.Answer.self).withoutJudgeNote
       event.data = answer.flatMap { try? JSON(encoding: $0) } ?? [:]

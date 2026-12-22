@@ -78,6 +78,18 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     return (model, sent)
   }
 
+  // MARK: The menu item
+
+  /// sbd looks for no reply of a session that is marked done, and it refuses a second pause from the menu.
+  @Test(arguments: [(false, false, true), (true, false, false), (false, true, false), (true, true, false)])
+  func onlyASessionThatIsNeitherDoneNorPausedOffersTheItem(_ done: Bool, _ paused: Bool, _ offers: Bool) {
+    var s = session("s1", links: nil)
+    s.markedDone = done
+    s.pause = paused ? Pause(by: .you, since: 5) : nil
+
+    #expect(s.canPauseUntilReply == offers)
+  }
+
   // MARK: Open
 
   @Test func openStartsEditingForTheSession() {
@@ -339,8 +351,13 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     let watch = model.$pausingUntilReply.sink { shown.append($0?.phase) }
     defer { watch.cancel() }
 
+    // The first answer's completion always refreshes with the follow-ups, which ends `followupsDue`. `returned`
+    // counts on the worker before that completion reaches the main actor, so it can't order the two completions.
+    #expect(model.followupsDue)
     stub.release(1)
-    await settle { stub.returned == 1 }
+    await settle { !model.followupsDue }
+    #expect(stub.returned == 1)
+    #expect(!model.followupsDue)
     stub.release(2)
     await settle { model.pausingUntilReply?.refusal != nil }
 
