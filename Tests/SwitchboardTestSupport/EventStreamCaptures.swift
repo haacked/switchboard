@@ -3,8 +3,8 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// Real GitHub Event Streams output that Fixtures/event-streams holds unchanged. Its README.md says what each file
-/// recorded.
+/// Real GitHub Event Streams output that SwitchboardCoreTests/Fixtures/event-streams holds unchanged. Its
+/// README.md says what each file recorded.
 public enum EventStreamCaptures {
   public static let folder = coreFixtures.appendingPathComponent("event-streams")
 

@@ -37,7 +37,7 @@ CI runs in the `swift-test` and `gui-test` jobs. A draft PR runs no macOS job. M
 
 - Before you push, run `bin/test`. With no arguments it runs only the tests that your changes against `origin/main` can affect, and it prints what it picked and why. It never runs all of IntegrationTests, which takes about an hour here. A change to `Sources/` leaves IntegrationTests to CI. A changed IntegrationTests helper, stub, or fixture runs the suites that name it, or the smoke suites in `Tests/smoke-suites` when more than 10 files do. A change it can't map, such as `Package.swift` or a `bin/` script, runs the unit tests, the smoke suites, and the integration suites that name the changed path.
 - After you mark the PR ready or push to a ready PR, wait for `swift-test` and `gui-test`, then fix what they report in a follow-up commit. The `ci-monitor` step of `/go` does the waiting. A change that breaks CI and gets fixed after the push costs less than an hour-long local run in every session.
-- A helper that several unit test targets use goes in `Tests/SwitchboardTestSupport`, marked `public`. Each target re-exports that library in one file, so test files need no import for it.
+- A helper that several unit test targets use goes in `Tests/SwitchboardTestSupport`, marked `public`. A target that uses it lists the library as a dependency in `Package.swift` and re-exports it in one file, as `Tests/SwitchboardCoreTests/TestSupport.swift` does, so its test files need no import.
 - Run `bin/test --all` only to reproduce a CI failure. A local run never needs the full integration suite.
 
 ## Design before adding code

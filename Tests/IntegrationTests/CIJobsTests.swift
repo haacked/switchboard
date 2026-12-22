@@ -68,11 +68,13 @@ private func executableProduct(_ name: String, _ target: String) -> [String: Any
   ["name": name, "targets": [target], "type": ["executable": NSNull()]]
 }
 
-/// The package as `swift package dump-package` prints it, with an executable product for each executable target.
-private func packageJSON(_ targets: [[String: Any]]) throws -> Data {
-  let products = [
-    executableProduct(appProduct, "SwitchboardApp"), executableProduct("sbd", "sbd"), executableProduct("sb", "sb"),
-  ]
+/// The package as `swift package dump-package` prints it, with an executable product for each of the repo's three
+/// executable targets, and `extraProducts`.
+private func packageJSON(_ targets: [[String: Any]], extraProducts: [[String: Any]] = []) throws -> Data {
+  let products =
+    [
+      executableProduct(appProduct, "SwitchboardApp"), executableProduct("sbd", "sbd"), executableProduct("sb", "sb"),
+    ] + extraProducts
   let package: [String: Any] = ["name": "Switchboard", "products": products, "targets": targets]
   return try JSONSerialization.data(withJSONObject: package, options: [.prettyPrinted, .sortedKeys])
 }
@@ -137,12 +139,14 @@ private final class CIJobsRepo {
   let dir: String
   let packagePath: String
 
-  init(files: [String: String] = [:], targets: [[String: Any]] = packageTargets()) throws {
+  init(
+    files: [String: String] = [:], targets: [[String: Any]] = packageTargets(), extraProducts: [[String: Any]] = []
+  ) throws {
     repos = try Repos()
     dir = "\(repos.root)/repo"
     packagePath = "\(repos.root)/package.json"
     for (path, text) in baselineFiles.merging(files, uniquingKeysWith: { $1 }) { try write(path, text) }
-    try packageJSON(targets).write(to: URL(fileURLWithPath: packagePath))
+    try packageJSON(targets, extraProducts: extraProducts).write(to: URL(fileURLWithPath: packagePath))
   }
 
   func write(_ path: String, _ text: String) throws {
@@ -464,6 +468,14 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   @Test func aLibraryThatANonTestTargetUsesRunsGuiTest() throws {
     let repo = try CIJobsRepo(
       targets: Self.helperTargets(extra: [target("FxTool", "executable", [byName("FxTestSupport")])]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+  }
+
+  @Test func aLibraryThatAProductListsRunsGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(),
+      extraProducts: [["name": "FxKit", "targets": ["FxTestSupport"], "type": ["library": ["automatic"]]]])
 
     expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
   }
