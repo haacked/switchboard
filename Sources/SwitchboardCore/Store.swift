@@ -77,7 +77,7 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS token_files (path TEXT PRIMARY KEY, bytes INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS token_requests (key TEXT PRIMARY KEY, session TEXT NOT NULL, t INTEGER NOT NULL, model TEXT NOT NULL, subagent INTEGER NOT NULL, advisor INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL) WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS token_requests_t ON token_requests (t)",
-    "CREATE INDEX IF NOT EXISTS token_requests_session ON token_requests (session, t)",
+    "CREATE INDEX IF NOT EXISTS token_requests_session ON token_requests (session, t, input, output, cache_read, cache_write)",
     "CREATE TABLE IF NOT EXISTS token_sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS resolved_todos (id INTEGER PRIMARY KEY, session TEXT, name TEXT, repo TEXT, branch TEXT, pr INTEGER, note TEXT, text TEXT, by TEXT, added INTEGER, resolved INTEGER, how TEXT)",
     "CREATE TABLE IF NOT EXISTS host_events (id TEXT PRIMARY KEY, host TEXT, session TEXT)",
@@ -645,16 +645,15 @@ public final class Store {
   /// The sums of the requests at or after `since`, by session, and then by local day, model, and kind of caller.
   public func tokenRows(since: Int64 = 0) throws -> [String: [TokenRow]] {
     let rows = try query(
-      "SELECT session, strftime('%Y-%m-%d', t / 1000, 'unixepoch', 'localtime') AS day, model, subagent, advisor, count(*), sum(input), sum(output), sum(cache_read), sum(cache_write) FROM token_requests WHERE t >= ? GROUP BY session, day, model, subagent, advisor ORDER BY session, day, model, subagent, advisor",
+      "SELECT session, strftime('%Y-%m-%d', t / 1000, 'unixepoch', 'localtime') AS day, model, subagent, advisor, \(Self.tokenSums) FROM token_requests WHERE t >= ? GROUP BY session, day, model, subagent, advisor ORDER BY session, day, model, subagent, advisor",
       [since]
     ) { row in
-      (
+      let total = Self.tokenTotal(row, from: 5)
+      return (
         row.text(0),
         TokenRow(
           day: row.text(1), model: row.text(2), subagent: row.int(3) != 0, advisor: row.int(4) != 0,
-          requests: Int(row.int(5)),
-          usage: TokenCounts(
-            input: Int(row.int(6)), output: Int(row.int(7)), cacheRead: Int(row.int(8)), cacheWrite: Int(row.int(9))))
+          requests: total.requests, usage: total.usage)
       )
     }
     return Dictionary(grouping: rows, by: \.0).mapValues { $0.map(\.1) }

@@ -468,7 +468,7 @@ extension Service {
   /// others. The message can't answer a session's deferred question, because
   /// the user confirmed the group and not each session's question. `userWrote` says that the text is the user's own.
   func deliver(_ text: String, to ids: [String], userWrote: Bool = false) -> [GroupSend.Result] {
-    let extra: [String: JSON] = userWrote ? [InterventionLog.userWroteKey: true] : [:]
+    let extra: [String: JSON] = userWrote ? [MessageAuthor.userWroteKey: true] : [:]
     return ids.map { id in
       do {
         return GroupSend.Result(

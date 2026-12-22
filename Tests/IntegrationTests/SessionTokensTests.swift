@@ -30,8 +30,7 @@ import Testing
   @Test func theTotalsOfASessionAndItsSubagentsOutliveItsRemoval() throws {
     let sbd = try Instance()
     let s = try sbd.idleSession()
-    let start = try sbd.sb("events", "--json", "--session", s.id).split(separator: "\n")
-      .map { try JSONCoding.decode(Event.self, from: String($0)) }.last { $0.kind == "SessionStart" }
+    let start = try sbd.events(s.id, kind: "SessionStart").last
     let transcript = try #require(start?.data["transcript_path"]?.string)
     try append(line("m1", output: 10) + line("m1", output: 10), to: transcript)
     try append(

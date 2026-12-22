@@ -1136,6 +1136,9 @@ public enum Attention {
       && trimmed.components(separatedBy: close).count == 2
   }
 
+  /// Claude Code sends this prompt when a session that claude asked to hear about goes idle.
+  static func isIdleNotice(_ prompt: String) -> Bool { prompt.hasPrefix("[Cross-session idle notice] ") }
+
   static func call(_ tool: String, _ d: JSON, _ t: Int64) -> ToolCall {
     let input = d["tool_input"]
     return ToolCall(

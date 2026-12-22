@@ -3,7 +3,7 @@ import SwitchboardCore
 import os
 
 /// Reads the tokens that sessions' claudes used from their transcripts into the store. Its reads run one at a time on
-/// its own queue and its own database connection, so a long transcript never holds the state queue.
+/// its own queue and its own database connection, so a long transcript never blocks the state queue.
 final class TokenReader: @unchecked Sendable {
   private let database: String
   private let machine: any Machine
@@ -132,9 +132,7 @@ extension Service {
     let finished = tokenReader.wait(seconds: Self.tokenWaitSeconds)
     let store = try Store(path: home.database)
     let info = try tokenSessions(store)
-    let toMerge = try info.compactMapValues { session in
-      try session.mergedAfterCreation.map { try store.tokenTotal(session: session.session, through: $0) }
-    }
+    let toMerge = try info.compactMapValues { try costToMerge($0, store) }
     return .build(
       try store.tokenRows(since: since ?? 0), lifetime: try store.tokenTotals(), toMerge: toMerge, info: info,
       since: since, reading: !finished)
@@ -147,13 +145,17 @@ extension Service {
     return try store.removedTokenSessions().merging(live) { $1 }
   }
 
+  private func costToMerge(_ session: TokenSession, _ store: Store) throws -> SessionCost? {
+    try session.costToMerge { try store.tokenTotal(session: session.session, through: $0) }
+  }
+
   /// The work sessions whose PR merged at or after `since`, with what sbd has stored of their tokens. It runs off the
   /// state queue.
   func mergedSessions(since: Int64) throws -> [MergedSession] {
     let store = try Store(path: home.database)
     return try tokenSessions(store).values.compactMap { session in
       guard session.kind == .work, let merged = session.mergedAfterCreation, merged >= since,
-        let cost = session.costToMerge(try store.tokenTotal(session: session.session, through: merged))
+        let cost = try costToMerge(session, store)
       else { return nil }
       return MergedSession(merged: merged, cost: cost)
     }

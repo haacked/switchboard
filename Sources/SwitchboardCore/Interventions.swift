@@ -47,10 +47,6 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     var card: Int64
   }
 
-  /// The `sent` field that marks the user's own text in a message that sbd sends to a whole project. Its author is sbd,
-  /// because such a message must not answer a deferred question.
-  public static let userWroteKey = "userWrote"
-
   /// How many messages and wakeups it remembers. Some never arrive as a prompt, such as `/compact`.
   private static let remembered = 50
 
@@ -69,7 +65,7 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     let tool = d["tool_name"]?.string ?? ""
     switch event.kind {
     case "sent"
-    where d["by"]?.string != MessageAuthor.you.rawValue && d["resends"] == nil && d[Self.userWroteKey] == nil:
+    where d["by"]?.string != MessageAuthor.you.rawValue && d["resends"] == nil && d[MessageAuthor.userWroteKey] == nil:
       // A pause can hold a launch prompt that the launch event already named.
       if d["held"]?.bool != true || !isRemembered(d["text"]?.string) { Self.remember(d["text"]?.string, in: &messages) }
     case "started" where d["promptBy"]?.string == MessageAuthor.claude.rawValue,
@@ -106,10 +102,11 @@ public struct InterventionLog: Codable, Equatable, Sendable {
 
   private mutating func applyPrompt(_ prompt: String, at t: Int64) {
     guard !Attention.isSubagentResult(prompt), !Attention.isPeerMessage(prompt),
-      !prompt.hasPrefix("[Cross-session idle notice] ")
+      !Attention.isIdleNotice(prompt)
     else { return }
     requests = []
-    let forms = [prompt, PermissionMode.withoutPlanCommand(prompt), Self.unwrapped(prompt)].map(Self.normalized)
+    // Claude Code changes the whitespace of some prompts.
+    let forms = [prompt, PermissionMode.withoutPlanCommand(prompt), Self.unwrapped(prompt)].map(collapsingWhitespace)
     let message = messages.firstIndex(where: forms.contains)
     if let message { messages.remove(at: message) }
     defer { prompted = true }
@@ -117,7 +114,7 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     all.append(Intervention(t: t, kind: .prompt))
   }
 
-  private func isRemembered(_ text: String?) -> Bool { text.map(Self.normalized).map(messages.contains) == true }
+  private func isRemembered(_ text: String?) -> Bool { text.map(collapsingWhitespace).map(messages.contains) == true }
 
   private static let questionTool = "AskUserQuestion"
 
@@ -126,14 +123,9 @@ public struct InterventionLog: Codable, Equatable, Sendable {
   }
 
   private static func remember(_ text: String?, in list: inout [String]) {
-    guard let text = text.map(normalized), !text.isEmpty else { return }
+    guard let text = text.map(collapsingWhitespace), !text.isEmpty else { return }
     list.append(text)
     if list.count > remembered { list.removeFirst() }
-  }
-
-  /// Claude Code changes the whitespace of some prompts.
-  private static func normalized(_ text: String) -> String {
-    text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
   }
 
   /// The text inside the `<pasted_content>` block that Claude Code puts around a long paste, or `prompt` when it is not

@@ -113,7 +113,7 @@ import Testing
   }
 
   @Test func aMessageThatTheUserSentToTheWholeProjectCounts() {
-    let sent = Step(kind: "sent", data: ["text": "Rebase", "by": "sbd", InterventionLog.userWroteKey: true])
+    let sent = Step(kind: "sent", data: ["text": "Rebase", "by": "sbd", MessageAuthor.userWroteKey: true])
     #expect(kinds(prompt("Build it"), sent, prompt("Rebase")) == [.prompt])
   }
 

@@ -300,7 +300,7 @@ private func parse(_ text: String, subagentFile: Bool = false) -> [TokenRequest]
   /// `since` cuts the window. The lifetime and the span until the merge always start at the session's creation.
   @Test func theLifetimeAndTheSpanUntilTheMergeIgnoreSince() throws {
     var merged = info("s1")
-    var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
+    var pr = samplePR(state: .merged)
     pr.mergedAt = "1970-01-01T00:00:10Z"
     merged.pr = TokenSession.PR(pr)
     merged.interventions = [
@@ -308,18 +308,25 @@ private func parse(_ text: String, subagentFile: Bool = false) -> [TokenRequest]
       Intervention(t: 10_001, kind: .prompt),
     ]
     let lifetime = TokenTotal(requests: 9, usage: counts(9, 90))
-    let toMerge = TokenTotal(requests: 5, usage: counts(5, 50))
+    var through: Int64?
+    let toMerge = merged.costToMerge {
+      through = $0
+      return TokenTotal(requests: 5, usage: counts(5, 50))
+    }
+    #expect(through == 10_000)
 
     let report = SessionTokensReport.build(
-      ["s1": [row(5)]], lifetime: ["s1": lifetime], toMerge: ["s1": toMerge], info: ["s1": merged], since: 10_001,
+      ["s1": [row(5)]], lifetime: ["s1": lifetime], toMerge: ["s1": try #require(toMerge)], info: ["s1": merged],
+      since: 10_001,
       reading: false)
 
     let entry = try #require(report.sessions.first)
     #expect(entry.usage == counts(1, 5))
     #expect(entry.interventions.total == 1)
     #expect(entry.lifetime == SessionCost(lifetime, merged.interventions))
-    #expect(entry.toMerge == SessionCost(toMerge, Array(merged.interventions.prefix(2))))
-    #expect(entry.toMerge?.interventions.questions == 1)
+    #expect(
+      entry.toMerge
+        == SessionCost(TokenTotal(requests: 5, usage: counts(5, 50)), Array(merged.interventions.prefix(2))))
   }
 
   /// A session can start on a PR that already merged. `info` creates it at 5.
@@ -327,17 +334,16 @@ private func parse(_ text: String, subagentFile: Bool = false) -> [TokenRequest]
     _ merged: Int64, _ own: Bool
   ) {
     var session = info("s1")
-    var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
+    var pr = samplePR(state: .merged)
     pr.mergedAt = "1970-01-01T00:00:00Z"
     session.pr = TokenSession.PR(pr)
     session.pr?.merged = merged
-    #expect((session.costToMerge(TokenTotal()) != nil) == own)
+    #expect((session.costToMerge { _ in TokenTotal() } != nil) == own)
   }
 
   @Test func aSessionWithOnlyAnInterventionHasAnEntryAndAnOpenPRHasNoSpanUntilTheMerge() throws {
     var open = info("s1")
-    open.pr = TokenSession.PR(
-      PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .open))
+    open.pr = TokenSession.PR(samplePR())
     open.interventions = [Intervention(t: 5, kind: .prompt)]
     func report(since: Int64) -> SessionTokensReport {
       .build([:], lifetime: [:], toMerge: [:], info: ["s1": open], since: since, reading: false)

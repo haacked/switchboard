@@ -180,23 +180,6 @@ private struct MetricRow: View {
   let format: (Double) -> String
   let period: StatsPeriod
 
-  init(
-    title: String, buckets: [StatsBucket], value: @escaping (StatsBucket) -> Double?,
-    format: @escaping (Double) -> String, period: StatsPeriod
-  ) {
-    self.title = title
-    self.buckets = buckets
-    self.value = value
-    self.format = format
-    self.period = period
-  }
-
-  init(title: String, buckets: [StatsBucket], count: @escaping (StatsBucket) -> Int?, period: StatsPeriod) {
-    self.init(
-      title: title, buckets: buckets, value: { count($0).map(Double.init) }, format: { String(Int($0)) },
-      period: period)
-  }
-
   private func text(_ value: Double?) -> String { value.map(format) ?? "–" }
 
   var body: some View {
@@ -224,6 +207,14 @@ private struct MetricRow: View {
       .frame(height: 40)
       .accessibilityLabel("\(title) for each \(period.label.lowercased())")
     }
+  }
+}
+
+extension MetricRow {
+  fileprivate init(title: String, buckets: [StatsBucket], count: @escaping (StatsBucket) -> Int?, period: StatsPeriod) {
+    self.init(
+      title: title, buckets: buckets, value: { count($0).map(Double.init) }, format: { String(Int($0)) },
+      period: period)
   }
 }
 

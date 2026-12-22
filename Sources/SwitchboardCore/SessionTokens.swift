@@ -202,7 +202,7 @@ public struct TokenSession: Codable, Equatable, Sendable {
 }
 
 /// The API requests of a session and their tokens.
-public struct TokenTotal: Codable, Equatable, Sendable {
+public struct TokenTotal: Equatable, Sendable {
   public var requests: Int
   public var usage: TokenCounts
 
@@ -229,10 +229,10 @@ extension TokenSession {
   /// When the session's PR merged, or nil when it has not merged or merged before the session was created.
   public var mergedAfterCreation: Int64? { pr?.merged.flatMap { $0 >= created ?? 0 ? $0 : nil } }
 
-  /// What the session took until its PR merged, where `tokens` is its total until then, or nil when
-  /// `mergedAfterCreation` is.
-  public func costToMerge(_ tokens: TokenTotal) -> SessionCost? {
-    mergedAfterCreation.map { merged in SessionCost(tokens, interventions.filter { $0.t <= merged }) }
+  /// What the session took until its PR merged, or nil when `mergedAfterCreation` is. `tokens` gives the session's
+  /// total through a time.
+  public func costToMerge(_ tokens: (_ through: Int64) throws -> TokenTotal) rethrows -> SessionCost? {
+    try mergedAfterCreation.map { merged in SessionCost(try tokens(merged), interventions.filter { $0.t <= merged }) }
   }
 }
 
@@ -269,10 +269,10 @@ public struct SessionTokensReport: Codable, Equatable, Sendable {
   public var reading: Bool
   public var sessions: [Entry]
 
-  /// `rows` holds each session's rows at or after `since` by its id, `lifetime` its total, and `toMerge` its total until
-  /// its PR merged. A session has an entry when it has rows or an intervention at or after `since`.
+  /// `rows` holds each session's rows at or after `since` by its id, `lifetime` its total, and `toMerge` its
+  /// `costToMerge`. A session has an entry when it has rows or an intervention at or after `since`.
   public static func build(
-    _ rows: [String: [TokenRow]], lifetime: [String: TokenTotal], toMerge: [String: TokenTotal],
+    _ rows: [String: [TokenRow]], lifetime: [String: TokenTotal], toMerge: [String: SessionCost],
     info: [String: TokenSession], since: Int64?, reading: Bool
   ) -> SessionTokensReport {
     let entries = info.compactMap { id, info -> Entry? in
@@ -283,7 +283,7 @@ public struct SessionTokensReport: Codable, Equatable, Sendable {
         info: info, requests: rows.reduce(0) { $0 + $1.requests },
         usage: rows.reduce(TokenCounts()) { $0 + $1.usage }, interventions: InterventionCounts(interventions),
         rows: rows, lifetime: SessionCost(lifetime[id] ?? TokenTotal(), info.interventions),
-        toMerge: info.costToMerge(toMerge[id] ?? TokenTotal()))
+        toMerge: toMerge[id])
     }
     return SessionTokensReport(
       since: since, reading: reading,
@@ -297,8 +297,8 @@ public struct SessionTokensReport: Codable, Equatable, Sendable {
     }
     func right(_ text: String) -> String { String(repeating: " ", count: max(1, 15 - text.count)) + text }
     func line(
-      _ name: String, _ pr: String, _ requests: Int, _ usage: TokenCounts, _ rows: [TokenRow], _ interventions: Int,
-      _ toMerge: SessionCost?
+      _ name: String, pr: String, requests: Int, usage: TokenCounts, rows: [TokenRow], interventions: Int,
+      toMerge: SessionCost?
     ) -> String {
       let subagents = rows.filter(\.subagent).reduce(0) { $0 + $1.usage.output }
       let share = usage.output == 0 ? 0 : Int((Double(subagents) / Double(usage.output) * 100).rounded())
@@ -316,11 +316,14 @@ public struct SessionTokensReport: Codable, Equatable, Sendable {
     return [left("session", 34) + left("PR", 34) + header.map(right).joined()]
       + sessions.map { s in
         let pr = s.info.pr.map { "\($0.repo)#\($0.number) \($0.state.rawValue.lowercased())" }
-        return line(s.info.name, pr ?? "", s.requests, s.usage, s.rows, s.interventions.total, s.toMerge)
+        return line(
+          s.info.name, pr: pr ?? "", requests: s.requests, usage: s.usage, rows: s.rows,
+          interventions: s.interventions.total, toMerge: s.toMerge)
       } + [
         line(
-          "total", "", sessions.reduce(0) { $0 + $1.requests }, sessions.reduce(TokenCounts()) { $0 + $1.usage },
-          sessions.flatMap(\.rows), sessions.reduce(0) { $0 + $1.interventions.total }, nil)
+          "total", pr: "", requests: sessions.reduce(0) { $0 + $1.requests },
+          usage: sessions.reduce(TokenCounts()) { $0 + $1.usage }, rows: sessions.flatMap(\.rows),
+          interventions: sessions.reduce(0) { $0 + $1.interventions.total }, toMerge: nil)
       ]
   }
 }

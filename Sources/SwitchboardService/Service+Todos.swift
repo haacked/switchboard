@@ -124,7 +124,7 @@ extension Service {
     try store.delete(session: record)
     // A removal leaves the transcripts, so sbd reads their last lines after it. The next start repeats a read that
     // a restart cut off.
-    if record.tokens != nil { tokenReader.read(session: id) }
+    if record.readsTranscripts { tokenReader.read(session: id) }
     waitAtGate("hold-selfdriving-removed")
     if let group = record.group { groups[group.id] = group }
     removedNames[id] = session.name
