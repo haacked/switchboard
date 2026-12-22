@@ -46,7 +46,7 @@ func removeDone(_ a: Args) {
   if noWait { return printQueued(queued, names: names, json: a.json) }
 
   let ended = waitForRemovals(queued.queued)
-  waitForClaims(of: ended.gone)
+  waitForReleases(of: ended.gone)
   let gone = Set(ended.gone)
   var result = RemovalResult(removed: ended.gone, skipped: queued.skipped, partial: [])
   for s in ended.stayed {
@@ -110,10 +110,11 @@ private func waitForRemovals(_ ids: [String]) -> (gone: [String], stayed: [Staye
 
 /// Waits until sbd's try to release the PostHog claims of the removed sessions ends, as `sb rm` does. The sessions
 /// are already gone, so a failure only warns.
-private func waitForClaims(of removed: [String]) {
+private func waitForReleases(of removed: [String]) {
   guard !removed.isEmpty else { return }
   do {
     // The try can attach a PR and then release the claim, and PostHog can take up to 30 s to answer each.
+    // The rest of the timeout is for calls about other claims that sbd queued first.
     _ = try client.call("selfdriving-wait", ["sessions": .array(removed.map { .string($0) })], timeout: 180)
   } catch {
     warn("can't tell whether sbd released the PostHog claims of the removed sessions: \(error)")

@@ -60,7 +60,7 @@ extension Service {
     case "selfdriving-release":
       return try requireClaims().release(args)
     case "selfdriving-wait":
-      try requireClaims().waitForClaims(of: idList(args, key: "sessions", op: op))
+      try requireClaims().waitForReleases(of: idList(args, key: "sessions", op: op))
       return [:]
     case "selfdriving-key":
       guard let key = args["key"]?.string else { throw APIError("selfdriving-key needs the key") }
