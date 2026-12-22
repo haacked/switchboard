@@ -32,7 +32,7 @@ func cards(_ a: Args) {
       }
     case .trust:
       out("\(head)  trust \(card.summary)")
-      if card.trustRepository != .unnamed { out("      allow trusts the folder, deny exits claude") }
+      if !card.trustNeedsTerminal { out("      allow trusts the folder, deny exits claude") }
       if let note = card.trustNote() { out("      \(note)") }
     case .send:
       // `allow` sends exactly this text to exactly these sessions, so both print in full.

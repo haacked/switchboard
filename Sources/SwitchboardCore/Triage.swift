@@ -949,13 +949,13 @@ public enum Triage {
           openByDefault: true, toolInput: .init(tool: card.tool, text: card.send?.text ?? ""),
           targets: (card.send?.targets ?? []).map { sessionMention(name: $0.name, id: $0.id) }))
     case .trust:
-      let readable = card.trustRepository != .unnamed
       return approval(
         [
           "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there.",
           card.trustNote(path: codeSpan), "Exit stops it and keeps your message for the next start.",
         ].compactMap(\.self).joined(separator: " "),
-        allow: "Trust", deny: "Exit", detail: readable ? nil : "Answer it in the terminal", recommended: readable)
+        allow: "Trust", deny: "Exit", detail: card.trustNeedsTerminal ? "Answer it in the terminal" : nil,
+        recommended: !card.trustNeedsTerminal)
     case .mcp:
       return approval(
         card.mcpRequest?.effect ?? "", recommended: true,

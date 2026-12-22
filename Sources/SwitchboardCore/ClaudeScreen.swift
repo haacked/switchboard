@@ -158,7 +158,7 @@ public enum ClaudeScreen {
   /// `unnamed` unless `readable` is true and both paths are absolute.
   private static func repositoryDialog(_ rows: ArraySlice<String>, _ width: Int, readable: Bool) -> TrustDialog? {
     let opened = "Opened from"
-    let split = rows.firstIndex { withoutBar($0) == opened || withoutBar($0).hasPrefix("\(opened) ") } ?? rows.endIndex
+    let split = rows.firstIndex { "\(withoutBar($0)) ".hasPrefix("\(opened) ") } ?? rows.endIndex
     let repository = path(rows[..<split], width)
     let folder = split == rows.endIndex ? repository : path(rows[split...], width, after: opened)
     guard let shown = folder ?? repository else { return nil }

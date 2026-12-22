@@ -100,8 +100,8 @@ struct CardView: View {
             .buttonStyle(.borderedProminent)
           Button("Exit") { model.answer(card, behavior: "deny") }
         }
-        .disabled(card.trustRepository == .unnamed)
-        if offersTerminal, card.trustRepository == .unnamed { OpenTerminalButton() }
+        .disabled(card.trustNeedsTerminal)
+        if offersTerminal, card.trustNeedsTerminal { OpenTerminalButton() }
       }
       Text(
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."

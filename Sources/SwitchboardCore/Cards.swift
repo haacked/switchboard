@@ -387,6 +387,10 @@ extension Card {
     kind == .trust ? .init(recorded: input["repository"]?.string) : .none
   }
 
+  /// Whether only the terminal can answer this trust card, because sbd can't
+  /// read what Yes trusts.
+  public var trustNeedsTerminal: Bool { trustRepository == .unnamed }
+
   /// What a trust card says about the repository that Yes trusts. `format`
   /// writes the repository's path.
   public func trustNote(path format: (String) -> String = { $0 }) -> String? {
