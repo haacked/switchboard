@@ -554,3 +554,15 @@ final class FakeSelfDrivingSbd: Sendable {
     }
   }
 }
+
+extension TabDescriptor {
+  /// The strip while every built-in view shows.
+  static let builtIn = strip(MainView.allCases.map { TabDescriptor($0) })
+}
+
+/// The lookups for `TabDescriptor.builtIn`. The app passes its model's tabs instead.
+extension AppShortcut {
+  var title: String { title(in: TabDescriptor.builtIn) }
+  var menuTitles: [String] { menuTitles(in: TabDescriptor.builtIn) }
+  static func entry(menuTitle: String) -> AppShortcut? { entry(menuTitle: menuTitle, in: TabDescriptor.builtIn) }
+}

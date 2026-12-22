@@ -63,17 +63,9 @@ private struct AccountItems: ToolbarContent {
 private struct ViewPicker: View {
   @EnvironmentObject var model: BoardModel
 
-  /// The picker's tooltip, which names each view that it offers with its shortcut.
-  static func help(_ views: [MainView]) -> String {
-    let names = views.map { view in
-      let name =
-        switch view {
-        case .inbox: "the Inbox"
-        case .board: "the Board"
-        case .issues, .loops, .selfDriving: view.title
-        }
-      return "\(name) (\(view.shortcut.glyphs))"
-    }
+  /// The picker's tooltip, which names each tab that it offers with its shortcut.
+  static func help(_ tabs: [TabDescriptor]) -> String {
+    let names = tabs.map { $0.shortcut?.help($0.phrase) ?? $0.phrase }
     guard let last = names.last else { return "" }
     let rest = names.dropLast()
     return "Show " + (rest.isEmpty ? last : rest.joined(separator: ", ") + ", or " + last)
@@ -89,14 +81,14 @@ private struct ViewPicker: View {
           get: { model.selected == nil ? model.mainView : nil },
           set: { if let view = $0 { model.show(view) } })
       ) {
-        ForEach(model.shownMainViews, id: \.self) { view in
-          Text(ContentView.viewLabel(view.title, model.viewCount(view, now: now))).tag(MainView?.some(view))
+        ForEach(model.tabs) { tab in
+          Text(ContentView.viewLabel(tab.title, model.viewCount(tab.view, now: now))).tag(MainView?.some(tab.view))
         }
       }
       .pickerStyle(.segmented)
       .labelsHidden()
       .clickAnchor("view-picker")
-      .help(Self.help(model.shownMainViews))
+      .help(Self.help(model.tabs))
     }
   }
 }

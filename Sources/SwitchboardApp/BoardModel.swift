@@ -5,13 +5,20 @@ import SwitchboardCore
 import UserNotifications
 
 /// The views that the detail pane shows while no session is selected.
-enum MainView: CaseIterable {
+enum MainView: Hashable, CaseIterable {
   case inbox
   case board
   case issues
   case loops
   /// PostHog's self-driving inbox reports. It shows only while sbd's `selfdriving` answer says so.
   case selfDriving
+  /// The tab of the work item source with this id. No tab strip holds one yet.
+  case source(String)
+
+  /// The built-in views in tab order. Sources are known only at run time, so they are not here.
+  static let allCases: [MainView] = [.inbox, .board, .issues, .loops, .selfDriving]
+
+  private static let sourcePrefix = "source:"
 
   /// The main view that `SB_HISTORY` names, or nil for any other name, which is a session id.
   init?(historyName name: String) {
@@ -21,7 +28,9 @@ enum MainView: CaseIterable {
     case "issues": self = .issues
     case "loops": self = .loops
     case "selfdriving": self = .selfDriving
-    default: return nil
+    default:
+      guard name.hasPrefix(Self.sourcePrefix), name != Self.sourcePrefix else { return nil }
+      self = .source(String(name.dropFirst(Self.sourcePrefix.count)))
     }
   }
 
@@ -32,6 +41,7 @@ enum MainView: CaseIterable {
     case .issues: "Issues"
     case .loops: "Loops"
     case .selfDriving: "Self-driving"
+    case .source(let id): id
     }
   }
 
@@ -42,17 +52,7 @@ enum MainView: CaseIterable {
     case .issues: "smallcircle.filled.circle"
     case .loops: "clock.arrow.circlepath"
     case .selfDriving: "sparkles"
-    }
-  }
-
-  /// The View menu's shortcut that shows the view.
-  var shortcut: AppShortcut {
-    switch self {
-    case .inbox: .showInbox
-    case .board: .showBoard
-    case .issues: .showIssues
-    case .loops: .showLoops
-    case .selfDriving: .showSelfDriving
+    case .source: "puzzlepiece.extension"
     }
   }
 }
@@ -880,6 +880,7 @@ final class BoardModel: ObservableObject {
     case .issues: issueCount
     case .loops: loopAttentionCount(now: now)
     case .selfDriving: shownReports.count
+    case .source: 0
     }
   }
 
@@ -891,12 +892,21 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// The main views that the view picker and the View menu offer, in picker order. Self-driving shows only while
+  /// The tabs that the view picker and the View menu offer, in picker order. Self-driving shows only while
   /// sbd's last `selfdriving` answer shows it.
-  var shownMainViews: [MainView] {
+  var tabs: [TabDescriptor] {
     let showsSelfDriving = selfDrivingList?.shown == true
-    return MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }
+    return TabDescriptor.strip(
+      MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }.map { TabDescriptor($0) })
   }
+
+  /// The tab of `view`. A view that the picker doesn't offer gets a tab without a shortcut.
+  func tab(_ view: MainView) -> TabDescriptor {
+    tabs.first { $0.view == view } ?? TabDescriptor(view)
+  }
+
+  /// The main views of `tabs`.
+  var shownMainViews: [MainView] { tabs.map(\.view) }
 
   /// The repo label of each session in the sidebar. The Inbox uses the same
   /// labels. A session therefore shows the same repo in both lists.

@@ -186,6 +186,7 @@ extension BoardModel {
     case .issues: return ActivityPlace(kind: "issues")
     case .loops: return ActivityPlace(kind: "loops")
     case .selfDriving: return ActivityPlace(kind: "self-driving")
+    case .source: return ActivityPlace(kind: "source")
     case .session(let id):
       switch summary(id)?.kind {
       case .manager: return ActivityPlace(kind: "manager", session: id)
@@ -337,6 +338,7 @@ extension MainView {
     case .issues: .showIssues
     case .loops: .showLoops
     case .selfDriving: .showSelfDriving
+    case .source: .showSource
     }
   }
 }
