@@ -6,7 +6,7 @@ import SwitchboardCore
 struct PaneRow {
   /// The first live pane that tmux lists, or the first pane when none is live.
   var pid: Int
-  /// Every pane's program exited. tmux keeps a pane with its last screen.
+  /// Every pane's program exited or never started. tmux keeps a pane with its last screen.
   var dead: Bool
   /// The number of terminals attached to the pane's tmux session.
   var clients: Int
@@ -163,7 +163,8 @@ final class TerminalHost {
   }
 
   /// The format that `checkedPanes()` asks `list-panes` for, and `PaneRow.parse` reads.
-  static let paneFormat = "#{session_name}\t#{pane_pid}\t#{pane_dead}\t#{session_attached}\t#{pid}\t#{pane_title}"
+  static let paneFormat =
+    "#{session_name}\t#{pane_pid}\t\(deadFormat)\t#{session_attached}\t#{pid}\t#{pane_title}"
 
   /// Every pane on the server, keyed by its tmux session name. A missing
   /// server has no panes. It throws when tmux fails for any other reason,
@@ -213,9 +214,52 @@ final class TerminalHost {
     display(name, "#{pane_pid}").flatMap { Int($0) }
   }
 
-  /// Whether the pane's program exited, or nil when the pane is missing.
+  /// Whether the pane's program exited or never started, or nil when the pane is missing.
   func isDead(_ name: String) -> Bool? {
-    display(name, "#{pane_dead}").map { $0 == "1" }
+    display(name, Self.deadFormat).map { $0 == "1" }
+  }
+
+  /// A pane option that sbd sets while `respawn-pane` runs. tmux skips the call's later commands when one fails, so
+  /// a pane whose `respawn-pane` failed keeps it.
+  private static let startingOption = "@sb-starting"
+
+  /// Prints 1 for a broken pane: one whose `respawn-pane` got no terminal. tmux reports such a pane as running, and
+  /// `send-keys -R` on it crashes the tmux server, which ends every pane. In tmux 3.7, a further `respawn-pane` does
+  /// too. tmux 3.7 prints -1 as its pid. tmux 3.8 prints no pid, as it also does for a moment while a program exits.
+  private static let brokenFormat =
+    "#{&&:#{==:#{pane_dead},0},#{||:#{==:#{pane_pid},-1},#{&&:#{\(startingOption)},#{==:#{pane_pid},}}}}"
+
+  /// Prints 1 for a pane whose program exited or never started.
+  private static let deadFormat = "#{||:#{pane_dead},\(brokenFormat)}"
+
+  /// The tmux id of the pane when it is broken as `brokenFormat` describes, and nil otherwise.
+  private func brokenPane(_ name: String) -> String? {
+    display(name, "#{?\(Self.brokenFormat),#{pane_id},}").flatMap { $0.isEmpty ? nil : $0 }
+  }
+
+  /// Whether tmux failed because macOS refused a terminal. macOS does that now and then while several processes
+  /// open terminals at once. macOS 26 gives ENXIO, and macOS 27 gives -6.
+  static func isRefusedTerminal(_ error: Error) -> Bool {
+    guard let error = error as? APIError, error.description.hasPrefix("tmux ") else { return false }
+    return error.description.hasSuffix("fork failed: Device not configured")
+      || error.description.hasSuffix("fork failed: Unknown error: -6")
+  }
+
+  /// How many times sbd asks tmux for a terminal that macOS refuses.
+  static let terminalAttempts = 5
+  private static let terminalRetryMicroseconds: UInt32 = 50_000
+
+  /// Runs `body` until macOS gives it a terminal, at most `attempts` times. Each failure of `body` must leave tmux
+  /// as it was.
+  private func retryingRefusedTerminal(attempts: Int = terminalAttempts, _ body: () throws -> Void) throws {
+    for _ in 1..<attempts {
+      do {
+        return try body()
+      } catch let error where Self.isRefusedTerminal(error) {
+        usleep(Self.terminalRetryMicroseconds)
+      }
+    }
+    try body()
   }
 
   /// How the pane's program ended, such as "status 3" or "signal kill".
@@ -238,9 +282,11 @@ final class TerminalHost {
     do {
       // tmux writes the dead message into the pane when the command exits. A command that exits at once can
       // beat a separate call, so the same tmux call sets it.
-      try run(
-        ["new-session", "-d", "-E", "-s", name, "-x", "200", "-y", "50", "-c", cwd] + envArgs(env)
-          + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []))
+      try retryingRefusedTerminal {
+        try run(
+          ["new-session", "-d", "-E", "-s", name, "-x", "200", "-y", "50", "-c", cwd] + envArgs(env)
+            + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []))
+      }
     } catch {
       guard TerminalHost.isDuplicateSession(error) else { throw error }
       // The pane exists, so sbd's list of panes was out of date. A running
@@ -260,7 +306,8 @@ final class TerminalHost {
   /// variables that the pane's tmux session holds, and the server's value of
   /// each one that the session lacks. This unsets each one that `env` lacks,
   /// except a value that tmux copied from a terminal, such as a forwarded
-  /// SSH_AUTH_SOCK.
+  /// SSH_AUTH_SOCK. When the pane gets no terminal, this replaces the
+  /// pane. When that fails too, this closes the pane and throws.
   func respawn(_ name: String, cwd: String, env: [String: String], command: String?) throws {
     let copied = try copiedFromTerminals()
     for line in try run(["show-environment", "-t", "=\(name)"]).split(separator: "\n") {
@@ -276,7 +323,47 @@ final class TerminalHost {
     for key in copied.sorted() where baseEnv[key] != nil && env[key] == nil && fallsBack(key, in: name) {
       try run(["set-environment", "-t", "=\(name)", "-u", key])
     }
-    try run(["respawn-pane", "-t", "=\(name):", "-c", cwd] + envArgs(env) + (command.map { [$0] } ?? []))
+    let launch = ["-c", cwd] + envArgs(env) + (command.map { [$0] } ?? [])
+    if let broken = brokenPane(name) {
+      return try replaceBrokenPane(broken, in: name, launch: launch, attempts: Self.terminalAttempts)
+    }
+    do {
+      try run(Self.respawnArgs(name, launch))
+    } catch {
+      guard let broken = brokenPane(name) else { throw error }
+      guard Self.isRefusedTerminal(error) else {
+        closePane(broken)
+        throw error
+      }
+      usleep(Self.terminalRetryMicroseconds)
+      try replaceBrokenPane(broken, in: name, launch: launch, attempts: Self.terminalAttempts - 1)
+    }
+  }
+
+  static func respawnArgs(_ name: String, _ launch: [String]) -> [String] {
+    let pane = ["-t", "=\(name):"]
+    return ["set-option", "-p"] + pane + [startingOption, "1", ";", "respawn-pane"] + pane + launch
+      + [";", "set-option", "-pu"] + pane + [startingOption]
+  }
+
+  /// Starts a new window in the broken pane's tmux session, which keeps the attached terminals, and closes the
+  /// broken pane. When `new-window` fails, tmux skips the rest of the call.
+  private func replaceBrokenPane(_ broken: String, in name: String, launch: [String], attempts: Int) throws {
+    do {
+      var format = try run(["show-options", "-pqv", "-t", broken, Self.deadMessageOption])
+      if format.hasSuffix("\n") { format.removeLast() }
+      let keepFormat = format.isEmpty ? [] : [";"] + deadFormatArgs(name, format)
+      try retryingRefusedTerminal(attempts: attempts) {
+        try run(["new-window", "-t", "=\(name):"] + launch + keepFormat + [";", "kill-pane", "-t", broken])
+      }
+    } catch {
+      closePane(broken)
+      throw error
+    }
+  }
+
+  private func closePane(_ id: String) {
+    _ = try? run(["kill-pane", "-t", id])
   }
 
   /// Whether the pane's session should drop its value of a variable that tmux
@@ -308,11 +395,17 @@ final class TerminalHost {
     try run(deadMessageArgs(name, message))
   }
 
+  private static let deadMessageOption = "remain-on-exit-format"
+
   /// The option is a tmux format.
   /// tmux runs the command in `#(…)`.
   /// The code doubles each `#`, so the message shows as written.
   private func deadMessageArgs(_ name: String, _ message: String) -> [String] {
-    ["set-option", "-p", "-t", "=\(name):", "remain-on-exit-format", message.replacingOccurrences(of: "#", with: "##")]
+    deadFormatArgs(name, message.replacingOccurrences(of: "#", with: "##"))
+  }
+
+  private func deadFormatArgs(_ name: String, _ format: String) -> [String] {
+    ["set-option", "-p", "-t", "=\(name):", Self.deadMessageOption, format]
   }
 
   func kill(_ name: String) {
@@ -419,9 +512,9 @@ final class TerminalHost {
   }
 
   /// Empties the pane's visible screen and deletes its scrollback. On a dead pane, the line that tmux shows below
-  /// the last screen goes too.
+  /// the last screen goes too. A broken pane's screen is already empty.
   func clearScreen(_ name: String) throws {
-    try run(["send-keys", "-R", "-t", "=\(name):"])
+    if brokenPane(name) == nil { try run(["send-keys", "-R", "-t", "=\(name):"]) }
     try clearHistory(name)
   }
 
