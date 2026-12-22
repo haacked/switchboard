@@ -176,6 +176,11 @@ extension Instance {
     return try appCall("group-link-add", args, as: GroupSummary.self)
   }
 
+  /// Removes a link from the app's Links popover.
+  func appRemoveLink(_ group: String, _ link: String) throws {
+    try appCall("group-link-rm", ["group": .string(group), "link": .string(link), "by": "you"])
+  }
+
   /// The `group-link-approve` request that the app's Approve button sends for the link as the app shows it.
   static func approveArgs(_ group: String, _ link: ExternalLink) -> [String: JSON] {
     ["group": .string(group), "link": .string(link.id), "url": .string(link.url), "title": .string(link.title)]

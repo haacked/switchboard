@@ -55,6 +55,70 @@ func acceptOne(_ listener: Int32, within seconds: Int32 = 10) throws -> Int32 {
     }
   }
 
+  /// A server can close a connection as soon as it accepts it, and macOS refuses SO_NOSIGPIPE from then on. Without the
+  /// option, the client's first write ends its process.
+  @Test(.timeLimit(.minutes(1))) func aConnectionToAServerThatClosesAtOnceRaisesNoSIGPIPE() throws {
+    try withListener { listener, path in
+      let connections = 200
+      let closed = DispatchSemaphore(value: 0)
+      // A thread that blocks in accept wakes too late to close before the client's next system call. A thread that
+      // polls closes first in most connections.
+      try #require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0)
+      Thread.detachNewThread {
+        for _ in 0..<connections {
+          var server = accept(listener, nil, nil)
+          while server < 0 && errno == EWOULDBLOCK { server = accept(listener, nil, nil) }
+          close(server)
+          closed.signal()
+        }
+      }
+
+      var unprotected = 0
+      for _ in 0..<connections {
+        let client = try UnixSocket.connect(path: path, timeout: 5)
+        defer { close(client) }
+        var on: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        try #require(getsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, &length) == 0)
+        if on == 0 { unprotected += 1 }
+        closed.wait()
+      }
+
+      #expect(unprotected == 0)
+    }
+  }
+
+  /// Each timeout as a caller can write it, and the seconds and microseconds that the socket then waits. 0 waits
+  /// without end. A timeout can come from config.json, and Int traps on a value outside its range.
+  static let timeouts: [(String, [Int])] = [
+    ("nan", [0, 0]), ("-inf", [0, 0]), ("-1e20", [0, 0]), ("-1.5", [0, 0]), ("-0.5", [0, 0]),
+    ("0", [0, 0]), ("0.25", [0, 250_000]),
+    ("5", [5, 0]), ("86400", [86_400, 0]), ("1e20", [Int(Int32.max), 0]), ("inf", [Int(Int32.max), 0]),
+  ]
+
+  @Test(.timeLimit(.minutes(1)), arguments: timeouts)
+  func aConnectionWaitsForItsTimeout(_ text: String, waits: [Int]) throws {
+    let timeout = try #require(TimeInterval(text))
+    try withListener { _, path in
+      let client = try UnixSocket.connect(path: path, timeout: timeout)
+      defer { close(client) }
+
+      for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
+        var set = timeval()
+        var length = socklen_t(MemoryLayout<timeval>.size)
+        try #require(getsockopt(client, SOL_SOCKET, option, &set, &length) == 0)
+        #expect([set.tv_sec, Int(set.tv_usec)] == waits)
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: timeouts.map(\.0))
+  func aConnectionToAnAbsentSocketThrowsForEveryTimeout(_ text: String) throws {
+    let timeout = try #require(TimeInterval(text))
+
+    #expect(throws: APIError.self) { try UnixSocket.connect(path: "/tmp/sbt.absent/sbd.sock", timeout: timeout) }
+  }
+
   /// connect returns once the kernel queues the connection, so one thread can connect and then accept.
   @Test(.timeLimit(.minutes(1))) func peerPidOfAConnectionFromThisProcessIsThisProcess() throws {
     try withListener { listener, path in

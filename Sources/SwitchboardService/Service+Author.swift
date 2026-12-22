@@ -33,6 +33,13 @@ extension Service {
     guard Self.isUser(args) else { throw APIError(refusal) }
   }
 
+  /// Throws `refusal` unless the app sent the request for the user. It refuses sbd's own code too, which `requireUser`
+  /// passes.
+  func requireApp(_ args: JSON, caller: Caller, _ refusal: String) throws {
+    guard case .client = caller else { throw APIError(refusal) }
+    try requireUser(args, refusal)
+  }
+
   /// Throws unless the request comes from the user or from Claude in session `id`: a request whose `by` is
   /// `claude` must name `id` in `caller`. `act` names what the request does, such as "add or remove links".
   func requireOwnSession(_ id: String, _ args: JSON, _ act: String) throws {
