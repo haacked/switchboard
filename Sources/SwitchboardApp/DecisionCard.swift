@@ -541,12 +541,12 @@ struct CardDetails: View {
               }
             }
           case .pullRequest:
-            if let pr = session.pr {
+            if let summary = session.pr, let pr = SessionInfo(session: session).titledPR {
               CaptionedSection(caption: "Pull request") {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                  if let url = pr.link { Link("\(pr.line): \(pr.title)", destination: url) } else { Text(pr.line) }
+                  if let url = pr.url { Link(pr.text, destination: url) } else { Text(pr.text) }
                   TimelineView(.everyMinute) { _ in
-                    if let late = pr.lateReadText() { Text(late).foregroundStyle(.secondary) }
+                    if let late = summary.lateReadText() { Text(late).foregroundStyle(.secondary) }
                   }
                 }
               }

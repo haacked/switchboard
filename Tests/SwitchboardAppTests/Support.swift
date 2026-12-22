@@ -172,6 +172,21 @@ func needsItem(_ id: String, manager: Bool = false, state: AttentionState = .nee
   return s
 }
 
+/// A row for a docket review of o/r#1. It also has a `pr` for o/r#5, which only a stray `pr` event could give it.
+func docketRow(url: String) -> SessionSummary {
+  var s = docketSession("a")
+  s.docket?.url = url
+  s.pr = prWithOwners()
+  return s
+}
+
+/// PR o/r#5, which waits for its code owners.
+func prWithOwners() -> PRSummary {
+  var pr = PRSummary(PullRequest(id: "PR_5", number: 5, url: "https://github.com/o/r/pull/5", repo: "o/r"))
+  pr.codeOwners = CodeOwnerStatus(satisfied: false, groups: [])
+  return pr
+}
+
 /// A yes-or-no decision headed "Header N" that asks "Question N?".
 func yesNoDecision(_ number: Int) -> PendingDecision {
   PendingDecision(
