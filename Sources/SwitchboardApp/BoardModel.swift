@@ -18,7 +18,7 @@ enum MainView: Hashable, CaseIterable {
   /// The built-in views in tab order. Sources are known only at run time, so they are not here.
   static let allCases: [MainView] = [.inbox, .board, .issues, .loops, .selfDriving]
 
-  private static let sourcePrefix = "source:"
+  private static let sourcePrefix = "source:".unicodeScalars
 
   /// The main view that `SB_HISTORY` names, or nil for any other name, which is a session id.
   init?(historyName name: String) {
@@ -29,8 +29,10 @@ enum MainView: Hashable, CaseIterable {
     case "loops": self = .loops
     case "selfdriving": self = .selfDriving
     default:
-      guard name.hasPrefix(Self.sourcePrefix), name != Self.sourcePrefix else { return nil }
-      self = .source(String(name.dropFirst(Self.sourcePrefix.count)))
+      // A combining scalar after the colon joins the colon into one Character, so `hasPrefix` would miss the prefix.
+      let id = name.unicodeScalars.dropFirst(Self.sourcePrefix.count)
+      guard name.unicodeScalars.starts(with: Self.sourcePrefix), !id.isEmpty else { return nil }
+      self = .source(String(id))
     }
   }
 

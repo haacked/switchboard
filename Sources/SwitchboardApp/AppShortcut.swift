@@ -122,6 +122,12 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   /// The tab that the entry shows, when `tabs` has one at its position.
   private func tab(in tabs: [TabDescriptor]) -> TabDescriptor? { tabs.first { $0.shortcut == self } }
 
+  /// False for a tab position that `tabs` has no tab at. The View menu has no item for that position.
+  private func isOffered(in tabs: [TabDescriptor]) -> Bool {
+    if case .showView = self { return tab(in: tabs) != nil }
+    return true
+  }
+
   /// What the overlay says the shortcut does while the view picker offers `tabs`.
   func title(in tabs: [TabDescriptor]) -> String {
     switch self {
@@ -306,10 +312,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   /// menu has no item for a position without a tab, so that position's entry has no key.
   static func available(in tabs: [TabDescriptor]) -> [AppShortcut] {
     let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-    return allCases.filter { entry in
-      if case .showView = entry { return entry.tab(in: tabs) != nil }
-      return entry.isAvailable(macOSMajor: major)
-    }
+    return allCases.filter { $0.isOffered(in: tabs) && $0.isAvailable(macOSMajor: major) }
   }
 
   /// The key that a `.menu` or `.view` entry binds.
@@ -368,10 +371,12 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
 
   /// The entry that names a menu item titled `title` while the view picker offers `tabs`: an exact title first, then
   /// the longest title that ends in "…" and starts the item's title, so "New Session in Work…" finds the project item
-  /// and "New Session…" finds New Session.
+  /// and "New Session…" finds New Session. A tab's entry matches only its exact title.
   static func entry(menuTitle title: String, in tabs: [TabDescriptor]) -> AppShortcut? {
-    if let exact = allCases.first(where: { $0.menuTitles(in: tabs).contains(title) }) { return exact }
-    return allCases.flatMap { entry in entry.menuTitles(in: tabs).map { (entry, $0) } }
+    let entries = allCases.filter { $0.isOffered(in: tabs) }
+    if let exact = entries.first(where: { $0.menuTitles(in: tabs).contains(title) }) { return exact }
+    return entries.filter { $0.tab(in: tabs) == nil }
+      .flatMap { entry in entry.menuTitles(in: tabs).map { (entry, $0) } }
       .filter { $0.1.hasSuffix("…") && title.hasPrefix(String($0.1.dropLast())) }
       .max { $0.1.count < $1.1.count }?.0
   }

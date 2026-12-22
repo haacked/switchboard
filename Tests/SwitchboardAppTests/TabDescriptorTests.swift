@@ -8,6 +8,8 @@ private func at(_ place: NavLocation.Place) -> NavLocation { NavLocation(place: 
 
 private let linear = MainView.source("linear")
 
+private let inboxToLoops = ["Inbox", "Board", "Issues", "Loops"]
+
 /// The shortcuts of the first `count` tabs.
 private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppShortcut.showView($0 + 1) } }
 
@@ -65,6 +67,40 @@ private func numbered(_ count: Int) -> [AppShortcut?] { (0..<count).map { AppSho
       [.source("linear"), .source("a:b"), nil, nil] as [MainView?]))
   func theHistoryHookReadsASourceId(_ name: String, _ view: MainView?) {
     #expect(MainView(historyName: name) == view)
+  }
+
+  /// A combining scalar joins the scalar before it into one Character. The prefix is seven scalars either way.
+  @Test(
+    arguments: zip(
+      [
+        "source:\u{301}a", "source:\u{301}", "source:\u{FE0F}a", "source:a\u{301}", "source\u{301}:a", "Source:a",
+        "swb_ab12c",
+      ],
+      [.source("\u{301}a"), .source("\u{301}"), .source("\u{FE0F}a"), .source("a\u{301}"), nil, nil, nil]
+        as [MainView?]))
+  func theHistoryHookReadsThePrefixByScalar(_ name: String, _ view: MainView?) {
+    #expect(MainView(historyName: name) == view)
+  }
+
+  /// The strip holds one tab per title. A position past the strip has no menu item, so no title finds its entry.
+  @Test(
+    arguments: zip(
+      [
+        (inboxToLoops, "Show Tab 5"), (inboxToLoops, "Show Tab 6"), (inboxToLoops, "Show Tab 9"),
+        (inboxToLoops + ["Self-driving"], "Show Tab 6"), ([], "Show Tab 1"), (inboxToLoops, "Show Self-driving"),
+        (inboxToLoops, "Show Loops"), (inboxToLoops + ["Self-driving"], "Show Self-driving"),
+        (["Inbox", "Tab 6"], "Show Tab 6"), (inboxToLoops, "Show Recent Places"),
+        (["Inbox", "Linear…"], "Show Linear issues"), (["Inbox", "Linear…"], "Show Linear…"),
+      ],
+      [
+        nil, nil, nil, nil, nil, nil, .showView(4), .showView(5), .showView(2), .showRecentPlaces, nil, .showView(2),
+      ] as [AppShortcut?]))
+  func theMenuLookupFindsATabOnlyWhereTheStripHasOne(_ row: ([String], String), _ entry: AppShortcut?) {
+    let (titles, menuTitle) = row
+    let tabs = TabDescriptor.withShortcuts(
+      titles.enumerated().map { TabDescriptor(.source("s\($0.offset)"), title: $0.element, symbol: "bolt") })
+
+    #expect(AppShortcut.entry(menuTitle: menuTitle, in: tabs) == entry)
   }
 }
 
