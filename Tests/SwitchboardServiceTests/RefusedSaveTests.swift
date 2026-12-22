@@ -73,8 +73,7 @@ private final class SaveBench {
 
   /// Saves the session to the store and adds it to the service.
   func add(_ session: Session) throws {
-    try service.store.save(session)
-    service.queue.sync { service.entries[session.id] = Service.Entry(session: session) }
+    try service.queue.sync { try service.addEntry(session) }
   }
 
   func current(_ id: String = sessionId) -> Session? { service.queue.sync { service.entries[id]?.session } }
@@ -426,7 +425,7 @@ enum WaitRecipient: String, CaseIterable, Sendable {
     switch end {
     case .moved: _ = b.service.moveReclaimed(sessionId, cwd: b.folder, paths: ["build"])
     case .movedNothing: _ = b.service.moveReclaimed(sessionId, cwd: b.folder, paths: [])
-    case .restored: try b.service.queue.sync { try b.service.completeRestore(sessionId, skipped: false) }
+    case .restored: b.service.queue.sync { b.service.completeRestore(sessionId) }
     case .restoreFailed: b.service.queue.sync { b.service.failRestore(sessionId, "exited with status 1") }
     }
     b.service.trashQueue.sync {}
@@ -489,7 +488,112 @@ enum WaitRecipient: String, CaseIterable, Sendable {
       #expect(left?.actionStatus?.kind == .held)
     } else {
       #expect(left == nil)
+      let resolved = try b.events(operatorId, ["wait-resolved"]).count
+      #expect(resolved == 1)
     }
+  }
+
+  /// A failure that a tick saw goes from the wait once the wait no longer qualifies.
+  @Test func aForgottenCIFailureStaysForgotten() throws {
+    var wait = dueAction(.merge)
+    wait.ciCheck = CICheck(head: "abc1234", since: 1, step: .seen)
+    let b = try bench(wait)
+    try refuseSessionSaves(b.home)
+
+    b.service.queue.sync { b.service.checkFailedCI(now: nowMs()) }
+
+    let left = try #require(b.current(operatorId)?.waits?.first)
+    #expect(left.ciCheck == nil)
+  }
+}
+
+// MARK: What already happened
+
+@Suite struct RefusedRecordSaveTests {
+  private func showShell(_ b: SaveBench, dead: Bool) {
+    b.service.queue.sync {
+      b.service.mac.snapshot.panes[b.service.paneName(sessionId, .claude)] = live(4242)
+      b.service.mac.snapshot.panes[b.service.paneName(sessionId, .shell)] = PaneRow(pid: 4243, dead: dead, clients: 0)
+      b.service.mac.snapshot.taken = .max
+    }
+  }
+
+  private func hasShell(_ b: SaveBench) -> Bool {
+    b.service.queue.sync { b.service.paneRow(sessionId, .shell) != nil }
+  }
+
+  @Test func aSessionWhoseShellExitedStillOpens() throws {
+    let b = try SaveBench()
+    try b.add(b.work())
+    showShell(b, dead: true)
+    try refuseSessionSaves(b.home)
+
+    let answer = b.service.handleOnLargeStack(Request(op: "terminals", args: ["session": .string(sessionId)]))
+
+    #expect(answer.ok, "\(answer)")
+    #expect(b.current()?.shellClosed == true)
+    #expect(!hasShell(b))
+  }
+
+  @Test func aRefusedCloseLeavesALiveShellOpen() throws {
+    let b = try SaveBench()
+    try b.add(b.work())
+    showShell(b, dead: false)
+    try refuseSessionSaves(b.home)
+
+    let answer = b.service.handleOnLargeStack(
+      Request(op: "shell", args: ["session": .string(sessionId), "open": false]))
+
+    #expect(isRefusedSave(answer), "\(answer)")
+    #expect(b.current()?.shellClosed != true)
+    #expect(hasShell(b))
+  }
+
+  @Test func aCodeModeRefusalTurnsCodeModeOnAndRetries() throws {
+    let b = try SaveBench()
+    try b.add(b.work())
+    try refuseSessionSaves(b.home)
+
+    try b.service.queue.sync {
+      _ = b.service.record(sessionId, "resumed", ["trigger": .string(LaunchTrigger.send.rawValue)])
+      let launch = try #require(b.service.entries[sessionId]?.facts.lastLaunch)
+      b.service.recordCodeModeRefusal(sessionId, .off, launchedAt: launch)
+    }
+
+    #expect(b.current()?.codeMode == true)
+    #expect(b.service.queue.sync { b.service.entries[sessionId]?.facts.codeModeRetry } == .send)
+  }
+
+  @Test func aNewConversationIsTheOneThatTheNextResumeOpens() throws {
+    let b = try SaveBench()
+    try b.add(b.work())
+    try refuseSessionSaves(b.home)
+
+    try sendHook(b, ["hook_event_name": "SessionStart", "session_id": "c-other", "source": "clear"])
+
+    #expect(b.current()?.claudeSessionId == "c-other")
+  }
+
+  /// An error here would keep the digest and the notices from claude.
+  @Test func aPromptWhoseConversationCantBeNamedStillGetsItsHookAnswer() throws {
+    let b = try SaveBench()
+    var s = b.work()
+    s.manager = true
+    s.name = Manager.untitled
+    try b.add(s)
+    try refuseSessionSaves(b.home)
+
+    try sendHook(b, ["hook_event_name": "UserPromptSubmit", "session_id": "c-s1", "prompt": "Plan the week"])
+
+    #expect(b.service.queue.sync { b.service.entries[sessionId]?.facts.prompts } == 1)
+    #expect(b.current()?.name == Manager.untitled)
+  }
+
+  private func sendHook(_ b: SaveBench, _ payload: JSON) throws {
+    let handled = try b.service.queue.sync {
+      try b.service.hook(["session": .string(sessionId), "payload": payload])
+    }
+    _ = try #require(handled)
   }
 }
 

@@ -106,7 +106,7 @@ extension Service {
     }
     if skip {
       restoreQueue.removeAll { $0 == id }
-      try completeRestore(id, skipped: true)
+      try skipRestore(id)
       return ["session": .string(id), "restored": true, "skipped": true]
     }
     try updateReclaim(id) {
@@ -619,13 +619,11 @@ extension Service {
     let argv = ScheduleRun.scriptArguments(
       command: command, shell: env["SHELL"], fallback: config.shell ?? TerminalHost.loginShell())
     let timeout = settings.restoreTimeoutSeconds
-    guard
-      logFailure(
-        "can't record the start of the restore of \(id)",
-        {
-          try updateReclaim(id) { $0?.restoreSince = nowMs() }
-        })
-    else { return failRestore(id, "sbd couldn't record that the restore runs") }
+    do {
+      try updateReclaim(id) { $0?.restoreSince = nowMs() }
+    } catch {
+      return failRestore(id, "sbd couldn't record that the restore runs: \(error)")
+    }
     record(id, "restoring", ["log": .string(log)])
     restoresInFlight.insert(id)
     scheduleRunQueue.async { [self] in
@@ -667,7 +665,7 @@ extension Service {
     case .success(let run) where run.exit != 0:
       failRestore(id, Self.restoreFailure(run.exit.map { "exited with status \($0)" } ?? "ended", tail: run.tail))
     case .success:
-      logFailure("can't end the reclaim of \(id)") { try completeRestore(id, skipped: false) }
+      completeRestore(id)
     }
   }
 
@@ -703,18 +701,20 @@ extension Service {
     record(id, "restore-failed", ["error": .string(failure)])
   }
 
-  /// Ends the reclaim, records `restored`, and starts claude when a held message or a recorded request asks for it.
-  /// With `skipped`, the user asked for the start. A launch that fails then puts the reclaim record back and throws,
-  /// and `restored` is recorded only after the launch. Otherwise it logs a failed launch. It runs on the state queue.
-  func completeRestore(_ id: String, skipped: Bool) throws {
+  /// Ends the reclaim after a restore that exited 0, records `restored`, and starts claude when a held message or a
+  /// recorded request asks for it. It logs a failed launch. It runs on the state queue.
+  func completeRestore(_ id: String) {
     guard let reclaim = entries[id]?.session.reclaim?.value else { return }
-    guard skipped else {
-      logFailure("can't end the reclaim of \(id)") { try updateReclaim(id, keepUnsaved: true) { $0 = nil } }
-      refreshClaudeDeadMessage(id)
-      record(id, "restored")
-      logFailure("can't start claude in \(id) after its restore") { try launchHeld(id, reclaim.launch) }
-      return
-    }
+    logFailure("can't end the reclaim of \(id)") { try updateReclaim(id, keepUnsaved: true) { $0 = nil } }
+    refreshClaudeDeadMessage(id)
+    record(id, "restored")
+    logFailure("can't start claude in \(id) after its restore") { try launchHeld(id, reclaim.launch) }
+  }
+
+  /// Ends the reclaim without a restore and starts claude, because the user asked for the start. A launch that fails
+  /// puts the reclaim record back and throws. It records `restored` only after the launch. It runs on the state queue.
+  private func skipRestore(_ id: String) throws {
+    guard let reclaim = entries[id]?.session.reclaim?.value else { return }
     try updateReclaim(id) { $0 = nil }
     refreshClaudeDeadMessage(id)
     do {

@@ -223,11 +223,9 @@ extension Service {
     status.retryAt = nil
     status.asked = status.judged
     status.subjectSince = since
-    do {
+    // Memory keeps the park when the save fails. A hold in its place would run the judge and report again.
+    logFailure("can't save the park of wait \(waitId) of \(holder) after the judge asked") {
       try setActionStatus(holder, waitId, status)
-    } catch {
-      logLine("can't park wait \(waitId) of \(holder) after the judge asked: \(error)")
-      holdAfterFailure(holder, waitId, "sbd could not record the judge's question")
     }
   }
 

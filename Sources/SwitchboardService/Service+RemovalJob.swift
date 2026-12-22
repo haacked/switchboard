@@ -256,7 +256,8 @@ extension Service {
       do {
         try update(id) { $0.removal = removal }
       } catch {
-        // `rm-cancel` would still clear a removal that memory shows as queued, while the job deletes its files.
+        // If the job went on, memory would still show the removal as queued, and `rm-cancel` could clear it while the
+        // job deletes the files.
         failRemoval(id, APIError("sbd couldn't record that the delete runs: \(error)"))
         continue
       }

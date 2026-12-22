@@ -1317,7 +1317,9 @@ public final class Service {
       // The facts count only the user's prompts. A message that sbd sent on its own, such as a wait's outcome, names
       // no conversation.
       if let after = entries[id]?.facts, after.prompts > before.prompts {
-        try nameConversation(id, prompt: payload["prompt"]?.string)
+        logFailure("can't name the conversation \(id)") {
+          try nameConversation(id, prompt: payload["prompt"]?.string)
+        }
       }
       // A host's hook answer never reaches claude, so a host session keeps its digest, its replies, and its group's
       // changes unheard.
