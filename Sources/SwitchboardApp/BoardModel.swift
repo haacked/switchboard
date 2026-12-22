@@ -163,6 +163,7 @@ final class BoardModel: ObservableObject {
   var showingDoneRemoval: Bool { doneRemoval != nil }
   /// The quick-ask panel's state, or nil while it is closed.
   @Published var quickAsk: AskState?
+  @Published var explain: ExplainState?
   /// The New Loop… or Edit… sheet's opening, or nil while it is closed. A save closes it once sbd accepts the loop.
   @Published var loopEditor: LoopEditorRequest? {
     didSet {
@@ -182,6 +183,7 @@ final class BoardModel: ObservableObject {
   @Published var shortcutsOverlay: ShortcutsOverlayRequest?
   var presentingSheet: Bool {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
+      || explain != nil
       || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
       || pausingUntilReply != nil || loopEditor != nil
       || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
@@ -540,6 +542,13 @@ final class BoardModel: ObservableObject {
     try client.call("quick-ask", ["question": .string(question)], timeout: QuickAsk.clientTimeout, cancel: cancel)
   }
   let quickAskRunner = AskRunner(label: "switchboard.quick-ask")
+  /// Sends an `explain` request to sbd. Tests replace it.
+  lazy var explainCall: @Sendable ([String: JSON], CallCancel) throws -> JSON = { [client = self.client] args, cancel in
+    try client.call("explain", args, timeout: Explain.clientTimeout, cancel: cancel)
+  }
+  /// The clipboard's text. Tests replace it.
+  var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+  let explainRunner = AskRunner(label: "switchboard.explain")
   /// Polls run apart from actions, because an action such as `open` or `new`
   /// can take seconds.
   private let poller = DispatchQueue(label: "switchboard.poll")
@@ -1630,13 +1639,14 @@ final class BoardModel: ObservableObject {
     focus(target)
   }
 
-  /// Closes the search panel, the quick-ask panel, and Recent Places, then shows the session as a
+  /// Closes the search, quick-ask, and Explain panels and Recent Places, then shows the session as a
   /// sidebar click does. A session that no refresh has listed yet, such as one
   /// that `sb new` just made or any session at a cold launch, is focused when
   /// a refresh lists it.
   func focus(_ target: SessionLink.Target) {
     showingSearch = false
     closeQuickAsk()
+    closeExplain()
     showingRecentPlaces = false
     focusWait = nil
     if !settleFocus(target) {

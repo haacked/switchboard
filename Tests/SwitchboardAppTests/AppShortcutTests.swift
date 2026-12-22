@@ -187,8 +187,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     .sessions: [
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
-      .reloadImport,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection, .startIssueSession,
+      .startFollowup, .reloadImport,
     ],
     .inboxDecisions: [
       .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk,

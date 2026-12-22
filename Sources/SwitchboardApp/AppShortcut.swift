@@ -47,7 +47,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   // Sessions
   case newSession, newSessionInGroup, newConversation, importSessions, openOperator, openManager
   case openFollowThroughTranscript
-  case stopClaude, resumeClaude, markDone, acknowledge, deleteSelection
+  case stopClaude, resumeClaude, markDone, acknowledge, explainReply, deleteSelection
   case startIssueSession, startFollowup, reloadImport
   // Inbox decisions
   case primaryAction, decisionNext, decisionPrevious, decisionReview, decisionOther, decisionSkip, decisionAsk
@@ -73,7 +73,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
       .searchResultMove, .searchResultOpen, .searchClose,
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection,
       .startIssueSession, .startFollowup, .reloadImport,
       .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk,
       .decisionPick,
@@ -106,7 +106,8 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
       .navigation
     case .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection, .startIssueSession,
+      .startFollowup,
       .reloadImport:
       .sessions
     case .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip,
@@ -162,6 +163,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .resumeClaude: "Resume Claude"
     case .markDone: "Mark done or not done"
     case .acknowledge: "Acknowledge"
+    case .explainReply: "Explain the session's last reply"
     case .deleteSelection: "Delete the selected sessions"
     case .startIssueSession: "Start a session on the issue"
     case .startFollowup: "Start the follow-up"
@@ -222,6 +224,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .resumeClaude: ["Resume Claude"]
     case .markDone: ["Mark Done", "Mark Not Done"]
     case .acknowledge: ["Acknowledge", "Undo Acknowledge"]
+    case .explainReply: ["Explain Last Reply…"]
     case .newGroup: ["New Project"]
     case .focusTerminal: ["Move Focus to Terminal"]
     default: []
@@ -269,6 +272,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .resumeClaude: [Self.command("r", .shift)]
     case .markDone: [Self.command("d", .shift)]
     case .acknowledge: [Self.command("a", .shift)]
+    case .explainReply: [Self.command("e", .shift)]
     case .deleteSelection: [KeyboardShortcut(.delete, modifiers: .command)]
     case .startIssueSession, .startFollowup: [KeyboardShortcut(.return, modifiers: .command)]
     case .sendMessage: [KeyboardShortcut(.return, modifiers: .command), KeyboardShortcut(.return, modifiers: [])]

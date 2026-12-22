@@ -141,6 +141,9 @@ struct SwitchboardApp: App {
           }
           .shortcut(.acknowledge)
           .disabled(acknowledgeTarget?.canAcknowledge != true)
+          Button("Explain Last Reply…") { model.track(.explainReply) { model.openExplain() } }
+            .shortcut(.explainReply)
+            .disabled(model.presentingSheet || model.selected == nil || model.selected?.runsClaude == false)
           CopyLinkMenuItem(session: model.selected)
         }
         .disabled(model.showsMultiSelection)
