@@ -1944,3 +1944,620 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     #expect(!ClaudeScreen.isYes(label))
   }
 }
+
+/// The login that the account dialog in account-open.txt shows. Claude Code 2.1.345 drew it for a session that
+/// sbd moved to another account, and the fixture writes the login as user@example.com.
+let capturedAccountLogin = "user@example.com"
+
+/// The menu of the captured account dialog, without the ❯ marker.
+let capturedAccountItems = ["Exit Claude Code", "Change login", "Copy to \(capturedAccountLogin) and continue"]
+
+/// Lines of the captured account dialog, as `redrawnAccountScreen` names them.
+let accountTitleLine = "  This session belongs to another account"
+let accountStartedLine = "  Started as    another account"
+let accountLoggedInLine = "  Logged in as  \(capturedAccountLogin)"
+let accountExitLine = "    Exit Claude Code"
+let accountChangeLine = "    Change login"
+let accountCopyLine = "  ❯ Copy to \(capturedAccountLogin) and continue"
+let accountFooterLine = "  enter to confirm · esc to exit"
+
+/// The full-width ▔ rule above the captured account dialog.
+func accountRuleLine() throws -> String {
+  try #require(
+    try screenFixture("account-open").components(separatedBy: "\n").first {
+      !$0.isEmpty && $0.allSatisfy { $0 == "▔" }
+    })
+}
+
+/// The captured account dialog's screen with some lines drawn differently. Each line is named by its text without
+/// trailing spaces, and the name must match exactly one line of the screen. That line becomes the given rows. It
+/// returns the screen, not the dialog, because `ClaudeScreen.dialog` finds no dialog on it and a test may expect
+/// `accountDialog` to find none either.
+func redrawnAccountScreen(_ rows: [(String, [String])], fixture: String = "account-open") throws -> String {
+  var lines = try screenFixture(fixture).components(separatedBy: "\n")
+  for (line, drawn) in rows {
+    let hits = lines.indices.filter {
+      lines[$0].replacingOccurrences(of: " +$", with: "", options: .regularExpression) == line
+    }
+    try #require(hits.count == 1, "\"\(line)\" is on \(hits.count) lines of \(fixture)")
+    lines.replaceSubrange(hits[0]...hits[0], with: drawn)
+  }
+  return lines.joined(separator: "\n")
+}
+
+func redrawnAccountScreen(_ line: String, _ rows: [String]) throws -> String {
+  try redrawnAccountScreen([(line, rows)])
+}
+
+func accountDialogLines(_ fixture: String = "account-open") throws -> [String] {
+  try #require(ClaudeScreen.accountDialog(try screenFixture(fixture)))
+}
+
+func readAccountChoiceWithHighlight(_ screen: String) -> ClaudeScreen.AccountChoice? {
+  ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountChoice)
+}
+
+/// What `accountChoice` reads from the screen's account dialog, or nil when either reader finds none.
+func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: String, items: [String])? {
+  ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountChoice).map {
+    ($0.startedAs, $0.loggedInAs, $0.items)
+  }
+}
+
+@Suite struct ClaudeScreenAccount {
+  // MARK: The captured dialog
+
+  @Test func theReaderReturnsTheRuleThroughTheFooter() throws {
+    let lines = try accountDialogLines()
+    let rule = try accountRuleLine()
+
+    #expect(lines.first == rule)
+    #expect(lines.dropFirst().first == accountTitleLine)
+    #expect(lines.last?.trimmingCharacters(in: .whitespaces) == "enter to confirm · esc to exit")
+  }
+
+  @Test func theReaderLeavesOutTheConversationLines() throws {
+    let lines = try accountDialogLines()
+
+    #expect(!lines.contains { $0.hasPrefix("⏺") || $0.contains("⎿") || $0.contains("weekly limit") })
+  }
+
+  @Test func accountChoiceReadsTheStartedAsRow() throws {
+    #expect(try #require(readAccountChoice(try screenFixture("account-open"))).startedAs == "another account")
+  }
+
+  @Test func accountChoiceReadsTheLoggedInAsRow() throws {
+    #expect(try #require(readAccountChoice(try screenFixture("account-open"))).loggedInAs == capturedAccountLogin)
+  }
+
+  @Test func accountChoiceReadsTheThreeItemsWithoutTheMarker() throws {
+    #expect(try #require(readAccountChoice(try screenFixture("account-open"))).items == capturedAccountItems)
+  }
+
+  @Test func theHighlightedItemIsCopy() throws {
+    let item = ClaudeScreen.accountHighlighted(try accountDialogLines())
+
+    #expect(item == ClaudeScreen.accountCopyItem(capturedAccountLogin))
+  }
+
+  /// The highlight on Exit, as Up twice draws it, built from the capture so that nobody presses keys in a live
+  /// session.
+  @Test func aHighlightMovedToExitIsTheExitItem() throws {
+    let screen = try redrawnAccountScreen([
+      (accountExitLine, ["  ❯ Exit Claude Code"]),
+      (accountCopyLine, ["    Copy to \(capturedAccountLogin) and continue"]),
+    ])
+
+    #expect(ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountHighlighted) == ClaudeScreen.accountExitItem)
+    #expect(readAccountChoice(screen)?.items == capturedAccountItems)
+  }
+
+  @Test func theCopyItemNamesTheLogin() {
+    #expect(ClaudeScreen.accountCopyItem("a@b.example") == "Copy to a@b.example and continue")
+  }
+
+  /// `dialog` feeds `DialogWatch` and the permission paths, which must never see this dialog.
+  @Test func thePermissionDialogReaderFindsNoDialog() throws {
+    #expect(ClaudeScreen.dialog(try screenFixture("account-open")) == nil)
+  }
+
+  /// `Service.paste` ends with Enter, and Enter on this dialog picks Copy. A paste waits while the prompt box is
+  /// not empty, so the box must not read empty while the dialog shows.
+  @Test func thePromptBoxDoesNotReadEmptyWhileTheDialogShows() throws {
+    #expect(!ClaudeScreen.promptIsEmpty(try screenFixture("account-open-color")))
+  }
+
+  // MARK: A part of the dialog anywhere on the screen
+
+  static let boxRule = String(repeating: "─", count: 120)
+
+  /// The captured dialog under an old empty prompt box, with some of the dialog's lines drawn differently.
+  static func dialogUnderAPromptBox(_ rows: [(String, [String])] = [], fixture: String = "account-open") throws
+    -> String
+  {
+    let screen = try redrawnAccountScreen(rows, fixture: fixture)
+    return ([boxRule, "❯\u{A0}", boxRule] + screen.components(separatedBy: "\n")).joined(separator: "\n")
+  }
+
+  /// Each screen keeps one part of the dialog and loses the others to a short or narrow pane.
+  static func partScreens() throws -> [String] {
+    let rule = try accountRuleLine()
+    let all = [rule, accountTitleLine, accountStartedLine, accountLoggedInLine, accountFooterLine]
+    func only(_ kept: String, as drawn: [String]? = nil) throws -> String {
+      try dialogUnderAPromptBox(all.map { ($0, $0 == kept ? drawn ?? [$0] : []) })
+    }
+    return [
+      try only(rule), try only(rule, as: [rule + "    "]), try only(rule, as: ["  " + String(rule.prefix(30))]),
+      try only(accountTitleLine), try only(accountStartedLine), try only(accountLoggedInLine),
+      try only(accountStartedLine, as: ["  Started as    long.office.account.name@", "  example.com"]),
+      try only(accountLoggedInLine, as: ["  Logged in as  long.office.account.name@", "  example.com"]),
+      try only(accountFooterLine), try only(accountFooterLine, as: ["  enter to confirm · esc to…"]),
+      try only(accountFooterLine, as: ["  enter to confirm ·", "  esc to exit"]),
+      try only(accountFooterLine, as: ["  enter to confirm"]), try only(accountFooterLine, as: ["  esc to exit"]),
+    ]
+  }
+
+  @Test func theCapturedDialogShowsWithAndWithoutColors() throws {
+    #expect(ClaudeScreen.showsAccountDialog(try screenFixture("account-open")))
+    #expect(ClaudeScreen.showsAccountDialog(try screenFixture("account-open-color")))
+  }
+
+  /// One frame of a redraw can show one part. `AccountDialogPassed` waits it out before sbd starts a paste.
+  @Test func oneLonePartOfTheDialogUnderAPromptBoxIsNotPastTheDialog() throws {
+    for screen in try Self.partScreens() {
+      try #require(ClaudeScreen.promptIsEmpty(screen))
+
+      #expect(ClaudeScreen.showsAccountDialog(screen), "\(screen.suffix(300))")
+      #expect(ClaudeScreen.showsLoneAccountDialogPart(screen))
+      #expect(!ClaudeScreen.isPastAccountDialog(screen))
+    }
+  }
+
+  /// Enter picks the dialog's highlighted item. Every screen here keeps two parts of the dialog.
+  @Test func twoPartsOfTheDialogUnderAnOldPromptBoxHoldAPaste() throws {
+    let lines = [try accountRuleLine(), accountTitleLine, accountStartedLine, accountLoggedInLine, accountFooterLine]
+    for (i, first) in lines.enumerated() {
+      for second in lines[(i + 1)...] {
+        let screen = try Self.dialogUnderAPromptBox(lines.filter { $0 != first && $0 != second }.map { ($0, []) })
+        try #require(ClaudeScreen.promptIsEmpty(screen))
+
+        #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true), "\(first) \(second)")
+        #expect(!ClaudeScreen.showsLoneAccountDialogPart(screen))
+      }
+    }
+  }
+
+  /// A pane of eight rows cuts the dialog's rule and title. The menu and the footer still show.
+  @Test func aDialogCutAboveItsMenuStillShows() throws {
+    let screen = try screenFixture("account-open").components(separatedBy: "\n").suffix(8).joined(separator: "\n")
+    try #require(screen.contains("Exit Claude Code") && !screen.contains("▔"))
+
+    #expect(ClaudeScreen.showsAccountDialog(screen))
+  }
+
+  @Test(arguments: [
+    (accountTitleLine, ["  This session belongs to another", "  account"]),
+    (accountFooterLine, ["  enter to confirm ·", "  esc to exit"]),
+    (accountFooterLine, ["  enter to confirm · esc to…"]),
+  ])
+  func aDialogWithAWrappedOrCutLineStillShows(_ line: String, _ rows: [String]) throws {
+    let screen = try redrawnAccountScreen(line, rows)
+
+    #expect(readAccountChoice(screen) == nil)
+    #expect(ClaudeScreen.showsAccountDialog(screen))
+    #expect(!ClaudeScreen.isPastAccountDialog(screen))
+  }
+
+  /// A resize pads the rule and Claude Code cuts the footer short, under an old prompt box.
+  @Test func aPaddedRuleAndACutFooterUnderAnOldPromptBoxHoldAPaste() throws {
+    let rule = try accountRuleLine()
+    let screen = try Self.dialogUnderAPromptBox([
+      (rule, [rule + "    "]), (accountFooterLine, ["  enter to confirm · esc to…"]),
+    ])
+    try #require(ClaudeScreen.promptIsEmpty(screen))
+
+    #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+    #expect(!ClaudeScreen.isPastAccountDialog(screen))
+  }
+
+  @Test func theColoredDialogUnderAnOldPromptBoxHoldsAPaste() throws {
+    let screen = try Self.dialogUnderAPromptBox(fixture: "account-open-color")
+    try #require(ClaudeScreen.promptIsEmpty(screen))
+
+    #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+  }
+
+  /// A session that never moved keeps the paste rule that it had before the account dialog's card.
+  @Test func aLaunchThatFollowsNoMoveTakesAPasteWhateverElseTheScreenShows() throws {
+    for screen in try Self.partScreens() {
+      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false))
+    }
+  }
+
+  /// A status line can end in the footer's text. Only a line that starts with it is the dialog's.
+  @Test(arguments: [
+    "  Hint: enter to confirm · esc to exit", "  press enter to confirm", "  Enter to confirm · Esc to cancel",
+    "  enter to confirm · esc to cancel",
+    "  Esc to exit", "  This session belongs to another account, so nothing was sent.", "  Started as a draft",
+    "  Logged in as user@example.com", "  ▔▔▔ x",
+  ])
+  func aLineThatOnlyResemblesAPartOfTheDialogIsNoPart(_ line: String) throws {
+    let screen = PromptBoxStyledText.plain(try screenFixture("prompt-empty")) + "\n" + line
+
+    #expect(!ClaudeScreen.showsAccountDialog(screen))
+    #expect(ClaudeScreen.isPastAccountDialog(screen))
+    #expect(ClaudeScreen.takesPaste(try screenFixture("prompt-empty") + "\n" + line, launchFollowsMove: true))
+  }
+
+  /// The conversation above claude's prompt box can quote the dialog, whole or in part.
+  @Test func dialogTextInTheConversationAboveThePromptBoxIsNoPart() throws {
+    let quotes =
+      [try screenFixture("account-open"), "  esc to exit", "  enter to confirm · esc to exit"]
+      + [accountTitleLine, accountStartedLine, accountLoggedInLine, try accountRuleLine()]
+    for quote in quotes {
+      let screen = quote + "\n" + (try screenFixture("prompt-empty"))
+
+      #expect(!ClaudeScreen.showsAccountDialog(screen), "\(quote.suffix(80))")
+      #expect(ClaudeScreen.isPastAccountDialog(screen))
+      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+    }
+  }
+
+  @Test func theDialogUnderAPromptBoxShowsWhateverTheConversationAboveQuotes() throws {
+    for part in try Self.partScreens() {
+      let screen = "  esc to exit\n" + part
+
+      #expect(ClaudeScreen.showsAccountDialog(screen))
+      #expect(!ClaudeScreen.isPastAccountDialog(screen))
+    }
+  }
+
+  /// Every captured screen of another dialog or of the prompt box.
+  static let otherFixtures = [
+    "355-edit", "355-perm", "355-question", "355-read", "355-write",
+    "trust-351-home-compact", "trust-351-plain", "trust-351-settings", "trust-351-worktree-50",
+    "trust-351-worktree-narrow", "trust-351-worktree", "trust-355-cut-folder", "trust-355-plain",
+    "trust-355-subfolder", "trust-355-worktree-narrow", "trust-355-worktree",
+    "edit-after-esc", "edit-down", "edit-multi", "edit-open", "edit-outside", "edit-symlink", "perm-after-esc",
+    "perm-after-yes", "perm-down", "perm-open", "prompt-branched", "prompt-empty", "prompt-multiline",
+    "prompt-placeholder", "prompt-suggestion", "prompt-typed", "q-after-esc", "q-open", "read-open", "read-symlink",
+    "trust-dead", "trust-open", "write-cut-path", "write-long", "write-memory", "write-open",
+    "write-overwrite-symlink", "write-overwrite", "write-restart-after-esc", "write-restart-cut-path",
+    "write-restart-narrow", "write-restart-tall", "write-restart", "write-symlink",
+  ]
+
+  @Test(arguments: otherFixtures)
+  func noOtherCapturedScreenShowsAPartOfTheDialog(_ fixture: String) throws {
+    #expect(!ClaudeScreen.showsAccountDialog(try screenFixture(fixture)))
+  }
+
+  @Test(arguments: ["prompt-empty", "prompt-placeholder", "prompt-suggestion", "prompt-branched"])
+  func anEmptyPromptBoxTakesAPasteInALaunchThatFollowsAMove(_ fixture: String) throws {
+    #expect(ClaudeScreen.takesPaste(try screenFixture(fixture), launchFollowsMove: true))
+  }
+
+  @Test func theDialogTakesNoPaste() throws {
+    #expect(!ClaudeScreen.takesPaste(try screenFixture("account-open-color"), launchFollowsMove: true))
+    #expect(!ClaudeScreen.takesPaste(try screenFixture("account-open-color"), launchFollowsMove: false))
+  }
+
+  // MARK: Past the dialog
+
+  @Test(arguments: ["prompt-empty", "prompt-typed", "prompt-placeholder", "prompt-branched"])
+  func aPromptBoxShowsClaudePastTheDialog(_ fixture: String) throws {
+    #expect(ClaudeScreen.isPastAccountDialog(PromptBoxStyledText.plain(try screenFixture(fixture))))
+    #expect(ClaudeScreen.isPastAccountDialog(try screenFixture(fixture)))
+  }
+
+  @Test(arguments: ["account-open", "trust-open", "perm-open", "q-open", "trust-dead"])
+  func aScreenWithoutAPromptBoxIsNotPastTheDialog(_ fixture: String) throws {
+    #expect(!ClaudeScreen.isPastAccountDialog(PromptBoxStyledText.plain(try screenFixture(fixture))))
+  }
+
+  @Test func aBlankScreenIsNotPastTheDialogAndShowsNoPartOfIt() {
+    #expect(!ClaudeScreen.isPastAccountDialog("\n\n"))
+    #expect(!ClaudeScreen.showsAccountDialog("\n\n"))
+  }
+
+  // MARK: Header rows that a narrow pane wraps
+
+  /// A narrow pane wraps a long login onto the next row, where it reads as a menu item.
+  @Test(arguments: [
+    ["  Logged in as  long.office.account.name@", "  example.com"],
+    ["  Logged in as  long.office.account.name@", "                example.com"],
+  ])
+  func aDialogWithAWrappedLoginIsNoDialogAndStillShows(_ rows: [String]) throws {
+    let screen = try redrawnAccountScreen(accountLoggedInLine, rows)
+
+    #expect(readAccountChoice(screen) == nil)
+    #expect(ClaudeScreen.showsAccountDialog(screen))
+  }
+
+  @Test func aDialogWithAWrappedStartedAsRowIsNoDialog() throws {
+    let screen = try redrawnAccountScreen(
+      accountStartedLine, ["  Started as    long.office.account.name@", "  example.com"])
+
+    #expect(readAccountChoice(screen) == nil)
+  }
+
+  // MARK: The menu that sbd may pick in
+
+  @Test func theCapturedDialogsHighlightedItemIsCopy() throws {
+    #expect(
+      ClaudeScreen.accountHighlighted(try accountDialogLines()) == ClaudeScreen.accountCopyItem(capturedAccountLogin))
+  }
+
+  /// Menus that are not exactly Exit, Change login, and Copy for the login, each on one line, with one ❯.
+  static let otherMenus: [[(String, [String])]] = [
+    // A narrow pane wraps an item.
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and", "    continue"])],
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin)", "    and continue"])],
+    [(accountExitLine, ["    Exit Claude", "    Code"])],
+    // A line follows an item, and it may be the rest of a longer item.
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and continue", "    now"])],
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and continue", "    Sign out everywhere"])],
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and continue", "    Change login"])],
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and continue", "    Continue without asking again"])],
+    [
+      (accountExitLine, ["  ❯ Exit Claude Code", "    and delete the session"]),
+      (accountCopyLine, ["    Copy to \(capturedAccountLogin) and continue"]),
+    ],
+    // Another item, a missing item, or another order.
+    [(accountCopyLine, ["  ❯ Copy to other@example.com and continue"])],
+    [(accountCopyLine, ["  ❯ Copy to \(capturedAccountLogin) and continue now"])],
+    [(accountCopyLine, ["  ❯ Continue, and don't ask again for \(capturedAccountLogin)"])],
+    [(accountCopyLine, ["  ❯ Continue this session as \(capturedAccountLogin)"])],
+    [(accountChangeLine, [])],
+    [(accountExitLine, []), (accountChangeLine, []), (accountCopyLine, [])],
+    [(accountExitLine, []), (accountChangeLine, ["    Change login", "    Exit Claude Code"])],
+    [(accountExitLine, ["    1. Exit Claude Code"])],
+    // A redraw leaves a second ❯, a ❯ on a line of its own, or no ❯.
+    [(accountExitLine, ["  ❯ Exit Claude Code"])],
+    [(accountChangeLine, ["  ❯ Change login"])],
+    [
+      (accountExitLine, ["  ❯ Exit Claude Code"]),
+      (accountCopyLine, ["  ❯", "    Copy to \(capturedAccountLogin) and continue"]),
+    ],
+    [(accountCopyLine, ["  ❯", "    Copy to \(capturedAccountLogin) and continue"])],
+    [(accountCopyLine, ["    Copy to \(capturedAccountLogin) and continue"])],
+    [(accountCopyLine, ["  ❯Copy to \(capturedAccountLogin) and continue"])],
+  ]
+
+  /// sbd presses Enter only on the highlighted item of a menu that it reads, and the card offers Copy and Exit
+  /// only for such a menu. The dialog itself still reads, so the card opens and stays.
+  @Test(arguments: otherMenus)
+  func anotherMenuReadsNoItemsAndNoHighlight(_ rows: [(String, [String])]) throws {
+    let screen = try redrawnAccountScreen(rows)
+    let dialog = try #require(ClaudeScreen.accountDialog(screen))
+
+    let choice = try #require(ClaudeScreen.accountChoice(dialog))
+
+    #expect(choice.loggedInAs == capturedAccountLogin)
+    #expect(choice.items.isEmpty)
+    #expect(choice.highlighted == nil)
+    #expect(ClaudeScreen.accountHighlighted(dialog) == nil)
+    #expect(accountCard(loggedInAs: choice.loggedInAs, items: choice.items).accountDialog?.canPick == false)
+    #expect(ClaudeScreen.showsAccountDialog(screen))
+  }
+
+  @Test(arguments: [0, 1, 2])
+  func theMenuReadsWithTheMarkerOnAnyOneItem(_ marked: Int) throws {
+    let lines = [accountExitLine, accountChangeLine, accountCopyLine]
+    let rows = lines.indices.map { i -> (String, [String]) in
+      let item = String(lines[i].dropFirst(4))
+      return (lines[i], [(i == marked ? "  ❯ " : "    ") + item])
+    }
+
+    let choice = try #require(readAccountChoiceWithHighlight(try redrawnAccountScreen(rows)))
+
+    #expect(choice.items == capturedAccountItems)
+    #expect(choice.highlighted == capturedAccountItems[marked])
+  }
+
+  @Test func aCapitalizedFooterStillReads() throws {
+    let screen = try redrawnAccountScreen(accountFooterLine, ["  Enter to confirm · Esc to exit"])
+
+    #expect(readAccountChoice(screen)?.loggedInAs == capturedAccountLogin)
+  }
+
+  /// tmux pads a row to the pane's width.
+  @Test func aLoggedInAsRowWithTrailingSpacesReadsTheLogin() throws {
+    let screen = try redrawnAccountScreen(accountLoggedInLine, ["  Logged in as  \(capturedAccountLogin)        "])
+
+    #expect(readAccountChoice(screen)?.loggedInAs == capturedAccountLogin)
+  }
+
+  // MARK: Shapes that are not the dialog
+
+  /// The title must be the line right below the dialog's top rule.
+  @Test(arguments: [
+    ["", accountTitleLine], ["  Bash command", accountTitleLine], ["  ❯ 1. Yes", accountTitleLine],
+  ])
+  func aTitleThatIsNotRightBelowTheRuleIsNoDialog(_ rows: [String]) throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountTitleLine, rows)) == nil)
+  }
+
+  @Test(arguments: [
+    "  This session belongs to another account.", "  This session belongs to an account",
+    "  this session belongs to another account", "  This session belongs to another account now",
+    "  This session belongs to", "",
+  ])
+  func anotherTitleIsNoDialog(_ title: String) throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountTitleLine, [title])) == nil)
+  }
+
+  @Test(arguments: [String(repeating: "─", count: 120), String(repeating: "▔", count: 9), "  ▔▔▔▔▔▔▔▔▔▔▔▔ x"])
+  func aDialogWithoutAFullWidthUpperRuleIsNoDialog(_ rule: String) throws {
+    let screen = try redrawnAccountScreen(try accountRuleLine(), [rule])
+
+    #expect(ClaudeScreen.accountDialog(screen) == nil)
+  }
+
+  /// tmux pads a row to the pane's width.
+  @Test func aRuleWithTrailingSpacesStillTopsTheDialog() throws {
+    let rule = try accountRuleLine()
+
+    #expect(readAccountChoice(try redrawnAccountScreen(rule, [rule + "    "]))?.loggedInAs == capturedAccountLogin)
+  }
+
+  @Test func aDialogWithoutAFooterIsNoDialog() throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountFooterLine, [])) == nil)
+  }
+
+  @Test(arguments: [
+    "  Enter to confirm · Esc to cancel", "  enter to confirm", "  esc to exit", "  enter to confirm · esc to exit now",
+    "  Esc to cancel",
+  ])
+  func anotherFooterIsNoDialog(_ footer: String) throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountFooterLine, [footer])) == nil)
+  }
+
+  /// Claude Code's strings suggest a "Using" row in place of "Logged in as" for an API-key login. That variant
+  /// opens no card.
+  @Test(arguments: [[], ["  Using         \(capturedAccountLogin)"], ["  Logged in as"], ["  Logged in as  "]])
+  func aDialogWithoutALoggedInAsRowIsNoDialog(_ rows: [String]) throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountLoggedInLine, rows)) == nil)
+  }
+
+  /// A single space after the label is not the dialog's two-column layout.
+  @Test func aLoggedInAsRowWithOneSpaceIsNoDialog() throws {
+    let screen = try redrawnAccountScreen(accountLoggedInLine, ["  Logged in as \(capturedAccountLogin)"])
+
+    #expect(readAccountChoice(screen) == nil)
+  }
+
+  @Test(arguments: [
+    [accountLoggedInLine, "  Logged in as  other@example.com"], [accountLoggedInLine, accountLoggedInLine],
+  ])
+  func twoLoggedInAsRowsAreNoDialog(_ rows: [String]) throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountLoggedInLine, rows)) == nil)
+  }
+
+  @Test(arguments: [[], [accountStartedLine, "  Started as    work"], ["  Started as"]])
+  func aDialogWithoutExactlyOneStartedAsRowIsNoDialog(_ rows: [String]) throws {
+    #expect(readAccountChoice(try redrawnAccountScreen(accountStartedLine, rows)) == nil)
+  }
+
+  /// The dialog's own rule scrolled off a short pane, and an older ▔ line in the conversation stays above it. The
+  /// dialog would start at that line, whose next line is not the title.
+  @Test func aDialogWhoseRuleScrolledOffBelowAnOlderRuleIsNoDialog() throws {
+    let rule = try accountRuleLine()
+    let screen = try redrawnAccountScreen([(rule, []), ("  Ran 1 shell command", [rule])])
+
+    #expect(readAccountChoice(screen) == nil)
+  }
+
+  /// A conversation that quotes the dialog ends above the prompt box, so the footer is not the screen's last line.
+  @Test func aQuotedDialogAboveThePromptBoxIsNoDialog() throws {
+    let rule = String(repeating: "─", count: 120)
+    let screen = try redrawnAccountScreen(
+      accountFooterLine, [accountFooterLine, "", rule, "❯ ", rule, "  ? for shortcuts"])
+
+    #expect(readAccountChoice(screen) == nil)
+  }
+
+  @Test(arguments: [
+    "trust-open", "trust-dead", "perm-open", "perm-down", "q-open", "edit-open", "write-open", "read-open",
+    "prompt-empty", "prompt-typed", "perm-after-yes",
+  ])
+  func anotherScreenShowsNoAccountDialog(_ fixture: String) throws {
+    #expect(ClaudeScreen.accountDialog(try screenFixture(fixture)) == nil)
+  }
+
+  @Test(arguments: ["", "\n\n\n"])
+  func aBlankScreenShowsNoAccountDialog(_ screen: String) {
+    #expect(ClaudeScreen.accountDialog(screen) == nil)
+  }
+
+  @Test func theCapturedDialogsCardCanPick() throws {
+    let choice = try #require(readAccountChoice(try screenFixture("account-open")))
+
+    #expect(accountCard(loggedInAs: choice.loggedInAs, items: choice.items).accountDialog?.canPick == true)
+  }
+
+  /// The trust dialog's No also exits claude, but it is another dialog's item.
+  @Test func theTrustDialogsExitIsNotTheAccountExit() {
+    #expect(!ClaudeScreen.isTrustNo(ClaudeScreen.accountExitItem))
+  }
+
+  // MARK: Which card the dialog shows
+
+  @Test func showsTheAccountCardForItsLogin() throws {
+    #expect(ClaudeScreen.shows(accountCard(), try accountDialogLines()))
+  }
+
+  @Test(arguments: ["other@example.com", "USER@example.com", "user@example.co", "", "another account"])
+  func showsNoAccountCardForAnotherLogin(_ login: String) throws {
+    #expect(!ClaudeScreen.shows(accountCard(loggedInAs: login), try accountDialogLines()))
+  }
+
+  /// The card's login stays, and the screen changed to another login after the card opened.
+  @Test func aDialogForAnotherLoginShowsNoAccountCard() throws {
+    let screen = try redrawnAccountScreen(accountLoggedInLine, ["  Logged in as  other@example.com"])
+    let lines = try #require(ClaudeScreen.accountDialog(screen))
+
+    #expect(!ClaudeScreen.shows(accountCard(), lines))
+  }
+
+  @Test func theAccountDialogShowsNoTrustPermissionOrQuestionCard() throws {
+    let lines = try accountDialogLines()
+
+    #expect(!ClaudeScreen.shows(trustCard(), lines))
+    #expect(!ClaudeScreen.shows(bashCard(capturedCommand), lines))
+    #expect(!ClaudeScreen.shows(fruitCard(), lines))
+  }
+
+  @Test(arguments: ["trust-open", "perm-open", "q-open", "edit-open"])
+  func anotherDialogShowsNoAccountCard(_ fixture: String) throws {
+    #expect(!ClaudeScreen.shows(accountCard(), try dialog(fixture)))
+  }
+
+  // MARK: Typing
+
+  /// Why `typingDialog` refuses the card's dialog on the screen, or nil when it returns the dialog.
+  private func typingRefusal(_ card: Card, screen: String?) -> String? {
+    do {
+      _ = try ClaudeScreen.typingDialog(card, screen: screen)
+      return nil
+    } catch {
+      return "\(error)"
+    }
+  }
+
+  @Test func typingDialogReturnsTheAccountDialog() throws {
+    let screen = try screenFixture("account-open")
+
+    #expect(try ClaudeScreen.typingDialog(accountCard(), screen: screen) == ClaudeScreen.accountDialog(screen))
+  }
+
+  @Test func typingDialogRefusesWithoutAScreen() {
+    let card = accountCard()
+
+    #expect(typingRefusal(card, screen: nil) == TypingRefusal.doesNotShow(card.id))
+  }
+
+  @Test(arguments: ["trust-open", "perm-open", "q-open", "trust-dead", "prompt-empty"])
+  func typingDialogRefusesAnotherScreen(_ fixture: String) throws {
+    let card = accountCard()
+
+    #expect(typingRefusal(card, screen: try screenFixture(fixture)) == TypingRefusal.doesNotShow(card.id))
+  }
+
+  @Test func typingDialogRefusesTheDialogOfAnotherLogin() throws {
+    let card = accountCard(loggedInAs: "other@example.com")
+
+    #expect(typingRefusal(card, screen: try screenFixture("account-open")) == TypingRefusal.doesNotShow(card.id))
+  }
+
+  @Test func typingDialogRefusesADialogItCannotRead() throws {
+    let card = accountCard()
+    let screen = try redrawnAccountScreen(accountTitleLine, ["  This session belongs to an account"])
+
+    #expect(typingRefusal(card, screen: screen) == TypingRefusal.doesNotShow(card.id))
+  }
+
+  /// Keys for a trust card must never land on the account dialog.
+  @Test func typingDialogRefusesTheAccountDialogForATrustCard() throws {
+    #expect(typingRefusal(trustCard(), screen: try screenFixture("account-open")) != nil)
+  }
+}
