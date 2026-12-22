@@ -14,12 +14,14 @@ public struct SessionRemoval: Equatable, Sendable {
   public var group: SessionGroup?
   /// The record of the session's PostHog claim to save in the same transaction, marked for release.
   public var claim: SelfDrivingClaim?
-  /// What the session's token totals keep about it, or nil for a session whose transcripts sbd doesn't read.
+  /// What the session's token totals and interventions keep about it.
   public var tokens: TokenSession?
+  /// Whether sbd reads the session's transcripts, so the delete records those that its events name.
+  public var readsTranscripts: Bool
 
   public init(
     id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil,
-    claim: SelfDrivingClaim? = nil, tokens: TokenSession? = nil
+    claim: SelfDrivingClaim? = nil, tokens: TokenSession? = nil, readsTranscripts: Bool = true
   ) {
     self.id = id
     self.name = name
@@ -28,6 +30,7 @@ public struct SessionRemoval: Equatable, Sendable {
     self.group = group
     self.claim = claim
     self.tokens = tokens
+    self.readsTranscripts = readsTranscripts
   }
 }
 
@@ -74,6 +77,7 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS token_files (path TEXT PRIMARY KEY, bytes INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS token_requests (key TEXT PRIMARY KEY, session TEXT NOT NULL, t INTEGER NOT NULL, model TEXT NOT NULL, subagent INTEGER NOT NULL, advisor INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL) WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS token_requests_t ON token_requests (t)",
+    "CREATE INDEX IF NOT EXISTS token_requests_session ON token_requests (session, t)",
     "CREATE TABLE IF NOT EXISTS token_sessions (id TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS resolved_todos (id INTEGER PRIMARY KEY, session TEXT, name TEXT, repo TEXT, branch TEXT, pr INTEGER, note TEXT, text TEXT, by TEXT, added INTEGER, resolved INTEGER, how TEXT)",
     "CREATE TABLE IF NOT EXISTS host_events (id TEXT PRIMARY KEY, host TEXT, session TEXT)",
@@ -157,7 +161,9 @@ public final class Store {
     for todo in removal.todos { try insert(todo) }
     if let tokens = removal.tokens {
       // The event log names the transcripts, so this runs before the delete of the events.
-      try insert(transcripts: unrecordedTranscripts(session: removal.id), session: removal.id)
+      if removal.readsTranscripts {
+        try insert(transcripts: unrecordedTranscripts(session: removal.id), session: removal.id)
+      }
       try run(
         "INSERT OR REPLACE INTO token_sessions (id, json) VALUES (?, ?)", [removal.id, try JSONCoding.encode(tokens)])
     }
@@ -654,7 +660,33 @@ public final class Store {
     return Dictionary(grouping: rows, by: \.0).mapValues { $0.map(\.1) }
   }
 
-  /// What the totals of the removed sessions keep about them, by session id.
+  /// Each session's total over all its requests.
+  public func tokenTotals() throws -> [String: TokenTotal] {
+    let totals = try query("SELECT session, \(Self.tokenSums) FROM token_requests GROUP BY session", []) {
+      ($0.text(0), Self.tokenTotal($0, from: 1))
+    }
+    return Dictionary(uniqueKeysWithValues: totals)
+  }
+
+  /// The session's total over its requests at or before `through`.
+  public func tokenTotal(session: String, through: Int64) throws -> TokenTotal {
+    try query(
+      "SELECT \(Self.tokenSums) FROM token_requests WHERE session = ? AND t <= ?", [session, through]
+    ) { Self.tokenTotal($0, from: 0) }.first ?? TokenTotal()
+  }
+
+  /// Without rows, each sum is null, which `Row.int` reads as 0.
+  private static let tokenSums = "count(*), sum(input), sum(output), sum(cache_read), sum(cache_write)"
+
+  private static func tokenTotal(_ row: Row, from i: Int32) -> TokenTotal {
+    TokenTotal(
+      requests: Int(row.int(i)),
+      usage: TokenCounts(
+        input: Int(row.int(i + 1)), output: Int(row.int(i + 2)), cacheRead: Int(row.int(i + 3)),
+        cacheWrite: Int(row.int(i + 4))))
+  }
+
+  /// What sbd keeps about the removed sessions, by session id.
   public func removedTokenSessions() throws -> [String: TokenSession] {
     let rows: [TokenSession] = try jsonRows("SELECT json FROM token_sessions")
     return Dictionary(uniqueKeysWithValues: rows.map { ($0.session, $0) })

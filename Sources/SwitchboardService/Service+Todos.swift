@@ -96,7 +96,7 @@ extension Service {
     let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
     return SessionRemoval(
       id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim,
-      tokens: readsTokens(of: session) ? tokenSession(entry, removed: nowMs()) : nil)
+      tokens: tokenSession(entry, removed: nowMs()), readsTranscripts: readsTokens(of: session))
   }
 
   /// Deletes a session record. It refuses unless `resolving` names exactly

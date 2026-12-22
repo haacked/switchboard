@@ -112,6 +112,42 @@ extension Service {
     }
   }
 
+  /// The request and the prompt after the merge, such as a cleanup, are not part of what the merge took.
+  @Test func aMergedSessionCountsUntilItsMergeAlsoAfterItsRemoval() throws {
+    try withService { service, home in
+      let path = "\(home.path)/one.jsonl"
+      try service.addLive("s1", name: "one")
+      try service.start("s1", path)
+      try append(tokenLine("m1", output: 1), to: path)
+      try append(tokenLine("m2", output: 2).replacingOccurrences(of: "T12:", with: "T14:"), to: path)
+      let mergedAt = "2026-12-20T13:00:00Z"
+      let merged = try #require(Transcript.milliseconds(mergedAt))
+      service.queue.sync {
+        var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
+        pr.mergedAt = mergedAt
+        service.entries["s1"]?.facts.pr = pr
+        for (i, t) in [merged - 9, merged - 5, merged + 5].enumerated() {
+          service.entries["s1"]?.facts.apply(
+            Event(session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": .string("p\(i)")]))
+        }
+      }
+      #expect(try service.outputs() == ["s1": 3])
+
+      func check() throws {
+        let entry = try #require(try service.sessionTokens([:]).sessions.first)
+        #expect(entry.lifetime.usage.output == 3)
+        #expect(entry.lifetime.interventions.total == 2)
+        #expect(entry.toMerge?.usage.output == 1)
+        #expect(entry.toMerge?.interventions.total == 1)
+        #expect(try service.mergedSessions(since: merged).map(\.cost) == [try #require(entry.toMerge)])
+        #expect(try service.mergedSessions(since: merged + 1).isEmpty)
+      }
+      try check()
+      try service.queue.sync { try service.forgetSession("s1", resolving: []) }
+      try check()
+    }
+  }
+
   /// An older sbd recorded the SessionStart events and no transcripts.
   @Test func theStartReadsTheTranscriptsOfSessionsFromBeforeTheTokenTables() throws {
     try withService { service, home in

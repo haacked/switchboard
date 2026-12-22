@@ -328,6 +328,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var conversationStarted: Int64?
   /// The Claude session ids of the conversations that the session had before each `conversation-reset`.
   public var pastConversations: [String] = []
+  /// The times that the user acted to move the session on, over all its conversations.
+  public var interventions = InterventionLog()
 
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
@@ -356,6 +358,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   public mutating func apply(_ event: Event) {
     let d = event.data
+    interventions.apply(event)
     if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning

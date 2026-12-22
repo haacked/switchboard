@@ -777,7 +777,8 @@ let usage = """
     activity clear                delete the activity log
     profile                       print what you told Switchboard about yourself,
                                   which every session's prompt ends with
-    stats [--refresh]             sessions started, PRs merged, and PRs reviewed
+    stats [--refresh]             sessions started, PRs merged, PRs reviewed, and the
+                                  interventions and tokens of merged sessions,
                                   by day, week, and month
     live [--set N | --unlimited | --next <session>]
                                   list the sessions whose claude runs and the

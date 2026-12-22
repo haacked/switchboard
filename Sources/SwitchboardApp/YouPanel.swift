@@ -100,6 +100,21 @@ struct YouStats: View {
         MetricRow(title: "Sessions started", buckets: buckets, count: { $0.sessions }, period: period)
         MetricRow(title: "PRs merged", buckets: buckets, count: \.merged, period: period)
         MetricRow(title: "PRs reviewed", buckets: buckets, count: \.reviewed, period: period)
+        MetricRow(
+          title: "Interventions per merged session", buckets: buckets,
+          value: { $0.mergedSessions?.interventionsPerSession }, format: StatsFormat.average, period: period
+        )
+        .help(
+          "How often you sent a prompt after the first one, or answered a question or a permission request, before a session's PR merged"
+        )
+        MetricRow(
+          title: "Tokens per merged session", buckets: buckets, value: { $0.mergedSessions?.tokensPerSession },
+          format: StatsFormat.tokens, period: period
+        )
+        .help(Self.tokenHelp(buckets.last?.mergedSessions))
+        if let line = Self.unattendedText(buckets.last?.mergedSessions, period) {
+          Text(line).font(.caption).foregroundStyle(.secondary)
+        }
         Divider()
         footer(stats)
       } else if let error = you.statsError {
@@ -120,6 +135,9 @@ struct YouStats: View {
         )
         .foregroundStyle(.secondary)
       }
+      if stats.readingTokens == true {
+        Text("Still reading transcripts, so tokens can be too low").foregroundStyle(.secondary)
+      }
       if let line = stats.githubError.map({ "No PR counts: \($0)" })
         ?? you.statsError.map({ "Couldn't refresh: \($0)" })
       {
@@ -127,6 +145,21 @@ struct YouStats: View {
       }
     }
     .font(.caption)
+  }
+
+  static func unattendedText(_ merged: MergedSessionStats?, _ period: StatsPeriod) -> String? {
+    merged.map { "\($0.unattended) of \($0.sessions) sessions merged \(period.current) without you" }
+  }
+
+  static func tokenHelp(_ merged: MergedSessionStats?) -> String {
+    let meaning = "Every token that a session and its subagents used until its PR merged, cache reads included"
+    guard let usage = merged?.usage, usage.total > 0 else { return meaning }
+    func part(_ count: Int, _ name: String) -> String { "\(StatsFormat.tokens(Double(count))) \(name)" }
+    let parts = [
+      part(usage.input, "input"), part(usage.output, "output"), part(usage.cacheRead, "cache read"),
+      part(usage.cacheWrite, "cache write"),
+    ]
+    return "\(meaning). All sessions in this period: \(parts.joined(separator: ", "))"
   }
 
   static func streakText(_ days: Int, window: Int) -> String {
@@ -139,32 +172,52 @@ struct YouStats: View {
   }
 }
 
-/// One metric's current count, the previous bucket's count, and a bar for each bucket, the current one last.
+/// One metric's current value, the previous bucket's value, and a bar for each bucket, the current one last.
 private struct MetricRow: View {
   let title: String
   let buckets: [StatsBucket]
-  let count: (StatsBucket) -> Int?
+  let value: (StatsBucket) -> Double?
+  let format: (Double) -> String
   let period: StatsPeriod
 
+  init(
+    title: String, buckets: [StatsBucket], value: @escaping (StatsBucket) -> Double?,
+    format: @escaping (Double) -> String, period: StatsPeriod
+  ) {
+    self.title = title
+    self.buckets = buckets
+    self.value = value
+    self.format = format
+    self.period = period
+  }
+
+  init(title: String, buckets: [StatsBucket], count: @escaping (StatsBucket) -> Int?, period: StatsPeriod) {
+    self.init(
+      title: title, buckets: buckets, value: { count($0).map(Double.init) }, format: { String(Int($0)) },
+      period: period)
+  }
+
+  private func text(_ value: Double?) -> String { value.map(format) ?? "–" }
+
   var body: some View {
-    let values = buckets.map(count)
+    let values = buckets.map(value)
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.caption).foregroundStyle(.secondary)
-        Text(Self.count(values.last ?? nil)).font(.title2.monospacedDigit().weight(.semibold))
-        Text("\(period.current) · \(period.previous): \(Self.count(values.dropLast().last ?? nil))")
+        Text(text(values.last ?? nil)).font(.title2.monospacedDigit().weight(.semibold))
+        Text("\(period.current) · \(period.previous): \(text(values.dropLast().last ?? nil))")
           .font(.caption2)
           .foregroundStyle(.secondary)
       }
-      .frame(width: 150, alignment: .leading)
+      .frame(width: 185, alignment: .leading)
       Chart(Array(zip(buckets, values).enumerated()), id: \.offset) { i, item in
         let (bucket, value) = item
-        BarMark(x: .value("Bucket", String(i)), y: .value("Count", value ?? 0))
+        BarMark(x: .value("Bucket", String(i)), y: .value("Value", value ?? 0))
           .foregroundStyle(i == values.count - 1 ? Color.accentColor : Color.secondary.opacity(0.4))
           .accessibilityLabel(
             Date(timeIntervalSince1970: Double(bucket.start) / 1000).formatted(date: .abbreviated, time: .omitted)
           )
-          .accessibilityValue(value.map(String.init) ?? "no count")
+          .accessibilityValue(value.map(format) ?? "no count")
       }
       .chartXAxis(.hidden)
       .chartYAxis(.hidden)
@@ -172,8 +225,6 @@ private struct MetricRow: View {
       .accessibilityLabel("\(title) for each \(period.label.lowercased())")
     }
   }
-
-  static func count(_ value: Int?) -> String { value.map(String.init) ?? "–" }
 }
 
 struct YouProfileForm: View {

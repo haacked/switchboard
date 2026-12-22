@@ -5,6 +5,16 @@ public struct TokenCounts: Codable, Equatable, Sendable {
   public var cacheRead = 0
   public var cacheWrite = 0
 
+  public init(input: Int = 0, output: Int = 0, cacheRead: Int = 0, cacheWrite: Int = 0) {
+    self.input = input
+    self.output = output
+    self.cacheRead = cacheRead
+    self.cacheWrite = cacheWrite
+  }
+
+  /// Every token of the calls. Cache reads are usually most of it.
+  public var total: Int { input + output + cacheRead + cacheWrite }
+
   public static func + (a: TokenCounts, b: TokenCounts) -> TokenCounts {
     TokenCounts(
       input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead,

@@ -53,6 +53,6 @@ import Testing
     #expect(after.info.removed != nil)
     #expect(after.usage == TokenCounts(input: 9, output: 45))
     let text = try sbd.sb("usage", "sessions")
-    #expect(text.contains(s.name) && text.contains("67%"), "\(text)")
+    #expect(text.contains(s.name) && text.contains("67%") && text.contains("interventions"), "\(text)")
   }
 }

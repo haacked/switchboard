@@ -49,6 +49,6 @@ private func sessionTokens(_ a: Args) {
   guard let result = resultUnlessJSON(a, "session-tokens", sinceArgs(since), timeout: 60) else { return }
   let report = decode(result, as: SessionTokensReport.self)
   if report.reading { print("sbd is still reading transcripts, so these totals can be too low. Run this again later.") }
-  guard !report.sessions.isEmpty else { return print("no session used tokens in the last \(since)") }
+  guard !report.sessions.isEmpty else { return print("no session used tokens or needed you in the last \(since)") }
   report.table.forEach { print($0) }
 }

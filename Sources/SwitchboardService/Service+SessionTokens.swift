@@ -12,6 +12,9 @@ final class TokenReader: @unchecked Sendable {
   private var store: Store?
   /// The sessions whose read is queued and has not started.
   private let queued = OSAllocatedUnfairLock(initialState: Set<String>())
+  private let caughtUp = OSAllocatedUnfairLock(initialState: false)
+  /// Whether a read of every transcript has finished since sbd started.
+  var hasReadAll: Bool { caughtUp.withLock { $0 } }
 
   init(database: String, machine: any Machine) {
     self.database = database
@@ -44,6 +47,7 @@ final class TokenReader: @unchecked Sendable {
         logFailure("can't record the transcripts of \(id)") { try connection().recordTranscripts(session: id) }
       }
       readTranscripts(nil)
+      caughtUp.withLock { $0 = true }
     }
   }
 
@@ -92,7 +96,9 @@ extension Service {
   func readsTokens(of session: Session) -> Bool { session.host == nil && session.agent != .codex }
 
   func tokenSession(_ e: Entry, removed: Int64? = nil) -> TokenSession {
-    TokenSession(e.session, branch: e.branch, pr: e.facts.pr, earlierPRs: e.facts.earlierPRNumbers, removed: removed)
+    TokenSession(
+      e.session, branch: e.branch, pr: e.facts.pr, earlierPRs: e.facts.earlierPRNumbers,
+      interventions: e.facts.interventions.all, removed: removed)
   }
 
   /// Records the transcript that the event names, and queues a read after an event that ends a turn. The end of a turn
@@ -124,10 +130,32 @@ extension Service {
     let since = try sinceMs(args)
     tokenReader.readAll()
     let finished = tokenReader.wait(seconds: Self.tokenWaitSeconds)
+    let store = try Store(path: home.database)
+    let info = try tokenSessions(store)
+    let toMerge = try info.compactMapValues { session in
+      try session.mergedAfterCreation.map { try store.tokenTotal(session: session.session, through: $0) }
+    }
+    return .build(
+      try store.tokenRows(since: since ?? 0), lifetime: try store.tokenTotals(), toMerge: toMerge, info: info,
+      since: since, reading: !finished)
+  }
+
+  /// The sessions that exist and those that sbd removed, by id. It runs off the state queue.
+  private func tokenSessions(_ store: Store) throws -> [String: TokenSession] {
     // The live sessions come first, so a session that is removed between the two reads is in one of them.
     let live = queue.sync { entries.mapValues { tokenSession($0) } }
+    return try store.removedTokenSessions().merging(live) { $1 }
+  }
+
+  /// The work sessions whose PR merged at or after `since`, with what sbd has stored of their tokens. It runs off the
+  /// state queue.
+  func mergedSessions(since: Int64) throws -> [MergedSession] {
     let store = try Store(path: home.database)
-    let info = try store.removedTokenSessions().merging(live) { $1 }
-    return .build(try store.tokenRows(since: since ?? 0), info: info, since: since, reading: !finished)
+    return try tokenSessions(store).values.compactMap { session in
+      guard session.kind == .work, let merged = session.mergedAfterCreation, merged >= since,
+        let cost = session.costToMerge(try store.tokenTotal(session: session.session, through: merged))
+      else { return nil }
+      return MergedSession(merged: merged, cost: cost)
+    }
   }
 }
