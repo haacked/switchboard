@@ -56,30 +56,43 @@ final class BlockingWait {
     }
     var retry = UnreachableRetry()
     while true {
+      var behind = false
       do {
         // sbd may be restarting, so a pass that can't reach it leaves the next pass to try again.
-        if let outcome = try retry.attempt(read) ?? nil { report(outcome) }
+        if let page = try retry.attempt(readPage) {
+          if let outcome = page.outcome { report(outcome) }
+          behind = page.full
+        }
       } catch {
         fail(error)
       }
-      if let deadline, Date() >= deadline { cancel(exitCode: BlockingWait.timedOut) }
+      // A pass that is behind reads the next page without a pause. A pending signal wins over a passed deadline.
       let left = deadline?.timeIntervalSinceNow ?? 1
-      if let sig = signals.next(within: max(0.05, min(1, left))) { cancel(exitCode: 128 + sig) }
+      if let code = signals.exitCode(within: behind ? 0 : max(0, min(1, left))) { cancel(exitCode: code) }
+      if let deadline, Date() >= deadline { cancel(exitCode: BlockingWait.timedOut) }
     }
+  }
+
+  /// Reads one answer of the session's events after the cursor. `outcome` is how the wait ended, when the answer
+  /// holds an event that ends it. `full` says that sbd may hold more events.
+  private func readPage() throws -> (outcome: Outcome?, full: Bool) {
+    let events = try cursor.next()
+    let full = events.count >= Event.defaultLimit
+    for event in events {
+      if event.kind == "wait-resolved", event.data["wait"]?["id"]?.string == waitId { return (.resolved(event), full) }
+      if event.kind == "wait-cleared", event.data["waits"]?.array?.contains(.string(waitId)) == true {
+        return (.cleared, full)
+      }
+    }
+    return (nil, full)
   }
 
   /// Reads the session's events after the cursor until it reaches the newest
   /// one or an event that ends the wait.
   private func read() throws -> Outcome? {
     while true {
-      let events = try cursor.next()
-      for event in events {
-        if event.kind == "wait-resolved", event.data["wait"]?["id"]?.string == waitId { return .resolved(event) }
-        if event.kind == "wait-cleared", event.data["waits"]?.array?.contains(.string(waitId)) == true {
-          return .cleared
-        }
-      }
-      if events.count < Event.defaultLimit { return nil }
+      let page = try readPage()
+      if page.outcome != nil || !page.full { return page.outcome }
     }
   }
 
@@ -94,10 +107,8 @@ final class BlockingWait {
   }
 
   /// Clears the wait and exits with `exitCode`. When the wait is already
-  /// gone, it reports how it ended instead. A signal that came during the
-  /// last request sets the exit code in place of `exitCode`.
+  /// gone, it reports how it ended instead.
   private func cancel(exitCode: Int32) -> Never {
-    let exitCode = signals.next(within: 0).map { 128 + $0 } ?? exitCode
     do {
       _ = try client.call("clear-wait", ["session": .string(session), "wait": .string(waitId)])
     } catch is SbdUnreachable {
@@ -110,11 +121,12 @@ final class BlockingWait {
   }
 
   /// Exits 3 when sbd can't be reached, and 1 for any other error. Once
-  /// the wait is set, any error but `SbdUnreachable` clears it first.
+  /// the wait is set, any error but `SbdUnreachable` clears it first, and a
+  /// signal that came during the failed request sets the exit code.
   private func fail(_ error: Error) -> Never {
     let unreachable = error is SbdUnreachable
     warn("\(error)")
-    if !unreachable && !waitId.isEmpty { cancel(exitCode: 1) }
+    if !unreachable && !waitId.isEmpty { cancel(exitCode: signals.exitCode(within: 0) ?? 1) }
     exit(unreachable ? BlockingWait.unreachable : 1)
   }
 }
@@ -134,11 +146,11 @@ private struct SignalQueue {
     }
   }
 
-  /// The next signal, or nil when none arrives within the seconds.
-  func next(within seconds: TimeInterval) -> Int32? {
+  /// The exit code for the next signal, or nil when none arrives within the seconds.
+  func exitCode(within seconds: TimeInterval) -> Int32? {
     var timeout = timespec(tv_sec: Int(seconds), tv_nsec: Int(seconds.truncatingRemainder(dividingBy: 1) * 1e9))
     var event = kevent()
-    return kevent(queue, nil, 0, &event, 1, &timeout) == 1 ? Int32(event.ident) : nil
+    return kevent(queue, nil, 0, &event, 1, &timeout) == 1 ? 128 + Int32(event.ident) : nil
   }
 }
 

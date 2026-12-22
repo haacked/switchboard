@@ -6,12 +6,12 @@ import SwitchboardCore
 final class HoldingProxy: @unchecked Sendable {
   private let text: Data
   private let upstream: String
-  private let listener: Int32
   /// The SB_HOME that makes an sb connect to the proxy.
   let home: Home
-  /// Guards `holding`.
+  /// Guards `holding` and `ops`.
   private let lock = NSLock()
   private var holding = false
+  private var ops: [String] = []
   private let released = DispatchSemaphore(value: 0)
 
   init(_ sbd: Instance, holding text: String) throws {
@@ -21,10 +21,17 @@ final class HoldingProxy: @unchecked Sendable {
     home = Home(path: "\(sbd.home.path)/hold")
     try FileManager.default.createDirectory(atPath: home.path, withIntermediateDirectories: true)
     let listener = try UnixSocket.listen(path: home.socket)
-    self.listener = listener
-    // The threads hold the proxy weakly, so deinit closes the socket, which ends the accept.
+    // Only this thread closes the listener. A descriptor that deinit closed could name another test's socket by the
+    // time this thread calls accept again.
     Thread.detachNewThread { [weak self] in
+      defer { close(listener) }
+      var ready = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
       while true {
+        let count = poll(&ready, 1, 100)
+        let retry = count == 0 || (count < 0 && errno == EINTR)
+        if self == nil { return }
+        if retry { continue }
+        guard count > 0 else { return }
         let fd = accept(listener, nil, nil)
         if fd < 0 {
           if errno == EINTR { continue }
@@ -39,9 +46,10 @@ final class HoldingProxy: @unchecked Sendable {
     }
   }
 
-  deinit { close(listener) }
-
   var isHolding: Bool { lock.withLock { holding } }
+
+  /// The op of each request that reached the proxy, oldest first.
+  var requests: [String] { lock.withLock { ops } }
 
   func release() { released.signal() }
 
@@ -52,6 +60,8 @@ final class HoldingProxy: @unchecked Sendable {
     var requests = UnixSocket.LineReader(fd: fd)
     var answers = UnixSocket.LineReader(fd: up)
     guard let request = try requests.next() else { return }
+    let op = try JSONCoding.decode(Request.self, from: String(decoding: request, as: UTF8.self)).op
+    lock.withLock { ops.append(op) }
     try UnixSocket.write(up, request + Data("\n".utf8))
     guard let answer = try answers.next() else { return }
     let holds = lock.withLock {
