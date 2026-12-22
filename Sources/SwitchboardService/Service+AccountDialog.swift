@@ -8,7 +8,8 @@ extension Service {
   /// `SessionFacts.accountDialogDue` decides, and of each live session with an open account card. A dialog opens a card
   /// with `account_dialog`. An open card closes with `account_closed` at the second check in a row that shows
   /// claude's prompt box and no part of the dialog, as an answer in the terminal leaves it. A screen that shows a
-  /// part of the dialog starts that count again, and a screen that shows neither is no check. An open card whose
+  /// part of the dialog starts that count again, and a screen that shows neither is no check. A prompt box with a
+  /// lone part under it closes the card after `AccountDialogWatch.lonePartChecks` checks. An open card whose
   /// dialog shows another menu, as after a resize, gets the menu with a second `account_dialog`.
   func noteAccountDialogs() {
     let screens = claudeScreens { e in
@@ -27,12 +28,13 @@ extension Service {
     let f = e.facts
     let shows = ClaudeScreen.showsAccountDialog(screen)
     let past = ClaudeScreen.isPastAccountDialog(screen)
+    let lonePart = ClaudeScreen.showsLoneAccountDialogPart(screen)
     let choice = ClaudeScreen.accountDialog(screen).flatMap(ClaudeScreen.accountChoice)
     if let card = f.accountCard {
       // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
       // prompt back, and a miss after SessionEnd would close it without the prompt.
       guard f.live, shows || past else { return }
-      if entries[id]?.accountDialogs.check(card: card.id, shown: shows) == true {
+      if entries[id]?.accountDialogs.check(card: card.id, shown: shows, lonePart: lonePart) == true {
         record(id, "account_closed", ["card": .number(Double(card.id)), "left": true])
         // The open card held each paste that was due, and such a paste schedules no other.
         deliverPending(id, after: 0)
@@ -43,7 +45,7 @@ extension Service {
       if let choice {
         record(id, "account_dialog", .object(accountDialogData(id, f, choice)))
       } else {
-        entries[id]?.accountDialogPassed.check(launch: launch, promptBox: past)
+        entries[id]?.accountDialogPassed.check(launch: launch, promptBox: past, lonePart: lonePart)
         // `accountDialogHoldsPaste` held each paste that was due until now, and such a paste schedules no other.
         if e.accountDialogPassed.passed != launch, entries[id]?.accountDialogPassed.passed == launch {
           deliverPending(id, after: 0)

@@ -1467,15 +1467,28 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
     #expect(ClaudeScreen.showsAccountDialog(try screenFixture("account-open-color")))
   }
 
-  /// Enter picks the dialog's highlighted item, so one part of the dialog under an old prompt box holds a paste
-  /// and is not past the dialog.
-  @Test func anyPartOfTheDialogUnderAnOldPromptBoxHoldsAPaste() throws {
+  /// One frame of a redraw can show one part. `AccountDialogPassed` waits it out before sbd starts a paste.
+  @Test func oneLonePartOfTheDialogUnderAPromptBoxIsNotPastTheDialog() throws {
     for screen in try Self.partScreens() {
       try #require(ClaudeScreen.promptIsEmpty(screen))
 
       #expect(ClaudeScreen.showsAccountDialog(screen), "\(screen.suffix(300))")
-      #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+      #expect(ClaudeScreen.showsLoneAccountDialogPart(screen))
       #expect(!ClaudeScreen.isPastAccountDialog(screen))
+    }
+  }
+
+  /// Enter picks the dialog's highlighted item. Every screen here keeps two parts of the dialog.
+  @Test func twoPartsOfTheDialogUnderAnOldPromptBoxHoldAPaste() throws {
+    let lines = [try accountRuleLine(), accountTitleLine, accountStartedLine, accountLoggedInLine, accountFooterLine]
+    for (i, first) in lines.enumerated() {
+      for second in lines[(i + 1)...] {
+        let screen = try Self.dialogUnderAPromptBox(lines.filter { $0 != first && $0 != second }.map { ($0, []) })
+        try #require(ClaudeScreen.promptIsEmpty(screen))
+
+        #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true), "\(first) \(second)")
+        #expect(!ClaudeScreen.showsLoneAccountDialogPart(screen))
+      }
     }
   }
 
@@ -1538,6 +1551,29 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
     #expect(!ClaudeScreen.showsAccountDialog(screen))
     #expect(ClaudeScreen.isPastAccountDialog(screen))
     #expect(ClaudeScreen.takesPaste(try screenFixture("prompt-empty") + "\n" + line, launchFollowsMove: true))
+  }
+
+  /// The conversation above claude's prompt box can quote the dialog, whole or in part.
+  @Test func dialogTextInTheConversationAboveThePromptBoxIsNoPart() throws {
+    let quotes =
+      [try screenFixture("account-open"), "  esc to exit", "  enter to confirm · esc to exit"]
+      + [accountTitleLine, accountStartedLine, accountLoggedInLine, try accountRuleLine()]
+    for quote in quotes {
+      let screen = quote + "\n" + (try screenFixture("prompt-empty"))
+
+      #expect(!ClaudeScreen.showsAccountDialog(screen), "\(quote.suffix(80))")
+      #expect(ClaudeScreen.isPastAccountDialog(screen))
+      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+    }
+  }
+
+  @Test func theDialogUnderAPromptBoxShowsWhateverTheConversationAboveQuotes() throws {
+    for part in try Self.partScreens() {
+      let screen = "  esc to exit\n" + part
+
+      #expect(ClaudeScreen.showsAccountDialog(screen))
+      #expect(!ClaudeScreen.isPastAccountDialog(screen))
+    }
   }
 
   /// Every captured screen of another dialog or of the prompt box.

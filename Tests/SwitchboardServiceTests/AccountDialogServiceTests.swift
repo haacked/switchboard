@@ -303,4 +303,86 @@ import Testing
       #expect(ready)
     }
   }
+
+  // MARK: Text that resembles the dialog
+
+  /// The prompt box with a conversation above it that quotes the whole dialog.
+  static let quotedDialogScreen = dialogScreen() + "\n" + promptScreen
+
+  @Test func aQuoteOfTheDialogAboveThePromptBoxNeitherKeepsTheCardNorHoldsThePaste() throws {
+    try withService { service, _ in
+      let stays = try Self.cardStaysOpen(service, after: [Self.quotedDialogScreen, Self.quotedDialogScreen])
+
+      #expect(!stays)
+    }
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+      let ready = service.queue.sync { () -> Bool in
+        for _ in 0..<2 { service.noteAccountDialog("s1", launch: launch, screen: Self.quotedDialogScreen) }
+        return Self.ready(service)
+      }
+
+      #expect(ready)
+    }
+  }
+
+  /// A status line under the prompt box that reads like the dialog's footer.
+  static let statusLineScreen = promptScreen + "\n  esc to exit"
+
+  @Test func aStatusLineLikeTheFooterStopsHoldingThePasteAfterTheLimit() throws {
+    try withService { service, _ in
+      let launch = try Self.movedAndResumed(service)
+      let result = service.queue.sync { () -> (ready: [Bool], scheduled: Bool) in
+        let before = service.entries["s1"]?.deliveryGeneration
+        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "next", sent: nil)]
+        var ready: [Bool] = []
+        for _ in 0..<AccountDialogWatch.lonePartChecks {
+          service.noteAccountDialog("s1", launch: launch, screen: Self.statusLineScreen)
+          ready.append(Self.ready(service))
+        }
+        let scheduled = service.entries["s1"]?.deliveryGeneration != before
+        // The scheduled delivery would paste into a pane that the test never made.
+        service.entries["s1"]?.pending = []
+        return (ready, scheduled)
+      }
+
+      #expect(result.ready.dropLast().allSatisfy { !$0 })
+      #expect(result.ready.last == true)
+      #expect(result.scheduled)
+    }
+  }
+
+  @Test func aStatusLineLikeTheFooterClosesTheCardOnlyAtTheLimit() throws {
+    let limit = AccountDialogWatch.lonePartChecks
+    for (checks, open) in [(limit - 1, true), (limit, false)] {
+      try withService { service, _ in
+        let stays = try Self.cardStaysOpen(service, after: Array(repeating: Self.statusLineScreen, count: checks))
+
+        #expect(stays == open)
+      }
+    }
+  }
+
+  /// The dialog under an old prompt box shows more than one part, however long it stays.
+  @Test func theDialogUnderAPromptBoxKeepsTheCardPastTheLimit() throws {
+    let screens = Self.unreadDialogs.prefix(3).map { Self.promptScreen + "\n" + $0 }
+    for screen in screens {
+      try withService { service, _ in
+        let stays = try Self.cardStaysOpen(
+          service, after: Array(repeating: screen, count: AccountDialogWatch.lonePartChecks + 1))
+
+        #expect(stays)
+      }
+    }
+  }
+
+  @Test func aSightOfTheDialogStartsTheLonePartCountAgain() throws {
+    try withService { service, _ in
+      let almost = Array(repeating: Self.statusLineScreen, count: AccountDialogWatch.lonePartChecks - 1)
+
+      let stays = try Self.cardStaysOpen(service, after: almost + [Self.dialogScreen()] + almost)
+
+      #expect(stays)
+    }
+  }
 }

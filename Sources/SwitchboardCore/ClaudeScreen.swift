@@ -148,30 +148,48 @@ public enum ClaudeScreen {
 
   private static func trimmed(_ line: String) -> String { line.trimmingCharacters(in: .whitespaces) }
 
-  /// Whether any line of the screen shows a part of the account dialog: its title, its rule of ▔, its
-  /// "Started as" or "Logged in as" row, or the start of either half of its footer. A pane that cuts or wraps
-  /// the dialog still shows one of them. The screen may hold colors. The match keeps the footer's lowercase,
-  /// because other dialogs of Claude Code end with "Enter to confirm".
-  public static func showsAccountDialog(_ screen: String) -> Bool {
-    plainLines(screen).contains { line in
-      let text = trimmed(line)
-      return text == accountTitle || isUpperRule(text)
-        || text.range(of: "^(Started as|Logged in as) {2,}\\S", options: .regularExpression) != nil
-        || text.hasPrefix("enter to confirm") || text.hasPrefix("esc to exit")
-    }
+  /// How many parts of the account dialog the screen shows: its title, its rule of ▔, its "Started as" row, its
+  /// "Logged in as" row, and the start of either half of its footer. Claude Code draws the dialog under every
+  /// prompt box that an earlier frame left, so only the lines from the last prompt box down count. The
+  /// conversation above that box can quote the dialog. Without a prompt box, every line counts. The screen may
+  /// hold colors. The match keeps the footer's lowercase, because other dialogs of Claude Code end with "Enter to
+  /// confirm".
+  private static func accountDialogParts(_ screen: String) -> Int {
+    let lines = plainLines(screen)
+    let texts = lines[(promptBox(lines)?.lowerBound ?? 0)...].map(trimmed)
+    let parts: [(String) -> Bool] = [
+      { $0 == accountTitle }, isUpperRule,
+      { $0.range(of: "^Started as {2,}\\S", options: .regularExpression) != nil },
+      { $0.range(of: "^Logged in as {2,}\\S", options: .regularExpression) != nil },
+      { $0.hasPrefix("enter to confirm") || $0.hasPrefix("esc to exit") },
+    ]
+    return parts.count { texts.contains(where: $0) }
   }
 
-  /// Whether the screen shows that claude got past the account dialog: claude's prompt box shows, and no line
-  /// shows a part of the dialog. A screen that shows neither, such as a blank one, tells nothing.
+  /// Whether the screen shows any part of the account dialog, as `accountDialogParts` counts them. A pane that
+  /// cuts or wraps the dialog still shows one.
+  public static func showsAccountDialog(_ screen: String) -> Bool { accountDialogParts(screen) > 0 }
+
+  /// Whether the screen shows that claude got past the account dialog: claude's prompt box shows, and no part of
+  /// the dialog shows from the box down. A screen that shows neither, such as a blank one, tells nothing.
   public static func isPastAccountDialog(_ screen: String) -> Bool {
     promptBox(plainLines(screen)) != nil && !showsAccountDialog(screen)
   }
 
+  /// Whether the screen shows claude's prompt box and exactly one part of the account dialog from the box down. A
+  /// status line can read like one part. A dialog under a prompt box shows more, because every line between the
+  /// box and the end of the dialog is on the screen. One frame of a redraw can still show one part of a real
+  /// dialog, so only a screen that stays this way is past the dialog.
+  public static func showsLoneAccountDialogPart(_ screen: String) -> Bool {
+    promptBox(plainLines(screen)) != nil && accountDialogParts(screen) == 1
+  }
+
   /// Whether a paste, which ends with Enter, may go to the screen that `capture-pane -e -J` captured: the prompt
-  /// box holds no typed text. In a launch that follows a move to another account, the screen must also show no
-  /// part of the account dialog, because Enter picks that dialog's highlighted item.
+  /// box holds no typed text. In a launch that follows a move to another account, the screen must also show at
+  /// most one part of the account dialog, because Enter picks that dialog's highlighted item. sbd starts no paste
+  /// in such a launch until its own checks found claude past the dialog, and those wait out one part.
   public static func takesPaste(_ coloredScreen: String, launchFollowsMove: Bool) -> Bool {
-    promptIsEmpty(coloredScreen) && !(launchFollowsMove && showsAccountDialog(coloredScreen))
+    promptIsEmpty(coloredScreen) && !(launchFollowsMove && accountDialogParts(coloredScreen) > 1)
   }
 
   /// What the account dialog shows: the account that started the session,

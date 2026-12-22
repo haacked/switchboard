@@ -469,7 +469,11 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
   static let mcp = markCard(5, .mcp)
   static let account = markCard(6, .account, summary: "user@example.com")
 
-  static let rows: [ChatMarkRow] = [
+  /// One function that builds every row overflows a test thread's 512 KB stack, because each `SessionSummary` is
+  /// large. Each of these lists has its own.
+  static let rows = replyRows + cardRows + restRows
+
+  static let replyRows: [ChatMarkRow] = [
     ChatMarkRow(name: "no chat", summary: nil, expected: .none),
     ChatMarkRow(
       name: "a chat with no messages",
@@ -493,6 +497,9 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
       summary: chatSummary(
         state: .working, reason: "thinking", activity: ChatActivity(replies: 3, unread: 0, lastMessageAt: 50)),
       expected: .working),
+  ]
+
+  static let cardRows: [ChatMarkRow] = [
     ChatMarkRow(
       name: "a send card only",
       summary: chatSummary(reason: send.reason, cards: [send]),
@@ -537,6 +544,9 @@ struct ChatMarkRow: Sendable, CustomTestStringConvertible {
       name: "a question card",
       summary: chatSummary(reason: question.reason, cards: [question], openPrompt: true),
       expected: .needsMe(question.reason)),
+  ]
+
+  static let restRows: [ChatMarkRow] = [
     ChatMarkRow(
       name: "Needs you from a reply only, read",
       summary: chatSummary(state: .needsYou, activity: ChatActivity(replies: 1, unread: 0, lastMessageAt: 50)),
