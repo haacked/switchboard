@@ -336,7 +336,7 @@ struct PresetStartButton<More: View>: View {
   }
 }
 
-/// sbd's refusal of a Start, with the ways on when it found no checkout of `repo`.
+/// sbd's refusal of a Start, with the Clone and Choose Folder buttons when it found no checkout of `repo`.
 struct StartRefusal: View {
   let error: String
   let repo: String?

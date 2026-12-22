@@ -369,11 +369,6 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     Press("/", [.command, .shift]),
   ]
 
-  /// The first of the entries that name a menu item titled `title`.
-  static func entry(menuTitle title: String, in tabs: [TabDescriptor]) -> AppShortcut? {
-    entries(menuTitle: title, in: tabs).first
-  }
-
   /// The entries that name a menu item titled `title` while the view picker offers `tabs`: the ones with that exact
   /// title, else the one with the longest title that ends in "…" and starts the item's title, so "New Session in
   /// Work…" finds the project item and "New Session…" finds New Session. A tab's entry matches only its exact title.

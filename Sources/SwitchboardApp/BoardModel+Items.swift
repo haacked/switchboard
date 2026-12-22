@@ -24,6 +24,9 @@ struct WorkItemState {
   var reads = 0
   /// The row that the read on its way to sbd is for.
   var reading: WorkItem?
+  /// Whether the detail can be old although it fits the row: the user refreshed the source after the last read began,
+  /// or that read failed.
+  var isStale = false
   /// Whether a Start is on its way to sbd.
   var starting = false
   /// sbd's refusal of the last Start.
@@ -44,13 +47,19 @@ struct WorkItemsState {
     var view: String
   }
 
+  struct Refusal: Equatable {
+    var text: String
+    /// When the app asked for the refresh, in ms.
+    var askedAt: Int64
+  }
+
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
   var sources: [SourceDescriptor] = []
   var lists: [Page: WorkItemList] = [:]
   /// How many refreshes of each source are on their way.
   var refreshes: [String: Int] = [:]
   /// Why the last refresh of each source failed, by source.
-  var refusals: [String: String] = [:]
+  var refusals: [String: Refusal] = [:]
   /// The view that the user picked for each source.
   var viewPicks: [String: String] = [:]
   var queries: [String: String] = [:]
@@ -186,13 +195,13 @@ extension BoardModel {
 
   func itemsContent(of source: SourceDescriptor) -> WorkItemsContent {
     .of(
-      source.state, list: itemList(of: source.id), refusal: work.refusals[source.id],
+      source.state, list: itemList(of: source.id), refusal: work.refusals[source.id]?.text,
       query: work.queries[source.id] ?? "")
   }
 
   /// Why the items on screen can be out of date: the last read failed after an earlier one worked.
   func itemsWarning(of source: SourceDescriptor) -> String? {
-    WorkItemsContent.failure(source.state, list: itemList(of: source.id), refusal: work.refusals[source.id])
+    WorkItemsContent.failure(source.state, list: itemList(of: source.id), refusal: work.refusals[source.id]?.text)
   }
 
   /// The source and the view whose list the window shows, which each poll reads.
@@ -201,7 +210,12 @@ extension BoardModel {
     return .init(source: source, view: view)
   }
 
+  /// Stores the list. A list that sbd read after a refused refresh clears the refusal. An older one keeps it, because
+  /// sbd answers from its cache.
   func apply(itemList list: WorkItemList, for page: WorkItemsState.Page) {
+    if let refusal = work.refusals[page.source], let polledAt = list.polledAt, polledAt > refusal.askedAt {
+      work.refusals[page.source] = nil
+    }
     if work.lists[page] != list { work.lists[page] = list }
   }
 
@@ -214,18 +228,22 @@ extension BoardModel {
 
   /// Asks sbd to read the source when its last read is older than `seconds`. The refresh that follows every request
   /// reads the shown list and the sources, because the read can also change the source's views, actions, and state.
+  /// The request names no view, because sbd refuses a view that its new read removed.
   func refreshItems(_ source: String, olderThan seconds: Int) {
-    var args: [String: JSON] = ["source": .string(source), "maxAgeSeconds": .number(Double(seconds))]
-    if let view = itemView(of: source) { args["view"] = .string(view) }
+    let args: [String: JSON] = ["source": .string(source), "maxAgeSeconds": .number(Double(seconds))]
+    let askedAt = nowMs()
     work.refreshes[source, default: 0] += 1
     perform(
       "items-refresh", args, on: itemWork,
       then: { _ in
         self.work.refusals[source] = nil
+        if seconds == 0 {
+          for key in self.work.items.keys where key.source == source { self.work.items[key]?.isStale = true }
+        }
         guard let item = self.currentItem(of: source) else { return }
         if seconds == 0 { self.readItem(item) } else { self.loadItem(item) }
       },
-      failed: { self.work.refusals[source] = "\($0)" },
+      failed: { self.work.refusals[source] = .init(text: "\($0)", askedAt: askedAt) },
       finally: { self.work.refreshes[source, default: 1] -= 1 })
   }
 
@@ -256,11 +274,12 @@ extension BoardModel {
 
   func itemState(_ item: WorkItem) -> WorkItemState { work.items[item.key] ?? WorkItemState() }
 
-  /// Reads the item's detail unless the last one still fits the item's row. A source whose detail words the item
-  /// differently than its list gets a read each time the item is shown.
+  /// Reads the item's detail unless the last one still fits the item's row and isn't stale. A source whose detail
+  /// words the item differently than its list gets a read each time the item is shown.
   func loadItem(_ item: WorkItem) {
     let state = itemState(item)
-    guard (state.reading ?? state.detail?.item)?.asTracked != item.asTracked else { return }
+    let known = state.reading ?? (state.isStale ? nil : state.detail?.item)
+    guard known?.asTracked != item.asTracked else { return }
     readItem(item)
   }
 
@@ -269,6 +288,7 @@ extension BoardModel {
     let read = itemState(item).reads + 1
     work.items[key, default: WorkItemState()].reads = read
     work.items[key]?.reading = item
+    work.items[key]?.isStale = false
     let send = send
     itemWork.async {
       let result = Result {
@@ -283,7 +303,9 @@ extension BoardModel {
           state.detail = detail
           state.detailError = nil
           state.heldBy = nil
-        case .failure(let error): state.detailError = "\(error)"
+        case .failure(let error):
+          state.detailError = "\(error)"
+          state.isStale = true
         }
         self.work.items[key] = state
       }

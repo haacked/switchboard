@@ -25,6 +25,13 @@ private func source(
     state: state)
 }
 
+private func repoSession(_ id: String, group: String) -> SessionSummary {
+  var s = needsItem(id)
+  s.repository = "acme/ledger"
+  s.group = group
+  return s
+}
+
 private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
 
 /// A model on the fixture's tab, whose list has `items`.
@@ -173,6 +180,16 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(seen == ["A", "C", "B", "A"])
   }
 
+  @Test func nextAndPreviousSessionMoveTheItemOnTheTab() {
+    let model = itemsModel([item("A"), item("B")])
+
+    model.selectAdjacentSession(by: 1)
+    #expect(model.currentItem(of: "fixture")?.id == "B")
+    model.selectAdjacentSession(by: -1)
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+    #expect(model.selection == nil)
+  }
+
   @Test func aFocusedItemThatTheSearchHidesGivesWayToTheFirstRow() throws {
     let model = itemsModel([item("A", "Item-A"), item("B")])
     model.work.focus["fixture"] = "B"
@@ -209,6 +226,56 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     model.issueList = nil
 
     #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
+  }
+
+  /// A pick of no project is a pick, so the default doesn't come back.
+  @Test func startUsesThePickedProjectElseTheOneOfTheRepositorysSessions() {
+    let model = itemsModel([item("A"), item("B")], on: appliedModel([repoSession("s1", group: "g1")]))
+    #expect(model.itemGroup(item("A")) == "g1")
+
+    model.pickItemGroup("g9", for: item("A"))
+    #expect(model.itemGroup(item("A")) == "g9")
+    model.pickItemGroup(nil, for: item("A"))
+    #expect(model.itemGroup(item("A")) == nil)
+    #expect(model.itemGroup(item("B")) == "g1")
+  }
+
+  @Test func startSendsThePickedProject() async {
+    let model = itemsModel([item("A")])
+    model.pickItemGroup("g9", for: item("A"))
+
+    let args = await startArgs(of: model) { $0.startItem(item("A")) }
+
+    #expect(args == ["source": "fixture", "id": "A", "preset": "plain", "group": "g9"])
+  }
+
+  /// The second click on Clone sends nothing.
+  @Test func cloneStartsTheItemInTheClone() async {
+    let model = itemsModel([item("A")])
+    let sent = SentRequests()
+    model.send = { op, args in
+      sent.append(op, args)
+      return op == "issues-clone" ? ["path": "/dev/acme/ledger"] : .null
+    }
+
+    model.cloneAndStartItem(item("A"))
+    model.cloneAndStartItem(item("A"))
+    await settle { !model.itemState(item("A")).starting }
+
+    #expect(sent.value.filter { $0.op == "issues-clone" }.map(\.args) == [["repo": "acme/ledger"]])
+    #expect(sent.value.filter { $0.op == "items-start" }.map { $0.args["path"] } == ["/dev/acme/ledger"])
+  }
+
+  @Test func aFailedCloneSendsNoStartAndShowsTheRefusal() async {
+    let (recording, sent) = recordingModel(refuse: { op, _ in op == "issues-clone" ? "clone failed" : nil })
+    let model = itemsModel([item("A")], on: recording)
+
+    model.cloneAndStartItem(item("A"))
+    await settle { model.itemState(item("A")).startError != nil }
+
+    #expect(model.itemState(item("A")).startError == "clone failed")
+    #expect(!model.itemState(item("A")).starting)
+    #expect(!sent.ops.contains("items-start"))
   }
 
   @Test func oneRowIsReadOnceWhileItsReadIsOnTheWay() {
@@ -339,6 +406,72 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(model.itemsWarning(of: descriptor) == nil)
   }
 
+  @Test func aRefusedRefreshWarnsAboveTheItemsUntilALaterReadArrives() async throws {
+    let (recording, _) = recordingModel(refuse: { op, _ in op == "items-refresh" ? "offline" : nil })
+    let model = itemsModel([item("A")], on: recording)
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { !model.isRefreshingItems("fixture") }
+    #expect(model.itemsWarning(of: descriptor) == "offline")
+    #expect(model.shownItems(of: "fixture").map(\.id) == ["A"])
+
+    // sbd's cached list of a view that the app never showed.
+    model.apply(itemList: list([item("A")]), for: .init(source: "fixture", view: "mine"))
+    #expect(model.itemsWarning(of: descriptor) == "offline")
+
+    model.apply(itemList: list([item("A")], polledAt: nowMs() + 1000), for: openPage)
+    #expect(model.itemsWarning(of: descriptor) == nil)
+  }
+
+  /// A model on the fixture's tab whose two items have details that fit their rows.
+  private func detailedModel(
+    refuse: @escaping @Sendable (String, [String: JSON]) -> String? = { _, _ in nil }
+  ) -> (BoardModel, SentRequests) {
+    let (recording, sent) = recordingModel(refuse: refuse)
+    let model = itemsModel([item("A"), item("B")], on: recording)
+    for id in ["A", "B"] { model.work.items[item(id).key] = WorkItemState(detail: WorkItemDetail(item: item(id))) }
+    return (model, sent)
+  }
+
+  /// The rows stay the same, so only the refresh tells the model that the details can be old.
+  @Test func aRefreshReadsTheCurrentDetailAgainAndTheOthersWhenTheyShow() async {
+    let (model, sent) = detailedModel()
+    model.loadItem(item("B"))
+    #expect(model.itemState(item("B")).reads == 0)
+
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(sent.value.first { $0.op == "items-refresh" }?.args == ["source": "fixture", "maxAgeSeconds": 0])
+    #expect(model.itemState(item("A")).reads == 1)
+    #expect(model.itemState(item("B")).reads == 0)
+    model.loadItem(item("B"))
+    #expect(model.itemState(item("B")).reads == 1)
+  }
+
+  @Test func anAcceptedActionReadsTheItemsDetailAgain() async {
+    let (model, sent) = detailedModel()
+
+    model.runItemAction(.init(id: "snooze", title: "Snooze"), on: item("A"))
+    await sent.wait(for: "items-refresh")
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(model.itemState(item("A")).reads == 1)
+  }
+
+  @Test func aFailedRereadKeepsTheDetailAndIsTriedAgain() async {
+    let (model, _) = detailedModel(refuse: { op, _ in op == "item" ? "offline" : nil })
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { model.itemState(item("A")).detailError != nil }
+    #expect(model.itemState(item("A")).detailError == "offline")
+    #expect(model.itemState(item("A")).detail != nil)
+
+    model.loadItem(item("A"))
+
+    #expect(model.itemState(item("A")).reads == 2)
+  }
+
   @Test func anActionSendsItsIdAndShowsItsRefusal() async throws {
     let (recording, sent) = recordingModel(refuse: { op, _ in op == "items-do" ? "not allowed" : nil })
     let model = itemsModel([item("A")], on: recording)
@@ -349,6 +482,29 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(sent.value.first { $0.op == "items-do" }?.args == ["source": "fixture", "id": "A", "action": "snooze"])
     #expect(model.itemState(item("A")).actionError == "not allowed")
     #expect(model.itemState(item("A")).runningAction == nil)
+  }
+}
+
+@MainActor
+@Suite struct WorkItemDetailPaneTests {
+  @Test func aHolderWithoutATimeHoldsTheItem() {
+    let since = "2026-12-22T10:00:00Z"
+    let now = Transcript.milliseconds(since)! + 3_600_000
+    let line = { WorkItemDetailPane.holderLine($0, now: now) }
+
+    #expect(line(WorkItemHolder(name: "Ana")) == "Ana holds this item")
+    #expect(line(WorkItemHolder(name: "Sam", isYou: true)) == "You (Sam) hold this item")
+    #expect(line(WorkItemHolder(name: "Ana", since: since)) == "Ana has worked on this item since 1h ago")
+  }
+
+  @Test(
+    arguments: [
+      ("https://example.com", true), ("HTTP://example.com", true), ("mailto:a@example.com", true),
+      ("file:///Applications/Tool.app", false), ("smb://example.com/share", false), ("ssh://example.com", false),
+      ("docs/setup.md", false),
+    ])
+  func aBodyOpensOnlyWebAndMailLinks(_ link: String, _ opens: Bool) throws {
+    #expect(WorkItemDetailPane.opensFromBody(try #require(URL(string: link))) == opens)
   }
 }
 

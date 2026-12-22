@@ -120,8 +120,8 @@ enum SessionHeaderLine {
   }
 
   /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
-  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https has no link, so
-  /// it is left out.
+  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https
+  /// has no link, so it is left out.
   static func links(for s: SessionSummary) -> [Item] {
     var items: [Item] = []
     if let repo = RepoLabels.label(for: s) {

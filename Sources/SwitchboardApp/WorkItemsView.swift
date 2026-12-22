@@ -46,12 +46,8 @@ private struct WorkItemsPane: View {
           VStack(spacing: 0) {
             WorkItemsHeader(source: source, shown: items.count)
             Divider()
-            if content == .loading {
-              ListSkeleton(title: "A work item's title", caption: "ITEM-1234 · 2d", label: "Loading items")
-            } else {
-              WorkItemRows(source: source, sections: content.sections, current: current?.id)
-                .overlay { NoWorkItems(source: source, content: content) }
-            }
+            WorkItemRows(source: source, sections: content.sections, current: current?.id)
+              .overlay { NoWorkItems(source: source, content: content) }
           }
           .clickAnchor("items-list")
         } detail: {
@@ -249,7 +245,7 @@ extension WorkItem.Badge.Tone {
   }
 }
 
-/// What the list says when it has no rows. The rows stay under it, because a list that comes back takes the focus
+/// What the list shows when it has no rows. The rows stay under it, because a list that comes back takes the focus
 /// from the search field.
 private struct NoWorkItems: View {
   @EnvironmentObject var model: BoardModel
@@ -257,7 +253,9 @@ private struct NoWorkItems: View {
   let content: WorkItemsContent
 
   var body: some View {
-    if content == .empty || content == .noMatch {
+    if content == .loading {
+      ListSkeleton(title: "A work item's title", caption: "ITEM-1234 · 2d", label: "Loading items")
+    } else if content == .empty || content == .noMatch {
       VStack(spacing: Spacing.small) {
         Text(content == .empty ? "No items." : "No items match.").font(.headline)
         if content == .noMatch {
@@ -273,7 +271,7 @@ private struct NoWorkItems: View {
 }
 
 /// The current item: its title, badges, facts, link, actions, and Start, then its fields and its body.
-private struct WorkItemDetailPane: View {
+struct WorkItemDetailPane: View {
   @EnvironmentObject var model: BoardModel
   let source: SourceDescriptor
   let item: WorkItem
@@ -317,7 +315,7 @@ private struct WorkItemDetailPane: View {
             WorkItemFields(fields: detail.fields)
             if let body = detail.body, !body.isEmpty {
               // A bare #N names nothing on GitHub here, so the text gets no repository to link it to.
-              MarkdownView(text: body).environment(\.referenceRepo, nil)
+              MarkdownView(text: body).environment(\.referenceRepo, nil).environment(\.openURL, openBodyLink)
             } else {
               Text("No description").foregroundStyle(.secondary)
             }
@@ -334,14 +332,29 @@ private struct WorkItemDetailPane: View {
     .onChange(of: item) { model.loadItem(item) }
   }
 
+  private var openBodyLink: OpenURLAction {
+    OpenURLAction { url in
+      if model.openSessionLink(url) { return .handled }
+      return Self.opensFromBody(url) ? .systemAction : .discarded
+    }
+  }
+
+  /// Whether a click on `url` in an item's body opens it. Anyone who can edit the item can write the link, and a
+  /// `file:` or `smb:` one would open a local app or mount a share.
+  static func opensFromBody(_ url: URL) -> Bool {
+    ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
+  }
+
   static func facts(_ item: WorkItem) -> [String] {
     [item.status, item.repo].compactMap { $0 } + ages(opened: nil, updated: item.updatedAt) + item.caption
   }
 
   static func holderLine(_ holder: WorkItemHolder, now: Int64) -> String {
-    let who = holder.isYou ? "You (\(holder.name)) have" : "\(holder.name) has"
-    let since = holder.since.flatMap(Transcript.milliseconds).map { " since \(ago($0, now: now)) ago" } ?? ""
-    return "\(who) worked on this item\(since)"
+    let who = holder.isYou ? "You (\(holder.name))" : holder.name
+    guard let since = holder.since.flatMap(Transcript.milliseconds) else {
+      return "\(who) \(holder.isYou ? "hold" : "holds") this item"
+    }
+    return "\(who) \(holder.isYou ? "have" : "has") worked on this item since \(ago(since, now: now)) ago"
   }
 }
 
@@ -449,6 +462,10 @@ private struct WorkItemStart: View {
       }
     }
     .announcesRefusal(state.startError)
+    .onChange(of: state.heldBy) { _, holder in
+      guard let holder else { return }
+      AccessibilityNotification.Announcement(WorkItemDetailPane.holderLine(holder, now: nowMs())).post()
+    }
     .onChange(of: session) { old, new in
       if old == nil, new != nil { AccessibilityNotification.Announcement("A session works on this item").post() }
     }

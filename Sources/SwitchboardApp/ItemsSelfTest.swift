@@ -50,14 +50,17 @@ import SwitchboardCore
       snapshot("items-no-match")
       model.work.queries[source] = nil
 
-      // The next poll puts sbd's state back.
-      if let place = model.work.sources.firstIndex(where: { $0.id == source }) {
-        model.work.sources[place].state = .needsSignIn
-        await drawn()
-        log("notice: \(ShellSelfTest.anchors(prefix: "items-notice", container: nil))")
-        snapshot("items-notice")
-        _ = await WakeSelfTest.until(20) { model.itemSource(source)?.state == .ready }
+      // Each poll puts sbd's state back, so this sets the state again until the window draws the notice.
+      let notice = { ShellSelfTest.anchors(prefix: "items-notice", container: nil) }
+      _ = await WakeSelfTest.until(10) {
+        if let place = model.work.sources.firstIndex(where: { $0.id == source }) {
+          model.work.sources[place].state = .needsSignIn
+        }
+        return notice() != "none"
       }
+      log("notice: \(notice())")
+      snapshot("items-notice")
+      _ = await WakeSelfTest.until(20) { model.itemSource(source)?.state == .ready }
 
       model.work.focus[source] = item
       _ = await WakeSelfTest.until(20) {

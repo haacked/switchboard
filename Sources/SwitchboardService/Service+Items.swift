@@ -100,7 +100,8 @@ extension Service {
   }
 
   /// The source's list with cleaned items of that source, at most `WorkItems.maxItems` of them, and the sessions that
-  /// `origin` may read. The items go by rank before the cut, so the cut drops the lowest-ranked ones.
+  /// `origin` may read. The items go by rank before the cut, so the cut first drops the ones without a rank, then the
+  /// ones with the highest `rank`.
   private func shown(_ list: WorkItemList, of source: any WorkItemSource, to origin: RequestOrigin) -> WorkItemList {
     let sourceId = source.descriptor.id
     let sessions = itemSessions(sourceId, for: origin)

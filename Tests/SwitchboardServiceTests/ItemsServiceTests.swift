@@ -877,7 +877,7 @@ enum StartLeftover: CaseIterable, Sendable {
 
   /// The source lists the ranked item last, one past the cap. A rank that sbd drops doesn't move it.
   @Test(arguments: [(5, true), (.min, false)] as [(Int, Bool)])
-  func theCutDropsTheLowestRankedItems(_ rank: Int, _ stays: Bool) throws {
+  func theCutKeepsTheItemsWithTheLowestRanks(_ rank: Int, _ stays: Bool) throws {
     var items = (0..<WorkItems.maxItems).map { listed("SEC-\($0)") }
     var last = listed("last")
     last.rank = rank

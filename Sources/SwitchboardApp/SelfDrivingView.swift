@@ -372,7 +372,7 @@ private struct ReportFooter: View {
           .frame(maxWidth: 160)
           .help("The project of the new session")
           if model.reportNeedsFolder(report) {
-            Button("Start Session in…") { startInChosenFolder("Choose the folder to start the session in") }
+            Button("Start Session in…") { startInChosenFolder() }
               .buttonStyle(.borderedProminent)
               .help("The report names no repository. Choose the checkout to work in")
           } else {
@@ -387,8 +387,8 @@ private struct ReportFooter: View {
     }
   }
 
-  private func startInChosenFolder(_ message: String) {
-    if let path = chooseFolder(message: message) { model.startReportSession(report, path: path) }
+  private func startInChosenFolder() {
+    if let path = chooseCheckout() { model.startReportSession(report, path: path) }
   }
 }
 

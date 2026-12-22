@@ -1984,7 +1984,7 @@ check_items() {
   [ "$(sb get "$id" --json | jq -r '.item.id')" = SEC-12 ] || check=sbd fail "$id does not work on SEC-12"
   says open "item-open-session:in"
   says badge "session-item:in"
-  logged "header: "
+  logged "header: " || fail "the self-test did not log the session header's size"
   height=${line##*x}
   echo "items: the session header's size at 1024 pt: ${line##*: }"
   [ "$height" -le 80 ] || fail "the header of the item's session is $height pt tall, more than 80 pt"
