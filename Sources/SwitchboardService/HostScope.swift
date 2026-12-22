@@ -325,32 +325,43 @@ extension Service {
   }
 }
 
-extension Pause {
-  /// The pause without the Slack judge's sentence. The judge reads Slack with this Mac's login, and a session on a
+extension Pause.Answer {
+  /// The answer without the Slack judge's sentence. The judge reads Slack with this Mac's login, and a session on a
   /// host can name the thread and the question in a card's `pause` option. The sentence could then tell the host what
-  /// a private reply says.
+  /// a private reply says. The note of an answer that the judge didn't judge is sbd's own error, so it stays.
+  fileprivate var withoutJudgeNote: Pause.Answer {
+    var answer = self
+    if judged { answer.note = nil }
+    return answer
+  }
+}
+
+extension Pause {
+  /// The pause with its answer's `withoutJudgeNote`.
   var withoutJudgeNote: Pause {
     var pause = self
-    if pause.answer?.judged == true { pause.answer?.note = nil }
+    pause.answer = answer?.withoutJudgeNote
     return pause
   }
 }
 
 extension Event {
-  /// The event without what the Slack judge wrote: the verdict of `pause-judged`, and the note of an answer that the
-  /// event is, holds, or has in its pause.
+  /// The event without what the Slack judge wrote. A pause or an answer that doesn't decode is left out.
   fileprivate var withoutJudgeNote: Event {
-    func stripped(_ answer: JSON?) -> JSON? { answer?.object.map { .object($0.filter { $0.key != "note" }) } }
-    guard var data = data.object else { return self }
-    if kind == "pause-judged" { data["reason"] = nil }
-    if kind == "pause-answer" { data["note"] = nil }
-    if let answer = stripped(data["answer"]) { data["answer"] = answer }
-    if var pause = data["pause"]?.object, let answer = stripped(pause["answer"]) {
-      pause["answer"] = answer
-      data["pause"] = .object(pause)
-    }
     var event = self
-    event.data = .object(data)
+    switch kind {
+    case "pause-judged":
+      event.data = .object((data.object ?? [:]).filter { $0.key != "reason" })
+    case "pause-answer":
+      let answer = try? JSONCoding.convert(data, to: Pause.Answer.self).withoutJudgeNote
+      event.data = answer.flatMap { try? JSON(encoding: $0) } ?? [:]
+    case "unpaused":
+      guard var fields = data.object, let raw = fields["pause"] else { break }
+      let pause = try? JSONCoding.convert(raw, to: Pause.self).withoutJudgeNote
+      fields["pause"] = pause.flatMap { try? JSON(encoding: $0) }
+      event.data = .object(fields)
+    default: break
+    }
     return event
   }
 }

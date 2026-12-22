@@ -10,7 +10,7 @@ extension TextOption {
     to model: BoardModel
   ) -> String? {
     var link: String?
-    if action == .pause, !trimmed(text.wrappedValue).isEmpty {
+    if action == .pause, !text.wrappedValue.isBlank {
       do { link = try SlackThreadRef.requireLink(text.wrappedValue) } catch { return "\(error)" }
     }
     submit(text) { model.choose(session, ref: ref, option: number, action: action, text: link ?? $0, sent: $1) }
@@ -20,10 +20,8 @@ extension TextOption {
   /// Hands the trimmed text to `send` with a closure to run once sbd accepts it. The field keeps the text until
   /// then, and empties only if the user didn't change the text meanwhile.
   static func submit(_ text: Binding<String>, send: (String, @escaping () -> Void) -> Void) {
-    let sent = trimmed(text.wrappedValue)
+    let sent = text.wrappedValue.trimmed
     guard !sent.isEmpty else { return }
-    send(sent) { if trimmed(text.wrappedValue) == sent { text.wrappedValue = "" } }
+    send(sent) { if text.wrappedValue.trimmed == sent { text.wrappedValue = "" } }
   }
-
-  static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }

@@ -336,7 +336,6 @@ struct TextOption: View {
   /// Why the app refused the text.
   @State private var refusal: String?
 
-  private var trimmed: String { Self.trimmed(text) }
   private var pauses: Bool { option.action == .pause }
 
   var body: some View {
@@ -360,7 +359,7 @@ struct TextOption: View {
           .accessibilityLabel(pauses ? "\(option.label), Slack message link" : option.label)
           .accessibilityHint(pauses ? option.accessibilityHint(mergeMethod: nil) : option.detail ?? "")
           Button(verb, action: send)
-            .disabled(trimmed.isEmpty || running)
+            .disabled(text.isBlank || running)
             .primaryShortcut(shortcut)
             .accessibilityLabel("\(verb): \(option.label)")
         }

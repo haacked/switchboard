@@ -731,11 +731,7 @@ public final class Service {
       let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe {
-            applySlackProbe(probe)
-            // `prepared` can wait on a host for seconds, and the client can cancel meanwhile.
-            if hookGone() { throw APIError("cancelled") }
-          }
+          if let probe { try applySlackProbe(probe, clientGone: hookGone) }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
     case "pause":
@@ -743,11 +739,7 @@ public final class Service {
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe {
-            applySlackProbe(probe)
-            // `prepared` can wait on a host for seconds, and the client can cancel meanwhile.
-            if hookGone() { throw APIError("cancelled") }
-          }
+          if let probe { try applySlackProbe(probe, clientGone: hookGone) }
           return try pauseRequest(request.args, probed: probe?.ref)
         })
     // An advance runs a tick before the reply, so the stop rule sees the

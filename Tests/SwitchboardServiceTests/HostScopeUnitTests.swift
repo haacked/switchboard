@@ -697,7 +697,6 @@ private func ids(_ answer: Response) -> [String] {
         service.entries["m1"]?.session.pause = pause
         _ = service.record("m1", "pause-judged", ["ts": "1", "reason": "JUDGE-NOTE"])
         _ = service.record("m1", "pause-answer", try JSON(encoding: answer))
-        _ = service.record("m1", "paused", try JSON(encoding: pause))
         _ = service.record("m1", "unpaused", ["pause": try JSON(encoding: pause)])
       }
       let request = Request(op: op, args: op == "get" ? ["session": "m1"] : [:])
