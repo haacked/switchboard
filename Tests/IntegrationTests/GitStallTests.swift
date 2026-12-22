@@ -18,6 +18,8 @@ extension Instance {
 private func stallCommitReads(_ dir: String) throws -> String {
   let common = try Repos.git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
   let pipe = "\(common)/objects/info/commit-graph"
+  // The runner's git config can turn the commit graph off, and git then never opens the pipe.
+  try Repos.git(dir, "config", "core.commitGraph", "true")
   try FileManager.default.createDirectory(atPath: "\(common)/objects/info", withIntermediateDirectories: true)
   guard mkfifo(pipe, 0o600) == 0 else { throw TestError(description: "mkfifo \(pipe) failed: errno \(errno)") }
   return pipe

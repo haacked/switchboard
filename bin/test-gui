@@ -653,7 +653,8 @@ check_shell() {
   app type exit >/dev/null
   wait_for 10 exited || fail "exit did not end the work session's shell"
   sb shell "$work" --open >/dev/null
-  shell_shown "$work" "the reopened shell"
+  wait_for 30 has_clients "$work-shell" || fail "the shell pane did not attach to the reopened shell"
+  wait_for 10 panes_are 2 || fail "the reopened shell has no pane"
   same_claude "$work"
   [ "$(app menu Session Close Shell)" = ran ] || fail "the Session menu has no Close Shell"
   closes "$work" "the menu's Close Shell"

@@ -56,7 +56,9 @@ public enum UnixSocket {
   /// Sets the read and write timeout, and makes a write to a closed peer
   /// fail with EPIPE instead of raising SIGPIPE.
   public static func configure(_ fd: Int32, timeout: TimeInterval) {
-    var tv = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1_000_000))
+    // Int traps on NaN and on a value outside its range. A timeval of 0 sets no timeout.
+    let seconds = timeout > 0 ? min(timeout, Double(Int32.max)) : 0
+    var tv = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - floor(seconds)) * 1_000_000))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     var one: Int32 = 1

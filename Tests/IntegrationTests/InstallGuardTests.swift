@@ -245,6 +245,8 @@ private final class GuardRepo {
     try repo.install(commit: nil, dirty: nil)
     var env = ProcessInfo.processInfo.environment
     env["HOME"] = repo.repos.root
+    // A Switchboard session exports SB_HOME, and its config.json can name another gh.
+    env["SB_HOME"] = nil
     // bin/install checks for a signed-in gh first, and gh finds no login in the temp home.
     let stubs = "\(repo.repos.root)/stubs"
     try writeToolStubs(["tmux", "claude", "gh"], in: stubs)
