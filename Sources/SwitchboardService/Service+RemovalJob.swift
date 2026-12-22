@@ -21,9 +21,10 @@ extension Service {
   /// `cleanup` is removing, or nil. It runs on the state queue.
   func beingDeletedRefusal(_ id: String) -> APIError? { removalRefusal(id) ?? removingRefusal(id) }
 
-  /// The refusal for a removal of a session that `followup start` is starting or `merge` is merging, or nil. It
-  /// runs on the state queue.
+  /// The refusal for a removal of a session that `followup start` is starting, `merge` is merging, or `resume` is
+  /// recreating the worktree of, or nil. It runs on the state queue.
   func busyRefusal(_ id: String) -> APIError? {
+    if let refusal = recreatingRefusal(id) { return refusal }
     if starting.contains(id) { return APIError("\(mention(id)) is starting") }
     if merging.contains(id) { return APIError("\(mention(id)) is merging its PR") }
     return nil
