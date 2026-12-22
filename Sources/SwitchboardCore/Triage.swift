@@ -747,6 +747,12 @@ public enum Triage {
     } else {
       item = ruleItem(verdict)
       item.askBehind = Attention.askBehind(verdict, facts)
+      // A Ready to merge item offers Acknowledge as an option, which says there what the Acknowledge box says.
+      if item.askBehind {
+        for i in item.options.indices where item.options[i].action == .dismiss {
+          item.options[i].detail = "The session's question takes the item's place in the Inbox."
+        }
+      }
       addLastReply(facts, verdict, to: &item)
     }
     return item

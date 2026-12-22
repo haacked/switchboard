@@ -204,6 +204,52 @@ extension OpenAskTests {
       try expectTheDecision(f, session(), at: 13)
     }
 
+    @Test(arguments: LeadingRule.allCases)
+    func theRulesItemSaysThatTheDecisionComesNext(_ rule: LeadingRule) throws {
+      let s = rule.session()
+      var f = try decisionBehind(rule)
+
+      let item = try #require(Triage.item(f, shownVerdict(f, s, at: 10), kind: s.kind))
+
+      #expect(item.askBehind)
+      #expect(try JSONCoding.convert(try JSON(encoding: item), to: TriageItem.self).askBehind)
+      for option in item.options where option.action == .dismiss {
+        #expect(option.detail?.contains("question takes the item's place") == true)
+      }
+      #expect(item.options.contains { $0.action == .dismiss } == (rule == .readyToMerge))
+
+      try acknowledge(&f, s, at: 10)
+      let decision = try #require(Triage.item(f, shownVerdict(f, s, at: 11), kind: s.kind))
+      #expect(!decision.askBehind)
+    }
+
+    @Test(arguments: LeadingRule.allCases)
+    func onlyTheFirstAckLeavesTheDecisionInPlaceOfTheRule(_ rule: LeadingRule) throws {
+      let s = rule.session()
+      var f = try decisionBehind(rule)
+      func replaces(at t: Int64) -> Bool {
+        Attention.askReplacesAcknowledged(Attention.evaluate(s, f, now: t), f)
+      }
+      #expect(!replaces(at: 10))
+
+      try acknowledge(&f, s, at: 10)
+      #expect(replaces(at: 11))
+
+      try acknowledge(&f, s, at: 20)
+      #expect(!replaces(at: 21))
+    }
+
+    @Test func uncommittedChangesOnAMergedPRWaitForAQueuedMessage() throws {
+      let f = try LeadingRule.uncommittedChanges.endedTurn("Done.")
+
+      let v = Attention.shown(
+        Attention.evaluate(session(), f, now: 10), f, now: 10, acknowledgedMs: RecheckSettings().acknowledgedMs,
+        messageStartsTurn: true)
+
+      #expect(v.state == .waiting)
+      #expect(v.queuedTurn)
+    }
+
     @Test func aFailedRemovalDoesNotGiveWayToTheDecision() throws {
       var s = session()
       var removal = Removal(requested: 0, notBefore: 0, worktree: true, branch: true, remoteBranch: false, resolve: [])
@@ -458,6 +504,42 @@ extension OpenAskTests {
       f.apply(event("unack", 20))
 
       #expect(Attention.evaluate(session(), f, now: afterStale).state == shape.state)
+    }
+
+    /// The turn's permission prompt, which the user acknowledged and then answered, before the turn's reply.
+    private func turnWithAnAcknowledgedPrompt(then rest: [Event]) throws -> SessionFacts {
+      let call = tool("Bash", ["command": "make"], id: "x")
+      var f = facts(
+        launched + [
+          event("UserPromptSubmit", 1, ["prompt": "go"]), event("PreToolUse", 2, call),
+          event("PermissionRequest", 3, tool("Bash", ["command": "make"])),
+        ])
+      try acknowledge(&f, at: 4)
+      f.apply(event("PostToolUse", 5, call))
+      for e in rest { f.apply(e) }
+      try #require(f.acknowledgment != nil && !f.promptOpen && !f.turnRunning)
+      return f
+    }
+
+    @Test(arguments: [proseQuestion, offerAsk])
+    func anAckOfAnEarlierPromptLeavesTheReplysAskInTheInbox(_ reply: String) throws {
+      let f = try turnWithAnAcknowledgedPrompt(then: [stop(6, 6, reply)])
+
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == Attention.replyVerdict(reply).state)
+    }
+
+    @Test func anAckOfAnEarlierPromptLeavesTheCardInTheInbox() throws {
+      let f = try turnWithAnAcknowledgedPrompt(then: [try summaryEvent(9, 6, sessionCard), stop(7, 7, quietAsk)])
+
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
+    }
+
+    @Test func aReconciledQuestionAfterAnAcknowledgedReplyStaysInTheInbox() throws {
+      var f = facts(launched + [event("UserPromptSubmit", 1, ["prompt": "go"]), stop(1, 3, "Done.")])
+      try acknowledge(&f, at: 4)
+      f.apply(event("reconciled", 5, ["lastReply": .string(proseQuestion), "lastActivity": 5]))
+
+      #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
     }
 
     private func imported(_ reply: String) -> Event {

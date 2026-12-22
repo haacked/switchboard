@@ -26,10 +26,15 @@ extension SessionFacts {
   /// can bring in a transcript that the user left long ago. `reply` is `Attention.classify` of `askReply`.
   func openAskWaits(_ reply: ReplyKind) -> Bool {
     guard lastStop != 0 || lastLaunch != nil else { return false }
-    if sessionSummary?.value.asks == true { return acknowledgment == nil }
+    // An acknowledgment without kinds can be of a prompt from earlier in the turn, so its reason must be the reply's.
+    let ack = acknowledgment.flatMap {
+      $0.kinds != nil || $0.reason == Attention.replyVerdict(reply).reason ? $0 : nil
+    }
+    if sessionSummary?.value.asks == true { return ack == nil }
     if reply != .other {
       guard !promptSinceReply || openAsk != nil else { return false }
-      return acknowledgment.map { $0.kinds?.contains(reply.holdKind) == false } ?? true
+      guard let ack else { return true }
+      return ack.kinds?.contains(reply.holdKind) == false
     }
     return summaryAskWaits
   }
@@ -40,5 +45,11 @@ extension Attention {
   /// the rules for an idle session gives way to the ask, so a prompt, a due pause, or a failed removal never does.
   static func askBehind(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
     verdict.replacedByTurn && !verdict.fromOperator && facts.summaryAskWaits
+  }
+
+  /// Whether the session's `summaryAsk` shows in place of `verdict`, which the user acknowledged. The shown verdict is
+  /// then not acknowledged.
+  public static func askReplacesAcknowledged(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
+    facts.acknowledgment?.covers(verdict, facts) == true && askBehind(verdict, facts)
   }
 }

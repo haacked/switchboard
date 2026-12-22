@@ -27,8 +27,8 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   public var head: String?
   /// The verdict's `holdKinds`. An `ack` that an older sbd recorded has none.
   public var kinds: [Hold.Kind]?
-  /// The `SessionFacts.summaryAsk` that the user acknowledged. Nil when there was none, or when the user saw
-  /// only a rule's item.
+  /// The `SessionFacts.summaryAsk` that the user acknowledged. An acknowledgment of a rule's item keeps
+  /// the value of the acknowledgment before it. Nil when neither covers one.
   public var ask: Int64?
   /// When the `ack` event was recorded. The event's time sets it, so the
   /// event's data leaves it out.

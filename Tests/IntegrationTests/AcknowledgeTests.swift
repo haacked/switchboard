@@ -222,13 +222,18 @@ extension Instance {
     #expect(decision["triage"]?["options"]?.array?.prefix(2).compactMap { $0["label"]?.string } == labels)
     #expect(try sbd.triage().map(\.id).contains(s.id))
 
+    try sbd.sb("ack", "--undo", s.id)
+
+    #expect(try sbd.get(s.id).triage?.source == .rule)
+
+    try sbd.sb("ack", s.id)
     try sbd.sb("ack", s.id)
 
     let waiting = try sbd.listed(s.id)
     #expect(waiting["state"]?.string == "waiting")
     #expect(waiting["acknowledged"]?.bool == true)
     #expect(try !sbd.triage().map(\.id).contains(s.id))
-    #expect(try sbd.count("ack", of: s.id) == 2)
+    #expect(try sbd.count("ack", of: s.id) == 3)
 
     try sbd.sb("ack", "--undo", s.id)
 

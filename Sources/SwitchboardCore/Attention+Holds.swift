@@ -87,9 +87,8 @@ extension Attention {
       let verdict = facts.pr?.state == .open && reply == .other ? Verdict(state: .waiting, reason: oneLine(line)) : nil
       out.append(Hold(kind: .dependency, verdict: verdict, line: line, holder: d.session == nil ? .machine : .session))
     }
-    if now - facts.lastActivity > staleAfterMs, !needsPRAction(facts), !facts.openAskWaits(reply) {
-      let v = Verdict(state: .stale, reason: "idle for \((now - facts.lastActivity) / dayMs) days")
-      out.append(Hold(kind: .stale, verdict: v))
+    if let idle = facts.longIdle(now: now), !needsPRAction(facts), !facts.openAskWaits(reply) {
+      out.append(Hold(kind: .stale, verdict: Verdict(state: .stale, reason: idle)))
     }
     if facts.subagentsRunning(now: now), reply == .other {
       let n = facts.subagents.count
@@ -192,6 +191,12 @@ extension Attention {
 }
 
 extension SessionFacts {
+  /// "idle for N days" once the session had no activity for more than `Attention.staleAfterMs`, else nil.
+  func longIdle(now: Int64) -> String? {
+    let idle = now - lastActivity
+    return idle > Attention.staleAfterMs ? "idle for \(idle / Attention.dayMs) days" : nil
+  }
+
   /// The background job that runs or that claude may still report, else the subagent that runs, with the line that
   /// says so. Nil when neither runs.
   func backgroundWork(now: Int64) -> (kind: Hold.Kind, line: String)? {
