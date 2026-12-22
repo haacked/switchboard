@@ -124,33 +124,23 @@ extension Service {
     guard cut.length > 0 else { return }
     let digest = SHA256.hash(data: data.prefix(cut.length)).map { String(format: "%02x", $0) }.joined()
     let drop = BoxShim.drop(cut, digest: digest)
-    func logSetAside(_ verb: String) {
-      guard !cut.setAside.isEmpty else { return }
-      logLine(
-        Service.setAsideNote(
-          cut.setAside.map { parsed.lines[$0] }, host: key.folder, folder: facts.folder, verb: verb))
+    // sbd logs this before the cut, because after a cut with no answer the next read of the spool can lack the lines.
+    if !cut.setAside.isEmpty {
+      logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder, folder: facts.folder))
     }
-    let r: CommandResult
-    do {
-      r = try site.confirmed("the spool cut") { machine in
-        try machine.run(
-          facts.python, [BoxShim.shimPath(for: facts)] + drop.arguments,
-          env: ["HOME": facts.home, "SB_HOME": facts.folder, "PATH": "/usr/bin:/bin"], input: drop.input,
-          timeout: Service.spoolSeconds)
-      }
-    } catch {
-      // An unanswered cut may have run. The next reconcile then reads a spool without the moved lines, so only this
-      // log can name them.
-      logSetAside("may have moved")
-      throw error
+    // An unanswered cut throws here. The cut may then have run, which the next reconcile finds out.
+    let r = try site.confirmed("the spool cut") { machine in
+      try machine.run(
+        facts.python, [BoxShim.shimPath(for: facts)] + drop.arguments,
+        env: ["HOME": facts.home, "SB_HOME": facts.folder, "PATH": "/usr/bin:/bin"], input: drop.input,
+        timeout: Service.spoolSeconds)
     }
     guard r.status == 0 else {
       logLine(
         "host \(host): the shim refused to cut \(cut.length) bytes from the spool, so the spool is as it was: "
-          + Service.quoted(r.problem, max: 200))
+          + cappedScalars(r.problem, max: 200).debugDescription)
       return
     }
-    logSetAside("moved")
     queue.sync { setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut.length }) }
   }
 
@@ -229,23 +219,14 @@ extension Service {
     }
   }
 
-  /// What the log says after a cut that sets lines aside: their count, and the sessions that they name. `verb` is
-  /// "moved", or "may have moved" when the host didn't answer. The host chooses the names, so the text escapes them,
-  /// shortens them, and lists only the first few.
-  static func setAsideNote(_ lines: [SpoolLine], host: String, folder: String, verb: String) -> String {
+  /// What the log says before a cut that sets lines aside: their count, and the sessions that they name. The host
+  /// chooses the names, so the text escapes them, shortens them, and lists only the first few.
+  static func setAsideNote(_ lines: [SpoolLine], host: String, folder: String) -> String {
     let counts = Dictionary(grouping: lines, by: \.session).mapValues(\.count).sorted { $0.key < $1.key }
-    var names = counts.prefix(5).map { "\(quoted($0.key, max: 40)) (\($0.value))" }
+    var names = counts.prefix(5).map { "\(cappedScalars($0.key, max: 40).debugDescription) (\($0.value))" }
     if counts.count > names.count { names.append("\(counts.count - names.count) more") }
-    return "host \(host): \(verb) \(lines.count) spool lines to \(folder)/\(BoxShim.unknownSpool), because sbd holds "
+    return "host \(host): moving \(lines.count) spool lines to \(folder)/\(BoxShim.unknownSpool), because sbd holds "
       + "no session of their ids: \(names.joined(separator: ", "))"
-  }
-
-  /// Text that a host chose, quoted and escaped for the log. `max` counts Unicode scalars, because one Character can
-  /// hold any number of combining marks.
-  private static func quoted(_ text: String, max: Int) -> String {
-    let scalars = text.unicodeScalars
-    let short = String(scalars.prefix(max))
-    return (scalars.dropFirst(max).isEmpty ? short : short + "…").debugDescription
   }
 
   // MARK: claude agents

@@ -445,13 +445,13 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(lines.map(\.id.text) == [moved["id"]?.string])
     #expect(lines.first?.payload["probe"]?.string == stranger)
     let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
-    #expect(log.contains("moved 1 spool lines to"))
+    #expect(log.contains("moving 1 spool lines to"))
     #expect(log.contains(#""zzzzzz" (1)"#))
   }
 
   /// The link drops before the cut's answer reaches sbd. The next read of the spool can lack the moved lines, so the
   /// log names them now.
-  @Test func aCutWithNoAnswerLogsTheLinesThatItMayHaveMoved() throws {
+  @Test func aCutWithNoAnswerLogsTheLinesThatItMoves() throws {
     let sbd = try Instance.remoteWithGates()
     let s = try idle(sbd)
     let mark = try sbd.lastEventId(s.id)
@@ -466,7 +466,7 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
 
     try sbd.waitFor("the log of the lines", timeout: 45) {
       let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
-      return log.contains("may have moved 1 spool lines to") && log.contains(#""zzzzzz" (1)"#)
+      return log.contains("moving 1 spool lines to") && log.contains(#""zzzzzz" (1)"#)
     }
   }
 

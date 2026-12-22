@@ -144,9 +144,9 @@ private func record(_ service: Service, _ n: Int, session: String = "s1", host: 
     let spool = names.enumerated().reduce(Data()) { $0 + line($1.offset, session: $1.element) }
 
     let note = Service.setAsideNote(
-      Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini", folder: "/h/.sb", verb: "moved")
+      Spool.parse(spool + line(99, session: "a\nb")).lines, host: "mini", folder: "/h/.sb")
 
-    #expect(note.contains("moved 54 spool lines to /h/.sb/spool-unknown.jsonl"))
+    #expect(note.contains("moving 54 spool lines to /h/.sb/spool-unknown.jsonl"))
     #expect(note.contains(#""a\nb" (2)"#))
     #expect(note.contains("48 more"))
     #expect(!note.contains("\n"))
