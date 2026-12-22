@@ -54,7 +54,7 @@ jobs:
           source "$RUNNER_TEMP/lib.sh"
           export COPYFILE_DISABLE=1
           trimmed() {
-            tar --format pax --exclude '*.build' --exclude .build/repositories --exclude '*/ModuleCache' \
+            tar --format pax --exclude '*/*.build' --exclude .build/repositories --exclude '*/ModuleCache' \
               --exclude '*/index' --exclude '*/Modules' -cf - .build | zstd -q -T0 -3 -o "$RUNNER_TEMP/trimmed.tar.zst"
           }
           full() { tar --format pax --exclude .build/repositories -cf - .build | zstd -q -T0 -3 -o "$RUNNER_TEMP/full.tar.zst"; }
