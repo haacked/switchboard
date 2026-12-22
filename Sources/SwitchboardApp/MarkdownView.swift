@@ -226,6 +226,7 @@ private struct DetailsView: View {
 /// protected folder. Any other source, and an image that fails to load, shows
 /// its alt text.
 private struct MarkdownImageView: View {
+  @Environment(\.openURL) private var openURL
   let image: MarkdownBlock.Image
   @State private var loaded: NSImage?
   @State private var asked = false
@@ -245,7 +246,7 @@ private struct MarkdownImageView: View {
         .frame(maxWidth: min(loaded.size.width, 640), maxHeight: min(loaded.size.height, 480), alignment: .leading)
         .accessibilityLabel(image.alt)
         .onTapGesture {
-          if let link = image.link.flatMap(URL.init(string:)) ?? url { NSWorkspace.shared.open(link) }
+          if let link = image.link.flatMap(URL.init(string:)) ?? url { openURL(link) }
         }
     } else {
       let label = Label(image.alt.isEmpty ? image.source : image.alt, systemImage: "photo")

@@ -38,9 +38,12 @@ struct SelfDrivingView: View {
     holderLine(name: holder.name, sinceMs: holder.sinceMs, now: now)
   }
 
-  static func holderLine(name: String, sinceMs: Int64?, now: Int64) -> String {
-    guard let sinceMs else { return "\(name) holds this report" }
-    return "\(name) has worked on this report since \(ago(sinceMs, now: now)) ago"
+  static func holderLine(
+    name: String, isYou: Bool = false, of noun: String = "report", sinceMs: Int64?, now: Int64
+  ) -> String {
+    let who = isYou ? "You (\(name))" : name
+    guard let sinceMs else { return "\(who) \(isYou ? "hold" : "holds") this \(noun)" }
+    return "\(who) \(isYou ? "have" : "has") worked on this \(noun) since \(ago(sinceMs, now: now)) ago"
   }
 
   /// The Take Over confirmation's text: the holder, the time, and PostHog's notice to the holder.
@@ -117,15 +120,9 @@ private struct SelfDrivingListHeader: View {
         .toggleStyle(.button)
         .controlSize(.small)
         .help("Show only the reports tagged \(list.tags.joined(separator: ", "))")
-      Button {
+      ListRefreshButton(reading: list.reading, help: "Read the reports from PostHog again") {
         model.refreshSelfDriving(olderThan: 0)
-      } label: {
-        Image(systemName: "arrow.clockwise")
       }
-      .buttonStyle(.borderless)
-      .disabled(list.reading)
-      .help("Read the reports from PostHog again")
-      .accessibilityLabel("Refresh")
       if let url = URL(string: list.inboxURL) {
         Link(destination: url) { Image(systemName: "arrow.up.right.square") }
           .help("Open the inbox in PostHog")
@@ -141,28 +138,16 @@ private struct SelfDrivingListHeader: View {
 /// cloud task. A Run takes a click on Run in PostHog.
 private struct ReportRows: View {
   @EnvironmentObject var model: BoardModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @FocusState private var focused: Bool
   let reports: [InboxReport]
 
   var body: some View {
     let current = model.currentReport?.id
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 2) {
-          ForEach(reports) { report in
-            ReportRow(report: report, current: report.id == current).id(report.id)
-              .simultaneousGesture(TapGesture().onEnded { focused = true })
-          }
-        }
-        .padding(.vertical, 6)
-      }
-      .listKeys(.selfDriving, $focused, model: model) {
-        model.moveReport(by: $0, wrap: $1)
-      } open: {
-      }
-      .onChange(of: model.reportJumps) {
-        if let id = model.currentReport?.id { proxy.scrollTo(id, reduceMotion: reduceMotion) }
+    ListRows(list: .selfDriving, jumps: model.reportJumps, current: { model.currentReport?.id }) {
+      model.moveReport(by: $0, wrap: $1)
+    } open: {
+    } content: { focus in
+      ForEach(reports) { report in
+        ReportRow(report: report, current: report.id == current).id(report.id).rowTaps(focus)
       }
     }
   }
@@ -351,7 +336,7 @@ private struct ReportFooter: View {
       titleVisibility: .visible
     ) {
       Button("Take Over") {
-        model.confirmTakeover(of: report) { chooseFolder(message: "Choose the folder to start the session in") }
+        model.confirmTakeover(of: report) { chooseCheckout() }
       }
       Button("Cancel", role: .cancel) { model.cancelTakeover() }
     } message: {
@@ -390,7 +375,7 @@ private struct ReportFooter: View {
           .frame(maxWidth: 160)
           .help("The project of the new session")
           if model.reportNeedsFolder(report) {
-            Button("Start Session in…") { startInChosenFolder("Choose the folder to start the session in") }
+            Button("Start Session in…") { startInChosenFolder() }
               .buttonStyle(.borderedProminent)
               .help("The report names no repository. Choose the checkout to work in")
           } else {
@@ -405,8 +390,8 @@ private struct ReportFooter: View {
     }
   }
 
-  private func startInChosenFolder(_ message: String) {
-    if let path = chooseFolder(message: message) { model.startReportSession(report, path: path) }
+  private func startInChosenFolder() {
+    if let path = chooseCheckout() { model.startReportSession(report, path: path) }
   }
 }
 
