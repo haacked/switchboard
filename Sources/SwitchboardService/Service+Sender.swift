@@ -29,7 +29,8 @@ extension Service {
     "hook", "ping", "ls", "get", "events", "screen", "terminals", "chat-log", "triage", "item-context", "reply",
     "hosts",
     "snapshots", "activity", "usage", "poll-health", "live", "group-ls", "accounts", "repos",
-    "followup-ls", "group-suggest", "plan-proposals", "issues", "selfdriving", "removal-notices", "removed-ls",
+    "followup-ls", "group-suggest", "plan-proposals", "issues", "selfdriving", "items", "items-sources",
+    "removal-notices", "removed-ls",
   ]
 
   static let unreadPlaceRefusal =

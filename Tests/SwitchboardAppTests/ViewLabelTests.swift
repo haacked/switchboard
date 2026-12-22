@@ -26,7 +26,7 @@ import Testing
   /// The View menu binds Show Inbox, Show Board, Show Issues, Show Loops, and Show Self-driving to ⌘1 to ⌘5.
   @Test func mainViewShortcutKeysAreOneToFive() {
     #expect(
-      MainView.allCases.map { $0.shortcut.binding } == ["1", "2", "3", "4", "5"].map { KeyboardShortcut($0) })
+      TabDescriptor.builtIn.map { $0.shortcut?.binding } == ["1", "2", "3", "4", "5"].map { KeyboardShortcut($0) })
   }
 
   /// The navigation history menu shows these symbols next to each place.

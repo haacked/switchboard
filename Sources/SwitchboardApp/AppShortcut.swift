@@ -35,9 +35,11 @@ enum ShortcutKind: Equatable {
 ///
 /// Menu shortcuts carry ⌘, because a focused terminal keeps every other key. SwiftTerm offers a ⌘ key to the
 /// menu bar before the terminal's program, as long as `shouldSendCommandKeyToTerminal` stays nil.
-enum AppShortcut: CaseIterable, Identifiable {
+enum AppShortcut: Hashable, CaseIterable, Identifiable {
   // Navigation
-  case showInbox, showBoard, showIssues, showLoops, showSelfDriving, filterSessions
+  /// Shows the tab at this position in the view picker, counted from 1.
+  case showView(Int)
+  case filterSessions
   case back, forward, showRecentPlaces, nextNeedingYou, nextSession, previousSession, nextInboxItem, previousInboxItem
   case searchSessions, quickAsk, focusList, keyboardShortcuts
   case listNext, listPrevious, listOpen
@@ -57,6 +59,29 @@ enum AppShortcut: CaseIterable, Identifiable {
   // Terminal
   case focusTerminal, sidebarToTerminal, terminalNewline
 
+  /// The positions that have a number key.
+  static let viewPositions = 1...9
+
+  /// Every entry, in the order that the overlay lists them.
+  static let allCases: [AppShortcut] =
+    viewPositions.map(AppShortcut.showView) + [
+      .filterSessions,
+      .back, .forward, .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem,
+      .previousInboxItem,
+      .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
+      .listNext, .listPrevious, .listOpen,
+      .searchResultMove, .searchResultOpen, .searchClose,
+      .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
+      .openFollowThroughTranscript,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection,
+      .startIssueSession, .startFollowup, .reloadImport,
+      .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk,
+      .decisionPick,
+      .newGroup, .boardMove, .boardOpen, .boardExtend, .boardToggle, .boardClear,
+      .sendMessage, .messageNewline, .slashMove, .slashAccept, .messageEscape, .pasteImage,
+      .focusTerminal, .sidebarToTerminal, .terminalNewline,
+    ]
+
   var id: Self { self }
 
   var kind: ShortcutKind {
@@ -74,7 +99,7 @@ enum AppShortcut: CaseIterable, Identifiable {
 
   var area: ShortcutArea {
     switch self {
-    case .showInbox, .showBoard, .showIssues, .showLoops, .showSelfDriving, .filterSessions, .back, .forward,
+    case .showView, .filterSessions, .back, .forward,
       .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
       .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose:
@@ -94,14 +119,19 @@ enum AppShortcut: CaseIterable, Identifiable {
     }
   }
 
-  /// What the overlay says the shortcut does.
-  var title: String {
+  /// The tab that the entry shows, when `tabs` has one at its position.
+  private func tab(in tabs: [TabDescriptor]) -> TabDescriptor? { tabs.first { $0.shortcut == self } }
+
+  /// False for a tab position that `tabs` has no tab at. The View menu has no item for that position.
+  private func isOffered(in tabs: [TabDescriptor]) -> Bool {
+    if case .showView = self { return tab(in: tabs) != nil }
+    return true
+  }
+
+  /// What the overlay says the shortcut does while the view picker offers `tabs`.
+  func title(in tabs: [TabDescriptor]) -> String {
     switch self {
-    case .showInbox: "Show the Inbox"
-    case .showBoard: "Show the Board"
-    case .showIssues: "Show Issues"
-    case .showLoops: "Show Loops"
-    case .showSelfDriving: "Show Self-driving"
+    case .showView(let position): "Show \(tab(in: tabs)?.phrase ?? "tab \(position)")"
     case .filterSessions: "Filter sessions by org or project"
     case .back: "Back"
     case .forward: "Forward"
@@ -162,15 +192,12 @@ enum AppShortcut: CaseIterable, Identifiable {
     }
   }
 
-  /// Every title the entry's menu item can show. An entry that ends in "…" matches a title that starts with the
-  /// rest, for the item whose title names the selected group. Empty for entries that no menu item carries.
-  var menuTitles: [String] {
+  /// Every title the entry's menu item can show while the view picker offers `tabs`. An entry that ends in "…"
+  /// matches a title that starts with the rest, for the item whose title names the selected group. Empty for entries
+  /// that no menu item carries.
+  func menuTitles(in tabs: [TabDescriptor]) -> [String] {
     switch self {
-    case .showInbox: ["Show Inbox"]
-    case .showBoard: ["Show Board"]
-    case .showIssues: ["Show Issues"]
-    case .showLoops: ["Show Loops"]
-    case .showSelfDriving: ["Show Self-driving"]
+    case .showView(let position): [tab(in: tabs)?.menuTitle ?? "Show Tab \(position)"]
     case .filterSessions: ["Filter Sessions…"]
     case .back: ["Back"]
     case .forward: ["Forward"]
@@ -205,11 +232,7 @@ enum AppShortcut: CaseIterable, Identifiable {
   /// the binding.
   var keys: [KeyboardShortcut] {
     switch self {
-    case .showInbox: [Self.command("1")]
-    case .showBoard: [Self.command("2")]
-    case .showIssues: [Self.command("3")]
-    case .showLoops: [Self.command("4")]
-    case .showSelfDriving: [Self.command("5")]
+    case .showView(let position): [Self.command(Character(String(position)))]
     case .filterSessions: [Self.command("o", .shift)]
     // An unshifted ⌘[ sends "[", so it can't match Previous Session's "{".
     case .back: [Self.command("[")]
@@ -285,12 +308,11 @@ enum AppShortcut: CaseIterable, Identifiable {
   /// alternate menu items, so Open Follow-through Transcript has no key there.
   func isAvailable(macOSMajor: Int) -> Bool { self != .openFollowThroughTranscript || macOSMajor >= 15 }
 
-  /// The entries that the app binds on this Mac while it shows `views`, in list order. The View menu has no item
-  /// for a main view that the app hides, so that view's Show entry has no key.
-  static func available(showing views: [MainView]) -> [AppShortcut] {
+  /// The entries that the app binds on this Mac while the view picker offers `tabs`, in list order. The View
+  /// menu has no item for a position without a tab, so that position's entry has no key.
+  static func available(in tabs: [TabDescriptor]) -> [AppShortcut] {
     let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-    let hidden = Set(MainView.allCases.filter { !views.contains($0) }.map(\.shortcut))
-    return allCases.filter { $0.isAvailable(macOSMajor: major) && !hidden.contains($0) }
+    return allCases.filter { $0.isOffered(in: tabs) && $0.isAvailable(macOSMajor: major) }
   }
 
   /// The key that a `.menu` or `.view` entry binds.
@@ -347,12 +369,14 @@ enum AppShortcut: CaseIterable, Identifiable {
     Press("/", [.command, .shift]),
   ]
 
-  /// The entry that names a menu item titled `title`: an exact title first, then the longest title that ends in "…"
-  /// and starts the item's title, so "New Session in Work…" finds the project item and "New Session…" finds New
-  /// Session.
-  static func entry(menuTitle title: String) -> AppShortcut? {
-    if let exact = allCases.first(where: { $0.menuTitles.contains(title) }) { return exact }
-    return allCases.flatMap { entry in entry.menuTitles.map { (entry, $0) } }
+  /// The entry that names a menu item titled `title` while the view picker offers `tabs`: an exact title first, then
+  /// the longest title that ends in "…" and starts the item's title, so "New Session in Work…" finds the project item
+  /// and "New Session…" finds New Session. A tab's entry matches only its exact title.
+  static func entry(menuTitle title: String, in tabs: [TabDescriptor]) -> AppShortcut? {
+    let entries = allCases.filter { $0.isOffered(in: tabs) }
+    if let exact = entries.first(where: { $0.menuTitles(in: tabs).contains(title) }) { return exact }
+    return entries.filter { $0.tab(in: tabs) == nil }
+      .flatMap { entry in entry.menuTitles(in: tabs).map { (entry, $0) } }
       .filter { $0.1.hasSuffix("…") && title.hasPrefix(String($0.1.dropLast())) }
       .max { $0.1.count < $1.1.count }?.0
   }

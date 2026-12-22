@@ -54,6 +54,7 @@ public enum Prompt: String, CaseIterable, Sendable {
     case .triageCard:
       return Self.triageLimits.merging([
         "pendingDecisionDetailLength": String(PendingDecision.detailLength),
+        "pauseReasonLimit": String(Pause.reasonLimit),
         "triageDraftsReplyToLength": String(TriageDrafts.replyToLength),
         "triageDraftsMaxDrafts": String(TriageDrafts.maxDrafts),
         "reviewCallsMaxCalls": String(MergeDetails.maxThreadDetails),

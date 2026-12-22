@@ -78,10 +78,10 @@ import Testing
     return .object(settings)
   }
 
-  /// The settings file of a local session, whose hooks run this build's `sb hook`, with the auto-memory folder of
+  /// The settings file of a local session, whose hooks run the `sb hook` beside sbd, with the auto-memory folder of
   /// `folder`, which no git repository holds.
-  static func localSettings(memoryOf folder: String) -> JSON {
-    settings(command: quoted("\(Instance.bin)/sb") + " hook", memory: ClaudeFolder.memoryDirectory(real(folder)))
+  static func localSettings(_ sbd: Instance, memoryOf folder: String) -> JSON {
+    settings(command: quoted("\(sbd.sbdFolder)/sb") + " hook", memory: ClaudeFolder.memoryDirectory(real(folder)))
   }
 
   func settingsFile(_ sbd: Instance, _ id: String) throws -> JSON {
@@ -154,7 +154,7 @@ import Testing
     let actualEnv = try paneEnv(sbd, s.id)
     #expect(actualEnv == expectedEnv, sourceLocation: sourceLocation)
     let settings = try settingsFile(sbd, s.id)
-    #expect(settings == Self.localSettings(memoryOf: s.cwd), sourceLocation: sourceLocation)
+    #expect(settings == Self.localSettings(sbd, memoryOf: s.cwd), sourceLocation: sourceLocation)
   }
 
   /// The switchboard server that a Manager conversation, the operator, or a group chat loads.
@@ -163,7 +163,7 @@ import Testing
     return [
       "mcpServers": [
         "switchboard": [
-          "type": "stdio", "command": .string("\(Instance.bin)/sb"), "args": .array(args),
+          "type": "stdio", "command": .string("\(sbd.sbdFolder)/sb"), "args": .array(args),
           "env": ["SB_HOME": .string(sbd.home.path), "SB_SESSION_ID": .string(id)],
         ]
       ]
@@ -216,7 +216,7 @@ import Testing
 
     try expectLauncher(sbd, s.id, Self.launcher(local(sbd, s, resume: true, ["--model", "opus", "--", "run envdump"])))
     #expect(try owned(env) == baseEnv(sbd, s.id))
-    #expect(try settingsFile(sbd, s.id) == Self.localSettings(memoryOf: s.cwd))
+    #expect(try settingsFile(sbd, s.id) == Self.localSettings(sbd, memoryOf: s.cwd))
   }
 
   @Test func aModelPassesThatModel() throws {
@@ -311,7 +311,7 @@ import Testing
     try expectLauncher(
       sbd, s.id,
       Self.launcher(local(sbd, s, resume: true, ["--model", "opus", "--permission-mode", "plan", "--", "again"])))
-    #expect(try settingsFile(sbd, s.id) == Self.localSettings(memoryOf: s.cwd))
+    #expect(try settingsFile(sbd, s.id) == Self.localSettings(sbd, memoryOf: s.cwd))
   }
 
   @Test func manualModePassesDefault() throws {

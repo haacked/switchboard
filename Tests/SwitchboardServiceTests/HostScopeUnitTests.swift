@@ -723,6 +723,132 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  // MARK: Pauses
+
+  /// Where text from the Slack judge can sit: the note of an answer that the judge accepted, the note of a reply that
+  /// sbd surfaced after the judge's calls failed, the reason of a "not an answer" judgment, and a failed call's error.
+  enum JudgeText: String, CaseIterable, Sendable { case judgedNote, unjudgedNote, judgedReason, failedError }
+
+  struct JudgeTextRow: Sendable, CustomTestStringConvertible {
+    var op: String
+    var text: JudgeText
+    var testDescription: String { "\(op) \(text.rawValue)" }
+  }
+
+  /// `ls` and `get` hold no `pause-judged` event, so only an answer's note can reach them.
+  static let judgeTextRows =
+    JudgeText.allCases.map { JudgeTextRow(op: "events", text: $0) }
+    + ["ls", "get"].flatMap { op in
+      [JudgeText.judgedNote, .unjudgedNote].map { JudgeTextRow(op: op, text: $0) }
+    }
+
+  private static let judgeMark = "ZQJX"
+
+  /// Pauses the session with an answer whose note is the mark, and records the events of that answer.
+  private static func answer(_ service: Service, _ id: String, judged: Bool) throws {
+    let answer = Pause.Answer(
+      ts: "1794965246.462679", user: "U1", name: "Ana", link: "https://example.slack.com/x", judged: judged,
+      note: judgeMark)
+    var pause = Pause(by: .you, since: 5)
+    pause.answer = answer
+    try service.queue.sync {
+      service.entries[id]?.session.pause = pause
+      _ = service.record(id, "pause-answer", try JSON(encoding: answer))
+      _ = service.record(id, "unpaused", ["pause": try JSON(encoding: pause)])
+    }
+  }
+
+  /// A card from the host can name any Slack thread, so what the judge or its failed call wrote stays on this Mac.
+  /// The host still reads who replied, and the ts of the reply that sbd judged.
+  @Test(.timeLimit(.minutes(1)), arguments: judgeTextRows)
+  func whatTheSlackJudgeWroteReachesThisMacAndNotTheHost(_ row: JudgeTextRow) throws {
+    try withSessions { service in
+      var kept = "Ana"
+      switch row.text {
+      case .judgedNote: try Self.answer(service, "m1", judged: true)
+      case .unjudgedNote: try Self.answer(service, "m1", judged: false)
+      case .judgedReason:
+        kept = "1794965246.462679"
+        service.queue.sync {
+          _ = service.record("m1", "pause-judged", ["ts": .string(kept), "reason": .string(Self.judgeMark)])
+        }
+      case .failedError:
+        kept = "1794965246.462679"
+        service.queue.sync {
+          _ = service.record(
+            "m1", "pause-judged", ["ts": .string(kept), "error": .string(Self.judgeMark), "failures": 2])
+        }
+      }
+      let request = Request(op: row.op, args: row.op == "get" ? ["session": "m1"] : [:])
+
+      let mac = service.handleOnLargeStack(request, origin: .mac)
+      let host = service.handleOnLargeStack(request, origin: .remote(.host("mini")))
+
+      #expect(mac.result?.text.contains(Self.judgeMark) == true, "\(mac)")
+      #expect(host.ok, "\(host.error ?? "")")
+      #expect(host.result?.text.contains(Self.judgeMark) == false, "\(host)")
+      #expect(host.result?.text.contains(kept) == true, "\(host)")
+    }
+  }
+
+  /// The acknowledgment keeps the reason that the item showed, and the host reads the `ack` event.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func anAcknowledgedAnswerKeepsItsNoteOutOfTheHostsEvents(judged: Bool) throws {
+    try withSessions { service in
+      try Self.answer(service, "m1", judged: judged)
+      let ack = service.handleOnLargeStack(Request(op: "ack", args: ["session": "m1"]), origin: .mac)
+      #expect(ack.ok, "\(ack.error ?? "")")
+
+      let host = service.handleOnLargeStack(Request(op: "events", args: [:]), origin: .remote(.host("mini")))
+      let events = try #require(host.result?.text)
+
+      #expect(events.contains("\"ack\""), "\(events)")
+      #expect(!events.contains(Self.judgeMark), "\(events)")
+    }
+  }
+
+  /// The host's `get` shows the same state and reason as this Mac's. Only the note is missing.
+  @Test(.timeLimit(.minutes(1)))
+  func theHostReadsAnUnjudgedAnswerWithoutItsNote() throws {
+    try withSessions { service in
+      try Self.answer(service, "m1", judged: false)
+      let request = Request(op: "get", args: ["session": "m1"])
+
+      let mac = try #require(service.handleOnLargeStack(request, origin: .mac).result)
+      let host = try #require(service.handleOnLargeStack(request, origin: .remote(.host("mini"))).result)
+
+      #expect(host["state"]?.string == AttentionState.needsYou.rawValue)
+      #expect(host["state"] == mac["state"])
+      #expect(host["reason"] == mac["reason"])
+      #expect(
+        host["reason"]?.string?.hasPrefix(
+          "Ana replied in Slack, and sbd couldn't check whether it answers: https://example.slack.com/x") == true,
+        "\(host["reason"]?.text ?? "")")
+      #expect(mac["pause"]?["answer"]?["note"]?.string == Self.judgeMark)
+      #expect(host["pause"]?["answer"]?["note"] == nil)
+    }
+  }
+
+  /// A parent hears its child's reason in its digest.
+  @Test(.timeLimit(.minutes(1)), arguments: [("m1", "mini"), ("l1", nil)] as [(String, String?)])
+  func aParentOnTheHostHearsNoJudgeTextInItsDigest(parent: String, host: String?) throws {
+    try withSessions { service in
+      service.queue.sync {
+        var child = session("c1", host: host)
+        child.parent = parent
+        var entry = Service.Entry(session: child)
+        entry.facts.prompts = 1
+        service.entries["c1"] = entry
+      }
+      try Self.answer(service, "c1", judged: false)
+
+      let heard = service.queue.sync { service.digest(parent, now: nowMs()) ?? "" }
+
+      #expect(heard.contains("Ana replied in Slack"), "\(heard)")
+      #expect(!heard.contains(Self.judgeMark.prefix(3)), "\(heard)")
+    }
+  }
+
   // MARK: Cards
 
   /// A host's request never counts as the user's, so it answers no card.

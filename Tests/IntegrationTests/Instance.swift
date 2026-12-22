@@ -16,6 +16,10 @@ func real(_ path: String) -> String {
 /// A command's exit status and both streams, for a failure message.
 func text(_ r: CommandResult) -> String { "exit \(r.status), stdout: \(r.stdout), stderr: \(r.stderr)" }
 
+/// Makes a write to a closed socket or pipe fail with EPIPE. By default it ends the test process, and the tests that
+/// have not run yet never run. macOS refuses SO_NOSIGPIPE on a socket whose peer has already closed.
+let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
+
 extension Home {
   /// Names the test process that owns the home, for Fixtures/reap.
   func setOwner(_ pid: pid_t) throws {
@@ -109,6 +113,7 @@ final class Instance {
   ) throws {
     Blocking.requireSlot()
     _ = Instance.watcher
+    _ = ignoreSIGPIPE
     self.idleStopSeconds = idleStopSeconds
     var template = Array("/tmp/sbt.XXXXXX".utf8CString)
     guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }

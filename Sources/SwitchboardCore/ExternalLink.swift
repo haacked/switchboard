@@ -88,6 +88,14 @@ public struct ExternalLink: Codable, Equatable, Sendable, Identifiable {
     return ArtifactLink.normalized(url) ?? url
   }
 
+  /// Whether the URL has one of `schemes`, in lowercase, and a host, and holds only printable ASCII with no quote,
+  /// angle bracket, brace, or backslash, so it can't carry other text into a prompt.
+  static func isPlain(_ url: String, schemes: [String]) -> Bool {
+    schemes.contains { url.hasPrefix("\($0)://") }
+      && url.unicodeScalars.allSatisfy { (0x21...0x7E).contains($0.value) && !"\"'<>{}\\`".unicodeScalars.contains($0) }
+      && !(URL(string: url)?.host ?? "").isEmpty
+  }
+
   /// The key that two URLs of one page share: the `LinkTarget` key of a known kind, else `target`'s form. Hiding a
   /// found link matches on it, so a reply's link and its thread's link hide together.
   public static func pageKey(_ url: String) -> String { LinkTarget.parse(url)?.key ?? target(url) }

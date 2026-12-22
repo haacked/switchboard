@@ -876,16 +876,22 @@ dialog() {
 }
 
 # trust_dialog: Claude Code's workspace trust dialog, which shows before
-# SessionStart in a folder whose real path the account's .claude.json does
-# not trust. Its lines are shorter than the pane, so erase can count them.
-# It highlights "No, exit" first. Enter on "Yes, I trust this
-# folder" returns. Enter on "No, exit", a lone Escape, or a closed terminal
-# exits with no hook. It writes no trust, so a test can tell sbd's write
-# from claude's.
+# SessionStart in a folder whose real path the account's .claude.json
+# does not trust. Its lines are shorter than the pane, so erase can
+# count them. It highlights "No, exit" first. While
+# $SB_HOME/trust-repository exists, it has the wording of 2.1.355 for a
+# linked worktree of the repository that the file names. Enter on Yes
+# returns. Enter on "No, exit", a lone Escape, or a closed terminal exits
+# with no hook. It writes no trust, so a test can tell sbd's write from
+# claude's.
 trust_dialog() {
   local c rest cursor=0 trusted='' head items footer="Enter to confirm · Esc to cancel"
   trust_head
   items=("No, exit" "Yes, I trust this folder")
+  if [ -e "$SB_HOME/trust-repository" ]; then
+    items=("No, exit" "Yes, I trust this repository")
+    footer="enter to confirm · esc to cancel"
+  fi
   stty -icanon -echo
   draw 0
   while IFS= read -r -s -n1 c; do
@@ -919,6 +925,11 @@ trust_dialog() {
 trust_head() {
   local folder
   folder=$(cat "$SB_HOME/trust-folder" 2>/dev/null) || folder=$(pwd -P)
+  if [ -e "$SB_HOME/trust-repository" ]; then
+    head=(" Trust this repository?" "" " $(cat "$SB_HOME/trust-repository")" " Opened from $folder" ""
+      " Files here can run code without asking. Learn more" "")
+    return
+  fi
   head=(" Accessing workspace:" "" " $folder" ""
     " Quick safety check: Is this a project you created or one you trust?"
     " (Like your own code, a well-known open source project, or work from"

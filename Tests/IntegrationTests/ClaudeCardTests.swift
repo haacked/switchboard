@@ -57,7 +57,7 @@ extension ClaudeTests {
       + "my answers and nothing else."
     let s = try c.sbd.new(prompt: prompt)
     try c.waitFor(s.id, "the card") { !$0.cards.isEmpty }
-    try c.sbd.waitFor("the question dialog") { try c.screen(s.id).contains("Esc to cancel") }
+    try c.sbd.waitFor("the question dialog") { ClaudeScreen.dialog(try c.screen(s.id)) != nil }
     // The dialog then shows the second question and not the first.
     try c.press(s.id, "Right")
     usleep(500_000)
