@@ -117,15 +117,9 @@ private struct SelfDrivingListHeader: View {
         .toggleStyle(.button)
         .controlSize(.small)
         .help("Show only the reports tagged \(list.tags.joined(separator: ", "))")
-      Button {
+      ListRefreshButton(reading: list.reading, help: "Read the reports from PostHog again") {
         model.refreshSelfDriving(olderThan: 0)
-      } label: {
-        Image(systemName: "arrow.clockwise")
       }
-      .buttonStyle(.borderless)
-      .disabled(list.reading)
-      .help("Read the reports from PostHog again")
-      .accessibilityLabel("Refresh")
       if let url = URL(string: list.inboxURL) {
         Link(destination: url) { Image(systemName: "arrow.up.right.square") }
           .help("Open the inbox in PostHog")
@@ -339,7 +333,7 @@ private struct ReportFooter: View {
       titleVisibility: .visible
     ) {
       Button("Take Over") {
-        model.confirmTakeover(of: report) { chooseFolder(message: "Choose the folder to start the session in") }
+        model.confirmTakeover(of: report) { chooseCheckout() }
       }
       Button("Cancel", role: .cancel) { model.cancelTakeover() }
     } message: {

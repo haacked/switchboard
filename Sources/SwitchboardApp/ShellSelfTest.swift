@@ -315,13 +315,17 @@ import SwitchboardCore
       for item in items {
         let press = item.press
         let keys = AppShortcut.glyphs(KeyboardShortcut(KeyEquivalent(press.key), modifiers: press.modifiers))
-        guard let entry = AppShortcut.entry(menuTitle: item.title, in: tabs) else {
-          if !AppShortcut.systemPresses.contains(press) { found.append("unlisted \(item.title) \(keys)") }
+        let named = AppShortcut.entries(menuTitle: item.title, in: tabs)
+        if let entry = named.first(where: { AppShortcut.Press($0.keys[0]) == press }) {
+          carried.insert(entry)
+        } else if AppShortcut.systemPresses.contains(press) {
+          // macOS adds the item. An entry of the same title still needs an item with its own key.
           continue
-        }
-        carried.insert(entry)
-        if press != AppShortcut.Press(entry.keys[0]) {
+        } else if let entry = named.first {
+          carried.insert(entry)
           found.append("wrong \(item.title) \(keys) want \(AppShortcut.glyphs(entry.keys[0]))")
+        } else {
+          found.append("unlisted \(item.title) \(keys)")
         }
       }
       return found + entries.filter { !carried.contains($0) }.map { "missing \($0)" }

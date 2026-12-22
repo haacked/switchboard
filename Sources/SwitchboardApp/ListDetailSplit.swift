@@ -134,6 +134,21 @@ struct ListRows<Content: View>: View {
   }
 }
 
+/// A list header's button that reads the list again.
+struct ListRefreshButton: View {
+  let reading: Bool
+  let help: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) { Image(systemName: "arrow.clockwise") }
+      .buttonStyle(.borderless)
+      .disabled(reading)
+      .help(help)
+      .accessibilityLabel("Refresh")
+  }
+}
+
 /// A list section's title and its count, above the section's rows. A section that collapses shows a chevron. The
 /// count sits at the trailing edge, as in the sidebar's section headers, and a zero count does not show.
 struct ListSectionHeader: View {

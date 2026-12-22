@@ -100,7 +100,7 @@ extension Service {
   }
 
   /// The source's list with cleaned items of that source, at most `WorkItems.maxItems` of them, and the sessions that
-  /// `origin` may read.
+  /// `origin` may read. The items go by rank before the cut, so the cut drops the lowest-ranked ones.
   private func shown(_ list: WorkItemList, of source: any WorkItemSource, to origin: RequestOrigin) -> WorkItemList {
     let sourceId = source.descriptor.id
     let sessions = itemSessions(sourceId, for: origin)
@@ -111,7 +111,7 @@ extension Service {
     let dropped = given - list.items.count
     list.total = max(max(list.total ?? given, 0) - dropped, list.items.count)
     list.truncated = list.truncated || list.items.count > WorkItems.maxItems
-    list.items = list.items.prefix(WorkItems.maxItems).compactMap(WorkItems.cleaned)
+    list.items = WorkItems.ranked(list.items).prefix(WorkItems.maxItems).compactMap(WorkItems.cleaned)
     list.error = list.error.map(WorkItems.cleanedError)
     for i in list.items.indices {
       list.items[i].source = sourceId

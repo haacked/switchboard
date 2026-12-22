@@ -81,12 +81,6 @@ extension BoardModel {
     leaveHiddenMainView()
   }
 
-  /// Moves the main view to the Inbox when no tab shows it any more. A selected session stays selected.
-  func leaveHiddenMainView() {
-    guard !shownMainViews.contains(mainView) else { return }
-    withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
-  }
-
   /// Reads the list off the main thread. sbd reads PostHog first when its last read is older than `seconds`.
   func refreshSelfDriving(olderThan seconds: Int) {
     let send = send

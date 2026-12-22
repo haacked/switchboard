@@ -121,6 +121,7 @@ enum Snapshot {
       KeySelfTest.start(model)
       SlashSelfTest.start(model)
       WakeSelfTest.start(model)
+      ItemsSelfTest.start(model)
     #endif
     guard let path = env["SB_SNAPSHOT"] else { return }
     NSApp.appearance = NSAppearance(named: env["SB_SNAPSHOT_APPEARANCE"] == "dark" ? .darkAqua : .aqua)

@@ -1,0 +1,456 @@
+import SwiftUI
+import SwitchboardCore
+
+/// A work item source's tab: its items in sections, with the current item's detail and Start on the right. The text
+/// of an item comes from anyone who can write in its tracker, so every view here draws it as plain text or Markdown.
+struct WorkItemsView: View {
+  @EnvironmentObject var model: BoardModel
+  let sourceID: String
+
+  var body: some View {
+    // The tab closes a moment after sbd drops its source.
+    if let source = model.itemSource(sourceID) {
+      WorkItemsPane(source: source, content: model.itemsContent(of: source))
+        .onAppear { model.refreshItems(sourceID, olderThan: 60) }
+    }
+  }
+}
+
+private struct WorkItemsPane: View {
+  @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
+  let content: WorkItemsContent
+
+  var body: some View {
+    if let notice = WorkItemsNotice(content, source: source.title) {
+      ContentUnavailableView {
+        Label(notice.title, systemImage: notice.symbol)
+      } description: {
+        Text(verbatim: notice.text).lineLimit(8).textSelection(.enabled)
+      } actions: {
+        Button("Try Again") { model.refreshItems(source.id, olderThan: 0) }
+          .disabled(model.isRefreshingItems(source.id))
+      }
+      .clickAnchor("items-notice")
+    } else {
+      let items = content.items
+      let current = model.currentItem(of: source.id, in: items)
+      VStack(spacing: 0) {
+        if content != .loading, let warning = model.itemsWarning(of: source) {
+          WarningBanner(warning) {
+            Button("Retry") { model.refreshItems(source.id, olderThan: 0) }
+              .disabled(model.isRefreshingItems(source.id))
+          }
+        }
+        ListDetailSplit(widthKey: "listWidth.source.\(source.id)") {
+          VStack(spacing: 0) {
+            WorkItemsHeader(source: source, shown: items.count)
+            Divider()
+            if content == .loading {
+              ListSkeleton(title: "A work item's title", caption: "ITEM-1234 · 2d", label: "Loading items")
+            } else {
+              WorkItemRows(source: source, sections: content.sections, current: current?.id)
+                .overlay { NoWorkItems(source: source, content: content) }
+            }
+          }
+          .clickAnchor("items-list")
+        } detail: {
+          Group {
+            if let current {
+              WorkItemDetailPane(source: source, item: current).id(current.key)
+            } else {
+              Text("Pick an item").foregroundStyle(.secondary)
+            }
+          }
+          .clickAnchor("items-detail")
+        }
+      }
+    }
+  }
+}
+
+/// What the tab says in place of a list that it can't show.
+struct WorkItemsNotice: Equatable {
+  var title: String
+  var symbol: String
+  var text: String
+
+  init?(_ content: WorkItemsContent, source: String) {
+    switch content {
+    case .needsSignIn:
+      title = "\(source) needs a sign-in"
+      symbol = "person.crop.circle.badge.questionmark"
+      text = "Switchboard can't read its items until you sign in."
+    case .needsSettings:
+      title = "\(source) needs settings"
+      symbol = "gearshape"
+      text = "Switchboard can't read its items until its settings are filled in."
+    case .needsApproval:
+      title = "\(source) needs your approval"
+      symbol = "checkmark.shield"
+      text = "Its permissions changed since you approved them, so Switchboard doesn't read its items."
+    case .failed(let why):
+      title = "Couldn't read \(source)"
+      symbol = "exclamationmark.triangle"
+      text = why
+    case .loading, .empty, .noMatch, .sections: return nil
+    }
+  }
+}
+
+/// The view picker, the count, Refresh, and the search field.
+private struct WorkItemsHeader: View {
+  @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
+  /// How many items the list shows after the search.
+  let shown: Int
+
+  static let searchPrompt = "Search items"
+
+  var body: some View {
+    let list = model.itemList(of: source.id)
+    let refreshing = model.isRefreshingItems(source.id)
+    let query = model.work.queries[source.id] ?? ""
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        if source.views.count > 1 {
+          Picker(
+            "View",
+            selection: Binding(
+              get: { model.itemView(of: source.id) ?? "" }, set: { model.showItems($0, of: source.id) })
+          ) {
+            ForEach(source.views, id: \.id) { Text(verbatim: $0.title).tag($0.id) }
+          }
+          .labelsHidden()
+          .help("Choose which items the list shows")
+        } else {
+          Text(verbatim: source.title).font(.headline).lineLimit(1)
+        }
+        Spacer(minLength: Spacing.xSmall)
+        if refreshing { ProgressView().controlSize(.small).accessibilityLabel("Reading the items") }
+        if let count = Self.count(list, shown: shown, searching: !query.isEmpty) {
+          Text(verbatim: count).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+        }
+        ListRefreshButton(reading: refreshing, help: "Read the items again") {
+          model.refreshItems(source.id, olderThan: 0)
+        }
+        .clickAnchor("items-refresh")
+      }
+      TextField(
+        Self.searchPrompt,
+        text: Binding(get: { query }, set: { model.work.queries[source.id] = $0 })
+      )
+      .textFieldStyle(.roundedBorder)
+      if let list, list.truncated {
+        Text("Showing the first \(list.items.count) of \(list.total ?? list.items.count) items.").secondaryCaption()
+      }
+    }
+    .padding(.horizontal, Design.listInset)
+    .padding(.vertical, Spacing.small)
+  }
+
+  /// The number of items in the view, or of the ones that the search matches out of all of them.
+  static func count(_ list: WorkItemList?, shown: Int, searching: Bool) -> String? {
+    guard let list else { return nil }
+    let total = list.total ?? list.items.count
+    return searching ? "\(shown) of \(total)" : "\(total)"
+  }
+}
+
+/// The rows. j and k move around the ends, ↓ and ↑ stop at them, and Return opens the item's session or starts one.
+private struct WorkItemRows: View {
+  @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
+  let sections: [WorkItemSection]
+  let current: String?
+
+  var body: some View {
+    let worked = model.workedItems(of: source.id)
+    ListRows(list: .source(source.id), jumps: model.itemJumps, current: { current }) {
+      model.moveItem(of: source.id, by: $0, wrap: $1)
+    } open: {
+      guard let item = model.currentItem(of: source.id) else { return }
+      if model.itemSession(item) != nil {
+        model.openItemSession(item)
+      } else {
+        model.startItem(item, chooseFolder: chooseCheckout)
+      }
+    } content: { focus in
+      ForEach(sections) { section in
+        if let title = section.title { ListSectionHeader(title: title, count: section.items.count) }
+        ForEach(section.items) { item in
+          WorkItemRow(
+            model: model, item: item, current: item.id == current,
+            working: item.session != nil || worked.contains(item.id)
+          )
+          .id(item.id).rowTaps(focus)
+        }
+      }
+    }
+  }
+}
+
+private struct WorkItemRow: View {
+  /// Not observed, so a change that leaves the row alone doesn't draw it again.
+  let model: BoardModel
+  let item: WorkItem
+  let current: Bool
+  let working: Bool
+
+  /// A row has room for a few badges. The detail shows them all.
+  static let maxBadges = 3
+
+  var body: some View {
+    HStack(alignment: .top, spacing: Spacing.small) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: item.title).fontWeight(.medium).lineLimit(2)
+        Text(verbatim: ([item.id] + item.caption).joined(separator: " · ")).secondaryCaption().lineLimit(1)
+        if !item.badges.isEmpty {
+          HStack(spacing: Spacing.xSmall) {
+            ForEach(Array(item.badges.prefix(Self.maxBadges).enumerated()), id: \.offset) {
+              WorkItemBadge(badge: $0.element)
+            }
+          }
+        }
+      }
+      Spacer(minLength: 0)
+      if working {
+        Image(systemName: "terminal")
+          .foregroundStyle(.secondary)
+          .help("A session works on this item")
+          .accessibilityLabel("A session works on this item")
+      }
+    }
+    .listRowChrome(current: current)
+    .onTapGesture { model.work.focus[item.source] = item.id }
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(current ? .isSelected : [])
+    .clickAnchor("item-row-\(item.id)")
+  }
+}
+
+private struct WorkItemBadge: View {
+  let badge: WorkItem.Badge
+
+  var body: some View {
+    Text(verbatim: badge.text).lineLimit(1).pill(badge.tone.color, plainText: true)
+  }
+}
+
+extension WorkItem.Badge.Tone {
+  var color: Color {
+    switch self {
+    case .neutral: .secondary
+    case .info: .blue
+    case .warning: .orange
+    case .critical: .red
+    case .good: .green
+    }
+  }
+}
+
+/// What the list says when it has no rows. The rows stay under it, because a list that comes back takes the focus
+/// from the search field.
+private struct NoWorkItems: View {
+  @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
+  let content: WorkItemsContent
+
+  var body: some View {
+    if content == .empty || content == .noMatch {
+      VStack(spacing: Spacing.small) {
+        Text(content == .empty ? "No items." : "No items match.").font(.headline)
+        if content == .noMatch {
+          Button("Clear Search") { model.work.queries[source.id] = nil }
+        } else if let polled = model.itemList(of: source.id)?.polledAt {
+          Text("Read \(ago(polled)) ago.").foregroundStyle(.secondary)
+        }
+      }
+      .multilineTextAlignment(.center)
+      .padding()
+    }
+  }
+}
+
+/// The current item: its title, badges, facts, link, actions, and Start, then its fields and its body.
+private struct WorkItemDetailPane: View {
+  @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
+  let item: WorkItem
+
+  var body: some View {
+    let state = model.itemState(item)
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 6) {
+        Text(verbatim: item.title).font(.title3.bold()).lineLimit(4).textSelection(.enabled)
+        if !item.badges.isEmpty {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Spacing.xSmall) {
+              ForEach(Array(item.badges.enumerated()), id: \.offset) { WorkItemBadge(badge: $0.element) }
+            }
+          }
+        }
+        HStack(spacing: Spacing.small) {
+          if let url = item.url.flatMap({ URL(httpsOnly: $0) }) {
+            Link(destination: url) { Text(verbatim: item.id).lineLimit(1).truncationMode(.middle) }
+              .help("Open the item in \(source.title)")
+          } else {
+            Text(verbatim: item.id).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+          }
+          Text(verbatim: Self.facts(item).joined(separator: " · ")).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .font(.caption)
+        if let holder = model.itemHolder(item) {
+          Text(verbatim: Self.holderLine(holder, now: nowMs())).font(.caption).textSelection(.enabled)
+        }
+        WorkItemStart(item: item)
+        if !source.actions.isEmpty { WorkItemActions(source: source, item: item) }
+      }
+      .padding(Spacing.medium)
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+          if let error = state.detailError {
+            Text(verbatim: error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+          }
+          if let detail = state.detail {
+            WorkItemFields(fields: detail.fields)
+            if let body = detail.body, !body.isEmpty {
+              // A bare #N names nothing on GitHub here, so the text gets no repository to link it to.
+              MarkdownView(text: body).environment(\.referenceRepo, nil)
+            } else {
+              Text("No description").foregroundStyle(.secondary)
+            }
+          } else if state.detailError == nil {
+            ProgressView().controlSize(.small).accessibilityLabel("Loading the item")
+          }
+        }
+        .padding(Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .onAppear { model.loadItem(item) }
+    .onChange(of: item) { model.loadItem(item) }
+  }
+
+  static func facts(_ item: WorkItem) -> [String] {
+    [item.status, item.repo].compactMap { $0 } + ages(opened: nil, updated: item.updatedAt) + item.caption
+  }
+
+  static func holderLine(_ holder: WorkItemHolder, now: Int64) -> String {
+    let who = holder.isYou ? "You (\(holder.name)) have" : "\(holder.name) has"
+    let since = holder.since.flatMap(Transcript.milliseconds).map { " since \(ago($0, now: now)) ago" } ?? ""
+    return "\(who) worked on this item\(since)"
+  }
+}
+
+private struct WorkItemFields: View {
+  let fields: [WorkItemDetail.Field]
+
+  var body: some View {
+    if !fields.isEmpty {
+      Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.xSmall) {
+        ForEach(Array(fields.enumerated()), id: \.offset) { field in
+          GridRow {
+            Text(verbatim: field.element.label).foregroundStyle(.secondary)
+            Text(verbatim: field.element.value).textSelection(.enabled)
+          }
+        }
+      }
+      .font(.callout)
+      Divider()
+    }
+  }
+}
+
+/// The source's actions as buttons, or in one menu when the buttons don't fit. An action with a `confirm` text asks
+/// first.
+private struct WorkItemActions: View {
+  @EnvironmentObject var model: BoardModel
+  @State private var confirming: SourceDescriptor.Action?
+  let source: SourceDescriptor
+  let item: WorkItem
+
+  var body: some View {
+    let state = model.itemState(item)
+    VStack(alignment: .leading, spacing: Spacing.xSmall) {
+      HStack(spacing: Spacing.small) {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: Spacing.small) { buttons }
+          Menu("Actions") { buttons }.fixedSize()
+        }
+        .disabled(state.runningAction != nil)
+        if state.runningAction != nil { ProgressView().controlSize(.small) }
+      }
+      if let error = state.actionError {
+        Text(verbatim: error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
+      }
+    }
+    .announcesRefusal(state.actionError)
+    .confirmationDialog(
+      confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+      titleVisibility: .visible, presenting: confirming
+    ) { action in
+      Button(action.title) { model.runItemAction(action, on: item) }
+    } message: { action in
+      Text(verbatim: action.confirm ?? "")
+    }
+  }
+
+  private var buttons: some View {
+    ForEach(source.actions, id: \.id) { action in
+      Button(action.title) {
+        if action.confirm == nil { model.runItemAction(action, on: item) } else { confirming = action }
+      }
+    }
+  }
+}
+
+/// Start with its presets and its project, or Open Session once a session works on the item. Neither shows while
+/// someone holds the item in its tracker.
+private struct WorkItemStart: View {
+  @EnvironmentObject var model: BoardModel
+  let item: WorkItem
+
+  var body: some View {
+    let state = model.itemState(item)
+    let session = model.itemSession(item)
+    VStack(alignment: .leading, spacing: 6) {
+      if session != nil {
+        Button("Open Session") { model.openItemSession(item) }.clickAnchor("item-open-session")
+      } else if model.showsItemStart(item) {
+        HStack(spacing: Spacing.small) {
+          PresetStartButton(noun: "item") {
+            model.startItem(item, preset: $0, chooseFolder: chooseCheckout)
+          } more: { _ in
+          }
+          .disabled(state.starting)
+          .clickAnchor("item-start")
+          ProjectPicker(
+            selection: Binding(get: { model.itemGroup(item) }, set: { model.pickItemGroup($0, for: item) })
+          )
+          .fixedSize()
+          if state.starting { ProgressView().controlSize(.small) }
+        }
+        Text(
+          item.repo == nil
+            ? "Starts in a folder that you choose, in manual mode, because the item's text comes from outside."
+            : "Starts in manual mode, because the item's text comes from outside."
+        )
+        .secondaryCaption()
+      }
+      if let error = state.startError {
+        StartRefusal(error: error, repo: item.repo) {
+          model.cloneAndStartItem(item)
+        } start: { path in
+          model.startItem(item, path: path)
+        }
+      }
+    }
+    .announcesRefusal(state.startError)
+    .onChange(of: session) { old, new in
+      if old == nil, new != nil { AccessibilityNotification.Announcement("A session works on this item").post() }
+    }
+  }
+}

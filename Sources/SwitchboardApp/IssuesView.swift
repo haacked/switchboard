@@ -324,7 +324,7 @@ struct PresetStartButton<More: View>: View {
       }
       more(current)
     } label: {
-      Label("Start: \(current?.name ?? "none")", systemImage: "play.fill")
+      Label(current.map { "Start: \($0.name)" } ?? "Start", systemImage: "play.fill")
     } primaryAction: {
       start(nil)
     }
