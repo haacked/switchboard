@@ -10,10 +10,21 @@ extension Service {
     var held = begun?.session.id
     defer { if let held { queue.sync { endRecreate(held) } } }
     let gone = try begun.flatMap { try recreateWorktree($0.session, lastBranch: $0.lastBranch, refusal: $0.refusal) }
+    // A rename during the checkout can give the request's ref to another session.
+    var request = request
+    if let id = held {
+      request.args = .object((request.args.object ?? [:]).merging(["session": .string(id)]) { $1 })
+    }
     return try prepared(request, origin: origin) {
       // The hold ends in the block that starts claude. Otherwise a tick could start claude first for a due wait or a
       // queued message, and this resume would fail with "already running".
-      if let id = held { endRecreate(id) }
+      if let id = held {
+        endRecreate(id)
+        // `beginRestore` starts no failed restore again. A failed one may have failed because the folder was gone.
+        if gone == nil, entries[id]?.session.reclaim?.state == .failed {
+          try updateReclaim(id) { $0?.state = .reclaimed }
+        }
+      }
       held = nil
       return try resumeRequest(request.args, origin: origin, gone: gone)
     }
@@ -36,13 +47,16 @@ extension Service {
       if let refusal { throw APIError(refusal) }
       let made = try addWorktree(session, lastBranch: lastBranch)
       let main = try? mainCheckout(of: session.cwd)
+      // A `post-checkout` hook can change the folder's files.
+      let dirty = try? gitOutput(session.cwd, ["--no-optional-locks", "status", "--porcelain"], at: mac)
+        .split(separator: "\n").count
       queue.sync {
         if let main { memoryCheckouts[session.cwd] = main }
         record(
           session.id, "worktree",
           [
-            "dirty": 0, "gone": false, "recreated": .string(session.cwd), "branch": .string(made.branch),
-            "commit": .string(made.commit),
+            "dirty": dirty.map { .number(Double($0)) } ?? .null, "gone": false, "recreated": .string(session.cwd),
+            "branch": .string(made.branch), "commit": .string(made.commit),
           ])
       }
       return nil
@@ -68,9 +82,12 @@ extension Service {
     // A host can name only its own sessions, and sbd recreates only this Mac's worktrees.
     guard case .mac = origin,
       case .session(let id)? = (try? resumeArguments(request.args))?.target, let e = entries[id],
-      canRecreateWorktree(e), beingDeletedRefusal(id) == nil, e.session.reclaim == nil,
-      reclaimedFolderRefusal(e.session) == nil, (try? mac.folderGone(e.session.cwd)) == true
+      canRecreateWorktree(e), beingDeletedRefusal(id) == nil, reclaimedFolderRefusal(e.session) == nil,
+      (try? mac.folderGone(e.session.cwd)) == true
     else { return nil }
+    // A reclaim that still moves its files and a restore that runs both work in the folder. The restore of a finished
+    // reclaim needs the folder back.
+    if let reclaim = e.session.reclaim, reclaim.state != .reclaimed, reclaim.state != .failed { return nil }
     if let refusal = busyRefusal(id) { throw refusal }
     let refusal =
       claudeState(id) == .stopped
@@ -108,45 +125,111 @@ extension Service {
     }
     guard let branch = old?.branch ?? lastBranch else { throw APIError("sbd doesn't know which branch it had.") }
     guard try branchExists(repo, branch, at: mac) else { throw try missingBranch(branch, in: repo) }
-    if let other = try entries.first(where: { try uses($0, branch) && !mac.samePath($0.path, cwd) }) {
-      throw APIError("its branch \(branch) is in use in \(other.path). Free the branch there and resume again.")
+    let inUse = { (other: String) in
+      "its branch \(branch) is in use in \(other). Free the branch there and resume again."
     }
+    if let other = try otherUser(of: branch, in: repo, entries, besides: cwd) { throw APIError(inUse(other)) }
     let commit = try gitOutput(repo, ["rev-parse", "refs/heads/\(branch)"], at: mac)
     // git drops its record of the gone folder even when the checkout then fails. The event keeps the branch for the
     // next resume.
     if branch != lastBranch { queue.sync { _ = record(session.id, "branch", ["branch": .string(branch)]) } }
     try mac.machine.createFolder((cwd as NSString).deletingLastPathComponent)
-    // `-f` replaces the record of the gone folder. It also lets git check out a branch that another worktree has,
-    // which the check above refused.
+    // `-f` replaces the record of the gone folder. It also skips git's own check that no other worktree has the
+    // branch, so that check runs again below.
     let added = try runGit(
       repo, ["worktree", "add"] + (old == nil ? [] : ["-f"]) + [cwd, branch], at: mac, limit: .unlimited)
-    // git exits 128 when something else made the folder first, and that folder isn't sbd's to use or remove. A failed
-    // `post-checkout` hook gives git its own status and leaves the new folder.
-    guard added.status != 128, mac.machine.isFolder(cwd) else {
-      throw APIError("git worktree add: \(added.problem)")
-    }
-    let head = try worktreeEntry(repo, holding: cwd, at: mac)
-    guard head?.branch == branch, head?.head == commit else {
-      _ = try? gitOutput(repo, ["worktree", "remove", "--force", cwd], at: mac, limit: .unlimited)
-      throw APIError("\(branch) changed while git checked it out. Resume again.")
+    do {
+      guard try isWorktree(cwd, of: repo) else { throw APIError("git worktree add: \(added.problem)") }
+      let after = try worktreeEntries(repo, at: mac)
+      let head = try after.first { try mac.samePath($0.path, cwd) }
+      guard head?.branch == branch, head?.head == commit else {
+        // The next resume starts at the new commit, which can be a remote's copy: git makes a branch from one when
+        // the local branch goes away just before the add.
+        let now =
+          head.map { "\($0.branch ?? "no branch") at \($0.head?.prefix(8) ?? "an unknown commit")" } ?? "no worktree"
+        throw APIError(
+          "\(branch) changed while git checked it out. sbd expected \(branch) at \(commit.prefix(8)), and the folder got \(now). Check that you want that commit before you resume again."
+        )
+      }
+      if let other = try otherUser(of: branch, in: repo, after, besides: cwd) { throw APIError(inUse(other)) }
+    } catch {
+      guard mac.machine.exists(cwd) else { throw error }
+      // git exits 128 when it refuses a folder that something else made there first, and also when a `post-checkout`
+      // hook exits 128 in a folder that git made. That folder may not be sbd's, so it stays as it is.
+      let kept =
+        added.status == 128
+        ? "sbd left \(cwd) as it is, because git's status doesn't say whether sbd made that folder."
+        : setAside(cwd)
+      guard let unanswered = error as? GitUnanswered else { throw APIError("\(error) \(kept)") }
+      logLine("the resume of \(session.id) can't check \(cwd): \(unanswered) \(kept)")
+      throw GitUnanswered(description: "\(unanswered) \(kept)")
     }
     if added.status != 0 { logLine("git worktree add for \(session.id) made \(cwd), then failed: \(added.problem)") }
     return (branch, commit)
   }
 
-  /// Whether the worktree has the branch checked out, or is in the middle of a rebase or a bisect of it. git lists a
-  /// worktree in a rebase or a bisect as detached.
-  private func uses(_ entry: WorktreeEntry, _ branch: String) throws -> Bool {
-    if entry.branch == branch { return true }
-    // Neither a rebase nor a bisect can continue in a folder that lost its `.git`, and git can't read that folder.
-    guard entry.branch == nil, mac.machine.exists("\(entry.path)/.git") else { return false }
-    let admin = try gitOutput(entry.path, ["rev-parse", "--absolute-git-dir"], at: mac)
+  /// Whether the folder is the top of a worktree of the repo.
+  private func isWorktree(_ folder: String, of repo: String) throws -> Bool {
+    guard mac.machine.isFolder(folder) else { return false }
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let top = try runGit(folder, ["rev-parse", "--show-toplevel"], at: mac)
+    let its = try runGit(folder, common, at: mac)
+    guard top.status == 0, its.status == 0 else { return false }
+    let trimmed = { (r: CommandResult) in r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) }
+    return try mac.samePath(trimmed(top), folder) && mac.samePath(trimmed(its), gitOutput(repo, common, at: mac))
+  }
+
+  /// Moves the folder that git just made for a worktree that sbd then rejects to an unused path beside it, and returns
+  /// the sentence that names that path. sbd deletes none of its files except the copy's `.git` file. Nothing can
+  /// start in the session's folder after that, and the next resume adds the worktree again.
+  private func setAside(_ cwd: String) -> String {
+    var failure = EEXIST
+    for n in 1...100 where failure == EEXIST {
+      let copy = "\(cwd).rejected-\(n)"
+      failure = rename(cwd, to: copy)
+      guard failure == 0 else { continue }
+      // The next `worktree add -f` can give the new worktree the same folder in the repository. git in the copy would
+      // then read and write the new worktree's index.
+      do {
+        try FileManager.default.removeItem(atPath: "\(copy)/.git")
+      } catch {
+        return
+          "sbd moved the folder to \(copy), but can't delete \(copy)/.git (\(error.localizedDescription)). Delete that file before you run git there."
+      }
+      return "sbd moved the folder with every file in it to \(copy), which is no longer a git worktree."
+    }
+    return
+      "sbd can't move the folder aside (\(String(cString: strerror(failure)))), so \(cwd) is still there with a worktree that sbd didn't accept. Check it before you resume again."
+  }
+
+  /// The folder of another worktree that has the branch checked out, or that rebases or bisects it, or nil. git lists
+  /// a worktree in a rebase or a bisect as detached. It keeps the state of each in the repository's own folders,
+  /// which sbd can read when it can't read the worktree's folder.
+  private func otherUser(
+    of branch: String, in repo: String, _ entries: [WorktreeEntry], besides cwd: String
+  ) throws -> String? {
+    if let other = try entries.first(where: { try $0.branch == branch && !mac.samePath($0.path, cwd) }) {
+      return other.path
+    }
+    let common = try gitOutput(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
+    let linked = mac.machine.list("\(common)/worktrees").map { "\(common)/worktrees/\($0)" }
     // `rebase --update-refs` also moves each branch that `update-refs` lists.
     let files = ["rebase-merge/head-name", "rebase-merge/update-refs", "rebase-apply/head-name", "BISECT_START"]
-    return files.contains { file in
-      let lines = mac.machine.text("\(admin)/\(file)")?.split(separator: "\n") ?? []
-      return lines.contains { $0 == "refs/heads/\(branch)" || $0 == branch }
+    for admin in [common] + linked {
+      let names = files.contains { file in
+        let lines = mac.machine.text("\(admin)/\(file)")?.split(separator: "\n") ?? []
+        return lines.contains { $0 == "refs/heads/\(branch)" || $0 == branch }
+      }
+      guard names else { continue }
+      // The main checkout keeps its state in the common folder. A linked worktree's `gitdir` file names its `.git`.
+      // With `worktree.useRelativePaths`, the path is relative to the linked worktree's folder in the repository.
+      let git = mac.machine.text("\(admin)/gitdir").map { GitStalls.resolve($0, from: admin) }
+      let folder =
+        admin == common
+        ? entries.first?.path ?? repo : git.map { ($0 as NSString).deletingLastPathComponent } ?? admin
+      if try !mac.samePath(folder, cwd) { return folder }
     }
+    return nil
   }
 
   /// The checkout to add the session's worktree to: the one that sbd made the worktree from, else the known checkout

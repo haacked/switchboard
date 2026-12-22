@@ -278,9 +278,9 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
-  /// The sessions whose worktree `resume` is recreating. `requireFolder` and `startRefusal` refuse their
-  /// folders, so no other session starts in one before the resume starts claude. They are in `starting` too, so no
-  /// removal takes the folder.
+  /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
+  /// folders, and `fireDue` runs no schedule there, so nothing starts in one before the resume starts claude. They
+  /// are in `starting` too, so no removal takes the folder.
   var recreating: Set<String> = []
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
@@ -1824,6 +1824,8 @@ public final class Service {
       }
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
+    // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
+    if session.host == nil, let refusal = recreatingRefusal(folder: session.cwd) { throw refusal }
     entries[id] = Entry(session: session)
     try store.save(session)
     record(id, "created", ["cwd": .string(folder.cwd)])

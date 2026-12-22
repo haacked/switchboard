@@ -345,6 +345,9 @@ extension Service {
   /// Checks a due schedule's gate, then sends its prompt, or starts its headless or script run, when the gate is open
   /// and the session is free. `subjects` holds the action waits that the pass read at its first gate.
   private func fireDue(_ id: String, _ schedule: Schedule, subjects: inout ActionSubjects?, now: Int64) {
+    // A script or headless run starts in the folder without `requireFolder`. The schedule stays due until `resume`
+    // has recreated the folder.
+    if recreatingRefusal(id) != nil { return }
     // A run needs the files that a reclaim deleted. The run waits for the restore, and a later tick starts it.
     if schedule.isDetached, entries[id]?.session.reclaim != nil { return beginRestore(id) }
     var opened: (gate: Schedule.Gate, status: QueueStatus)?

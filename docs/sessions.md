@@ -43,6 +43,10 @@ When sbd can't use that branch, it doesn't try another one. It refuses, says wha
 - another worktree has the branch checked out or is rebasing or bisecting it, the folder had no branch checked out, or git keeps the worktree locked.
 - claude still runs in the deleted folder. Stop it with `sb stop <session>` and resume again.
 
+When git fails to check the folder out, or the branch changes or another worktree takes it while git checks it out, sbd starts nothing and reports the failure. git has dropped its record of the old folder by then. sbd keeps the branch's name, and the next `sb resume` uses it. sbd never deletes a folder that it rejects. It moves the folder that git made, with every file in it, to a path beside it such as `<folder>.rejected-1`, deletes only that copy's `.git` file so that the copy is no longer a worktree, and names the path in the error. The session's folder is then gone again, so nothing starts there, and the next `sb resume` checks the branch out again. When git exits with status 128, sbd can't tell whether git or something else made the folder, so a folder that fails the checks stays where it is and the error says so. Check that folder before you resume again, because the next resume starts in it.
+
+A session whose disk space you freed gets its worktree back the same way, and its restore command then runs in the new folder, also when an earlier restore failed. `sb restore` refuses while the folder is being recreated.
+
 A worktree that `sb cleanup` removed after its PR merged stays removed, and so does a folder that sbd didn't make.
 
 ## Freeing disk space

@@ -750,6 +750,72 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(try sbd.pauseField(s.id) == nil)
   }
 
+  /// The restore runs in the session's folder, so the resume first recreates a folder that is gone.
+  @Test(arguments: [false, true])
+  func resumingAReclaimedSessionWhoseWorktreeIsGoneRecreatesItThenRestores(paused: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, stopped: !paused)
+    if paused {
+      try sbd.pauseJSON(s.id)
+      try sbd.waitForPausedExit(s.id)
+    }
+    try sbd.reclaimed(s)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("resume", s.id)
+
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns() == [real(s.cwd)])
+    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+    #expect(try sbd.reclaimField(s.id) == nil)
+    #expect(try sbd.pauseField(s.id) == nil)
+  }
+
+  /// `sb restore` refuses a failed restore's session whose folder is gone, so the resume starts the restore again.
+  @Test func resumingASessionWhoseRestoreFailedAndWhoseWorktreeIsGoneRestoresAgain() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try failedRestore(github)
+    try sbd.failRestores(with: 0)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("resume", s.id)
+
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns().count == 2)
+    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+    #expect(try sbd.reclaimField(s.id) == nil)
+  }
+
+  /// The restore command would run in a folder that git still fills.
+  @Test func noRestoreStartsWhileGitChecksTheReclaimedSessionsFolderOut() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let repos = try Repos()
+    let hold = try repos.holdCheckouts(in: sbd.widgets)
+    let mark = try sbd.lastEventId(s.id)
+    let first = Outcome.detached { try sbd.run("resume", s.id) }
+    try sbd.waitFor("git to reach the post-checkout hook", timeout: 60) {
+      FileManager.default.fileExists(atPath: hold + ".held")
+    }
+
+    let restore = try sbd.run("restore", s.id)
+    try sbd.sb("send", s.id, message)
+    try sbd.tickThrice()
+
+    #expect(restore.status != 0)
+    #expect(restore.stderr.contains("is recreating the worktree"), Comment(rawValue: restore.stderr))
+    #expect(sbd.restoreRuns().isEmpty)
+    try FileManager.default.removeItem(atPath: hold)
+    #expect(first.done.wait(timeout: .now() + 30 * Instance.timeoutScale) == .success)
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns() == [real(s.cwd)])
+    withExtendedLifetime(repos) {}
+  }
+
   /// The pause would keep claude from starting at the restore's end, so `sb restore` sends the user to `sb resume`.
   @Test(arguments: [[String](), ["--skip-command"]])
   func restoringAPausedReclaimedSessionRefusesWithTheResumeHint(_ more: [String]) throws {

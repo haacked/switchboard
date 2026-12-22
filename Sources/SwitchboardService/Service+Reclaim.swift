@@ -99,6 +99,7 @@ extension Service {
     if session.pause != nil {
       throw APIError("\(mention(id)) is paused. Resume it with: sb resume \(id), which restores its files first.")
     }
+    if let refusal = recreatingRefusal(id) { throw refusal }
     let skip = args["skipCommand"]?.bool == true
     switch reclaim.state {
     case .reclaiming:
@@ -574,11 +575,12 @@ extension Service {
   /// Queues the restore of a reclaimed session and starts it when a slot is free. It changes nothing while the
   /// reclaim still moves its files, because the move's end starts the restore. A restore that runs stays as it is. A
   /// failed restore waits for `sb restore`. A paused session's restore waits for the resume, because the pause would
-  /// refuse the launch at the restore's end. It runs on the state queue.
+  /// refuse the launch at the restore's end. The restore of a session whose folder `resume` is recreating waits for
+  /// that resume's launch, because the command would run in a half-made folder. It runs on the state queue.
   func beginRestore(_ id: String) {
-    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil else {
-      return
-    }
+    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil,
+      recreatingRefusal(id) == nil
+    else { return }
     guard
       logFailure(
         "can't record the restore of \(id)",

@@ -65,6 +65,26 @@ import Testing
     try sbd.sb("resume", s.id, "--message", "go on")
   }
 
+  /// Restarts sbd with a `git` in front of the real one that runs `snippet` once, just before the next
+  /// `git worktree add`. sbd runs no git between its own checks and that command.
+  private func runBeforeWorktreeAdd(_ sbd: Instance, _ snippet: String) throws {
+    let dir = "\(sbd.home.path)/git-wrapper"
+    try writeScript(
+      "\(dir)/git",
+      """
+      case " $* " in *" worktree add "*) if [ ! -e '\(dir)/ran' ]; then : > '\(dir)/ran'; \(snippet); fi;; esac
+      exec /usr/bin/git "$@"
+      """)
+    sbd.stopSbd()
+    sbd.sbdEnvironment["PATH"] = "\(dir):" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
+    try sbd.startSbd()
+  }
+
+  /// The data of the session's last `worktree` event after the mark.
+  private func worktreeEvent(_ sbd: Instance, _ s: SessionSummary, after mark: Int64) throws -> JSON {
+    try #require(try sbd.events(s.id, after: mark).last { $0.kind == "worktree" }).data
+  }
+
   /// Resumes the session and checks that sbd refused, launched nothing, made no folder, and left the repo's refs and
   /// worktree records as they were. It returns the error without the session's folder and mention, because both can
   /// hold the branch's name.
@@ -155,13 +175,15 @@ import Testing
     try expectResumed(sbd, s, after: mark, on: other, at: tip)
   }
 
-  @Test func aFailingPostCheckoutHookDoesNotStopTheResume() throws {
+  /// git exits with the hook's status. 128 is also the status of a git that made no worktree.
+  @Test(arguments: [1, 128])
+  func aFailingPostCheckoutHookDoesNotStopTheResume(status: Int) throws {
     let sbd = try Instance()
     let repo = try sbd.makeRepo()
     let (s, tip) = try goneSession(sbd, repo)
     let ran = "\(sbd.home.path)/hook-ran"
     let hook = "\(repo)/.git/hooks/post-checkout"
-    try writeScript(hook, ": > '\(ran)'\nexit 1")
+    try writeScript(hook, ": > '\(ran)'\nexit \(status)")
     let mark = try sbd.lastEventId(s.id)
 
     try resume(sbd, s)
@@ -184,7 +206,184 @@ import Testing
     try expectResumed(sbd, s, after: mark, at: tip)
   }
 
+  /// The hook's changes are in the folder before claude starts, so the session's count of uncommitted files has them.
+  @Test(arguments: [(":", 0), ("echo changed >> a.txt", 1), ("echo new > new.txt", 1)])
+  func theRecreatedFoldersCountOfUncommittedFilesIsWhatGitReports(_ hook: String, _ dirty: Int) throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    try writeScript("\(repo)/.git/hooks/post-checkout", hook)
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try sbd.waitFor(s.id, "the reply after the resume", timeout: 30) { $0.lastReply?.hasSuffix("go on") == true }
+    let event = try worktreeEvent(sbd, s, after: mark)
+    #expect(event["dirty"]?.int == dirty, "\(event)")
+    #expect(event["gone"]?.bool == false, "\(event)")
+    #expect(event["commit"]?.string == tip, "\(event)")
+  }
+
+  /// sbd counts a worktree at its own path as one that it made, whoever ran `git worktree add` there.
+  @Test func aWorktreeAtSbdsPathThatTheSessionAdoptedComesBack() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let folder = "\(sbd.home.path)/worktrees/repo/\(branch)"
+    try sbd.git(repo, "worktree", "add", "-q", "-b", branch, folder)
+    let (s, tip) = try goneSession(sbd, repo)
+    try #require(s.cwd == folder)
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// No tick runs after claude's exit, so only a read of the processes that the resume makes itself shows the exit.
+  @Test func aClaudeThatExitedSinceTheLastTickDoesNotRefuseTheResume() throws {
+    let sbd = try Instance(config: ["tickSeconds": 3600])
+    let repo = try sbd.makeRepo()
+    let s = try sbd.worktreeSession(repo, branch: branch)
+    try sbd.commit(s.cwd, "a.txt")
+    let tip = try sbd.git(s.cwd, "rev-parse", "HEAD")
+    try sbd.advanceClock(1_000)
+    let pid = try #require(try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }.claudePid)
+    kill(pid_t(pid), SIGKILL)
+    try sbd.waitFor("claude to exit") { kill(pid_t(pid), 0) != 0 }
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
   // MARK: Refusing
+
+  /// The hook writes into the new folder and then moves the branch once, as an editor and a commit elsewhere could.
+  /// `kept.log` is an ignored file. git reports no change in a file that it is told to skip.
+  @Test(arguments: [
+    ("echo mine > new.txt", "new.txt"), ("echo mine > kept.log", "kept.log"), ("echo mine >> a.txt", "a.txt"),
+    ("echo mine > new.txt; git add new.txt", "new.txt"),
+    ("echo mine >> a.txt; git update-index --skip-worktree a.txt", "a.txt"),
+  ])
+  func aRejectedFolderMovesAsideWithItsFilesAndTheNextResumeWorks(_ write: String, _ file: String) throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    try "kept.log\n".write(toFile: "\(repo)/.git/info/exclude", atomically: true, encoding: .utf8)
+    let moved = try childCommit(repo, of: tip)
+    let once = "\(sbd.home.path)/hook-ran"
+    try writeScript(
+      "\(repo)/.git/hooks/post-checkout",
+      "[ -e '\(once)' ] && exit 0\n: > '\(once)'\n\(write)\ngit update-ref 'refs/heads/\(branch)' \(moved)")
+    let aside = s.cwd + ".rejected-1"
+    var mark = try sbd.lastEventId(s.id)
+
+    let r = try sbd.run("resume", s.id, "--message", "go on")
+    let send = try sbd.run("send", s.id, "go on")
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("changed while git checked it out"), "\(r.stderr)")
+    #expect(r.stderr.contains(aside), "\(r.stderr)")
+    #expect(!exists(s.cwd))
+    #expect((try? String(contentsOfFile: "\(aside)/\(file)", encoding: .utf8))?.contains("mine") == true)
+    #expect(!exists("\(aside)/.git"))
+    #expect(send.status != 0, "\(send)")
+    #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+    mark = try sbd.lastEventId(s.id)
+    try resume(sbd, s)
+    try expectResumed(sbd, s, after: mark, at: moved)
+  }
+
+  /// git exits 128 for a folder that something else made at the path first. That folder may hold someone's work.
+  @Test func aWorktreeThatSomethingElseMakesAtThePathDuringTheResumeStaysAsItIs() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, _) = try goneSession(sbd, repo)
+    try runBeforeWorktreeAdd(
+      sbd,
+      "/usr/bin/git -C '\(repo)' worktree prune; /usr/bin/git -C '\(repo)' worktree add -q -b theirs '\(s.cwd)' '\(branch)'"
+    )
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try sbd.run("resume", s.id, "--message", "go on")
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("sbd left \(s.cwd) as it is"), "\(r.stderr)")
+    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "theirs")
+    #expect(!exists(s.cwd + ".rejected-1"))
+    #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+  }
+
+  /// With `worktree.useRelativePaths`, git writes a worktree's path relative to that worktree's folder in the
+  /// repository. A bisect that starts on a branch keeps the branch checked out.
+  @Test func theSessionsOwnBisectInARepositoryWithRelativeWorktreePathsDoesNotStopTheResume() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    try sbd.git(repo, "config", "worktree.useRelativePaths", "true")
+    let (s, tip) = try goneSession(sbd, repo) { try sbd.git($0.cwd, "bisect", "start") }
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  @Test func aRebaseInARepositoryWithRelativeWorktreePathsIsRefusedAndNamedByItsFullPath() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    try sbd.git(repo, "config", "worktree.useRelativePaths", "true")
+    let (s, _) = try goneSession(sbd, repo)
+    let other = "\(sbd.home.path)/other"
+    try sbd.git(repo, "worktree", "add", "-q", "-f", other, branch)
+    _ = try? Repos.git(other, Repos.identity + ["rebase", "-q", "--exec", "false", "HEAD~1"])
+    try #require(try sbd.git(other, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD")
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains(other), "\(error)")
+  }
+
+  /// The other worktree takes the branch after sbd's check and before git's forced add, which skips git's own check.
+  @Test func aBranchThatAnotherWorktreeTakesDuringTheResumeIsRefusedAndLeavesNoFolder() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    let other = "\(sbd.home.path)/other-tree"
+    try runBeforeWorktreeAdd(
+      sbd,
+      "/usr/bin/git -C '\(repo)' worktree prune; /usr/bin/git -C '\(repo)' worktree add -q '\(other)' '\(branch)'")
+
+    let error = try refusal(sbd, s)
+
+    #expect(error.contains(other), "\(error)")
+    #expect(try sbd.git(other, "symbolic-ref", "--short", "HEAD") == branch)
+    #expect(try sbd.git(repo, "rev-parse", branch) == tip)
+  }
+
+  /// git makes a branch that is gone again from a remote's copy. The remote lacks the session's last commit here, so
+  /// the folder that git made is not at the commit that sbd read.
+  @Test func aBranchDeletedDuringTheResumeNeverStartsTheSessionOnTheRemotesCopy() throws {
+    let sbd = try Instance()
+    let repo = try sbd.repoWithOrigin()
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      try sbd.git(s.cwd, "push", "-q", "origin", branch)
+      try sbd.commit(s.cwd, "b.txt")
+    }
+    let remote = try sbd.git(repo, "rev-parse", "origin/\(branch)")
+    try sbd.git(repo, "worktree", "prune")
+    try runBeforeWorktreeAdd(sbd, "/usr/bin/git -C '\(repo)' update-ref -d 'refs/heads/\(branch)'")
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try sbd.run("resume", s.id, "--message", "go on")
+
+    #expect(r.status != 0)
+    for text in ["changed while git checked it out", "\(tip.prefix(8))", "\(remote.prefix(8))"] {
+      #expect(r.stderr.contains(text), "\(r.stderr)")
+    }
+    #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+  }
 
   /// The hook moves the branch after git checks it out, as a commit in another worktree could.
   @Test func aBranchThatMovesDuringTheCheckoutIsRefusedAndLeavesNoFolder() throws {
@@ -196,7 +395,9 @@ import Testing
 
     let error = try refusal(sbd, s)
 
-    #expect(error.contains("changed while git checked it out"), "\(error)")
+    for text in ["changed while git checked it out", "\(tip.prefix(8))", "\(moved.prefix(8))"] {
+      #expect(error.contains(text), "\(error)")
+    }
   }
 
   @Test func aRequestThatResumeRefusesLeavesNoWorktree() throws {
@@ -288,21 +489,26 @@ import Testing
     #expect(error.contains(other), "\(error)")
   }
 
-  /// git lists a worktree that rebases or bisects a branch as detached.
-  @Test(arguments: ["rebase", "bisect"])
+  /// git lists a worktree that rebases or bisects a branch as detached. It keeps the state of a rebase in the
+  /// repository, so a worktree whose folder can't be read, as on a volume that isn't mounted, still holds its branch.
+  @Test(arguments: ["rebase", "bisect", "rebase in a folder that can't be read"])
   func aBranchThatAnotherWorktreeRebasesOrBisectsIsRefused(_ operation: String) throws {
     let sbd = try Instance()
     let repo = try sbd.makeRepo()
     let (s, tip) = try goneSession(sbd, repo)
     let other = "\(sbd.home.path)/other"
     try sbd.git(repo, "worktree", "add", "-q", "-f", other, branch)
-    if operation == "rebase" {
+    if operation.hasPrefix("rebase") {
       _ = try? Repos.git(other, Repos.identity + ["rebase", "-q", "--exec", "false", "HEAD~1"])
     } else {
       try sbd.git(other, "bisect", "start")
       try sbd.git(other, "checkout", "-q", "--detach")
     }
     try #require(try sbd.git(other, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD")
+    if operation.hasSuffix("can't be read") {
+      try sbd.git(repo, "worktree", "lock", other)
+      try FileManager.default.moveItem(atPath: other, toPath: other + ".unmounted")
+    }
 
     let error = try refusal(sbd, s, repo: repo)
 
@@ -395,10 +601,12 @@ import Testing
     let blob = try sbd.git(repo, "rev-parse", "\(tip):b.txt")
     let object = "\(repo)/.git/objects/\(blob.prefix(2))/\(blob.dropFirst(2))"
     try FileManager.default.moveItem(atPath: object, toPath: object + ".away")
+    let refs = try sbd.git(repo, "for-each-ref")
 
     let error = try refusal(sbd, s)
 
     #expect(error.contains("git worktree add"), "\(error)")
+    #expect(try sbd.git(repo, "for-each-ref") == refs)
     try FileManager.default.moveItem(atPath: object + ".away", toPath: object)
     let mark = try sbd.lastEventId(s.id)
     try resume(sbd, s)
@@ -483,11 +691,13 @@ import Testing
 
   /// Resumes the session, runs `body` while git's `post-checkout` hook holds the checkout, and then lets the resume
   /// finish.
-  private func resume(_ sbd: Instance, _ s: SessionSummary, in repo: String, whileHeld body: () throws -> Void) throws {
+  private func resume(
+    _ sbd: Instance, _ s: SessionSummary, ref: String? = nil, in repo: String, whileHeld body: () throws -> Void
+  ) throws {
     let repos = try Repos()
     let hold = try repos.holdCheckouts(in: repo)
     let mark = try sbd.lastEventId(s.id)
-    let first = Outcome.detached { try sbd.run("resume", s.id, "--message", "go on") }
+    let first = Outcome.detached { try sbd.run("resume", ref ?? s.id, "--message", "go on") }
     try sbd.waitFor("git to reach the post-checkout hook", timeout: 60) {
       if let result = first.result { throw TestError(description: "the resume ended early: \(text(try result.get()))") }
       return exists(hold + ".held")
@@ -554,6 +764,45 @@ import Testing
     }
 
     try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// The second session takes the first one's name while git checks the first one's folder out.
+  @Test func aResumeByNameStaysWithItsSessionWhenAnotherSessionTakesTheName() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    let other = try sbd.worktreeSession(repo, branch: "haacked/other")
+    try sbd.stop(other.id)
+    let mark = try sbd.lastEventId(s.id)
+    let otherMark = try sbd.lastEventId(other.id)
+
+    try resume(sbd, s, ref: s.name, in: repo) {
+      try sbd.sb("rename", s.id, "old-task")
+      try sbd.sb("rename", other.id, s.name)
+    }
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+    #expect(try sbd.launchEvents(other.id, after: otherMark).isEmpty)
+  }
+
+  /// A script run starts in the session's folder without a launch of claude.
+  @Test func aScriptScheduleThatComesDueWhileGitChecksTheFolderOutRunsAfterTheResume() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let ran = "\(sbd.home.path)/script-ran"
+    let (s, tip) = try goneSession(sbd, repo) {
+      try sbd.sb("schedule", $0.id, "--every", "1h", "--script", "pwd > '\(ran)'")
+    }
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s, in: repo) {
+      try sbd.advanceClock(2 * WaitFolderGoneTests.hourMs)
+      try sbd.tickThrice()
+      #expect(!exists(ran))
+    }
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+    try sbd.waitFor("the script's run", timeout: 30) { exists(ran) }
   }
 
   /// A wait closes when its session's folder is gone, so a folder that git still checks out must not count as gone.
