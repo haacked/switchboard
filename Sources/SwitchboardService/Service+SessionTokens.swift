@@ -10,8 +10,6 @@ final class TokenReader: @unchecked Sendable {
   private let queue = DispatchQueue(label: "sbd.tokens", qos: .utility)
   /// Only `queue` uses it.
   private var store: Store?
-  /// The sessions whose read is queued and has not started.
-  private let queued = OSAllocatedUnfairLock(initialState: Set<String>())
   private let caughtUp = OSAllocatedUnfairLock(initialState: false)
   /// Whether a read of every transcript has finished since sbd started.
   var hasReadAll: Bool { caughtUp.withLock { $0 } }
@@ -21,19 +19,13 @@ final class TokenReader: @unchecked Sendable {
     self.machine = machine
   }
 
-  /// Queues a read of what the session's transcripts gained. A read that is already queued covers this one.
+  /// Queues a read of what the session's transcripts gained.
   func read(session: String) {
-    guard queued.withLock({ $0.insert(session).inserted }) else { return }
-    queue.async { [self] in
-      queued.withLock { _ = $0.remove(session) }
-      readTranscripts(session)
-    }
+    queue.async { [self] in readTranscripts(session) }
   }
 
   /// Queues the record of a transcript that the session's event names.
   func record(_ transcript: String, of session: String) {
-    // A read that is already queued runs before this record, so the next `read` must queue another.
-    queued.withLock { _ = $0.remove(session) }
     queue.async { [self] in
       logFailure("can't record the transcript of \(session)") {
         try connection().recordTranscripts(session: session, path: transcript)

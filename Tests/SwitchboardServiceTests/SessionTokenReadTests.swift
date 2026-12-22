@@ -12,6 +12,12 @@ private func tokenLine(_ id: String, output: Int) -> String {
   return line.text + "\n"
 }
 
+private func mergedPR(at time: String) -> PullRequest {
+  var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
+  pr.mergedAt = time
+  return pr
+}
+
 private func append(_ text: String, to path: String) throws {
   let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
   try (old + text).write(toFile: path, atomically: true, encoding: .utf8)
@@ -27,6 +33,17 @@ extension Service {
         ],
       ])
     }
+  }
+
+  /// A session as an older sbd left it, with the SessionStart event and no recorded transcript.
+  fileprivate func addUnrecorded(_ id: String, created: Int64? = nil, transcript: String) throws {
+    var s = makeSession(id, name: id)
+    s.started = true
+    if let created { s.created = created }
+    try store.save(s)
+    queue.sync { entries[id] = Service.Entry(session: s) }
+    try store.append(
+      Event(session: id, t: 1, kind: "SessionStart", data: ["transcript_path": .string(transcript)]))
   }
 
   /// The output tokens of each session in the report.
@@ -116,9 +133,7 @@ extension Service {
       let created = try #require(Transcript.milliseconds("2026-12-20T13:00:00Z"))
       service.queue.sync {
         service.entries["s1"]?.session.created = created
-        var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
-        pr.mergedAt = "2026-12-20T15:00:00Z"
-        service.entries["s1"]?.facts.pr = pr
+        service.entries["s1"]?.facts.pr = mergedPR(at: "2026-12-20T15:00:00Z")
       }
       try service.start("s1", path)
       try append(tokenLine("m1", output: 1), to: path)
@@ -137,10 +152,8 @@ extension Service {
       for (id, manager) in [("s1", false), ("s2", true)] {
         try service.addLive(id, name: id)
         service.queue.sync {
-          var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
-          pr.mergedAt = mergedAt
           service.entries[id]?.session.manager = manager
-          service.entries[id]?.facts.pr = pr
+          service.entries[id]?.facts.pr = mergedPR(at: mergedAt)
         }
       }
 
@@ -184,9 +197,7 @@ extension Service {
       let mergedAt = "2026-12-20T13:00:00Z"
       let merged = try #require(Transcript.milliseconds(mergedAt))
       service.queue.sync {
-        var pr = PullRequest(id: "p7", number: 7, url: "https://github.com/a/b/pull/7", repo: "a/b", state: .merged)
-        pr.mergedAt = mergedAt
-        service.entries["s1"]?.facts.pr = pr
+        service.entries["s1"]?.facts.pr = mergedPR(at: mergedAt)
         for (i, t) in [merged - 9, merged - 5, merged + 5].enumerated() {
           service.entries["s1"]?.facts.apply(
             Event(session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": .string("p\(i)")]))
@@ -214,12 +225,7 @@ extension Service {
     try withService { service, home in
       let path = "\(home.path)/one.jsonl"
       try append(tokenLine("m1", output: 1), to: path)
-      var s = makeSession("s1", name: "one")
-      s.started = true
-      try service.store.save(s)
-      service.queue.sync { service.entries["s1"] = Service.Entry(session: s) }
-      try service.store.append(
-        Event(session: "s1", t: 1, kind: "SessionStart", data: ["transcript_path": .string(path)]))
+      try service.addUnrecorded("s1", transcript: path)
 
       service.startTokenReads()
 
@@ -234,13 +240,7 @@ extension Service {
       for (id, created) in [("s1", Int64(2)), ("s2", 1)] {
         let path = "\(home.path)/\(id).jsonl"
         try append(tokenLine("m1", output: 1), to: path)
-        var s = makeSession(id, name: id)
-        s.started = true
-        s.created = created
-        try service.store.save(s)
-        service.queue.sync { service.entries[id] = Service.Entry(session: s) }
-        try service.store.append(
-          Event(session: id, t: 1, kind: "SessionStart", data: ["transcript_path": .string(path)]))
+        try service.addUnrecorded(id, created: created, transcript: path)
       }
 
       service.startTokenReads()
