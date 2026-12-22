@@ -156,30 +156,16 @@ extension Attention {
   private static func busyHold(beside rule: inout Verdict, _ facts: SessionFacts, now: Int64, requestedMs: Int64)
     -> Hold?
   {
-    guard let ended = facts.lastTurnEnd else { return nil }
-    let kind: Hold.Kind
-    let work: String
-    if facts.jobsRunning(now: now) {
-      kind = .job
-      work =
-        facts.jobs > 0
-        ? "\(facts.jobs) background job\(facts.jobs == 1 ? "" : "s") running"
-        : "claude has yet to report its background job"
-    } else if facts.subagentsRunning(now: now) {
-      kind = .subagent
-      work = "\(facts.subagents.count) subagent\(facts.subagents.count == 1 ? "" : "s") running"
-    } else {
-      return nil
-    }
+    guard let ended = facts.lastTurnEnd, let work = facts.backgroundWork(now: now) else { return nil }
     guard now < ended + requestedMs, facts.request?.covers(rule, facts) != true else {
       rule.busyHold = .ended
       return nil
     }
-    let suffix = "; \(work)"
+    let suffix = "; \(work.line)"
     var v = Verdict(state: .waiting, reason: oneLine(rule.reason, max: 200 - suffix.count) + suffix)
-    v.holdKinds = [kind, .pr]
+    v.holdKinds = [work.kind, .pr]
     v.busyHold = .holds
-    return Hold(kind: kind, verdict: v)
+    return Hold(kind: work.kind, verdict: v)
   }
 
   /// The background job hold. The Inbox shows it while a job runs or claude may still report one, unless the reply
@@ -197,6 +183,22 @@ extension Attention {
       facts.jobs > 0 ? (facts.jobs == 1 ? "a background job" : "\(facts.jobs) background jobs") : nil
     guard verdict != nil || line != nil else { return nil }
     return Hold(kind: .job, verdict: verdict, line: line, holder: .machine)
+  }
+}
+
+extension SessionFacts {
+  /// The background job that runs or that claude may still report, else the subagent that runs, with the line that
+  /// says so. Nil when neither runs.
+  func backgroundWork(now: Int64) -> (kind: Hold.Kind, line: String)? {
+    if jobsRunning(now: now) {
+      return (
+        .job,
+        jobs > 0
+          ? "\(jobs) background job\(jobs == 1 ? "" : "s") running" : "claude has yet to report its background job"
+      )
+    }
+    guard subagentsRunning(now: now) else { return nil }
+    return (.subagent, "\(subagents.count) subagent\(subagents.count == 1 ? "" : "s") running")
   }
 }
 
