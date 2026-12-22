@@ -568,6 +568,14 @@ public final class Store {
   /// Records the transcripts that the session's SessionStart events name, unless the session already has one. With
   /// `path`, it then records that transcript as the session's, even when another session had it.
   public func recordTranscripts(session: String, path: String? = nil) throws {
+    // The end of each turn names a path again, so this check spares it a write lock.
+    if let path,
+      try !query(
+        "SELECT 1 FROM token_transcripts WHERE path = ? AND session = ?", [path, session], { _ in true }
+      ).isEmpty
+    {
+      return
+    }
     try transaction {
       try insertTranscripts(session: session)
       guard let path else { return }

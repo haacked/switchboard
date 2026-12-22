@@ -86,17 +86,20 @@ extension Service {
     TokenSession(e.session, branch: e.branch, pr: e.facts.pr, removed: removed)
   }
 
-  /// Records the transcript that a SessionStart names, and queues a read after an event that ends a turn. It runs on
-  /// the state queue.
+  /// Records the transcript that the event names, and queues a read after an event that ends a turn. The end of a turn
+  /// records the path too, because a SessionStart that fires while sbd is down is lost. A SessionEnd records none,
+  /// because a claude that is not the session's own can send it. It runs on the state queue.
   func trackTokens(after event: Event) {
     guard let session = entries[event.session]?.session, readsTokens(of: session) else { return }
-    if event.kind == "SessionStart", let path = event.data["transcript_path"]?.string {
+    let endsTurn = Self.tokenEvents.contains(event.kind)
+    if event.kind == "SessionStart" || (endsTurn && event.kind != "SessionEnd"),
+      let path = event.data["transcript_path"]?.string
+    {
       logFailure("can't record the transcript of \(session.id)") {
         try store.recordTranscripts(session: session.id, path: path)
       }
-    } else if Self.tokenEvents.contains(event.kind) {
-      tokenReader.read(session: session.id)
     }
+    if endsTurn { tokenReader.read(session: session.id) }
   }
 
   /// Queues a read of what every transcript gained while sbd did not run. The first run after an update that adds the

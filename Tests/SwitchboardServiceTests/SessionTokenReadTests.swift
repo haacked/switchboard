@@ -70,6 +70,25 @@ extension Service {
     }
   }
 
+  /// The SessionStart of the second conversation never reached sbd.
+  @Test func theEndOfATurnRecordsAConversationWhoseStartWasLost() throws {
+    try withService { service, home in
+      let (first, second) = ("\(home.path)/one.jsonl", "\(home.path)/two.jsonl")
+      try service.addLive("s1", name: "one")
+      try service.start("s1", first)
+      try append(tokenLine("m1", output: 1), to: second)
+
+      _ = try service.queue.sync {
+        try service.hook([
+          "session": "s1",
+          "payload": ["hook_event_name": "Stop", "session_id": "c-lost", "transcript_path": .string(second)],
+        ])
+      }
+
+      #expect(try service.outputs() == ["s1": 1])
+    }
+  }
+
   /// The lines land after the last read, and the session's record and events are gone when sbd reads them.
   @Test func aRemovedSessionKeepsItsNameAndGainsItsUnreadLines() throws {
     try withService { service, home in
