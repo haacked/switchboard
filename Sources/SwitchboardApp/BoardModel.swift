@@ -548,9 +548,9 @@ final class BoardModel: ObservableObject {
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
-  /// Merges wait on gh for up to 120 s, and review requests for up to 60 s.
+  /// Actions that can wait minutes on another service, such as a merge, which waits on gh for up to 120 s.
   /// They run apart from other actions and from each other.
-  private let merges = DispatchQueue(label: "switchboard.merges", attributes: .concurrent)
+  let slowWork = DispatchQueue(label: "switchboard.slow", attributes: .concurrent)
   /// A plan apply waits for sbd's GitHub poll and then writes to GitHub, so
   /// it runs apart from other actions too. An artifact attach runs here because
   /// it can wait for the group's chat to start.
@@ -1752,7 +1752,7 @@ final class BoardModel: ObservableObject {
   }
 
   func merge(_ id: String) {
-    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: merges, advance: inboxAdvance(for: id))
+    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: slowWork, advance: inboxAdvance(for: id))
   }
 
   /// Takes the session's item out of the Inbox, or with `undo` puts it back.
@@ -1802,7 +1802,7 @@ final class BoardModel: ObservableObject {
     if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
     perform(
-      "choose", args, on: action.waitsOnGh ? merges : nil, then: { _ in sent?() },
+      "choose", args, on: action.isSlow ? slowWork : nil, then: { _ in sent?() },
       finally: {
         self.choosing.remove(key)
         if merge { self.merging.remove(session) }
@@ -2210,7 +2210,7 @@ final class BoardModel: ObservableObject {
       .subtracting([key]).intersection(postingDrafts)
     let advance = inboxAdvance(for: session, finishes: inboxItemFinishes(session, posting: number), drafts: posting)
     performOnce(
-      key, in: \.postingDrafts, "draft-post", args, on: merges,
+      key, in: \.postingDrafts, "draft-post", args, on: slowWork,
       then: { _ in
         self.draftErrors[key] = nil
         let field = self.replyField(session: session, ref: ref, number: number)
@@ -2234,7 +2234,7 @@ final class BoardModel: ObservableObject {
     let key = MessageDrafts.replyKey(session: session, ref: ref, number: number)
     performOnce(
       key, in: \.checkingDrafts, "draft-check", ["session": .string(session), "draft": .number(Double(number))],
-      on: merges, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
+      on: slowWork, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
   }
 
   func draft(for card: Card) -> CardView.Draft {

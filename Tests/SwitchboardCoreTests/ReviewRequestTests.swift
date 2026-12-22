@@ -309,7 +309,7 @@ extension ReviewRequestTests {
     }
 
     @Test func onlyMergeAndRequestReviewWaitOnGh() {
-      #expect(TriageAction.allCases.filter(\.waitsOnGh) == [.merge, .requestReview])
+      #expect(TriageAction.allCases.filter(\.isSlow) == [.merge, .requestReview])
     }
 
     @Test(arguments: [TriageAction.send, .reply, .wait, .done])

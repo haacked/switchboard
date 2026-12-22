@@ -9,7 +9,7 @@ import Testing
 @Suite struct ReplySubmit {
 
   private func submit(_ field: Field, to model: BoardModel) {
-    ReplyOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, to: model)
+    TextOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, action: .reply, to: model)
   }
 
   @Test func failedChooseKeepsTheTypedText() async {

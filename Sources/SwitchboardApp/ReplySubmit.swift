@@ -1,9 +1,13 @@
 import SwiftUI
+import SwitchboardCore
 
-extension ReplyOption {
-  /// Sends the trimmed text as the option's reply.
-  static func submit(_ text: Binding<String>, session: String, ref: String, option number: Int, to model: BoardModel) {
-    submit(text) { model.choose(session, ref: ref, option: number, action: .reply, text: $0, sent: $1) }
+extension TextOption {
+  /// Runs the option's action with the trimmed text.
+  static func submit(
+    _ text: Binding<String>, session: String, ref: String, option number: Int, action: TriageAction,
+    to model: BoardModel
+  ) {
+    submit(text) { model.choose(session, ref: ref, option: number, action: action, text: $0, sent: $1) }
   }
 
   /// Hands the trimmed text to `send` with a closure to run once sbd accepts it. The field keeps the text until

@@ -62,10 +62,10 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   /// Whether the action is one of the two review thread options that `Triage.item` offers.
   public var isReviewThreads: Bool { self == .evaluateThreads || self == .addressThreads }
 
-  /// Whether a click waits on gh for up to two minutes, so the app runs it
+  /// Whether a click can wait minutes on another service, so the app runs it
   /// apart from its other actions. The switch has no default, so a new
-  /// action must state whether it waits on gh.
-  public var waitsOnGh: Bool {
+  /// action must state whether it is slow.
+  public var isSlow: Bool {
     switch self {
     case .merge, .requestReview: true
     case .send, .reply, .dismiss, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,

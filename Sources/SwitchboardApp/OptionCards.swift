@@ -211,7 +211,7 @@ struct OptionList: View {
         let option = item.options[i]
         if option.action == .reply {
           let key = "\(item.ref)/\(i)"
-          ReplyOption(
+          TextOption(
             session: session, ref: item.ref, number: i + 1, option: option,
             text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }))
         } else if item.isTickable(option) {
@@ -314,7 +314,7 @@ struct OptionControl: ViewModifier {
 
 /// A choice that needs typing: the option's box holds its title, its
 /// description, a field, and a Send button.
-struct ReplyOption: View {
+struct TextOption: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   let ref: String
@@ -344,6 +344,6 @@ struct ReplyOption: View {
   }
 
   private func send() {
-    Self.submit($text, session: session.id, ref: ref, option: number, to: model)
+    Self.submit($text, session: session.id, ref: ref, option: number, action: option.action, to: model)
   }
 }

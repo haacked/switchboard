@@ -78,7 +78,7 @@ struct DecisionThread: View {
   }
 
   private var canAsk: Bool {
-    !ReplyOption.trimmed(draft.text).isEmpty && list.askOffReason == nil
+    !TextOption.trimmed(draft.text).isEmpty && list.askOffReason == nil
       && !model.deciding.contains("\(session)/ask")
   }
 
@@ -113,7 +113,7 @@ struct DecisionThread: View {
 
   /// Asks the trimmed text, as a reply option sends its text.
   static func submit(_ text: Binding<String>, session: String, ref: String, decision: Int, to model: BoardModel) {
-    ReplyOption.submit(text) { model.askDecision(session, ref: ref, number: decision, text: $0, asked: $1) }
+    TextOption.submit(text) { model.askDecision(session, ref: ref, number: decision, text: $0, asked: $1) }
   }
 }
 
