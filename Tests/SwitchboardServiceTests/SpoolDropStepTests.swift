@@ -6,10 +6,11 @@ import Testing
 
 /// Runs the shim's `spool_drop` with `os.fsync`, `os.replace`, and the append wrapped. Each wrapped call prints the
 /// step that it finished, or for `rename` the step that it starts, on stdout. The append flushes after each line and
-/// prints `appended <n>`. At the step that the arguments name, the probe runs the actions, which `+` joins: `kill`
-/// kills the shim, `delete`, `replace`, `move`, and `empty` change the set-aside file, `empty-spool` empties the spool
-/// in place, and `fail` raises as a failed call does. The arguments are the shim's path, the step, the actions, and
-/// the arguments of `spool-drop`.
+/// prints `appended <n>`. A sync of the folder while the set-aside file has no name in it prints `synced the folder
+/// without spool-unknown.jsonl`. At the step that the arguments name, the probe runs the actions, which `+` joins:
+/// `kill` kills the shim, `delete`, `replace`, `move`, and `empty` change the set-aside file, `empty-spool` empties
+/// the spool in place, and `fail` raises as a failed call does. The arguments are the shim's path, the step, the
+/// actions, and the arguments of `spool-drop`.
 private let stepProbe = #"""
   import os, sys
   shim, step, action = sys.argv[1:4]
@@ -44,7 +45,15 @@ private let stepProbe = #"""
       fsync(fd)
       info = os.fstat(fd)
       names = [name for name in os.listdir(home) if os.path.samestat(os.lstat(os.path.join(home, name)), info)]
-      at("synced " + (names[0] if names else "the folder" if os.path.samestat(os.stat(home), info) else "no name"))
+      if names:
+          at("synced " + names[0])
+      elif not os.path.samestat(os.stat(home), info):
+          at("synced no name")
+      elif os.path.lexists(aside):
+          at("synced the folder")
+      else:
+          # This sync does not make the name of the set-aside file durable.
+          at("synced the folder without spool-unknown.jsonl")
   def probed_replace(source, target):
       at("rename")
       replace(source, target)
@@ -117,8 +126,9 @@ private let failingSteps =
 /// The steps of `sb-shim spool-drop` in their order, and what both files hold when one step fails, when the shim is
 /// killed at one, or when the set-aside file changes under it. `stepProbe` stops the shim at exactly that step.
 @Suite struct SpoolDropStepTests {
-  /// The sync of a file does not make its name durable, so the folder is synced before the spool is replaced. It is
-  /// synced before the append, so a folder that can't be synced costs no copy of the lines.
+  /// The sync of a file does not make its name durable, so the folder is synced before the spool is replaced, once
+  /// the file has its name. It is synced before the append, so a folder that can't be synced costs no copy of the
+  /// lines.
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
   func theSetAsideFileAndItsFolderAreSyncedBeforeTheRename(existing: Bool) throws {
     try withDropBench { b in
