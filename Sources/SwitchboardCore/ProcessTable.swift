@@ -176,6 +176,12 @@ public struct ProcessTable: Sendable {
     public var variables: [String] {
       if case .readable(let variables) = self { variables } else { [] }
     }
+
+    /// The value of each `SB_SESSION_ID` variable.
+    public var sessionIds: [String] {
+      let prefix = "SB_SESSION_ID="
+      return variables.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+    }
   }
 
   public static func environment(of pid: pid_t) -> Environment { environment(fromProcArgs: procArgs(of: pid)) }

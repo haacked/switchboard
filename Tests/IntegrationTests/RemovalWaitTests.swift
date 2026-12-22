@@ -29,7 +29,7 @@ extension Instance {
 }
 
 /// Whether the text names the pid as a whole number.
-private func names(_ text: String, _ pid: pid_t) -> Bool {
+func names(_ text: String, _ pid: pid_t) -> Bool {
   text.contains(try! Regex("\\b\(pid)\\b"))
 }
 
@@ -485,22 +485,24 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
     try expectKept(sbd, repo, s)
   }
 
-  /// The orphan's environment holds another session's id, as a process that another session started in this
-  /// worktree would. launchd is its parent and it started after the session, but sbd refuses and sends it no signal.
+  /// The orphan's environment holds the id of another session of this sbd, whose own worktree is elsewhere. launchd is
+  /// its parent and it started after the session, but sbd refuses and sends it no signal.
   @Test(arguments: WorktreeRemoval.allCases)
   func refusesAndSparesAnOrphanThatAnotherSessionStarted(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, repo, s) = try finishedSession(github, config: Instance.shortStopWait)
     let strays = Strays(sbd)
     defer { strays.killAll() }
-    let orphan = try startOrphan(s, strays, sessionId: "swb_other")
+    let other = try sbd.worktreeSession(repo, branch: "haacked/other")
+    try #require(other.cwd != s.cwd)
+    let orphan = try startOrphan(s, strays, sessionId: other.id)
 
     let r = try sbd.removeWorktree(how, s.id)
 
     try #require(r.status != 0, Comment(rawValue: r.stderr))
     #expect(names(r.stderr, orphan), Comment(rawValue: "\(orphan) is not in: \(r.stderr)"))
     #expect(
-      namesInReason(r.stderr, orphan, "swb_other"),
+      namesInReason(r.stderr, orphan, other.id),
       Comment(rawValue: "no other session for \(orphan): \(r.stderr)"))
     #expect(runsSleep(orphan), "sbd ended \(orphan)")
     try expectKept(sbd, repo, s)
