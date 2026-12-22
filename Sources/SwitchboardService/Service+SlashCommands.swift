@@ -2,10 +2,6 @@ import Foundation
 import SwitchboardCore
 
 extension Service {
-  /// How long `slash-commands` waits for its reads. A host with many skills needs one command for each skill's file,
-  /// so this is longer than `Config.hostReadSeconds`. It stays below the 60 s that `sb slash` waits.
-  static let slashReadSeconds = 50.0
-
   /// The `slash-commands` request: the commands that the user can type in
   /// the session's claude. It reads the transcript and the folders off the
   /// state queue. A repeat request on the same transcript reads only the
@@ -17,7 +13,7 @@ extension Service {
     guard try queue.sync(execute: { supports(.slashCommands, entries[try lookup(args)]!.session) }) else {
       return ["commands": [], "listing": false]
     }
-    let limit = HostReadLimit(seconds: Service.slashReadSeconds)
+    let limit = HostReadLimit(seconds: slashReadSeconds)
     let (id, findTranscript, account, cwd, machine, cached, decide) = try queue.sync {
       () -> (
         String, () -> (any Conversation)?, String?, String, any Machine, (path: String, state: SkillListing.State)?,
@@ -71,9 +67,11 @@ extension Service {
     } else {
       read = transcript.skillListing(from: nil, into: &state)
     }
-    // A failed read drops the entry, so that the next request reads the transcript from the end again.
-    queue.sync {
-      if entries[id] != nil { slashListings[id] = read ? (path, state) : nil }
+    // A failed read, such as one that a `HostReadLimit` cut off, keeps the entry, whose offset is still valid.
+    if read {
+      queue.sync {
+        if entries[id] != nil { slashListings[id] = (path, state) }
+      }
     }
     return state.commands
   }

@@ -31,15 +31,58 @@ import Testing
 
   @Test func aGatedMachineSendsNothingOnceTheLimitPassed() {
     let base = CallRecorder()
-    let limit = HostReadLimit(seconds: 0.2)
-    let gated = limit.gate(base)
-    #expect(gated.exists("/a"))
+    #expect(HostReadLimit(seconds: 60).gate(base).exists("/a"))
 
-    Thread.sleep(forTimeInterval: 0.3)
+    let gated = HostReadLimit(seconds: -1).gate(base)
 
     #expect(!gated.exists("/a"))
     #expect(throws: APIError.self) { try gated.run("/bin/true", [], env: nil, input: nil, timeout: nil) }
     #expect(base.calls == ["exists /a"])
     #expect(base.runs.isEmpty)
+  }
+}
+
+@Suite struct RequestReadLimitTests {
+  private func expectTimeout(_ op: String, of service: Service) {
+    let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "role": "assistant"]))
+
+    #expect(!response.ok)
+    #expect(response.error?.contains("did not finish within") == true, "\(response.error ?? "")")
+  }
+
+  /// The session has no reply from a Stop hook, so `reply` has nothing to fall back on.
+  @Test(arguments: ["reply", "item-context", "chat-log"])
+  func aTranscriptReadThatOutlastsTheLimitFails(_ op: String) throws {
+    try withHostService(config: ["hostReadSeconds": 0]) { service, _ in
+      try service.addLive("s1", name: "s1")
+
+      expectTimeout(op, of: service)
+    }
+  }
+
+  @Test func aCommandsReadThatOutlastsTheLimitFails() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      service.slashReadSeconds = 0
+
+      expectTimeout("slash-commands", of: service)
+    }
+  }
+
+  @Test func aListingReadThatTheLimitCutOffKeepsTheSavedListing() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      var state = SkillListing.State()
+      state.commands = []
+      state.offset = 42
+      let saved = (path: "/t/u-s1.jsonl", state: state)
+      service.queue.sync { service.slashListings["s1"] = saved }
+      let machine = HostReadLimit(seconds: -1).gate(CallRecorder())
+      let transcript = ClaudeTranscript(path: saved.path, machine: machine)
+
+      _ = service.skillListing("s1", findTranscript: { transcript }, cached: saved)
+
+      #expect(service.queue.sync { service.slashListings["s1"]?.state } == saved.state)
+    }
   }
 }
