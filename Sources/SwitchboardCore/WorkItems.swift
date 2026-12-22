@@ -291,11 +291,8 @@ public enum WorkItems {
     return WorkItemDetail(
       item: item,
       fields: detail.fields.map { .init(label: line($0.label), value: line($0.value, max: maxTitle)) },
-      body: detail.body.map { body in
-        // `Character.isNewline` also covers CRLF and a lone CR, which `sb` would otherwise print escaped on one line.
-        let lines = stripTerminalCodes(body).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        return capped(lines.joined(separator: "\n"), maxBody)
-      },
+      // `Character.isNewline` also covers CRLF and a lone CR, which `sb` would otherwise print escaped on one line.
+      body: detail.body.map { capped(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), maxBody) },
       holder: detail.holder.map {
         WorkItemHolder(name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou)
       })

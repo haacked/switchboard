@@ -2004,7 +2004,7 @@ public final class Service {
     let spec = try adapter.launch(
       id, session,
       AgentLaunch(
-        resume: resume, permissionMode: start.flag, model: model,
+        resume: resume, permissionMode: start.flag, model: model, claudeArgs: claudeArgs,
         appendedPrompt: appendedSystemPrompt(for: session), prompt: start.prompt, env: try newPaneEnv(id),
         codexProject: codexProject),
       in: self)

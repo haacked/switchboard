@@ -144,11 +144,7 @@ extension Service {
       let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: issueSettings.allPresets) }
       return (group, preset ?? issueSettings.startPreset)
     }
-    if config.claudeArgs.contains(where: Self.skipsPermissions) {
-      throw APIError(
-        "claudeArgs in \(home.config) holds --dangerously-skip-permissions, and an item's session runs in manual mode, so sbd started nothing"
-      )
-    }
+    try Self.requirePermissionChecks(config.claudeArgs)
     let detail = try itemDetail(id, of: source)
     if let holder = detail.holder { return ItemStart(heldBy: holder) }
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
@@ -180,16 +176,15 @@ extension Service {
   /// an item's session, because config.json can gain the flag after `items-start` checked it.
   func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) throws -> [String] {
     let args = settings.args(current: config.claudeArgs)
-    if session.item != nil, args.contains(where: Self.skipsPermissions) {
-      throw APIError(
-        "claudeArgs holds --dangerously-skip-permissions, and an item's session runs in manual mode, so sbd didn't start claude"
-      )
-    }
+    if session.item != nil { try Self.requirePermissionChecks(args) }
     return args
   }
 
-  /// Whether the claude argument turns every permission check off, whatever the permission mode says.
-  static func skipsPermissions(_ arg: String) -> Bool {
-    arg == "--dangerously-skip-permissions" || arg.hasPrefix("--dangerously-skip-permissions=")
+  /// Throws when claudeArgs hold the flag that turns every permission check off, whatever the permission mode says.
+  private static func requirePermissionChecks(_ claudeArgs: [String]) throws {
+    let flag = "--dangerously-skip-permissions"
+    guard claudeArgs.contains(where: { $0 == flag || $0.hasPrefix("\(flag)=") }) else { return }
+    throw APIError(
+      "claudeArgs in config.json holds \(flag), and an item's session runs in manual mode, so sbd didn't start claude")
   }
 }

@@ -70,6 +70,8 @@ struct AgentLaunch {
   var resume: Bool
   var permissionMode: String?
   var model: String?
+  /// As `launchClaudeArgs` checked them, and empty on a host. Codex doesn't read them.
+  var claudeArgs: [String]
   var appendedPrompt: String?
   var prompt: String?
   /// The pane's environment before the agent adds its own variables.
@@ -114,7 +116,7 @@ struct ClaudeAdapter: AgentAdapter {
     return LaunchSpec(
       resume: launch.resume, conversation: session.claudeSessionId, settings: settings,
       mcpArgs: local ? service.launchMCPArgs(id, session) : [], noChrome: local && session.kind == .operator,
-      model: launch.model, claudeArgs: local ? session.launchSettings.args(current: service.config.claudeArgs) : [],
+      model: launch.model, claudeArgs: launch.claudeArgs,
       permissionMode: launch.permissionMode, appendedPrompt: launch.appendedPrompt, prompt: launch.prompt,
       baseEnv: launch.env, autoCompactWindow: window)
   }
