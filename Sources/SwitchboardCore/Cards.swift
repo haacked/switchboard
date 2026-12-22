@@ -389,7 +389,7 @@ extension Card {
 
   /// What a trust card says about the repository that Yes trusts. `format`
   /// writes the repository's path.
-  public func trustNote(path format: (String) -> String = { ($0 as NSString).abbreviatingWithTildeInPath }) -> String? {
+  public func trustNote(path format: (String) -> String = { $0 }) -> String? {
     switch trustRepository {
     case .none: nil
     case .named(let path):

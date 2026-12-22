@@ -585,6 +585,10 @@ func trustCard(_ folder: String = "/w/repo", repository: String? = nil) -> Card 
     #expect(trustCard(repository: repository).trustRepository == expected)
   }
 
+  @Test func anUnnamedRepositoryIsRecordedAsAnEmptyPath() {
+    #expect(TrustDialog.Repository.unnamed.recorded == "")
+  }
+
   @Test func aTrustCardWithoutARepositoryHasNoNote() {
     #expect(trustCard().trustNote() == nil)
   }

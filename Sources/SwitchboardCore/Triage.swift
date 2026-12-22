@@ -931,13 +931,13 @@ public enum Triage {
   static func cardItem(_ card: Card, brief: PlanBrief? = nil) -> TriageItem {
     func approval(
       _ summary: String, title itemTitle: String? = nil, allow: String = "Allow", deny: String = "Deny",
-      recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
+      detail: String? = nil, recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
     ) -> TriageItem {
       TriageItem(
         title: itemTitle ?? title(card.reason), kind: .approval, summary: summary,
         options: [
-          TriageOption(label: allow, action: .allow, recommended: recommended),
-          TriageOption(label: deny, action: .deny),
+          TriageOption(label: allow, detail: detail, action: .allow, recommended: recommended),
+          TriageOption(label: deny, detail: detail, action: .deny),
         ] + extra, source: .card, ref: card.ref, details: details)
     }
     switch card.kind {
@@ -949,12 +949,13 @@ public enum Triage {
           openByDefault: true, toolInput: .init(tool: card.tool, text: card.send?.text ?? ""),
           targets: (card.send?.targets ?? []).map { sessionMention(name: $0.name, id: $0.id) }))
     case .trust:
+      let readable = card.trustRepository != .unnamed
       return approval(
         [
           "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there.",
           card.trustNote(path: codeSpan), "Exit stops it and keeps your message for the next start.",
         ].compactMap(\.self).joined(separator: " "),
-        allow: "Trust", deny: "Exit", recommended: card.trustRepository != .unnamed)
+        allow: "Trust", deny: "Exit", detail: readable ? nil : "Answer it in the terminal", recommended: readable)
     case .mcp:
       return approval(
         card.mcpRequest?.effect ?? "", recommended: true,

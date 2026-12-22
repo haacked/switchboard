@@ -639,7 +639,7 @@ func replyFixture(_ name: String) throws -> String {
     let trust = try #require(item(facts(trustLaunch(folder: "/w/tree", repository: "/w/main"))))
 
     #expect(trust.summary.contains("/w/tree"))
-    #expect(trust.summary.contains("/w/main"))
+    #expect(trust.summary.contains("at `/w/main`,"))
     #expect(trust.summary.contains("whole repository"))
   }
 
@@ -647,6 +647,8 @@ func replyFixture(_ name: String) throws -> String {
     let trust = try #require(item(facts(trustLaunch(repository: ""))))
 
     #expect(trust.summary.contains("terminal"))
+    #expect(trust.options.map(\.detail) == ["Answer it in the terminal", "Answer it in the terminal"])
+    #expect(trust.options.allSatisfy { !$0.recommended })
   }
 
   @Test func anExitAtTheTrustDialogIsARuleItem() throws {

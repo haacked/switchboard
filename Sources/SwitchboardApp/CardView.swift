@@ -19,8 +19,9 @@ struct CardView: View {
   /// Leaves out the tool call and the group message's text and targets,
   /// which the Inbox's Details section shows.
   var compact = false
-  /// Offers Open Terminal beside a hook-closed card's caption. The Inbox
-  /// shows the session's summary in place of its terminal.
+  /// Offers Open Terminal beside a hook-closed card's caption, and on a trust
+  /// card that only the terminal can answer. The Inbox shows the session's
+  /// summary in place of its terminal.
   var offersTerminal = false
 
   var body: some View {
@@ -94,11 +95,14 @@ struct CardView: View {
       Self.textBox(card.summary, maxHeight: 80)
       if let note = card.trustNote() { Text(verbatim: note) }
       HStack {
-        Button("Trust") { model.answer(card, behavior: "allow") }
-          .buttonStyle(.borderedProminent)
-        Button("Exit") { model.answer(card, behavior: "deny") }
+        Group {
+          Button("Trust") { model.answer(card, behavior: "allow") }
+            .buttonStyle(.borderedProminent)
+          Button("Exit") { model.answer(card, behavior: "deny") }
+        }
+        .disabled(card.trustRepository == .unnamed)
+        if offersTerminal, card.trustRepository == .unnamed { OpenTerminalButton() }
       }
-      .disabled(card.trustRepository == .unnamed)
       Text(
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."
       )

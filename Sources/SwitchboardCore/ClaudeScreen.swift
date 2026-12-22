@@ -7,9 +7,9 @@ public enum ClaudeScreen {
   /// The lines of the dialog at the bottom of the screen, or nil when none
   /// shows. Claude Code hides the prompt box while a dialog shows, and every
   /// dialog ends with a footer that offers Esc to cancel, which 2.1.351
-  /// writes in lowercase. The dialog starts at
-  /// the first full-width rule below the conversation. The conversation also
-  /// shows the tool call, so its lines are not part of the dialog.
+  /// writes in lowercase. The dialog starts at the first full-width rule
+  /// below the conversation. The conversation also shows the tool call, so
+  /// its lines are not part of the dialog.
   public static func dialog(_ screen: String) -> [String]? {
     let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     guard let footer = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
@@ -120,34 +120,57 @@ public enum ClaudeScreen {
   /// dialog is another. The title follows the dialog's top rule, and the
   /// folder's paragraph follows the title. In a repository, 2.1.355 shows the
   /// repository there, then "Opened from" with the folder when that is a
-  /// linked worktree. 2.1.351 names a linked worktree's repository in a later
-  /// paragraph.
+  /// linked worktree. For a subfolder it shows only the repository, which is
+  /// then also the folder. 2.1.351 names a linked worktree's repository in a
+  /// later paragraph.
   public static func trustDialog(_ dialog: [String]) -> TrustDialog? {
     let lines = dialog.map { $0.trimmingCharacters(in: .whitespaces) }
     guard lines.count > 2, isRule(lines[0]) else { return nil }
-    let block = lines[2...].drop { $0.isEmpty }.prefix { !$0.isEmpty }
-    let rest = lines[block.endIndex...]
-    let rows = block.map(withoutBar)
-    switch lines[1] {
+    let width = lines[0].count
+    // A narrow pane wraps the longest title.
+    let title = lines[1...].prefix { !$0.isEmpty && !withoutBar($0).hasPrefix("/") }
+    let block = lines[title.endIndex...].drop { $0.isEmpty }.prefix { !$0.isEmpty && !isTrustBody($0) }
+    let rest = lines[block.endIndex...].drop { $0.isEmpty }
+    // Other text can mean that the block took in the text that names the repository.
+    let readable = rest.first.map(isTrustBody) == true
+    switch title.joined(separator: " ") {
     case "Accessing workspace:", "Trust this folder?":
-      guard let folder = path(rows) else { return nil }
-      return TrustDialog(folder: folder, repository: laterRepository(rest))
+      guard let folder = path(block, width) else { return nil }
+      return TrustDialog(folder: folder, repository: readable ? laterRepository(rest, width) : .unnamed)
     case "Trust this repository?":
-      let opened = "Opened from "
-      let split = rows.firstIndex { $0.hasPrefix(opened) } ?? rows.endIndex
-      guard let repository = path(rows[..<split]) else { return nil }
-      let folder = path([rows[split...].joined().dropFirst(opened.count)])
-      return TrustDialog(folder: folder ?? repository, repository: .named(repository))
+      return repositoryDialog(block, width, readable: readable)
+    case "Trust this repository and your home folder?":
+      // Yes covers more than a repository, so no card can name it.
+      return repositoryDialog(block, width, readable: false)
     default:
       return nil
     }
+  }
+
+  /// Whether the line starts the text below the trust dialog's folder. A
+  /// short pane drops the blank rows, so no blank row ends the folder there.
+  private static func isTrustBody(_ line: String) -> Bool {
+    ["Quick safety check:", "Files here can run code"].contains { line.hasPrefix($0) }
+  }
+
+  /// The dialog whose rows show the repository, then "Opened from" with the
+  /// folder. A narrow pane puts that label on its own row. The repository is
+  /// `unnamed` unless `readable` is true and both paths are absolute.
+  private static func repositoryDialog(_ rows: ArraySlice<String>, _ width: Int, readable: Bool) -> TrustDialog? {
+    let opened = "Opened from"
+    let split = rows.firstIndex { withoutBar($0) == opened || withoutBar($0).hasPrefix("\(opened) ") } ?? rows.endIndex
+    let repository = path(rows[..<split], width)
+    let folder = split == rows.endIndex ? repository : path(rows[split...], width, after: opened)
+    guard let shown = folder ?? repository else { return nil }
+    guard readable, folder != nil, let repository else { return TrustDialog(folder: shown, repository: .unnamed) }
+    return TrustDialog(folder: shown, repository: .named(repository))
   }
 
   /// The repository that the lines below the trust dialog's folder name. A
   /// narrow pane wraps the label above the path, and shortens the Yes item to
   /// one that doesn't mention the repository. Text that mentions a repository
   /// in any other form makes it `unnamed`.
-  private static func laterRepository(_ lines: ArraySlice<String>) -> TrustDialog.Repository {
+  private static func laterRepository(_ lines: ArraySlice<String>, _ width: Int) -> TrustDialog.Repository {
     for paragraph in lines.split(whereSeparator: \.isEmpty) {
       guard let start = paragraph.firstIndex(where: { withoutBar($0).hasPrefix("/") }),
         squeezed(paragraph[..<start].joined()) == "Thisfolderispartoftherepositoryat:"
@@ -155,7 +178,7 @@ public enum ClaudeScreen {
       let wrapped = paragraph[start...].prefix { $0.hasPrefix(bar) }
       let shown = wrapped.isEmpty ? paragraph[start...start] : wrapped
       guard paragraph[shown.endIndex...].first?.hasPrefix("Saying yes") == true,
-        let repository = path(shown.map(withoutBar))
+        let repository = path(shown, width)
       else { continue }
       return .named(repository)
     }
@@ -169,11 +192,19 @@ public enum ClaudeScreen {
     String(line.trimmingPrefix(bar))
   }
 
-  /// The absolute path on the rows, or nil when they hold none. Claude Code
-  /// breaks a path that is wider than the pane in the middle, so the rows
-  /// join with no separator.
-  private static func path(_ rows: some Sequence<some StringProtocol>) -> String? {
-    let path = rows.joined()
+  /// The absolute path that follows `label` on the rows, or nil when they
+  /// hold none. Claude Code breaks a path that is wider than the pane at a
+  /// space, or in the middle of a word that fills the row. It leaves one
+  /// column free on each side, and `width` is the pane's width. A row that
+  /// doesn't fill the pane broke at a space, which the capture leaves out. A
+  /// character outside ASCII can take two columns, so a row that holds one
+  /// gets no space.
+  private static func path(_ rows: ArraySlice<String>, _ width: Int, after label: String = "") -> String? {
+    let text = rows.map { row in
+      let shown = withoutBar(row)
+      return shown.allSatisfy(\.isASCII) && row.count < width - 2 ? "\(shown) " : shown
+    }.joined()
+    let path = text.trimmingPrefix(label).trimmingCharacters(in: .whitespaces)
     return path.hasPrefix("/") ? path : nil
   }
 

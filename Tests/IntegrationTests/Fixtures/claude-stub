@@ -880,9 +880,10 @@ dialog() {
 # does not trust. Its lines are shorter than the pane, so erase can
 # count them. It highlights "No, exit" first. While
 # $SB_HOME/trust-repository exists, it has the wording of 2.1.355 for a
-# linked worktree of the repository that the file names. Enter on Yes returns. Enter on
-# "No, exit", a lone Escape, or a closed terminal exits with no hook. It
-# writes no trust, so a test can tell sbd's write from claude's.
+# linked worktree of the repository that the file names. Enter on Yes
+# returns. Enter on "No, exit", a lone Escape, or a closed terminal exits
+# with no hook. It writes no trust, so a test can tell sbd's write from
+# claude's.
 trust_dialog() {
   local c rest cursor=0 trusted='' head items footer="Enter to confirm · Esc to cancel"
   trust_head
