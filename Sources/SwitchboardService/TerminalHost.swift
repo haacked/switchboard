@@ -306,8 +306,10 @@ final class TerminalHost {
   /// variables that the pane's tmux session holds, and the server's value of
   /// each one that the session lacks. This unsets each one that `env` lacks,
   /// except a value that tmux copied from a terminal, such as a forwarded
-  /// SSH_AUTH_SOCK. When the pane gets no terminal, this replaces the
-  /// pane. When that fails too, this closes the pane and throws.
+  /// SSH_AUTH_SOCK. When macOS refuses a terminal, this replaces the pane,
+  /// which loses its scrollback. This closes the pane and throws when that
+  /// fails, or when tmux can't start the program for another reason and
+  /// leaves the pane broken.
   func respawn(_ name: String, cwd: String, env: [String: String], command: String?) throws {
     let copied = try copiedFromTerminals()
     for line in try run(["show-environment", "-t", "=\(name)"]).split(separator: "\n") {
@@ -330,7 +332,11 @@ final class TerminalHost {
     do {
       try run(Self.respawnArgs(name, launch))
     } catch {
-      guard let broken = brokenPane(name) else { throw error }
+      guard let broken = brokenPane(name) else {
+        // tmux skipped the command that clears the option. Without a pid, the pane could be a broken one that needs it.
+        if panePid(name) != nil { _ = try? run(["set-option", "-pu", "-t", "=\(name):", Self.startingOption]) }
+        throw error
+      }
       guard Self.isRefusedTerminal(error) else {
         closePane(broken)
         throw error
@@ -352,7 +358,7 @@ final class TerminalHost {
     do {
       var format = try run(["show-options", "-pqv", "-t", broken, Self.deadMessageOption])
       if format.hasSuffix("\n") { format.removeLast() }
-      let keepFormat = format.isEmpty ? [] : [";"] + deadFormatArgs(name, format)
+      let keepFormat = format.isEmpty ? [] : [";"] + deadMessageFormatArgs(name, format)
       try retryingRefusedTerminal(attempts: attempts) {
         try run(["new-window", "-t", "=\(name):"] + launch + keepFormat + [";", "kill-pane", "-t", broken])
       }
@@ -401,10 +407,10 @@ final class TerminalHost {
   /// tmux runs the command in `#(…)`.
   /// The code doubles each `#`, so the message shows as written.
   private func deadMessageArgs(_ name: String, _ message: String) -> [String] {
-    deadFormatArgs(name, message.replacingOccurrences(of: "#", with: "##"))
+    deadMessageFormatArgs(name, message.replacingOccurrences(of: "#", with: "##"))
   }
 
-  private func deadFormatArgs(_ name: String, _ format: String) -> [String] {
+  private func deadMessageFormatArgs(_ name: String, _ format: String) -> [String] {
     ["set-option", "-p", "-t", "=\(name):", Self.deadMessageOption, format]
   }
 

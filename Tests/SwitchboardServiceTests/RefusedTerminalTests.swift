@@ -110,6 +110,12 @@ private struct Bench {
     #expect(pane.pid > 0, sourceLocation: sourceLocation)
   }
 
+  /// The option marks a broken pane, so a working pane that keeps it can read as dead.
+  func expectStartingOptionCleared(sourceLocation: SourceLocation = #_sourceLocation) throws {
+    #expect(
+      try host.run(["show-options", "-pqv", "-t", "=a:", "@sb-starting"]).isEmpty, sourceLocation: sourceLocation)
+  }
+
   func createExitedPane(env: [String: String] = [:], deadMessage: String = "stopped") throws {
     try host.create("a", cwd: "/tmp", env: env, command: "true", deadMessage: deadMessage)
     try #require(waitUntil(seconds: 10) { host.isDead("a") == true })
@@ -205,6 +211,7 @@ struct RefusedTerminalTests {
     let env = { try? String(contentsOfFile: "\(folder)/env", encoding: .utf8) }
     #expect(waitUntil(seconds: 10) { env() != nil })
     #expect(env() == "[] [new] [copied]\n")
+    try bench.expectStartingOptionCleared()
     #expect(try host.run(readMessage) == before)
     #expect(try host.run(readSession) == session)
     #expect(try host.run(["list-panes", "-s", "-t", "=a", "-F", "x"]).split(separator: "\n").count == 1)
@@ -256,6 +263,7 @@ struct RefusedTerminalTests {
 
     #expect(try bench.pane()?.pid == pid)
     #expect(try bench.pane()?.livePids == [pid])
+    try bench.expectStartingOptionCleared()
     try bench.expectServerSurvived()
   }
 
