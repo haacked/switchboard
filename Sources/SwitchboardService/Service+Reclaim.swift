@@ -492,12 +492,34 @@ extension Service {
   }
 
   /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
-  /// folder. The paths match as text, or with their symlinks resolved when both exist on this Mac.
+  /// folder. The paths match as text, or with their symlinks resolved on this Mac. A folder that is gone still
+  /// matches, because `resolved` resolves the part of its path that exists.
   static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
     if path(folder, isAtOrInside: root) { return true }
-    guard let folder = realPath(folder), let root = realPath(root) else { return false }
-    return path(folder, isAtOrInside: root)
+    return path(resolved(folder), isAtOrInside: resolved(root))
+  }
+
+  /// The absolute path with every symlink resolved in the part of it that exists on this Mac. A symlink whose target
+  /// is gone counts as the target's path.
+  private static func resolved(_ path: String) -> String {
+    guard path.hasPrefix("/") else { return path }
+    var rest = path
+    var gone: [String] = []
+    var links = 0
+    while true {
+      if let real = realPath(rest) { return gone.reduce(real) { ($0 as NSString).appendingPathComponent($1) } }
+      guard rest != "/" else { return path }
+      let parent = (rest as NSString).deletingLastPathComponent
+      // The kernel follows at most 32 symlinks in one path.
+      if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: rest) {
+        links += 1
+        rest = target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target)
+      } else {
+        gone.insert((rest as NSString).lastPathComponent, at: 0)
+        rest = parent
+      }
+    }
   }
 
   private static func path(_ path: String, isAtOrInside root: String) -> Bool {
@@ -575,12 +597,12 @@ extension Service {
   /// Queues the restore of a reclaimed session and starts it when a slot is free. It changes nothing while the
   /// reclaim still moves its files, because the move's end starts the restore. A restore that runs stays as it is. A
   /// failed restore waits for `sb restore`. A paused session's restore waits for the resume, because the pause would
-  /// refuse the launch at the restore's end. The restore of a session whose folder `resume` is recreating waits for
-  /// that resume's launch, because the command would run in a half-made folder. It runs on the state queue.
+  /// refuse the launch at the restore's end. It runs on the state queue.
   func beginRestore(_ id: String) {
-    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil,
-      recreatingRefusal(id) == nil
-    else { return }
+    guard let session = entries[id]?.session, let reclaim = session.reclaim, session.pause == nil else { return }
+    // A restore whose start sbd couldn't record waits for a slot but has left the queue.
+    let leftQueue = reclaim.waitsForSlot && !restoreQueue.contains(id)
+    guard reclaim.state == .reclaimed || leftQueue else { return }
     guard
       logFailure(
         "can't record the restore of \(id)",
@@ -596,11 +618,13 @@ extension Service {
     startQueuedRestores()
   }
 
-  /// Starts the queued restores while fewer than `maxConcurrentRestores` run. It runs on the state queue.
+  /// Starts the queued restores while fewer than `maxConcurrentRestores` run. A restore keeps its place in the queue
+  /// while `resume` recreates its folder, because the command would run in a half-made folder. `endRecreate` calls
+  /// this again. It runs on the state queue.
   func startQueuedRestores() {
     let slots = reclaimSettings.maxConcurrentRestores
-    while restoresInFlight.count < slots, !restoreQueue.isEmpty {
-      startRestore(restoreQueue.removeFirst())
+    while restoresInFlight.count < slots, let next = restoreQueue.firstIndex(where: { recreatingRefusal($0) == nil }) {
+      startRestore(restoreQueue.remove(at: next))
     }
   }
 

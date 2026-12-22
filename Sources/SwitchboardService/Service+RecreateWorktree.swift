@@ -15,37 +15,37 @@ extension Service {
       return try beginRecreate(request, origin: origin)
     }
     var held = begun?.session.id
-    defer {
-      if let held {
-        queue.sync {
-          endRecreate(held)
-          restoreIfAsked(held)
-        }
-      }
-    }
+    defer { if let held { queue.sync { endRecreate(held) } } }
     let gone = try begun.flatMap { try recreateWorktree($0.session, lastBranch: $0.lastBranch, refusal: $0.refusal) }
     return try prepared(request, origin: origin) {
       // The hold ends in the block that starts claude. Otherwise a tick could start claude first for a due wait or a
       // queued message, and this resume would fail with "already running".
-      let id = held
-      // `beginRecreate` can take a waiting restore out of the queue. After a refusal, no launch puts it back.
-      defer { if gone != nil, let id { restoreIfAsked(id) } }
-      if let id {
-        endRecreate(id)
-        // `beginRestore` starts no failed restore again. A failed one may have failed because the folder was gone.
-        if gone == nil, entries[id]?.session.reclaim?.state == .failed {
-          try updateReclaim(id) { $0?.state = .reclaimed }
-        }
-      }
+      guard let id = held else { return try resumeRequest(request.args, origin: origin, gone: gone) }
+      endRecreate(id)
       held = nil
-      return try resumeRequest(request.args, origin: origin, gone: gone)
+      // `beginRestore` starts no failed restore again. A failed one may have failed because the folder was gone.
+      let failed = gone == nil && entries[id]?.session.reclaim?.state == .failed
+      if failed { try updateReclaim(id) { $0?.state = .reclaimed } }
+      do {
+        return try resumeRequest(request.args, origin: origin, gone: gone)
+      } catch {
+        // A resume that sbd refuses starts no restore, so the failed restore waits for `sb restore` as before.
+        if failed, entries[id]?.session.reclaim?.state == .reclaimed {
+          logFailure("can't keep the failed restore of \(id)") { try updateReclaim(id) { $0?.state = .failed } }
+        }
+        throw error
+      }
     }
   }
 
-  /// Ends the hold that `beginRecreate` took. It runs on the state queue.
+  /// Ends the hold that `beginRecreate` took, and starts the queued restores that waited for it. It runs on the state
+  /// queue.
   private func endRecreate(_ id: String) {
     recreating.remove(id)
     starting.remove(id)
+    // The restores start after the caller's block. `startRestore` puts off the restore of a paused session, and the
+    // caller's block can end the pause.
+    queue.async { [self] in startQueuedRestores() }
   }
 
   /// Recreates the worktree of a stopped session, whose folder is gone. The new folder has the path of the old one,
@@ -98,27 +98,27 @@ extension Service {
       (try? mac.folderGone(e.session.cwd)) == true
     else { return nil }
     // A reclaim that still moves its files and a restore that runs both work in the folder. The restore of a finished
-    // reclaim needs the folder back, and a restore that waits for a slot has started no command.
-    let queued = e.session.reclaim?.waitsForSlot == true
-    if let reclaim = e.session.reclaim, reclaim.state != .reclaimed, reclaim.state != .failed, !queued { return nil }
+    // reclaim needs the folder back. A restore that waits for a slot has started no command, and it keeps its place in
+    // the queue.
+    if e.session.reclaim?.state == .reclaiming || restoresInFlight.contains(id) { return nil }
     if let refusal = busyRefusal(id) { throw refusal }
-    // sbd can't keep a run that it already dispatched from starting its command in the folder.
-    let run = runsInFlight.values.first {
-      guard let other = entries[$0.session]?.session, other.host == nil else { return false }
-      return Self.folder(other.cwd, isAtOrInside: e.session.cwd)
+    // sbd can't keep a run or a restore that it already dispatched from starting its command in the folder.
+    let inFolder = { [self] (other: String) -> Bool in
+      guard let session = entries[other]?.session, session.host == nil else { return false }
+      return Self.folder(session.cwd, isAtOrInside: e.session.cwd)
     }
-    if let run {
+    if let run = runsInFlight.values.first(where: { inFolder($0.session) }) {
       throw APIError(
         "a schedule of \(mention(run.session)) runs a command in \(e.session.cwd). Resume again when that run ends.")
+    }
+    if let restore = restoresInFlight.first(where: inFolder) {
+      throw APIError(
+        "the restore of \(mention(restore)) runs its command in \(e.session.cwd). Resume again when that restore ends."
+      )
     }
     let refusal =
       claudeState(id) == .stopped
       ? launchCheck(id).refusal : "claude still runs there. Stop it with: sb stop \(id), and resume again."
-    if queued {
-      // The resume's launch queues the restore again, in the new folder.
-      try updateReclaim(id) { $0?.state = .reclaimed }
-      restoreQueue.removeAll { $0 == id }
-    }
     recreating.insert(id)
     starting.insert(id)
     return (e.session, e.branch, refusal)

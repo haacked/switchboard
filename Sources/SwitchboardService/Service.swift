@@ -279,8 +279,8 @@ public final class Service {
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
   /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
-  /// folders, and `fireDue` runs no schedule there, so nothing starts in one before the resume starts claude. They
-  /// are in `starting` too, so no removal takes the folder.
+  /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
+  /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
   var recreating: Set<String> = []
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.

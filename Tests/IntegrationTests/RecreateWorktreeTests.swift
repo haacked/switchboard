@@ -958,22 +958,47 @@ import Testing
     #expect(try sbd.launchEvents(other.id, after: otherMark).isEmpty)
   }
 
-  /// sbd can't keep a run that it already dispatched from starting its command in the folder.
-  @Test func aScriptRunInFlightRefusesTheResumeUntilItEnds() throws {
-    let sbd = try Instance()
+  /// sbd can't keep a run that it already dispatched from starting its command in the folder. Each row is whose
+  /// schedule runs and how that session's path names the folder. The worktree root is a symlink's path.
+  @Test(arguments: [
+    "the session's own schedule", "another session at the physical path", "another session at a symlink to the folder",
+    "another session at the physical path, with the folder's parent gone too",
+  ])
+  func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: String) throws {
+    let sbd = try Instance(startingSbd: false)
+    let home = sbd.home.path
+    try FileManager.default.createDirectory(atPath: "\(home)/root", withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: "\(home)/link", withDestinationPath: "\(home)/root")
+    try sbd.set("worktreeRoot", to: .string("\(home)/link/worktrees"))
+    try sbd.startSbd()
     let repo = try sbd.makeRepo()
-    let started = "\(sbd.home.path)/run-started"
-    let hold = "\(sbd.home.path)/run-hold"
+    let started = "\(home)/run-started"
+    let hold = "\(home)/run-hold"
     FileManager.default.createFile(atPath: hold, contents: nil)
     defer { try? FileManager.default.removeItem(atPath: hold) }
-    let (s, tip) = try goneSession(sbd, repo) {
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      try #require(s.cwd.hasPrefix("\(home)/link/"), Comment(rawValue: s.cwd))
+      var owner = s.id
+      if row.hasPrefix("another session") {
+        var path = "\(home)/root/\(s.cwd.dropFirst("\(home)/link/".count))"
+        if row.contains("symlink") {
+          path = "\(home)/alias"
+          try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: s.cwd)
+        }
+        let created = try sbd.client.call("new", ["path": .string(path), "prompt": "hello"], as: SessionSummary.self)
+        let other = try sbd.waitFor(created.id, "the first reply") { $0.lastReply == "Done: hello" }
+        try #require(other.cwd == path)
+        try sbd.stop(other.id)
+        owner = other.id
+      }
       try sbd.sb(
-        "schedule", $0.id, "--every", "1h", "--script",
+        "schedule", owner, "--every", "1h", "--script",
         ": > '\(started)'; while [ -e '\(hold)' ]; do sleep 0.1; done")
       try sbd.advanceClock(2 * WaitFolderGoneTests.hourMs)
       try sbd.tickThrice()
       try sbd.waitFor("the script's run to start", timeout: 30) { exists(started) }
     }
+    if row.contains("parent gone") { try FileManager.default.removeItem(atPath: "\(home)/root/worktrees") }
 
     let error = try refusal(sbd, s, repo: repo)
 
