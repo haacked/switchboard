@@ -78,7 +78,7 @@ import Testing
     #expect(TriageOption(label: "Merge as is", action: .merge).accessibilityLabel(pr: nil) == "Merge as is")
   }
 
-  @Test(arguments: [TriageAction.send, .reply, .dismiss, .wait, .done, .allow, .deny, .answer])
+  @Test(arguments: [TriageAction.send, .reply, .dismiss, .wait, .pause, .done, .allow, .deny, .answer])
   func everyButtonReadsItsLabel(_ action: TriageAction) {
     let label = TriageOption(label: "Wait for CI on #98", action: action).accessibilityLabel(pr: 98)
 

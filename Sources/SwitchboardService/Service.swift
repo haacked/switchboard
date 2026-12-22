@@ -731,7 +731,7 @@ public final class Service {
       let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe { applySlackProbe(probe) }
+          if let probe { try applySlackProbe(probe, clientGone: hookGone) }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
     case "pause":
@@ -739,7 +739,10 @@ public final class Service {
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe { applySlackProbe(probe) }
+          if let probe {
+            try applySlackProbe(probe, clientGone: hookGone)
+            try refuseSlackPauseWhenDone(request.args)
+          }
           return try pauseRequest(request.args, probed: probe?.ref)
         })
     // An advance runs a tick before the reply, so the stop rule sees the
@@ -770,7 +773,7 @@ public final class Service {
     case "import":
       return .success(try JSON(encoding: importSessions(request.args)))
     case "triage", "choose", "reply", "summary-set", "item-context":
-      return try triageRequest(request, origin: origin, caller: caller)
+      return try triageRequest(request, origin: origin, caller: caller, hookGone: hookGone)
     case "answer":
       return try .success(
         prepared(request, origin: origin) { try answer(request.args, origin: origin, caller: caller) })
@@ -3678,7 +3681,7 @@ public final class Service {
     if verdict.state == .readyForReview, let ready = facts.readySince { out.since = ready }
     if s.pause != nil || !e.pending.isEmpty { out.heldMessages = e.pending.count }
     if let pause = s.pause {
-      out.pause = pause
+      if case .remote = origin { out.pause = pause.withoutJudgeNote } else { out.pause = pause }
       out.pauseDue = verdict.pauseDue
       // A replay tracks each event under the current session, so the tracked state can start before the pause.
       if !s.done { out.since = pause.since }

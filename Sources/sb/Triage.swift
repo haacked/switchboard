@@ -44,6 +44,7 @@ func printTriage(_ s: SessionSummary, position: Int? = nil) {
     out("   " + optionLine(i + 1, o.label, recommended: o.recommended, detail: o.detail))
     // Clicking sends this text as you, so you read it first.
     out("         \(o.action == .reply ? "Sends what you give with --text" : o.effect(mergeMethod: s.pr?.mergeMethod))")
+    if o.needsThreadLink { out("         Give the link with --text") }
   }
   let held = item.details.parts
   out("   Details: \(held.isEmpty ? "none" : held.joined(separator: ", ")) (sb get --json \(s.id))")
@@ -118,7 +119,8 @@ func choose(_ a: Args) {
   // A choice can allow, answer, merge, or request a review. `allow`, `answer`, `merge`, and `review` refuse those
   // inside an agent.
   if insideAgent() { args["insideClaude"] = true }
-  // A merge option waits up to two minutes for `gh pr merge`, as `sb merge` does.
+  // A merge option waits up to two minutes for `gh pr merge`, as `sb merge` does. A pause option waits longer, for
+  // sbd's read of the Slack thread.
   let result = call("choose", args, timeout: 180)
   if a.json { printJSON(result) } else { print(result["delivery"]?.string ?? "answered") }
 }

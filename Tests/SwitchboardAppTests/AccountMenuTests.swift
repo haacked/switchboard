@@ -125,6 +125,109 @@ import os
   }
 }
 
+/// Usage credits pay for use past a spent plan limit. A spent limit that credits with room cover does not warn.
+@Suite struct AccountMenuCredits {
+  let spentWeek = [
+    UsageLimit(kind: "session", label: "Session (5h)", percent: 0),
+    UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 100),
+  ]
+  let roomyWeek = [
+    UsageLimit(kind: "session", label: "Session (5h)", percent: 0),
+    UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 40),
+  ]
+  let withRoom = UsageCredits(used: 100_495, limit: 200_000, decimals: 2, currency: "USD")
+
+  func row(
+    _ limits: [UsageLimit], credits: UsageCredits?, error: String? = nil, signedOut: Bool? = nil
+  ) -> AccountRow {
+    AccountRow(
+      account: AccountInfo(name: "max", folder: "/m", active: true, sessions: 2),
+      usage: AccountUsage(
+        name: "max", folder: "/m", limits: limits, credits: credits, error: error, signedOut: signedOut))
+  }
+
+  @Test func aSpentLimitThatCreditsCoverDoesNotWarn() {
+    #expect(!AccountMenu.warns(row(spentWeek, credits: withRoom)))
+  }
+
+  @Test func theSummarySaysTheAccountRunsOnUsageCredits() {
+    #expect(
+      AccountMenu.summary(row(spentWeek, credits: withRoom)) == "max · 5h 0% · wk 100%, limit spent, on usage credits")
+  }
+
+  /// The endpoint's flag and the amounts can each say that the credit cap is reached.
+  @Test(arguments: [
+    UsageCredits(used: 100_495, limit: 200_000, capReached: true),
+    UsageCredits(used: 200_000, limit: 200_000),
+    UsageCredits(used: 250_000, limit: 200_000),
+  ])
+  func aSpentLimitWithSpentCreditsWarns(_ credits: UsageCredits) {
+    let spent = row(spentWeek, credits: credits)
+
+    #expect(AccountMenu.warns(spent))
+    #expect(AccountMenu.summary(spent) == "max · 5h 0% · wk 100%, limit spent")
+  }
+
+  @Test func creditsWithoutASpentLimitNeitherWarnNorChangeTheSummary() {
+    let healthy = row(roomyWeek, credits: withRoom)
+
+    #expect(!AccountMenu.warns(healthy))
+    #expect(AccountMenu.summary(healthy) == "max · 5h 0% · wk 40%")
+  }
+
+  /// Credits cover a spent limit, not a read that failed before any limits arrived.
+  @Test func aFailedReadWithoutLimitsWarnsWhateverTheCredits() {
+    #expect(AccountMenu.warns(row([], credits: withRoom, error: "timed out")))
+  }
+
+  @Test func aSpentLimitThatCreditsCoverDoesNotWarnAfterAFailedRead() {
+    #expect(!AccountMenu.warns(row(spentWeek, credits: withRoom, error: "the usage endpoint answered HTTP 429")))
+  }
+
+  /// A failed read keeps the limits and credits of the read before it. claude asks a signed-out account for a login,
+  /// so the kept credits pay for nothing.
+  @Test func aSignedOutAccountWithASpentLimitWarnsWhateverTheCreditsItKept() {
+    let signedOut = row(
+      spentWeek, credits: withRoom, error: "not signed in; run `claude` and /login", signedOut: true)
+
+    #expect(AccountMenu.warns(signedOut))
+    #expect(AccountMenu.summary(signedOut) == "max · 5h 0% · wk 100%, limit spent")
+  }
+
+  /// One evaluation of the toolbar item reads the clock once. A warning that pairs "spent" from before the reset
+  /// with "not covered" from after it would show for a limit that credits covered and that then reset.
+  @Test(
+    arguments: [
+      (8_999, true, false, "max · wk 100%, limit spent, on usage credits"),
+      (9_000, true, false, "max · wk 100%"),
+      (9_001, true, false, "max · wk 100%"),
+      (8_999, false, true, "max · wk 100%, limit spent"),
+      (9_000, false, false, "max · wk 100%"),
+    ] as [(Int64, Bool, Bool, String)])
+  func theWarningAndTheSummaryAgreeAroundTheReset(_ now: Int64, _ credits: Bool, _ warns: Bool, _ summary: String) {
+    let resetting = [UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 100, resetsAt: 9_000)]
+    let active = row(resetting, credits: credits ? withRoom : nil)
+
+    #expect(AccountMenu.warns(active, now: now) == warns)
+    #expect(AccountMenu.summary(active, now: now) == summary)
+    #expect(AccountMenu.help(active, now: now).hasPrefix("\(summary). "))
+  }
+
+  /// The plan pays for use while no limit is spent, so the account is not limited. The popover's credits line marks
+  /// the reached cap.
+  @Test(arguments: [
+    UsageCredits(used: 100_495, limit: 200_000, capReached: true),
+    UsageCredits(used: 200_000, limit: 200_000),
+    UsageCredits(used: 500, limit: nil, capReached: true),
+  ])
+  func spentCreditsWithoutASpentLimitDoNotWarn(_ credits: UsageCredits) {
+    let healthy = row(roomyWeek, credits: credits)
+
+    #expect(!AccountMenu.warns(healthy))
+    #expect(AccountMenu.summary(healthy) == "max · 5h 0% · wk 40%")
+  }
+}
+
 @Suite struct AccountMenuRows {
   let accounts = [
     AccountInfo(name: "default", folder: "/d", active: false, sessions: 0),
