@@ -539,7 +539,7 @@ public final class Store {
       HeadlessCall(
         id: row.int(0), t: row.int(1), kind: row.text(2), session: row.optionalText(3), model: row.optionalText(4),
         usage: row.optionalInt(5).map {
-          HeadlessUsage(
+          TokenCounts(
             input: $0, output: row.optionalInt(6) ?? 0, cacheRead: row.optionalInt(7) ?? 0,
             cacheWrite: row.optionalInt(8) ?? 0)
         }, error: row.optionalText(9))

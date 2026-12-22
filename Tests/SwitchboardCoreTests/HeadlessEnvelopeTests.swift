@@ -193,7 +193,7 @@ private let outputs = envelopes + [notJSON]
   @Test func streamOutputGivesTheTokensOfTheEnvelopeNotOfTheAssistantLine() {
     let reply = Headless.reply(stream(withModelUsage))
 
-    #expect(reply.usage == HeadlessUsage(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
+    #expect(reply.usage == TokenCounts(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
   }
 
   @Test(arguments: outputs)

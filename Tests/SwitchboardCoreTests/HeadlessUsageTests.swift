@@ -51,7 +51,7 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
   @Test func theCapturedEnvelopeGivesItsTokens() {
     let reply = Headless.reply(capturedEnvelope)
 
-    #expect(reply.usage == HeadlessUsage(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
+    #expect(reply.usage == TokenCounts(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
   }
 
   /// The callers pass `output` to their existing `parse`, which reads the whole envelope.
@@ -69,7 +69,7 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
     let reply = Headless.reply(text)
 
     #expect(reply.model == "claude-haiku-5-5")
-    #expect(reply.usage == HeadlessUsage(input: 7, output: 11, cacheRead: 13, cacheWrite: 17))
+    #expect(reply.usage == TokenCounts(input: 7, output: 11, cacheRead: 13, cacheWrite: 17))
   }
 
   /// The keys come in reverse order, so a model that kept the envelope's order would read "sonnet+haiku".
@@ -97,7 +97,7 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
 
     let reply = Headless.reply(text)
 
-    #expect(reply.usage == HeadlessUsage(input: 11, output: 22, cacheRead: 33, cacheWrite: 44))
+    #expect(reply.usage == TokenCounts(input: 11, output: 22, cacheRead: 33, cacheWrite: 44))
   }
 
   @Test func noModelUsageGivesTheTokensOfTheTopLevelUsageAndNoModel() {
@@ -105,7 +105,7 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
 
     let reply = Headless.reply(text)
 
-    #expect(reply.usage == HeadlessUsage(input: 5, output: 6, cacheRead: 8, cacheWrite: 9))
+    #expect(reply.usage == TokenCounts(input: 5, output: 6, cacheRead: 8, cacheWrite: 9))
     #expect(reply.model == nil)
   }
 
@@ -128,7 +128,7 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
   func anErrorEnvelopeStillGivesItsTokens(_ text: String) {
     let reply = Headless.reply(text)
 
-    #expect(reply.usage == HeadlessUsage(input: 3, output: 0, cacheRead: 50, cacheWrite: 0))
+    #expect(reply.usage == TokenCounts(input: 3, output: 0, cacheRead: 50, cacheWrite: 0))
   }
 
   @Test(arguments: ["", "claude crashed {", "Error: not logged in\n", "{\"usage\":"])
@@ -151,7 +151,7 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
 @Suite struct HeadlessCallStoreTests {
   static let full = HeadlessCall(
     t: 1_000, kind: "triage", session: "s1", model: "haiku",
-    usage: HeadlessUsage(input: 100, output: 20, cacheRead: 300, cacheWrite: 40))
+    usage: TokenCounts(input: 100, output: 20, cacheRead: 300, cacheWrite: 40))
   static let failed = HeadlessCall(t: 2_000, kind: "quickAsk", error: "claude exited with status 1: ask failed")
 
   @Test func appendReturnsTheCallWithAnId() throws {
@@ -196,8 +196,8 @@ private func envelope(isError: Bool = false, usage: JSON? = nil, modelUsage: [(S
   }
 
   /// A row with zero tokens is a call that spent none, and a row with no usage is a call with no envelope.
-  @Test(arguments: [HeadlessUsage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), nil])
-  func zeroTokensAndNoUsageReadBackAsTheyWereWritten(_ usage: HeadlessUsage?) throws {
+  @Test(arguments: [TokenCounts(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), nil])
+  func zeroTokensAndNoUsageReadBackAsTheyWereWritten(_ usage: TokenCounts?) throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let store = try Store(path: "\(dir)/sb.db")
@@ -248,8 +248,8 @@ private func epochMs(_ iso: String) -> Int64 {
   Int64(ISO8601DateFormatter().date(from: iso)!.timeIntervalSince1970 * 1000)
 }
 
-private func usage(_ input: Int, _ output: Int, _ cacheRead: Int, _ cacheWrite: Int) -> HeadlessUsage {
-  HeadlessUsage(input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite)
+private func usage(_ input: Int, _ output: Int, _ cacheRead: Int, _ cacheWrite: Int) -> TokenCounts {
+  TokenCounts(input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite)
 }
 
 /// `HeadlessUsageReport.build`: the calls summed by local day and kind.
@@ -338,7 +338,7 @@ private func usage(_ input: Int, _ output: Int, _ cacheRead: Int, _ cacheWrite: 
   /// behind UTC in November.
   /// The counts are 64-bit, so a total past 2^31 prints whole.
   @Test func theTablePrintsCountsPastThirtyTwoBits() {
-    let big = HeadlessUsage(input: 1, output: 2, cacheRead: 2_147_483_648, cacheWrite: 3)
+    let big = TokenCounts(input: 1, output: 2, cacheRead: 2_147_483_648, cacheWrite: 3)
     let report = HeadlessUsageReport.build(
       [HeadlessCall(t: epochMs("2026-11-18T12:00:00Z"), kind: "triage", model: "haiku", usage: big)], since: nil,
       timeZone: utc)
