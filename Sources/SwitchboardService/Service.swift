@@ -1692,7 +1692,7 @@ public final class Service {
     }
     probe.name = args.name ?? args.branch ?? ((args.path as NSString).standardizingPath as NSString).lastPathComponent
     probe.planMode = args.planMode
-    probe.item = args.item.map { Box($0) }
+    probe.manualMode = args.manualMode
     if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
     return account.folder
   }
@@ -1953,6 +1953,13 @@ public final class Service {
     let text = Manager.systemPrompt(for: session.kind) ?? config.triage.systemPrompt(for: session.runningAgent)
     let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session), profile.promptBlock].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+  }
+
+  /// The claudeArgs of a launch of the session with `settings`, which are none for a session that started in manual
+  /// mode. An option there can turn the permission checks off or take `--permission-mode` as its value, and sbd can't
+  /// tell which ones do. A launch after claude reported another mode gets none either.
+  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) -> [String] {
+    session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start

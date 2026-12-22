@@ -27,7 +27,8 @@ private let missingScopeText =
 /// A private sbd whose `selfDriving` section points at a FakePostHog and a FakeSecurity, so no test reaches PostHog
 /// or reads the login Keychain. The timer is off unless a test sets `pollSeconds`. `repoRoots` holds a checkout of
 /// PostHog/posthog, and new branches start with `robin/`. With `github`, the GitHub poller asks that fake, and only
-/// when a test polls. `autoMode` is config.json's setting. `tmux` replaces the tmux that sbd runs.
+/// when a test polls. `autoMode` and `claudeArgs` are config.json's settings. `tmux` replaces the tmux that sbd runs.
+/// With `codex`, the Claude account A is active and there is a Codex account.
 private struct SelfDrivingHarness {
   let sbd: Instance
   let fake: FakePostHog
@@ -39,7 +40,7 @@ private struct SelfDrivingHarness {
 
   init(
     enabled: Bool = true, reviewers: [String] = [reviewer], pollSeconds: Double = 0, github: FakeGitHub? = nil,
-    autoMode: Bool = false, tmux: String? = nil
+    autoMode: Bool = false, claudeArgs: [String] = [], codex: Bool = false, tmux: String? = nil
   ) throws {
     fake = try FakePostHog()
     try #require(fake.url.hasPrefix("http://127.0.0.1:"))
@@ -48,11 +49,14 @@ private struct SelfDrivingHarness {
     self.github = github
     var config = github.map(Instance.gitHubConfig) ?? [:]
     if let tmux { config["tmux"] = .string(tmux) }
-    sbd = try Instance(config: config, startingSbd: false)
+    sbd = try Instance(
+      accounts: codex ? ["A"] : [], codexAccounts: codex ? [".codex-work"] : [], inheriting: codex ? .unset : .scratch,
+      config: config, startingSbd: false)
     security = try FakeSecurity(in: sbd.home.path, key: fakeKey)
     try sbd.set("repoRoots", to: [.string(repos.root)])
     try sbd.set("branchPrefix", to: "robin/")
     try sbd.set("autoMode", to: .bool(autoMode))
+    try sbd.set("claudeArgs", to: .array(claudeArgs.map(JSON.string)))
     try sbd.set(
       "selfDriving",
       to: [
@@ -61,6 +65,7 @@ private struct SelfDrivingHarness {
         "pollSeconds": .number(pollSeconds),
       ])
     try sbd.startSbd()
+    if codex { try sbd.sb("account", "use", "A") }
   }
 
   /// `sb self-driving --json`, which reads sbd's cached list.
@@ -857,6 +862,15 @@ private final class BackgroundCall: Sendable {
     #expect(try h.sbd.launchMode(s) == "default")
   }
 
+  @Test func theSessionStartsWithoutClaudeArgs() throws {
+    let h = try SelfDrivingHarness(claudeArgs: ["--dangerously-skip-permissions"])
+
+    let s = try h.started()
+
+    #expect(try !h.sbd.launch(s).contains("--dangerously-skip-permissions"))
+    #expect(try h.sbd.launchMode(s) == "default")
+  }
+
   /// sbd builds the prompt from its own read and sets manual mode itself, so a client can't change either. sbd may
   /// refuse the keys or ignore them.
   @Test func aClientCanTurnOffNeitherManualModeNorThePrompt() throws {
@@ -1214,6 +1228,47 @@ private final class BackgroundCall: Sendable {
     #expect(text.contains("can't confirm that the app sent this"), "\(text)")
     #expect(h.fake.claimCalls.isEmpty)
     #expect(h.fake.holder(of: reportId) == graceClaim)
+  }
+
+  // MARK: A project on a Codex account
+
+  /// PostHog tells the holder about a takeover, so sbd refuses the project before it claims anything. The control is
+  /// the same start outside the project, under the Claude account.
+  @Test(arguments: [false, true])
+  func aStartInAProjectOnACodexAccountIsRefusedBeforeAnyClaim(takeover: Bool) throws {
+    let h = try SelfDrivingHarness(codex: true)
+    if takeover { h.fake.setHolder(reportId, graceClaim) }
+    let extra: [String: JSON] = takeover ? ["takeoverClaimId": .string(otherClaimId)] : [:]
+    let project = try h.sbd.codexProject()
+
+    let text = try h.sbd.expectNoTrace(in: h.checkout) {
+      h.outcome(
+        "selfdriving-start",
+        ["id": .string(reportId), "group": .string(project.id)].merging(extra) { $1 })
+    }
+
+    #expect(text.hasPrefix("failed"), "\(text)")
+    #expect(text.contains("Codex") && text.contains("manual mode"), "\(text)")
+    #expect(h.fake.claimCalls.isEmpty)
+    #expect(h.fake.holder(of: reportId)?["claim_id"]?.string == (takeover ? otherClaimId : nil))
+    #expect(try h.list().claimsToRelease == 0)
+    #expect(h.sbd.codexLaunches().isEmpty)
+
+    _ = try h.started(reportId, extra)
+    #expect(h.fake.claimCalls.count == 1)
+  }
+
+  /// Who holds the report matters more to the user than the project's account.
+  @Test func aHeldReportInAProjectOnACodexAccountAnswersTheHolder() throws {
+    let h = try SelfDrivingHarness(codex: true)
+    h.fake.setHolder(reportId, graceClaim)
+    let project = try h.sbd.codexProject()
+
+    let answer = try h.start(reportId, ["group": .string(project.id)])
+
+    #expect(answer.started == nil)
+    #expect(answer.heldBy?.name == "Grace Hopper")
+    #expect(h.fake.claimCalls.isEmpty)
   }
 
   // MARK: Failures after the claim

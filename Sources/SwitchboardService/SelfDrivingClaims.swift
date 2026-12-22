@@ -127,6 +127,11 @@ final class SelfDrivingClaims: @unchecked Sendable {
     }
     let branch = SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix)
     let repo = try service.worktreeCheckout(of: detail.report.validRepoSlug, path: path, branch: branch)
+    let request = NewSession(
+      path: repo, branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
+      prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
+    // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
+    _ = try service.queue.sync { try service.codexFolderForNew(request) }
     var record = SelfDrivingClaim(
       reportId: id, projectId: s.projectId, url: s.url, state: .claiming, createdMs: nowMs())
     try service.queue.sync {
@@ -176,11 +181,7 @@ final class SelfDrivingClaims: @unchecked Sendable {
     let ref = SelfDrivingReportRef(reportId: id, url: detail.report.posthogURL)
     let session: SessionSummary
     do {
-      session = try service.newSession(
-        NewSession(
-          path: repo, branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
-          prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
-      ) {
+      session = try service.newSession(request) {
         $0.selfDrivingReport = ref
         _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
       }

@@ -77,10 +77,12 @@ private final class Inbox {
   /// The config sets `issues.presets` to `presets`, or leaves it out when `presets` is nil, which gives the
   /// default presets. `autoMode` is config.json's setting, which starts every session in auto mode when true, and
   /// `claudeArgs` go to every claude. `backlog` is the team's backlog labels. The config leaves the key out when the
-  /// list is empty, as config.json does before anyone sets one.
-  init(presets: [JSON]? = [goPreset], autoMode: Bool = false, claudeArgs: [String] = [], backlog: [String] = [])
-    throws
-  {
+  /// list is empty, as config.json does before anyone sets one. With `codex`, the Claude account A is active and
+  /// there is a Codex account.
+  init(
+    presets: [JSON]? = [goPreset], autoMode: Bool = false, claudeArgs: [String] = [], backlog: [String] = [],
+    codex: Bool = false
+  ) throws {
     github = try FakeGitHub()
     repos = try Repos()
     try repos.make(ledger)
@@ -88,11 +90,11 @@ private final class Inbox {
     if !backlog.isEmpty { team["backlog"] = .array(backlog.map(JSON.string)) }
     var issues: [String: JSON] = ["team": .object(team)]
     if let presets { issues["presets"] = .array(presets) }
-    sbd = try Instance(
-      config: Instance.gitHubConfig(github).merging([
-        "issues": .object(issues), "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
-        "autoMode": .bool(autoMode), "claudeArgs": .array(claudeArgs.map(JSON.string)),
-      ]) { $1 })
+    let config = Instance.gitHubConfig(github).merging([
+      "issues": .object(issues), "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
+      "autoMode": .bool(autoMode), "claudeArgs": .array(claudeArgs.map(JSON.string)),
+    ]) { $1 }
+    sbd = try codex ? .codexInstance(autoMode: autoMode, config: config) : Instance(config: config)
   }
 
   /// Puts the issues on the fake GitHub, adds a repo source for each of their repos with `sb issues source add`,
@@ -843,6 +845,64 @@ private final class Inbox {
   /// Auto mode can also come from `claudeArgs` or Claude's own settings, and manual mode wins over both.
   @Test func anIssueByAnyoneElseStartsInManualModeWhenClaudeArgsAskForAuto() throws {
     #expect(try launchMode(author: "zed-q", autoMode: false, claudeArgs: ["--permission-mode", "auto"]) == "default")
+  }
+
+  /// The switch to auto mode ends manual mode, but someone else still wrote the issue. The control is an issue by the
+  /// viewer, which keeps `claudeArgs`.
+  @Test(arguments: [("zed-q", false), ("robin-k", true)])
+  func onlyAnIssueByTheViewerOrATeammateKeepsClaudeArgsInEveryLaunch(author: String, keeps: Bool) throws {
+    let inbox = try Inbox(presets: nil, claudeArgs: ["--verbose"])
+    let sbd = inbox.sbd
+    try inbox.seed([fakeIssue(4312, author: author)])
+    let s = try inbox.start("acme/ledger#4312", "--preset", "plain")
+    func passed() throws -> Bool { try sbd.launchArguments(s.id).contains("--verbose") }
+    func resume(_ text: String) throws {
+      try sbd.stop(s.id)
+      try sbd.sb("send", s.id, text)
+      try sbd.waitFor(s.id, "the reply to \(text)", timeout: 30) { $0.lastReply == "Done: \(text)" }
+    }
+
+    try sbd.waitFor(s.id, "the first reply", timeout: 30) { $0.lastReply != nil }
+    #expect(try passed() == keeps, "the first launch")
+
+    try sbd.sb("send", s.id, "perm touch x")
+    try sbd.waitFor(s.id, "the card", timeout: 30) { !$0.cards.isEmpty }
+    try sbd.sb("allow", "--auto", s.id)
+    try sbd.waitFor(s.id, "auto mode", timeout: 30) { $0.lastReply == "Ran touch x" && $0.permissionMode == "auto" }
+    try resume("once more")
+    #expect(try passed() == keeps, "a resume after the switch to auto mode")
+
+    let headless = ScheduleHeadlessTests()
+    let schedule = try headless.addHeadless(sbd, s.id)
+    try headless.runNow(sbd, s.id, schedule.id)
+    let run = try headless.stubRun(sbd, schedule.id)
+    #expect(run.options.contains("--verbose") == keeps, "a headless run: \(run)")
+  }
+
+  /// sbd can't show that Codex would ask before it acts.
+  @Test func anIssueByAnyoneElseIsRefusedInAProjectOnACodexAccount() throws {
+    let inbox = try Inbox(codex: true)
+    try inbox.seed([fakeIssue(4312, author: "zed-q")])
+    let project = try inbox.sbd.codexProject()
+
+    let r = try inbox.sbd.expectNoTrace(in: "\(inbox.repos.root)/\(ledger)") {
+      try inbox.sbd.run("issues", "start", "acme/ledger#4312", "--preset", "go", "--project", project.id, "--json")
+    }
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(r.stderr.contains("Codex") && r.stderr.contains("manual mode"), "\(text(r))")
+    #expect(inbox.sbd.codexLaunches().isEmpty)
+  }
+
+  @Test func anIssueByATeammateStartsOnCodexInAProjectOnACodexAccount() throws {
+    let inbox = try Inbox(presets: nil, codex: true)
+    try inbox.seed([fakeIssue(4312, author: "ana-m")])
+    let project = try inbox.sbd.codexProject()
+
+    let s = try inbox.start("acme/ledger#4312", "--preset", "plain", "--project", project.id)
+
+    #expect(s.agent == .codex)
+    try inbox.sbd.waitFor("the codex launch", timeout: 30) { inbox.sbd.codexLaunch(of: s.id) != nil }
   }
 
   @Test func startedIssueIsBeingWorkedOn() throws {

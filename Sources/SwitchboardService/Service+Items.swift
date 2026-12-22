@@ -216,10 +216,4 @@ extension Service {
       "\(error). sbd made no session, but \(taken.joined(separator: " and ")) now exists and stops another start of the item. Check what it holds before you remove it"
     )
   }
-
-  /// The claudeArgs of a launch of the session with `settings`, which are none for an item's session. An option there
-  /// can turn the permission checks off or take `--permission-mode` as its value, and sbd can't tell which ones do.
-  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) -> [String] {
-    session.item == nil ? settings.args(current: config.claudeArgs) : []
-  }
 }
