@@ -12,7 +12,7 @@ enum MainView: Hashable, CaseIterable {
   case loops
   /// PostHog's self-driving inbox reports. It shows only while sbd's `selfdriving` answer says so.
   case selfDriving
-  /// The tab of the work item source with this id. No tab strip holds one yet.
+  /// The tab of the work item source with this id. It shows while sbd lists the source.
   case source(String)
 
   /// The built-in views in tab order. Sources are known only at run time, so they are not here.
@@ -443,6 +443,10 @@ final class BoardModel: ObservableObject {
   var reportPaths: [String: String] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?
+  /// The work item sources, their lists, and what the user picked in their tabs.
+  @Published var work = WorkItemsState()
+  /// Counts moves in the work item lists. Each one scrolls to the current item.
+  @Published var itemJumps = 0
   /// The issues whose Start is on its way to sbd.
   @Published var startingIssues: Set<String> = []
   /// sbd's refusal of the last Start, by issue id. The issue's pane shows it.
@@ -555,6 +559,8 @@ final class BoardModel: ObservableObject {
   /// Issue reads and Starts, which wait on GitHub, gh, or git. They run here so the session list and other
   /// actions do not wait behind them.
   let issueWork = DispatchQueue(label: "switchboard.issues", attributes: .concurrent)
+  /// Work item reads, actions, and Starts, which wait on a source's tracker or on git.
+  let itemWork = DispatchQueue(label: "switchboard.items", attributes: .concurrent)
   /// Self-driving list reads and Runs, which wait on PostHog. A Run can take about 70 s, so they run apart from
   /// `worker` and from each other.
   let selfDrivingWork = DispatchQueue(label: "switchboard.selfdriving", attributes: .concurrent)
@@ -905,7 +911,7 @@ final class BoardModel: ObservableObject {
     case .issues: issueCount
     case .loops: loopAttentionCount(now: now)
     case .selfDriving: shownReports.count
-    case .source: 0
+    case .source(let id): itemSource(id)?.count ?? 0
     }
   }
 
@@ -918,11 +924,11 @@ final class BoardModel: ObservableObject {
   }
 
   /// The tabs that the view picker and the View menu offer, in picker order. Self-driving shows only while
-  /// sbd's last `selfdriving` answer shows it.
+  /// sbd's last `selfdriving` answer shows it. The sources come last, so the built-in views keep their number keys.
   var tabs: [TabDescriptor] {
     let showsSelfDriving = selfDrivingList?.shown == true
     return TabDescriptor.withShortcuts(
-      MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }.map { TabDescriptor($0) })
+      MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }.map { TabDescriptor($0) } + sourceTabs)
   }
 
   /// The tab of `view`. A view that the picker doesn't offer gets a tab without a shortcut.
@@ -974,6 +980,7 @@ final class BoardModel: ObservableObject {
     let readPollHealth = Self.due(&pollHealthRead, every: 10)
     let readNotices = readFollowups || !removalNotices.isEmpty || allSessions.contains(where: \.isBeingRemoved)
     let readRemoved = takeRemovedRead()
+    let page = readFollowups ? shownItems : nil
     poller.async {
       let (result, more) = Self.read(
         sessions: client.sessions,
@@ -985,6 +992,12 @@ final class BoardModel: ObservableObject {
       let proposals = readFollowups ? try? client.call("plan-proposals", as: [PlanProposal].self) : nil
       let issues = readFollowups ? try? client.call("issues", as: IssueList.self) : nil
       let selfDriving = readFollowups ? try? client.call("selfdriving", as: SelfDrivingList.self) : nil
+      let itemSources = readFollowups ? try? client.call("items-sources", as: [SourceDescriptor].self) : nil
+      let itemRead = page.map { page in
+        Result {
+          try client.call("items", ["source": .string(page.source), "view": .string(page.view)], as: WorkItemList.self)
+        }
+      }
       let usage = readUsage ? try? client.usage() : nil
       let pollHealth = readPollHealth ? try? client.call("poll-health", as: PollHealth.self) : nil
       let removed = readRemoved ? try? client.call("removed-ls", as: [RemovedSession].self) : nil
@@ -997,6 +1010,8 @@ final class BoardModel: ObservableObject {
         if let proposals, self.planProposals != proposals { self.planProposals = proposals }
         if let issues, self.issueList != issues { self.issueList = issues }
         if let selfDriving { self.apply(selfDrivingList: selfDriving) }
+        if let itemSources { self.apply(itemSources: itemSources) }
+        if let page, let itemRead { self.apply(itemRead: itemRead, for: page) }
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
         if let notices, self.removalNotices != notices { self.removalNotices = notices }
@@ -1088,6 +1103,7 @@ final class BoardModel: ObservableObject {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
       }
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
+      forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }
