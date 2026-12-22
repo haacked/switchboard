@@ -25,6 +25,12 @@ extension Attention {
     return out
   }
 
+  /// Whether a shown verdict is the turn's ask in place of a rule that the user acknowledged, also while a clarifying
+  /// turn holds that ask.
+  public static func askInPlace(_ shown: Verdict, _ facts: SessionFacts) -> Bool {
+    shown.replacesAcknowledged || (shown.savedAtAsk && facts.heldAsk?.verdict.shown != nil)
+  }
+
   /// The queued-turn layer of `shown`. The queued message will start the session's next turn, and that turn
   /// replaces an idle verdict, so such an Inbox verdict shows in Waiting until the turn starts. A verdict that
   /// outlasts a turn stays in the Inbox, such as an open card, an open question, or a decision list that waits

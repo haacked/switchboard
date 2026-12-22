@@ -58,7 +58,7 @@ extension Service {
   func acknowledge(_ id: String, _ verdict: Verdict, ruleOnly: Bool = false) throws {
     let e = entries[id]!
     let shown = shown(id, verdict, now: nowMs())
-    guard !shown.acknowledged, !(ruleOnly && shown.replacesAcknowledged) else { return }
+    guard !shown.acknowledged, !(ruleOnly && Attention.askInPlace(shown, e.facts)) else { return }
     if verdict.loginFailed {
       throw APIError(
         "\(e.session.name) stays in Needs you until its Claude login works again. Run /login in it, send it a message, or mark it done"
@@ -67,7 +67,10 @@ extension Service {
     guard AttentionState.inbox.contains(verdict.state) else {
       throw APIError("\(e.session.name) isn't in the Inbox: \(verdict.reason)")
     }
-    record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts, shown: ruleOnly ? nil : shown)))
+    if shown.snoozed {
+      throw APIError("\(e.session.name) isn't in the Inbox while it is snoozed. Unsnooze it to acknowledge its item")
+    }
+    record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts, shown: shown, ruleOnly: ruleOnly)))
   }
 
   /// The request that a message sent with `ref` makes, or nil when `ref`

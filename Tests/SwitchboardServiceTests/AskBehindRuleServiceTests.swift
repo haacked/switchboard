@@ -65,6 +65,13 @@ extension Service {
 
   fileprivate var ack: Request { Request(op: "ack", args: ["session": "s1"]) }
 
+  fileprivate func snooze() {
+    let until = Double(nowMs() + 3_600_000)
+    queue.sync {
+      entries["s1"]!.facts.apply(Event(session: "s1", t: nowMs(), kind: "snooze", data: ["until": .number(until)]))
+    }
+  }
+
   fileprivate func acks() throws -> Int {
     try queue.sync { try store.events(session: "s1", kinds: ["ack"]) }.count
   }
@@ -170,16 +177,59 @@ extension Service {
     try withService { service, _ in
       try service.addDecisionsBehind(.merge)
       try service.send(service.ack)
-      let until = Double(nowMs() + 3_600_000)
-      service.queue.sync {
-        service.entries["s1"]!.facts.apply(
-          Event(session: "s1", t: nowMs(), kind: "snooze", data: ["until": .number(until)]))
-      }
+      service.snooze()
 
       let verdict = service.queue.sync { service.verdictAtAsk("s1", now: nowMs()) }
 
       let facts = try #require(service.queue.sync { service.entries["s1"]?.facts })
       #expect(Triage.item(facts, verdict, kind: .work)?.decisions.map(\.number) == [1, 2])
+    }
+  }
+
+  /// A snoozed session shows no item, so an `ack` could only cover an item that the user hasn't seen.
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func sbdRefusesToAcknowledgeASnoozedSession(_ rule: DismissedRule, _ dismissal: Bool) throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(rule)
+      service.snooze()
+
+      let response = service.handleOnLargeStack(dismissal ? rule.dismissal : service.ack)
+
+      #expect(response.error?.contains("while it is snoozed") == true, "\(response.error ?? "no error")")
+      #expect(try service.acks() == 0)
+    }
+  }
+
+  /// An `ack` from before the snooze stands, so a second one changes nothing.
+  @Test func anAckOfAnAcknowledgedSnoozedSessionRecordsNothing() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.merge)
+      try service.send(service.ack)
+      try service.send(service.ack)
+      service.snooze()
+
+      try service.send(service.ack)
+
+      #expect(try service.acks() == 2)
+    }
+  }
+
+  /// Records what `decision-ask` and the start of its clarifying turn record.
+  private func startClarifying(_ service: Service) throws {
+    let list = try #require(service.queue.sync { service.summary("s1") }.shownDecisions)
+    let verdict = service.queue.sync { service.verdictAtAsk("s1", now: nowMs()) }
+    let facts = try #require(service.queue.sync { service.entries["s1"]?.facts })
+    let item = try #require(Triage.item(facts, verdict, kind: .work))
+    let message = "About decision 1: Why?"
+    let ask = DecisionAsk(
+      ref: list.ref, number: 1, askId: "q1", text: "Why?", message: message,
+      verdict: service.queue.sync { service.savedVerdict("s1", verdict, now: nowMs()) }, item: item)
+
+    try service.queue.sync {
+      try service.recordStored(
+        "s1", "decisions_opened", ["decisions": try JSON(encoding: list.decisions), "ref": .string(list.ref)])
+      try service.recordStored("s1", "decision_asked", try JSON(encoding: ask))
+      try service.recordStored("s1", "UserPromptSubmit", ["prompt": .string(message)])
     }
   }
 
@@ -190,21 +240,7 @@ extension Service {
     try withService { service, _ in
       try service.addDecisionsBehind(rule)
       try service.send(service.ack)
-      let list = try #require(service.queue.sync { service.summary("s1") }.shownDecisions)
-      let verdict = service.queue.sync { service.verdictAtAsk("s1", now: nowMs()) }
-      let facts = try #require(service.queue.sync { service.entries["s1"]?.facts })
-      let item = try #require(Triage.item(facts, verdict, kind: .work))
-      let message = "About decision 1: Why?"
-      let ask = DecisionAsk(
-        ref: list.ref, number: 1, askId: "q1", text: "Why?", message: message,
-        verdict: service.queue.sync { service.savedVerdict("s1", verdict, now: nowMs()) }, item: item)
-
-      try service.queue.sync {
-        try service.recordStored(
-          "s1", "decisions_opened", ["decisions": try JSON(encoding: list.decisions), "ref": .string(list.ref)])
-        try service.recordStored("s1", "decision_asked", try JSON(encoding: ask))
-        try service.recordStored("s1", "UserPromptSubmit", ["prompt": .string(message)])
-      }
+      try startClarifying(service)
 
       let s = service.queue.sync { service.summary("s1") }
       #expect(s.state == .needsYou, "\(s.state): \(s.reason)")
@@ -213,6 +249,39 @@ extension Service {
       #expect(s.triage?.title == "Pick a cache and its size")
       #expect(s.triage?.decisions.map(\.number) == [1, 2])
       #expect(s.triage?.options.contains { $0.action == .merge } != true)
+    }
+  }
+
+  @Test(arguments: DismissedRule.allCases)
+  func aDismissalDuringTheClarifyingTurnLeavesTheDecisions(_ rule: DismissedRule) throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(rule)
+      try service.send(rule.dismissal)
+      try startClarifying(service)
+
+      // sbd refuses the review card's request, because no review rule leads during the hold.
+      #expect(service.handleOnLargeStack(rule.dismissal).ok == (rule == .merge))
+
+      try expectTheDecisions(service)
+      #expect(try service.acks() == 1)
+    }
+  }
+
+  /// An `ack` after the last hook must not stand for the time of a reply that only the transcript has.
+  @Test func aReconcileRecordsTheTranscriptsOwnTime() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.merge)
+      try service.send(service.ack)
+      let written = nowMs() - 30_000
+
+      service.queue.sync {
+        service.applyTail(TranscriptTail(lastReply: "Want me to push?", lastActivity: written), to: "s1", offset: 0)
+      }
+
+      let facts = try #require(service.queue.sync { service.entries["s1"]?.facts })
+      #expect(facts.lastReply == "Want me to push?")
+      #expect(facts.lastActivityBesidesAck == written)
+      #expect(facts.lastActivity > written)
     }
   }
 }

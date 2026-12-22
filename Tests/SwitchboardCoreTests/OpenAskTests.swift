@@ -724,6 +724,63 @@ extension OpenAskTests {
       #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
     }
 
+    /// A reconcile can read an offer from before the `ack` whose hooks sbd missed. `lastActivity` is then the ack's.
+    @Test(arguments: [(old - hourMs / 2, true), (Int64(3), false)])
+    func aReconciledOfferCountsFromItsOwnTime(_ written: Int64, _ sends: Bool) throws {
+      var f = facts(try OpenAskShape.question.events())
+      try acknowledge(&f, at: Self.old)
+
+      f.apply(
+        event(
+          "reconciled", Self.old + 1,
+          [
+            "lastReply": .string(offerAsk), "lastActivity": .number(Double(Self.old)),
+            "transcriptActivity": .number(Double(written)),
+          ]))
+
+      let now = Self.old + hourMs
+      var input = AutoContinueInput(
+        session: session(), facts: f, verdict: Attention.replyVerdict(offerAsk), now: now)
+      input.live = 1
+      #expect((AutoContinue.blocker(input) == nil) == sends)
+    }
+
+    /// What the session writes after the user acknowledged its item.
+    enum LaterCard: String, CaseIterable, Sendable { case none, asks, asksNothing }
+
+    /// Two cards can have the same verdict behind them, so only the card's id tells them apart.
+    @Test(arguments: [true, false], LaterCard.allCases)
+    func aCardAfterTheAckNeedsItsOwnAck(_ cardAtTheAck: Bool, _ later: LaterCard) throws {
+      var f = facts(launched + [event("UserPromptSubmit", 1, ["prompt": "go"]), stop(1, 3, "Done.")])
+      if cardAtTheAck { f.apply(try summaryEvent(8, 4, sessionCard)) }
+      try acknowledge(&f, at: 10)
+      try #require(shownVerdict(f, at: 11).acknowledged)
+
+      switch later {
+      case .none: break
+      case .asks: f.apply(try cardAfterTheTurn(at: 20))
+      case .asksNothing:
+        f.apply(try cardAfterTheTurn(TriageSummary(title: "It is done", kind: .info, summary: "Done."), at: 20))
+      }
+
+      #expect(shownVerdict(f, at: 21).acknowledged == (later != .asks))
+      guard later == .asks else { return }
+      try acknowledge(&f, at: 30)
+      #expect(shownVerdict(f, at: 31).acknowledged)
+    }
+
+    /// A snoozed session shows no item, so an `ack` then covers no ask that arrived during the snooze.
+    @Test(arguments: [OpenAskShape.card, .cardWithDecisions, .summary, .summaryWithDecisions])
+    func anAckWhileSnoozedLeavesTheUnseenAsk(_ shape: OpenAskShape) throws {
+      let end = 3 * Attention.staleAfterMs
+      var f = facts(try shape.events() + [event("snooze", 5, ["until": .number(Double(end))])])
+      try #require(shownVerdict(f, at: 10).snoozed)
+
+      try acknowledge(&f, at: 10)
+
+      #expect(shownVerdict(f, at: end + 1).state == .needsYou)
+    }
+
     /// The Stale rule counts an `ack` as activity, so the acknowledged offer keeps its state for 2 more days.
     @Test func anAckOfAnOldOfferStillHoldsOffStale() throws {
       var f = facts(try OpenAskShape.offer.events())

@@ -558,8 +558,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         userPromptSinceReply = nil
       }
       if let activity = d["lastActivity"]?.int {
-        // sbd records the later of the transcript's time and `lastActivity`, which can be an `ack`.
-        if Int64(activity) > lastActivity { lastActivityBesidesAck = Int64(activity) }
+        // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an
+        // older sbd recorded has only that time.
+        let written = d["transcriptActivity"]?.int ?? (Int64(activity) > lastActivity ? activity : 0)
+        lastActivityBesidesAck = max(lastActivityBesidesAck, Int64(written))
         lastActivity = Int64(activity)
       }
     case "SubagentStart":

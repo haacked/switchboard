@@ -293,6 +293,7 @@ extension Service {
       [
         "lastReply": (tail.lastReply ?? e.facts.lastReply).map(JSON.string) ?? .null,
         "lastActivity": .number(Double(max(before, activity))),
+        "transcriptActivity": .number(Double(activity)),
       ])
   }
 

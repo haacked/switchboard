@@ -47,14 +47,21 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
 
   /// The acknowledgment of `evaluate`'s verdict for a session with these facts. `shown` is the verdict that the user
   /// saw, when it can differ. It covers the `summaryAsk` only when the user saw the ask's own item, now or at the last
-  /// acknowledgment.
-  public init(_ verdict: Verdict, _ facts: SessionFacts, shown: Verdict? = nil) {
+  /// acknowledgment. A snoozed session shows no item. With `ruleOnly` it adds no `summaryAsk`.
+  public init(_ verdict: Verdict, _ facts: SessionFacts, shown: Verdict? = nil, ruleOnly: Bool = false) {
+    let seen = shown ?? verdict
+    let sawAsk = !ruleOnly && seen.source == .reply && AttentionState.inbox.contains(seen.state)
     self.init(
       state: verdict.state, reason: verdict.reason, head: facts.pr?.headSha, kinds: Self.shownKinds(verdict, facts))
-    ask = (shown ?? verdict).source == .reply ? facts.summaryAsk : facts.acknowledgedAsk
-    if let ref = Triage.sessionSummaryRef(facts, verdict), Triage.item(facts, verdict, kind: .work)?.ref == ref {
-      card = facts.sessionSummaryId
-    }
+    ask = sawAsk ? facts.summaryAsk : facts.acknowledgedAsk
+    card = Self.shownCard(seen, facts)
+  }
+
+  /// The `SessionFacts.sessionSummaryId` of the session's card when the verdict's item is that card.
+  static func shownCard(_ verdict: Verdict, _ facts: SessionFacts) -> Int64? {
+    guard let ref = Triage.sessionSummaryRef(facts, verdict), Triage.item(facts, verdict, kind: .work)?.ref == ref
+    else { return nil }
+    return facts.sessionSummaryId
   }
 
   /// The kinds of the holds that the verdict's item shows. A rule that leads the verdict can show beside the reply's
@@ -72,7 +79,13 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   ///
   /// The reply's verdict shows the turn's `summaryAsk`. An acknowledgment of that ask covers it at the same head,
   /// whatever rule led the item when the user acknowledged.
+  ///
+  /// Two cards of the session can have the same verdict behind them, so a card that offers choices needs its own
+  /// acknowledgment.
   public func covers(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
+    if facts.sessionSummary?.value.asks == true, let shown = Self.shownCard(verdict, facts), shown != card {
+      return false
+    }
     if verdict.source == .reply, let ask, ask == facts.summaryAsk { return head == facts.pr?.headSha }
     guard let kinds, let now = Self.shownKinds(verdict, facts) else { return coversReason(verdict, facts) }
     return state == verdict.state && head == facts.pr?.headSha && now.allSatisfy(kinds.contains)
