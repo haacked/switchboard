@@ -162,7 +162,7 @@ final class BoardModel: ObservableObject {
   @Published var answeringRemovals: Set<String> = []
   var showingDoneRemoval: Bool { doneRemoval != nil }
   /// The quick-ask panel's state, or nil while it is closed.
-  @Published var quickAsk: QuickAskState?
+  @Published var quickAsk: AskState?
   /// The New Loop… or Edit… sheet's opening, or nil while it is closed. A save closes it once sbd accepts the loop.
   @Published var loopEditor: LoopEditorRequest? {
     didSet {
@@ -539,10 +539,7 @@ final class BoardModel: ObservableObject {
   lazy var ask: @Sendable (String, CallCancel) throws -> JSON = { [client = self.client] question, cancel in
     try client.call("quick-ask", ["question": .string(question)], timeout: QuickAsk.clientTimeout, cancel: cancel)
   }
-  /// Quick asks run apart from `worker`, because one can take a minute and `worker` runs one action at a time.
-  let quickAskWork = DispatchQueue(label: "switchboard.quick-ask")
-  /// Cancels the running quick ask. Only the ask that holds this token may show its result.
-  var quickAskCancel: CallCancel?
+  let quickAskRunner = AskRunner(label: "switchboard.quick-ask")
   /// Polls run apart from actions, because an action such as `open` or `new`
   /// can take seconds.
   private let poller = DispatchQueue(label: "switchboard.poll")

@@ -174,8 +174,9 @@ enum SourceAudit {
     #expect(
       drawers
         == [
-          "CardView.swift", "DecisionCard.swift", "DecisionThread.swift", "DraftView.swift", "IssuesView.swift",
-          "Notes.swift", "QuickAskView.swift", "SelfDrivingView.swift",
+          "AskPanel.swift", "CardView.swift", "DecisionCard.swift", "DecisionThread.swift", "DraftView.swift",
+          "IssuesView.swift",
+          "Notes.swift", "SelfDrivingView.swift",
         ].map { SourceAudit.app + $0 })
   }
 
