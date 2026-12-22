@@ -3,6 +3,10 @@ import PackageDescription
 
 let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 
+// Each part of CI's swift-test job builds only the test targets it runs. bin/lib/swift-testing.sh sets the
+// variable for a part.
+let testTargets = Context.environment["SB_TEST_TARGETS"] ?? ""
+
 let package = Package(
   name: "Switchboard",
   platforms: [.macOS(.v14)],
@@ -41,3 +45,10 @@ let package = Package(
       exclude: ["Fixtures"], swiftSettings: swift5),
   ]
 )
+
+switch testTargets {
+case "": break
+case "integration": package.targets.removeAll { $0.type == .test && $0.name != "IntegrationTests" }
+case "units": package.targets.removeAll { $0.name == "IntegrationTests" }
+default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '\(testTargets)'")
+}

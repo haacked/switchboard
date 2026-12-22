@@ -41,7 +41,7 @@ private let measure = "IntegrationTests.MeasureTests/m()"
 
 @Suite(.blocking(timeLimit: .seconds(60))) struct ShardPlanTests {
   /// With weights 100 to 30 and four shards in parts 1 and 2, each shard ends
-  /// with 130. Part 3 runs the other targets and MeasureTests.
+  /// with 130. Part 2 then runs MeasureTests, and part 3 runs the other targets.
   @Test func threePartsSplitTheSuitesByWeightAcrossTheShardsOfTheFirstTwo() throws {
     let suites = ["FxATests", "FxBTests", "FxCTests", "FxDTests", "FxETests", "FxFTests", "FxGTests", "FxHTests"]
     let weights = Array(zip([100, 90, 80, 70, 60, 50, 40, 30], suites.map { "IntegrationTests.\($0)" }))
@@ -56,8 +56,8 @@ private let measure = "IntegrationTests.MeasureTests/m()"
         PlanLine(part: 1, slot: 1, filter: filter("FxBTests", "FxGTests")),
         PlanLine(part: 2, slot: 0, filter: filter("FxCTests", "FxFTests")),
         PlanLine(part: 2, slot: 1, filter: filter("FxDTests", "FxETests")),
+        PlanLine(part: 2, slot: 3, filter: filter("MeasureTests")),
         PlanLine(part: 3, slot: 2, filter: "^(SwitchboardCoreTests\\.FxUnitTests)/"),
-        PlanLine(part: 3, slot: 3, filter: filter("MeasureTests")),
       ])
   }
 
@@ -81,8 +81,8 @@ private let measure = "IntegrationTests.MeasureTests/m()"
       lines(r) == [
         PlanLine(part: 1, slot: 0, filter: filter("FxATests")),
         PlanLine(part: 1, slot: 1, filter: filter("FxBTests", "FxCTests")),
+        PlanLine(part: 1, slot: 3, filter: filter("MeasureTests")),
         PlanLine(part: 2, slot: 2, filter: "^(SwitchboardCoreTests\\.FxU|SwitchboardServiceTests\\.FxS)/"),
-        PlanLine(part: 2, slot: 3, filter: filter("MeasureTests")),
       ])
   }
 
@@ -134,7 +134,33 @@ private let measure = "IntegrationTests.MeasureTests/m()"
     #expect(lines(r).first == PlanLine(part: 1, slot: 0, filter: filter("FxBTests")))
   }
 
-  @Test func aListWithoutMeasureTestsExitsOne() throws {
+  /// A CI part builds and lists only its own kind of test target. The parts
+  /// still run every test once, because each list gives the lines that the
+  /// whole list gives for its tests.
+  @Test func theListsOfThePartsGiveTheSameLinesAsTheWholeList() throws {
+    let integration = (1...7).map { "IntegrationTests.Fx\($0)Tests/a()" } + [measure]
+    let units = ["SwitchboardCoreTests.FxU/u()", "SwitchboardAppTests.FxA/a()"]
+    let weights = (1...7).map { ($0 * 10, "IntegrationTests.Fx\($0)Tests") }
+
+    let whole = try plan(["2", "3"], weights: weights, tests: integration + units)
+    let first = try plan(["2", "3"], weights: weights, tests: integration)
+    let last = try plan(["2", "3"], weights: weights, tests: units)
+
+    for r in [whole, first, last] { #expect(r.status == 0, "\(r.stderr)") }
+    #expect(lines(first).map(\.part) == [1, 1, 2, 2, 2])
+    #expect(lines(last).map(\.part) == [3])
+    #expect(lines(whole) == lines(first) + lines(last))
+  }
+
+  @Test func anEmptyListExitsOne() throws {
+    let r = try plan(["2", "2"], tests: [])
+
+    #expect(r.status == 1)
+    #expect(r.stdout == "")
+    #expect(r.stderr.contains("no tests"), "\(r.stderr)")
+  }
+
+  @Test func aListOfIntegrationSuitesWithoutMeasureTestsExitsOne() throws {
     let r = try plan(["2", "2"], tests: ["IntegrationTests.FxATests/a()"])
 
     #expect(r.status == 1)
