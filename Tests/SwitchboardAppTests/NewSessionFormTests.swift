@@ -260,7 +260,42 @@ import Testing
     AccountShape(label: "a Codex parent in a group on Claude", group: claudeWork, parent: .codex, refused: false),
     AccountShape(label: "the active account", refused: false),
     AccountShape(label: "Claude picked", picked: claudeWork, refused: false),
+    AccountShape(label: "a group on an unlisted Codex folder", group: "/Users/me/.codex-other", refused: true),
+    AccountShape(label: "a group on an unlisted .Codex-work", group: "/Users/me/.Codex-work", refused: true),
+    AccountShape(label: "an unlisted .Codex-work picked", picked: "/Users/me/.Codex-work", refused: true),
+    AccountShape(label: "a group on an unlisted .CODEX", group: "/Users/me/.CODEX", refused: true),
+    AccountShape(label: "a group on an unlisted .Codexwork", group: "/Users/me/.Codexwork", refused: false),
+    AccountShape(label: "a group on an unlisted Claude folder", group: "/Users/me/.Claude-other", refused: false),
   ]
+
+  /// A folder and the agent that the app gives it with `accounts` listed.
+  struct FolderAgent: Sendable, CustomTestStringConvertible {
+    var folder: String
+    var agent: Agent
+    var testDescription: String { folder }
+  }
+
+  /// sbd counts a folder that no list names as a Codex account when its name is a Codex folder name in any case
+  /// (`CodexAccount.whyCodex`), and the app has to agree, or the sheet offers a start that sbd refuses.
+  @Test(arguments: [
+    FolderAgent(folder: codexWork, agent: .codex),
+    FolderAgent(folder: claudeWork, agent: .claude),
+    FolderAgent(folder: "/Users/me/.codex", agent: .codex),
+    FolderAgent(folder: "/Users/me/.codex-other", agent: .codex),
+    FolderAgent(folder: "/Users/me/.Codex-work", agent: .codex),
+    FolderAgent(folder: "/Users/me/.CODEX", agent: .codex),
+    FolderAgent(folder: "/Users/me/.CODEX-Other/", agent: .codex),
+    FolderAgent(folder: "/Users/me/.codex-", agent: .claude),
+    FolderAgent(folder: "/Users/me/.Codex-", agent: .claude),
+    FolderAgent(folder: "/Users/me/.codexwork", agent: .claude),
+    FolderAgent(folder: "/Users/me/.Codexwork", agent: .claude),
+    FolderAgent(folder: "/Users/me/codex-work", agent: .claude),
+    FolderAgent(folder: "/Users/me/.claude-other", agent: .claude),
+    FolderAgent(folder: "/Users/me/.Claude-other", agent: .claude),
+  ])
+  func theAgentOfAFolderFollowsItsListingThenItsNameInAnyCase(_ row: FolderAgent) {
+    #expect(AccountInfo.agent(ofFolder: row.folder, in: Self.accounts) == row.agent)
+  }
 
   /// A session on the account of `agent` that starts the new session.
   static func parent(_ agent: Agent) -> SessionSummary {
