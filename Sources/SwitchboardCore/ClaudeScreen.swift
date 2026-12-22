@@ -223,27 +223,48 @@ public enum ClaudeScreen {
     return TrustDialog(folder: folder, repository: .named(repository))
   }
 
-  /// The repository that the lines below the trust dialog's folder name.
-  /// 2.1.351 draws a label, the repository's path on one row, and a sentence
-  /// that starts with "Saying yes". A short pane draws no blank row above the
-  /// label, and a narrow pane wraps it, so the label only has to end the
-  /// text above the path. A short pane can draw another label, such as "Trust
-  /// repo and home folder:". Every form comes between the link and the menu,
-  /// so Yes trusts only the folder when the link is right above the menu.
-  /// Any other text makes the repository `unnamed`. The rows come as the
-  /// capture holds them.
+  /// The repository that the lines below the trust dialog's folder name. When Yes trusts one, 2.1.351 draws a label, the
+  /// repository's path on one row, and a sentence between the closing sentence and the menu. A short pane can draw
+  /// another label, such as "Trust repo and home folder:". The folder's own settings choose some of the text above the
+  /// closing sentence, so only the text below the first one counts. That text must be exactly what this reads. Any other
+  /// text, or the word "repository" anywhere in a folder-only dialog, makes the repository `unnamed`. The rows come as
+  /// the capture holds them.
   private static func laterRepository(_ rows: ArraySlice<String>) -> TrustDialog.Repository {
-    let named = rows.indices.lazy.compactMap { row in
-      squeezed(rows[..<row].joined()).hasSuffix("Thisfolderispartoftherepositoryat:")
-        && rows[(row + 1)...].first?.drop { $0 == " " }.hasPrefix("Saying yes") == true ? path(rows[row]) : nil
+    let menu = "no,exityes,itrustthisfolder"
+    let footer = "entertoconfirm·esctocancel"
+    if belowClosing(rows) == menu + footer, !flattened(rows).contains("repository") { return .none }
+    let consent = flattened([
+      "Saying yes trusts that whole repository, including anything added there later, and its settings can run commands."
+    ])
+    let endings = ["", "anditsrepository"].map { consent + menu + $0 + footer }
+    for row in rows.indices where belowClosing(rows[..<row]) == "thisfolderispartoftherepositoryat:" {
+      if let path = path(rows[row]), endings.contains(flattened(rows[(row + 1)...])) { return .named(path) }
     }
-    if let path = named.first { return .named(path) }
-    let text = squeezed(rows.joined()).replacingOccurrences(of: "❯", with: "").lowercased()
-    let folderOnly = ["securityguide", "learnmore"].contains {
-      text.hasSuffix("\($0)no,exityes,itrustthisfolderentertoconfirm·esctocancel")
-    }
-    return folderOnly && !text.contains("repository") ? .none : .unnamed
+    return .unnamed
   }
+
+  /// The rows' text in lowercase, without white space, and without the highlight and the number of a menu item. Any
+  /// other row keeps them, so a row that holds only a number still counts as text.
+  private static func flattened(_ rows: ArraySlice<String>) -> String {
+    let mark = "^ *(❯ )?(\\d+\\. )?(?=No, exit|Yes, I trust)"
+    let texts = rows.map { $0.replacingOccurrences(of: mark, with: "", options: .regularExpression) }
+    return squeezed(texts.joined()).lowercased()
+  }
+
+  /// The flattened text below the first closing sentence, or nil when the rows hold none.
+  private static func belowClosing(_ rows: ArraySlice<String>) -> String? {
+    let text = flattened(rows)
+    return trustClosings.compactMap { text.range(of: flattened([$0])) }.min { $0.lowerBound < $1.lowerBound }
+      .map { String(text[$0.upperBound...]) }
+  }
+
+  /// The sentence and the link that end the text above the menu, or above the repository's label, in 2.1.322, 2.1.351,
+  /// and 2.1.355.
+  private static let trustClosings = [
+    "Claude Code'll be able to read, edit, and execute files here. Security guide",
+    "Files here can run code and change settings without asking. Security guide",
+    "Files here can run code without asking. Learn more",
+  ]
 
   /// Whether a menu item is a trust dialog's Yes that a card can name. The item doesn't show what Yes trusts, because
   /// a narrow pane shortens it. `shows` checks that. No card names the Yes that also trusts the home folder, so it is

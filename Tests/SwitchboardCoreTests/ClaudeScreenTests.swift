@@ -1567,8 +1567,51 @@ private func shortDialog(_ fixture: String, _ rows: [(String, [String])] = []) t
     #expect(!ClaudeScreen.shows(trustCard("/private/tmp/claude-501/h/p"), lines))
   }
 
+  /// The repository's path can end in the link's words, or hold the whole sentence that ends a folder-only dialog.
+  @Test(arguments: [
+    [" /Users/learnmore"], [" /Users/me/Learn more"], [" /Users/me/", " Learn more"], [" /w/Security guide"],
+    [" /w/asking. Security guide"], [" /w/Files here can run code and change settings without asking. Security guide"],
+    [" /w/", " Files here can run code without asking. Learn more"],
+    [" /w/Claude Code'll be able to read, edit, and execute files here. Security guide"],
+  ])
+  func aRepositoryPathThatReadsLikeTheLinkIsUnnamed(_ rows: [String]) throws {
+    let lines = try redrawnDialog("trust-351-home-compact", " /private/tmp/claude-501/h", rows)
+
+    #expect(ClaudeScreen.trustDialog(lines)?.repository == .unnamed)
+    #expect(!ClaudeScreen.shows(trustCard("/private/tmp/claude-501/h/p"), lines))
+  }
+
+  /// The folder's settings choose some of the text above the closing sentence, so a repository named there is not the
+  /// one that Yes trusts.
+  @Test(arguments: ["trust-351-worktree", "trust-351-plain", "trust-351-settings", "trust-351-home-compact"])
+  func aRepositoryNamedAboveTheClosingSentenceIsNotRead(_ fixture: String) throws {
+    let safety = " Claude Code'll be able to read, edit, and execute files here."
+    let label = [" This folder is part of the repository at:", " /w/other", " Saying yes trusts that whole repository"]
+    var lines = try dialog(fixture)
+    let read = try #require(ClaudeScreen.trustDialog(lines))
+    let row = try #require(
+      lines.firstIndex { $0.contains("Files here can run code") } ?? lines.firstIndex { $0.contains(safety) })
+    lines.insert(contentsOf: label, at: row)
+
+    let named = ClaudeScreen.trustDialog(lines)?.repository
+    #expect(named == (read.repository == .none ? .unnamed : read.repository))
+  }
+
+  /// `isTrustYes` and `isTrustNo` read a numbered item too.
+  @Test(arguments: ["trust-open", "trust-351-plain", "trust-355-plain"], [false, true])
+  func aNumberedMenuIsReadable(_ fixture: String, _ onYes: Bool) throws {
+    let screen = try #require((trustScreens + [olderTrustScreen]).first { $0.fixture == fixture })
+    let menu = onYes ? ("   1. No, exit", " ❯ 2. ") : (" ❯ 1. No, exit", "   2. ")
+    let lines = try redrawnDialog(
+      fixture, [(" ❯ No, exit", [menu.0]), ("   \(trustFolderLabel)", ["\(menu.1)\(trustFolderLabel)"])])
+
+    #expect(ClaudeScreen.trustDialog(lines) == screen.dialog)
+  }
+
   /// Any text between the link and the menu can name what Yes trusts.
-  @Test(arguments: ["trust-open", "trust-351-plain", "trust-355-plain"], [" Trust the whole re…", " Also /w/main"])
+  @Test(
+    arguments: ["trust-open", "trust-351-plain", "trust-355-plain"],
+    [" Trust the whole re…", " Also /w/main", " 3. ", " ❯ 7. ", " ❯ "])
   func unknownTextAboveTheMenuIsUnnamed(_ fixture: String, _ row: String) throws {
     let lines = try redrawnDialog(fixture, " ❯ No, exit", [row, " ❯ No, exit"])
 
