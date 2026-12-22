@@ -117,18 +117,8 @@ struct PostHogRESTClient {
       throw SelfDrivingError(
         code: .other, message: "PostHog's answer to \(path) isn't JSON: \(oneLine(body, max: 300))")
     }
-    return redacted(value)
-  }
-
-  /// The value without the key in any string. `PostHogHTTP` redacts the raw body, but a JSON escape can spell the key
-  /// in a way that only decoding shows.
-  private func redacted(_ value: JSON) -> JSON {
-    switch value {
-    case .string(let s): .string(PostHogMCP.redact(s, key: http.key))
-    case .array(let a): .array(a.map(redacted))
-    case .object(let o): .object(o.mapValues(redacted))
-    case .null, .bool, .number: value
-    }
+    // `PostHogHTTP` redacts only the raw body.
+    return value.redacting(http.key)
   }
 }
 

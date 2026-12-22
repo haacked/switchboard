@@ -83,6 +83,15 @@ public enum UnixSocket {
     }
   }
 
+  /// `LineReader.next(until:)` throws it when no whole line arrived in time.
+  public struct LineTimedOut: Error {}
+
+  /// `LineReader.next(until:)` throws it for a line over `maxLineBytes`.
+  public struct LineTooLong: Error, CustomStringConvertible {
+    let maxLineBytes: Int
+    public var description: String { "a line holds more than \(maxLineBytes) bytes" }
+  }
+
   /// Reads newline-terminated lines from a socket.
   public struct LineReader {
     let fd: Int32
@@ -99,8 +108,9 @@ public enum UnixSocket {
       self.maxLineBytes = maxLineBytes
     }
 
-    /// The next line, without its newline, or nil at the end of the stream.
-    public mutating func next() throws -> Data? {
+    /// The next line, without its newline, or nil at the end of the stream. With `end`, it stops waiting for the
+    /// line at that time.
+    public mutating func next(until end: Date? = nil) throws -> Data? {
       while true {
         if let i = buffer[(buffer.startIndex + scanned)...].firstIndex(of: UInt8(ascii: "\n")) {
           let line = Data(buffer[buffer.startIndex..<i])
@@ -109,7 +119,8 @@ public enum UnixSocket {
           return line
         }
         scanned = buffer.count
-        if let maxLineBytes, scanned > maxLineBytes { throw APIError("a line holds more than \(maxLineBytes) bytes") }
+        if let maxLineBytes, scanned > maxLineBytes { throw LineTooLong(maxLineBytes: maxLineBytes) }
+        if let end, !UnixSocket.waitReady(fd, POLLIN, until: end) { throw LineTimedOut() }
         let n = read(fd, &chunk, chunk.count)
         if n == 0 {
           guard !buffer.isEmpty else { return nil }
@@ -125,6 +136,17 @@ public enum UnixSocket {
         }
         buffer.append(contentsOf: chunk[0..<n])
       }
+    }
+  }
+
+  /// Waits until `fd` is ready for `events` or its other end closed, and returns false when `end` passes first.
+  public static func waitReady(_ fd: Int32, _ events: Int32, until end: Date) -> Bool {
+    while true {
+      let left = end.timeIntervalSinceNow
+      guard left > 0 else { return false }
+      var waiting = pollfd(fd: fd, events: Int16(events), revents: 0)
+      let n = poll(&waiting, 1, Int32(min(left * 1000 + 1, 60_000)))
+      if n > 0 || (n < 0 && errno != EINTR) { return true }
     }
   }
 

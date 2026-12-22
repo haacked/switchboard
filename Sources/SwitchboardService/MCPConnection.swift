@@ -1,0 +1,50 @@
+import Foundation
+import SwitchboardCore
+
+/// Carries the messages of one MCP session to a server and back. Every error it throws is an `MCPError`.
+protocol MCPTransport: AnyObject {
+  /// Sends the message once and returns the `result` of the answer whose id is `id`. A notification has no `id`, and
+  /// its result is null.
+  func send(_ message: JSON, id: Int?) throws -> JSON
+}
+
+/// One session with an MCP server: the handshake, then any number of requests. The transport's deadline covers all of
+/// them. It retries nothing, so it never sends a call twice.
+final class MCPConnection {
+  /// The most bytes that one answer may hold.
+  static let maxAnswerBytes = 2_000_000
+
+  private let transport: MCPTransport
+  private var nextId = 1
+
+  /// Sends `initialize` with `params`, then `notifications/initialized`.
+  init(over transport: MCPTransport, params: JSON = MCPClient.initializeParams) throws {
+    self.transport = transport
+    _ = try request("initialize", params)
+    _ = try transport.send(MCPClient.initialized, id: nil)
+  }
+
+  /// The server's tools, from every page of its list.
+  func listTools() throws -> [JSON] {
+    var tools: [JSON] = []
+    var params: JSON = [:]
+    while true {
+      let page = try request("tools/list", params)
+      tools += page["tools"]?.array ?? []
+      guard let cursor = page["nextCursor"]?.string else { return tools }
+      params = ["cursor": .string(cursor)]
+    }
+  }
+
+  /// Calls the tool and returns its result, which `MCPClient.answer(of:tool:)` reads. A result with `isError` throws.
+  func callTool(_ name: String, _ arguments: JSON) throws -> JSON {
+    let result = try request("tools/call", MCPClient.toolCall(name: name, arguments: arguments))
+    return try MCPClient.checked(result, tool: name)
+  }
+
+  private func request(_ method: String, _ params: JSON) throws -> JSON {
+    let id = nextId
+    nextId += 1
+    return try transport.send(MCPClient.request(id: id, method: method, params: params), id: id)
+  }
+}
