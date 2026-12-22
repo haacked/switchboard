@@ -28,7 +28,12 @@ private func held(_ id: String, source: String = fixtureId, session: String? = n
     holder: WorkItemHolder(name: "Ana", since: nil, isYou: false))
 }
 
-/// A source that counts the calls that reach it.
+private let openAndMine = [
+  SourceDescriptor.View(id: "open", title: "Open"), SourceDescriptor.View(id: "mine", title: "Mine"),
+]
+private let snooze = [SourceDescriptor.Action(id: "snooze", title: "Snooze", confirm: "Snooze this item?")]
+
+/// A source that counts the calls that reach it. A refresh replaces its views with `refreshed`, when it has them.
 private final class CountingSource: WorkItemSource {
   struct Calls: Equatable {
     var detail = 0
@@ -37,11 +42,25 @@ private final class CountingSource: WorkItemSource {
   }
 
   private let log = OSAllocatedUnfairLock(initialState: Calls())
+  private let shownViews: OSAllocatedUnfairLock<[SourceDescriptor.View]>
+  private let refreshed: [SourceDescriptor.View]?
+  private let actions: [SourceDescriptor.Action]
+  private let title: String
   private let items: [WorkItem]
+  private let error: String?
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
-  init(items: [WorkItem], answer: @escaping @Sendable (String) throws -> WorkItemDetail) {
+  init(
+    items: [WorkItem], title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
+    refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
+    error: String? = nil, answer: @escaping @Sendable (String) throws -> WorkItemDetail
+  ) {
     self.items = items
+    self.title = title
+    shownViews = OSAllocatedUnfairLock(initialState: views)
+    self.refreshed = refreshed
+    self.actions = actions
+    self.error = error
     self.answer = answer
   }
 
@@ -49,19 +68,17 @@ private final class CountingSource: WorkItemSource {
 
   var descriptor: SourceDescriptor {
     SourceDescriptor(
-      id: fixtureId, title: "Fixture", symbol: "tray", kind: .builtIn,
-      views: [SourceDescriptor.View(id: "open", title: "Open"), SourceDescriptor.View(id: "mine", title: "Mine")],
-      actions: [SourceDescriptor.Action(id: "snooze", title: "Snooze", confirm: "Snooze this item?")], state: .ready,
-      count: nil, runsCode: false)
+      id: fixtureId, title: title, symbol: "tray", kind: .builtIn, views: shownViews.withLock { $0 },
+      actions: actions, state: .ready, count: nil, runsCode: false)
   }
 
   func list(view: String) -> WorkItemList {
-    WorkItemList(source: fixtureId, view: view, items: items, polledAt: 5)
+    WorkItemList(source: fixtureId, view: view, items: items, polledAt: 5, error: error)
   }
 
-  func refresh(view: String, olderThan ms: Int64) -> WorkItemList {
+  func refresh(olderThan ms: Int64) {
     log.withLock { $0.refreshAges.append(ms) }
-    return list(view: view)
+    if let refreshed { shownViews.withLock { $0 = refreshed } }
   }
 
   func detail(id: String) throws -> WorkItemDetail {
@@ -298,6 +315,98 @@ private let writes: [(op: String, args: [String: JSON])] = [
     }
   }
 
+  /// Swift compares `K-1` and the Kelvin sign's `\u{212A}-1` as equal, so a source would answer one for the other.
+  /// sbd takes only an id in its composed form, and two of those are equal only when their scalars are.
+  @Test(
+    arguments: ["item", "items-start", "items-do"],
+    [
+      Named("a Kelvin sign", "\u{212A}-1"), Named("a combining accent", "e\u{301}-1"), Named("a NUL", "K\u{0}-1"),
+      Named("a leading space", " K-1"), Named("no id", ""),
+      Named("over 200 characters", String(repeating: "a", count: 201)),
+    ])
+  func anIdThatCanNotNameAnItemReachesNoSource(_ op: String, _ id: Named<String>) throws {
+    let source = CountingSource(items: [listed("K-1")]) { _ in held("K-1") }
+    try withItems(source) { service, source in
+      let answer = ask(service, op, ["source": "fixture", "id": .string(id.value), "action": "snooze"])
+
+      #expect(!answer.ok, "\(answer.result?.text ?? "")")
+      #expect(answer.error?.contains("name an item by its id") == true, "\(answer.error ?? "ok")")
+      #expect(source.calls == CountingSource.Calls())
+    }
+  }
+
+  @Test(arguments: ["item", "items-start", "items-do"], ["K-1", "\u{E9}-1", "--old", "日本語"])
+  func anIdInItsComposedFormReachesTheSource(_ op: String, _ id: String) throws {
+    try withItems(CountingSource(items: [listed(id)]) { held($0) }) { service, source in
+      let answer = ask(service, op, ["source": "fixture", "id": .string(id), "action": "snooze"])
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+      #expect(source.calls.detail + source.calls.perform == 1)
+    }
+  }
+
+  // MARK: The first prompt's size
+
+  /// The body is cut to 64,000 characters, and each can take 4 bytes in the prompt. A preset can name `{body}` any
+  /// number of times, and claude's arguments have a size limit. The control rows reach the checkout, which fails.
+  @Test(arguments: [
+    (1, "<", false), (2, "<", false), (3, "<", true), (5, "<", true), (5, "a", false), (9, "a", true),
+    (9, "\u{1F600}", true), (0, "<", false),
+  ])
+  func aStartWhoseFirstPromptIsTooLongIsRefusedBeforeTheCheckout(_ copies: Int, _ character: String, _ refused: Bool)
+    throws
+  {
+    let body = String(repeating: character, count: 70_000)
+    let source = CountingSource(items: [listed("SEC-12")]) { WorkItemDetail(item: listed($0), body: body) }
+    let preset: JSON = ["name": "many", "prompt": .string(String(repeating: "{body}", count: copies) + " end")]
+    try withItems(source, config: ["issues": ["presets": [preset]]]) { service, source in
+      let answer = ask(
+        service, "items-start", ["source": "fixture", "id": "SEC-12", "preset": "many", "path": "/nonexistent/repo"])
+
+      #expect(!answer.ok, "\(answer.result?.text ?? "")")
+      #expect(answer.error?.contains("first prompt") == refused, "\(answer.error ?? "ok")")
+      #expect(source.calls.detail == 1)
+      #expect(sessionIds(service).isEmpty)
+    }
+  }
+
+  // MARK: What a failed start left
+
+  /// The start's error names what stops another start. It says to remove only the session, because someone else can
+  /// have made the branch or the folder.
+  @Test(arguments: StartLeftover.allCases)
+  func theErrorOfAFailedStartNamesWhatItLeft(_ left: StartLeftover) throws {
+    let sessions = left == .session ? [worker("wkey7", item: "SEC-12")] : []
+    let root = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    try withItems(sessions: sessions, config: ["worktreeRoot": .string("\(root)/worktrees")]) { service, _ in
+      let repo = "\(root)/ledger"
+      let branch = "robin/fixture-sec-12-rotate-the-key"
+      try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+      for args in [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "first"]] {
+        let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+        try #require(try runCommand("/usr/bin/git", ["-C", repo] + identity + args).status == 0)
+      }
+      if left == .branch || left == .worktree {
+        try #require(try runCommand("/usr/bin/git", ["-C", repo, "branch", branch]).status == 0)
+      }
+      let folder = try service.worktreeLocation(repo, branch, at: service.mac).dir
+      if left == .worktree || left == .folder {
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+      }
+
+      let error =
+        "\(service.itemStartFailure(APIError("boom"), id: "SEC-12", of: "fixture", repo: repo, branch: branch))"
+
+      #expect(error.contains("boom"), "\(error)")
+      #expect(error.contains("wkey7") == (left == .session), "\(error)")
+      #expect(error.contains("the branch \(branch)") == (left == .branch || left == .worktree), "\(error)")
+      #expect(error.contains("the folder \(folder)") == (left == .worktree || left == .folder), "\(error)")
+      #expect(error.contains("Remove the session") == (left == .session), "\(error)")
+      if left == .nothing { #expect(error == "boom") }
+    }
+  }
+
   // MARK: One session per item
 
   @Test(arguments: [nil, "mini"] as [String?])
@@ -401,6 +510,11 @@ private let writes: [(op: String, args: [String: JSON])] = [
       #expect(sessionIds(service).isEmpty)
     }
   }
+}
+
+/// What a start that failed after its checks can leave behind.
+enum StartLeftover: CaseIterable, Sendable {
+  case nothing, session, branch, worktree, folder
 }
 
 // MARK: - Reads
@@ -516,7 +630,99 @@ private let writes: [(op: String, args: [String: JSON])] = [
       let answer = ask(service, op, ["source": "fixture", "view": "nope"])
 
       #expect(answer.error?.contains("nope") == true, "\(answer.error ?? "ok")")
-      #expect(source.calls.refreshAges.isEmpty)
+      // A refresh reads first, because the read decides which views the source has.
+      #expect(source.calls.refreshAges == (op == "items-refresh" ? [0] : []))
+    }
+  }
+
+  /// The refresh replaces the one view `open` with `mine`. The answer is for the views of the new read.
+  @Test(arguments: [(nil, "mine"), ("mine", "mine"), ("open", nil)] as [(String?, String?)])
+  func aRefreshAnswersAViewOfTheNewRead(_ asked: String?, _ answered: String?) throws {
+    let source = CountingSource(
+      items: [listed("T-1")], views: [.init(id: "open", title: "Open")], refreshed: [.init(id: "mine", title: "Mine")]
+    ) { held($0) }
+    try withItems(source) { service, _ throws in
+      var args: [String: JSON] = ["source": "fixture"]
+      args["view"] = asked.map(JSON.string)
+
+      let answer = ask(service, "items-refresh", args)
+
+      if let answered {
+        let shown = try list(answer)
+        #expect(shown.view == answered)
+        #expect(shown.items.map(\.id) == ["T-1"])
+      } else {
+        #expect(answer.error?.contains("no view open") == true, "\(answer.error ?? "ok")")
+      }
+    }
+  }
+
+  /// Without a refresh, the list is of the views that the source has now.
+  @Test(arguments: [(nil, "open"), ("open", "open"), ("mine", nil)] as [(String?, String?)])
+  func aListAnswersAViewThatTheSourceHas(_ asked: String?, _ answered: String?) throws {
+    let source = CountingSource(
+      items: [listed("T-1")], views: [.init(id: "open", title: "Open")], refreshed: [.init(id: "mine", title: "Mine")]
+    ) { held($0) }
+    try withItems(source) { service, _ throws in
+      var args: [String: JSON] = ["source": "fixture"]
+      args["view"] = asked.map(JSON.string)
+
+      let answer = ask(service, "items", args)
+
+      let shown = answer.result.flatMap { try? JSONCoding.convert($0, to: WorkItemList.self) }
+      #expect(shown?.view == answered, "\(answer.error ?? "ok")")
+    }
+  }
+
+  // MARK: What a descriptor returns
+
+  /// A view or an action whose id can't name it is one that no request can ask for, so sbd shows neither.
+  private static func odd() -> CountingSource {
+    CountingSource(
+      items: [listed("SEC-12")], title: "Fix\u{0}ture",
+      views: [.init(id: "x\u{0}y", title: "Hidden"), .init(id: "open", title: "O\u{1B}[31mpen")],
+      actions: [
+        .init(id: "sn\u{0}ooze", title: "Hidden"), .init(id: "snooze", title: "Snooze", confirm: "A\u{0}B"),
+      ]
+    ) { held($0) }
+  }
+
+  @Test(arguments: ["items", "items-refresh"])
+  func theErrorOfAListIsCleaned(_ op: String) throws {
+    let source = CountingSource(items: [], error: "HTTP 500:\n\u{1B}[31mbad\u{0}") { held($0) }
+    try withItems(source) { service, _ in
+      let answer = ask(service, op, ["source": "fixture"])
+
+      #expect(answer.result?["error"] == "HTTP 500: bad", "\(answer.error ?? "")")
+    }
+  }
+
+  @Test func theTextOfADescriptorIsCleaned() throws {
+    try withItems(Self.odd()) { service, _ in
+      let answer = ask(service, "items-sources", [:])
+
+      let source = try #require(answer.result?.array?.first, "\(answer.error ?? "")")
+      #expect(source["title"] == "Fixture")
+      #expect(source["views"] == [["id": "open", "title": "Open"]])
+      #expect(source["actions"] == [["id": "snooze", "title": "Snooze", "confirm": "AB"]])
+      #expect(answer.result?.text.contains("\\u0000") == false, "\(answer.result?.text ?? "")")
+    }
+  }
+
+  @Test(
+    arguments: [
+      ("items", "view", "open", true), ("items", "view", "x\u{0}y", false), ("items-refresh", "view", "open", true),
+      ("items-refresh", "view", "x\u{0}y", false), ("items-do", "action", "snooze", true),
+      ("items-do", "action", "sn\u{0}ooze", false),
+    ] as [(String, String, String, Bool)])
+  func aViewOrAnActionWithAnIdThatCanNotNameItIsNotTheSources(
+    _ op: String, _ key: String, _ value: String, _ answers: Bool
+  ) throws {
+    try withItems(Self.odd()) { service, source in
+      let answer = ask(service, op, ["source": "fixture", "id": "SEC-12", key: .string(value)])
+
+      #expect(answer.ok == answers, "\(answer.error ?? "ok")")
+      #expect(source.calls.perform == (op == "items-do" && answers ? 1 : 0))
     }
   }
 

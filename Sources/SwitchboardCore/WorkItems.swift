@@ -262,12 +262,17 @@ public enum WorkItems {
   static let maxId = 200
   static let maxTitle = 500
   static let maxText = 200
-  static let maxURL = 2_048
+  /// `Session.addLink` takes no longer URL, and a start adds the item's URL as a link.
+  static let maxURL = ExternalLink.urlLimit
   static let maxBody = 64_000
+  /// The bytes of the longest first prompt that a start takes. macOS gives a new process 1,048,576 bytes for its
+  /// arguments and its environment together.
+  public static let maxPrompt = 512 * 1024
 
   /// The item as sbd keeps it, or nil when its id can't name it. The id decides which session works on the item, so
   /// sbd never changes one. A `url` that isn't a plain https URL and a `repo` that `Issues.validRepo` refuses are
-  /// dropped. Text loses its control characters and is cut to a length. `session` is sbd's to set, so it is dropped.
+  /// dropped, and so is a `rank` that a JSON number can't hold exactly. Text loses its control characters and is cut
+  /// to a length. `session` is sbd's to set, so it is dropped.
   public static func cleaned(_ item: WorkItem) -> WorkItem? {
     guard validId(item.id) else { return nil }
     var item = item
@@ -277,6 +282,7 @@ public enum WorkItems {
     item.badges = item.badges.map { WorkItem.Badge(text: line($0.text), tone: $0.tone) }
     item.status = item.status.map { line($0) }
     item.section = item.section.map { line($0) }
+    item.rank = item.rank.flatMap { $0.magnitude < UInt(JSON.idLimit) ? $0 : nil }
     item.repo = item.repo.flatMap { Issues.validRepo($0) ? $0 : nil }
     item.createdAt = item.createdAt.map { line($0) }
     item.updatedAt = item.updatedAt.map { line($0) }
@@ -298,12 +304,31 @@ public enum WorkItems {
       })
   }
 
-  /// Whether the id has 1 to 200 characters, none of them a control character, a line break, or invisible, and no
-  /// space at either end.
+  /// The descriptor with its text cleaned as an item's text is, and without each view and action whose id `validId`
+  /// refuses. The descriptor's own id is sbd's, so it stays.
+  public static func cleaned(_ descriptor: SourceDescriptor) -> SourceDescriptor {
+    var d = descriptor
+    d.title = line(d.title)
+    d.symbol = line(d.symbol)
+    d.views = d.views.filter { validId($0.id) }.map { .init(id: $0.id, title: line($0.title)) }
+    d.actions = d.actions.filter { validId($0.id) }.map {
+      .init(id: $0.id, title: line($0.title), confirm: $0.confirm.map { line($0, max: maxTitle) })
+    }
+    if case .failed(let message) = d.state { d.state = .failed(cleanedError(message)) }
+    return d
+  }
+
+  /// A source's error on one line, which can quote its tracker's text.
+  public static func cleanedError(_ message: String) -> String { line(message, max: maxTitle) }
+
+  /// Whether the id has 1 to 200 characters, none of them a control character, a line break, or invisible, no space
+  /// at either end, and its composed form. Swift compares two strings as equal when their composed forms are, so
+  /// two valid ids are equal only when their scalars are.
   public static func validId(_ id: String) -> Bool {
     (1...maxId).contains(id.unicodeScalars.count)
       && id.trimmingCharacters(in: .whitespaces) == id
       && !id.unicodeScalars.contains { AlwaysAllow.misleading.contains($0.properties.generalCategory) }
+      && id.unicodeScalars.elementsEqual(id.precomposedStringWithCanonicalMapping.unicodeScalars)
   }
 
   private static func plainHTTPS(_ url: String) -> Bool {

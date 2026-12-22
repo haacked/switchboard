@@ -84,6 +84,22 @@ import Testing
     #expect(try b.list("fixture").items.map(\.id) == ["SEC-20"])
   }
 
+  /// The file's first view changes from `open` to `mine`. The refresh reads the file before it looks up the view, so its
+  /// answer is for the new views.
+  @Test func aRefreshAnswersTheViewsOfTheNewFile() throws {
+    let b = try ItemsBench()
+    let mine: JSON = [
+      "views": [["id": "mine", "title": "Mine"]], "items": [["id": "T-1", "title": "New", "views": ["mine"]]],
+    ]
+    try mine.text.write(toFile: b.file, atomically: true, encoding: .utf8)
+
+    let refreshed = try b.list("fixture", "--refresh")
+
+    #expect(refreshed.view == "mine")
+    #expect(refreshed.items.map(\.id) == ["T-1"])
+    #expect(try b.list("fixture").view == "mine")
+  }
+
   @Test func aFileThatTurnedBadKeepsTheOldListAndSetsTheError() throws {
     let b = try ItemsBench()
     let good = try b.list("fixture", "--view", "mine")

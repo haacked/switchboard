@@ -17,13 +17,14 @@ extension Service {
   func itemsRequest(_ op: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
     switch op {
     case "items-sources":
-      return try JSON(encoding: itemSources.values.map(\.descriptor).sorted { $0.id < $1.id })
+      return try JSON(encoding: itemSources.values.map(cleanDescriptor).sorted { $0.id < $1.id })
+    case "items-refresh":
+      // The read can change the source's views, so it comes before the request's view is looked up.
+      try itemSource(args).refresh(olderThan: Self.maxAgeMs(args))
+      fallthrough
     case "items":
       let (source, view) = try itemView(args)
       return try JSON(encoding: shown(source.list(view: view), to: origin))
-    case "items-refresh":
-      let (source, view) = try itemView(args)
-      return try JSON(encoding: shown(source.refresh(view: view, olderThan: Self.maxAgeMs(args)), to: origin))
     case "item":
       let (source, id) = try itemNamed(args)
       var detail = try itemDetail(id, of: source)
@@ -36,7 +37,7 @@ extension Service {
       try requireApp(args, caller: caller, Self.itemsAppOnly)
       let (source, id) = try itemNamed(args)
       let action = args["action"]?.string ?? ""
-      let descriptor = source.descriptor
+      let descriptor = cleanDescriptor(source)
       guard descriptor.actions.contains(where: { $0.id == action }) else {
         throw APIError("\(descriptor.id) has no action \(action)")
       }
@@ -54,6 +55,11 @@ extension Service {
 
   // MARK: Reads
 
+  /// The source's descriptor as sbd shows and checks it. A source passes on its tracker's text as it is.
+  private func cleanDescriptor(_ source: any WorkItemSource) -> SourceDescriptor {
+    WorkItems.cleaned(source.descriptor)
+  }
+
   private func itemSource(_ args: JSON) throws -> any WorkItemSource {
     let id = args["source"]?.string ?? ""
     guard let source = itemSources[id] else { throw APIError("no source \(id). sb items lists the sources") }
@@ -63,7 +69,7 @@ extension Service {
   /// The source and the view that the request names, or the source's first view when it names none.
   private func itemView(_ args: JSON) throws -> (any WorkItemSource, String) {
     let source = try itemSource(args)
-    let descriptor = source.descriptor
+    let descriptor = cleanDescriptor(source)
     let views = descriptor.views.map(\.id)
     guard let view = args["view"]?.string ?? views.first, views.contains(view) else {
       throw APIError(
@@ -72,9 +78,12 @@ extension Service {
     return (source, view)
   }
 
+  /// The source and the id that the request names. Every later comparison of the id relies on `validId`.
   private func itemNamed(_ args: JSON) throws -> (any WorkItemSource, String) {
     let source = try itemSource(args)
-    guard let id = args["id"]?.string, !id.isEmpty else { throw APIError("name an item by its id") }
+    guard let id = args["id"]?.string, WorkItems.validId(id) else {
+      throw APIError("name an item by its id, as its source lists it")
+    }
     return (source, id)
   }
 
@@ -97,6 +106,7 @@ extension Service {
     list.total = list.total ?? list.items.count
     list.truncated = list.truncated || list.items.count > WorkItems.maxItems
     list.items = list.items.prefix(WorkItems.maxItems).compactMap(WorkItems.cleaned)
+    list.error = list.error.map(WorkItems.cleanedError)
     for i in list.items.indices { list.items[i].session = sessions[list.items[i].id] }
     return list
   }
@@ -133,7 +143,7 @@ extension Service {
   }
 
   private func startItem(_ id: String, of source: any WorkItemSource, _ args: JSON) throws -> ItemStart {
-    let descriptor = source.descriptor
+    let descriptor = cleanDescriptor(source)
     let sourceId = descriptor.id
     let (group, preset) = try queue.sync {
       if let session = sessionWorking(onItem: id, of: sourceId) {
@@ -147,29 +157,56 @@ extension Service {
     try Self.requirePermissionChecks(config.claudeArgs)
     let detail = try itemDetail(id, of: source)
     if let holder = detail.holder { return ItemStart(heldBy: holder) }
-    let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
-    let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
-    waitAtGate("hold-items-session")
-    do {
-      let session = try newSession(
-        NewSession(
-          path: repo, branch: plan.branch, name: plan.name, worktree: true,
-          prompt: WorkItems.prompt(detail, preset: preset),
-          group: group, manualMode: true, item: detail.item.ref)
-      ) {
-        guard let url = detail.item.url else { return }
-        _ = try? $0.addLink(url: url, title: descriptor.title, by: .you, found: [], now: nowMs())
-      }
-      return ItemStart(started: session)
-    } catch {
-      // A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves the session.
-      if let left = queue.sync(execute: { sessionWorking(onItem: id, of: sourceId).map(mention) }) {
-        throw APIError(
-          "sbd made \(left) for the item, but couldn't start it: \(error). Remove the session and its branch to start the item again"
-        )
-      }
-      throw error
+    let prompt = WorkItems.prompt(detail, preset: preset)
+    guard prompt.utf8.count <= WorkItems.maxPrompt else {
+      throw APIError(
+        "the preset \(preset.name) gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(WorkItems.maxPrompt)"
+      )
     }
+    let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
+    // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
+    // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
+    return try itemSlots.hold(
+      "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
+    ) {
+      let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
+      waitAtGate("hold-items-session")
+      do {
+        let session = try newSession(
+          NewSession(
+            path: repo, branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
+            manualMode: true, item: detail.item.ref)
+        ) {
+          guard let url = detail.item.url else { return }
+          _ = try? $0.addLink(url: url, title: descriptor.title, by: .you, found: [], now: nowMs())
+        }
+        return ItemStart(started: session)
+      } catch {
+        throw itemStartFailure(error, id: id, of: sourceId, repo: repo, branch: plan.branch)
+      }
+    }
+  }
+
+  /// The error of a start that failed after `worktreeCheckout` found the branch and its worktree free, with what now
+  /// stops another start. A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves
+  /// the session. A failure between the worktree and the record, such as a project that moved to a Codex account,
+  /// leaves the branch and its worktree. Someone else can have made those two since the check, so the error doesn't
+  /// say to remove them.
+  func itemStartFailure(_ error: Error, id: String, of source: String, repo: String, branch: String) -> Error {
+    if let left = queue.sync(execute: { sessionWorking(onItem: id, of: source).map(mention) }) {
+      return APIError(
+        "sbd made \(left) for the item, but couldn't start it: \(error). Remove the session and its branch to start the item again"
+      )
+    }
+    var taken: [String] = []
+    if (try? branchExists(repo, branch, at: mac)) == true { taken.append("the branch \(branch) of \(repo)") }
+    if let folder = try? worktreeLocation(repo, branch, at: mac).dir, mac.machine.exists(folder) {
+      taken.append("the folder \(folder)")
+    }
+    guard !taken.isEmpty else { return error }
+    return APIError(
+      "\(error). sbd made no session, but \(taken.joined(separator: " and ")) now exists and stops another start of the item. Check what it holds before you remove it"
+    )
   }
 
   /// The claudeArgs of a launch of the session with `settings`. It throws when they turn off the permission checks of

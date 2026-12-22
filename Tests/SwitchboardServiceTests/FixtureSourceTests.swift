@@ -50,7 +50,8 @@ private struct Bench {
     let answer = OSAllocatedUnfairLock<WorkItemList?>(initialState: nil)
     let done = DispatchSemaphore(value: 0)
     Thread.detachNewThread {
-      let list = reader.refresh(view: view, olderThan: 0)
+      reader.refresh(olderThan: 0)
+      let list = reader.list(view: view)
       answer.withLock { $0 = list }
       done.signal()
     }
@@ -74,8 +75,9 @@ private func withBench(_ items: [JSON], _ body: (Bench) throws -> Void) throws {
 /// A file that the source can't take a list from.
 enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible {
   case missing, folder, fifo, unreadable, over2MB, empty, notJSON, notAnObject
-  case emptyId, repeatedId, longId, idWithNewline, idWithNUL, idWithEscape
+  case emptyId, repeatedId, longId, idWithNewline, idWithNUL, idWithEscape, idNotComposed, idsThatDifferOnlyInForm
   case noViews, repeatedView, repeatedAction, itemInAnUnknownView, itemInNoView
+  case viewIdWithNUL, emptyViewId, actionIdWithNUL, emptyActionId
 
   /// Puts the bad file at `path`, in place of any file there.
   func put(at path: String) throws {
@@ -101,7 +103,14 @@ enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible
     case .idWithNewline: try write(items(id: "SEC\n99"), path)
     case .idWithNUL: try write(items(id: "SEC\u{0}99"), path)
     case .idWithEscape: try write(items(id: "SEC\u{1B}[31m99"), path)
+    case .idNotComposed: try write(items(id: "\u{212A}-1"), path)
+    case .idsThatDifferOnlyInForm:
+      try write(fixture([["id": "K-1", "title": "Composed"], ["id": "\u{212A}-1", "title": "Kelvin"]]).text, path)
     case .noViews: try write(#"{"views": [], "items": []}"#, path)
+    case .viewIdWithNUL: try write(file(views: ["open", "x\u{0}y"], actions: ["snooze"]), path)
+    case .emptyViewId: try write(file(views: ["open", ""], actions: ["snooze"]), path)
+    case .actionIdWithNUL: try write(file(views: ["open"], actions: ["snooze", "x\u{0}y"]), path)
+    case .emptyActionId: try write(file(views: ["open"], actions: ["snooze", ""]), path)
     case .repeatedView:
       try write(#"{"views": [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}], "items": []}"#, path)
     case .repeatedAction:
@@ -115,6 +124,12 @@ enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible
   /// A good item beside the bad one, so a source that only dropped the bad item would answer a list.
   private func items(id: String) -> String {
     fixture([["id": "SEC-98", "title": "Good"], ["id": .string(id), "title": "Bad"]]).text
+  }
+
+  /// A file with a good item, and a view and an action for each id.
+  private func file(views: [String], actions: [String]) -> String {
+    let described = { (ids: [String]) in JSON.array(ids.map { ["id": .string($0), "title": "Title"] }) }
+    return JSON.object(["views": described(views), "actions": described(actions), "items": [sec13]]).text
   }
 
   private func write(_ text: String, _ path: String) throws {
@@ -209,16 +224,51 @@ enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible
     }
   }
 
-  /// `olderThan` is the age in ms that the last read may have.
-  @Test func aRefreshReadsTheFileOnlyWhenTheLastReadIsOlder() throws {
+  /// `olderThan` is the age in ms that the last read may have. The clock can go back, and the last read is then in
+  /// the future. Its age is unknown, so the refresh reads.
+  @Test(
+    arguments: [
+      (1_000, 60_000, false), (59_999, 60_000, false), (60_000, 60_000, true), (120_000, 60_000, true), (0, 0, true),
+      (1_000, 0, true), (-1, 0, true), (-300_000, 0, true), (-300_000, 60_000, true), (-1, Int64.max, true),
+    ] as [(Int64, Int64, Bool)])
+  func aRefreshReadsTheFileUnlessTheLastReadIsYounger(_ elapsed: Int64, _ olderThan: Int64, _ reads: Bool) throws {
     try withBench([sec13]) { b in
       try b.read()
       try b.replace(with: fixture([["id": "SEC-20", "title": "New"]]).text)
+      b.clock.advance(elapsed)
 
+      b.source.refresh(olderThan: olderThan)
+
+      #expect(b.source.list(view: "open").items.map(\.id) == [reads ? "SEC-20" : "SEC-13"])
+    }
+  }
+
+  /// A refresh can replace the views, and the descriptor and the lists then show the new ones.
+  @Test func aRefreshReplacesTheViews() throws {
+    try withBench([sec13]) { b in
+      try b.read()
+      let mine: JSON = ["views": [["id": "mine", "title": "Mine"]], "items": [["id": "T-1", "title": "New"]]]
+      try b.replace(with: mine.text)
       b.clock.advance(1_000)
-      #expect(b.source.refresh(view: "open", olderThan: 60_000).items.map(\.id) == ["SEC-13"])
-      b.clock.advance(120_000)
-      #expect(b.source.refresh(view: "open", olderThan: 60_000).items.map(\.id) == ["SEC-20"])
+
+      b.source.refresh(olderThan: 0)
+
+      #expect(b.source.descriptor.views.map(\.id) == ["mine"])
+      #expect(b.source.list(view: "mine").items.map(\.id) == ["T-1"])
+    }
+  }
+
+  /// `open` reads a path only up to a NUL, so the source would read the file before it.
+  @Test(arguments: ["\u{0}", "\u{0}.old", "\u{0}/items.json"])
+  func aPathWithANULOpensNoFile(_ tail: String) throws {
+    try withBench([sec13]) { b in
+      let source = FixtureSource(path: b.path + tail)
+
+      let error = try #require(source.list(view: "open").error)
+      #expect(error.contains("extensions.fixture") && error.contains("NUL"), "\(error)")
+      #expect(!error.contains(b.folder), "\(error)")
+      #expect(source.list(view: "open").items.isEmpty)
+      #expect(source.descriptor.state != .ready)
     }
   }
 
@@ -299,6 +349,28 @@ enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible
       try b.read()
 
       #expect(throws: (any Error).self) { try b.source.detail(id: id) }
+    }
+  }
+
+  /// One read of the file has to hold both the action and the item. sbd checks the action against the descriptor
+  /// first, and a refresh can come between that check and the action.
+  @Test(arguments: [
+    ("snooze", "SEC-13", false, true), ("delete", "SEC-13", false, false), ("snooze", "SEC-99", false, false),
+    ("", "SEC-13", false, false), ("snooze", "SEC-13", true, false), ("snooze", "SEC-20", true, false),
+  ])
+  func anActionRunsOnlyWhenTheLastReadHoldsItAndTheItem(
+    _ action: String, _ id: String, _ refreshedWithoutActions: Bool, _ runs: Bool
+  ) throws {
+    try withBench([sec13]) { b in
+      try b.read()
+      if refreshedWithoutActions {
+        try b.replace(with: JSON.object(["items": [sec13, ["id": "SEC-20", "title": "New"]]]).text)
+        let list = try b.read("all")
+        try #require(list.error == nil && list.items.count == 2, "\(list.error ?? "")")
+      }
+      let expected: JSON? = runs ? ["action": .string(action), "id": .string(id)] : nil
+
+      #expect((try? b.source.perform(action: action, id: id)) == expected)
     }
   }
 

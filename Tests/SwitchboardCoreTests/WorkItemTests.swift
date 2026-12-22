@@ -147,7 +147,8 @@ private func allStrings(_ value: JSON) -> [String] {
     Named("a DEL", "SEC-12\u{7F}"), Named("the one-byte CSI", "SEC\u{9B}12"),
     Named("a zero-width space", "SEC\u{200B}12"), Named("a right-to-left override", "SEC\u{202E}12"),
     Named("a line separator", "SEC\u{2028}12"), Named("a leading space", " SEC-12"),
-    Named("a trailing space", "SEC-12 "),
+    Named("a trailing space", "SEC-12 "), Named("a Kelvin sign, which composes to K", "\u{212A}-1"),
+    Named("a letter and a combining accent", "e\u{301}-1"),
   ])
   func anIdThatCanNotNameAnItemIsRefused(_ id: Named<String>) {
     let item = workItem(id: id.value)
@@ -157,9 +158,20 @@ private func allStrings(_ value: JSON) -> [String] {
   }
 
   /// The id is the tracker's own text, so cleaning never changes one that it keeps.
-  @Test(arguments: ["SEC-12", "123", "acme/ledger#7", "日本語", String(repeating: "a", count: 200)])
+  @Test(arguments: [
+    "SEC-12", "123", "acme/ledger#7", "日本語", "\u{E9}-1", "--old", String(repeating: "a", count: 200),
+  ])
   func anIdThatNamesAnItemStaysAsWritten(_ id: String) throws {
     #expect(try #require(WorkItems.cleaned(workItem(id: id))).id == id)
+  }
+
+  /// Swift compares strings by their composed forms, and the id decides which session works on an item. Two ids
+  /// that sbd keeps are therefore equal only when their scalars are.
+  @Test(arguments: [("K-1", "\u{212A}-1"), ("\u{E9}-1", "e\u{301}-1"), ("\u{C5}", "\u{212B}")])
+  func ofTwoSpellingsThatSwiftComparesAsEqualOnlyTheComposedOneIsAnId(_ composed: String, _ other: String) {
+    #expect(composed == other)
+    #expect(WorkItems.validId(composed))
+    #expect(!WorkItems.validId(other))
   }
 
   @Test(arguments: [
@@ -181,11 +193,78 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(try #require(WorkItems.cleaned(workItem(url: url))).url == url)
   }
 
-  @Test func aURLOver2048BytesIsDropped() throws {
-    let longest = "https://example.com/" + String(repeating: "a", count: 2_028)
+  /// A start adds the item's URL to its session's links, so the item keeps only a URL that `addLink` takes.
+  @Test(arguments: [
+    (20, true), (1_999, true), (2_000, true), (2_001, false), (2_048, false), (2_049, false),
+  ])
+  func aURLStaysOnlyWhenASessionTakesItAsALink(_ length: Int, _ stays: Bool) throws {
+    let url = "https://example.com/" + String(repeating: "a", count: length - 20)
+    var session = Session(id: "w1", name: "w1", cwd: "/srv/repo", claudeSessionId: "u-w1", created: 5)
 
-    #expect(try #require(WorkItems.cleaned(workItem(url: longest))).url == longest)
-    #expect(try #require(WorkItems.cleaned(workItem(url: longest + "a"))).url == nil)
+    let kept = try #require(WorkItems.cleaned(workItem(url: url))).url
+
+    #expect(kept == (stays ? url : nil))
+    if let kept {
+      _ = try session.addLink(url: kept, title: "Fixture", by: .you, found: [], now: 5)
+      #expect(session.addedLinks?.map(\.url) == [url])
+    }
+  }
+
+  /// sbd's JSON holds a number as a Double, so a rank beyond 2^53 would reach a client as another number, or as
+  /// one that no Int holds.
+  @Test(arguments: [
+    (0, true), (1, true), (-7, true), (9_007_199_254_740_991, true), (-9_007_199_254_740_991, true),
+    (9_007_199_254_740_992, false), (-9_007_199_254_740_992, false), (Int.max, false), (Int.min, false),
+  ])
+  func aRankStaysOnlyWhenJSONHoldsItExactly(_ rank: Int, _ stays: Bool) throws {
+    var item = workItem()
+    item.rank = rank
+
+    let cleaned = try #require(WorkItems.cleaned(item))
+
+    #expect(cleaned.rank == (stays ? rank : nil))
+    let list = WorkItemList(source: "fixture", view: "open", items: [cleaned])
+    #expect(try JSONCoding.convert(try JSON(encoding: list), to: WorkItemList.self) == list)
+  }
+
+  // MARK: Cleaning a descriptor
+
+  private static let rawDescriptor = SourceDescriptor(
+    id: "fixture", title: "Fix\u{0}ture", symbol: "tr\u{1B}[31may", kind: .extension,
+    views: [
+      .init(id: "x\u{0}y", title: "Hidden"), .init(id: "open", title: "O\u{1B}[31mpen\u{7}"),
+      .init(id: "", title: "Empty"), .init(id: "\u{212A}", title: "Kelvin"),
+    ],
+    actions: [
+      .init(id: "sn\u{0}ooze", title: "Hidden"), .init(id: "snooze", title: "Sn\u{0}ooze", confirm: "A\u{0}B\nC"),
+      .init(id: "close", title: "Close"),
+    ], state: .failed("no\u{1B}[31m file"), count: 2)
+
+  @Test func aCleanDescriptorKeepsOnlyTheViewsAndActionsWhoseIdCanNameThem() {
+    let cleaned = WorkItems.cleaned(Self.rawDescriptor)
+
+    #expect(cleaned.views == [.init(id: "open", title: "Open")])
+    #expect(
+      cleaned.actions == [.init(id: "snooze", title: "Snooze", confirm: "AB C"), .init(id: "close", title: "Close")])
+    #expect(cleaned.title == "Fixture")
+    #expect(cleaned.symbol == "tray")
+    #expect(cleaned.state == .failed("no file"))
+    #expect(cleaned.id == "fixture" && cleaned.count == 2 && cleaned.kind == .extension)
+  }
+
+  @Test func controlCharactersLeaveEveryTextOfADescriptor() throws {
+    let strings = allStrings(try JSON(encoding: WorkItems.cleaned(Self.rawDescriptor)))
+
+    #expect(!strings.contains(where: hasControls), "\(strings)")
+  }
+
+  @Test func aCleanDescriptorStaysAsItIs() {
+    let descriptor = SourceDescriptor(
+      id: "fixture", title: "Fixture", symbol: "list.bullet", kind: .extension,
+      views: [.init(id: "open", title: "Open"), .init(id: "mine", title: "Mine")],
+      actions: [.init(id: "snooze", title: "Snooze", confirm: "Snooze this item?")], state: .ready, count: 3)
+
+    #expect(WorkItems.cleaned(descriptor) == descriptor)
   }
 
   @Test(arguments: ["../x", "a/b/c", "acme", "", "acme/", "/ledger", "acme/led ger", "acme/ledger\n", "acme/{body}"])

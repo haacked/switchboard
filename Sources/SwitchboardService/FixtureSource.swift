@@ -73,10 +73,10 @@ final class FixtureSource: WorkItemSource {
       source: Self.id, view: view, items: c.rows(in: view).map(\.item), polledAt: c.polledAt, error: c.error)
   }
 
-  func refresh(view: String, olderThan ms: Int64) -> WorkItemList {
+  func refresh(olderThan ms: Int64) {
     let polledAt = cache.withLock { $0.polledAt }
-    if polledAt.map({ now() - $0 >= ms }) ?? true { read() }
-    return list(view: view)
+    // A last read in the future means that the clock went back, so its age is unknown.
+    if polledAt.map({ !(0..<ms).contains(now() - $0) }) ?? true { read() }
   }
 
   func detail(id: String) throws -> WorkItemDetail {
@@ -86,8 +86,12 @@ final class FixtureSource: WorkItemSource {
     return row.detail
   }
 
+  /// One read of the file must hold both the action and the item, because a refresh can replace either between
+  /// sbd's check of the descriptor and this call.
   func perform(action: String, id: String) throws -> JSON {
-    _ = try detail(id: id)
+    let c = cache.withLock { $0 }
+    guard c.actions.contains(where: { $0.id == action }) else { throw APIError("\(Self.id) has no action \(action)") }
+    guard c.rows.contains(where: { $0.detail.item.id == id }) else { throw APIError("no item \(id) in \(Self.id)") }
     return ["action": .string(action), "id": .string(id)]
   }
 
@@ -111,6 +115,8 @@ final class FixtureSource: WorkItemSource {
 
   /// The bytes of a regular file of at most `maxBytes`. `O_NONBLOCK` keeps a FIFO from blocking the open.
   private static func contents(of path: String) throws -> Data {
+    // `open` reads the path only up to a NUL, so it would open another file.
+    guard !path.utf8.contains(0) else { throw failure("names a path with a NUL character") }
     let fd = open(path, O_RDONLY | O_NONBLOCK)
     guard fd >= 0 else { throw failure("names a file that sbd can't open: \(UnixSocket.errnoText())") }
     defer { close(fd) }
@@ -138,12 +144,12 @@ final class FixtureSource: WorkItemSource {
     var cache = Cache()
     if let views = file.views {
       guard !views.isEmpty, distinct(views.map(\.id)) else {
-        throw failure("needs at least one view, and each view needs its own id")
+        throw failure("needs at least one view, and each view needs its own id in plain text")
       }
       cache.views = views
     }
     cache.actions = file.actions ?? []
-    guard distinct(cache.actions.map(\.id)) else { throw failure("needs its own id for each action") }
+    guard distinct(cache.actions.map(\.id)) else { throw failure("needs its own id in plain text for each action") }
     let viewIds = Set(cache.views.map(\.id))
     for row in file.items {
       guard WorkItems.validId(row.id) else {
@@ -164,7 +170,9 @@ final class FixtureSource: WorkItemSource {
     return cache
   }
 
-  private static func distinct(_ ids: [String]) -> Bool { !ids.contains("") && Set(ids).count == ids.count }
+  private static func distinct(_ ids: [String]) -> Bool {
+    ids.allSatisfy(WorkItems.validId) && Set(ids).count == ids.count
+  }
 
   private static func reason(_ error: Error) -> String {
     switch error {

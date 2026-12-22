@@ -193,11 +193,14 @@ import Testing
   }
 
   /// The start that gets the item waits at the gate, after its checks and before its session. The other start ends
-  /// first, whichever of the two it is.
-  @Test func twoStartsAtOnceMakeOneSession() throws {
-    let b = try ItemsBench()
+  /// first, whichever of the two it is. `SEC-12` and `sec 12` are two items with one branch, so a second start that
+  /// ran would work in the first one's worktree.
+  @Test(arguments: ["SEC-12", "sec 12"])
+  func twoStartsAtOnceMakeOneSession(_ other: String) throws {
+    let twin = ItemsBench.item(other, "Rotate the key")
+    let b = try ItemsBench(items: other == "SEC-12" ? ItemsBench.items : ItemsBench.items + [twin])
     b.sbd.hold(ItemsBench.sessionGate)
-    let starts = try (0..<2).map { _ in try BackgroundSb(b.sbd, b.startCommand()) }
+    let starts = try ["SEC-12", other].map { try BackgroundSb(b.sbd, b.startCommand($0)) }
 
     try b.sbd.waitFor("one start to end", timeout: 30) { starts.contains { !$0.isRunning } }
     let loser = try #require(starts.first { !$0.isRunning })
@@ -213,7 +216,8 @@ import Testing
     #expect(refusal.stderr.contains("already in flight"), "\(text(refusal))")
     #expect(duringTheHold.sessions.isEmpty)
     #expect(try ls(b.sbd).map(\.id) == [s.id])
-    #expect(try b.traces().items.map(\.id) == ["SEC-12"])
+    #expect(try b.traces().items.map(\.id) == [s.item?.value.id].compactMap { $0 })
+    #expect(s.branch == ItemsBench.branch)
   }
 
   /// tmux makes no pane, after sbd saved the session. The session keeps the item, so the error names it.

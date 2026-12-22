@@ -8,8 +8,9 @@ protocol WorkItemSource: AnyObject, Sendable {
   var descriptor: SourceDescriptor { get }
   /// Every item of the view from the cache. It never waits on the tracker. The view is one of the descriptor's.
   func list(view: String) -> WorkItemList
-  /// The view's items after a read of the tracker, or from the cache when its last read is younger than `ms`.
-  func refresh(view: String, olderThan ms: Int64) -> WorkItemList
+  /// Reads the tracker into the cache, unless the last read is younger than `ms`. The read can change the
+  /// descriptor's views and actions.
+  func refresh(olderThan ms: Int64)
   func detail(id: String) throws -> WorkItemDetail
   /// Where a session on the item starts. A source never writes the session's prompt, which has to fence the item.
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
