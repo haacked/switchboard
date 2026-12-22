@@ -752,6 +752,14 @@ public func truncated(_ text: String, max: Int) -> String {
   text.count <= max ? text : String(text.prefix(max - 1)) + "…"
 }
 
+/// The text cut to `max` Unicode scalars, the last of which is an ellipsis. One `Character` can hold any number of
+/// scalars, so a count of characters doesn't limit the size.
+public func cappedScalars(_ text: String, max: Int) -> String {
+  let scalars = text.unicodeScalars
+  guard scalars.count > max else { return text }
+  return String(String.UnicodeScalarView(scalars.prefix(max - 1))) + "…"
+}
+
 /// The parts joined as an English list: "a", "a and b", or "a, b, and c".
 public func englishList(_ parts: [String]) -> String {
   switch parts.count {

@@ -298,7 +298,9 @@ public enum WorkItems {
       item: item,
       fields: detail.fields.map { .init(label: line($0.label), value: line($0.value, max: maxTitle)) },
       // `Character.isNewline` also covers CRLF and a lone CR, which `sb` would otherwise print escaped on one line.
-      body: detail.body.map { capped(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), maxBody) },
+      body: detail.body.map {
+        cappedScalars(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), max: maxBody)
+      },
       holder: detail.holder.map {
         WorkItemHolder(name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou)
       })
@@ -338,15 +340,7 @@ public enum WorkItems {
   }
 
   private static func line(_ text: String, max: Int = maxText) -> String {
-    capped(oneLine(stripTerminalCodes(text), max: max), max)
-  }
-
-  /// The text cut to `max` Unicode scalars, the last of which is an ellipsis. One `Character` can hold any number of
-  /// scalars, so a count of characters doesn't limit the size.
-  private static func capped(_ text: String, _ max: Int) -> String {
-    let scalars = text.unicodeScalars
-    guard scalars.count > max else { return text }
-    return String(String.UnicodeScalarView(scalars.prefix(max - 1))) + "…"
+    cappedScalars(oneLine(stripTerminalCodes(text), max: max), max: max)
   }
 
   // MARK: Start
