@@ -16,11 +16,20 @@ options   Up to {{triageCardMaxOptions}} options, each with a label (a short ver
             reply   shows a text field; the user's text comes to you ("placeholder" is its hint)
             merge   merges your PR, as `sb merge` does, once it is ready to merge
             wait    sets the wait in "wait", such as {"kind": "ci", "target": "98"} (see `sb help`)
+            pause   pauses you until someone answers in a Slack thread, and then moves you to Needs you.
+                    "until" is the link of the Slack message, copied as is. Leave it out when you don't have
+                    it, such as when the user still has to send the message: the user then pastes the link.
+                    Give "reason" as the question that the reply must answer ("Can we drop the v1 endpoint?"),
+                    under {{pauseReasonLimit}} characters. Switchboard reads each later reply against it.
+                    Only replies that come after the user clicks count.
             done    marks you done
           "recommended": true makes an option the main one. "detail" says what the option does, in a
           line under its label.
           Give exactly one option when the next step is obvious. Otherwise give one option per real
           choice, recommend at most one, and leave out filler such as Cancel or Skip.
+          Offer a pause option, such as "Pause until Ana replies", when the conversation shows that you are
+          waiting on a reply in Slack, whether you or the user sends the message. Prefer it to a wait of kind
+          reply, which resumes you on any reply from a person, even "looking into it".
 multiSelect  Optional. "multiSelect": true lets the user tick any of the options and submit them at
           once, when several choices apply together, such as which review items to fix. Every option
           must then be a send option. A single pick sends its message, and several send one message
@@ -82,6 +91,16 @@ Example, with two decisions:
       "options": [{"label": "Switchboard", "recommended": true}, {"label": "Hub"}]},
      {"number": 2, "header": "Ship it now", "question": "Should I ship the CLI now?",
       "options": [{"label": "Yes", "recommended": true}, {"label": "No", "detail": "Wait for the app"}]}]}
+  EOF
+
+Example, with a Slack message for the user to send, and a pause until the answer:
+
+  sb summary set <<'EOF'
+  {"title": "Ask Ana about the v1 endpoint",
+   "summary": "The cleanup is ready, but it removes the v1 endpoint.\nAna's team may still call it, so the message to her is ready to send.",
+   "drafts": [{"label": "Slack message to Ana", "text": "Does your team still call the v1 endpoint? I'd like to remove it."}],
+   "options": [{"label": "Pause until Ana replies", "action": "pause", "detail": "Send the message first, then paste its link",
+                "reason": "Does Ana's team still call the v1 endpoint?", "recommended": true}]}
   EOF
 
 Example, with a reply for the user to post on your PR:

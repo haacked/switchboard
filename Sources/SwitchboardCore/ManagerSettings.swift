@@ -46,11 +46,11 @@ public struct OperatorChatSettings: Codable, Equatable, Sendable {
   /// The context size, in tokens, at which the chat offers a new task. 0 turns the offer off. It sits above a fresh
   /// task's first turn and below the window's compaction point.
   public var hintTokens = 100_000
-  /// How long a finished task stays without a message before sbd clears the chat's context. The prompt cache has
-  /// expired by then. A clear then costs nothing that a resume would not. 0 turns it off.
-  public var clearAfterIdleSeconds = 900
-  /// How long an unfinished task stays without a message before sbd clears the chat's context. 0 turns it off.
-  public var staleTaskSeconds = 86_400
+  /// How long a finished task stays without a message before sbd clears the chat's context. 0 turns the clear off, so
+  /// the conversation stays until the user clears it.
+  public var clearAfterIdleSeconds = 0
+  /// How long an unfinished task stays without a message before sbd clears the chat's context. 0 turns the clear off.
+  public var staleTaskSeconds = 0
   /// How many of the last tasks the start digest of a new conversation lists.
   public var recentTasks = 5
 

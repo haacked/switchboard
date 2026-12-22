@@ -59,6 +59,9 @@ enum HostScope {
     ),
     // No `images`, so the path that reads image files never runs.
     "send": Rule(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    "items-sources": Rule(keys: []),
+    "items": Rule(keys: ["source", "view"]),
+    "item": Rule(keys: ["source", "id"]),
     "summary-set": Rule(keys: ["session", "card"], refs: ["session"]),
     // From a host, the op refuses every group but the one of the session that `session` names.
     "group-show": Rule(keys: ["session", "group"], refs: ["session"]),
@@ -134,6 +137,8 @@ enum HostScope {
       // this Mac.
       "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
       "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+      // The source runs on this Mac with this Mac's login, and a start makes a session here.
+      "items-refresh", "items-start", "items-do", "items-release",
     ] {
       refused[op] = actsHere
     }
@@ -281,8 +286,10 @@ extension Service {
 
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
-  /// repo that the host may read. A `wait-resolved` keeps its wait. It runs on the state queue.
+  /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
+  /// or its failed call wrote. It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
+    let event = event.withoutJudgeNote
     let fromGitHub =
       Self.gitHubEventKinds.contains(event.kind)
       || (event.kind == "wait-resolved"
@@ -321,6 +328,28 @@ extension Service {
         "a deploy wait with a service from \(host) reads \(Wait.chartsRepository) with this Mac's login, which the repos of \(host) in \(home.config) don't name"
       )
     }
+  }
+}
+
+extension Event {
+  /// The event without what the Slack judge or its failed call wrote. A `pause-judged` keeps only the reply's ts and
+  /// the count of failed calls. A pause or an answer that doesn't decode is left out.
+  fileprivate var withoutJudgeNote: Event {
+    var event = self
+    switch kind {
+    case "pause-judged":
+      event.data = .object((data.object ?? [:]).filter { ["ts", "failures"].contains($0.key) })
+    case "pause-answer":
+      let answer = try? JSONCoding.convert(data, to: Pause.Answer.self).withoutJudgeNote
+      event.data = answer.flatMap { try? JSON(encoding: $0) } ?? [:]
+    case "unpaused":
+      guard var fields = data.object, let raw = fields["pause"] else { break }
+      let pause = try? JSONCoding.convert(raw, to: Pause.self).withoutJudgeNote
+      fields["pause"] = pause.flatMap { try? JSON(encoding: $0) }
+      event.data = .object(fields)
+    default: break
+    }
+    return event
   }
 }
 

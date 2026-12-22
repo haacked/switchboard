@@ -42,6 +42,10 @@ private let sendOptions = [
     ["label": "Skip", "action": "done"],
     ["label": "Other", "action": "reply"],
     ["label": "Later", "action": "wait", "wait": ["kind": "manual"]],
+    [
+      "label": "Pause", "action": "pause",
+      "until": .string(LinkFixtures.slackRoot),
+    ],
   ])
   func dropsAnOptionThatDoesNotSendAMessage(_ option: JSON) throws {
     let result = try cleaned(multiCard(fixes + [option]))
@@ -135,7 +139,7 @@ private let sendOptions = [
     #expect(TriageOption(label: "a", action: action).isCheckable)
   }
 
-  @Test(arguments: [TriageAction.reply, .merge, .dismiss, .wait, .done, .allow, .deny, .allowAutoMode])
+  @Test(arguments: [TriageAction.reply, .merge, .dismiss, .wait, .pause, .done, .allow, .deny, .allowAutoMode])
   func otherOptionsCantBeTicked(_ action: TriageAction) {
     #expect(!TriageOption(label: "a", action: action).isCheckable)
   }

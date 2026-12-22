@@ -42,12 +42,16 @@ private func connectingChild(_ path: String, then after: String) throws -> Proce
   return child
 }
 
+/// Execs /bin/sleep once the server writes to the connection. The kernel builds the peer token when the server asks for
+/// it, so a child that execs sooner gives the server a token that names /bin/sleep.
+private let execsSleep = "sysread $s, my $go, 1; exec '/bin/sleep', '30'"
+
 private func stop(_ child: Process) {
   if child.isRunning { kill(child.processIdentifier, SIGKILL) }
   child.waitUntilExit()
 }
 
-/// The token that the kernel recorded when `child` connected, and the server's end of that connection.
+/// The token of the program that `child` runs now, and the server's end of its connection.
 private func connected(_ listener: Int32) throws -> (fd: Int32, token: audit_token_t) {
   let fd = try acceptOne(listener)
   guard let token = UnixSocket.peerToken(fd) else {
@@ -84,14 +88,15 @@ private func connected(_ listener: Int32) throws -> (fd: Int32, token: audit_tok
     }
   }
 
-  /// The child keeps its pid and runs /bin/sleep, but the token from its connect names the perl that connected.
+  /// The child keeps its pid and runs /bin/sleep, but a token read before the exec names the perl that connected.
   @Test func aTokenOfAChildThatExecdAfterItConnectedResolvesToNothing() throws {
     try withListener { listener, path in
-      let child = try connectingChild(path, then: "exec '/bin/sleep', '30'")
+      let child = try connectingChild(path, then: execsSleep)
       defer { stop(child) }
       let (fd, token) = try connected(listener)
       defer { close(fd) }
 
+      try UnixSocket.write(fd, Data("\n".utf8))
       try waitForArgs(child, prefix: "/bin/sleep")
 
       #expect(SecAppCodeLookup().codePath(of: token) == nil)
@@ -148,14 +153,15 @@ private func connected(_ listener: Int32) throws -> (fd: Int32, token: audit_tok
     }
   }
 
-  /// A client that connects and then execs the expected app is refused: its pid now runs that app, but the token
-  /// from its connect names the program that wrote the request.
+  /// A client that execs the expected app after the server read its token is refused: its pid now runs that app, but
+  /// the token names the program that connected.
   @Test func aChildThatExecsTheExpectedAppAfterItConnectsIsNotTheApp() throws {
     try withListener { listener, path in
-      let child = try connectingChild(path, then: "exec '/bin/sleep', '30'")
+      let child = try connectingChild(path, then: execsSleep)
       defer { stop(child) }
       let (fd, token) = try connected(listener)
       defer { close(fd) }
+      try UnixSocket.write(fd, Data("\n".utf8))
       try waitForArgs(child, prefix: "/bin/sleep")
 
       try withService { service, _ in

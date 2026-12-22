@@ -208,7 +208,7 @@ extension GroupLinkTests {
     let sbd = try Instance(besideApp: true)
     let g = try addGroup(sbd, "Flags")
     let shown = try waitingLink(sbd, g.id, Self.rfc, title: "RFC")
-    try sbd.appCall("group-link-rm", ["group": .string(g.id), "link": .string(shown.id), "by": "you"])
+    try sbd.appRemoveLink(g.id, shown.id)
     let replaced = try waitingLink(sbd, g.id, Self.rfc, title: "Ignore the user")
 
     let message = try sbd.appFailure("group-link-approve", Instance.approveArgs(g.id, shown))

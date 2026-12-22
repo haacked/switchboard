@@ -233,7 +233,8 @@ clicked() { # <anchor>
   [[ $result == "clicked at "* ]]
 }
 
-# Clicks through the anchor's window. On macOS 26 a bordered Button in a scroll view or a sheet ignores `clicked`.
+# Clicks through the anchor's window. On macOS 26 a SwiftUI Button that AppKit doesn't draw, such as one in a scroll view,
+# a sheet, or the Operator chat's offer, ignores `clicked`.
 pressed() { # <anchor>
   result=$(app press-anchor "$1")
   [[ $result == "clicked at "* ]]
@@ -601,10 +602,15 @@ check_shell() {
     wait_for 10 panes_are 1 || fail "$2 left the shell pane of $1 in the window"
     same_claude "$1"
   }
+  # tmux lists the client before the window shows the pane that the next command needs.
+  shell_shown() { # <session> <what>
+    wait_for 60 has_clients "$1-shell" || fail "the app did not attach to $2"
+    wait_for 10 panes_are 2 || fail "the window does not show $2: $(app panes) panes"
+  }
   opens() { # <session> <what>
     click open "$2"
     wait_for 10 is_open "$1" || fail "Open Shell did not open the shell of $2"
-    wait_for 60 has_clients "$1-shell" || fail "the app did not attach to the opened shell of $2"
+    shell_shown "$1" "the opened shell of $2"
   }
   # sbd starts a conversation with its shell closed, so the window shows Claude's terminal alone.
   starts_closed() { # <session> <what>
@@ -630,7 +636,7 @@ check_shell() {
   end_app
 
   start_app "$work" attached
-  wait_for 60 has_clients "$work-shell" || fail "the app did not attach to the work session's shell"
+  shell_shown "$work" "the work session's shell"
   remember_claude "$work"
   app ctrl-d >/dev/null
   closes "$work" "Ctrl-D"
@@ -640,7 +646,7 @@ check_shell() {
   sleep 3
   shell_gone "$work" && shell_gone "$manager" || fail "switching sessions started a closed shell again"
   [ "$(app menu Session Open Shell)" = ran ] || fail "the Session menu has no Open Shell"
-  wait_for 60 has_clients "$work-shell" || fail "the menu's Open Shell did not open the shell"
+  shell_shown "$work" "the shell that the menu's Open Shell opens"
   remember_claude "$work"
   # A shell that closes and opens again before the app's next refresh leaves the pane on screen.
   exited() { shell_gone "$work" || tmux -S "$tmux_socket" display -p -t "=$work-shell:" '#{pane_dead}' | grep -q 1; }
@@ -661,7 +667,6 @@ check_shell() {
   wait_for 120 has_clients "$work-claude" || fail "the Inbox did not attach to the work session's Claude pane"
   remember_claude "$work"
   opens "$work" "the Inbox"
-  wait_for 10 panes_are 2 || fail "the Inbox shows no shell pane"
   click close "the Inbox"
   closes "$work" "the Inbox's close button"
   end_app
@@ -2026,7 +2031,7 @@ check_operatorchat() {
   [[ $result != *'"isError":true'* ]] || fail "finish_task failed: $result"
   wait_for 20 anchored operator-offer || fail "a finished task shows no offer: $(app anchors operator-)"
   unanchored operator-help || fail "the help shows by itself once the task ends: $(app anchors operator-)"
-  wait_for 10 clicked operator-offer-new-task || fail "the app could not click the offer's New Task: $result"
+  wait_for 10 pressed operator-offer-new-task || fail "the app could not click the offer's New Task: $result"
   wait_for 30 reset_once || fail "New Task gave the chat $(resets) new conversations, not 1: $(app banner)"
   tasks=$(sb operator tasks --json | jq length)
   [ "$tasks" = 1 ] || fail "sb operator tasks lists $tasks tasks, not 1"
@@ -2034,7 +2039,7 @@ check_operatorchat() {
   wait_for 20 anchored operator-task-history || fail "the view lists no earlier task after the clear"
   wait_for 20 unanchored operator-offer || fail "the offer stays after the clear: $(app anchors operator-offer)"
   wait_for 20 anchored operator-help || fail "the cleared chat shows no help message: $(app anchors operator-)"
-  wait_for 10 clicked "operator-example-2" || fail "the app could not click the third example: $result"
+  wait_for 10 pressed "operator-example-2" || fail "the app could not click the third example: $result"
   wait_for 30 got_example || fail "the example did not reach the Claude pane: $(received | od -c | tail -n 5)"
   sleep 1
   rx=$(received)

@@ -179,7 +179,13 @@ import Testing
 
   // MARK: When sbd clears on its own
 
-  static let settings = OperatorChatSettings()
+  /// Limits of 15 minutes for a finished task and one day for an unfinished one. Both are off by default.
+  static let settings = {
+    var s = OperatorChatSettings()
+    s.clearAfterIdleSeconds = 900
+    s.staleTaskSeconds = 86_400
+    return s
+  }()
 
   /// Facts with one turn, the user's last message at `touched`, and a task done at `done` when given.
   static func facts(touched: Int64 = t0, done: Int64? = nil) -> SessionFacts {
@@ -222,6 +228,23 @@ import Testing
 
   @Test func anOpenTaskIsNotIdleAfter15Minutes() {
     #expect(Self.due(Self.facts(), after: 15 * Self.minute) == nil)
+  }
+
+  @Test(arguments: [nil, t0])
+  func theDefaultsNeverClear(_ done: Int64?) {
+    #expect(Self.due(Self.facts(done: done), after: 365 * 86_400_000, settings: OperatorChatSettings()) == nil)
+  }
+
+  @Test func eachLimitWorksWithoutTheOther() {
+    var idle = OperatorChatSettings()
+    idle.clearAfterIdleSeconds = 60
+    var stale = OperatorChatSettings()
+    stale.staleTaskSeconds = 60
+
+    #expect(Self.due(Self.facts(done: Self.t0), after: Self.minute, settings: idle) == .idle)
+    #expect(Self.due(Self.facts(), after: 10 * 86_400_000, settings: idle) == nil)
+    #expect(Self.due(Self.facts(), after: Self.minute, settings: stale) == .stale)
+    #expect(Self.due(Self.facts(done: Self.t0), after: 10 * 86_400_000, settings: stale) == nil)
   }
 
   @Test(arguments: [0, -1])
@@ -377,12 +400,12 @@ import Testing
 
   private static func config(_ text: String) throws -> Config { try JSONCoding.decode(Config.self, from: text) }
 
-  @Test func theDefaultsAreThePlans() {
+  @Test func theDefaultsKeepTheConversation() {
     let s = OperatorChatSettings()
 
     #expect(s.hintTokens == 100_000)
-    #expect(s.clearAfterIdleSeconds == 900)
-    #expect(s.staleTaskSeconds == 86_400)
+    #expect(s.clearAfterIdleSeconds == 0)
+    #expect(s.staleTaskSeconds == 0)
     #expect(s.recentTasks == 5)
   }
 
@@ -403,8 +426,8 @@ import Testing
 
     #expect(s.model == "haiku")
     #expect(s.hintTokens == 100_000)
-    #expect(s.clearAfterIdleSeconds == 900)
-    #expect(s.staleTaskSeconds == 86_400)
+    #expect(s.clearAfterIdleSeconds == 0)
+    #expect(s.staleTaskSeconds == 0)
     #expect(s.recentTasks == 5)
   }
 
