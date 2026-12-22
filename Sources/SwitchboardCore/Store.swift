@@ -659,18 +659,10 @@ public final class Store {
     return Dictionary(grouping: rows, by: \.0).mapValues { $0.map(\.1) }
   }
 
-  /// Each session's total over all its requests.
-  public func tokenTotals() throws -> [String: TokenTotal] {
-    let totals = try query("SELECT session, \(Self.tokenSums) FROM token_requests GROUP BY session", []) {
-      ($0.text(0), Self.tokenTotal($0, from: 1))
-    }
-    return Dictionary(uniqueKeysWithValues: totals)
-  }
-
-  /// The session's total over its requests at or before `through`.
-  public func tokenTotal(session: String, through: Int64) throws -> TokenTotal {
+  /// The session's total over its requests from `from` through `through`, both included.
+  public func tokenTotal(session: String, from: Int64, through: Int64) throws -> TokenTotal {
     try query(
-      "SELECT \(Self.tokenSums) FROM token_requests WHERE session = ? AND t <= ?", [session, through]
+      "SELECT \(Self.tokenSums) FROM token_requests WHERE session = ? AND t BETWEEN ? AND ?", [session, from, through]
     ) { Self.tokenTotal($0, from: 0) }.first ?? TokenTotal()
   }
 

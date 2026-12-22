@@ -282,7 +282,8 @@ public enum MessageAuthor: String, Codable, Sendable {
   /// A Claude Code, inside a session or outside Switchboard.
   case claude
   /// sbd on its own, such as a wait's outcome. A message that the user sends to a whole project has this author too,
-  /// because it must not answer a deferred question. `userWroteKey` marks it.
+  /// because it must not answer a deferred question. The user's question about a decision also has it. `userWroteKey`
+  /// marks both.
   case sbd
 
   /// The `sent` field that marks the user's own text in a message whose author is `sbd`.

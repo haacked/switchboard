@@ -8,8 +8,8 @@ func profile(_ a: Args) {
   print(result.promptBlock ?? "Your profile is empty. Set it in the You panel of the Switchboard app.")
 }
 
-/// `sb stats [--refresh]`: sessions started, PRs merged, PRs reviewed, and what the merged sessions took, by day, week,
-/// and month.
+/// `sb stats [--refresh]`: sessions started, PRs merged, PRs reviewed, and the interventions and tokens of merged
+/// sessions, by day, week, and month.
 func stats(_ a: Args) {
   let args = StatsBuckets.requestArgs(calendar: .current, refresh: a.switches.contains("--refresh"))
   guard let result = resultUnlessJSON(a, "stats", args, timeout: 120, as: UserStats.self) else { return }

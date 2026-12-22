@@ -148,7 +148,7 @@ struct YouStats: View {
   }
 
   static func unattendedText(_ merged: MergedSessionStats?, _ period: StatsPeriod) -> String? {
-    merged.map { "\($0.unattended) of \($0.sessions) sessions merged \(period.current) without you" }
+    merged.map { "Sessions merged without you \(period.current): \($0.unattended) of \($0.sessions)" }
   }
 
   static func tokenHelp(_ merged: MergedSessionStats?) -> String {

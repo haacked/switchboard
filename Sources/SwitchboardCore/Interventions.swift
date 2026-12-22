@@ -64,8 +64,7 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     let d = event.data
     let tool = d["tool_name"]?.string ?? ""
     switch event.kind {
-    case "sent"
-    where d["by"]?.string != MessageAuthor.you.rawValue && d["resends"] == nil && d[MessageAuthor.userWroteKey] == nil:
+    case "sent" where !Self.userSent(d) && d["resends"] == nil:
       // A pause can hold a launch prompt that the launch event already named.
       if d["held"]?.bool != true || !isRemembered(d["text"]?.string) { Self.remember(d["text"]?.string, in: &messages) }
     case "started" where d["promptBy"]?.string == MessageAuthor.claude.rawValue,
@@ -86,6 +85,10 @@ public struct InterventionLog: Codable, Equatable, Sendable {
       // claude asks whether to trust the folder before it reads the first prompt.
       guard prompted else { return }
       all.append(Intervention(t: event.t, kind: d["answers"] == nil ? .permission : .question))
+    case "send_decided", "mcp_decided", "script_decided":
+      // sbd itself closes an expired or a stale card.
+      guard prompted, let decision = d["decision"]?.string, Self.userDecisions.contains(decision) else { return }
+      all.append(Intervention(t: event.t, kind: .permission))
     case "PostToolUse", "PostToolUseFailure":
       // The request has no `answered`, so the user answered it in the terminal.
       guard !requests.isEmpty,
@@ -117,6 +120,20 @@ public struct InterventionLog: Codable, Equatable, Sendable {
   private func isRemembered(_ text: String?) -> Bool { text.map(collapsingWhitespace).map(messages.contains) == true }
 
   private static let questionTool = "AskUserQuestion"
+
+  /// What the user can decide on a project message, an MCP server request, or a script proposal.
+  private static let userDecisions: Set<String> = [
+    SendDecision.sent.rawValue, SendDecision.cancelled.rawValue, MCPRequestDecision.allowed.rawValue,
+    MCPRequestDecision.denied.rawValue, ScriptDecision.approved.rawValue, ScriptDecision.denied.rawValue,
+  ]
+
+  /// Whether the user wrote the message of a `sent` event. Before 2026-11-15, sbd recorded no `by` on a message from
+  /// the user or from another session, and `from` marked the other session's.
+  private static func userSent(_ d: JSON) -> Bool {
+    if d[MessageAuthor.userWroteKey] != nil { return true }
+    guard let by = d["by"]?.string else { return d["from"] == nil }
+    return by == MessageAuthor.you.rawValue
+  }
 
   private static func input(_ tool: String, _ d: JSON) -> JSON? {
     tool == questionTool ? nil : d["tool_input"]

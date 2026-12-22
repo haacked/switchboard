@@ -75,6 +75,30 @@ private func parse(_ text: String, subagentFile: Bool = false) -> [TokenRequest]
     #expect(parse(untimed).map(\.t) == [7])
   }
 
+  /// sbd adds these counts, and an overflow would crash it at every start.
+  @Test func hugeAndNegativeCountsAreBounded() {
+    func usage(_ output: String, _ iterations: String = "[]") -> [TokenCounts] {
+      let usage = #"{"output_tokens":\#(output),"iterations":\#(iterations)}"#
+      return parse(#"{"type":"assistant","message":{"id":"m1","model":"opus","usage":\#(usage)}}"#).map(\.usage)
+    }
+    let huge = "9223372036854775807"
+    let bound = 1_000_000_000
+
+    #expect(usage(huge) == [counts(0, bound)])
+    #expect(usage("-5") == [counts(0, 0)])
+    #expect(
+      usage("1", #"[{"type":"message","output_tokens":\#(huge)},{"type":"message","output_tokens":\#(huge)}]"#)
+        == [counts(0, 2 * bound)])
+    #expect(
+      usage("1", #"[{"type":"advisor_message","output_tokens":\#(huge)}]"#) == [counts(0, 1), counts(0, bound)])
+  }
+
+  @Test(arguments: ["10000-01-01T00:00:00Z", "1969-12-31T23:59:59Z"])
+  func aTimeOutsideTheStorableRangeHasAStandIn(_ time: String) {
+    let text = line("m1", counts(1, 1)).replacingOccurrences(of: "2026-12-20T12:00:00.000Z", with: time)
+    #expect(parse(text).map(\.t) == [7])
+  }
+
   /// The API leaves an advisor call out of the request's own counts.
   @Test func anAdvisorCallIsItsOwnRow() {
     let text = line(
@@ -220,16 +244,20 @@ private func parse(_ text: String, subagentFile: Bool = false) -> [TokenRequest]
     }
   }
 
-  @Test func aTotalCanEndAtATimeAndIncludesIt() throws {
+  @Test func aTotalIncludesBothOfItsEnds() throws {
     try withStore { store in
       try store.save(
         tokenRequests: [
           request("a", counts(1, 1)), request("b", counts(2, 2), t: noon + 5), request("c", counts(4, 4), t: noon + 6),
         ], session: "s1", path: "/a", bytes: 1)
+      func total(_ session: String, _ from: Int64, _ through: Int64) throws -> TokenTotal {
+        try store.tokenTotal(session: session, from: from, through: through)
+      }
 
-      #expect(try store.tokenTotals() == ["s1": TokenTotal(requests: 3, usage: counts(7, 7))])
-      #expect(try store.tokenTotal(session: "s1", through: noon + 5) == TokenTotal(requests: 2, usage: counts(3, 3)))
-      #expect(try store.tokenTotal(session: "s2", through: noon) == TokenTotal())
+      #expect(try total("s1", 0, .max) == TokenTotal(requests: 3, usage: counts(7, 7)))
+      #expect(try total("s1", noon, noon + 5) == TokenTotal(requests: 2, usage: counts(3, 3)))
+      #expect(try total("s1", noon + 1, .max) == TokenTotal(requests: 2, usage: counts(6, 6)))
+      #expect(try total("s2", 0, .max) == TokenTotal())
     }
   }
 

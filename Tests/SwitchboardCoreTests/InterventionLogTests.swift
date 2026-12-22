@@ -117,6 +117,30 @@ import Testing
     #expect(kinds(prompt("Build it"), sent, prompt("Rebase")) == [.prompt])
   }
 
+  /// Before 2026-11-15, sbd recorded no `by` on these messages.
+  @Test func aMessageWithoutAnAuthorIsTheUsersUnlessItNamesASession() {
+    let users = Step(kind: "sent", data: ["text": "Go on"])
+    let sessions = Step(kind: "sent", data: ["text": "Go on", "from": "swb_aaaaa"])
+    #expect(kinds(prompt("Build it"), users, prompt("Go on")) == [.prompt])
+    #expect(kinds(prompt("Build it"), sessions, prompt("Go on")).isEmpty)
+  }
+
+  /// Claude Code reports a launch prompt in plan mode with the command in front.
+  @Test func aMessageInPlanModeCountsForItsAuthor() {
+    #expect(kinds(prompt("Build it"), sent("Go on", by: "claude"), prompt("/plan Go on")).isEmpty)
+  }
+
+  @Test(arguments: [
+    ("send_decided", "sent", true), ("send_decided", "cancelled", true), ("send_decided", "expired", false),
+    ("mcp_decided", "allowed", true), ("mcp_decided", "denied", true),
+    ("script_decided", "approved", true), ("script_decided", "denied", true), ("script_decided", "expired", false),
+    ("script_decided", "stale", false),
+  ])
+  func aCardThatTheUserDecidedCounts(_ kind: String, _ decision: String, _ counts: Bool) {
+    let decided = Step(kind: kind, data: ["card": 2, "decision": .string(decision)])
+    #expect(kinds(prompt("Build it"), decided) == (counts ? [.permission] : []))
+  }
+
   @Test func anIdleNoticeIsNoPrompt() {
     #expect(
       kinds(prompt("Build it"), prompt("[Cross-session idle notice] \"x\", which you asked about, is idle")).isEmpty)

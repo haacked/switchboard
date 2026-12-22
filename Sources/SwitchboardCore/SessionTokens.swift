@@ -52,9 +52,12 @@ public enum TokenTranscript {
 
       var counts: TokenCounts {
         TokenCounts(
-          input: input_tokens ?? 0, output: output_tokens ?? 0, cacheRead: cache_read_input_tokens ?? 0,
-          cacheWrite: cache_creation_input_tokens ?? 0)
+          input: Self.bounded(input_tokens), output: Self.bounded(output_tokens),
+          cacheRead: Self.bounded(cache_read_input_tokens), cacheWrite: Self.bounded(cache_creation_input_tokens))
       }
+
+      /// A transcript can hold any number, and a sum that overflows Int crashes sbd.
+      private static func bounded(_ count: Int?) -> Int { min(max(count ?? 0, 0), 1_000_000_000) }
     }
     var iterations: [Iteration]?
     var counts: TokenCounts
@@ -70,9 +73,11 @@ public enum TokenTranscript {
 
   private static let usageMark = Data(#""usage""#.utf8)
   private static let assistantMark = Data(#""assistant""#.utf8)
+  /// 1970 up to 9999-12-31T00:00:00Z. SQLite's strftime gives null for a local time after the year 9999.
+  private static let storableTimes: Range<Int64> = 0..<253_402_214_400_000
 
   /// The requests that the lines record, one for each line of a request, so a request can repeat. `subagentFile`
-  /// says that the lines come from a subagent's transcript. `now` stands in for a missing timestamp.
+  /// says that the lines come from a subagent's transcript. `now` stands in for a missing or unstorable timestamp.
   public static func requests(in lines: Data, subagentFile: Bool, now: Int64) -> [TokenRequest] {
     lines.split(separator: UInt8(ascii: "\n")).flatMap { line in
       // Most of a transcript is tool results, which the byte search skips without decoding them.
@@ -88,7 +93,7 @@ public enum TokenTranscript {
       let id = message.id ?? line.uuid
     else { return [] }
     let key = "\(id) \(line.requestId ?? "")"
-    let t = line.timestamp.flatMap(Transcript.milliseconds) ?? now
+    let t = line.timestamp.flatMap(Transcript.milliseconds).flatMap { storableTimes.contains($0) ? $0 : nil } ?? now
     let subagent = subagentFile || line.isSidechain == true
     let iterations = usage.iterations ?? []
     let own = iterations.filter { $0.type == "message" }.reduce(TokenCounts()) { $0 + $1.counts }
@@ -230,7 +235,7 @@ extension TokenSession {
   public var mergedAfterCreation: Int64? { pr?.merged.flatMap { $0 >= created ?? 0 ? $0 : nil } }
 
   /// What the session took until its PR merged, or nil when `mergedAfterCreation` is. `tokens` gives the session's
-  /// total through a time.
+  /// total from its creation through a time.
   public func costToMerge(_ tokens: (_ through: Int64) throws -> TokenTotal) rethrows -> SessionCost? {
     try mergedAfterCreation.map { merged in SessionCost(try tokens(merged), interventions.filter { $0.t <= merged }) }
   }

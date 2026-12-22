@@ -29,9 +29,10 @@ extension Service {
     return try JSON(encoding: profile)
   }
 
-  /// The `stats` request: each period's sessions started, PRs merged, PRs reviewed, and what its merged sessions took,
-  /// in the caller's time zone and week. It runs off the state queue. The session counts come from `session_starts` on
-  /// the state queue, and the PR counts from GitHub off it. A GitHub failure leaves the PR counts nil and says why in `githubError`.
+  /// The `stats` request: each period's sessions started, PRs merged, PRs reviewed, and the interventions and tokens of
+  /// its merged sessions, in the caller's time zone and week. It runs off the state queue. The session counts come from
+  /// `session_starts` on the state queue, and the PR counts from GitHub off it. A GitHub failure leaves the PR counts
+  /// nil and says why in `githubError`.
   func userStats(_ args: JSON) throws -> UserStats {
     let calendar = StatsBuckets.calendar(timeZone: args["timeZone"]?.string, firstWeekday: args["firstWeekday"]?.int)
     let now = Date(timeIntervalSince1970: Double(nowMs()) / 1000)

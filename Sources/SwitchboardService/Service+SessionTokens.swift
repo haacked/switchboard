@@ -32,6 +32,8 @@ final class TokenReader: @unchecked Sendable {
 
   /// Queues the record of a transcript that the session's event names.
   func record(_ transcript: String, of session: String) {
+    // A read that is already queued runs before this record, so the next `read` must queue another.
+    queued.withLock { _ = $0.remove(session) }
     queue.async { [self] in
       logFailure("can't record the transcript of \(session)") {
         try connection().recordTranscripts(session: session, path: transcript)
@@ -132,10 +134,11 @@ extension Service {
     let finished = tokenReader.wait(seconds: Self.tokenWaitSeconds)
     let store = try Store(path: home.database)
     let info = try tokenSessions(store)
+    let lifetime = try info.mapValues { try tokensSinceCreation($0, through: .max, store) }
     let toMerge = try info.compactMapValues { try costToMerge($0, store) }
     return .build(
-      try store.tokenRows(since: since ?? 0), lifetime: try store.tokenTotals(), toMerge: toMerge, info: info,
-      since: since, reading: !finished)
+      try store.tokenRows(since: since ?? 0), lifetime: lifetime, toMerge: toMerge, info: info, since: since,
+      reading: !finished)
   }
 
   /// The sessions that exist and those that sbd removed, by id. It runs off the state queue.
@@ -145,8 +148,13 @@ extension Service {
     return try store.removedTokenSessions().merging(live) { $1 }
   }
 
+  /// An imported session's transcript also holds requests from before the import, which this leaves out.
+  private func tokensSinceCreation(_ session: TokenSession, through: Int64, _ store: Store) throws -> TokenTotal {
+    try store.tokenTotal(session: session.session, from: session.created ?? 0, through: through)
+  }
+
   private func costToMerge(_ session: TokenSession, _ store: Store) throws -> SessionCost? {
-    try session.costToMerge { try store.tokenTotal(session: session.session, through: $0) }
+    try session.costToMerge { try tokensSinceCreation(session, through: $0, store) }
   }
 
   /// The work sessions whose PR merged at or after `since`, with what sbd has stored of their tokens. It runs off the
