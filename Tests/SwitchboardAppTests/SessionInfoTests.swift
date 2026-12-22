@@ -106,6 +106,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     s.pr = try pr(url: url)
 
     #expect(!kinds(s).contains(.pr), "\(url)")
+    #expect(SessionInfo(session: s).prNumber == nil, "\(url)")
   }
 
   // MARK: Issue
@@ -399,7 +400,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   }
 }
 
-/// The header names the PR's branch when the folder is on another one.
+/// The Inbox detail's bar names the PR's branch when the folder is on another one.
 @Suite struct SessionInfoPRHead {
   func session(branch: String?, head: String) -> SessionSummary {
     var s = needsItem("a")
@@ -420,7 +421,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     #expect(link.head == nil)
   }
 
-  /// A narrow header drops the branch, so the link's help names it.
+  /// A narrow bar drops the branch, so the link's help names it.
   @Test func helpNamesTheBranchWhenItIsTheFoldersBranch() throws {
     let link = try #require(SessionInfo(session: session(branch: "haacked/x", head: "haacked/x")).prNumber)
 
