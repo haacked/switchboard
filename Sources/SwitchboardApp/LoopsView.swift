@@ -108,30 +108,18 @@ private struct LoopListHeader: View {
 /// session.
 private struct LoopRows: View {
   @EnvironmentObject var model: BoardModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @FocusState private var focused: Bool
   let rows: [LoopRow]
   let now: Int64
 
   var body: some View {
     let current = model.currentLoop(in: rows)?.id
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 2) {
-          ForEach(rows) { row in
-            LoopListRow(row: row, now: now, current: row.id == current).id(row.id)
-              .simultaneousGesture(TapGesture().onEnded { focused = true })
-          }
-        }
-        .padding(.vertical, 6)
-      }
-      .listKeys(.loops, $focused, model: model) {
-        model.moveLoop(by: $0, wrap: $1)
-      } open: {
-        if let row = model.currentLoop { model.showLoopSession(row.session) }
-      }
-      .onChange(of: model.loopJumps) {
-        if let id = model.currentLoop?.id { proxy.scrollTo(id, reduceMotion: reduceMotion) }
+    ListRows(list: .loops, jumps: model.loopJumps, current: { model.currentLoop?.id }) {
+      model.moveLoop(by: $0, wrap: $1)
+    } open: {
+      if let row = model.currentLoop { model.showLoopSession(row.session) }
+    } content: { focus in
+      ForEach(rows) { row in
+        LoopListRow(row: row, now: now, current: row.id == current).id(row.id).rowTaps(focus)
       }
     }
   }

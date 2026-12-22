@@ -14,7 +14,7 @@ enum BackgroundLaunch {
     #if DEBUG
       names += [
         "SB_TERMINAL_TEST", "SB_DRAFT_TEST", "SB_SHELL_TEST", "SB_DROP_TEST", "SB_KEY_TEST", "SB_SLASH_TEST",
-        "SB_WAKE_TEST", "SB_TERMINAL_DROP_TEST",
+        "SB_WAKE_TEST", "SB_TERMINAL_DROP_TEST", "SB_ITEMS_TEST",
       ]
     #endif
     return names
