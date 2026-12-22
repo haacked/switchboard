@@ -42,7 +42,7 @@ extension Service {
       guard parent != session.parent else { return try JSON(encoding: summary(id, for: origin)) }
       new = parent
     }
-    try updateOrRestore([id]) { _, s in s.parent = new }
+    try update(id) { $0.parent = new }
     forgetChild(id)
     if let old = session.parent { recordUnlink(child: id, from: old, by: by) }
     if let new {

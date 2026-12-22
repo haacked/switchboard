@@ -116,8 +116,8 @@ jobs:
 
   # The suite takes longer than one 3-CPU runner can finish within the time
   # limit, so the matrix splits it across runners. Each part builds the tests
-  # and runs its share of them (bin/lib/shard-plan). The last part runs the
-  # unit test targets and MeasureTests. The parts before it run the
+  # and runs its share of them (bin/lib/shard-plan). The last part builds and
+  # runs the unit test targets. The parts before it build and run the
   # integration suites. The matrix holds only the parts that the changes job
   # picked.
   swift-test:
@@ -145,6 +145,7 @@ jobs:
         shell: bash
         run: |
           source bin/lib/swift-testing.sh
+          use_part_targets "${{ matrix.part }}" "$SB_CI_PARTS"
           build_tests 2>&1 | tee "$RUNNER_TEMP/build.log"
           if grep -E '/(Sources|Tests)/[^:]+:[0-9]+:[0-9]+: warning:|^macro expansion [^:]+:[0-9]+:[0-9]+: warning:' "$RUNNER_TEMP/build.log" | grep -v '/\.build/'; then
             echo "::error::The build has warnings in Sources or Tests."

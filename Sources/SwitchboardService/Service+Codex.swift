@@ -229,7 +229,7 @@ extension Service {
       return
     }
     if !e.facts.hooksMissing { record(id, "hooks-missing", ["reason": .string(Self.hooksMissingReason)]) }
-    try? update(id) { $0.claudeSessionId = first.id }
+    try? update(id, keepUnsaved: true) { $0.claudeSessionId = first.id }
     record(id, "thread-adopted", ["thread": .string(first.id), "transcript_path": .string(first.path)])
   }
 

@@ -16,10 +16,21 @@ private func text(_ s: String) -> Data { Data(s.utf8) }
 
 private func ids(_ numbers: Int...) -> Set<String> { Set(numbers.map(eventId)) }
 
-/// The count of bytes at the start of the spool that sbd may remove. `recorded` holds the ids that this sbd
-/// recorded, and `removed` the sessions that this sbd removed. This is the one call of the function under test.
+/// The cut of the spool. `recorded` holds the ids that this sbd recorded, `removed` the sessions that this sbd
+/// removed, and `unknown` the sessions that it neither holds nor removed. This is the one call of the function under
+/// test.
+private func plan(
+  _ spool: Data, recorded: Set<String>, removed: Set<String> = [], unknown: Set<String> = []
+) -> SpoolCut {
+  Spool.cut(Spool.parse(spool).lines) { line in
+    if recorded.contains(line.id.text) || removed.contains(line.session) { return .remove }
+    return unknown.contains(line.session) ? .setAside : .stay
+  }
+}
+
+/// The count of bytes at the start of the spool that sbd may remove when it knows every session of the spool.
 private func cut(_ spool: Data, recorded: Set<String>, removed: Set<String> = []) -> Int {
-  Spool.cutLength(Spool.parse(spool).lines, recorded: { recorded.contains($0.id.text) }, removed: removed.contains)
+  plan(spool, recorded: recorded, removed: removed).length
 }
 
 /// The file after sbd cut what it may.
@@ -65,8 +76,9 @@ private let mixed: [(name: String, spool: Data)] = [
 ]
 
 /// The spool cut is destructive. sbd removes a spool line only when this sbd recorded that line's id, or the
-/// line's session is one that this sbd removed. The cut is the longest prefix of whole lines in which every line
-/// meets that. Each test asserts the exact bytes that stay in the file.
+/// line's session is one that this sbd removed, and it sets aside a line of a session that it doesn't know. The cut
+/// is the longest prefix of whole lines in which every line meets one of these. Each test asserts the exact bytes
+/// that stay in the file.
 @Suite struct SpoolCutTests {
   // MARK: What is cut
 
@@ -121,11 +133,40 @@ private let mixed: [(name: String, spool: Data)] = [
     #expect(after(spool, recorded: [], removed: ["gone"]) == Data())
   }
 
-  /// sbd refused the line's event, so its id is not recorded, and sbd never removed a session of that name.
-  @Test func theCutStopsAtALineOfASessionThatSbdNeverHeld() {
-    let spool = line(1) + line(2, session: "stranger") + line(3)
+  // MARK: Lines that sbd sets aside
 
-    #expect(after(spool, recorded: ids(1, 3), removed: ["gone"]) == line(2, session: "stranger") + line(3))
+  @Test func aSpoolThatStartsWithAnUnknownSessionsLinesIsCutWholeAndThoseLinesAreSetAside() {
+    let spool =
+      line(1, session: "stranger") + line(2, session: "stranger") + line(3) + line(4, session: "gone")
+      + line(5, session: "other")
+
+    let cut = plan(spool, recorded: ids(3), removed: ["gone"], unknown: ["stranger", "other"])
+
+    #expect(cut == SpoolCut(length: spool.count, setAside: [0, 1, 4]))
+  }
+
+  @Test func aLineThatStaysEndsTheCutBehindAnUnknownSessionsLine() {
+    let spool = line(1, session: "stranger") + line(2) + line(3, session: "stranger")
+
+    let cut = plan(spool, recorded: [], unknown: ["stranger"])
+
+    #expect(cut == SpoolCut(length: line(1, session: "stranger").count, setAside: [0]))
+  }
+
+  @Test func aLineThatStaysAheadOfAnUnknownSessionsLineCutsNothing() {
+    let spool = line(1) + line(2, session: "stranger")
+
+    #expect(plan(spool, recorded: [], unknown: ["stranger"]) == SpoolCut())
+  }
+
+  @Test(arguments: unreadable.indices)
+  func anUnreadableLineEndsTheCutBehindAnUnknownSessionsLine(shape: Int) {
+    let (name, bad) = unreadable[shape]
+    let first = line(1, session: "stranger")
+
+    let cut = plan(first + bad + line(3, session: "stranger"), recorded: [], unknown: ["stranger", "s1"])
+
+    #expect(cut == SpoolCut(length: first.count, setAside: [0]), "\(name)")
   }
 
   /// A removed session's name gives no pass to another session whose name only contains it.

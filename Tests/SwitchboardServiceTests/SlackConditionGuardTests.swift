@@ -190,6 +190,25 @@ private func refusal(_ body: () throws -> Void) -> String {
     }
   }
 
+  /// A judgment that memory forgot would start another judge on the same reply.
+  @Test(arguments: [true, false])
+  func aJudgmentThatTheStoreRefusesStaysInMemory(_ answers: Bool) throws {
+    try withSlackService { service in
+      try service.addStarted("s1", pause: Self.pausedOnSlack())
+      try refuseSessionSaves(service.home)
+      let judgment = SlackJudge.Judgment(
+        answer: answers ? Self.header : nil, newest: Self.header.ts, reason: "The reason.")
+
+      service.queue.sync {
+        service.applySlackJudgment(
+          "s1", condition: "wb", candidate: Self.header, ask: Self.ask, .success(judgment))
+      }
+
+      #expect(service.stored("s1")?.pause?.answer?.ts == (answers ? Self.header.ts : nil))
+      #expect(service.stored("s1")?.pause?.until?.judged == Self.header.ts)
+    }
+  }
+
   /// A judge that finishes after the pause has an answer must not replace the answer that the user sees.
   @Test func aJudgmentAfterAnAnswerKeepsTheStoredAnswer() throws {
     try withSlackService { service in
