@@ -192,6 +192,19 @@ import Testing
     try expectResumed(sbd, s, after: mark, at: tip)
   }
 
+  /// `git rev-parse` calls the name HEAD ambiguous in such a repository.
+  @Test func aTagNamedHEADDoesNotStopTheResume() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    try sbd.git(repo, "update-ref", "refs/tags/HEAD", "main")
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
   @Test func anUnrelatedDetachedWorktreeThatLostItsGitFileDoesNotStopTheResume() throws {
     let sbd = try Instance()
     let repo = try sbd.makeRepo()
@@ -314,6 +327,73 @@ import Testing
     #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "theirs")
     #expect(!exists(s.cwd + ".rejected-1"))
     #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+  }
+
+  /// The hook puts something else at the session's path, as a person could while git runs. sbd deletes a `.git` only
+  /// when it is the file that points into the repository's own worktrees.
+  @Test(arguments: [
+    "a clone", "another worktree's .git file", "another repository's .git file", "a symlink to another worktree",
+  ])
+  func aFolderThatSomethingReplacesDuringTheCheckoutIsRefusedAndKeepsAGitThatIsNotThisRepositorys(_ swap: String)
+    throws
+  {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, _) = try goneSession(sbd, repo)
+    let other = "\(sbd.home.path)/other"
+    try sbd.git(repo, "worktree", "add", "-q", "-b", "haacked/other", other)
+    let foreign = "\(sbd.home.path)/foreign-tree"
+    try sbd.git(try sbd.makeRepo("foreign"), "worktree", "add", "-q", "-b", "theirs", foreign)
+    let clone = try sbd.makeRepo("clone")
+    let unpushed = try sbd.git(clone, "rev-parse", "HEAD")
+    let hooks = [
+      "a clone": "cd / && mv '\(s.cwd)' '\(s.cwd).original' && mv '\(clone)' '\(s.cwd)'",
+      "another worktree's .git file": "cp '\(other)/.git' '\(s.cwd)/.git'",
+      "another repository's .git file": "cp '\(foreign)/.git' '\(s.cwd)/.git'",
+      "a symlink to another worktree":
+        "cd / && mv '\(s.cwd)' '\(s.cwd).original' && ln -s '\(other)' '\(s.cwd)'",
+    ]
+    try writeScript("\(repo)/.git/hooks/post-checkout", try #require(hooks[swap]))
+    let aside = s.cwd + ".rejected-1"
+
+    let error = try refusal(sbd, s)
+
+    #expect(error.contains(".rejected-1"), "\(error)")
+    switch swap {
+    case "a clone":
+      #expect(try sbd.git(aside, "rev-parse", "HEAD") == unpushed)
+      #expect(try sbd.git(aside, "rev-parse", "--git-dir") == ".git")
+    case "another worktree's .git file":
+      #expect(error.contains("haacked/other"), "\(error)")
+      #expect(!exists("\(aside)/.git"))
+      #expect(try sbd.git(other, "symbolic-ref", "--short", "HEAD") == "haacked/other")
+      #expect(try sbd.git(other, "status", "--porcelain") == "")
+    case "a symlink to another worktree":
+      #expect(try sbd.git(other, "symbolic-ref", "--short", "HEAD") == "haacked/other")
+    default:
+      #expect(
+        try String(contentsOfFile: "\(aside)/.git", encoding: .utf8)
+          == String(contentsOfFile: "\(foreign)/.git", encoding: .utf8))
+    }
+  }
+
+  /// Earlier rejected folders keep their names, however many there are.
+  @Test(arguments: [1, 100])
+  func aRejectedFolderTakesTheFirstNameThatIsFree(taken: Int) throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    try writeScript(
+      "\(repo)/.git/hooks/post-checkout", "git update-ref 'refs/heads/\(branch)' \(try childCommit(repo, of: tip))")
+    for n in 1...taken {
+      try FileManager.default.createDirectory(atPath: "\(s.cwd).rejected-\(n)", withIntermediateDirectories: true)
+    }
+
+    let error = try refusal(sbd, s)
+
+    #expect(error.contains(".rejected-\(taken + 1),"), "\(error)")
+    #expect(exists("\(s.cwd).rejected-\(taken + 1)/a.txt"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: "\(s.cwd).rejected-\(taken)").isEmpty)
   }
 
   /// With `worktree.useRelativePaths`, git writes a worktree's path relative to that worktree's folder in the
@@ -513,6 +593,31 @@ import Testing
     let error = try refusal(sbd, s, repo: repo)
 
     #expect(error.contains(other), "\(error)")
+    #expect(try sbd.git(repo, "rev-parse", branch) == tip)
+  }
+
+  /// A state file that exists and that sbd can't read doesn't show that the branch is free.
+  @Test(arguments: ["rebase-merge/head-name", "BISECT_START"])
+  func aRebaseOrBisectStateThatSbdCannotReadIsRefused(_ file: String) throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo)
+    let other = "\(sbd.home.path)/other"
+    try sbd.git(repo, "worktree", "add", "-q", "-f", other, branch)
+    if file == "BISECT_START" {
+      try sbd.git(other, "bisect", "start")
+      try sbd.git(other, "checkout", "-q", "--detach")
+    } else {
+      _ = try? Repos.git(other, Repos.identity + ["rebase", "-q", "--exec", "false", "HEAD~1"])
+    }
+    try #require(try sbd.git(other, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD")
+    let state = "\(repo)/.git/worktrees/other/\(file)"
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: state)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: state) }
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains("worktrees/other/\(file)"), "\(error)")
     #expect(try sbd.git(repo, "rev-parse", branch) == tip)
   }
 
@@ -783,6 +888,102 @@ import Testing
 
     try expectResumed(sbd, s, after: mark, at: tip)
     #expect(try sbd.launchEvents(other.id, after: otherMark).isEmpty)
+  }
+
+  /// `new` checks the folder, then waits for a starting MCP server, and the resume begins during that wait. sbd waits
+  /// for the server for 10 s, so the resume has to reach the hook in that time.
+  @Test func aNewThatWaitedForAnMCPServerSavesNoSessionInTheFolderThatGitChecksOut() throws {
+    let gate = try MCPGate(open: true)
+    let sbd = try Instance(config: ["mcpServers": ["slow": Instance.stubServer("slow", gate: gate)]])
+    let slow = try sbd.waitForRunning("slow")
+    let repo = try sbd.makeRepo()
+    let s = try sbd.worktreeSession(repo, branch: branch)
+    try sbd.stop(s.id)
+    let tip = try sbd.git(s.cwd, "rev-parse", "HEAD")
+    let repos = try Repos()
+    let hold = try repos.holdCheckouts(in: repo)
+    let sessions = try sbd.listedIds()
+    let mark = try sbd.lastEventId(s.id)
+    try sbd.restartServer(slow, behind: gate)
+    let new = Outcome.detached {
+      do {
+        _ = try Client(home: sbd.home).call(
+          "new", ["path": .string(repo), "branch": .string(branch), "prompt": "hello"])
+        return "no error"
+      } catch {
+        return "\(error)"
+      }
+    }
+    try gate.waitForRequest(sbd, new)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let resumed = Outcome.detached { try sbd.run("resume", s.id, "--message", "go on") }
+    try sbd.waitFor("git to reach the post-checkout hook", timeout: 60) {
+      if let early = new.result { throw TestError(description: "new ended before the checkout began: \(early)") }
+      return exists(hold + ".held")
+    }
+
+    let error = try gate.open(sbd, after: new)
+
+    #expect(error.contains("is recreating the worktree"), "\(error)")
+    #expect(try sbd.listedIds() == sessions)
+    try FileManager.default.removeItem(atPath: hold)
+    #expect(resumed.done.wait(timeout: .now() + 30 * Instance.timeoutScale) == .success)
+    #expect(try resumed.result?.get().status == 0)
+    try expectResumed(sbd, s, after: mark, at: tip)
+    withExtendedLifetime(repos) {}
+  }
+
+  /// The request waits for a starting MCP server before it resumes a session whose folder is there.
+  @Test func aResumeByNameStaysWithItsSessionWhenAnotherSessionTakesTheNameDuringTheWaitForAnMCPServer() throws {
+    let gate = try MCPGate(open: true)
+    let sbd = try Instance(config: ["mcpServers": ["slow": Instance.stubServer("slow", gate: gate)]])
+    let slow = try sbd.waitForRunning("slow")
+    let repo = try sbd.makeRepo()
+    let s = try sbd.worktreeSession(repo, branch: branch)
+    try sbd.stop(s.id)
+    let other = try sbd.worktreeSession(repo, branch: "haacked/other")
+    try sbd.stop(other.id)
+    let mark = try sbd.lastEventId(s.id)
+    let otherMark = try sbd.lastEventId(other.id)
+    try sbd.restartServer(slow, behind: gate)
+    let resumed = Outcome.detached { try sbd.run("resume", s.name, "--message", "go on") }
+    try gate.waitForRequest(sbd, resumed)
+    try sbd.sb("rename", s.id, "old-task")
+    try sbd.sb("rename", other.id, s.name)
+
+    let r = try gate.open(sbd, after: resumed)
+
+    #expect(r.status == 0, "\(r)")
+    try expectResumed(sbd, s, after: mark, at: try sbd.git(s.cwd, "rev-parse", "HEAD"))
+    #expect(try sbd.launchEvents(other.id, after: otherMark).isEmpty)
+  }
+
+  /// sbd can't keep a run that it already dispatched from starting its command in the folder.
+  @Test func aScriptRunInFlightRefusesTheResumeUntilItEnds() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let started = "\(sbd.home.path)/run-started"
+    let hold = "\(sbd.home.path)/run-hold"
+    FileManager.default.createFile(atPath: hold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: hold) }
+    let (s, tip) = try goneSession(sbd, repo) {
+      try sbd.sb(
+        "schedule", $0.id, "--every", "1h", "--script",
+        ": > '\(started)'; while [ -e '\(hold)' ]; do sleep 0.1; done")
+      try sbd.advanceClock(2 * WaitFolderGoneTests.hourMs)
+      try sbd.tickThrice()
+      try sbd.waitFor("the script's run to start", timeout: 30) { exists(started) }
+    }
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains("runs a command"), "\(error)")
+    try FileManager.default.removeItem(atPath: hold)
+    let mark = try sbd.lastEventId(s.id)
+    try sbd.waitFor("the resume after the run ended", timeout: 30) {
+      try sbd.run("resume", s.id, "--message", "go on").status == 0
+    }
+    try expectResumed(sbd, s, after: mark, at: tip)
   }
 
   /// A script run starts in the session's folder without a launch of claude.

@@ -788,6 +788,57 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(try sbd.reclaimField(s.id) == nil)
   }
 
+  /// A restore that waits for a slot has started no command, so the resume recreates its folder and queues it again.
+  @Test func resumingASessionWhoseRestoreWaitsForASlotAndWhoseWorktreeIsGoneRecreatesItThenRestores() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    try #require(try sbd.reclaimField(second.id)?["restoreSince"]?.int == nil)
+    try FileManager.default.removeItem(atPath: second.cwd)
+    let mark = try sbd.lastEventId(second.id)
+
+    try sbd.sb("resume", second.id)
+
+    #expect(try sbd.git(second.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/second")
+    #expect(sbd.restoreRuns() == [real(first.cwd)])
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(second.id, after: mark).isEmpty }
+    #expect(Set(sbd.restoreRuns()) == [real(first.cwd), real(second.cwd)])
+    #expect(try sbd.reclaimField(second.id) == nil)
+  }
+
+  /// The restore fails in the missing folder when its slot opens, so the session says why nothing starts.
+  @Test func aRefusedResumeKeepsTheRestoreThatWaitsForASlot() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    try FileManager.default.removeItem(atPath: second.cwd)
+    try sbd.git(first.cwd, "worktree", "prune")
+    try sbd.git(first.cwd, "update-ref", "-d", "refs/heads/haacked/second")
+
+    #expect(try sbd.run("resume", second.id).status != 0)
+
+    #expect(try sbd.reclaimField(second.id)?["state"]?.string == "restoring")
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("the second restore to fail", timeout: 60) {
+      try sbd.reclaimField(second.id)?["state"]?.string == "failed"
+    }
+  }
+
   /// The restore command would run in a folder that git still fills.
   @Test func noRestoreStartsWhileGitChecksTheReclaimedSessionsFolderOut() throws {
     let github = try FakeGitHub()
