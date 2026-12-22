@@ -108,12 +108,19 @@ public struct IssuePreset: Codable, Equatable, Sendable {
   }
 
   /// The template with `{title}` and `{body}` expanded to `title` and `body` inside `tags`, and each other
-  /// placeholder to its entry in `values`. One pass reads the template, so a value that holds a placeholder's text
-  /// stays as written. A template that names `{title}` or `{body}` starts with `tags.note`.
+  /// placeholder to its entry in `values`. A template that names `{title}` or `{body}` starts with `tags.note`.
   public func prompt(values: [String: String], title: String, body: String, tags: PromptTags) -> String {
     var values = values
     values["title"] = Self.fence(tags.title, title, family: tags.family, block: false)
     values["body"] = Self.fence(tags.body, body, family: tags.family, block: true)
+    let text = expanded(values)
+    let fenced = prompt.contains("{title}") || prompt.contains("{body}")
+    return fenced ? tags.note + "\n\n" + text : text
+  }
+
+  /// The template with each placeholder replaced by its entry in `values`. A placeholder without an entry stays as
+  /// written. One pass reads the template, so a value that holds a placeholder's text stays as written too.
+  func expanded(_ values: [String: String]) -> String {
     var text = ""
     var rest = Substring(prompt)
     while let match = rest.firstMatch(of: #/\{(\w+)\}/#) {
@@ -121,9 +128,7 @@ public struct IssuePreset: Codable, Equatable, Sendable {
       text += values[String(match.1)] ?? String(match.0)
       rest = rest[match.range.upperBound...]
     }
-    text += rest
-    let fenced = prompt.contains("{title}") || prompt.contains("{body}")
-    return fenced ? tags.note + "\n\n" + text : text
+    return text + rest
   }
 
   /// A follow-up's prompt: the issue's title and URL.

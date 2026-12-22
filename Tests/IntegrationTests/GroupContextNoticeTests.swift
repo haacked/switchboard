@@ -32,8 +32,8 @@ import Testing
   /// The environment of a command that Claude runs inside a new session outside every group.
   func claude(_ sbd: Instance) throws -> [String: String] { inside(try sbd.new(name: "writer").id) }
 
-  /// One change to a group's context, made by the user unless it says otherwise. The user adds links and
-  /// descriptions from the app, and removes and clears them from a terminal.
+  /// One change to a group's context, made by the user unless it says otherwise. The user adds and
+  /// removes links and writes descriptions from the app, and clears a description from a terminal.
   enum Change: String, CaseIterable, CustomTestStringConvertible {
     case note, claudeNote, linkAdd, linkRm, describe, clearDescription
 
@@ -53,7 +53,7 @@ import Testing
       case .linkAdd: try sbd.appAddLink("Flags", GroupContextNoticeTests.rfc, title: "RFC")
       case .linkRm:
         let id = try #require(try t.shared.list(sbd).groups.first { $0.id == g.id }?.links?.first?.id)
-        try sbd.sb("group", "link", "rm", "Flags", id)
+        try sbd.appRemoveLink(g.id, id)
       case .describe: try sbd.appDescribe("Flags", "Ship the flag cache.")
       case .clearDescription: try sbd.sb("group", "describe", "Flags", "--clear")
       }

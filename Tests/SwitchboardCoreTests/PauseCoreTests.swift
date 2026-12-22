@@ -761,9 +761,26 @@ extension PauseCoreTests {
 
       #expect(
         line.hasPrefix(
-          "Other replied in Slack, and sbd couldn't check whether it answers (the judge timed out): "
+          "Other replied in Slack, and sbd couldn't check whether it answers: "
             + LinkFixtures.slackReply),
         "\(line)")
+    }
+
+    /// sbd copies the line into events, digests, and the resume message, and a host can read those.
+    @Test(arguments: [(true, "the reply agrees"), (false, "claude failed: SECRET")])
+    func theNoteStaysOutOfTheLineAndTheResumeText(_ judged: Bool, _ note: String) throws {
+      let pause = try answered(
+        pauseOf(reason: slackReason, until: slackCondition), answerJSON(judged: judged, note: note))
+      let action = judged ? "answered in Slack" : "replied in Slack, and sbd couldn't check whether it answers"
+      let said = "Other \(action): \(LinkFixtures.slackReply)"
+
+      let line = pause.line(now: 0)
+      let resume = pause.resumeText(outcome: nil, override: nil)
+
+      #expect(line.hasPrefix(said), "\(line)")
+      #expect(!line.contains(note), "\(line)")
+      #expect(resume.contains("You resume because \(said)"), "\(resume)")
+      #expect(!resume.contains(note), "\(resume)")
     }
 
     @Test func anUnjudgedAnswerMakesThePauseDue() throws {

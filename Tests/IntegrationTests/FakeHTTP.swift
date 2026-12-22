@@ -2,7 +2,7 @@ import Foundation
 import SwitchboardCore
 
 /// A listening socket on 127.0.0.1 for a fake HTTP server. Each connection gets its own thread, so a held answer does
-/// not hold the other requests. `close` or deinit ends the listener's thread.
+/// not hold the other requests. Its deinit ends the listener's thread.
 final class LoopbackListener: @unchecked Sendable {
   private let fd: Int32
   let port: Int
@@ -25,7 +25,7 @@ final class LoopbackListener: @unchecked Sendable {
     }
     fd = listener
     port = Int(UInt16(bigEndian: addr.sin_port))
-    _ = LoopbackListener.ignoreSIGPIPE
+    _ = ignoreSIGPIPE
   }
 
   deinit { Darwin.close(fd) }
@@ -48,9 +48,6 @@ final class LoopbackListener: @unchecked Sendable {
       }
     }
   }
-
-  /// A held answer to an sbd that a test killed fails with EPIPE instead of ending the test process.
-  static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 }
 
 /// One HTTP request that a fake server read.

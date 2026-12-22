@@ -20,6 +20,10 @@ extension Instance {
     ClaudeScreen.dialog(try screen(id)).flatMap(ClaudeScreen.highlighted)
   }
 
+  func trustDialog(_ id: String) throws -> TrustDialog? {
+    ClaudeScreen.dialog(try screen(id)).flatMap(ClaudeScreen.trustDialog)
+  }
+
   /// Whether the PermissionRequest hook that the stub ran last still runs.
   func heldHookRuns() -> Bool {
     guard let pid = stubPid("held-hook.pid") else { return false }

@@ -321,7 +321,7 @@ extension MCPToolServer {
       ["wait": string("The id of the wait that the message names.")], required: ["wait"]),
     Tool(
       "finish_task",
-      "Ends the current task of the Operator chat. Call it when the request is complete and nothing is left to ask, including after a question that you only answered. The chat then offers the user a new task, which clears this conversation. A message from the user reopens the task. It works only in the Operator chat.",
+      "Ends the current task of the Operator chat. Call it when the request is complete and nothing is left to ask, including after a question that you only answered. The chat then offers New Task, which clears this conversation. A message from the user before a clear reopens the task. It works only in the Operator chat.",
       [
         "summary": string(
           "What the task did, in one line of at most 200 characters, such as \"Started poller-fixed-order\". A new conversation lists it among the recent tasks."

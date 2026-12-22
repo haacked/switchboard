@@ -19,7 +19,7 @@ extension BoardModel {
     switch mainView {
     case .inbox: return always + [.inboxDecisions] + (terminal.isEmpty ? [.messageField] : terminal)
     case .board: return always + [.board]
-    case .issues, .loops, .selfDriving: return always
+    case .issues, .loops, .selfDriving, .source: return always
     }
   }
 
@@ -141,9 +141,9 @@ struct ShortcutsOverlay: View {
   private func section(_ area: ShortcutArea) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(area.title).font(.headline).accessibilityAddTraits(.isHeader)
-      ForEach(AppShortcut.available(showing: model.shownMainViews).filter { $0.area == area }) { entry in
+      ForEach(AppShortcut.available(in: model.tabs).filter { $0.area == area }) { entry in
         HStack(alignment: .firstTextBaseline) {
-          Text(entry.title)
+          Text(entry.title(in: model.tabs))
           Spacer(minLength: 12)
           Text(entry.glyphs).font(.body.monospaced()).foregroundStyle(.secondary)
         }

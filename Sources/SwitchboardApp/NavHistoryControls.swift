@@ -98,7 +98,7 @@ private struct RecentPlacesList: View {
 
   @ViewBuilder private func icon(_ place: NavLocation) -> some View {
     if let view = place.place.mainView {
-      Image(systemName: view.symbol)
+      Image(systemName: model.tab(view).symbol)
     } else if case .session(let id) = place.place {
       Circle().fill(model.summary(id)?.state.color ?? .gray).frame(width: 8, height: 8)
     }

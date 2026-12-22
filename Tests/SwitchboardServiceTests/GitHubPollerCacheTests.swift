@@ -13,7 +13,8 @@ final class PollerHarness {
   /// The poller doesn't start, so a `pollSeconds` above 0 sets the poll intervals without starting a poll timer.
   init(
     pollSeconds: Double = 0, glabBody: String? = nil, env: [String: String] = [:], hosts: [String: JSON] = [:],
-    mergeRepos: [String] = [], gitlabHosts: [String] = [], glabRoot: String = ""
+    mergeRepos: [String] = [], gitlabHosts: [String] = [], glabRoot: String = "",
+    tmux: String? = nil
   ) throws {
     home = Home(path: try makeShortTempFolder())
     let gh = "\(home.path)/gh"
@@ -32,6 +33,7 @@ final class PollerHarness {
       try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: glab)
       config["gitlab"] = .object(["glab": .string(glab), "hosts": .array(gitlabHosts.map { .string($0) })])
     }
+    if let tmux { config["tmux"] = .string(tmux) }
     if !env.isEmpty { config["env"] = .object(env.mapValues { .string($0) }) }
     if !mergeRepos.isEmpty {
       config["operator"] = .object(["mergeRepos": .array(mergeRepos.map { .string($0) })])

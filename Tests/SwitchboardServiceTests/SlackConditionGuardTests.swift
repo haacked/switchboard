@@ -114,6 +114,35 @@ private func refusal(_ body: () throws -> Void) -> String {
     }
   }
 
+  /// The refusal comes before the Slack call, which would fail with another error here.
+  @Test(arguments: [true, false])
+  func theProbeRefusesASlackPauseOnlyOnADoneSession(_ done: Bool) throws {
+    try withSlackService { service in
+      try service.addStarted("s1")
+      service.queue.sync { service.entries["s1"]?.session.done = done }
+      let request = Request(op: "pause", args: ["session": "s1", "until": .string(slackRoot), "by": "you"])
+
+      let text = refusal { _ = try service.probeSlackThread(for: request, clientGone: { false }) }
+
+      #expect(text.contains("is marked done") == done, "\(text)")
+      #expect(text != "no error")
+    }
+  }
+
+  /// A time condition resumes nothing on a done session and needs no Slack read, so `sb pause` still takes it.
+  @Test func aTimedPauseOfADoneSessionStillWorks() throws {
+    try withSlackService { service in
+      try service.addStarted("s1")
+      service.queue.sync { service.entries["s1"]?.session.done = true }
+
+      let answer = service.handleOnLargeStack(
+        Request(op: "pause", args: ["session": "s1", "until": "2h", "by": "you"]), origin: .mac)
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+      #expect(service.stored("s1")?.pause != nil)
+    }
+  }
+
   /// Risk 2 of the plan: `resumeOnCondition` refuses a Slack condition, so a path that the plan missed fails closed
   /// and leaves the session paused.
   @Test func resumeOnConditionRefusesASlackCondition() throws {

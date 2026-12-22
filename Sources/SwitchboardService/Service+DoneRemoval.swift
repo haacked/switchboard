@@ -116,6 +116,7 @@ extension Service {
       result.skipped += accepted.map { .init(id: $0, name: entries[$0]?.session.name ?? $0, reason: "\(error)") }
       return result
     }
+    for id in accepted { removalCallers[id] = options.caller }
     result.queued = accepted
     removalOrder += result.queued
     return result
@@ -171,11 +172,12 @@ extension Service {
   }
 
   /// The `rm-done` and `rm-plan` arguments that apply to every target, and
-  /// the caller's process ancestry when the worktree goes.
+  /// the caller's process ancestry.
   struct RemovalOptions {
     var worktree: Bool
     var remoteBranch: Bool
-    var ancestry: Set<Int>?
+    /// It is nil when sbd can't read it, which only a removal that keeps the worktree allows.
+    var caller: Set<Int>? = []
     /// The open to-dos that the removal resolves, across every target.
     var resolve: Set<String> = []
 
@@ -188,7 +190,7 @@ extension Service {
     init(_ args: JSON, caller: Caller) throws {
       worktree = args["worktree"]?.bool == true
       remoteBranch = args["remote_branch"]?.bool == true
-      ancestry = worktree ? try caller.ancestry(command: Service.removalCommand) : nil
+      self.caller = try caller.removalAncestry(worktree: worktree)
     }
   }
 
@@ -251,7 +253,7 @@ extension Service {
     // A box session has no repo, so `removesWorktree` is false for it and can't gate this refusal.
     if options.worktree, let refusal = boxDeleteRefusal(id) { return skip(s.name, "\(refusal)") }
     let removesWorktree = options.worktree && s.repo != nil
-    if removesWorktree, let refusal = insideRefusal(id, options.ancestry, command: Self.removalCommand) {
+    if removesWorktree, let refusal = insideRefusal(id, options.caller, command: Self.removalCommand) {
       return skip(s.name, "\(refusal)")
     }
     let removesBranch = removesWorktree && s.branch != nil && e.facts.pr?.state == .merged

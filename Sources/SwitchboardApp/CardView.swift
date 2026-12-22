@@ -19,8 +19,9 @@ struct CardView: View {
   /// Leaves out the tool call and the group message's text and targets,
   /// which the Inbox's Details section shows.
   var compact = false
-  /// Offers Open Terminal beside a hook-closed card's caption. The Inbox
-  /// shows the session's summary in place of its terminal.
+  /// Offers Open Terminal beside a hook-closed card's caption, and on a trust
+  /// card that only the terminal can answer. The Inbox shows the session's
+  /// summary in place of its terminal.
   var offersTerminal = false
 
   var body: some View {
@@ -92,10 +93,15 @@ struct CardView: View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Claude Code asks whether you trust this folder").font(.headline)
       Self.textBox(card.summary, maxHeight: 80)
+      if let note = card.trustNote() { Text(verbatim: note) }
       HStack {
-        Button("Trust") { model.answer(card, behavior: "allow") }
-          .buttonStyle(.borderedProminent)
-        Button("Exit") { model.answer(card, behavior: "deny") }
+        Group {
+          Button("Trust") { model.answer(card, behavior: "allow") }
+            .buttonStyle(.borderedProminent)
+          Button("Exit") { model.answer(card, behavior: "deny") }
+        }
+        .disabled(card.trustNeedsTerminal)
+        if offersTerminal, card.trustNeedsTerminal { OpenTerminalButton() }
       }
       Text(
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."
@@ -164,9 +170,9 @@ struct CardView: View {
 
   /// Whether Return in the deny message denies. A blank message does not, because a deny without a
   /// message stops Claude's turn.
-  static func deniesOnReturn(_ message: String) -> Bool { !ReplyOption.trimmed(message).isEmpty }
+  static func deniesOnReturn(_ message: String) -> Bool { !message.isBlank }
 
-  private var denyMessage: String { ReplyOption.trimmed(draft.message) }
+  private var denyMessage: String { draft.message.trimmed }
 
   private func deny() { model.answer(card, behavior: "deny", message: denyMessage) }
 
@@ -295,7 +301,7 @@ struct CardView: View {
   /// One answer per question: its typed text, or its picks in the options' order.
   private var answers: [String] {
     card.questions.enumerated().map { i, q in
-      let typed = ReplyOption.trimmed(draft.typed[i] ?? "")
+      let typed = (draft.typed[i] ?? "").trimmed
       if !typed.isEmpty { return typed }
       let picked = draft.picks[i] ?? []
       return q.options.map(\.label).filter(picked.contains).joined(separator: ", ")

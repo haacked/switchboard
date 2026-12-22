@@ -385,6 +385,27 @@ import Testing
     }
   }
 
+  /// The kernel still reports the path that a deleted working folder had. The home is under /tmp, which is a symlink,
+  /// so the folder's own path doesn't match what the kernel reports.
+  @Test func folderUsersFindsAProcessWhoseWorkingFolderWasDeleted() throws {
+    try withSite { site, home in
+      let folder = "\(home.path)/gone/work"
+      try makeFolder(folder)
+      try makeFolder("\(home.path)/gone/workshop")
+      let child = try start("/bin/sleep", ["60"], cwd: folder)
+      defer { end(child) }
+      let neighbor = try start("/bin/sleep", ["60"], cwd: "\(home.path)/gone/workshop")
+      defer { end(neighbor) }
+      try waitUntil("both to use their folders") { Processes.using("\(home.path)/gone").count == 2 }
+      try FileManager.default.removeItem(atPath: "\(home.path)/gone")
+
+      let users = try site.folderUsers(folder)
+
+      #expect(users.map(\.pid) == [Int(child.processIdentifier)])
+      #expect(users.first?.use == .workingFolder)
+    }
+  }
+
   // MARK: readSnapshot
 
   /// A shell that stands for a pane's shell, with one `sleep` below it that stands for claude. It returns once the

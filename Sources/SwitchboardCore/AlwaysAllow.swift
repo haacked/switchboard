@@ -70,7 +70,7 @@ public enum AlwaysAllow {
 
   /// The categories of characters that break a sentence apart, reorder it, or
   /// hide in it, as a newline, a right-to-left override, or a zero-width space do.
-  private static let misleading: Set<Unicode.GeneralCategory> = [
+  static let misleading: Set<Unicode.GeneralCategory> = [
     .control, .format, .lineSeparator, .paragraphSeparator,
   ]
 
