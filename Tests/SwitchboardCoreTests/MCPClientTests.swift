@@ -129,10 +129,23 @@ private func failure<T>(_ body: () throws -> T) -> MCPError? {
 }
 
 @Suite struct RedactingTests {
-  @Test func everyStringLosesTheSecret() {
-    let value: JSON = ["a": "x tok y", "b": ["tok", 1, .null, ["c": "tok"]]]
+  @Test(
+    arguments: [
+      ("x tok y", "x [key] y"),
+      (["a": "tok"], ["a": "[key]"]),
+      (["tok": "x"], ["[key]": "x"]),
+      (["a tok": ["tok": "tok"]], ["a [key]": ["[key]": "[key]"]]),
+      (["tok", 1, .null, true, ["tok": 1]], ["[key]", 1, .null, true, ["[key]": 1]]),
+      (["tok": "x", "[key]": "y"], ["[key]": "y"]),
+      (["a": ["b": "c"]], ["a": ["b": "c"]]),
+    ] as [(JSON, JSON)])
+  func everyStringAndKeyLosesTheSecret(_ value: JSON, _ redacted: JSON) {
+    #expect(value.redacting("tok") == redacted)
+  }
 
-    #expect(value.redacting("tok") == ["a": "x [key] y", "b": ["[key]", 1, .null, ["c": "[key]"]]])
+  @Test func anEmptySecretChangesNothing() {
+    let value: JSON = ["tok": ["tok", 1]]
+
     #expect(value.redacting("") == value)
   }
 }

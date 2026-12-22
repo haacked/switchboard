@@ -90,6 +90,13 @@ private func over(limitBy bytes: Int) -> JSON {
     #expect(try failure { try call("text") }.description == "[key]")
   }
 
+  @Test func aTokenThatAnEscapeSpellsInAnObjectKeyIsRedacted() throws {
+    let body = #"{"id":2,"result":{"structuredContent":{"\u0074ok_FAKE_51c9":"x"}}}"#
+    fake.answer("tools/call", .http(status: 200, headers: ["Content-Type": "application/json"], body: body))
+
+    #expect(try call("structured") == ["[key]": "x"])
+  }
+
   // MARK: The size limit
 
   @Test func anAnswerOverTheLimitFails() throws {

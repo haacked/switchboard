@@ -141,14 +141,19 @@ extension String {
 }
 
 extension JSON {
-  /// The value without the secret in any string. A JSON escape can spell the secret in a way that only decoding shows,
-  /// so a redacted body can still hold it.
+  /// The value without the secret in any string or object key. A JSON escape can spell the secret in a way that only
+  /// decoding shows, so a redacted body can still hold it.
   public func redacting(_ secret: String) -> JSON {
     if secret.isEmpty { return self }
     return switch self {
     case .string(let s): .string(s.redacting(secret))
     case .array(let a): .array(a.map { $0.redacting(secret) })
-    case .object(let o): .object(o.mapValues { $0.redacting(secret) })
+    case .object(let o):
+      // Two keys that differ only in the secret become one. The sort makes the kept value the same on every run.
+      .object(
+        Dictionary(
+          o.sorted { $0.key < $1.key }.map { ($0.key.redacting(secret), $0.value.redacting(secret)) },
+          uniquingKeysWith: { first, _ in first }))
     case .null, .bool, .number: self
     }
   }
