@@ -590,7 +590,7 @@ final class BoardModel: ObservableObject {
   var pendingFocus: SessionLink.Target? { focusWait?.target }
   private static let focusRefreshLimit = 3
   private var loaded = false
-  private var followupsRead = Date.distantPast
+  private(set) var followupsRead = Date.distantPast
   /// Whether the next refresh reads `followup-ls` and the other lists that it reads every 5 s.
   var followupsDue: Bool { Date().timeIntervalSince(followupsRead) >= 5 }
   /// sbd reads the usage every few minutes, so the app asks once a minute.

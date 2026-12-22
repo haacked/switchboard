@@ -739,7 +739,10 @@ public final class Service {
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
-          if let probe { try applySlackProbe(probe, clientGone: hookGone) }
+          if let probe {
+            try applySlackProbe(probe, clientGone: hookGone)
+            try refuseSlackPauseWhenDone(request.args)
+          }
           return try pauseRequest(request.args, probed: probe?.ref)
         })
     // An advance runs a tick before the reply, so the stop rule sees the

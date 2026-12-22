@@ -544,6 +544,30 @@ func answerLine(_ ts: String, name: String = "Other") -> String {
     try expectNeverPaused(sbd, s.id)
   }
 
+  /// sbd doesn't look for the reply of a session that is marked done, so a pause until one would never end.
+  @Test(arguments: PausingRequest.allCases)
+  func aSessionMarkedDoneDuringTheReadIsNotPaused(_ op: PausingRequest) throws {
+    let sbd = try Instance(config: SlackFixtures.config)
+    let link = JSON.string(SlackExample.root)
+    let s = try op == .pause ? sbd.liveIdle() : offerPause(sbd, ["until": link])
+    let args: [String: JSON] =
+      op == .pause
+      ? ["session": .string(s.id), "until": link] : ["session": .string(s.id), "option": .string(Self.pauseLabel)]
+    let client = sbd.client
+    try sbd.writeSlackSwitch("slack-hold")
+    defer { sbd.removeSlackSwitch("slack-hold") }
+    let call = Outcome.detached { try client.call(op.rawValue, args, timeout: 200) }
+    try sbd.waitFor("the check's read of the thread", timeout: 30) { !sbd.rootAsks().isEmpty }
+
+    try sbd.sb(["done", s.id])
+    sbd.removeSlackSwitch("slack-hold")
+
+    try #require(call.done.wait(timeout: .now() + 60 * Instance.timeoutScale) == .success)
+    let error = #expect(throws: (any Error).self) { try call.result?.get() }
+    #expect("\(error.map { "\($0)" } ?? "")".contains("is marked done"), "\(String(describing: error))")
+    try expectNeverPaused(sbd, s.id)
+  }
+
   // MARK: The check and the poll agree (Risk 3)
 
   enum ThreadShape: String, CaseIterable, Sendable {

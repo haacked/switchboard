@@ -351,13 +351,13 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     let watch = model.$pausingUntilReply.sink { shown.append($0?.phase) }
     defer { watch.cancel() }
 
-    // The first answer's completion always refreshes with the follow-ups, which ends `followupsDue`. `returned`
+    // The first answer's completion always refreshes with the follow-ups, which moves `followupsRead`. `returned`
     // counts on the worker before that completion reaches the main actor, so it can't order the two completions.
-    #expect(model.followupsDue)
+    let before = model.followupsRead
     stub.release(1)
-    await settle { !model.followupsDue }
+    await settle { model.followupsRead > before }
     #expect(stub.returned == 1)
-    #expect(!model.followupsDue)
+    #expect(model.followupsRead > before)
     stub.release(2)
     await settle { model.pausingUntilReply?.refusal != nil }
 

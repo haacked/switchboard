@@ -239,6 +239,7 @@ extension Service {
     case .pause(let link):
       // A group pause refuses a Slack condition itself.
       guard case .session = try pauseTarget(args) else { return nil }
+      try refuseSlackPauseWhenDone(args)
       target = link
     case .wait(let wait):
       let id = try lookup(args)
@@ -294,6 +295,17 @@ extension Service {
         "sbd sets a reply wait or a Slack --until only after it checked that it can read the thread, and it didn't "
           + "check \(wait.url ?? "this thread")")
     }
+  }
+
+  /// Refuses a Slack pause condition on a session that is marked done. `waitHolders` leaves that session out, so sbd
+  /// would never see the answer. The session can be marked done during the thread's read, so `route` checks again
+  /// after it. It runs on the state queue.
+  func refuseSlackPauseWhenDone(_ args: JSON) throws {
+    guard case .session(let id) = try pauseTarget(args), let session = entries[id]?.session, session.done else {
+      return
+    }
+    throw APIError(
+      "\(session.name) is marked done, so sbd wouldn't look for the answer. Mark it not done first")
   }
 
   /// Stores the probe's read in its thread's row, so the first scheduled poll reads only what came after it. Then it
