@@ -238,10 +238,11 @@ extension BoardModel {
       then: { _ in
         self.work.refusals[source] = nil
         if seconds == 0 {
-          for key in self.work.items.keys where key.source == source { self.work.items[key]?.isStale = true }
+          var items = self.work.items
+          for key in items.keys where key.source == source { items[key]?.isStale = true }
+          self.work.items = items
         }
-        guard let item = self.currentItem(of: source) else { return }
-        if seconds == 0 { self.readItem(item) } else { self.loadItem(item) }
+        if let item = self.currentItem(of: source) { self.loadItem(item) }
       },
       failed: { self.work.refusals[source] = .init(text: "\($0)", askedAt: askedAt) },
       finally: { self.work.refreshes[source, default: 1] -= 1 })
@@ -278,7 +279,7 @@ extension BoardModel {
   /// words the item differently than its list gets a read each time the item is shown.
   func loadItem(_ item: WorkItem) {
     let state = itemState(item)
-    let known = state.reading ?? (state.isStale ? nil : state.detail?.item)
+    let known = state.isStale ? nil : state.reading ?? state.detail?.item
     guard known?.asTracked != item.asTracked else { return }
     readItem(item)
   }

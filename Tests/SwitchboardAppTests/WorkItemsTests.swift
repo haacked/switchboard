@@ -25,13 +25,6 @@ private func source(
     state: state)
 }
 
-private func repoSession(_ id: String, group: String) -> SessionSummary {
-  var s = needsItem(id)
-  s.repository = "acme/ledger"
-  s.group = group
-  return s
-}
-
 private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
 
 /// A model on the fixture's tab, whose list has `items`.
@@ -230,7 +223,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
 
   /// A pick of no project is a pick, so the default doesn't come back.
   @Test func startUsesThePickedProjectElseTheOneOfTheRepositorysSessions() {
-    let model = itemsModel([item("A"), item("B")], on: appliedModel([repoSession("s1", group: "g1")]))
+    let model = itemsModel([item("A"), item("B")], on: appliedModel([orgSession("s1", "acme/ledger", group: "g1")]))
     #expect(model.itemGroup(item("A")) == "g1")
 
     model.pickItemGroup("g9", for: item("A"))
@@ -504,7 +497,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
       ("docs/setup.md", false),
     ])
   func aBodyOpensOnlyWebAndMailLinks(_ link: String, _ opens: Bool) throws {
-    #expect(WorkItemDetailPane.opensFromBody(try #require(URL(string: link))) == opens)
+    #expect(try #require(URL(string: link)).isWebOrMail == opens)
   }
 }
 

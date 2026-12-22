@@ -38,9 +38,12 @@ struct SelfDrivingView: View {
     holderLine(name: holder.name, sinceMs: holder.sinceMs, now: now)
   }
 
-  static func holderLine(name: String, sinceMs: Int64?, now: Int64) -> String {
-    guard let sinceMs else { return "\(name) holds this report" }
-    return "\(name) has worked on this report since \(ago(sinceMs, now: now)) ago"
+  static func holderLine(
+    name: String, isYou: Bool = false, of noun: String = "report", sinceMs: Int64?, now: Int64
+  ) -> String {
+    let who = isYou ? "You (\(name))" : name
+    guard let sinceMs else { return "\(who) \(isYou ? "hold" : "holds") this \(noun)" }
+    return "\(who) \(isYou ? "have" : "has") worked on this \(noun) since \(ago(sinceMs, now: now)) ago"
   }
 
   /// The Take Over confirmation's text: the holder, the time, and PostHog's notice to the holder.

@@ -335,14 +335,8 @@ struct WorkItemDetailPane: View {
   private var openBodyLink: OpenURLAction {
     OpenURLAction { url in
       if model.openSessionLink(url) { return .handled }
-      return Self.opensFromBody(url) ? .systemAction : .discarded
+      return url.isWebOrMail ? .systemAction : .discarded
     }
-  }
-
-  /// Whether a click on `url` in an item's body opens it. Anyone who can edit the item can write the link, and a
-  /// `file:` or `smb:` one would open a local app or mount a share.
-  static func opensFromBody(_ url: URL) -> Bool {
-    ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
   }
 
   static func facts(_ item: WorkItem) -> [String] {
@@ -350,11 +344,9 @@ struct WorkItemDetailPane: View {
   }
 
   static func holderLine(_ holder: WorkItemHolder, now: Int64) -> String {
-    let who = holder.isYou ? "You (\(holder.name))" : holder.name
-    guard let since = holder.since.flatMap(Transcript.milliseconds) else {
-      return "\(who) \(holder.isYou ? "hold" : "holds") this item"
-    }
-    return "\(who) \(holder.isYou ? "have" : "has") worked on this item since \(ago(since, now: now)) ago"
+    SelfDrivingView.holderLine(
+      name: holder.name, isYou: holder.isYou, of: "item", sinceMs: holder.since.flatMap(Transcript.milliseconds),
+      now: now)
   }
 }
 
