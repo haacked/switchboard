@@ -145,6 +145,9 @@ private func allStrings(_ value: JSON) -> [String] {
     Named("empty", ""), Named("over 200 characters", String(repeating: "a", count: 201)),
     Named("a newline", "SEC\n12"), Named("a NUL", "SEC\u{0}12"), Named("an escape", "SEC\u{1B}[31m12"),
     Named("a DEL", "SEC-12\u{7F}"), Named("the one-byte CSI", "SEC\u{9B}12"),
+    Named("a zero-width space", "SEC\u{200B}12"), Named("a right-to-left override", "SEC\u{202E}12"),
+    Named("a line separator", "SEC\u{2028}12"), Named("a leading space", " SEC-12"),
+    Named("a trailing space", "SEC-12 "),
   ])
   func anIdThatCanNotNameAnItemIsRefused(_ id: Named<String>) {
     let item = workItem(id: id.value)
@@ -178,6 +181,13 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(try #require(WorkItems.cleaned(workItem(url: url))).url == url)
   }
 
+  @Test func aURLOver2048BytesIsDropped() throws {
+    let longest = "https://example.com/" + String(repeating: "a", count: 2_028)
+
+    #expect(try #require(WorkItems.cleaned(workItem(url: longest))).url == longest)
+    #expect(try #require(WorkItems.cleaned(workItem(url: longest + "a"))).url == nil)
+  }
+
   @Test(arguments: ["../x", "a/b/c", "acme", "", "acme/", "/ledger", "acme/led ger", "acme/ledger\n", "acme/{body}"])
   func aRepoThatIsNotOwnerAndNameIsDroppedAndTheItemStays(_ repo: String) throws {
     let cleaned = try #require(WorkItems.cleaned(workItem(repo: repo)))
@@ -186,14 +196,13 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(cleaned.id == "SEC-12")
   }
 
-  /// The plan sets the limit at 500 characters and doesn't say whether the ellipsis counts.
   @Test func aLongTitleIsCutWithAnEllipsis() throws {
     let title = String(repeating: "a", count: 501)
 
     let cut = try #require(WorkItems.cleaned(workItem(title: title))).title
 
     #expect(cut.hasSuffix("…"))
-    #expect((500...501).contains(cut.count))
+    #expect(cut.count == 500)
     #expect(cut.dropLast().allSatisfy { $0 == "a" })
   }
 
@@ -203,10 +212,25 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(try #require(WorkItems.cleaned(workItem(title: title))).title == title)
   }
 
+  @Test func aLongStatusIsCutTo200Characters() throws {
+    let status = String(repeating: "a", count: 201)
+
+    #expect(try #require(WorkItems.cleaned(workItem(status: status))).status?.unicodeScalars.count == 200)
+  }
+
+  /// One `Character` holds any number of combining marks.
+  @Test func theLimitCountsUnicodeScalars() throws {
+    let title = "a" + String(repeating: "\u{301}", count: 501)
+
+    #expect(try #require(WorkItems.cleaned(workItem(title: title))).title.unicodeScalars.count == 500)
+  }
+
   @Test func controlCharactersLeaveEveryTextOfAnItem() throws {
     let text = "Ro\(controls)tate"
-    let item = workItem(
+    var item = workItem(
       title: text, caption: [text], badges: [WorkItem.Badge(text: text, tone: .info)], status: text, section: text)
+    item.createdAt = text
+    item.updatedAt = text
 
     let cleaned = try #require(WorkItems.cleaned(item))
 
@@ -214,6 +238,7 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(texts.filter(hasControls) == [])
     let kepts: [String?] = [
       cleaned.title, cleaned.caption.first, cleaned.badges.first?.text, cleaned.status, cleaned.section,
+      cleaned.createdAt, cleaned.updatedAt,
     ]
     for kept in kepts {
       #expect(kept?.hasPrefix("Ro") == true && kept?.hasSuffix("tate") == true, "\(String(describing: kept))")
@@ -239,6 +264,14 @@ private func allStrings(_ value: JSON) -> [String] {
     let detail = WorkItemDetail(item: workItem(), fields: [], body: "# Steps\n\n- one\n- two", holder: nil)
 
     #expect(try #require(WorkItems.cleaned(detail)).body == "# Steps\n\n- one\n- two")
+  }
+
+  @Test(arguments: ["\r\n", "\r", "\u{B}", "\u{85}", "\u{2028}"])
+  func everyLineBreakInTheBodyBecomesANewline(_ lineBreak: String) throws {
+    let body = ["Steps:", "", "1. Open", ""].joined(separator: lineBreak)
+    let detail = WorkItemDetail(item: workItem(), fields: [], body: body, holder: nil)
+
+    #expect(try #require(WorkItems.cleaned(detail)).body == "Steps:\n\n1. Open\n")
   }
 
   @Test func aDetailsItemIsCleanedToo() throws {

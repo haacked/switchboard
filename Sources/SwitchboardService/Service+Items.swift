@@ -26,9 +26,8 @@ extension Service {
       return try JSON(encoding: shown(source.refresh(view: view, olderThan: Self.maxAgeMs(args)), to: origin))
     case "item":
       let (source, id) = try itemNamed(args)
-      let sourceId = source.descriptor.id
-      var detail = try itemDetail(id, of: source, sourceId)
-      detail.item.session = itemSessions(sourceId, for: origin)[id]
+      var detail = try itemDetail(id, of: source)
+      detail.item.session = itemSessions(detail.item.source, for: origin)[id]
       return try JSON(encoding: detail)
     case "items-start":
       try requireApp(args, caller: caller, Self.itemsAppOnly)
@@ -104,7 +103,8 @@ extension Service {
 
   /// The source's answer for the item, cleaned. It throws when the answer is another item, because the item's id
   /// decides which session works on it.
-  private func itemDetail(_ id: String, of source: any WorkItemSource, _ sourceId: String) throws -> WorkItemDetail {
+  private func itemDetail(_ id: String, of source: any WorkItemSource) throws -> WorkItemDetail {
+    let sourceId = source.descriptor.id
     let answer = try source.detail(id: id)
     guard let detail = WorkItems.cleaned(answer), detail.item.ref.names(sourceId, id) else {
       throw APIError("\(sourceId) answered another item for \(id)")
@@ -126,16 +126,14 @@ extension Service {
     if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
     if args["takeover"] != nil { throw APIError("sbd can't take an item over from its holder yet") }
     let (source, id) = try itemNamed(args)
-    let descriptor = source.descriptor
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.
-    return try itemSlots.hold("\(descriptor.id)\n\(id)", busy: "a start of this item is already in flight") {
-      try startItem(id, of: source, descriptor, args)
+    return try itemSlots.hold("\(source.descriptor.id)\n\(id)", busy: "a start of this item is already in flight") {
+      try startItem(id, of: source, args)
     }
   }
 
-  private func startItem(
-    _ id: String, of source: any WorkItemSource, _ descriptor: SourceDescriptor, _ args: JSON
-  ) throws -> ItemStart {
+  private func startItem(_ id: String, of source: any WorkItemSource, _ args: JSON) throws -> ItemStart {
+    let descriptor = source.descriptor
     let sourceId = descriptor.id
     let (group, preset) = try queue.sync {
       if let session = sessionWorking(onItem: id, of: sourceId) {
@@ -151,7 +149,7 @@ extension Service {
         "claudeArgs in \(home.config) holds --dangerously-skip-permissions, and an item's session runs in manual mode, so sbd started nothing"
       )
     }
-    let detail = try itemDetail(id, of: source, sourceId)
+    let detail = try itemDetail(id, of: source)
     if let holder = detail.holder { return ItemStart(heldBy: holder) }
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
@@ -176,6 +174,18 @@ extension Service {
       }
       throw error
     }
+  }
+
+  /// The claudeArgs of a launch of the session with `settings`. It throws when they turn off the permission checks of
+  /// an item's session, because config.json can gain the flag after `items-start` checked it.
+  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) throws -> [String] {
+    let args = settings.args(current: config.claudeArgs)
+    if session.item != nil, args.contains(where: Self.skipsPermissions) {
+      throw APIError(
+        "claudeArgs holds --dangerously-skip-permissions, and an item's session runs in manual mode, so sbd didn't start claude"
+      )
+    }
+    return args
   }
 
   /// Whether the claude argument turns every permission check off, whatever the permission mode says.

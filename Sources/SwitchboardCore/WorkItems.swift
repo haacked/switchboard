@@ -291,13 +291,18 @@ public enum WorkItems {
     return WorkItemDetail(
       item: item,
       fields: detail.fields.map { .init(label: line($0.label), value: line($0.value, max: maxTitle)) },
-      body: detail.body.map { capped(stripTerminalCodes($0), maxBody) },
+      body: detail.body.map { body in
+        // `Character.isNewline` also covers CRLF and a lone CR, which `sb` would otherwise print escaped on one line.
+        let lines = stripTerminalCodes(body).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        return capped(lines.joined(separator: "\n"), maxBody)
+      },
       holder: detail.holder.map {
         WorkItemHolder(name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou)
       })
   }
 
-  /// Whether the id has 1 to 200 characters, none of them a control character, a line break, or invisible.
+  /// Whether the id has 1 to 200 characters, none of them a control character, a line break, or invisible, and no
+  /// space at either end.
   public static func validId(_ id: String) -> Bool {
     (1...maxId).contains(id.unicodeScalars.count)
       && id.trimmingCharacters(in: .whitespaces) == id
@@ -348,6 +353,7 @@ public enum WorkItems {
   }
 
   /// The text inside `<tag>` and `</tag>`, with every `<` in it written as `&lt;`, so it can't open or close any tag.
+  /// `UntrustedText.untagged` misses a form such as `</item -title>`.
   private static func fence(_ tag: String, _ text: String) -> String {
     // One `Character` can hold a `<` and a combining mark, so the scan reads scalars.
     let safe = text.unicodeScalars.map { $0 == "<" ? "&lt;" : String($0) }.joined()
@@ -355,8 +361,8 @@ public enum WorkItems {
   }
 
   /// `<prefix><source>-<slug of the id>-<slug of the title>`. The source comes first, because `Issues.branchNumber`
-  /// reads a number that starts a branch's last part as a GitHub issue. The id makes a second start of the item find
-  /// its branch taken.
+  /// reads a number that starts a branch's last part as a GitHub issue. A renamed item gets another branch, so the
+  /// branch doesn't stop a second start. `Service.sessionWorking(onItem:of:)` does.
   public static func branch(for item: WorkItem, prefix: String) -> String {
     prefix + [item.source, Followup.slug(item.id), titleSlug(item)].filter { !$0.isEmpty }.joined(separator: "-")
   }

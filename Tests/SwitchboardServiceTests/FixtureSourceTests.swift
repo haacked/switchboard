@@ -75,6 +75,7 @@ private func withBench(_ items: [JSON], _ body: (Bench) throws -> Void) throws {
 enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible {
   case missing, folder, fifo, unreadable, over2MB, empty, notJSON, notAnObject
   case emptyId, repeatedId, longId, idWithNewline, idWithNUL, idWithEscape
+  case noViews, repeatedView, repeatedAction, itemInAnUnknownView, itemInNoView
 
   /// Puts the bad file at `path`, in place of any file there.
   func put(at path: String) throws {
@@ -100,6 +101,14 @@ enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible
     case .idWithNewline: try write(items(id: "SEC\n99"), path)
     case .idWithNUL: try write(items(id: "SEC\u{0}99"), path)
     case .idWithEscape: try write(items(id: "SEC\u{1B}[31m99"), path)
+    case .noViews: try write(#"{"views": [], "items": []}"#, path)
+    case .repeatedView:
+      try write(#"{"views": [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}], "items": []}"#, path)
+    case .repeatedAction:
+      try write(#"{"actions": [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}], "items": []}"#, path)
+    case .itemInAnUnknownView:
+      try write(fixture([sec13, ["id": "SEC-99", "title": "Lost", "views": ["open", "mien"]]]).text, path)
+    case .itemInNoView: try write(fixture([sec13, ["id": "SEC-99", "title": "Lost", "views": []]]).text, path)
     }
   }
 
@@ -146,6 +155,7 @@ enum BadFixtureFile: String, CaseIterable, Sendable, CustomTestStringConvertible
     try withBench([sec12, sec13]) { b throws in
       #expect(try b.read("open").items.map(\.id) == ["SEC-13"])
       #expect(try b.read("mine").items.map(\.id) == ["SEC-12", "SEC-13"])
+      #expect(b.source.descriptor.count == 1, "the count is of the first view")
     }
   }
 

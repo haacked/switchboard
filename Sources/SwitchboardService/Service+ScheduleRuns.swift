@@ -98,10 +98,11 @@ extension Service {
         ? SessionModel.launch(
           kind: session.kind, stored: session.model, coordinatorModel: managerModel,
           operatorModel: operatorSettings.model, operatorChatModel: operatorChatSettings.model) : nil)
+    let claudeArgs = try launchClaudeArgs(session, session.launchSettings)
     let argv = ScheduleRun.headlessArguments(
       claude: claude, kind: session.kind, model: model,
       permissionMode: PermissionMode.forLaunch(session, resume: false, lastReported: nil),
-      mcpArgs: launchMCPArgs(id, session), claudeArgs: session.launchSettings.args(current: config.claudeArgs),
+      mcpArgs: launchMCPArgs(id, session), claudeArgs: claudeArgs,
       prompt: schedule.prompt)
     return (argv, env)
   }

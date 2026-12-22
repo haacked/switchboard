@@ -56,8 +56,7 @@ private final class CountingSource: WorkItemSource {
   }
 
   func list(view: String) -> WorkItemList {
-    WorkItemList(
-      source: fixtureId, view: view, items: items, polledAt: 5, error: nil, total: items.count, truncated: false)
+    WorkItemList(source: fixtureId, view: view, items: items, polledAt: 5)
   }
 
   func refresh(view: String, olderThan ms: Int64) -> WorkItemList {
@@ -255,6 +254,26 @@ private let writes: [(op: String, args: [String: JSON])] = [
       #expect(!response.ok, "\(response.result?.text ?? "")")
       #expect(response.error?.contains("--dangerously-skip-permissions") == true, "\(response.error ?? "")")
       #expect(source.calls.detail == 0)
+    }
+  }
+
+  /// config.json can gain the flag after the start, and a session that never launched takes the current claudeArgs.
+  @Test func aLaterLaunchOfAnItemsSessionIsRefusedWhileClaudeArgsSkipPermissions() throws {
+    let flagged = ["--model", "opus", "--dangerously-skip-permissions"]
+    try withItems(config: ["claudeArgs": .array(flagged.map(JSON.string))]) { service, _ in
+      try service.queue.sync { () throws in
+        let item = worker("w1", item: "SEC-12")
+        let clean = LaunchSettings(env: [:], claudeArgs: ["--model", "opus"])
+        let saved = LaunchSettings(env: [:], claudeArgs: flagged)
+
+        for settings in [nil, saved] {
+          #expect { try service.launchClaudeArgs(item, settings) } throws: {
+            "\($0)".contains("--dangerously-skip-permissions")
+          }
+        }
+        #expect(try service.launchClaudeArgs(item, clean) == ["--model", "opus"])
+        #expect(try service.launchClaudeArgs(worker("w2"), nil) == flagged)
+      }
     }
   }
 
@@ -572,14 +591,15 @@ private let writes: [(op: String, args: [String: JSON])] = [
     }
   }
 
-  /// A Double that Int64 can't hold stops the process when sbd converts it. The test passes when the call returns.
-  @Test(arguments: [1e17, -1e17, 1e300])
-  func aRefreshWithAnAgeFarFromZeroAnswers(_ seconds: Double) throws {
-    try withItems { service, _ in
+  /// A Double that Int64 can't hold stops the process when sbd converts it.
+  @Test(arguments: [(1e17, 9_223_372_036_854_775_000), (-1e17, 0), (1e300, 0)] as [(Double, Int64)])
+  func aRefreshWithAnAgeFarFromZeroAnswers(_ seconds: Double, _ age: Int64) throws {
+    try withItems { service, source in
       let answer = ask(
         service, "items-refresh", ["source": "fixture", "view": "open", "maxAgeSeconds": .number(seconds)])
 
-      #expect(answer.ok || answer.error != nil)
+      #expect(answer.ok, "\(answer.error ?? "")")
+      #expect(source.calls.refreshAges == [age])
     }
   }
 }

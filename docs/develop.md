@@ -76,12 +76,14 @@ A work item source lists tickets, issues, or findings from an outside tool, and 
   "items": [
     {
       "id": "SEC-12", "title": "Rotate the key", "url": "https://example.com/SEC-12", "repo": "acme/ledger",
-      "views": ["mine"], "body": "The key is 400 days old.", "fields": [{"label": "Team", "value": "Infra"}]
+      "views": ["open", "mine"], "body": "The key is 400 days old.", "fields": [{"label": "Team", "value": "Infra"}]
     }
   ]
 }
 ```
 
-An item needs only an `id` and a `title`. An item without `views` is in every view, and a file without `views` has one view, `all`. An item with a `holder`, such as `{"name": "Ana", "isYou": false}`, can't start. `sb items` lists the sources, `sb items fixture --view mine` lists a view, `--refresh` reads the file again, and `sb items show fixture SEC-12` shows one item.
+An item needs only an `id` and a `title`. An item without `views` is in every view, and a file without `views` has one view, `all`. The first view is the default, and `sb items` counts its items. An item that names a view the file doesn't have makes the whole file fail. An item with a `holder`, such as `{"name": "Ana", "isYou": false}`, can't start. An item without a `repo` starts only when the request names a folder. `sb items` lists the sources, `sb items fixture --view mine` lists a view, `--refresh` reads the file again, and `sb items show fixture SEC-12` shows one item.
 
-sbd takes a start, an action, or a release only from the Switchboard app, so `sb items start` from a terminal is refused. A start makes a worktree on `<branchPrefix><source>-<id>-<title>` and a session in manual mode, and puts the item's id, URL, title, and body inside tags that its first prompt marks as data. One session at a time works on an item. sbd refuses a start under a Codex account, or with `--dangerously-skip-permissions` in `claudeArgs`, because the session would not stay in manual mode.
+sbd takes a start, an action, or a release only from the Switchboard app, so `sb items start` from a terminal is refused. A fixture action changes nothing and answers with the action and the item's id. A release always fails for now, because sbd doesn't claim items in a tracker yet.
+
+A start makes a worktree on `<branchPrefix><source>-<id>-<title>` and a session in manual mode. Its first prompt names the item's id and URL, then adds the preset's text, which holds the title and the body only where the preset names `{title}` and `{body}`. Each of these values is inside tags that the prompt marks as data. An item has one session at a time. A paused, stopped, or done session still counts, so remove the session and its branch to start the item again. sbd refuses a start under a Codex account, or with `--dangerously-skip-permissions` in `claudeArgs`, because sbd can't be sure that the session would ask before it acts.

@@ -1984,6 +1984,8 @@ public final class Service {
     let refreshSettings =
       local && (!resume || session.launchSettings == nil) && session.launchSettings != config.launchSettings
     let clearCodeMode = !resume && session.codeMode != nil
+    let claudeArgs =
+      try local ? launchClaudeArgs(session, refreshSettings ? config.launchSettings : session.launchSettings) : []
     if refreshSettings || clearCodeMode {
       try update(id) {
         if refreshSettings { $0.launchSettings = config.launchSettings }
@@ -1991,7 +1993,6 @@ public final class Service {
       }
       session = entries[id]!.session
     }
-    let claudeArgs = local ? session.launchSettings.args(current: config.claudeArgs) : []
     let start = PermissionMode.launch(
       session, resume: resume, lastReported: entries[id]?.facts.permissionMode, prompt: prompt,
       slashCommands: !claudeArgs.contains("--disable-slash-commands"))

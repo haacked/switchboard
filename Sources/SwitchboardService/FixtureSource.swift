@@ -144,9 +144,13 @@ final class FixtureSource: WorkItemSource {
     }
     cache.actions = file.actions ?? []
     guard distinct(cache.actions.map(\.id)) else { throw failure("needs its own id for each action") }
+    let viewIds = Set(cache.views.map(\.id))
     for row in file.items {
       guard WorkItems.validId(row.id) else {
-        throw failure("holds an item whose id is empty, too long, or not plain text")
+        throw failure("holds an item whose id is empty, too long, not plain text, or has a space at either end")
+      }
+      if let views = row.views, views.isEmpty || !viewIds.isSuperset(of: views) {
+        throw failure("holds an item that names no view, or a view that the file doesn't have")
       }
       let item = WorkItem(
         source: id, id: row.id, title: row.title, url: row.url, caption: row.caption ?? [], badges: row.badges ?? [],
