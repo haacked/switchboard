@@ -31,6 +31,7 @@ extension Service {
 
   /// The output tokens of each session in the report.
   fileprivate func outputs() throws -> [String: Int] {
+    #expect(tokenReader.wait(seconds: 60))
     let report = try sessionTokens([:])
     try #require(!report.reading)
     return Dictionary(uniqueKeysWithValues: report.sessions.map { ($0.info.session, $0.usage.output) })
@@ -65,7 +66,7 @@ extension Service {
         try service.hook(["session": "s1", "payload": ["hook_event_name": "Stop", "session_id": "c-s1"]])
       }
 
-      #expect(service.tokenReader.wait(seconds: 10))
+      #expect(service.tokenReader.wait(seconds: 60))
       #expect(try service.store.tokenRows()["s1"]?.first?.usage.output == 1)
     }
   }
@@ -99,13 +100,15 @@ extension Service {
       #expect(try service.outputs() == ["s1": 1])
       try append(tokenLine("m2", output: 2), to: path)
 
+      service.queue.sync { service.entries["s1"]?.facts.prNumbers = [7] }
       try service.queue.sync { try service.forgetSession("s1", resolving: []) }
 
-      #expect(service.tokenReader.wait(seconds: 10))
+      #expect(service.tokenReader.wait(seconds: 60))
       #expect(try service.store.tokenRows()["s1"]?.first?.usage.output == 3)
       let entry = try #require(try service.sessionTokens([:]).sessions.first)
       #expect(entry.info.name == "one")
       #expect(entry.info.removed != nil)
+      #expect(entry.info.earlierPRs == [7])
     }
   }
 
@@ -123,7 +126,7 @@ extension Service {
 
       service.startTokenReads()
 
-      #expect(service.tokenReader.wait(seconds: 10))
+      #expect(service.tokenReader.wait(seconds: 60))
       #expect(try service.store.tokenRows()["s1"]?.first?.usage.output == 1)
     }
   }

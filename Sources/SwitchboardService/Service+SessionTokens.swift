@@ -27,6 +27,15 @@ final class TokenReader: @unchecked Sendable {
     }
   }
 
+  /// Queues the record of a transcript that the session's event names.
+  func record(_ transcript: String, of session: String) {
+    queue.async { [self] in
+      logFailure("can't record the transcript of \(session)") {
+        try connection().recordTranscripts(session: session, path: transcript)
+      }
+    }
+  }
+
   /// Queues a read of every recorded transcript. It first records the transcripts of `sessions`, in order, from
   /// their events. A session with a recorded transcript already has them all.
   func readAll(recording sessions: [String] = []) {
@@ -83,7 +92,7 @@ extension Service {
   func readsTokens(of session: Session) -> Bool { session.host == nil && session.agent != .codex }
 
   func tokenSession(_ e: Entry, removed: Int64? = nil) -> TokenSession {
-    TokenSession(e.session, branch: e.branch, pr: e.facts.pr, removed: removed)
+    TokenSession(e.session, branch: e.branch, pr: e.facts.pr, earlierPRs: e.facts.earlierPRNumbers, removed: removed)
   }
 
   /// Records the transcript that the event names, and queues a read after an event that ends a turn. The end of a turn
@@ -95,9 +104,7 @@ extension Service {
     if event.kind == "SessionStart" || (endsTurn && event.kind != "SessionEnd"),
       let path = event.data["transcript_path"]?.string
     {
-      logFailure("can't record the transcript of \(session.id)") {
-        try store.recordTranscripts(session: session.id, path: path)
-      }
+      tokenReader.record(path, of: session.id)
     }
     if endsTurn { tokenReader.read(session: session.id) }
   }

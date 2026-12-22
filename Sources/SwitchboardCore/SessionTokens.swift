@@ -172,11 +172,13 @@ public struct TokenSession: Codable, Equatable, Sendable {
   public var repo: String?
   public var branch: String?
   public var pr: PR?
+  /// The numbers of the session's other PRs, without their repos, or nil when it had none.
+  public var earlierPRs: [Int]?
   public var created: Int64?
   /// When sbd removed the session, or nil while it exists.
   public var removed: Int64?
 
-  public init(_ session: Session, branch: String?, pr: PullRequest?, removed: Int64? = nil) {
+  public init(_ session: Session, branch: String?, pr: PullRequest?, earlierPRs: [Int] = [], removed: Int64? = nil) {
     self.session = session.id
     name = session.name
     kind = session.kind
@@ -184,6 +186,7 @@ public struct TokenSession: Codable, Equatable, Sendable {
     repo = session.repo
     self.branch = branch
     self.pr = pr.map(PR.init)
+    self.earlierPRs = earlierPRs.isEmpty ? nil : earlierPRs
     created = session.created
     self.removed = removed
   }

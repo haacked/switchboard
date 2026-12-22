@@ -157,7 +157,7 @@ public final class Store {
     for todo in removal.todos { try insert(todo) }
     if let tokens = removal.tokens {
       // The event log names the transcripts, so this runs before the delete of the events.
-      try insertTranscripts(session: removal.id)
+      try insert(transcripts: unrecordedTranscripts(session: removal.id), session: removal.id)
       try run(
         "INSERT OR REPLACE INTO token_sessions (id, json) VALUES (?, ?)", [removal.id, try JSONCoding.encode(tokens)])
     }
@@ -576,8 +576,12 @@ public final class Store {
     {
       return
     }
+    // The scan of a long event log can outlast the busy timeout of another connection, so it runs before the
+    // transaction takes the write lock.
+    let paths = try unrecordedTranscripts(session: session)
+    guard path != nil || !paths.isEmpty else { return }
     try transaction {
-      try insertTranscripts(session: session)
+      try insert(transcripts: paths, session: session)
       guard let path else { return }
       try run(
         "INSERT INTO token_transcripts (path, session) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET session = excluded.session",
@@ -585,12 +589,21 @@ public final class Store {
     }
   }
 
-  private func insertTranscripts(session: String) throws {
+  /// The transcripts that the session's SessionStart events name, in order, or none when the session already has a
+  /// recorded transcript.
+  private func unrecordedTranscripts(session: String) throws -> [String] {
     let known = try query("SELECT 1 FROM token_transcripts WHERE session = ? LIMIT 1", [session]) { _ in true }
-    guard known.isEmpty else { return }
-    try run(
-      "INSERT OR IGNORE INTO token_transcripts (path, session) SELECT json_extract(data, '$.transcript_path') AS path, session FROM events WHERE session = ? AND kind = 'SessionStart' AND path IS NOT NULL GROUP BY path ORDER BY min(id)",
-      [session])
+    guard known.isEmpty else { return [] }
+    return try query(
+      "SELECT json_extract(data, '$.transcript_path') AS path FROM events WHERE session = ? AND kind = 'SessionStart' AND path IS NOT NULL GROUP BY path ORDER BY min(id)",
+      [session]
+    ) { $0.text(0) }
+  }
+
+  private func insert(transcripts: [String], session: String) throws {
+    for path in transcripts {
+      try run("INSERT OR IGNORE INTO token_transcripts (path, session) VALUES (?, ?)", [path, session])
+    }
   }
 
   /// The recorded transcripts in the order that sbd recorded them, for one session or for all.
