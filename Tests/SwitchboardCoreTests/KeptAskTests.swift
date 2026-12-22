@@ -565,7 +565,7 @@ struct EndWithoutStop: CustomTestStringConvertible, Sendable {
   static let all: [EndWithoutStop] = [
     EndWithoutStop(testDescription: "Escape", kind: "idle"),
     EndWithoutStop(testDescription: "Interrupt", kind: "Interrupt"),
-    EndWithoutStop(testDescription: "StopFailure", kind: "StopFailure", fields: ["error": "rate_limit"]),
+    EndWithoutStop(testDescription: "StopFailure", kind: "StopFailure", fields: ["error": "server_error"]),
     EndWithoutStop(testDescription: "claude's exit", kind: "exited"),
     EndWithoutStop(
       testDescription: "the idle prompt", kind: "Notification", fields: ["notification_type": "idle_prompt"]),
@@ -713,7 +713,7 @@ struct UnansweredPrompt: CustomTestStringConvertible, Sendable {
   var end: [Event]
   var acts = false
 
-  static let stopFailure = event("StopFailure", 11, ["error": "rate_limit"])
+  static let stopFailure = event("StopFailure", 11, ["error": "server_error"])
   static let all: [UnansweredPrompt] = [
     UnansweredPrompt(
       testDescription: "sbd's message about a kept ask, then StopFailure", ask: proseQuestion, fromSbd: true,
@@ -852,6 +852,26 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
       #expect(
         MergeGuard.checkFacts(mergeRepos: input.mergeRepos, verdict: input.verdict, facts: input.facts) == verdict)
     }
+  }
+
+  /// A usage limit that ends the prompt's turn moves the session to Needs you, so the merge waits for Ready to merge
+  /// again. sbd sends no message, because the account can't answer one.
+  @Test(arguments: ReplylessPrompt.Source.allCases)
+  func aUsageLimitAfterAPromptRearmsTheMerge(_ source: ReplylessPrompt.Source) throws {
+    var input = try Self.input(
+      KeptAskMerge(testDescription: "", ask: proseQuestion, approved: .lastReply, result: .acts))
+    let message = try #require(MergeGuard.check(input).holdMessage)
+    for e in Self.prompted(by: source, message) + [event("StopFailure", 12, ["error": "rate_limit"])] {
+      input.facts.apply(e)
+    }
+    input.verdict = Attention.evaluate(session(), input.facts, now: 13)
+    #expect(input.verdict?.state == .needsYou, "\(String(describing: input.verdict))")
+
+    let verdict = MergeGuard.check(input)
+
+    #expect(verdict.rearms, "\(verdict)")
+    #expect(!verdict.acts, "\(verdict)")
+    #expect(verdict.holdMessage == nil, "\(verdict)")
   }
 
   /// The ask is kept and the report approved. A prompt that is no report follows, and its turn ends without a main

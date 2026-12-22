@@ -184,11 +184,12 @@ extension Service {
 
   /// Why codex can't start for the Codex session under the account in `folder` before the session has a folder. The
   /// account folder no longer counts as a Codex account, or it also holds a Claude login or a Claude name, so neither
-  /// agent may run on its thread. Or the session asks for plan mode, which no Codex flag starts.
+  /// agent may run on its thread. Or the session works on a work item, or asks for plan mode, which no Codex flag starts.
   func codexAccountRefusal(_ session: Session, folder: String) -> String? {
     let neither = "sbd runs neither Codex nor Claude on \(session.name)'s Codex thread"
     guard codexName(folder) != nil else { return "\(folder) no longer counts as a Codex account, so \(neither)" }
     if let clash = CodexAccount(folder: folder).clash { return "\(clash). \(neither)" }
+    if session.item != nil { return Self.codexItemRefusal }
     return session.planMode == true ? Self.codexPlanModeRefusal : nil
   }
 
@@ -198,6 +199,8 @@ extension Service {
     paneEnv(id)["CLAUDE_CONFIG_DIR"] ?? ClaudeAccount.defaultFolder
   }
 
+  static let codexItemRefusal =
+    "an item's session runs in manual mode, and sbd can't confirm that Codex asks before it acts, so an item starts only under a Claude account"
   static let codexPlanModeRefusal = "Codex has no plan mode, so a Codex session can't start in plan mode"
 
   /// Makes a new session a Codex session. Codex names its thread at the first prompt, and SessionStart or the thread

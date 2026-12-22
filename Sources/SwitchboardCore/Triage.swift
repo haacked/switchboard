@@ -594,7 +594,7 @@ public enum Triage {
   /// wait for the user's decision.
   static func blocks(_ kind: Card.Kind) -> Bool {
     switch kind {
-    case .permission, .question, .trust, .mcp, .script: true
+    case .permission, .question, .trust, .mcp, .script, .account: true
     case .send: false
     }
   }
@@ -864,14 +864,14 @@ public enum Triage {
   }
 
   /// Adds what a rule found after the session wrote its card. The rule's
-  /// reason and callouts come before the card's callouts. The rule's options
+  /// reason, with its summary as the body, and its callouts come before the card's callouts. The rule's options
   /// come after the card's options, except an action the card already offers.
   /// The card's main option stays the main option, except a merge option of
   /// the card while the rule's review has an amber row. The rule's review
   /// becomes the item's.
   static func addRule(_ verdict: Verdict, to item: inout TriageItem) {
     if let review = verdict.review { item.review = review }
-    item.callouts.insert(contentsOf: [ruleCallout(verdict)] + verdict.callouts, at: 0)
+    item.callouts.insert(contentsOf: [ruleCallout(verdict, body: verdict.summary ?? "")] + verdict.callouts, at: 0)
     item.details.overdueWaits = verdict.overdueWaits
     let lead = item.primary
     let added = verdict.options.filter { !item.offers($0) }
@@ -946,13 +946,13 @@ public enum Triage {
   static func cardItem(_ card: Card, brief: PlanBrief? = nil) -> TriageItem {
     func approval(
       _ summary: String, title itemTitle: String? = nil, allow: String = "Allow", deny: String = "Deny",
-      recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
+      detail: String? = nil, recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
     ) -> TriageItem {
       TriageItem(
         title: itemTitle ?? title(card.reason), kind: .approval, summary: summary,
         options: [
-          TriageOption(label: allow, action: .allow, recommended: recommended),
-          TriageOption(label: deny, action: .deny),
+          TriageOption(label: allow, detail: detail, action: .allow, recommended: recommended),
+          TriageOption(label: deny, detail: detail, action: .deny),
         ] + extra, source: .card, ref: card.ref, details: details)
     }
     switch card.kind {
@@ -965,8 +965,24 @@ public enum Triage {
           targets: (card.send?.targets ?? []).map { sessionMention(name: $0.name, id: $0.id) }))
     case .trust:
       return approval(
-        "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there. Exit stops it and keeps your message for the next start.",
-        allow: "Trust", deny: "Exit", recommended: true)
+        [
+          "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there.",
+          card.trustNote(path: codeSpan), "Exit stops it and keeps your message for the next start.",
+        ].compactMap(\.self).joined(separator: " "),
+        allow: "Trust", deny: "Exit", detail: card.trustNeedsTerminal ? "Answer it in the terminal" : nil,
+        recommended: !card.trustNeedsTerminal)
+    case .account:
+      let dialog = card.accountDialog
+      // sbd picks nothing in a menu that it can't read, so such a card offers only the terminal.
+      let options =
+        dialog?.canPick == true
+        ? [
+          TriageOption(label: "Copy and continue", action: .allow, recommended: true),
+          TriageOption(label: "Exit", action: .deny),
+        ] : []
+      return TriageItem(
+        title: title(card.reason), kind: .approval, summary: dialog.map(accountSummary) ?? "", options: options,
+        source: .card, ref: card.ref)
     case .mcp:
       return approval(
         card.mcpRequest?.effect ?? "", recommended: true,
@@ -1002,6 +1018,40 @@ public enum Triage {
         summary: card.questions.map(\.question).joined(separator: " "), options: options,
         multiSelect: only?.multiSelect ?? false, source: .card, ref: card.ref)
     }
+  }
+
+  /// The Summary of an account card: why Claude Code asks, what each option does, and the usage limit that led to the
+  /// move. It says that Exit keeps a message only when the card holds one. A card whose menu sbd can't read names
+  /// no option and sends the user to the terminal. The login and Claude's message are screen
+  /// text, so they are escaped.
+  static func accountSummary(_ dialog: AccountDialogCard) -> String {
+    let login = codeSpan(dialog.loggedInAs)
+    let started = dialog.from.map { "the \(TurnFailure.accountName($0)) account" } ?? "another account"
+    let moved =
+      dialog.to.map {
+        " Switchboard moved it to the \(TurnFailure.accountName($0)) account, where claude runs as \(login)."
+      }
+      ?? " Claude runs as \(login) now."
+    var parts = [
+      "Claude Code stopped at a prompt that asks which account continues this session. It started under \(started).\(moved)"
+    ]
+    if let account = dialog.limitAccount {
+      let said = dialog.limitMessage.map { " with \u{201C}\(MarkdownText.escaped($0))\u{201D}" } ?? ""
+      parts.append("Its last turn stopped on the \(TurnFailure.accountName(account)) account's usage limit\(said).")
+    }
+    guard dialog.canPick else {
+      parts.append(
+        "Switchboard can't read the prompt's menu, as when the terminal is too narrow for it. Answer it in the terminal."
+      )
+      return parts.joined(separator: " ")
+    }
+    parts.append(
+      "Copy and continue copies the session to \(login) and goes on there. The original stays with the account that started it."
+    )
+    let exit =
+      dialog.keepsMessage ? "Exit stops claude and keeps your message for the next start." : "Exit stops claude."
+    parts.append("\(exit) To sign in as another account, choose Change login in the terminal.")
+    return parts.joined(separator: " ")
   }
 
   /// The title of a plan's approval, which names the plan's file when the call writes one.

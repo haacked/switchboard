@@ -124,6 +124,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var issue: IssueRef?
   /// The PostHog self-driving report that `selfdriving-start` started the session on.
   public var selfDrivingReport: SelfDrivingReportRef?
+  /// The work item that `items-start` started the session on.
+  public var item: Box<WorkItemRef>?
   /// The name of the remote host that the session runs on, as config.json lists it. Nil means this Mac.
   public var host: String?
   /// The devbox that the session's perSession host made for it, or nil for a session on any other site.
@@ -573,6 +575,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var issues: [SessionIssue]?
   /// The PostHog self-driving report that the session works on.
   public var selfDrivingReport: SelfDrivingReportRef?
+  /// The work item that the session works on.
+  public var item: Box<WorkItemRef>?
   /// The remote host that the session runs on, or nil for this Mac.
   public var host: String?
   /// The state of the host's link, or nil for a session on this Mac and for a host that has no link.
@@ -746,6 +750,14 @@ func stripTerminalCodes(_ text: String) -> String {
 /// The text cut to `max` characters, the last of which is an ellipsis.
 public func truncated(_ text: String, max: Int) -> String {
   text.count <= max ? text : String(text.prefix(max - 1)) + "…"
+}
+
+/// The text cut to `max` Unicode scalars, the last of which is an ellipsis. One `Character` can hold any number of
+/// scalars, so a count of characters doesn't limit the size.
+public func cappedScalars(_ text: String, max: Int) -> String {
+  let scalars = text.unicodeScalars
+  guard scalars.count > max else { return text }
+  return String(String.UnicodeScalarView(scalars.prefix(max - 1))) + "…"
 }
 
 /// The parts joined as an English list: "a", "a and b", or "a, b, and c".

@@ -1324,6 +1324,9 @@ extension Instance {
 
   var boxSpool: String { "\(boxSB)/spool.jsonl" }
 
+  /// The file that takes the spool lines of sessions that sbd doesn't know.
+  var boxUnknownSpool: String { "\(boxSB)/spool-unknown.jsonl" }
+
   var boxShim: String { "\(boxSB)/bin/sb-shim" }
 
   var boxSettings: String { "\(boxSB)/claude-settings.json" }

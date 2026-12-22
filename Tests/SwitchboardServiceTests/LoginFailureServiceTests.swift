@@ -92,9 +92,9 @@ private let loginMessage = "Login reached its time limit · Please run /login"
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aRateLimitFailureKeepsTheGenericReason() throws {
+  func aRateLimitFailureNamesTheAccountThatHitTheLimit() throws {
     let reason = try failedTurn(error: "rate_limit") { $0.summary("s1").reason }
 
-    #expect(reason == "read its last reply and decide what's next")
+    #expect(reason == "its Claude account orchid hit a usage limit")
   }
 }

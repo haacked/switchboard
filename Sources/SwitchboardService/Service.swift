@@ -136,6 +136,9 @@ public final class Service {
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
+    var accountDialogs = AccountDialogWatch()
+    /// sbd keeps it in memory only, so a restart reads each moved session's pane again.
+    var accountDialogPassed = AccountDialogPassed()
   }
 
   /// A message on its way to claude.
@@ -169,8 +172,11 @@ public final class Service {
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
   /// resume, a reclaimed session's wait for the restore, and a start that the live cap queued waits for its slot.
+  /// A claude that exited at the account dialog waits for a new message.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000,
+      !e.facts.exitedAtAccountDialog
+    else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -302,6 +308,11 @@ public final class Service {
   var sendingAboutDecisions: Set<String> = []
   /// The sessions that the removal job takes next, in order.
   var removalOrder: [String] = []
+  /// The processes that queued each removal, as `Caller.sweepAncestry` reads them, by session id. A removal that has
+  /// none here, as after a restart of sbd, sweeps nothing when it keeps the worktree.
+  var removalCallers: [String: Set<Int>] = [:]
+  /// Stops the leftover processes of sessions that the user marked done, one session at a time, off the state queue.
+  let sweepQueue = DispatchQueue(label: "sbd.sweep")
   /// The timer that starts a pass of the removal job at the earliest `notBefore` of the queued removals.
   var removalWake: DispatchWorkItem?
   /// The main checkout of each session folder that a lookup read, or nil for
@@ -398,6 +409,10 @@ public final class Service {
   var usageReader: UsageReader?
   var selfDriving: SelfDrivingPoller?
   var selfDrivingClaims: SelfDrivingClaims?
+  /// The sources of work items, by id. sbd sets it once, before it takes requests.
+  var itemSources: [String: any WorkItemSource] = [:]
+  /// The items that a start is in flight on.
+  let itemSlots = ActionSlots()
   var argoCD: ArgoCDAuth?
   /// Why the Trunk poller couldn't read trunk, such as a missing login.
   var trunkProblem: String?
@@ -567,6 +582,7 @@ public final class Service {
     let poller = SelfDrivingPoller(settings: config.selfDriving)
     selfDriving = poller
     selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
+    itemSources = Self.workItemSources(config.extensions)
     argoCD = ArgoCDAuth(settings: config.argocd)
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
@@ -658,6 +674,9 @@ public final class Service {
     case "hook":
       return try handleHook(request.args, caller: caller, hookGone: hookGone)
     case "new":
+      guard request.args["item"] == nil else {
+        throw APIError("a new session can't name a work item. Start the item from the Switchboard app")
+      }
       return try .success(
         JSON(
           encoding: newSession(
@@ -774,6 +793,22 @@ public final class Service {
       return .success(try JSON(encoding: importSessions(request.args)))
     case "triage", "choose", "reply", "summary-set", "item-context":
       return try triageRequest(request, origin: origin, caller: caller, hookGone: hookGone)
+    case "done":
+      let since = nowMs()
+      let (id, marked) = try prepared(request, origin: origin) {
+        (try lookup(request.args), try dispatch(request.op, request.args, origin: origin))
+      }
+      if request.args["done"]?.bool != false { sweepAfterDone(id, caller: caller, since: since) }
+      return .success(marked)
+    case "rm-retry":
+      let sender = caller.sweepAncestry()
+      return try .success(
+        prepared(request, origin: origin) {
+          let id = try lookup(request.args)
+          let queued = try dispatch(request.op, request.args, origin: origin)
+          removalCallers[id] = sender
+          return queued
+        })
     case "answer":
       return try .success(
         prepared(request, origin: origin) { try answer(request.args, origin: origin, caller: caller) })
@@ -794,6 +829,8 @@ public final class Service {
       "selfdriving-start", "selfdriving-release":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
+    case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
+      return .success(try itemsRequest(request.op, request.args, origin: origin, caller: caller))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))
@@ -1276,9 +1313,11 @@ public final class Service {
       if current == session.claudeSessionId {
         recordResumeReady(id, before, at: event.t)
       } else {
-        try update(id) {
-          $0.claudeSessionId = current
-          $0.codeMode = nil
+        logFailure("can't save the new conversation of \(id)") {
+          try update(id, keepUnsaved: true) {
+            $0.claudeSessionId = current
+            $0.codeMode = nil
+          }
         }
       }
       checkFolderRule(session, payload)
@@ -1305,7 +1344,9 @@ public final class Service {
       // The facts count only the user's prompts. A message that sbd sent on its own, such as a wait's outcome, names
       // no conversation.
       if let after = entries[id]?.facts, after.prompts > before.prompts {
-        try nameConversation(id, prompt: payload["prompt"]?.string)
+        logFailure("can't name the conversation \(id)") {
+          try nameConversation(id, prompt: payload["prompt"]?.string)
+        }
       }
       // A host's hook answer never reaches claude, so a host session keeps its digest, its replies, and its group's
       // changes unheard.
@@ -1419,7 +1460,10 @@ public final class Service {
     let (main, dir) = try worktreeLocation(path, branch, at: site)
     // The path can be a linked worktree, which goes away. The main checkout stays.
     let repo = try site.samePath(main, path) ? path : main
+    // Another session can have made the branch since `items-start` checked it, and the two would share a worktree.
+    let taken = APIError("branch \(branch) or its worktree exists in \(path)")
     if site.machine.exists(dir) {
+      guard args.item == nil else { throw taken }
       let other = try? gitOutput(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
       guard other == common else { throw APIError("\(dir) exists and is not a worktree of \(main)") }
       let current = (try? gitOutput(dir, ["branch", "--show-current"], at: site)) ?? ""
@@ -1430,6 +1474,7 @@ public final class Service {
       return (dir, branch, repo)
     }
     let exists = try branchExists(path, branch, at: site)
+    if exists, args.item != nil { throw taken }
     try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
     _ = try gitOutput(
       path, exists ? ["worktree", "add", dir, branch] : ["worktree", "add", "-b", branch, dir, args.base ?? "HEAD"],
@@ -1649,6 +1694,7 @@ public final class Service {
       }
       probe.name = args.name ?? args.branch ?? (path as NSString).lastPathComponent
       probe.planMode = args.planMode
+      probe.item = args.item.map { Box($0) }
       if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
       return account.folder
     }
@@ -1801,6 +1847,7 @@ public final class Service {
     session.host = args.host
     session.box = box.map { Box($0) }
     session.issue = args.issue
+    session.item = args.item.map { Box($0) }
     configure(&session)
     // A conversation shows Claude's terminal alone. The user opens its shell on demand.
     if session.kind.isConversation { session.shellClosed = true }
@@ -1824,8 +1871,7 @@ public final class Service {
       }
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
-    entries[id] = Entry(session: session)
-    try store.save(session)
+    try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
       record(parent, "child", ["child": .string(id)])
@@ -1842,13 +1888,28 @@ public final class Service {
     return summary(id)
   }
 
-  func update(_ id: String, _ change: (inout Session) throws -> Void) throws {
+  /// Saves the changed session, then changes it in memory. When the store refuses the save, it throws, and the
+  /// session in memory stays as it was. It runs on the state queue.
+  ///
+  /// With `keepUnsaved`, memory keeps the change although the save failed, and this still throws. Pass it when the old
+  /// value in memory would be false or would make sbd repeat work, such as after a message went out. Without it, do
+  /// the work that the change describes only after `update` returns.
+  func update(_ id: String, keepUnsaved: Bool = false, _ change: (inout Session) throws -> Void) throws {
     guard var session = entries[id]?.session else { throw APIError("no session \(id)") }
     try change(&session)
+    let saved = Result { try store.save(session) }
+    if !keepUnsaved { try saved.get() }
     entries[id]?.session = session
-    try store.save(session)
     // The operator's waits, and whether a session may own an item, decide which sessions show the operator's items.
     syncOperatorItems()
+    try saved.get()
+  }
+
+  /// Saves a new session, then adds its entry. When the store refuses the save, it throws and adds nothing. It runs on
+  /// the state queue.
+  func addEntry(_ session: Session) throws {
+    try store.save(session)
+    entries[session.id] = Entry(session: session)
   }
 
   /// Gives the session a new name, unless the name breaks `sb get Operator`. A naming call that has not answered
@@ -1936,11 +1997,11 @@ public final class Service {
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It ends an open trust card and reads the pane for a Code Mode refusal, as the tick does.
+  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
-    if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
@@ -1955,6 +2016,30 @@ public final class Service {
     _ id: String, prompt: String?, sent: Event? = nil, by author: MessageAuthor = .you, from: String? = nil,
     trigger: LaunchTrigger
   ) throws {
+    let (local, resume, mode) = try openClaudePane(id, prompt: prompt)
+    noteLaunch(id, prompt: prompt, sent: sent)
+    var launched: [String: JSON] = [
+      "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
+      "permission_mode": mode.map(JSON.string) ?? .null,
+      "trigger": .string(trigger.rawValue),
+    ]
+    // A pause before claude reads the prompt queues it again with this author.
+    if prompt != nil, author == .claude {
+      launched["promptBy"] = .string(author.rawValue)
+      launched["promptFrom"] = from.map(JSON.string) ?? .null
+    }
+    record(id, resume ? "resumed" : "started", .object(launched))
+    // The block carries only the number of notes. A resumed conversation therefore hears a change it missed as a
+    // notice at its next prompt.
+    if !resume { hearGroupContext(id) }
+  }
+
+  /// Starts claude in the session's pane. Returns whether the session runs on this Mac, whether claude resumes its
+  /// conversation, and the permission mode that it starts in.
+  ///
+  /// It is separate from `startClaude` because its copies of the session take tens of KB of a debug frame, which would
+  /// stay on the stack while `record` evaluates the session.
+  private func openClaudePane(_ id: String, prompt: String?) throws -> (local: Bool, resume: Bool, mode: String?) {
     // A session on a host runs under the host's Claude login, with the host's hook settings and no shared
     // MCP servers or `claudeArgs` of this Mac. It gets the triage nudge, because claude on the host runs `sb`
     // through the host's wrapper. This Mac's trust file and groups do not apply.
@@ -1975,14 +2060,19 @@ public final class Service {
     let refreshSettings =
       local && (!resume || session.launchSettings == nil) && session.launchSettings != config.launchSettings
     let clearCodeMode = !resume && session.codeMode != nil
+    let claudeArgs =
+      local ? launchClaudeArgs(session, refreshSettings ? config.launchSettings : session.launchSettings) : []
     if refreshSettings || clearCodeMode {
-      try update(id) {
-        if refreshSettings { $0.launchSettings = config.launchSettings }
-        if clearCodeMode { $0.codeMode = nil }
+      // A caller can have stored the prompt's `sent` event already, so a save that fails doesn't stop the launch. A
+      // retry would send the prompt again.
+      logFailure("can't save the launch settings of \(id)") {
+        try update(id, keepUnsaved: true) {
+          if refreshSettings { $0.launchSettings = config.launchSettings }
+          if clearCodeMode { $0.codeMode = nil }
+        }
       }
       session = entries[id]!.session
     }
-    let claudeArgs = local ? session.launchSettings.args(current: config.claudeArgs) : []
     let start = PermissionMode.launch(
       session, resume: resume, lastReported: entries[id]?.facts.permissionMode, prompt: prompt,
       slashCommands: !claudeArgs.contains("--disable-slash-commands"))
@@ -1994,7 +2084,7 @@ public final class Service {
     let spec = try adapter.launch(
       id, session,
       AgentLaunch(
-        resume: resume, permissionMode: start.flag, model: model,
+        resume: resume, permissionMode: start.flag, model: model, claudeArgs: claudeArgs,
         appendedPrompt: appendedSystemPrompt(for: session), prompt: start.prompt, env: try newPaneEnv(id),
         codexProject: codexProject),
       in: self)
@@ -2015,13 +2105,19 @@ public final class Service {
     }
     markStarting(name)
     if !session.started {
-      try update(id) { $0.started = true }
+      // Claude has the prompt now, so a throw would make the caller send it again.
+      logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
       do {
         try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
       } catch {
         logLine("can't record the start of \(id): \(error)")
       }
     }
+    return (local, resume, start.mode)
+  }
+
+  /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
+  private func noteLaunch(_ id: String, prompt: String?, sent: Event?) {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
@@ -2032,20 +2128,6 @@ public final class Service {
     entries[id]?.inFlight =
       prompt.flatMap { $0.isEmpty ? nil : InFlight(nowMs(), startsTurn: !SlashCommand.isBuiltIn(prompt: $0)) }
     entries[id]?.launchSent = prompt == nil ? nil : sent?.id
-    var launched: [String: JSON] = [
-      "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
-      "permission_mode": start.mode.map(JSON.string) ?? .null,
-      "trigger": .string(trigger.rawValue),
-    ]
-    // A pause before claude reads the prompt queues it again with this author.
-    if prompt != nil, author == .claude {
-      launched["promptBy"] = .string(author.rawValue)
-      launched["promptFrom"] = from.map(JSON.string) ?? .null
-    }
-    record(id, resume ? "resumed" : "started", .object(launched))
-    // The block carries only the number of notes. A resumed conversation therefore hears a change it missed as a
-    // notice at its next prompt.
-    if !resume { hearGroupContext(id) }
   }
 
   /// Whether the session's conversation has a transcript. `--resume` fails
@@ -2104,9 +2186,10 @@ public final class Service {
   /// message is on its way. A claude that shows a dialog at startup, such as
   /// the workspace trust dialog, has not reported SessionStart. A paused session takes no paste.
   /// A session that `awaitsFirstThread` counts from the launch once the tick marks it running.
+  /// A session takes no paste while `accountDialogHoldsPaste` holds it.
   func readyForPaste(_ id: String, now: Int64) -> Bool {
     guard let e = entries[id], Pause.blocker(e.session) == nil, e.facts.live, !e.facts.turnRunning,
-      e.facts.openPermission == nil, e.facts.openQuestion == nil
+      e.facts.openPermission == nil, e.facts.openQuestion == nil, !accountDialogHoldsPaste(e)
     else {
       return false
     }
@@ -2383,10 +2466,14 @@ public final class Service {
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
+    let followsMove = entries[id]?.facts.launchFollowsMove == true
     pasteQueue.async { [self] in
       waitAtGate("hold-paste")
       guard let site, let terminals,
-        !readsPromptBox || (try? site.screen(name, colors: true)).map(ClaudeScreen.promptIsEmpty) == true
+        !readsPromptBox
+          || (try? site.screen(name, colors: true)).map({
+            ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove)
+          }) == true
       else {
         queue.async { [self] in
           if entries[id]?.heldText != text {
@@ -2442,7 +2529,11 @@ public final class Service {
     entries[id]?.heldText = nil
     // The removal job can take the session after `deliverPending` let the paste start.
     // A pause that came after the paste was queued keeps the message for the resume.
-    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil {
+    // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
+    // dialog.
+    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil
+      || entries[id].map(accountDialogHoldsPaste) == true
+    {
       requeue(id, message)
       return false
     }
@@ -2489,8 +2580,8 @@ public final class Service {
   }
 
   /// Waits while the gate file exists in the home. Only a test instance has
-  /// gates, and they run on the paste queue or the removal queue, never on
-  /// the state queue.
+  /// gates, and they run on the paste queue, the removal queue, or the sweep
+  /// queue, never on the state queue.
   func waitAtGate(_ gate: String) {
     while gateIsClosed(gate) { usleep(50_000) }
   }
@@ -2571,7 +2662,8 @@ public final class Service {
   /// A removal of the worktree refuses a caller inside a session on this Mac before anything stops, as
   /// `beginPaneStop` describes. It refuses a session that the removal job holds, or that another `rm` or
   /// `cleanup` is removing. With `whileIdle`, it throws `TurnRunsError` instead of stopping a turn that runs or a
-  /// message on its way when the stop would begin.
+  /// message on its way when the stop would begin. A removal that keeps the worktree stops the session's own
+  /// processes, as `sweepLeftovers` describes, before it returns.
   func remove(_ args: JSON, caller: Caller, whileIdle: Bool = false) throws -> JSON {
     let resolving = try resolveArgument(args)
     let removesWorktree = args["worktree"]?.bool == true
@@ -2586,7 +2678,7 @@ public final class Service {
     let flags =
       (removesWorktree ? ["--worktree"] : []) + (removesBranch ? ["--delete-branch"] : [])
       + (removesRemoteBranch ? ["--delete-remote-branch"] : [])
-    let ancestry = removesWorktree ? try caller.ancestry(command: Self.removalCommand) : nil
+    let ancestry = try caller.removalAncestry(worktree: removesWorktree)
     do {
       let id: String = try queue.sync {
         let id = try lookup(args)
@@ -2598,7 +2690,7 @@ public final class Service {
       defer { queue.sync { _ = removing.remove(id) } }
       let released = try removeAtSite(
         id, worktree: removesWorktree, branch: removesBranch, remoteBranch: removesRemoteBranch,
-        resolving: resolving, ancestry: ancestry, whileIdle: whileIdle, by: .rm
+        resolving: resolving, caller: ancestry, whileIdle: whileIdle, by: .rm
       ) { check, stopped, site in
         try releaseFiles(
           check.session, repo: stopped.repo, branch: stopped.branch, supacode: stopped.supacode, pr: stopped.pr,
@@ -2632,9 +2724,11 @@ public final class Service {
   /// `release` in one scope of the site, so on a host every check and git command runs on one connection, and the
   /// scope's machine refuses each command once one got no answer. `release` gets the scope's site. Then
   /// `forgetRemoved` forgets the session. For the job, `forgetRemoved` also stores a removal notice for a branch or
-  /// remote branch that stayed. `whileIdle` goes to `stopAndCheckAgain`. It runs off the state queue.
+  /// remote branch that stayed. `whileIdle` goes to `stopAndCheckAgain`. A removal that keeps the worktree then runs
+  /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. It runs off
+  /// the state queue.
   func removeAtSite(
-    _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, ancestry: Set<Int>?,
+    _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, caller: Set<Int>?,
     whileIdle: Bool = false, by runner: RemovalRunner,
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
@@ -2653,13 +2747,15 @@ public final class Service {
     }
     return try withSiteUse(site) {
       try awaitSite(site)
+      var kept: PaneStop?
       var released = try releaseInScope("the removal of \(entry.session.mention)", at: site) { scope in
         let check = try checkBeforeRemoval(
           entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
         let stopped = try stopAndCheckAgain(
-          check, worktree: worktree, branch: branch, resolving: resolving, for: runner, ancestry: ancestry,
+          check, worktree: worktree, branch: branch, resolving: resolving, for: runner, caller: caller,
           whileIdle: whileIdle, scope: scope)
-        return try release(check, stopped, scope.site)
+        kept = stopped.kept
+        return try release(check, stopped.targets, scope.site)
       }
       waitAtGate("hold-removal-forget")
       if let keptBox { released.box = keptBox }
@@ -2668,6 +2764,7 @@ public final class Service {
       }
       let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
       try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+      if let kept { sweepLeftovers(of: entry.session, kept) }
       // The removal answers after PostHog answers the release of the session's claim.
       if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
       return released
@@ -2752,12 +2849,12 @@ public final class Service {
   /// since the checks, whose record the store can't delete, or whose scope's
   /// check fails. With `whileIdle`, it throws `TurnRunsError` for a session
   /// whose turn runs or whose message is on its way. It returns what
-  /// `checkRemoval` returns when it runs again after the stop. It runs off
-  /// the state queue.
+  /// `checkRemoval` returns when it runs again after the stop, and what
+  /// `stopForRemoval` returns. It runs off the state queue.
   func stopAndCheckAgain(
     _ check: RemovalSubject, worktree: Bool, branch: Bool, resolving: Set<String>, for runner: RemovalRunner,
-    ancestry: Set<Int>?, whileIdle: Bool = false, scope: SiteScope
-  ) throws -> ReleaseTargets {
+    caller: Set<Int>?, whileIdle: Bool = false, scope: SiteScope
+  ) throws -> (targets: ReleaseTargets, kept: PaneStop?) {
     let session = check.session
     let fresh = try freshSnapshot(of: session)
     let stop: PaneStop? = try queue.sync {
@@ -2775,14 +2872,18 @@ public final class Service {
       if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
       // A run sbd started is below no pane, so no pane stop reaches it.
       cancelRuns(of: session.id)
-      if worktree { return try beginPaneStop(session.id, ancestry: ancestry, command: Self.removalCommand) }
-      try stopForRemoval(session, at: site(for: session))
-      return nil
+      if worktree {
+        // The processes that queued a removal don't wait inside this call, so the job makes no inside check.
+        return try beginPaneStop(
+          session.id, ancestry: runner == .rm ? caller : nil, queuedBy: caller ?? [], command: Self.removalCommand)
+      }
+      return try stopForRemoval(session, caller: caller, at: site(for: session))
     }
-    if let stop { try finishPaneStop(session, stop, again: runner.again) }
-    return try checkRemoval(
+    if worktree, let stop { try finishPaneStop(session, stop, again: runner.again) }
+    let targets = try checkRemoval(
       session, pr: check.pr, sharedWith: check.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: scope.site)
+    return (targets, worktree ? nil : stop)
   }
 
   /// What `releaseFiles` removed, and the error that kept each branch that stayed.
@@ -3434,61 +3535,7 @@ public final class Service {
       superviseCodexSessions(now: now)
       // Pauses, removals, and conversations' activity change the owners of the operator's items without an event.
       syncOperatorItems()
-      for id in entries.keys.sorted() {
-        let live = entries[id]?.facts.live ?? false
-        switch claudeState(id) {
-        case .running(let pid):
-          // SessionStart marks claude live. A claude that runs for 10 s with
-          // no SessionStart, because its hook failed, counts as live too. A
-          // claude whose SessionStart arrived and whose SessionEnd followed
-          // is exiting, and stays not live.
-          if live || entries[id]?.facts.startedSinceLaunch == true {
-            entries[id]?.unreportedSince = nil
-          } else if let e = entries[id], Self.awaitsFirstThread(e) {
-            record(id, "running")
-            entries[id]?.unreportedSince = nil
-            deliverPending(id, after: config.pasteSettleSeconds)
-          } else if let since = entries[id]?.unreportedSince {
-            if now - since > Service.unreportedMs {
-              record(id, "running")
-              entries[id]?.unreportedSince = nil
-            }
-          } else {
-            entries[id]?.unreportedSince = now
-          }
-          let jobs = backgroundJobs(pid, in: processes(of: id))
-          if jobs > 0 { entries[id]?.lastJobSeen = now }
-          // A running turn outranks the job rule. The tick records the count after the turn ends.
-          if live, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
-          if let e = entries[id] {
-            if Pause.blocker(e.session) != nil {
-              enforcePause(id, now: now)
-            } else if stopPolicy.idleStopDue(stopInput(e, jobs: jobs, now: now), now: now) {
-              try? stop(id, reason: "idle for \(config.idleStopSeconds) s")
-            }
-          }
-        case .stopped:
-          entries[id]?.unreportedSince = nil
-          // Exit typed in the terminal, a stop, or a crash ends claude at the trust dialog.
-          if let card = entries[id]?.facts.trustCard { closeTrust(card) }
-          // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
-          // Without the event, the session reads Working until `launchPromptWindowMs` passes.
-          if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
-          // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
-          entries[id]?.startedFromQueue = false
-          relaunchIfDue(id, now: now)
-        case .starting:
-          entries[id]?.unreportedSince = nil
-        case .unknown:
-          break
-        }
-        if var e = entries[id] {
-          let verdict = track(e.session, &e.facts, now: now)
-          entries[id] = e
-          afterTrack(id, verdict)
-          checkUnknownPosts(id)
-        }
-      }
+      for id in entries.keys.sorted() { superviseSession(id, now: now) }
       noteViewed(now: now)
       runQueuedStarts(now: now)
       // A resolved `resume` wait and a schedule's run can launch claude.
@@ -3518,8 +3565,69 @@ public final class Service {
     endIdleTurns()
     closeGoneDialogs()
     noteTrustDialogs()
+    noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()
+  }
+
+  /// Records what the tick's snapshot shows about the session's claude, and tracks the session's state.
+  ///
+  /// It is separate from `tick` because its copies of the entry take over 100 KB of a debug frame. In `tick`, that
+  /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
+  private func superviseSession(_ id: String, now: Int64) {
+    let live = entries[id]?.facts.live ?? false
+    switch claudeState(id) {
+    case .running(let pid):
+      // SessionStart marks claude live. A claude that runs for 10 s with
+      // no SessionStart, because its hook failed, counts as live too. A
+      // claude whose SessionStart arrived and whose SessionEnd followed
+      // is exiting, and stays not live.
+      if live || entries[id]?.facts.startedSinceLaunch == true {
+        entries[id]?.unreportedSince = nil
+      } else if let e = entries[id], Self.awaitsFirstThread(e) {
+        record(id, "running")
+        entries[id]?.unreportedSince = nil
+        deliverPending(id, after: config.pasteSettleSeconds)
+      } else if let since = entries[id]?.unreportedSince {
+        if now - since > Service.unreportedMs {
+          record(id, "running")
+          entries[id]?.unreportedSince = nil
+        }
+      } else {
+        entries[id]?.unreportedSince = now
+      }
+      let jobs = backgroundJobs(pid, in: processes(of: id))
+      if jobs > 0 { entries[id]?.lastJobSeen = now }
+      // A running turn outranks the job rule. The tick records the count after the turn ends.
+      if live, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
+      if let e = entries[id] {
+        if Pause.blocker(e.session) != nil {
+          enforcePause(id, now: now)
+        } else if stopPolicy.idleStopDue(stopInput(e, jobs: jobs, now: now), now: now) {
+          try? stop(id, reason: "idle for \(config.idleStopSeconds) s")
+        }
+      }
+    case .stopped:
+      entries[id]?.unreportedSince = nil
+      // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
+      if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+      // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
+      // Without the event, the session reads Working until `launchPromptWindowMs` passes.
+      if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
+      // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
+      entries[id]?.startedFromQueue = false
+      relaunchIfDue(id, now: now)
+    case .starting:
+      entries[id]?.unreportedSince = nil
+    case .unknown:
+      break
+    }
+    if var e = entries[id] {
+      let verdict = track(e.session, &e.facts, now: now)
+      entries[id] = e
+      afterTrack(id, verdict)
+      checkUnknownPosts(id)
+    }
   }
 
   var stopPolicy: StopPolicy { StopPolicy(idleStopSeconds: config.idleStopSeconds) }
@@ -3626,6 +3734,7 @@ public final class Service {
     out.decisionsDelivery = facts.decisionsDelivery
     out.followup = s.followup
     out.selfDrivingReport = s.selfDrivingReport
+    out.item = s.item
     out.created = s.created
     out.account = s.claudeConfigDir
     out.agent = s.runningAgent

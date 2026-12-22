@@ -252,6 +252,10 @@ let usage = """
                                   A project resumes each paused session in it
     pause|resume --project P ...  name the project when a session has its name
     done <session>, undone <session>
+                                  mark it done, or not. done also stops the
+                                  detached processes that the session left in
+                                  its worktree on this Mac. claude and its jobs
+                                  keep running
     wait <session> <note>         wait on something by hand
     wait [<session>] --kind K [--target T] [--who W] [--env E] [--service S]
          [--state S] [--until WHEN] [--since WHEN] [--note N]
@@ -386,8 +390,9 @@ let usage = """
                                   account, host, and waits stay. Refuses the
                                   session that runs it
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
-                                  remove the session, and its worktree with --worktree, which refuses
-                                  uncommitted files, unpushed commits, and a folder sbd didn't make.
+                                  remove the session and stop the processes that it started. --worktree
+                                  also removes its worktree, and refuses uncommitted files, unpushed
+                                  commits, and a folder sbd didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
                                   --delete-remote-branch also deletes the branch on its remote, and keeps
@@ -540,7 +545,8 @@ let usage = """
                                   the rules that the prompt suggests, as cards
                                   describes them. Some save to a settings
                                   file. On a folder trust prompt, it trusts the
-                                  folder
+                                  folder, and the whole repository when cards
+                                  names one
     deny [--card N] <session> [message]
                                   deny it. With a message, Claude reads it and
                                   goes on. Without one, the turn stops. On a
@@ -656,6 +662,19 @@ let usage = """
                                   and mergeability. It reads a session's PR or
                                   the cached issues first, else GitHub. #N needs
                                   --repo
+
+  Work items, from the sources that config.json's extensions sets up:
+    items                         list the sources and their views
+    items <source> [--view V] [--refresh]
+                                  list a view's items. --refresh reads them again
+    items show <source> <item>    show one item: its fields, holder, and body
+    items start <source> <item> [--preset P] [--project <project>] [--path FOLDER]
+                                  start a session on the item in a worktree, in
+                                  manual mode. sbd takes start, do, and release
+                                  only from the Switchboard app
+    items do <source> <item> <action>
+                                  run one of the source's actions on the item
+    items release <session>       release the session's claim on its item
 
   Self-driving, PostHog's self-driving inbox reports for your reviewers:
     self-driving                  list the cached reports by priority, then age
@@ -839,7 +858,7 @@ struct Args {
       "--set", "--description", "--artifact", "--kind", "--version", "--limit", "--org", "--next",
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
-      "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again",
+      "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -1586,6 +1605,8 @@ case "issues":
   issues(a)
 case "self-driving":
   selfDriving(a)
+case "items":
+  items(a)
 case "argocd":
   argoCD(a)
 case "ref":

@@ -262,6 +262,8 @@
 # While $SB_HOME/ask-trust exists, it shows Claude Code's workspace trust
 # dialog before SessionStart, unless the account's .claude.json trusts the
 # folder. See trust_dialog.
+# While $SB_HOME/ask-account exists, a resume shows Claude Code's account
+# dialog after its SessionStart. See account_dialog.
 # When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
 # before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
 # See start_fsmonitor.
@@ -876,16 +878,22 @@ dialog() {
 }
 
 # trust_dialog: Claude Code's workspace trust dialog, which shows before
-# SessionStart in a folder whose real path the account's .claude.json does
-# not trust. Its lines are shorter than the pane, so erase can count them.
-# It highlights "No, exit" first. Enter on "Yes, I trust this
-# folder" returns. Enter on "No, exit", a lone Escape, or a closed terminal
-# exits with no hook. It writes no trust, so a test can tell sbd's write
-# from claude's.
+# SessionStart in a folder whose real path the account's .claude.json
+# does not trust. Its lines are shorter than the pane, so erase can
+# count them. It highlights "No, exit" first. While
+# $SB_HOME/trust-repository exists, it has the wording of 2.1.355 for a
+# linked worktree of the repository that the file names. Enter on Yes
+# returns. Enter on "No, exit", a lone Escape, or a closed terminal exits
+# with no hook. It writes no trust, so a test can tell sbd's write from
+# claude's.
 trust_dialog() {
   local c rest cursor=0 trusted='' head items footer="Enter to confirm · Esc to cancel"
   trust_head
   items=("No, exit" "Yes, I trust this folder")
+  if [ -e "$SB_HOME/trust-repository" ]; then
+    items=("No, exit" "Yes, I trust this repository")
+    footer="enter to confirm · esc to cancel"
+  fi
   stty -icanon -echo
   draw 0
   while IFS= read -r -s -n1 c; do
@@ -919,11 +927,64 @@ trust_dialog() {
 trust_head() {
   local folder
   folder=$(cat "$SB_HOME/trust-folder" 2>/dev/null) || folder=$(pwd -P)
+  if [ -e "$SB_HOME/trust-repository" ]; then
+    head=(" Trust this repository?" "" " $(cat "$SB_HOME/trust-repository")" " Opened from $folder" ""
+      " Files here can run code without asking. Learn more" "")
+    return
+  fi
   head=(" Accessing workspace:" "" " $folder" ""
     " Quick safety check: Is this a project you created or one you trust?"
     " (Like your own code, a well-known open source project, or work from"
     " your team). If not, take a moment to review what's in this folder first."
     "" " Claude Code'll be able to read, edit, and execute files here." "" " Security guide" "")
+}
+
+# account_dialog: Claude Code 2.1.345's dialog that asks which account
+# continues a resumed session that started under another. It shows after
+# SessionStart, under a rule of ▔ and over a footer that offers Esc to exit.
+# The login is the text of $SB_HOME/account-email, else user@example.com.
+# It highlights Copy first. Enter on Copy forks the conversation as Claude
+# Code does: SessionEnd for the old id, then SessionStart with a new id.
+# Enter on Exit, or a lone Escape, sends SessionEnd and exits. Enter on
+# Change login does nothing.
+account_dialog() {
+  local c rest cursor=2 head items email rule footer="enter to confirm · esc to exit" fork
+  email=$(cat "$SB_HOME/account-email" 2>/dev/null) || email=user@example.com
+  rule=▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  head=(" This session belongs to another account" "" " Started as    another account" " Logged in as  $email" "")
+  items=("Exit Claude Code" "Change login" "Copy to $email and continue")
+  stty -icanon -echo
+  draw "$cursor"
+  while IFS= read -r -s -n1 c; do
+    case $c in
+    $'\e')
+      rest=''
+      IFS= read -r -s -n2 -t 1 rest
+      case $rest in
+      '[A' | OA) [ "$cursor" -gt 0 ] && cursor=$((cursor - 1)) ;;
+      '[B' | OB) [ "$cursor" -lt 2 ] && cursor=$((cursor + 1)) ;;
+      *) cursor=0 && break ;;
+      esac
+      erase
+      draw "$cursor"
+      ;;
+    '')
+      [ "$cursor" = 1 ] && continue
+      break
+      ;;
+    esac
+  done
+  if [ "$cursor" = 0 ]; then
+    hook SessionEnd '{"reason":"prompt_input_exit"}'
+    exit 0
+  fi
+  erase
+  stty icanon echo
+  fork=$(uuidgen | tr '[:upper:]' '[:lower:]')
+  mkdir -p "$project"
+  [ -e "$project/$session.jsonl" ] && cp "$project/$session.jsonl" "$project/$fork.jsonl"
+  play fork "$(jq -nc --arg n "$fork" '{session_id_2: $n}')"
+  session=$fork
 }
 
 # vars <prompt> <reply> [command]: the values that fill a step's placeholders.
@@ -1499,6 +1560,7 @@ start_fsmonitor() {
 [ -e "$SB_HOME/fsmonitor" ] && start_fsmonitor
 printf '\033[?2004h'
 play "$source"
+[ -e "$SB_HOME/ask-account" ] && [ "$source" = resume ] && account_dialog
 echo "claude-stub $session ($source)"
 [ -n "$prompt" ] && turn "$prompt"
 # box: draws Claude Code's prompt box between two rules and moves the cursor

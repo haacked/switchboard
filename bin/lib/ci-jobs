@@ -15,9 +15,10 @@
 # - A draft PR runs no job. GitHub does not merge a draft, and marking the PR
 #   ready starts a run in pr mode.
 # - A push runs every job.
-# - In pr mode, the last part builds every target, fails on a warning, and
-#   runs every test target but IntegrationTests, so it runs for every change.
-#   The parts before it run the IntegrationTests suites (bin/lib/shard-plan).
+# - In pr mode, the last part builds every target but IntegrationTests, fails
+#   on a warning, and runs the test targets it builds, so it runs for every
+#   change. The parts before it build and run IntegrationTests
+#   (bin/lib/shard-plan).
 #   gui-test builds the products and runs bin/test-gui.
 # - A path runs every job when no target's folder holds it, when it sits in a
 #   folder that its target excludes, or when it is not a Swift file.
@@ -150,7 +151,7 @@ while IFS= read -r path; do
     everything "$path is in a folder that $name excludes, which tests can read at run time"
   fi
   [[ $path == *.swift ]] || everything "$path is not a Swift file, which tests can read at run time"
-  echo "ci-jobs: $path: the last part runs, because it builds every target" >&2
+  echo "ci-jobs: $path: the last part runs, because it builds every target but $integration" >&2
   if why=$(integration_reason "$path" "$name" "$type"); then
     integration_runs=1
     echo "ci-jobs: $path: the $integration parts run, because $why" >&2

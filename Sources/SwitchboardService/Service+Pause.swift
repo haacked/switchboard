@@ -143,7 +143,7 @@ extension Service {
       until.moveJudged(to: [candidate.ts] + (judgment.newest.map { [$0] } ?? []))
       pause.until = until
       do {
-        try update(id) { $0.pause = pause }
+        try update(id, keepUnsaved: true) { $0.pause = pause }
         record(id, "pause-judged", ["ts": .string(until.judged ?? candidate.ts), "reason": .string(judgment.reason)])
       } catch {
         logLine("can't store the Slack judgment of \(id): \(error)")
@@ -167,7 +167,7 @@ extension Service {
     pause.answer = answer
     pause.until?.moveJudged(to: [answer.ts])
     do {
-      try update(id) { $0.pause = pause }
+      try update(id, keepUnsaved: true) { $0.pause = pause }
       record(id, "pause-answer", try JSON(encoding: answer))
     } catch {
       logLine("can't store the Slack answer of \(id): \(error)")
@@ -364,8 +364,8 @@ extension Service {
 
   func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
     guard !e.facts.hookSinceLaunch,
-      // `closeTrust` puts the prompt back when a trust card is open.
-      e.facts.trustCard == nil,
+      // `closeStartupDialog` puts the prompt back when a startup dialog's card is open.
+      e.facts.startupDialogCard == nil,
       let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
       !e.pending.contains(where: { $0.text == prompt })
     else { return }
