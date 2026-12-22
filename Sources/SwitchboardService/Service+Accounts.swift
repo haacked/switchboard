@@ -196,7 +196,7 @@ extension Service {
   static func codexModeRefusal(_ session: Session) -> String? {
     if session.manualMode == true {
       return
-        "the session runs in manual mode, because someone else can write the text it works on. sbd can't confirm that Codex asks before it acts, so the session starts only under a Claude account"
+        "the session runs in manual mode, because someone else can write the text it works on. sbd can't confirm that Codex asks before it acts, so start a new session under a Claude account, or in a project that runs under one"
     }
     return session.planMode == true ? "Codex has no plan mode, so a Codex session can't start in plan mode" : nil
   }

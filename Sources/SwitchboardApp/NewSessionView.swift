@@ -178,7 +178,7 @@ struct NewSessionView: View {
     /// Why Start can't send manual or plan mode, or nil when it can. sbd runs the session under the group's account,
     /// else the chosen one, else the parent's, else the active one, which is a Claude account. sbd can't confirm that
     /// Codex asks before it acts, and no flag starts Codex in plan mode, so it refuses both modes on a Codex account.
-    func codexRefusal(accounts: [AccountInfo], groups: [GroupSummary], parent: SessionSummary?) -> String? {
+    func codexModeRefusal(accounts: [AccountInfo], groups: [GroupSummary], parent: SessionSummary?) -> String? {
       let chosen = account.trimmingCharacters(in: .whitespacesAndNewlines)
       guard manualMode || planMode, host == nil,
         let folder = groupAccount(groups) ?? (chosen.isEmpty ? nil : chosen) ?? parent?.account,
@@ -266,7 +266,7 @@ struct NewSessionView: View {
   var body: some View {
     let parentSession = form.parent.flatMap(model.summary)
     let hosts = Form.usable(model.hosts)
-    let codexRefusal = form.codexRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
+    let codexModeRefusal = form.codexModeRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
     VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text("New Session").font(.title2.bold())
@@ -320,8 +320,8 @@ struct NewSessionView: View {
         Toggle("Start in plan mode", isOn: $form.planMode)
           .help("Claude writes a plan and waits for your approval before it edits a file")
           .clickAnchor("new-session-plan-mode")
-        if let codexRefusal {
-          Text(codexRefusal).secondaryCaption()
+        if let codexModeRefusal {
+          Text(codexModeRefusal).secondaryCaption()
         }
         if let hostRefusal = form.hostRefusal(hosts, accounts: model.accounts, groups: model.groups) {
           Text(hostRefusal).secondaryCaption()
@@ -360,7 +360,7 @@ struct NewSessionView: View {
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(request == nil || codexRefusal != nil || form.starting)
+        .disabled(request == nil || codexModeRefusal != nil || form.starting)
         .clickAnchor("new-session-start")
       }
     }

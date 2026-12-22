@@ -293,7 +293,7 @@ import Testing
   func newSessionPlanOrManualModeStartsOnlyOnAClaudeAccount(_ shape: AccountShape, _ mode: ClaudeOnlyMode) {
     let (form, groups, parent) = Self.modeForm(mode, shape)
 
-    let refusal = form.codexRefusal(accounts: Self.accounts, groups: groups, parent: parent)
+    let refusal = form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent)
 
     #expect((refusal != nil) == shape.refused)
   }
@@ -303,7 +303,7 @@ import Testing
     let (form, groups, parent) = Self.modeForm(
       mode, AccountShape(label: "Codex picked", picked: Self.codexWork, refused: true))
 
-    let refusal = try #require(form.codexRefusal(accounts: Self.accounts, groups: groups, parent: parent))
+    let refusal = try #require(form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent))
 
     #expect(refusal.contains("Codex"))
     #expect(refusal.contains("plan mode") == (mode == .plan))
@@ -316,14 +316,14 @@ import Testing
     let (form, groups, parent) = Self.modeForm(mode, shape)
     form.host = "devbox"
 
-    #expect(form.codexRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
+    #expect(form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
   }
 
   @Test(arguments: accountShapes)
   func newSessionWithoutPlanOrManualModeStartsOnEveryAccount(_ shape: AccountShape) {
     let (form, groups, parent) = Self.modeForm(nil, shape)
 
-    #expect(form.codexRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
+    #expect(form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
   }
 
   /// A Codex account is a choice like any other, so Start sends it.

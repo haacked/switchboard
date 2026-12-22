@@ -850,7 +850,7 @@ private final class Inbox {
   /// The switch to auto mode ends manual mode, but someone else still wrote the issue. The control is an issue by the
   /// viewer, which keeps `claudeArgs`.
   @Test(arguments: [("zed-q", false), ("robin-k", true)])
-  func onlyAnIssueByTheViewerOrATeammateKeepsClaudeArgsInEveryLaunch(author: String, keeps: Bool) throws {
+  func anIssueByAnyoneElseGetsNoClaudeArgsInAnyLaunch(author: String, keeps: Bool) throws {
     let inbox = try Inbox(presets: nil, claudeArgs: ["--verbose"])
     let sbd = inbox.sbd
     try inbox.seed([fakeIssue(4312, author: author)])

@@ -29,6 +29,7 @@ Codex has no thread id before its first prompt, so `sb get` shows `codex thread:
 What Codex sessions don't have yet:
 
 - Plan mode: `sb new --plan-mode` on a Codex account is refused, and the New Session sheet turns Start off while plan mode is on for a session that would run on a Codex account.
+- Manual mode: sbd can't confirm that Codex asks before it acts, so it refuses a Codex account for a session in manual mode, which is one on an issue by someone outside your team, a self-driving report, or a work item. The New Session sheet turns Start off for such an issue.
 - Images: a message with an image is refused.
 - Hosts: a Codex session runs only on this Mac.
 - Moves: `sb account move` refuses to move a session to or from a Codex account, because the two agents' conversations don't carry over.
