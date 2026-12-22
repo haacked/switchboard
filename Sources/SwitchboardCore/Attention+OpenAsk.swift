@@ -28,12 +28,25 @@ extension SessionFacts {
     return acknowledgment.ask
   }
 
+  /// The ref of the item of the session's card while the card asks. Nil on a session of a kind whose Inbox never
+  /// shows its card.
+  func cardAskRef(kind: SessionKind) -> String? {
+    guard Triage.summarizes(kind), sessionSummary?.value.asks == true else { return nil }
+    return Triage.summaryRef(sessionSummaryId)
+  }
+
+  /// `cardAskRef` when the item of `verdict` is that card. A prompt, a due pause, or a held ask gives another item.
+  func cardAsk(_ verdict: Verdict, kind: SessionKind) -> String? {
+    guard let ref = cardAskRef(kind: kind), Triage.item(self, verdict, kind: kind)?.ref == ref else { return nil }
+    return ref
+  }
+
   /// Whether a card, a question, or an offer of the session waits for the user, who has neither answered nor
   /// acknowledged it. The last reply of an imported session that sbd never started doesn't count, because an import
   /// can bring in a transcript that the user left long ago. `reply` is `Attention.classify` of `askReply`.
-  func openAskWaits(_ reply: ReplyKind) -> Bool {
+  func openAskWaits(_ reply: ReplyKind, kind: SessionKind) -> Bool {
     guard lastStop != 0 || lastLaunch != nil else { return false }
-    if sessionSummary?.value.asks == true { return acknowledgment?.card != sessionSummaryId }
+    if let card = cardAskRef(kind: kind) { return acknowledgment?.item != card }
     if reply != .other {
       guard !promptSinceReply || openAsk != nil else { return false }
       // An acknowledgment without kinds can be of a prompt from earlier in the turn, so its reason must be the reply's.

@@ -562,7 +562,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         // older sbd recorded has only that time.
         let written = d["transcriptActivity"]?.int ?? (Int64(activity) > lastActivity ? activity : 0)
         lastActivityBesidesAck = max(lastActivityBesidesAck, Int64(written))
-        lastActivity = Int64(activity)
+        lastActivity = max(lastActivity, Int64(activity))
       }
     case "SubagentStart":
       if let id = d["agent_id"]?.string { subagents.insert(id) }

@@ -46,7 +46,7 @@ extension Attention {
       facts.snooze == nil, !facts.subagentsRunning(now: now), !facts.jobsRunning(now: now),
       case .other = classify(facts.askReply ?? ""), let ack = facts.acknowledgment, !facts.summaryAskWaits
     else { return false }
-    return ack.covers(replyVerdict(facts.askReply ?? ""), facts)
+    return ack.stands(for: replyVerdict(facts.askReply ?? ""), facts, kind: kind)
   }
 
   /// The rules for an open PR of a session whose turn has ended: a merged

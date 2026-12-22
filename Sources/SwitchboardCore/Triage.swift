@@ -713,7 +713,7 @@ public enum Triage {
   /// card, an open permission, or an open question gives the item instead.
   static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
     guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
-    return "summary:\(facts.sessionSummaryId)"
+    return summaryRef(facts.sessionSummaryId)
   }
 
   /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of
@@ -774,7 +774,7 @@ public enum Triage {
       item =
         facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
     }
-    item.ref = "stop:\(stop)"
+    item.ref = stopRef(stop)
     addPRChange(to: &item, pr: facts.pr)
     return item
   }
@@ -1134,6 +1134,15 @@ public enum Triage {
 
   /// The ref of a rule item with this title.
   static func ruleRef(_ title: String) -> String { "rule:\(title)" }
+
+  /// The ref of the rule item that `verdict` gives.
+  public static func ruleRef(_ verdict: Verdict) -> String { ruleItem(verdict).ref }
+
+  /// The ref of the item of the turn that ended at the Stop with this id.
+  static func stopRef(_ stop: Int64) -> String { "stop:\(stop)" }
+
+  /// The ref of the item of the session's card that the `summary` event with this id recorded.
+  static func summaryRef(_ id: Int64) -> String { "summary:\(id)" }
 
   private static let reportPrefix = "report:"
   private static let heldPrefix = "held:"

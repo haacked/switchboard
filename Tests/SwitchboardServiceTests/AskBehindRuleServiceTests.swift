@@ -29,7 +29,12 @@ enum DismissedRule: String, CaseIterable, Sendable {
   }
 
   /// The request that the rule's card sends for its Acknowledge option.
-  var dismissal: Request { Request(op: rawValue, args: ["session": "s1", "dismiss": true]) }
+  var dismissal: Request { dismissal(of: nil) }
+
+  /// The dismissal that names the item with `ref`, or no item.
+  func dismissal(of ref: String?) -> Request {
+    Request(op: rawValue, args: ["session": "s1", "dismiss": true, "ref": ref.map(JSON.string) ?? .null])
+  }
 }
 
 private let decisions = [1, 2].map {
@@ -40,22 +45,55 @@ private let decisions = [1, 2].map {
 extension Service {
   /// A session whose turn ended a minute ago with `quietAsk`. Its summary asks for two decisions, and `rule` leads.
   fileprivate func addDecisionsBehind(_ rule: DismissedRule) throws {
+    try addRule(rule, decisions: true)
+    let item = try shownItem("s1")
+    try #require(item.source == .rule && item.askBehind, "\(item.source): \(item.title)")
+  }
+
+  /// A session whose turn ended a minute ago, and `rule` leads. With `decisions` the reply is `quietAsk`, and its
+  /// summary asks for two decisions. Without, the reply asks nothing.
+  fileprivate func addRule(_ rule: DismissedRule, decisions asks: Bool) throws {
     try addLive("s1", name: "s1")
     let t = nowMs() - 60_000
     let triage: JSON = [
       "stop": .number(Double(stopId)), "title": "Pick a cache and its size", "kind": "decision",
       "summary": "Both caches pass the tests.", "options": [], "decisions": try JSON(encoding: decisions),
     ]
-    let events = [
+    let reply = asks ? quietAsk : "Done."
+    var events = [
       Event(session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": "go"]),
-      Event(id: stopId, session: "s1", t: t + 1, kind: "Stop", data: ["last_assistant_message": .string(quietAsk)]),
+      Event(id: stopId, session: "s1", t: t + 1, kind: "Stop", data: ["last_assistant_message": .string(reply)]),
       Event(session: "s1", t: t + 2, kind: "pr", data: ["pr": try JSON(encoding: rule.pr()), "comments": []]),
-      Event(id: stopId + 1, session: "s1", t: t + 3, kind: "triage", data: triage),
     ]
+    if asks { events.append(Event(id: stopId + 1, session: "s1", t: t + 3, kind: "triage", data: triage)) }
     queue.sync { for e in events { entries["s1"]!.facts.apply(e) } }
-    let item = try shownItem("s1")
-    try #require(item.source == .rule && item.askBehind, "\(item.source): \(item.title)")
+    try #require(try shownItem("s1").source == .rule)
     try #require(queue.sync { summary("s1") }.state == rule.state)
+  }
+
+  /// Records the card that `sb summary set` writes, which offers two choices.
+  fileprivate func writeCard() throws {
+    let card: JSON = [
+      "title": "Pick how to land it", "kind": "decision", "summary": "It needs a call.",
+      "options": [
+        ["label": "Squash", "action": "send", "message": "Squash it."],
+        ["label": "Rebase", "action": "send", "message": "Rebase it."],
+      ],
+    ]
+    try send(Request(op: "summary-set", args: ["session": "s1", "card": card]))
+    try #require(try shownItem("s1").source == .session)
+  }
+
+  /// Queues a message that starts the session's next turn once the live cap has room.
+  fileprivate func queueMessage() {
+    queue.sync {
+      entries["s1"]!.pending = [QueuedMessage(text: "Go on.", sent: nil)]
+      entries["s1"]!.queuedSince = nowMs()
+    }
+  }
+
+  fileprivate func count(of kind: String) throws -> Int {
+    try queue.sync { try store.events(session: "s1", kinds: [kind]) }.count
   }
 
   fileprivate func send(_ request: Request) throws {
@@ -63,7 +101,19 @@ extension Service {
     try #require(response.ok, "\(response.error ?? "")")
   }
 
-  fileprivate var ack: Request { Request(op: "ack", args: ["session": "s1"]) }
+  /// Sends a request that must fail because the session shows another item than the request's.
+  fileprivate func expectAnotherItem(_ request: Request, sourceLocation: SourceLocation = #_sourceLocation) {
+    let response = handleOnLargeStack(request)
+    #expect(
+      response.error?.contains("has a new item since you looked") == true, "\(response.error ?? "no error")",
+      sourceLocation: sourceLocation)
+  }
+
+  fileprivate var ack: Request { ack(of: nil) }
+
+  fileprivate func ack(of ref: String?) -> Request {
+    Request(op: "ack", args: ["session": "s1", "ref": ref.map(JSON.string) ?? .null])
+  }
 
   fileprivate func snooze() {
     let until = Double(nowMs() + 3_600_000)
@@ -72,9 +122,7 @@ extension Service {
     }
   }
 
-  fileprivate func acks() throws -> Int {
-    try queue.sync { try store.events(session: "s1", kinds: ["ack"]) }.count
-  }
+  fileprivate func acks() throws -> Int { try count(of: "ack") }
 }
 
 /// Requests on a session whose rule leads the decisions that the model's summary found in the turn's reply.
@@ -87,20 +135,23 @@ extension Service {
     #expect(s.triage?.decisions.map(\.number) == [1, 2], sourceLocation: sourceLocation)
   }
 
-  /// The card's request names the rule, so only `ack` acknowledges the decisions that show after it.
-  @Test(arguments: DismissedRule.allCases, [1, 2, 3])
-  func aRepeatedDismissalOfTheRulesCardLeavesTheDecisions(_ rule: DismissedRule, _ times: Int) throws {
+  /// The request names no item, so it stands for the rule's own item. Only `ack` acknowledges the decisions that
+  /// show after it.
+  @Test(arguments: DismissedRule.allCases, [0, 1, 2])
+  func aRepeatedDismissalOfTheRulesCardLeavesTheDecisions(_ rule: DismissedRule, _ repeats: Int) throws {
     try withService { service, _ in
       try service.addDecisionsBehind(rule)
 
-      for _ in 0..<times { try service.send(rule.dismissal) }
+      try service.send(rule.dismissal)
+      for _ in 0..<repeats { service.expectAnotherItem(rule.dismissal) }
 
       try expectTheDecisions(service)
       #expect(try service.acks() == 1)
     }
   }
 
-  /// After the recheck time the decisions' item offers the rule's dismissal beside them.
+  /// After the recheck time the decisions' item offers the rule's dismissal beside them. A request that names no
+  /// item stands for the rule's own item, which doesn't show.
   @Test(arguments: DismissedRule.allCases)
   func aDismissalAfterTheRecheckTimeLeavesTheDecisions(_ rule: DismissedRule) throws {
     try withService { service, _ in
@@ -110,10 +161,10 @@ extension Service {
         service.entries["s1"]!.facts.acknowledgment!.at = nowMs() - RecheckSettings().acknowledgedMs
       }
 
-      try service.send(rule.dismissal)
+      service.expectAnotherItem(rule.dismissal)
 
       try expectTheDecisions(service)
-      #expect(try service.acks() == 2)
+      #expect(try service.acks() == 1)
     }
   }
 
@@ -186,7 +237,8 @@ extension Service {
     }
   }
 
-  /// A snoozed session shows no item, so an `ack` could only cover an item that the user hasn't seen.
+  /// A snoozed session shows no item, so an `ack` could only cover an item that the user hasn't seen, such as a
+  /// card that the session wrote during the snooze.
   @Test(arguments: DismissedRule.allCases, [true, false])
   func sbdRefusesToAcknowledgeASnoozedSession(_ rule: DismissedRule, _ dismissal: Bool) throws {
     try withService { service, _ in
@@ -259,8 +311,8 @@ extension Service {
       try service.send(rule.dismissal)
       try startClarifying(service)
 
-      // sbd refuses the review card's request, because no review rule leads during the hold.
-      #expect(service.handleOnLargeStack(rule.dismissal).ok == (rule == .merge))
+      // No review rule leads during the hold, so the review card's request fails before sbd compares the items.
+      #expect(!service.handleOnLargeStack(rule.dismissal).ok)
 
       try expectTheDecisions(service)
       #expect(try service.acks() == 1)
@@ -282,6 +334,204 @@ extension Service {
       #expect(facts.lastReply == "Want me to push?")
       #expect(facts.lastActivityBesidesAck == written)
       #expect(facts.lastActivity > written)
+    }
+  }
+
+  /// The retried request names no item, so it stands for the rule's own item, which the card replaced.
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func aDismissalAfterANewCardLeavesTheCard(_ rule: DismissedRule, _ decisionsBehind: Bool) throws {
+    try withService { service, _ in
+      try service.addRule(rule, decisions: decisionsBehind)
+      try service.send(rule.dismissal)
+      try service.writeCard()
+
+      service.expectAnotherItem(rule.dismissal)
+
+      let s = service.queue.sync { service.summary("s1") }
+      #expect(s.state == rule.state, "\(s.state): \(s.reason)")
+      #expect(s.acknowledged != true)
+      #expect(s.triage?.source == .session)
+      #expect(try service.acks() == 1)
+    }
+  }
+
+  /// The session's card shows the rule beside it, and a request that names no item stands for the rule's own item.
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func aFirstDismissalBehindACardAcknowledgesOnlyTheItemItNames(_ rule: DismissedRule, _ named: Bool) throws {
+    try withService { service, _ in
+      try service.addRule(rule, decisions: false)
+      try service.writeCard()
+
+      if named {
+        try service.send(rule.dismissal(of: try service.shownItem("s1").ref))
+      } else {
+        service.expectAnotherItem(rule.dismissal)
+      }
+
+      #expect((service.queue.sync { service.summary("s1") }.acknowledged == true) == named)
+      #expect(try service.acks() == (named ? 1 : 0))
+    }
+  }
+
+  private func expectARefusalBehindAQueuedMessage(_ rule: DismissedRule, snoozed: Bool, dismissal: Bool) throws {
+    try withService { service, _ in
+      try service.addRule(rule, decisions: false)
+      if snoozed { service.snooze() }
+      service.queueMessage()
+      try #require(service.queue.sync { service.summary("s1") }.state == .waiting)
+
+      let response = service.handleOnLargeStack(dismissal ? rule.dismissal : service.ack)
+
+      #expect(response.error?.contains("isn't in the Inbox") == true, "\(response.error ?? "no error")")
+      #expect(try service.acks() == 0)
+    }
+  }
+
+  /// A queued message is about to start a turn, so the session shows no item, with or without a snooze.
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func sbdRefusesToAcknowledgeBehindAQueuedMessage(_ rule: DismissedRule, _ snoozed: Bool) throws {
+    try expectARefusalBehindAQueuedMessage(rule, snoozed: snoozed, dismissal: false)
+  }
+
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func sbdRefusesADismissalBehindAQueuedMessage(_ rule: DismissedRule, _ snoozed: Bool) throws {
+    try expectARefusalBehindAQueuedMessage(rule, snoozed: snoozed, dismissal: true)
+  }
+
+  /// The times of a transcript's last line, against the last activity besides the `ack` that follows both.
+  enum TailTime: String, CaseIterable, Sendable {
+    case afterTheLastActivity, atTheLastActivity, beforeTheLastActivity
+
+    var offset: Int64 {
+      switch self {
+      case .afterTheLastActivity: 10_000
+      case .atTheLastActivity: 0
+      case .beforeTheLastActivity: -10_000
+      }
+    }
+  }
+
+  /// A turn whose hooks sbd missed can repeat the last reply's text, so only the transcript's time tells of it.
+  @Test(arguments: TailTime.allCases)
+  func aReconcileOfARepeatedReplyCountsFromTheLastActivityBesidesTheAck(_ time: TailTime) throws {
+    try withService { service, _ in
+      try service.addRule(.merge, decisions: false)
+      try service.send(service.ack)
+      let before = try #require(service.queue.sync { service.entries["s1"]?.facts })
+      try #require(before.lastActivity > before.lastActivityBesidesAck + TailTime.afterTheLastActivity.offset)
+      let written = before.lastActivityBesidesAck + time.offset
+      let tail = TranscriptTail(lastReply: "Done.", lastActivity: written)
+
+      service.queue.sync { service.applyTail(tail, to: "s1", offset: 0) }
+
+      let facts = try #require(service.queue.sync { service.entries["s1"]?.facts })
+      let newer = time == .afterTheLastActivity
+      #expect(try service.count(of: "reconciled") == (newer ? 1 : 0))
+      #expect(facts.lastActivityBesidesAck == (newer ? written : before.lastActivityBesidesAck))
+      #expect(facts.lastActivity == before.lastActivity)
+    }
+  }
+
+  @Test func aSecondReconcileOfTheSameTailRecordsNothing() throws {
+    try withService { service, _ in
+      try service.addRule(.merge, decisions: false)
+      try service.send(service.ack)
+      let last = try #require(service.queue.sync { service.entries["s1"]?.facts.lastActivityBesidesAck })
+      let tail = TranscriptTail(lastReply: "Done.", lastActivity: last + 10_000)
+
+      for _ in 1...2 { service.queue.sync { service.applyTail(tail, to: "s1", offset: 0) } }
+
+      #expect(try service.count(of: "reconciled") == 1)
+    }
+  }
+
+  /// The decisions' item offers the rule's dismissal beside them, and its click names that item.
+  @Test(arguments: DismissedRule.allCases)
+  func aDismissalThatNamesTheDecisionsItemCoversThem(_ rule: DismissedRule) throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(rule)
+      try service.send(rule.dismissal)
+      service.queue.sync {
+        service.entries["s1"]!.facts.acknowledgment!.at = nowMs() - RecheckSettings().acknowledgedMs
+      }
+      let ref = try service.shownItem("s1").ref
+
+      try service.send(rule.dismissal(of: ref))
+
+      let s = service.queue.sync { service.summary("s1") }
+      #expect(s.state == .waiting, "\(s.state): \(s.reason)")
+      #expect(s.acknowledged == true)
+      #expect(try service.acks() == 2)
+    }
+  }
+
+  /// sbd refuses a request that names an item that no longer shows.
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func sbdRefusesAnAckOfAnItemThatNoLongerShows(_ rule: DismissedRule, _ dismissal: Bool) throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(rule)
+
+      service.expectAnotherItem(dismissal ? rule.dismissal(of: "stop:1") : service.ack(of: "stop:1"))
+
+      #expect(service.queue.sync { service.summary("s1") }.state == rule.state)
+      #expect(try service.acks() == 0)
+    }
+  }
+
+  @Test(arguments: DismissedRule.allCases, [true, false])
+  func anAckThatNamesTheShownItemAcknowledgesIt(_ rule: DismissedRule, _ dismissal: Bool) throws {
+    try withService { service, _ in
+      try service.addRule(rule, decisions: false)
+      let ref = try service.shownItem("s1").ref
+
+      try service.send(dismissal ? rule.dismissal(of: ref) : service.ack(of: ref))
+
+      #expect(service.queue.sync { service.summary("s1") }.acknowledged == true)
+      #expect(try service.acks() == 1)
+    }
+  }
+
+  /// The rule's own item comes back after the recheck time, and a request that names no item stands for it.
+  @Test(arguments: DismissedRule.allCases)
+  func aDismissalOfTheRuleThatCameBackAcknowledgesItAgain(_ rule: DismissedRule) throws {
+    try withService { service, _ in
+      try service.addRule(rule, decisions: false)
+      try service.send(rule.dismissal)
+      service.queue.sync {
+        service.entries["s1"]!.facts.acknowledgment!.at = nowMs() - RecheckSettings().acknowledgedMs
+      }
+      try #require(service.queue.sync { service.summary("s1") }.state == rule.state)
+
+      try service.send(rule.dismissal)
+
+      #expect(service.queue.sync { service.summary("s1") }.acknowledged == true)
+      #expect(try service.acks() == 2)
+    }
+  }
+
+  /// A project chat's reply gives no Inbox item, so its acknowledgment names none.
+  @Test func anAckOfAChatThatShowsNoItemNamesNoItem() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      let t = nowMs() - 60_000
+      let events = [
+        Event(session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": "go"]),
+        Event(
+          id: stopId, session: "s1", t: t + 1, kind: "Stop",
+          data: ["last_assistant_message": "Which cache do you want?"]),
+      ]
+      service.queue.sync {
+        service.entries["s1"]!.session.chat = "g1"
+        for e in events { service.entries["s1"]!.facts.apply(e) }
+      }
+      let before = service.queue.sync { service.summary("s1") }
+      try #require(before.state == .needsYou && before.triage == nil, "\(before.state): \(before.reason)")
+
+      try service.send(service.ack)
+
+      let ack = try #require(service.queue.sync { service.entries["s1"]?.facts.acknowledgment })
+      #expect(ack.item == nil)
+      #expect(service.queue.sync { service.summary("s1") }.acknowledged == true)
     }
   }
 }

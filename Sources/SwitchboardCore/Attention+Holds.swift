@@ -87,7 +87,7 @@ extension Attention {
       let verdict = facts.pr?.state == .open && reply == .other ? Verdict(state: .waiting, reason: oneLine(line)) : nil
       out.append(Hold(kind: .dependency, verdict: verdict, line: line, holder: d.session == nil ? .machine : .session))
     }
-    if let idle = facts.longIdle(now: now), !needsPRAction(facts), !facts.openAskWaits(reply) {
+    if let idle = facts.longIdle(now: now), !needsPRAction(facts), !facts.openAskWaits(reply, kind: kind) {
       out.append(Hold(kind: .stale, verdict: Verdict(state: .stale, reason: idle)))
     }
     if facts.subagentsRunning(now: now), reply == .other {

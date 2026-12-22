@@ -37,7 +37,7 @@ extension Service {
       if closesReports, !AttentionState.inbox.contains(verdict.state) {
         record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts)))
       } else {
-        try acknowledge(id, verdict)
+        try acknowledge(id, verdict, for: args["ref"]?.string)
       }
     }
     return try JSON(encoding: summary(id))
@@ -52,13 +52,13 @@ extension Service {
     try recordStored(op, SessionFacts.reportClosedEvent, ["reports": .array(ids)])
   }
 
-  /// Records the acknowledgment of the Inbox verdict that `evaluate` gave,
-  /// unless the user already acknowledged it. A request with `ruleOnly` comes from the rule's own option. It
-  /// never covers the turn's ask, and it records nothing while the ask shows in place of the rule.
-  func acknowledge(_ id: String, _ verdict: Verdict, ruleOnly: Bool = false) throws {
+  /// Records the acknowledgment of the Inbox item that the session shows, unless the user already acknowledged it.
+  /// `verdict` is the one that `evaluate` gave. A request that names `ref` acknowledges only the item with that ref,
+  /// so sbd refuses it once the session shows another item. sbd also refuses a session that shows no Inbox item.
+  func acknowledge(_ id: String, _ verdict: Verdict, for ref: String? = nil) throws {
     let e = entries[id]!
     let shown = shown(id, verdict, now: nowMs())
-    guard !shown.acknowledged, !(ruleOnly && Attention.askInPlace(shown, e.facts)) else { return }
+    guard !shown.acknowledged else { return }
     if verdict.loginFailed {
       throw APIError(
         "\(e.session.name) stays in Needs you until its Claude login works again. Run /login in it, send it a message, or mark it done"
@@ -70,7 +70,21 @@ extension Service {
     if shown.snoozed {
       throw APIError("\(e.session.name) isn't in the Inbox while it is snoozed. Unsnooze it to acknowledge its item")
     }
-    record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts, shown: shown, ruleOnly: ruleOnly)))
+    guard AttentionState.inbox.contains(shown.state) else {
+      throw APIError("\(e.session.name) isn't in the Inbox while a queued message is about to start its turn")
+    }
+    let item = Triage.item(e.facts, shown, kind: e.session.kind)
+    if let ref, ref != item?.ref {
+      throw APIError("\(e.session.name) has a new item since you looked. Look again")
+    }
+    record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts, item: item)))
+  }
+
+  /// The dismissal that a `merge` or a `review` request asks for, where `rule` is the verdict that the request
+  /// checked. It acknowledges the item that the request's `ref` names. A request without a ref stands for the rule's
+  /// own item, whose ref follows the reason that the session shows.
+  func dismiss(_ id: String, _ rule: Verdict, _ args: JSON) throws {
+    try acknowledge(id, rule, for: args["ref"]?.string ?? Triage.ruleRef(shown(id, rule, now: nowMs())))
   }
 
   /// The request that a message sent with `ref` makes, or nil when `ref`

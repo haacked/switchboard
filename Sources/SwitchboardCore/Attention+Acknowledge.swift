@@ -30,9 +30,9 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   /// The `SessionFacts.summaryAsk` that the user acknowledged. An acknowledgment of a rule's item keeps
   /// the value of the acknowledgment before it at the same head commit. Nil when neither covers one.
   public var ask: Int64?
-  /// The `SessionFacts.sessionSummaryId` of the session's card that the acknowledged item showed. Nil when the item
-  /// showed no such card, and in an `ack` that an older sbd recorded.
-  public var card: Int64?
+  /// The ref of the Inbox item that the user acknowledged. Nil when the session showed no item, and in an `ack`
+  /// that an older sbd recorded.
+  public var item: String?
   /// When the `ack` event was recorded. The event's time sets it, so the
   /// event's data leaves it out.
   public var at: Int64?
@@ -45,23 +45,14 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
     self.at = at
   }
 
-  /// The acknowledgment of `evaluate`'s verdict for a session with these facts. `shown` is the verdict that the user
-  /// saw, when it can differ. It covers the `summaryAsk` only when the user saw the ask's own item, now or at the last
-  /// acknowledgment. A snoozed session shows no item. With `ruleOnly` it adds no `summaryAsk`.
-  public init(_ verdict: Verdict, _ facts: SessionFacts, shown: Verdict? = nil, ruleOnly: Bool = false) {
-    let seen = shown ?? verdict
-    let sawAsk = !ruleOnly && seen.source == .reply && AttentionState.inbox.contains(seen.state)
+  /// The acknowledgment of `evaluate`'s verdict for a session with these facts. `item` is the Inbox item that the
+  /// user acknowledged, or nil when the session showed none. It covers the `summaryAsk` only when `item` is the item
+  /// of the last turn. Another item keeps the ask of the acknowledgment before it.
+  public init(_ verdict: Verdict, _ facts: SessionFacts, item: TriageItem? = nil) {
     self.init(
       state: verdict.state, reason: verdict.reason, head: facts.pr?.headSha, kinds: Self.shownKinds(verdict, facts))
-    ask = sawAsk ? facts.summaryAsk : facts.acknowledgedAsk
-    card = Self.shownCard(seen, facts)
-  }
-
-  /// The `SessionFacts.sessionSummaryId` of the session's card when the verdict's item is that card.
-  static func shownCard(_ verdict: Verdict, _ facts: SessionFacts) -> Int64? {
-    guard let ref = Triage.sessionSummaryRef(facts, verdict), Triage.item(facts, verdict, kind: .work)?.ref == ref
-    else { return nil }
-    return facts.sessionSummaryId
+    ask = item?.ref == Triage.stopRef(facts.lastStop) ? facts.summaryAsk : facts.acknowledgedAsk
+    self.item = item?.ref
   }
 
   /// The kinds of the holds that the verdict's item shows. A rule that leads the verdict can show beside the reply's
@@ -79,16 +70,18 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   ///
   /// The reply's verdict shows the turn's `summaryAsk`. An acknowledgment of that ask covers it at the same head,
   /// whatever rule led the item when the user acknowledged.
-  ///
-  /// Two cards of the session can have the same verdict behind them, so a card that offers choices needs its own
-  /// acknowledgment.
   public func covers(_ verdict: Verdict, _ facts: SessionFacts) -> Bool {
-    if facts.sessionSummary?.value.asks == true, let shown = Self.shownCard(verdict, facts), shown != card {
-      return false
-    }
     if verdict.source == .reply, let ask, ask == facts.summaryAsk { return head == facts.pr?.headSha }
     guard let kinds, let now = Self.shownKinds(verdict, facts) else { return coversReason(verdict, facts) }
     return state == verdict.state && head == facts.pr?.headSha && now.allSatisfy(kinds.contains)
+  }
+
+  /// Whether this acknowledgment still moves the verdict of a session of `kind` out of the Inbox. Two cards of the
+  /// session can have the same verdict behind them. A card that offers choices therefore needs the acknowledgment of
+  /// its own item.
+  public func stands(for verdict: Verdict, _ facts: SessionFacts, kind: SessionKind) -> Bool {
+    if let card = facts.cardAsk(verdict, kind: kind), card != item { return false }
+    return covers(verdict, facts)
   }
 }
 
@@ -151,9 +144,11 @@ extension Attention {
   ///
   /// The verdict gives way to the turn's ask that `askBehind` finds, so the ask stays in the Inbox until the
   /// user acknowledges it too. After `acknowledgedMs` the rule comes back beside the ask.
-  static func acknowledged(_ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64) -> Verdict {
+  static func acknowledged(
+    _ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64, kind: SessionKind
+  ) -> Verdict {
     guard AttentionState.inbox.contains(verdict.state), !verdict.loginFailed, let ack = facts.acknowledgment,
-      ack.covers(verdict, facts)
+      ack.stands(for: verdict, facts, kind: kind)
     else { return verdict }
     let at = ack.at ?? now
     let expired = now >= at + acknowledgedMs

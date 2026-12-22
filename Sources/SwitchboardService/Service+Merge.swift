@@ -29,7 +29,7 @@ extension Service {
       guard let pr = e.facts.pr else { throw APIError("\(name) isn't ready to merge: \(verdict.reason)") }
       let method = e.facts.mergeMethod
       if args["dismiss"]?.bool == true {
-        try acknowledge(id, verdict, ruleOnly: true)
+        try dismiss(id, verdict, args)
         return (id, nil, method)
       }
       guard method != .unknown else {

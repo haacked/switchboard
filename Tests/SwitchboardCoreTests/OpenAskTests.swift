@@ -33,9 +33,12 @@ private func modelSummary(
   return out
 }
 
-/// Applies the `ack` event that `Service.acknowledge` records at `t`.
+/// Applies the `ack` event that `Service.acknowledge` records at `t`. sbd refuses the `ack` of a session that shows
+/// no Inbox item, so this then records nothing.
 private func acknowledge(_ f: inout SessionFacts, _ s: Session = session(), at t: Int64) throws {
-  let ack = Acknowledgment(Attention.evaluate(s, f, now: t), f, shown: shownVerdict(f, s, at: t))
+  let shown = shownVerdict(f, s, at: t)
+  guard AttentionState.inbox.contains(shown.state) else { return }
+  let ack = Acknowledgment(Attention.evaluate(s, f, now: t), f, item: Triage.item(f, shown, kind: s.kind))
   f.apply(event("ack", t, try #require(try JSON(encoding: ack).object)))
 }
 
@@ -720,7 +723,7 @@ extension OpenAskTests {
 
       try acknowledge(&f, paused, at: 10)
 
-      #expect(f.acknowledgment?.card == nil)
+      #expect(f.acknowledgment?.item?.hasPrefix("rule:") == true)
       #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
     }
 
@@ -748,7 +751,7 @@ extension OpenAskTests {
     /// What the session writes after the user acknowledged its item.
     enum LaterCard: String, CaseIterable, Sendable { case none, asks, asksNothing }
 
-    /// Two cards can have the same verdict behind them, so only the card's id tells them apart.
+    /// Two cards can have the same verdict behind them, so only the ref of the card's item tells them apart.
     @Test(arguments: [true, false], LaterCard.allCases)
     func aCardAfterTheAckNeedsItsOwnAck(_ cardAtTheAck: Bool, _ later: LaterCard) throws {
       var f = facts(launched + [event("UserPromptSubmit", 1, ["prompt": "go"]), stop(1, 3, "Done.")])
@@ -769,7 +772,7 @@ extension OpenAskTests {
       #expect(shownVerdict(f, at: 31).acknowledged)
     }
 
-    /// A snoozed session shows no item, so an `ack` then covers no ask that arrived during the snooze.
+    /// A snoozed session shows no item, so sbd records no `ack` that could cover an ask from during the snooze.
     @Test(arguments: [OpenAskShape.card, .cardWithDecisions, .summary, .summaryWithDecisions])
     func anAckWhileSnoozedLeavesTheUnseenAsk(_ shape: OpenAskShape) throws {
       let end = 3 * Attention.staleAfterMs
@@ -778,6 +781,7 @@ extension OpenAskTests {
 
       try acknowledge(&f, at: 10)
 
+      #expect(f.acknowledgment == nil)
       #expect(shownVerdict(f, at: end + 1).state == .needsYou)
     }
 
@@ -846,15 +850,60 @@ extension OpenAskTests {
       #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
     }
 
-    /// An `ack` from before the acknowledgment recorded its card says nothing about which card the user saw.
-    @Test func anAckThatNamesNoCardLeavesTheCardInTheInbox() throws {
+    /// An `ack` that an older sbd recorded names no item, with or without the id of the card that it saw. It says
+    /// nothing about which item the user saw, so the card comes back once.
+    @Test(arguments: [true, false])
+    func anAckThatNamesNoItemLeavesTheCardInTheInbox(_ namesTheCardsId: Bool) throws {
       var f = facts(try OpenAskShape.card.events())
       let v = Attention.evaluate(session(), f, now: 10)
-      let ack = Acknowledgment(state: v.state, reason: v.reason, head: nil, kinds: [.wait])
+      var ack = try #require(
+        try JSON(encoding: Acknowledgment(state: v.state, reason: v.reason, head: nil, kinds: v.holdKinds)).object)
+      if namesTheCardsId { ack["card"] = .number(Double(f.sessionSummaryId)) }
 
-      f.apply(event("ack", 10, try #require(try JSON(encoding: ack).object)))
+      f.apply(event("ack", 10, ack))
 
+      #expect(f.acknowledgment?.at == 10)
+      #expect(f.acknowledgment?.item == nil)
+      #expect(!shownVerdict(f, at: 11).acknowledged)
       #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
+    }
+  }
+}
+
+// MARK: A card on each kind of session
+
+extension OpenAskTests {
+  @Suite struct CardBySessionKind {
+    /// An item that the user can acknowledge on a session of `kind`. Only a work session's Inbox shows a reply.
+    private func itemFacts(_ kind: SessionKind) throws -> SessionFacts {
+      try kind == .operator ? facts(opIdle + [opNotified(5)]) : facts(OpenAskShape.question.events())
+    }
+
+    /// Only a work session shows its card, so on another kind a card with choices replaces no item.
+    @Test(arguments: SessionKind.allCases)
+    func aCardAfterTheAckReopensOnlyASessionThatShowsIt(_ kind: SessionKind) throws {
+      let s = kindSession(kind)
+      var f = try itemFacts(kind)
+      try acknowledge(&f, s, at: 10)
+      try #require(shownVerdict(f, s, at: 11).acknowledged)
+
+      f.apply(try summaryEvent(9, 20, sessionCard))
+
+      #expect(shownVerdict(f, s, at: 21).acknowledged == (kind != .work))
+    }
+
+    /// The Operator has its own rules, which never give Stale.
+    @Test(arguments: SessionKind.allCases.filter { $0 != .operator })
+    func aCardKeepsOnlyASessionThatShowsItOutOfStale(_ kind: SessionKind) throws {
+      let s = kindSession(kind)
+      let f = facts(
+        launched + [
+          event("UserPromptSubmit", 1, ["prompt": "go"]), try summaryEvent(9, 2, sessionCard), stop(1, 3, "Done."),
+        ])
+
+      let v = Attention.evaluate(s, f, now: afterStale)
+
+      #expect((v.state == .stale) == (kind != .work), "\(v.state): \(v.reason)")
     }
   }
 }
