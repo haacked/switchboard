@@ -301,6 +301,11 @@ public struct TriageItem: Codable, Equatable, Sendable {
   public var seen: TriageSeen?
   /// Whether the item shows rules beside the reply's ask. Acknowledging the item hides them with the ask.
   public var besideAsk = false
+  /// Whether a rule leads the item while the turn's summary asks something. Acknowledging the item puts the ask in
+  /// its place.
+  public var askBehind = false
+  /// What Acknowledge does on an item with `askBehind`.
+  public static let askBehindDetail = "The session's question takes the item's place in the Inbox."
 
   public init(
     title: String, kind: TriageKind, summary: String, options: [TriageOption] = [], callouts: [Callout] = [],
@@ -330,7 +335,8 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, besideAsk, message
+    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, besideAsk, askBehind,
+      message
   }
 
   private struct Sections: Decodable {
@@ -362,6 +368,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     ref = try c.decode(String.self, forKey: .ref)
     seen = try c.decodeIfPresent(TriageSeen.self, forKey: .seen)
     besideAsk = try c.decodeIfPresent(Bool.self, forKey: .besideAsk) ?? false
+    askBehind = try c.decodeIfPresent(Bool.self, forKey: .askBehind) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -377,6 +384,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     try c.encode(ref, forKey: .ref)
     try c.encodeIfPresent(seen, forKey: .seen)
     if besideAsk { try c.encode(besideAsk, forKey: .besideAsk) }
+    if askBehind { try c.encode(askBehind, forKey: .askBehind) }
     try c.encode(message, forKey: .message)
   }
 
@@ -705,7 +713,7 @@ public enum Triage {
   /// card, an open permission, or an open question gives the item instead.
   static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
     guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
-    return "summary:\(facts.sessionSummaryId)"
+    return summaryRef(facts.sessionSummaryId)
   }
 
   /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of
@@ -740,6 +748,13 @@ public enum Triage {
       addHolds(rulesBesideAsk(facts, verdict), to: &item)
     } else {
       item = ruleItem(verdict)
+      item.askBehind = Attention.askBehind(verdict, facts)
+      // A Ready to merge item offers Acknowledge as an option, so it has no Acknowledge box to say this.
+      if item.askBehind {
+        for i in item.options.indices where item.options[i].action == .dismiss {
+          item.options[i].detail = TriageItem.askBehindDetail
+        }
+      }
       addLastReply(facts, verdict, to: &item)
     }
     return item
@@ -759,7 +774,7 @@ public enum Triage {
       item =
         facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
     }
-    item.ref = "stop:\(stop)"
+    item.ref = stopRef(stop)
     addPRChange(to: &item, pr: facts.pr)
     return item
   }
@@ -1169,6 +1184,15 @@ public enum Triage {
 
   /// The ref of a rule item with this title.
   static func ruleRef(_ title: String) -> String { "rule:\(title)" }
+
+  /// The ref of the rule item that `verdict` gives.
+  public static func ruleRef(_ verdict: Verdict) -> String { ruleItem(verdict).ref }
+
+  /// The ref of the item of the turn that ended at the Stop with this id.
+  static func stopRef(_ stop: Int64) -> String { "stop:\(stop)" }
+
+  /// The ref of the item of the session's card that the `summary` event with this id recorded.
+  static func summaryRef(_ id: Int64) -> String { "summary:\(id)" }
 
   private static let reportPrefix = "report:"
   private static let heldPrefix = "held:"

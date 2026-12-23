@@ -35,8 +35,7 @@ extension Service {
 private func withoutSlackPoll(_ body: (Service) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  try JSON.object(["slack": ["pollSeconds": 0]]).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  try body(try Service(home: home, sbPath: "/usr/bin/true"))
+  try body(try makeService(home: home, config: ["slack": ["pollSeconds": 0]]))
 }
 
 /// `choose` checks the link of a pause option itself. Without the check, `2h` would pause the session until a time.

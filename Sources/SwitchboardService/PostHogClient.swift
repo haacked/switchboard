@@ -1,11 +1,11 @@
 import Foundation
 import SwitchboardCore
 
-/// A client for PostHog's MCP endpoint. Each operation opens a fresh MCP session (initialize, then
-/// `notifications/initialized`) and makes exactly one `tools/call` of `exec`. The client retries nothing, so it never
-/// sends a failed run twice. Every request of one operation shares one `PostHogHTTP` deadline.
+/// A client for PostHog's MCP endpoint. Each operation opens an `MCPConnection` of its own and makes exactly one
+/// `tools/call` of `exec`. The client retries nothing, so it never sends a failed run twice. Every request of one
+/// operation shares one deadline.
 struct PostHogClient {
-  typealias Transport = PostHogHTTP.Transport
+  typealias Transport = OperationHTTP.Transport
 
   let url: URL
   let projectId: Int
@@ -15,7 +15,7 @@ struct PostHogClient {
 
   init(
     url: URL, projectId: Int, key: String,
-    transport: @escaping Transport = PostHogHTTP.live, deadline: TimeInterval = 30
+    transport: @escaping Transport = MCPHTTPTransport.live, deadline: TimeInterval = 30
   ) {
     self.url = url
     self.projectId = projectId
@@ -74,60 +74,23 @@ struct PostHogClient {
   /// is a `SelfDrivingError` whose message holds no copy of the key.
   func operation(tool: String, args: JSON) throws -> JSON {
     do {
-      var mcp = MCPOperation(client: self, tool: tool)
-      return try mcp.call(args)
+      return try call(tool, args)
     } catch {
-      let error = SelfDrivingError(wrapping: error)
+      let error = (error as? MCPError).map(PostHogMCP.error) ?? SelfDrivingError(wrapping: error)
       throw SelfDrivingError(
-        code: error.code, message: PostHogMCP.redact(error.message, key: key),
-        scopes: error.scopes.map { PostHogMCP.redact($0, key: key) })
+        code: error.code, message: error.message.redacting(key),
+        scopes: error.scopes.map { $0.redacting(key) })
     }
   }
-}
 
-/// One operation's three requests under one deadline.
-private struct MCPOperation {
-  let client: PostHogClient
-  let tool: String
-  let http: PostHogHTTP
-  var session: String?
-
-  init(client: PostHogClient, tool: String) {
-    self.client = client
-    self.tool = tool
-    http = PostHogHTTP(key: client.key, transport: client.transport, deadline: client.deadline)
-  }
-
-  mutating func call(_ args: JSON) throws -> JSON {
-    let (_, headers) = try send(
-      MCPClient.request(id: 1, method: "initialize", params: PostHogMCP.initializeParams), id: 1)
-    session = headers["mcp-session-id"]
-    _ = try send(MCPClient.initialized, id: nil)
-    let command = PostHogMCP.execCommand(tool: tool, args: args)
-    let call = MCPClient.request(
-      id: 2, method: "tools/call", params: MCPClient.toolCall(name: "exec", arguments: ["command": .string(command)]))
-    let (result, _) = try send(call, id: 2)
-    let text = MCPClient.text(of: result)
-    guard let output = JSON.parse(text) else {
-      throw SelfDrivingError(
-        code: .other, message: "PostHog's \(tool) answered text that isn't JSON: \(oneLine(text, max: 300))")
-    }
-    return output
-  }
-
-  /// Sends one request and returns the JSON-RPC result, or null for a notification.
-  private func send(_ message: JSON, id: Int?) throws -> (JSON, [String: String]) {
-    var request = URLRequest(url: client.url)
-    request.httpMethod = "POST"
-    for (name, value) in PostHogMCP.headers(key: client.key, projectId: client.projectId, tool: tool, session: session)
-    {
-      request.setValue(value, forHTTPHeaderField: name)
-    }
-    request.httpBody = Data(message.text.utf8)
-    let (status, headers, body) = try http.send(request)
-    guard (200..<300).contains(status) else { throw PostHogMCP.classify(status: status, text: body) }
-    guard let id else { return (.null, headers) }
-    return (try PostHogMCP.reply(body: Data(body.utf8), contentType: headers["content-type"], id: id), headers)
+  private func call(_ tool: String, _ args: JSON) throws -> JSON {
+    let http = MCPHTTPTransport(
+      url: url, headers: PostHogMCP.headers(key: key, projectId: projectId, tool: tool), secret: key,
+      transport: transport, deadline: deadline)
+    let connection = try MCPConnection(over: http, params: PostHogMCP.initializeParams)
+    let result = try connection.callTool("exec", ["command": .string(PostHogMCP.execCommand(tool: tool, args: args))])
+    // `exec` puts the inner tool's output in the text, so this doesn't read `structuredContent`.
+    return try MCPClient.textAnswer(of: result, tool: tool)
   }
 }
 
@@ -142,7 +105,7 @@ enum PostHogKey {
     try saving.withLock {
       let service = SelfDriving.keychainService
       func failure(_ text: String) -> SelfDrivingError {
-        SelfDrivingError(code: .other, message: oneLine(PostHogMCP.redact(text, key: key), max: 300))
+        SelfDrivingError(code: .other, message: oneLine(text.redacting(key), max: 300))
       }
       let account: String
       do {
@@ -187,7 +150,7 @@ enum PostHogKey {
       throw noKey
     case .failed(let reason, let stdout):
       let key = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-      throw SelfDrivingError(code: .other, message: oneLine(PostHogMCP.redact(reason, key: key), max: 300))
+      throw SelfDrivingError(code: .other, message: oneLine(reason.redacting(key), max: 300))
     }
   }
 }

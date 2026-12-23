@@ -69,14 +69,7 @@ import Testing
 
     let r = try sbd.run(["send", s.id, "again"])
 
-    let refusal = try sbd.waitFor(
-      "the refusal", timeout: 15,
-      fetch: { () -> String? in
-        sbd.advanceClockQuietly()
-        let text = r.stderr + (try sbd.events(s.id, after: seen).map(\.data.text).joined(separator: "\n"))
-        return text.contains("Codex") ? text : nil
-      }
-    ) { _ in true }
+    let refusal = try sbd.waitForRefusal(r, of: s.id, after: seen, containing: "Codex")
     #expect(sbd.codexLaunches().count == launches, "\(refusal)")
     sbd.expectClaudeNeverRan(in: [folder], since: claudeRuns)
   }
@@ -94,14 +87,7 @@ import Testing
 
     let r = try sbd.run(["send", s.id, "again"])
 
-    let refusal = try sbd.waitFor(
-      "the refusal", timeout: 15,
-      fetch: { () -> String? in
-        sbd.advanceClockQuietly()
-        let text = r.stderr + (try sbd.events(s.id, after: seen).map(\.data.text).joined(separator: "\n"))
-        return text.contains("Claude login") ? text : nil
-      }
-    ) { _ in true }
+    let refusal = try sbd.waitForRefusal(r, of: s.id, after: seen, containing: "Claude login")
     #expect(sbd.codexLaunches().count == launches, "\(refusal)")
     sbd.expectClaudeNeverRan(in: [sbd.codexHome], since: claudeRuns, before: before)
   }

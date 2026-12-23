@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 @testable import SwitchboardService
@@ -381,6 +382,8 @@ import Testing
 /// of its own. Each hook runs hook.sh, which appends its payload to hooks.jsonl. A PermissionRequest hook waits for
 /// `answer(_:)`. The folder is short, because a Unix socket path can't pass 104 bytes.
 final class StubPane {
+  /// The folder that `TestHome` made. `base` is its path without symlinks.
+  private let root: String
   let base: String
   let home: String
   let repo: String
@@ -389,11 +392,8 @@ final class StubPane {
 
   init() throws {
     Blocking.requireSlot()
-    var template = Array("/tmp/sbcs.XXXXXX".utf8CString)
-    guard let made = mkdtemp(&template), let real = realPath(String(cString: made)) else {
-      throw TestError(description: "mkdtemp failed")
-    }
-    base = real
+    root = try TestHome.make()
+    base = real(root)
     home = "\(base)/home"
     repo = "\(base)/repo"
     try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
@@ -416,8 +416,7 @@ final class StubPane {
   }
 
   deinit {
-    host.kill("codex")
-    try? FileManager.default.removeItem(atPath: base)
+    _ = try? TestHome.reap(root)
   }
 
   var hooks: [CodexHook] { CodexHook.switchboard(command: { "\(self.base)/hook.sh \($0)" }, permissionTimeout: 600) }
