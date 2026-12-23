@@ -27,6 +27,7 @@ extension Service {
       return try JSON(encoding: shown(source.list(view: view), of: source, to: origin))
     case "item":
       let (source, id) = try itemNamed(args)
+      if case .remote = origin { try requireListed(id, by: source, for: origin) }
       var detail = try itemDetail(id, of: source)
       detail.item.session = itemSessions(detail.item.source, for: origin)[id]
       return try JSON(encoding: detail)
@@ -124,6 +125,17 @@ extension Service {
       list.items[i].session = sessions[list.items[i].id]
     }
     return list
+  }
+
+  /// Throws unless one of the source's views lists the item. A source asks its tracker for a detail with this Mac's
+  /// login, so without this check a host could read every item that the login can.
+  private func requireListed(_ id: String, by source: any WorkItemSource, for origin: RequestOrigin) throws {
+    let descriptor = cleanDescriptor(source)
+    let lists = descriptor.views.map { shown(source.list(view: $0.id), of: source, to: origin) }
+    guard !lists.contains(where: { $0.items.contains { $0.ref.names(descriptor.id, id) } }) else { return }
+    // The source's own error, such as a missing approval, says why the lists lack the item.
+    throw APIError(
+      lists.lazy.compactMap(\.error).first ?? "no view of \(descriptor.id) lists \(id) as of sbd's last read")
   }
 
   /// The source's answer for the item, cleaned. It throws when the answer is another item, because the item's id
