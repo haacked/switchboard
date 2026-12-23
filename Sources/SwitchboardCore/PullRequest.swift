@@ -253,6 +253,12 @@ public struct PullRequest: Codable, Equatable, Sendable {
     self.closesIssues = closesIssues
   }
 
+  /// The state of the head commit's checks that the rules read.
+  public var ciChecks: String? { checks }
+
+  /// The review decision that the rules read.
+  public var effectiveReviewDecision: ReviewDecision? { reviewDecision }
+
   /// The PR's `git pr` words. The review decision picks them, or the
   /// reviewers' verdicts do when the base branch requires no review.
   public var status: PRStatus {
@@ -262,7 +268,7 @@ public struct PullRequest: Codable, Equatable, Sendable {
     case .open: break
     }
     if draft { return .draft }
-    switch reviewDecision {
+    switch effectiveReviewDecision {
     case .approved: return .approved
     case .changesRequested: return .changesRequested
     case .reviewRequired: return .reviewRequired
@@ -277,7 +283,7 @@ public struct PullRequest: Codable, Equatable, Sendable {
   /// for APPROVED and for a branch that requires no review. nil when the
   /// poll did not read the decision.
   public var needsReview: Bool? {
-    switch reviewDecision {
+    switch effectiveReviewDecision {
     case .reviewRequired, .changesRequested: true
     case .approved: false
     case nil: reviewDecisionRead == true ? false : nil
@@ -285,10 +291,10 @@ public struct PullRequest: Codable, Equatable, Sendable {
   }
 
   /// Whether the head commit's checks ended in failure or error for a reason besides cancelled runs.
-  public var checksFailed: Bool { ChecksRollup.failed(checks, failedChecks?.value) }
+  public var checksFailed: Bool { ChecksRollup.failed(ciChecks, failedChecks?.value) }
   /// Whether the rollup failed only because check runs were cancelled.
-  public var checksCancelled: Bool { ChecksRollup(checks) == .failed && !checksFailed }
-  public var checksPassed: Bool { ChecksRollup(checks) == .passed }
+  public var checksCancelled: Bool { ChecksRollup(ciChecks) == .failed && !checksFailed }
+  public var checksPassed: Bool { ChecksRollup(ciChecks) == .passed }
 
   /// Whether the PR is open, not a draft, and approved.
   public var isApproved: Bool { status == .approved }
@@ -446,7 +452,7 @@ public struct PullRequest: Codable, Equatable, Sendable {
   public func pollsAtPendingRate(needed: Bool) -> Bool { needed || isPending || awaitsReview }
 
   /// Whether the head commit's checks have not finished.
-  public var checksRunning: Bool { ChecksRollup(checks) == .running }
+  public var checksRunning: Bool { ChecksRollup(ciChecks) == .running }
 
   /// The GitLab host of a merge request page, lowercased, or nil for a GitHub pull request.
   public var gitlabHost: String? { GitLab.ref(id)?.host.lowercased() }
@@ -486,6 +492,9 @@ public enum ChecksRollup: Equatable, Sendable {
     }
     self = states.contains(.failed) ? .failed : states.contains(.running) ? .running : .passed
   }
+
+  /// "checks success" for the rollup state `checks`, or nil when the commit has no checks.
+  static func text(_ checks: String?) -> String? { checks.map { "checks \($0.lowercased())" } }
 
   /// Whether the rollup `checks` failed for a reason besides cancelled runs, as `read` shows them.
   static func failed(_ checks: String?, _ read: FailedChecks?) -> Bool {
@@ -571,7 +580,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
     status = pr.status
     base = pr.base
     head = pr.head.isEmpty ? nil : pr.head
-    checks = pr.checks
+    checks = pr.ciChecks
     failedChecks = pr.failedChecks?.value
     mergeable = pr.mergeable
     queue = pr.queue
@@ -617,7 +626,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
   /// The PR in one line, such as "#18303 Approved, checks success, Trunk
   /// testing".
   public var line: String {
-    var line = "#\(number) \(status.rawValue)\(checks.map { ", checks \($0.lowercased())" } ?? "")"
+    var line = "#\(number) \(status.rawValue)\(ChecksRollup.text(checks).map { ", \($0)" } ?? "")"
     if let queuePhrase { line += ", \(queuePhrase)" }
     if trunkLoginNeeded == true { line += "; trunk login needed" }
     return line

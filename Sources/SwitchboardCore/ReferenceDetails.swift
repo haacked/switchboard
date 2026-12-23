@@ -61,8 +61,8 @@ public struct ReferenceDetails: Codable, Equatable, Sendable {
     author = pr.author
     labels = pr.labels
     createdAt = pr.createdAt
-    checks = pr.checks
-    reviewDecision = pr.reviewDecision
+    checks = pr.ciChecks
+    reviewDecision = pr.effectiveReviewDecision
     reviewRequests = pr.reviewRequests
     mergeable = pr.mergeable
     source = .session
