@@ -32,6 +32,21 @@ enum ManifestTemplate {
     }
   }
 
+  /// The names of the placeholders in the text.
+  static func placeholders(in text: String) -> Set<String> {
+    Set(text.matches(of: placeholder).map { String($0.1) })
+  }
+
+  /// The names of the placeholders in a tool's arguments, inside arrays and objects too.
+  static func placeholders(in args: JSON) -> Set<String> {
+    switch args {
+    case .string(let text): placeholders(in: text)
+    case .array(let list): list.reduce(into: []) { $0.formUnion(placeholders(in: $1)) }
+    case .object(let object): object.values.reduce(into: []) { $0.formUnion(placeholders(in: $1)) }
+    case .null, .bool, .number: []
+    }
+  }
+
   /// The text with each placeholder replaced by its value. One pass reads the template, so a value that holds a
   /// placeholder's text stays as written. It throws when a placeholder has no value.
   static func expand(_ text: String, _ values: [String: String]) throws -> String {

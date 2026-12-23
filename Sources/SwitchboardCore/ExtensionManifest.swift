@@ -132,6 +132,8 @@ public struct ExtensionManifest: Equatable, Sendable {
   let branch: String?
   let prompt: String?
   public let actions: [Action]
+  /// nil for an extension whose server hears nothing about sessions.
+  public let link: Link?
   /// The file as written.
   public let text: String
 
@@ -197,6 +199,8 @@ public struct ExtensionManifest: Equatable, Sendable {
       }
     }
     try Self.requireDistinct(actions.map(\.id), at: "actions", "id")
+    let hasHolder = detail?.holder != nil
+    link = try r.object("link") { try Link(&$0, item: known.forItem, hasHolder: hasHolder) }
     try r.finish()
     self.text = text
   }
@@ -250,7 +254,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     return id
   }
 
-  private static func args(_ r: inout ManifestReader, _ known: Set<String>) throws -> JSON {
+  static func args(_ r: inout ManifestReader, _ known: Set<String>) throws -> JSON {
     let place = r.name("args")
     let args = r.take("args") ?? [:]
     guard args.object != nil else { throw APIError("\(place) isn't an object") }
@@ -439,7 +443,7 @@ extension ExtensionManifest {
   /// throws when the answer has the id of another item, and when neither names the item.
   public func detail(id: String, answer: JSON, cached: WorkItem?) throws -> WorkItemDetail {
     let named = self.item.id.text(in: answer)
-    if self.item.id.value(in: answer) ?? .null != .null, named != id {
+    if namesAnother(than: id, in: answer) {
       throw APIError("\(self.id) answered another item for \(id)")
     }
     // Without an id in the answer, only the row shows that the item exists.
@@ -467,10 +471,15 @@ extension ExtensionManifest {
       body: detail?.body?.text(in: answer), holder: holder(in: answer))
   }
 
-  private func holder(in answer: JSON) -> WorkItemHolder? {
+  func holder(in answer: JSON) -> WorkItemHolder? {
     guard let holder = detail?.holder, let name = holder.name.text(in: answer), !name.isEmpty else { return nil }
     if let when = holder.when, when.path.text(in: answer) != when.equals { return nil }
     return WorkItemHolder(name: name, since: holder.since?.text(in: answer))
+  }
+
+  /// Whether the answer has an id that isn't `id`. An answer without an id can still be about the item.
+  func namesAnother(than id: String, in answer: JSON) -> Bool {
+    (item.id.value(in: answer) ?? .null) != .null && item.id.text(in: answer) != id
   }
 
   // MARK: Templates
@@ -523,12 +532,17 @@ extension ExtensionManifest {
       return ExtensionPermissions.Call(use: .list(view: view.id), tool: list.tool, args: .object(args))
     }
     if let detail { reads.append(.init(use: .detail, tool: detail.tool, args: detail.args)) }
+    let links = LinkEvent.allCases.flatMap { event in
+      (link?.calls[event] ?? []).map {
+        ExtensionPermissions.Call(use: .link(event), tool: $0.tool, args: $0.args)
+      }
+    }
     return ExtensionPermissions(
       server: server.url.absoluteString, keyHeader: server.apiKey?.header, reads: reads,
       writes: actions.map {
         .init(use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args)
-      },
-      prompt: prompt)
+      } + links,
+      prompt: prompt, startToken: link?.startToken?.text, linkSources: linkSources)
   }
 }
 
@@ -540,12 +554,14 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     case list(view: String)
     case detail
     case action(title: String, confirmed: Bool)
+    case link(LinkEvent)
 
     var text: String {
       switch self {
       case .list(let view): "sbd lists \(view)"
       case .detail: "sbd shows an item"
       case .action(let title, let confirmed): "you choose \(title)\(confirmed ? " and confirm it" : "")"
+      case .link(let event): event.text
       }
     }
   }
@@ -558,6 +574,14 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     public var args: JSON
   }
 
+  /// Places in the manifest, such as `item.id`, each with the path or the text that the manifest has there.
+  public struct LinkSources: Codable, Equatable, Sendable {
+    /// What the link's calls are filled in from.
+    public var values: [String: String]
+    /// What decides whether sbd gives an item back. nil for a manifest that gives none back.
+    public var giveBack: [String: String]?
+  }
+
   public var server: String
   /// The header that holds the API key, or nil for a server without a sign-in.
   public var keyHeader: String?
@@ -565,6 +589,10 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var writes: [Call]
   /// The first message of a session that starts from the extension.
   public var prompt: String?
+  /// The path of `{link.token}` in the answer of a start.
+  public var startToken: String?
+  /// nil without a link. sbd makes a link's calls without a click, so a value from another place needs a new approval.
+  public var linkSources: LinkSources?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.
@@ -575,7 +603,12 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
 
   /// The set as lines of text for a person.
   public var lines: [String] {
-    func call(_ c: Call) -> String { "  \(c.tool) \(c.args.text), when \(c.use.text)" }
+    let hasTakeover = writes.contains { $0.use == .link(.takeover) }
+    func call(_ c: Call) -> String {
+      let takesOver = c.use == .link(.start) && !hasTakeover
+      return "  \(c.tool) \(c.args.text), when \(c.use.text)"
+        + (takesOver ? ", or you take one over from its holder" : "")
+    }
     var lines = [
       "server: \(server)", "sign-in: \(keyHeader.map { "an API key in the header \($0)" } ?? "none")",
       "tools that read:",
@@ -583,6 +616,18 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     lines += reads.map(call)
     lines += writes.isEmpty ? ["tools that write: none"] : ["tools that write:"]
     lines += writes.map(call)
+    if let startToken {
+      lines.append("{link.token}: the value at \(startToken) in the first answer when an item is started or taken over")
+    }
+    if let linkSources {
+      func places(_ sources: [String: String]) -> [String] {
+        sources.sorted { $0.key < $1.key }.map { "  \($0): \($1)" }
+      }
+      lines += ["where the calls for a session get their values:"] + places(linkSources.values)
+      if let giveBack = linkSources.giveBack {
+        lines += ["what sbd compares before it gives an item back:"] + places(giveBack)
+      }
+    }
     if let prompt { lines += ["first message of a session:"] + prompt.split(separator: "\n").map { "  \($0)" } }
     return lines
   }
