@@ -49,7 +49,7 @@ enum PlannedScope {
     "events": Row(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"],
       refLists: ["sessions"]),
-    "send": Row(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    "send": Row(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
     "items-sources": Row(keys: []),
     "items": Row(keys: ["source", "view"]),
     "item": Row(keys: ["source", "id"]),
