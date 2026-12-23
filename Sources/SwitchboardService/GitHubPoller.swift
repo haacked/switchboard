@@ -1313,8 +1313,9 @@ final class GitHubPoller {
 }
 
 extension Service {
-  /// Starts the pollers' timers. sbd calls it once the server listens.
+  /// Starts the pollers' timers and the first read of each worktree's HEAD. sbd calls it once the server listens.
   public func startPollers() {
+    readWorktreeHeads()
     github?.start()
     usageReader?.start()
     selfDriving?.start()

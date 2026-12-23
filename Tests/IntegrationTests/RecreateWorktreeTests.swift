@@ -1008,6 +1008,33 @@ import Testing
     #expect(error.contains("worktree add"), "\(error)")
   }
 
+  /// No poll runs in either row, as with a `github.pollSeconds` of 0.
+  @Test(arguments: ["sbd stored no commit", "the branch was amended while sbd was down"])
+  func aPrunedFolderThatWasThereWhenSbdStartedComesBack(_ row: String) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      if row.contains("amended") {
+        try #require(try sbd.events(s.id).contains { $0.kind == WorktreeHead.event })
+        sbd.stopSbd()
+        try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "--amend", "-m", "amended"])
+        try sbd.startSbd()
+      } else {
+        try forgetCommits(sbd, s)
+      }
+      let head = try sbd.git(s.cwd, "rev-parse", "HEAD")
+      try sbd.waitFor("the read at startup") {
+        try sbd.events(s.id).contains { $0.kind == WorktreeHead.event && $0.data["commit"]?.string == head }
+      }
+    }
+    try sbd.git(repo, "worktree", "prune")
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
   @Test func aFolderInGitsRecordComesBackWithoutAStoredCommit() throws {
     let sbd = try Instance()
     let (s, tip) = try goneSession(sbd, try sbd.makeRepo())

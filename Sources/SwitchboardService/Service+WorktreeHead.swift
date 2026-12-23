@@ -4,6 +4,20 @@ import SwitchboardCore
 /// The commit and branch of each session's worktree, which `resume` needs once the folder and git's record of it are
 /// gone.
 extension Service {
+  /// Starts a read of every session's worktree. sbd calls it at startup, because no poll runs while
+  /// `github.pollSeconds` is 0, and a session that an older sbd stored has no commit. It runs off the state queue.
+  func readWorktreeHeads() {
+    for id in queue.sync(execute: { Array(entries.keys) }) { startWorktreeHeadRead(id, after: 0) }
+  }
+
+  /// Reads the worktree's HEAD after `seconds`, and again each minute until git answers.
+  private func startWorktreeHeadRead(_ id: String, after seconds: Double) {
+    worktreeHeadQueue.asyncAfter(deadline: .now() + seconds) { [self] in
+      guard queue.sync(execute: { worktreeHeadTarget(id) }) != nil, !readWorktreeHead(id) else { return }
+      startWorktreeHeadRead(id, after: 60)
+    }
+  }
+
   /// Starts a read of the worktree's HEAD when the event ends a turn, which may have moved HEAD. It runs on the state
   /// queue.
   func readWorktreeHead(after event: Event) {
