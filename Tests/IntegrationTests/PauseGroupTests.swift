@@ -161,20 +161,20 @@ extension Instance {
     #expect(try sbd.get(later.id).live)
   }
 
-  /// Claude in a member pauses its own group. The member can't pause itself, so its row fails.
-  /// The pause of every other member goes ahead.
-  @Test func aMemberThatPausesItsOwnGroupFailsForItselfAndPausesTheOthers() throws {
+  /// Claude in a member pauses its own group. That member's pause waits for the end of its turn, and every other
+  /// member is paused at once.
+  @Test func aMemberThatPausesItsOwnGroupPausesItselfAtItsTurnsEndAndTheOthersNow() throws {
     let sbd = try Instance()
     let g = try twoLive(sbd)
 
     let r = try sbd.run(["pause", "--group", "Flags", "--json"], env: sbd.inside(g.a.id))
 
     let report = try #require(JSON.parse(r.stdout), "\(r.stdout) \(r.stderr)")
-    #expect(sbd.results(report) == [g.a.id: "failed", g.b.id: "paused"], "\(report.text)")
-    let error = try #require(sbd.row(report, g.a.id)?["error"]?.string)
-    #expect(error.contains("can't pause itself"), "\(error)")
-    #expect(try sbd.pauseField(g.a.id) == nil)
+    #expect(r.status == 0, "\(r.stderr)")
+    #expect(sbd.results(report) == [g.a.id: "at_turn_end", g.b.id: "paused"], "\(report.text)")
     #expect(try sbd.get(g.b.id).reason == "Paused by alpha")
+    try sbd.waitForPausedExit(g.a.id)
+    #expect(try sbd.get(g.a.id).reason == "Paused by itself")
   }
 
   // MARK: Conditions on a group pause

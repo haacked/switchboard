@@ -600,37 +600,21 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
   // MARK: removal from inside the session
 
-  /// Runs the script that `writeScript` wrote from the pane. In the Claude pane, sb is a grandchild of the stub
-  /// through the tool call's `sh`. In the shell pane, sb is a grandchild of the pane's shell through `sh`.
-  private func runFrom(_ pane: Pane, _ sbd: Instance, _ id: String, _ t: Terminals, _ name: String) throws
-    -> CommandResult
-  {
-    switch pane {
-    case .claude: try sbd.sb("send", id, "run \(name)")
-    case .shell: try sbd.typeInShell(t, "sh \"$SB_HOME/\(name).sh\"")
-    }
-    return try sbd.scriptResult(name)
-  }
-
   /// A stop would close the shell pane and send SIGTERM to claude, then wait for the sb that sent the request,
-  /// which waits for sbd. The refusal must come before anything stops. claude can run `sb cleanup` as a background
-  /// command after its turn ends, so the turn check does not cover it. The shell pane runs it with no turn
-  /// running, which leaves the guard as the only refusal.
-  @Test(arguments: [
-    (Pane.claude, "sb rm --worktree"), (.shell, "sb rm --worktree"), (.shell, "sb cleanup"),
-  ])
-  func refusesAStopFromInsideTheSession(_ pane: Pane, _ command: String) throws {
+  /// which waits for sbd. The refusal must come before anything stops. The shell pane runs `sb cleanup` with no turn
+  /// running, which leaves the guard as the only refusal. `SelfRemovalTests` covers `sb rm --worktree`.
+  @Test func refusesAStopFromInsideTheSession() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s) = try finishedSession(github)
     let terminals = try sbd.client.terminals(s.id)
     let claude = try #require(try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }.claudePid)
-    let args = command == "sb cleanup" ? ["cleanup", s.id, "--json"] : ["rm", s.id, "--worktree", "--json"]
-    try sbd.writeSbScript("self-stop", args)
+    try sbd.writeSbScript("self-stop", ["cleanup", s.id, "--json"])
 
-    let r = try runFrom(pane, sbd, s.id, terminals, "self-stop")
+    try sbd.typeInShell(terminals, "sh \"$SB_HOME/self-stop.sh\"")
+    let r = try sbd.scriptResult("self-stop")
 
     #expect(r.status != 0, Comment(rawValue: r.stdout))
-    #expect(r.stderr.contains(insideRefusal(command, s)), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains(insideRefusal("sb cleanup", s)), Comment(rawValue: r.stderr))
     #expect(try paneExists(terminals, terminals.claude))
     #expect(try paneExists(terminals, terminals.shell))
     #expect(Processes.exists(claude), "sbd ended claude")

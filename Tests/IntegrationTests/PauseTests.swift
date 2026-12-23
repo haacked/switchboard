@@ -254,7 +254,7 @@ extension Instance {
   // MARK: Refusals
 
   enum Refusal: String, CaseIterable, Sendable {
-    case itself, claudePausesTheManager, claudePausesAGroupChat, claudeWithNoSessionPausesTheManager
+    case claudePausesTheManager, claudePausesAGroupChat, claudeWithNoSessionPausesTheManager
     case unstartedFollowup
   }
 
@@ -265,10 +265,6 @@ extension Instance {
     var env: [String: String] = [:]
     var says: String?
     switch refusal {
-    case .itself:
-      target = try sbd.liveIdle().id
-      env = sbd.inside(target)
-      says = "sb wait"
     case .claudePausesTheManager:
       target = try sbd.id(of: try #require(JSON.parse(try sbd.sb("manager", "--json"))))
       env = try sbd.inside(sbd.new(name: "w").id)
@@ -448,7 +444,8 @@ extension Instance {
 
   /// The paste waits at `hold-paste` until after the pause, so it reaches sbd's last check while the session is
   /// paused.
-  @Test func aPasteThatStartsAfterThePauseWaitsForTheResume() throws {
+  @Test(arguments: [false, true])
+  func aPasteThatStartsAfterThePauseWaitsForTheResume(byItself: Bool) throws {
     let sbd = try Instance()
     let s = try sbd.liveIdle()
     // sbd pastes only `pasteSettleSeconds` after SessionStart. A paste that `send` starts reaches the gate at once.
@@ -457,15 +454,17 @@ extension Instance {
     let reply = try #require(JSON.parse(try sbd.sb("send", "--json", s.id, "late note")))
     try #require(reply["delivery"] == "pasted", "\(reply.text)")
 
-    try sbd.pauseJSON(s.id)
-    try sbd.waitFor(s.id, "the stop") { !$0.live && $0.claudePid == nil }
+    try sbd.pauseJSON(s.id, env: byItself ? sbd.inside(s.id) : [:])
+    if !byItself { try sbd.waitFor(s.id, "the stop") { !$0.live && $0.claudePid == nil } }
     try sbd.release("hold-paste")
+    if byItself { try sbd.waitForPausedExit(s.id) }
 
     try sbd.waitFor("the message to wait for the resume") { try sbd.heldCount(s.id) == 1 }
     #expect(try !sbd.events(s.id).contains { $0.kind == "pasting" && $0.data["text"] == "late note" })
     let mark = try sbd.lastEventId(s.id)
     try sbd.sb("resume", s.id)
-    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [defaultResume, "late note"])
+    let resumeText = byItself ? "Switchboard: You paused yourself. Continue where you left off." : defaultResume
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [resumeText, "late note"])
   }
 
   /// tmux reads the dead message as a format, and a format runs the command in `#(…)`.
