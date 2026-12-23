@@ -330,6 +330,11 @@ private func requestText(
   }
 }
 
+/// The first installed bash that sets `BASHPID`. Apple's bash 3.2 does not set it.
+private let bashWithProcessID = [
+  "/opt/homebrew/opt/bash/bin/bash", "/usr/local/opt/bash/bin/bash", "/bin/bash",
+].first { (try? runCommand($0, ["-c", #"[ -n "$BASHPID" ]"#]).status) == 0 }
+
 @Suite struct RemoteShellProtocolBootScriptTests {
   @Test func theScriptEndsWithTheReadyLineThatHoldsTheToken() {
     let token = "0123456789abcdef0123456789abcdef"
@@ -363,5 +368,31 @@ private func requestText(
     let folder = try #require(r.stdout.components(separatedBy: "\n").last)
     #expect(folder.contains("sb-sh."))
     #expect(!FileManager.default.fileExists(atPath: folder))
+  }
+
+  /// Homebrew's bash does not have the bug that `bootScript` describes, so the test runs the trap in a subshell
+  /// itself. CI installs bash, so there the test fails instead of being skipped when it finds none.
+  @Test(
+    .enabled(
+      if: bashWithProcessID != nil || ProcessInfo.processInfo.environment["CI"] != nil,
+      "brew install bash provides a bash that sets BASHPID"),
+    .timeLimit(.minutes(1)))
+  func aSubshellThatRunsTheExitTrapKeepsTheTemporaryFolder() throws {
+    let bash = try #require(bashWithProcessID, "no installed bash sets BASHPID")
+    let script =
+      RemoteShellProtocol.bootScript(token: "00000000000000000000000000000000") + #"""
+        sb_a=$(trap -p EXIT)
+        ( eval "$sb_a" )
+        [ -d "$sb_d" ] && echo kept
+        printf '%s' "$sb_d"
+        """#
+
+    let r = try runCommand(bash, ["--posix"], input: Data(script.utf8))
+
+    let lines = r.stdout.components(separatedBy: "\n")
+    let folder = try #require(lines.last)
+    #expect(folder.contains("sb-sh."))
+    #expect(lines.contains("kept"), "the subshell removed the folder: \(r.stdout)\(r.stderr)")
+    #expect(!FileManager.default.fileExists(atPath: folder), "the shell left its folder behind")
   }
 }

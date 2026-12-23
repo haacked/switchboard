@@ -54,12 +54,17 @@ enum RemoteShellProtocol {
   /// client does, then still answers with 143, so a command that its timeout ended never reads as
   /// one that succeeded.
   ///
+  /// Bash 5.1 to 5.3.9 on Linux run the EXIT trap in a subshell that gets SIGTERM before its first
+  /// command, so the trap removes `$sb_d` only in the process whose pid is `$$`. Bash 3.2, dash,
+  /// and busybox ash do not set `BASHPID` and do not have that bug. The trap uses `case` because the first simple command that it
+  /// runs in that subshell reports status 127 whatever it did, so `[ ... ] || rm` would run the `rm`.
+  ///
   /// `sb_emit` runs one `wc` on both files from inside `$sb_d`, so the words of its output are
   /// `<stdout bytes> o <stderr bytes> e <sum> total` whatever the folder's name holds.
   static func bootScript(token: String) -> String {
     #"""
     sb_d=$(mktemp -d "${TMPDIR:-/tmp}/sb-sh.XXXXXX") || exit 97
-    trap 'rm -rf "$sb_d"' EXIT
+    trap 'case ${BASHPID:-$$} in $$) rm -rf "$sb_d" ;; esac' EXIT
     if sb_p=$(stat -c '%s %.9Y' -- / 2>/dev/null); then sb_s=gnu
     elif sb_p=$(stat -f '%z %Fm' -- / 2>/dev/null); then sb_s=bsd
     else sb_s=none; sb_p='0 0'; fi
