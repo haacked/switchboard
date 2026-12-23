@@ -1254,11 +1254,26 @@ public enum Triage {
   /// a notification, or Next Needing You. The app checks this itself, so a
   /// summary from an older sbd cannot add an item that this rule leaves out.
   public static func inInbox(_ s: SessionSummary) -> Bool {
-    // A due pause's item is the reminder or the answer that the pause asked for, so it reaches the Inbox on every kind.
-    if s.pauseDue != nil, s.triage != nil { return true }
-    return itemSourceAllowed(
-      kind: s.kind, source: s.triage?.source,
+    isListed(
+      kind: s.kind, source: s.triage?.source, pauseDue: s.pauseDue != nil && s.triage != nil,
       blocking: hasBlockingPrompt(cards: s.cards, openPrompt: s.openPrompt) || showsBlockedClaude(s))
+  }
+
+  /// The item that the Inbox lists for the session, or nil for none. It builds no summary, which takes too much stack
+  /// for each tick.
+  public static func inboxItem(_ facts: SessionFacts, _ verdict: Verdict, kind: SessionKind) -> TriageItem? {
+    guard AttentionState.inbox.contains(verdict.state) else { return nil }
+    let shown = itemAndDecisions(facts, verdict, kind: kind)
+    guard let item = shown.item else { return nil }
+    let blocked = shown.claudeBlocked && item.source == .rule
+    return isListed(
+      kind: kind, source: item.source, pauseDue: verdict.pauseDue != nil,
+      blocking: facts.hasBlockingPrompt || blocked) ? item : nil
+  }
+
+  /// A due pause's item is the reminder or the answer that the pause asked for, so it reaches the Inbox on every kind.
+  private static func isListed(kind: SessionKind, source: TriageSource?, pauseDue: Bool, blocking: Bool) -> Bool {
+    pauseDue || itemSourceAllowed(kind: kind, source: source, blocking: blocking)
   }
 
   /// Whether the session's item is the rule item of a claude that can't go on until the user fixes something, as

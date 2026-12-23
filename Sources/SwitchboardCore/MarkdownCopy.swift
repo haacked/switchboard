@@ -256,7 +256,12 @@ public enum MarkdownCopy {
   /// space, which an HTML reader would drop.
   private static func href(for destination: String) -> String? {
     guard let url = URL(string: destination) else { return nil }
-    let web = url.scheme.map { ["http", "https", "mailto"].contains($0.lowercased()) } ?? false
-    return web || SessionLink.target(from: url) != nil ? url.absoluteString : nil
+    return url.isWebOrMail || SessionLink.target(from: url) != nil ? url.absoluteString : nil
   }
+}
+
+extension URL {
+  /// Whether the URL is an http, https, or mailto one. A `file:` or `smb:` link in text that an outsider wrote would
+  /// open a local app or mount a share.
+  public var isWebOrMail: Bool { ["http", "https", "mailto"].contains(scheme?.lowercased() ?? "") }
 }

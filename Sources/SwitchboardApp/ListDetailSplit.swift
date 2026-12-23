@@ -106,6 +106,49 @@ struct ListSkeleton: View {
   }
 }
 
+/// The scrolling rows of the list that `list` names, with its keys. Each increment of `jumps` scrolls to the row that
+/// `current` names. The content gives each row `.id`, and passes `focus` to its `rowTaps`, so a click on a
+/// row focuses the list.
+struct ListRows<Content: View>: View {
+  @EnvironmentObject var model: BoardModel
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @FocusState private var focused: Bool
+  let list: ListFocus
+  let jumps: Int
+  let current: () -> String?
+  let move: (_ step: Int, _ wrap: Bool) -> Void
+  let open: () -> Void
+  @ViewBuilder let content: (_ focus: @escaping () -> Void) -> Content
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 2) { content { focused = true } }
+          .padding(.vertical, 6)
+      }
+      .listKeys(list, $focused, model: model, move: move, open: open)
+      .onChange(of: jumps) {
+        if let id = current() { proxy.scrollTo(id, reduceMotion: reduceMotion) }
+      }
+    }
+  }
+}
+
+/// A list header's button that reads the list again.
+struct ListRefreshButton: View {
+  let reading: Bool
+  let help: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) { Image(systemName: "arrow.clockwise") }
+      .buttonStyle(.borderless)
+      .disabled(reading)
+      .help(help)
+      .accessibilityLabel("Refresh")
+  }
+}
+
 /// A list section's title and its count, above the section's rows. A section that collapses shows a chevron. The
 /// count sits at the trailing edge, as in the sidebar's section headers, and a zero count does not show.
 struct ListSectionHeader: View {
@@ -158,6 +201,11 @@ struct CountedTitle: View {
 }
 
 extension View {
+  /// Runs `focus` on a click, beside the row's own tap action.
+  func rowTaps(_ focus: @escaping () -> Void) -> some View {
+    simultaneousGesture(TapGesture().onEnded(focus))
+  }
+
   /// A list row's padding, the accent background that marks the current row, and the ring of a highlighted session.
   /// The background sits halfway to `Design.listInset`, so the row's content starts at the list's inset.
   func listRowChrome(current: Bool, highlighted: Bool = false) -> some View {

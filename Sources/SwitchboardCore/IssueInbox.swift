@@ -114,9 +114,12 @@ public struct IssuePreset: Codable, Equatable, Sendable {
     values["title"] = Self.fence(tags.title, title, family: tags.family, block: false)
     values["body"] = Self.fence(tags.body, body, family: tags.family, block: true)
     let text = expanded(values)
-    let fenced = prompt.contains("{title}") || prompt.contains("{body}")
+    let fenced = names("title") || names("body")
     return fenced ? tags.note + "\n\n" + text : text
   }
+
+  /// Whether the template holds the placeholder `{name}`.
+  func names(_ name: String) -> Bool { prompt.contains("{\(name)}") }
 
   /// The template with each placeholder replaced by its entry in `values`. A placeholder without an entry stays as
   /// written. One pass reads the template, so a value that holds a placeholder's text stays as written too.
