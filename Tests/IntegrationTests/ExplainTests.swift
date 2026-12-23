@@ -377,8 +377,9 @@ private let stubAnswer = ExplainAnswer(
   /// The transcript already holds the prompt, so only the missing reply can refuse the run.
   @Test func aSessionWithNoReplyYetIsRefused() throws {
     let sbd = try instance()
-    let s = try sbd.new(prompt: "slow held")
-    try sbd.waitFor("the prompt in the transcript") { sbd.transcriptContains(s, "slow held") }
+    let s = try sbd.new(prompt: "perm touch x")
+    try sbd.waitFor(s.id, "the card") { !$0.cards.isEmpty }
+    #expect(sbd.transcriptContains(s, "perm touch x"))
 
     expectRefusal(sbd, s.id, naming: "no reply yet")
   }
