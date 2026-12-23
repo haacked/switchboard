@@ -2292,8 +2292,7 @@ func withHostService(
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
   let config: [String: JSON] = ["ssh": .string(ssh), "hosts": .object(hosts)].merging(extra) { $1 }
-  try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  let service = try Service(home: home, sbPath: sbPath, boxTools: boxTools)
+  let service = try makeService(home: home, config: config, sbPath: sbPath, boxTools: boxTools)
   defer { for link in service.sites.all.values.map(\.link) { link.disconnect() } }
   try body(service, home)
 }

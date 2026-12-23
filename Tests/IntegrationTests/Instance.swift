@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 struct TestError: Error, CustomStringConvertible {
@@ -20,13 +21,6 @@ func text(_ r: CommandResult) -> String { "exit \(r.status), stdout: \(r.stdout)
 /// have not run yet never run. macOS refuses SO_NOSIGPIPE on a socket whose peer has already closed.
 let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 
-extension Home {
-  /// Names the test process that owns the home, for Fixtures/reap.
-  func setOwner(_ pid: pid_t) throws {
-    try String(pid).write(toFile: "\(path)/owner.pid", atomically: true, encoding: .utf8)
-  }
-}
-
 /// A private sbd for one test, with its own SB_HOME, tmux server, and stub
 /// claude (Fixtures/claude-stub). Fixtures/reap ends the processes that the
 /// home started: deinit runs it, and so does a watcher process after this
@@ -46,7 +40,6 @@ final class Instance {
   static let stub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/claude-stub").path
   static let codexStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/codex-stub").path
   static let slowShell = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/slow-shell").path
-  static let reap = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/reap").path
 
   /// Lets the pane shells of `slowShell` start. Until then they wait, so the claude in a pane has not started.
   func startSlowShells() throws {
@@ -56,21 +49,6 @@ final class Instance {
   /// Makes the pane shells of `slowShell` that start from now on wait for `startSlowShells`.
   func holdSlowShells() throws {
     try? FileManager.default.removeItem(atPath: "\(home.path)/shell-go")
-  }
-
-  /// Runs once per test process, before the first home.
-  private static let watcher: Void = { try? watch(getpid()) }()
-
-  /// Starts a process that reaps the homes of test processes that exited,
-  /// both now and after `pid` exits.
-  static func watch(_ pid: pid_t) throws {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: reap)
-    p.arguments = ["--watch", String(pid)]
-    p.standardInput = FileHandle.nullDevice
-    p.standardOutput = FileHandle.nullDevice
-    p.standardError = FileHandle.nullDevice
-    try p.run()
   }
 
   let home: Home
@@ -95,8 +73,7 @@ final class Instance {
   }
   private var process: Process?
 
-  /// The folder is under /tmp, because a Unix socket path can't exceed 103
-  /// bytes. The stop rule runs every 0.2 s, so idle stops come quickly. The
+  /// The stop rule runs every 0.2 s, so idle stops come quickly. The
   /// panes run /bin/sh by default, because a login shell with the user's
   /// setup can take 1.5 s to start, and the tests start dozens of panes at once.
   /// Each account is a Claude config folder that this creates in the home.
@@ -112,14 +89,10 @@ final class Instance {
     startingSbd: Bool = true, besideApp: Bool = false
   ) throws {
     Blocking.requireSlot()
-    _ = Instance.watcher
     _ = ignoreSIGPIPE
     self.idleStopSeconds = idleStopSeconds
-    var template = Array("/tmp/sbt.XXXXXX".utf8CString)
-    guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
-    let path = String(cString: dir)
+    let path = try TestHome.make()
     home = Home(path: path)
-    try home.setOwner(getpid())
     switch inheriting {
     case .scratch: inheritedAccount = "\(path)/inherited-account"
     case .unset: inheritedAccount = nil
@@ -185,15 +158,7 @@ final class Instance {
 
   deinit {
     appProxy?.terminate()
-    _ = try? Instance.reapHome(home.path)
-  }
-
-  /// Runs Fixtures/reap on the home.
-  @discardableResult
-  static func reapHome(_ home: String) throws -> CommandResult {
-    var env = ProcessInfo.processInfo.environment
-    env["SB_HOME"] = home
-    return try runCommand(reap, [], env: env)
+    _ = try? TestHome.reap(home.path)
   }
 
   var work: String { "\(home.path)/work" }

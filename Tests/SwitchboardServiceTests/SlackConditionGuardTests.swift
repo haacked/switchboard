@@ -20,9 +20,7 @@ private struct NoBudget: QuotaBudget {
 private func withSlackService(_ body: (Service) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  let config: JSON = ["claude": "/usr/bin/false", "slack": ["pollSeconds": 1200]]
-  try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  try body(try Service(home: home, sbPath: "/usr/bin/true"))
+  try body(try makeService(home: home, config: ["slack": ["pollSeconds": 1200]]))
 }
 
 extension Service {
