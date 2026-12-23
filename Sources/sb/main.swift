@@ -775,7 +775,10 @@ let usage = """
                                   each message you send, in a local log that sbd
                                   keeps \(ActivityLog.retentionMs / Attention.dayMs) days. Off by default
     activity report [--since 3d]  summarize the activity log
-    activity clear                delete the activity log
+    activity metrics [--weeks 8]  show weekly metrics, such as the share of Inbox
+                                  items you resolved without opening the session
+    activity clear                delete the activity log, its daily counts, and
+                                  the Inbox items
     profile                       print what you told Switchboard about yourself,
                                   which every session's prompt ends with
     stats [--refresh]             sessions started, PRs merged, PRs reviewed, and the
@@ -851,7 +854,7 @@ struct Args {
   init(_ argv: ArraySlice<String>, literalAfter: Int = .max) {
     let valued = Set([
       "--branch", "--base", "--name", "--prompt", "--model", "--account", "--until", "--timeout", "--session",
-      "--since", "--host", "--every",
+      "--since", "--weeks", "--host", "--every",
       "--id", "--resolve", "--rm", "--card",
       "--title", "--repo", "--on", "--after", "--link", "--parent", "--path", "--file",
       "--to", "--note", "--accept", "--decline", "--undecline", "--existing", "--send", "--pending",

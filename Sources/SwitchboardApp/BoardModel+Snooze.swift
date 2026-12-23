@@ -6,10 +6,10 @@ extension BoardModel {
   /// its focus from a snoozed item to the next one.
   func snooze(_ id: String, until: Date) {
     guard snoozing.insert(id).inserted else { return }
-    stepInboxPast(id)
     perform(
       "snooze", ["session": .string(id), "until": .string(Self.requestTime(until))],
       finally: { self.snoozing.remove(id) })
+    stepInboxPast(id)
   }
 
   /// Ends the session's snooze, which puts its item back in the Inbox.

@@ -143,6 +143,19 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     #expect(!sent.ops.contains("pause"))
   }
 
+  @Test func submitNamesTheScreenThatTheUserIsOn() async {
+    let stub = PauseStub()
+    let (model, _) = board(stub)
+    model.activity.enabled = true
+    model.show(.board)
+    model.openPauseUntilReply("s1")
+
+    model.submitPauseUntilReply(root)
+    await settle { model.pausingUntilReply == nil }
+
+    #expect(stub.args == [["session": "s1", "until": .string(root), "place": "board"]])
+  }
+
   /// The stub would accept the request, so only the sheet's own check can refuse the text.
   @Test(arguments: [
     "2h", "#12", "https://github.com/acme/widgets/pull/12", "session:s2",
@@ -239,6 +252,26 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     await settle { model.pausingUntilReply?.refusal != nil }
 
     #expect(model.pausingUntilReply?.refusal?.contains("can't read the Slack thread") == true)
+  }
+
+  /// The refresh after the refusal can send the event to sbd before the test reads it.
+  @Test func aRefusalIsLoggedWithTheSheetsSession() async throws {
+    let stub = PauseStub(answer: { _ in throw Refusal(description: "can't read the Slack thread") })
+    let (model, sent) = board(stub)
+    model.activity.enabled = true
+    model.openPauseUntilReply("s1")
+    func errors() -> [ActivityEvent] {
+      let flushed = sent.value.filter { $0.op == "activity-record" }.flatMap {
+        (try? JSONCoding.convert($0.args["events"] ?? .null, to: [ActivityEvent].self)) ?? []
+      }
+      return (flushed + model.activity.buffer).filter { $0.kind == "error" }
+    }
+
+    model.submitPauseUntilReply(root)
+    await settle { !errors().isEmpty }
+
+    #expect(errors().map(\.session) == ["s1"])
+    #expect(errors().map { $0.data["where"] } == ["other"])
   }
 
   @Test func aSubmitAfterARefusalCanSucceed() async {
