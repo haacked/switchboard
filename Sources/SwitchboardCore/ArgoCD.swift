@@ -176,9 +176,9 @@ public struct ArgoCDTokenResponse: Equatable, Sendable {
     }
     let claims = ArgoCD.claims(ofJWT: idToken)
     let expiresAtMs: Int64
-    if let exp = Self.milliseconds(claims?["exp"]?.double) {
+    if let exp = OAuth.milliseconds(claims?["exp"]?.double) {
       expiresAtMs = exp
-    } else if let ms = Self.milliseconds(expiresIn), case (let sum, false) = nowMs.addingReportingOverflow(ms) {
+    } else if let ms = OAuth.milliseconds(expiresIn), case (let sum, false) = nowMs.addingReportingOverflow(ms) {
       expiresAtMs = sum
     } else {
       expiresAtMs = nowMs + 3_600_000
@@ -186,20 +186,10 @@ public struct ArgoCDTokenResponse: Equatable, Sendable {
     return (ArgoCDSession(idToken: idToken, expiresAtMs: expiresAtMs, user: claims?["email"]?.string), refresh)
   }
 
-  /// A positive count of seconds in milliseconds, or nil when it is missing, not positive, or past Int64's range.
-  private static func milliseconds(_ seconds: Double?) -> Int64? {
-    guard let seconds, seconds > 0 else { return nil }
-    return Int64(exactly: (seconds * 1000).rounded(.down))
-  }
-
   /// Why a token request failed: the status and the OAuth `error` and `error_description`, never the rest of the
   /// body.
   public static func failure(status: Int, body: Data) -> String {
-    let json = JSON.parse(body)
-    var text = "the IdP's token endpoint answered \(status)"
-    if let error = json?["error"]?.string { text += ": \(OAuthCallback.clean(error))" }
-    if let detail = json?["error_description"]?.string { text += " (\(OAuthCallback.clean(detail)))" }
-    return text
+    OAuth.failure(of: "the IdP's token endpoint", status: status, body: body)
   }
 }
 

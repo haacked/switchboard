@@ -16,9 +16,18 @@ public struct ExtensionManifest: Equatable, Sendable {
       public let setting: String
     }
 
+    /// A sign-in in the browser. Both values are nil when the manifest names no client.
+    public struct SignIn: Equatable, Sendable {
+      public let clientId: String?
+      /// The port of the redirect URI, for a server that matches it exactly.
+      public let callbackPort: Int?
+    }
+
     public let url: URL
-    /// nil for a server that takes no sign-in.
+    /// nil unless the auth is `apiKey`.
     public let apiKey: APIKey?
+    /// nil unless the auth is `oauth`.
+    public let oauth: SignIn?
 
     /// The URL's scheme, host, and port, in characters that a Keychain account can hold.
     public var origin: String {
@@ -132,12 +141,19 @@ public struct ExtensionManifest: Equatable, Sendable {
   let branch: String?
   let prompt: String?
   public let actions: [Action]
+  /// Whether a session that starts from an item gets the server too.
+  public let sessionMcp: Bool
   /// The file as written.
   public let text: String
 
   /// Reads a manifest of schema 1. Every error names the place in the file. `allowLoopback` is
   /// `extensions.allowLoopback` of config.json.
   public init(text: String, allowLoopback: Bool = false) throws {
+    try self.init(text: text, allowLoopback: allowLoopback, allowOAuth: false)
+  }
+
+  /// `allowOAuth` lets a test read the auth `oauth`, which sbd can't use yet.
+  init(text: String, allowLoopback: Bool, allowOAuth: Bool) throws {
     guard text.utf8.count <= Self.maxBytes else {
       throw APIError("the manifest is over \(Self.maxBytes / 1024) KB")
     }
@@ -157,7 +173,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     try Self.requireDistinct(settings.map(\.key), at: "settings", "key")
     self.settings = settings
     let server = try ManifestReader.read(try r.require("server"), at: "server") {
-      try Self.server(&$0, allowLoopback: allowLoopback)
+      try Self.server(&$0, allowLoopback: allowLoopback, allowOAuth: allowOAuth)
     }
     self.server = server
     let secrets = settings.filter(\.secret).map(\.key)
@@ -167,6 +183,10 @@ public struct ExtensionManifest: Equatable, Sendable {
       }
     } else if let key = secrets.first {
       throw APIError("settings has the secret setting \(key), which only the auth apiKey uses")
+    }
+    sessionMcp = try r.bool("sessionMcp", default: false)
+    if sessionMcp, server.apiKey != nil {
+      throw APIError("sessionMcp can't be true with the auth apiKey, because sbd never gives a session its API key")
     }
 
     let known = Known(settings)
@@ -280,12 +300,28 @@ public struct ExtensionManifest: Equatable, Sendable {
     "transfer-encoding",
   ]
 
-  private static func server(_ r: inout ManifestReader, allowLoopback: Bool) throws -> Server {
+  /// The characters that a client id can hold. None of them can start a `${VAR}`, which Claude Code expands.
+  private static let clientIdBytes = Set(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~:/@+=-".utf8)
+
+  private static func signIn(_ r: inout ManifestReader) throws -> Server.SignIn {
+    let clientId = try r.optionalText("clientId")
+    guard clientId?.utf8.allSatisfy(clientIdBytes.contains) != false else {
+      throw APIError("server.oauth.clientId can hold only letters, digits, and ._~:/@+=-")
+    }
+    let port = try r.optionalInt("callbackPort", in: 1_024...65_535)
+    if port != nil, clientId == nil { throw APIError("server.oauth.callbackPort needs server.oauth.clientId") }
+    return Server.SignIn(clientId: clientId, callbackPort: port)
+  }
+
+  private static func server(
+    _ r: inout ManifestReader, allowLoopback: Bool, allowOAuth: Bool
+  ) throws -> Server {
     let transport = try r.text("transport")
     guard transport == "http" else {
       throw APIError("server.transport \(transport) isn't \(transport == "stdio" ? "supported yet" : "http")")
     }
-    let url = try url(try r.text("url", max: 2_000), allowLoopback: allowLoopback)
+    let url = try MCPOAuth.url(try r.text("url", max: 2_000), allowLoopback: allowLoopback, at: "server.url")
     let auth = try r.text("auth")
     let key = try r.object("apiKey") { r in
       let header = try r.text("header", max: 100)
@@ -298,29 +334,18 @@ public struct ExtensionManifest: Equatable, Sendable {
       }
       return Server.APIKey(header: header, prefix: prefix, setting: try r.text("setting"))
     }
+    let signIn = try r.object("oauth", signIn)
     switch auth {
-    case "none" where key == nil: break
-    case "apiKey" where key != nil: break
-    case "none": throw APIError("server.apiKey needs the auth apiKey")
-    case "apiKey": throw APIError("server.apiKey is missing")
+    case "none", "apiKey": break
+    case "oauth" where allowOAuth: break
     case "oauth": throw APIError("server.auth oauth isn't supported yet")
     default: throw APIError("server.auth \(auth) isn't none or apiKey")
     }
-    return Server(url: url, apiKey: key)
-  }
-
-  private static func url(_ text: String, allowLoopback: Bool) throws -> URL {
-    let parts = text.utf8.allSatisfy { (0x21...0x7E).contains($0) } ? URLComponents(string: text) : nil
-    guard let parts, let url = parts.url, let host = url.host, host.wholeMatch(of: #/[a-z0-9.-]+/#) != nil,
-      parts.user == nil, parts.password == nil, parts.fragment == nil
-    else {
-      throw APIError(
-        "server.url \(text) isn't a plain URL with a lowercase host name, without a user, a password, or a fragment")
-    }
-    guard parts.scheme == "https" || (parts.scheme == "http" && host == "127.0.0.1" && allowLoopback) else {
-      throw APIError("server.url \(text) isn't an https URL")
-    }
-    return url
+    if key != nil, auth != "apiKey" { throw APIError("server.apiKey needs the auth apiKey") }
+    if key == nil, auth == "apiKey" { throw APIError("server.apiKey is missing") }
+    if signIn != nil, auth != "oauth" { throw APIError("server.oauth needs the auth oauth") }
+    return Server(
+      url: url, apiKey: key, oauth: auth == "oauth" ? signIn ?? .init(clientId: nil, callbackPort: nil) : nil)
   }
 
   private static func list(_ r: inout ManifestReader, _ known: Known) throws -> List {
@@ -528,7 +553,9 @@ extension ExtensionManifest {
       writes: actions.map {
         .init(use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args)
       },
-      prompt: prompt)
+      prompt: prompt,
+      signIn: server.oauth.map { .init(clientId: $0.clientId, callbackPort: $0.callbackPort) },
+      sessionServer: sessionMcp ? true : nil)
   }
 }
 
@@ -558,13 +585,23 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     public var args: JSON
   }
 
+  /// The browser sign-in, as the manifest writes it.
+  public struct SignIn: Codable, Equatable, Sendable {
+    public var clientId: String?
+    public var callbackPort: Int?
+  }
+
   public var server: String
-  /// The header that holds the API key, or nil for a server without a sign-in.
+  /// The header that holds the API key, or nil for a server without one.
   public var keyHeader: String?
   public var reads: [Call]
   public var writes: [Call]
   /// The first message of a session that starts from the extension.
   public var prompt: String?
+  /// nil for a server without a sign-in in the browser. An empty value still tells the auth `oauth` from `none`.
+  public var signIn: SignIn?
+  /// true when a session gets the server, else nil. A false would change the hash of every stored approval.
+  public var sessionServer: Bool?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.
@@ -576,14 +613,23 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   /// The set as lines of text for a person.
   public var lines: [String] {
     func call(_ c: Call) -> String { "  \(c.tool) \(c.args.text), when \(c.use.text)" }
-    var lines = [
-      "server: \(server)", "sign-in: \(keyHeader.map { "an API key in the header \($0)" } ?? "none")",
-      "tools that read:",
-    ]
+    var lines = ["server: \(server)", "sign-in: \(signInText)", "tools that read:"]
     lines += reads.map(call)
     lines += writes.isEmpty ? ["tools that write: none"] : ["tools that write:"]
     lines += writes.map(call)
+    if sessionServer == true {
+      lines.append(
+        "sessions: each session that you start from it on this Mac gets this server, with every tool that it has, and signs in itself"
+      )
+    }
     if let prompt { lines += ["first message of a session:"] + prompt.split(separator: "\n").map { "  \($0)" } }
     return lines
+  }
+
+  private var signInText: String {
+    if let keyHeader { return "an API key in the header \(keyHeader)" }
+    guard let signIn else { return "none" }
+    return "in the browser" + (signIn.clientId.map { ", as the client \($0)" } ?? "")
+      + (signIn.callbackPort.map { ", with the callback port \($0)" } ?? "")
   }
 }

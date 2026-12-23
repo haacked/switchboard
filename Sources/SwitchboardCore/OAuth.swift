@@ -17,12 +17,31 @@ public enum OAuth {
   }
 
   /// The form body of a token request.
-  public static func form(_ fields: [(String, String)]) -> Data {
+  public static func form(_ fields: [(String, String)]) -> Data { Data(formText(fields).utf8) }
+
+  static func formText(_ fields: [(String, String)]) -> String {
+    fields.map { "\($0.0)=\(formValue($0.1))" }.joined(separator: "&")
+  }
+
+  static func formValue(_ value: String) -> String {
     let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-    return Data(
-      fields.map {
-        "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")"
-      }.joined(separator: "&").utf8)
+    return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+  }
+
+  /// A positive count of seconds in milliseconds, or nil when it is missing, not positive, or past Int64's range.
+  static func milliseconds(_ seconds: Double?) -> Int64? {
+    guard let seconds, seconds > 0 else { return nil }
+    return Int64(exactly: (seconds * 1000).rounded(.down))
+  }
+
+  /// Why a request to `server` failed: the status and the OAuth `error` and `error_description`, never the rest of the
+  /// body.
+  static func failure(of server: String, status: Int, body: Data) -> String {
+    let json = JSON.parse(body)
+    var text = "\(server) answered \(status)"
+    if let error = json?["error"]?.string { text += ": \(OAuthCallback.clean(error))" }
+    if let detail = json?["error_description"]?.string { text += " (\(OAuthCallback.clean(detail)))" }
+    return text
   }
 }
 
