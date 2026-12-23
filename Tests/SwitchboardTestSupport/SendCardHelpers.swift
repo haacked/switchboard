@@ -1,11 +1,5 @@
 @testable import SwitchboardCore
 
-/// A turn whose call opens a prompt for a tool whose dialog sbd can't tell apart.
-public func fetchTurn() -> [Event] {
-  let fetch = ["url": JSON.string("https://example.com")]
-  return promptTurn(tool("WebFetch", fetch, id: "f1"), tool("WebFetch", fetch))
-}
-
 /// The data of a `send_pending` event for a message to alpha and bravo in Flags.
 public func sendPendingData(text: String = "Rebase on main.") -> [String: JSON] {
   [
