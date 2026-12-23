@@ -404,6 +404,27 @@ import Testing
     #expect(entry.row.startTime == 1_002_500_000)
   }
 
+  /// U+0301 combines with the character before it, and U+0600 with the one after it.
+  @Test(arguments: ["sleep", "a) R (b c", "\u{0301}x", "x\u{0600}", "\u{200D}", "(", ")", ""])
+  func statGivesTheRowWhateverTheNameHolds(_ name: String) throws {
+    let entry = try #require(statEntry("42 (\(name)) S 7 40 39 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 1 0 250 9000 100"))
+
+    #expect(Array(entry.name.utf8) == Array(name.utf8))
+    #expect(
+      entry.row
+        == ProcessRow(
+          pid: 42, ppid: 7, pgid: 40, startTime: 1_002_500_000, isZombie: false, tty: ProcessRow.noTerminal))
+  }
+
+  @Test func statReadsANameThatIsNotUTF8() throws {
+    let end = ") S 7 40 39 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 1 0 250 9000 100"
+    let bytes = Array("42 (".utf8) + [0xFF, 0xCC] + Array(end.utf8)
+
+    let entry = try #require(ProcessTable.entry(of: 42, fromStat: bytes, bootTime: 0, ticksPerSecond: 100))
+
+    #expect(entry.row.ppid == 7)
+  }
+
   @Test func statOfAZombieWithoutATerminalSaysBoth() throws {
     let entry = try #require(statEntry("42 (sh) Z 1 42 42 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 250 0 0"))
 

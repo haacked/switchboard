@@ -183,17 +183,21 @@ public struct ProcessTable: Sendable {
   static func entry(
     of pid: pid_t, fromStat bytes: [UInt8], bootTime: Int64, ticksPerSecond: Int64
   ) -> (row: ProcessRow, name: String)? {
-    let text = String(decoding: bytes, as: UTF8.self)
-    // The name is in parentheses, and it can hold spaces and parentheses.
-    guard let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close else { return nil }
+    // The name is in parentheses, and it can hold spaces and parentheses. The search compares bytes, because a String
+    // joins a parenthesis with a combining mark next to it into one Character.
+    guard let open = bytes.firstIndex(of: UInt8(ascii: "(")), let close = bytes.lastIndex(of: UInt8(ascii: ")")),
+      open < close
+    else { return nil }
     // proc_pid_stat(5) numbers the state as field 3, which is index 0 here.
-    let fields = text[text.index(after: close)...].split(separator: " ", maxSplits: 20)
+    let fields = bytes[(close + 1)...].split(separator: UInt8(ascii: " "), maxSplits: 20).map {
+      String(decoding: $0, as: UTF8.self)
+    }
     guard fields.count > 19, let ppid = Int(fields[1]), let pgid = Int(fields[2]), let tty = Int32(fields[4]),
       let start = Int64(fields[19])
     else { return nil }
     let row = ProcessRow(
       pid: Int(pid), ppid: ppid, pgid: pgid, startTime: bootTime + start * 1_000_000 / ticksPerSecond,
       isZombie: fields[0] == "Z", tty: tty == 0 ? ProcessRow.noTerminal : tty)
-    return (row, String(text[text.index(after: open)..<close]))
+    return (row, String(decoding: bytes[(open + 1)..<close], as: UTF8.self))
   }
 }
