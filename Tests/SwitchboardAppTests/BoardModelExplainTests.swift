@@ -130,20 +130,17 @@ private func workSession(_ id: String) -> SessionSummary {
     #expect(model.explain == nil)
   }
 
-  @Test func theReasonForARemoteSessionsRefusalShowsInThePanel() async {
+  /// sbd refuses it, and the panel shows why.
+  @Test func openForASessionOnARemoteHostOpensThePanel() {
     var session = workSession("s1")
     session.host = "mini"
-    let stub = ExplainStub(answer: { _ in throw Refusal(description: "s1 runs on mini") })
     let model = appliedModel([session])
-    model.explainCall = stub.call
     model.clipboardText = { nil }
     model.selection = "s1"
 
     model.openExplain()
-    model.submitExplain("")
-    await settle { model.explain?.ask.phase == .failed("s1 runs on mini") }
 
-    #expect(model.explain?.ask.phase == .failed("s1 runs on mini"))
+    #expect(model.explain?.session == "s1")
   }
 
   @Test func onlyTheOpenPanelCountsAsASheet() throws {

@@ -293,7 +293,7 @@ extension ExplainTests {
   /// The run can read everything in the folder, so it must not get one that holds the user's home or sbd's state.
   @Suite struct Worktree {
     /// A folder inside `toplevel`, so the session's folder refuses nothing.
-    private static func cwd(in toplevel: String?) -> String { "\(toplevel ?? "")/Sources" }
+    private static func cwd(in toplevel: String) -> String { "\(toplevel)/Sources" }
 
     @Test(arguments: ["/Users/me/.ssh", "/Users/me/dev/widgets-two", "/Users/me/dev/widgets/Sources/app"])
     func aFolderThatDoesNotHoldTheSessionsFolderIsRefused(_ toplevel: String) {
@@ -308,10 +308,11 @@ extension ExplainTests {
     }
 
     @Test(arguments: [
-      nil, "/", "/Users", "/Users/", "/users", "/Users/me", "/Users/me/", "/USERS/ME", "/Volumes", "/Volumes/data",
+      "", "dev/widgets", "/", "/Users", "/Users/", "/users", "/Users/me", "/Users/me/", "/USERS/ME", "/Volumes",
+      "/Volumes/data",
       "/Volumes/data/sb", "/volumes/DATA/sb",
     ])
-    func aFolderThatHoldsTheHomeOrTheStateIsRefused(_ toplevel: String?) {
+    func aFolderThatHoldsTheHomeOrTheStateIsRefused(_ toplevel: String) {
       let cwd = Self.cwd(in: toplevel)
       #expect(Explain.worktree(toplevel: toplevel, cwd: cwd, home: "/Users/me", state: "/Volumes/data/sb") == nil)
     }

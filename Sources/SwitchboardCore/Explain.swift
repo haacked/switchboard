@@ -129,18 +129,17 @@ public enum Explain {
     guard text.count <= maxPassage else { return nil }
     let wanted = TerminalBlocks.quoteKey(text)
     guard wanted.count >= minPassage else { return nil }
-    let urls = text.matches(of: #/\[[^\]]*\]\(([^)]*)\)/#).map(\.output.1)
-    guard urls.allSatisfy({ $0.isEmpty || reply.contains($0) }) else { return nil }
+    guard TerminalBlocks.linkURLs(text).allSatisfy({ $0.isEmpty || reply.contains($0) }) else { return nil }
     return TerminalBlocks.quoteKey(reply).contains(wanted) ? text : nil
   }
 
   /// The folder that the turn's tools may read besides the transcript copy: the git worktree at `toplevel`. It is nil
-  /// without one, for a folder that doesn't hold `cwd`, the session's folder, and for a folder that holds the user's
+  /// for a path that isn't absolute, for a folder that doesn't hold `cwd`, the session's folder, and for a folder that holds the user's
   /// home or `state`, which is sbd's own folder. The limit would otherwise let the turn read other projects or other
   /// sessions. Each path is resolved, without symlinks.
-  public static func worktree(toplevel: String?, cwd: String, home: String, state: String) -> String? {
+  public static func worktree(toplevel: String, cwd: String, home: String, state: String) -> String? {
     func parts(_ path: String) -> [String] { (path.lowercased() as NSString).pathComponents.filter { $0 != "/" } }
-    guard let toplevel, toplevel.hasPrefix("/") else { return nil }
+    guard toplevel.hasPrefix("/") else { return nil }
     let folder = parts(toplevel)
     guard parts(cwd).starts(with: folder) else { return nil }
     return [home, state].contains { parts($0).starts(with: folder) } ? nil : toplevel

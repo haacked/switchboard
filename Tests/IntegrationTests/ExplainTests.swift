@@ -48,6 +48,10 @@ private func physical(_ path: String) throws -> String {
   try #require(realPath(path), "can't resolve \(path)")
 }
 
+private func toplevel(of folder: String, _ sbd: Instance) throws -> String {
+  try physical(sbd.git(folder, "rev-parse", "--show-toplevel").trimmingCharacters(in: .newlines))
+}
+
 private let stubAnswer = ExplainAnswer(
   answered: true, answer: "It means the tests passed.", basis: ["The reply says so."], model: "sonnet")
 
@@ -152,9 +156,7 @@ private let stubAnswer = ExplainAnswer(
     let sbd = try instance()
     try sbd.git(sbd.home.path, "init", "-q")
     let s = try sbd.idleSession()
-    try #require(
-      try physical(sbd.git(sbd.work, "rev-parse", "--show-toplevel").trimmingCharacters(in: .newlines))
-        == physical(sbd.home.path))
+    try #require(try toplevel(of: sbd.work, sbd) == physical(sbd.home.path))
 
     try sbd.explain(s.id)
 
@@ -171,8 +173,7 @@ private let stubAnswer = ExplainAnswer(
     let folder = "\(sbd.home.path)/\(name)"
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     try sbd.git(repo, "config", "core.worktree", folder)
-    try #require(
-      try physical(sbd.git(repo, "rev-parse", "--show-toplevel").trimmingCharacters(in: .newlines)) == physical(folder))
+    try #require(try toplevel(of: repo, sbd) == physical(folder))
 
     try sbd.explain(s.id)
 

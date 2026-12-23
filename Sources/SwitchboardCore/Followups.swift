@@ -118,7 +118,8 @@ extension Followup {
   /// The prompt's first sentence, with each markdown link reduced to its
   /// text, on one line and cut to 70 characters.
   public static func title(_ prompt: String) -> String {
-    let plain = prompt.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+    let plain = prompt.replacingOccurrences(
+      of: TerminalBlocks.markdownLink, with: "$1", options: .regularExpression)
     let line = oneLine(plain, max: Int.max)
     guard let end = line.range(of: #"[.?!](\s|$)"#, options: .regularExpression) else { return oneLine(line) }
     var sentence = String(line[..<end.upperBound]).trimmingCharacters(in: .whitespaces)
