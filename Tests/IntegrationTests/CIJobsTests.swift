@@ -300,7 +300,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
   // MARK: Markdown
 
-  @Test(arguments: ["pr", "push", "draft"], rootMarkdown)
+  @Test(arguments: ["pr", "draft"], rootMarkdown)
   func markdownAtTheRepoRootRunsNoJob(_ mode: String, _ path: String) throws {
     let repo = try CIJobsRepo()
     if mode != "pr" { try repo.setPackage(nil) }
@@ -350,7 +350,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectJobs(try repo.run([appFile, ""], count: 1), parts: [4], gui: true)
   }
 
-  // MARK: Drafts and pushes
+  // MARK: Drafts and full runs
 
   /// The workflow writes no package JSON for a draft.
   @Test(arguments: [[coreFile], [appFile], ["Package.swift"], [readme]])
@@ -367,27 +367,13 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectNoJob(try repo.run("draft", [coreFile], count: 0))
   }
 
-  /// The workflow writes no package JSON for a push to main.
-  @Test(arguments: [[appFile], [unitTestFile], [integrationFile], ["bin/test"], ["docs/x.md"], ["docs/x.md", readme]])
-  func aPushRunsEveryJobForACodeChange(_ paths: [String]) throws {
+  /// The workflow lists no path and writes no package JSON for a full run.
+  @Test(arguments: [[], [readme]] as [[String]])
+  func aFullRunRunsEveryJob(_ paths: [String]) throws {
     let repo = try CIJobsRepo()
     try repo.setPackage(nil)
 
-    expectEveryJob(try repo.run("push", paths))
-  }
-
-  @Test func aPushOfMarkdownOnlyRunsNoJob() throws {
-    let repo = try CIJobsRepo()
-    try repo.setPackage(nil)
-
-    expectNoJob(try repo.run("push", [readme, "FxNotes.md"]))
-  }
-
-  @Test func aPushOfMarkdownWithACountOfZeroRunsEveryJob() throws {
-    let repo = try CIJobsRepo()
-    try repo.setPackage(nil)
-
-    expectEveryJob(try repo.run("push", [readme], count: 0))
+    expectEveryJob(try repo.run("full", paths))
   }
 
   // MARK: Package JSON
