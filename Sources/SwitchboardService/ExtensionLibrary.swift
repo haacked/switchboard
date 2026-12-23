@@ -94,10 +94,10 @@ final class ExtensionLibrary: Sendable {
       guard manifest.id == id else { throw APIError("the manifest in \(folder(id)) has the id \(manifest.id)") }
       let origin = manifest.server.origin
       let security = security
-      source = .success(
-        ManifestSource(manifest, installed, folder: folder(id)) {
-          try ExtensionKey.read(id: id, origin: origin, security: security)
-        })
+      let credential = manifest.server.apiKey.map {
+        APIKeyCredential($0) { try ExtensionKey.read(id: id, origin: origin, security: security) }
+      }
+      source = .success(ManifestSource(manifest, installed, folder: folder(id), credential: credential))
     } catch {
       let why = "\(error)"
       logLine("can't load the extension \(id): \(why)")

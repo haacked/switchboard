@@ -181,7 +181,7 @@ final class FakeArgoIdP: @unchecked Sendable {
       let valid = locked { () -> Bool in
         verifierList.append(verifier)
         guard let code = form["code"], let issued = codes[code], !used.contains(code), form["client_id"] == "fake-cli",
-          form["redirect_uri"] == issued.redirect, ArgoCDPKCE.challenge(for: verifier) == issued.challenge
+          form["redirect_uri"] == issued.redirect, OAuthPKCE.challenge(for: verifier) == issued.challenge
         else { return false }
         used.insert(code)
         return true

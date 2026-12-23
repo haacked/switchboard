@@ -14,15 +14,8 @@ final class ManifestSource: WorkItemSource {
     var views: [String: WorkItemList] = [:]
   }
 
-  private enum KeyState {
-    case unread, missing
-    case found(String)
-    case failed(String)
-  }
-
   private struct State {
     var cache: Cache
-    var key = KeyState.unread
     /// When the last read of the server began.
     var attemptedAt: Int64?
     /// How many reads of the server have begun.
@@ -39,8 +32,8 @@ final class ManifestSource: WorkItemSource {
   /// The views whose optional settings all have a value.
   private let views: [ExtensionManifest.View]
   private let folder: String
-  /// Reads the API key. nil means that the Keychain has none.
-  private let readKey: @Sendable () throws -> String?
+  /// nil for a server that takes no sign-in.
+  private let credential: ExtensionCredential?
   private let now: @Sendable () -> Int64
   private let state: OSAllocatedUnfairLock<State>
   /// Held through a read of the server, so two reads store their results in the order that they began.
@@ -51,14 +44,14 @@ final class ManifestSource: WorkItemSource {
   /// `folder` holds the cache's file.
   init(
     _ manifest: ExtensionManifest, _ installed: InstalledExtension, folder: String,
-    readKey: @escaping @Sendable () throws -> String?, now: @escaping @Sendable () -> Int64 = { nowMs() }
+    credential: ExtensionCredential?, now: @escaping @Sendable () -> Int64 = { nowMs() }
   ) {
     self.manifest = manifest
     self.installed = installed
     isApproved = installed.approved == manifest.permissions.hash
     views = manifest.list.views.filter { $0.needs.allSatisfy { installed.settings[$0] != nil } }
     self.folder = folder
-    self.readKey = readKey
+    self.credential = credential
     self.now = now
     let digest = Self.digest(manifest, installed.settings)
     let saved = (try? Data(contentsOf: URL(fileURLWithPath: Self.cacheFile(folder))))
@@ -79,8 +72,8 @@ final class ManifestSource: WorkItemSource {
 
   // MARK: What the source needs
 
-  /// Whether the last read of the Keychain found the API key.
-  var hasKey: Bool { if case .found = state.withLock({ $0.key }) { true } else { false } }
+  /// Whether the last read of the Keychain found the credential.
+  var hasKey: Bool { credential?.isSet ?? false }
 
   /// What keeps the source from calling its server, or nil. It reads no Keychain, because the app asks for it every
   /// few seconds.
@@ -88,25 +81,11 @@ final class ManifestSource: WorkItemSource {
     if !isApproved { return .needsApproval }
     let missing = manifest.settings.contains { !$0.secret && !$0.optional && installed.settings[$0.key] == nil }
     if missing || views.isEmpty { return .needsSettings }
-    guard manifest.server.apiKey != nil else { return nil }
-    return switch state.withLock({ $0.key }) {
-    case .missing: .needsSettings
-    case .failed(let why): .failed(why)
-    case .unread, .found: nil
-    }
+    return credential?.blocked
   }
 
-  /// Reads the API key unless an earlier read found it.
-  func loadKey() {
-    guard manifest.server.apiKey != nil, !hasKey else { return }
-    let key: KeyState
-    do {
-      key = try readKey().map(KeyState.found) ?? .missing
-    } catch {
-      key = .failed("\(error)")
-    }
-    state.withLock { $0.key = key }
-  }
+  /// Reads the credential unless an earlier read found it.
+  func loadKey() { credential?.load() }
 
   /// Why the source can't call its server, or nil when it can.
   private var refusal: APIError? {
@@ -128,16 +107,13 @@ final class ManifestSource: WorkItemSource {
   /// no call happens without the approval, the settings, and the key.
   private func connected<T>(_ body: (MCPConnection) throws -> T) throws -> T {
     try requireUsable()
-    var headers: [String: String] = [:]
-    var secret = ""
-    if let apiKey = manifest.server.apiKey, case .found(let key) = state.withLock({ $0.key }) {
-      headers[apiKey.header] = apiKey.prefix + key
-      secret = key
-    }
+    let header = try credential?.header()
     do {
       return try body(
         MCPConnection(
-          over: MCPHTTPTransport(url: manifest.server.url, headers: headers, secret: secret, sendsVersion: true)))
+          over: MCPHTTPTransport(
+            url: manifest.server.url, headers: header.map { [$0.name: $0.value] } ?? [:], secret: header?.secret ?? "",
+            sendsVersion: true)))
     } catch let error as MCPError {
       throw APIError(error.message(server: manifest.name))
     }

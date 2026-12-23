@@ -47,15 +47,16 @@ enum LocalPort {
   }
 
   /// A port that the OS picks among those that no socket holds now.
-  static func free() -> Int? {
-    withBoundSocket(0, reuseAddress: false) { fd in
-      var addr = sockaddr_in()
-      var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-      let named = withUnsafeMutablePointer(to: &addr) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) == 0 }
-      }
-      return named ? Int(UInt16(bigEndian: addr.sin_port)) : nil
+  static func free() -> Int? { withBoundSocket(0, reuseAddress: false, port(of:)) }
+
+  /// The port that the socket is bound to.
+  static func port(of fd: Int32) -> Int? {
+    var addr = sockaddr_in()
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let named = withUnsafeMutablePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) == 0 }
     }
+    return named ? Int(UInt16(bigEndian: addr.sin_port)) : nil
   }
 
   /// Binds a new socket to 127.0.0.1 at the port and passes it to `body`, or

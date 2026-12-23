@@ -63,8 +63,8 @@ final class ArgoCDAuth: @unchecked Sendable {
   private struct Pending {
     let id: String
     let oidc: ArgoCDOIDC
-    let pkce: ArgoCDPKCE
-    let listener: ArgoCDCallbackListener
+    let pkce: OAuthPKCE
+    let listener: OAuthCallbackListener
   }
 
   let settings: ArgoCDSettings
@@ -93,11 +93,7 @@ final class ArgoCDAuth: @unchecked Sendable {
     self.transport = transport
     self.keychain = keychain ?? SecurityKeychain(security: settings.security)
     let command = settings.open
-    self.open =
-      open ?? { url in
-        let r = try runCommand(command, [url], timeout: 10)
-        guard r.status == 0 else { throw APIError("\((command as NSString).lastPathComponent) failed: \(r.problem)") }
-      }
+    self.open = open ?? { try Browser.open($0, with: command) }
     self.random = random
     self.nowMs = nowMs
     self.log = log
@@ -113,15 +109,24 @@ final class ArgoCDAuth: @unchecked Sendable {
 
   // MARK: Login
 
+  static let callbackRules = OAuthCallbackListener.Rules(
+    endsOnWrongState: true,
+    donePage: "Switchboard is logged in to ArgoCD. You can close this tab.",
+    failedPage: "The login failed. See sb argocd login for the reason.",
+    timedOut: "the login didn't finish within the time limit. Run sb argocd login again",
+    portInUse: {
+      "127.0.0.1:\($0) is in use, so sbd can't receive the login. Close what holds it (lsof -i :\($0)) and run sb argocd login again"
+    })
+
   /// Starts a login: it binds the callback, then opens the login page. A login that still waits ends.
   func startLogin() throws -> ArgoCDLoginStart {
     replacePending(with: nil)
     let oidc = try discover()
-    let pkce = ArgoCDPKCE.make(random: random)
-    let listener = try ArgoCDCallbackListener(
-      port: settings.callbackPort, expectedState: pkce.state,
+    let pkce = OAuthPKCE.make(random: random)
+    let listener = try OAuthCallbackListener(
+      port: settings.callbackPort, expectedState: pkce.state, rules: Self.callbackRules,
       deadline: Date().addingTimeInterval(TimeInterval(settings.loginTimeoutSeconds)))
-    let id = ArgoCD.base64URL(random(9))
+    let id = OAuth.base64URL(random(9))
     replacePending(with: Pending(id: id, oidc: oidc, pkce: pkce, listener: listener))
     let url = oidc.authorizeURL(redirectURI: settings.redirectURI, pkce: pkce).absoluteString
     log("ArgoCD login started")
@@ -294,7 +299,7 @@ final class ArgoCDAuth: @unchecked Sendable {
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    request.httpBody = ArgoCDOIDC.form(fields)
+    request.httpBody = OAuth.form(fields)
     do {
       let (status, _, body) = try send(request, to: "the IdP")
       guard (200..<300).contains(status) else {

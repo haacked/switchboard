@@ -13,11 +13,18 @@ private func request(_ port: Int, _ target: String, method: String = "GET") thro
   return try httpRequest(r, limit: 5).0
 }
 
+/// Callbacks whose state isn't the login's.
+private let wrongStates = [
+  "/callback?code=c&state=wrong", "/callback?code=c", "/callback?code=c&state=",
+  "/callback?code=c&state=\(state)&state=\(state)", "/callback?state&state=\(state)&code=c",
+]
+
 /// A listener on a free port whose login ends after the seconds unless a callback ends it sooner.
-private func listen(seconds: Double = 10) throws -> (ArgoCDCallbackListener, Int) {
+private func listen(seconds: Double = 10) throws -> (OAuthCallbackListener, Int) {
   let port = try #require(LocalPort.free())
-  let listener = try ArgoCDCallbackListener(
-    port: port, expectedState: state, deadline: Date().addingTimeInterval(seconds))
+  let listener = try OAuthCallbackListener(
+    port: port, expectedState: state, rules: ArgoCDAuth.callbackRules,
+    deadline: Date().addingTimeInterval(seconds))
   return (listener, port)
 }
 
@@ -76,10 +83,7 @@ extension ArgoCDAuthTests {
       #expect(try listener.result() == "sbtest-got")
     }
 
-    @Test(arguments: [
-      "/callback?code=c&state=wrong", "/callback?code=c", "/callback?code=c&state=",
-      "/callback?code=c&state=\(state)&state=\(state)", "/callback?state&state=\(state)&code=c",
-    ])
+    @Test(arguments: wrongStates)
     func aWrongStateGets400AndEndsTheLogin(_ target: String) throws {
       let (listener, port) = try listen()
 
@@ -166,7 +170,8 @@ extension ArgoCDAuthTests {
       let port = try #require(boundPort(holder))
 
       #expect {
-        _ = try ArgoCDCallbackListener(port: port, expectedState: state, deadline: Date().addingTimeInterval(5))
+        _ = try OAuthCallbackListener(
+          port: port, expectedState: state, rules: ArgoCDAuth.callbackRules, deadline: Date().addingTimeInterval(5))
       } throws: {
         "\($0)".contains(
           "127.0.0.1:\(port) is in use, so sbd can't receive the login. Close what holds it (lsof -i :\(port)) and run sb argocd login again"
@@ -187,4 +192,215 @@ extension ArgoCDAuthTests {
       #expect(try listener.result() == "sbtest-code-page")
     }
   }
+}
+
+private let issuer = "https://auth.example.com/tenant"
+private let goodCallback = "/callback?code=sbtest-got&state=\(state)&iss=\(issuer)"
+
+/// Values of `iss` in a callback's query that aren't `issuer` exactly once.
+private let wrongIssuers = [
+  Named("anotherHost", "iss=https://other.example.com/tenant"),
+  Named("anotherPath", "iss=https://auth.example.com/other"),
+  Named("onlyTheOrigin", "iss=https://auth.example.com"),
+  Named("aTrailingSlash", "iss=\(issuer)/"),
+  Named("anotherLetterCase", "iss=https://auth.example.com/Tenant"),
+  Named("anotherScheme", "iss=http://auth.example.com/tenant"),
+  Named("empty", "iss="),
+  Named("withoutAValue", "iss"),
+  Named("theSameTwice", "iss=\(issuer)&iss=\(issuer)"),
+  Named("theRightOneFirst", "iss=\(issuer)&iss=https://other.example.com"),
+  Named("theRightOneLast", "iss=https://other.example.com&iss=\(issuer)"),
+  Named("theRightOneAfterOneWithoutAValue", "iss&iss=\(issuer)"),
+  Named("aSecondOneWithAnEncodedName", "iss=\(issuer)&%69ss=https://other.example.com"),
+]
+
+/// The listener on a port that the OS picks, with the rules that an MCP sign-in changes.
+@Suite struct OAuthCallbackListenerTests {
+  private func listen(endsOnWrongState: Bool = false, issuer: OAuthCallback.IssuerRule? = nil) throws
+    -> OAuthCallbackListener
+  {
+    var rules = ArgoCDAuth.callbackRules
+    rules.endsOnWrongState = endsOnWrongState
+    rules.issuer = issuer
+    return try OAuthCallbackListener(
+      port: 0, expectedState: state, rules: rules, deadline: Date().addingTimeInterval(10))
+  }
+
+  /// The status and the page of one callback.
+  private func page(_ listener: OAuthCallbackListener, _ target: String) throws -> (status: Int, text: String) {
+    let url = try #require(URL(string: "http://127.0.0.1:\(listener.port)\(target)"))
+    let (status, _, body) = try httpRequest(URLRequest(url: url, timeoutInterval: 5), limit: 5)
+    return (status, String(decoding: body, as: UTF8.self))
+  }
+
+  /// The error that ended the wait. It sends a right callback first, because `result` also throws at the deadline. A
+  /// wait that is still open takes that callback's code, and the test fails.
+  private func endingError(_ listener: OAuthCallbackListener) throws -> String {
+    _ = try? request(listener.port, goodCallback)
+    do {
+      let code = try listener.result()
+      throw TestFailure("the wait went on and took the code \(code)")
+    } catch let error as TestFailure {
+      throw error
+    } catch {
+      return "\(error)"
+    }
+  }
+
+  // MARK: The port
+
+  @Test func portZeroReportsThePortThatTakesTheCallback() throws {
+    let listener = try listen()
+
+    #expect(listener.port != 0)
+    #expect(try request(listener.port, "/callback?code=sbtest-code&state=\(state)") == 200)
+    #expect(try listener.result() == "sbtest-code")
+  }
+
+  @Test func aSocketThatTheCallerBoundTakesTheCallback() throws {
+    let socket = try LocalPort.listen(0)
+    let port = try #require(boundPort(socket))
+    let listener = try OAuthCallbackListener(
+      socket: socket, expectedState: state, rules: ArgoCDAuth.callbackRules, deadline: Date().addingTimeInterval(10))
+
+    #expect(listener.port == port)
+    #expect(try request(port, "/callback?code=sbtest-code&state=\(state)") == 200)
+    #expect(try listener.result() == "sbtest-code")
+  }
+
+  /// `getsockname` fails for a pipe. The read end then gives the end of the file once the write end is closed.
+  @Test func aDescriptorWithoutAPortThrowsAndIsClosed() throws {
+    var ends: [Int32] = [0, 0]
+    try #require(pipe(&ends) == 0)
+    defer { close(ends[0]) }
+    _ = fcntl(ends[0], F_SETFL, O_NONBLOCK)
+
+    #expect(throws: APIError.self) {
+      try OAuthCallbackListener(
+        socket: ends[1], expectedState: state, rules: ArgoCDAuth.callbackRules, deadline: Date().addingTimeInterval(5))
+    }
+
+    var byte: UInt8 = 0
+    #expect(read(ends[0], &byte, 1) == 0)
+  }
+
+  @Test func theListenersSocketIsBoundToLoopbackOnly() throws {
+    let listener = try listen()
+    defer { listener.cancel(APIError("sbtest done")) }
+
+    let addresses = boundAddresses(port: listener.port)
+
+    #expect(!addresses.isEmpty)
+    // An IPv6 wildcard socket has another family, and its address isn't in `sin_addr`.
+    #expect(addresses.allSatisfy { $0.sin_family == sa_family_t(AF_INET) })
+    #expect(addresses.allSatisfy { $0.sin_addr.s_addr == inet_addr("127.0.0.1") })
+  }
+
+  /// The addresses of this process's sockets that are bound to the port. macOS doesn't answer SO_ACCEPTCONN, so it takes
+  /// every socket. `sockaddr_in6` keeps its port at the same offset as `sockaddr_in`, so a socket of either family shows
+  /// up.
+  private func boundAddresses(port: Int) -> [sockaddr_in] {
+    (0..<getdtablesize()).compactMap { fd in boundPort(fd) == port ? boundAddress(fd) : nil }
+  }
+
+  // MARK: A wrong state that doesn't end the wait
+
+  @Test(
+    arguments: wrongStates + [
+      "/callback?error=access_denied&state=wrong", "/callback?error=access_denied",
+    ])
+  func aWrongStateGets400AndTheWaitGoesOn(_ target: String) throws {
+    let listener = try listen()
+
+    let refused = try request(listener.port, target)
+    let taken = try request(listener.port, "/callback?code=sbtest-got&state=\(state)")
+
+    #expect(refused == 400)
+    #expect(taken == 200)
+    #expect(try listener.result() == "sbtest-got")
+  }
+
+  /// The state is checked before the issuer. A page without the right state then can't end the wait with a wrong `iss`.
+  @Test(arguments: ["iss=https://other.example.com", "iss=\(issuer)", ""])
+  func aWrongStateGoesOnWhateverTheIssuerIs(_ iss: String) throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: true))
+
+    let refused = try request(listener.port, "/callback?code=c&state=wrong&\(iss)")
+    _ = try request(listener.port, goodCallback)
+
+    #expect(refused == 400)
+    #expect(try listener.result() == "sbtest-got")
+  }
+
+  // MARK: The issuer
+
+  @Test(arguments: [issuer, "https%3A%2F%2Fauth.example.com%2Ftenant"], [true, false])
+  func theRightIssuerPasses(_ iss: String, _ required: Bool) throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: required))
+
+    #expect(try request(listener.port, "/callback?code=sbtest-code&state=\(state)&iss=\(iss)") == 200)
+    #expect(try listener.result() == "sbtest-code")
+  }
+
+  @Test func aMissingIssuerPassesWhenItIsNotRequired() throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: false))
+
+    #expect(try request(listener.port, "/callback?code=sbtest-code&state=\(state)") == 200)
+    #expect(try listener.result() == "sbtest-code")
+  }
+
+  @Test(arguments: wrongIssuers) func withoutAnIssuerRuleAnyIssuerPasses(_ iss: Named<String>) throws {
+    let listener = try listen(endsOnWrongState: true)
+
+    #expect(try request(listener.port, "/callback?code=sbtest-code&state=\(state)&\(iss.value)") == 200)
+    #expect(try listener.result() == "sbtest-code")
+  }
+
+  @Test(arguments: wrongIssuers, [true, false])
+  func aWrongIssuerEndsTheWait(_ iss: Named<String>, _ required: Bool) throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: required))
+
+    let status = try request(listener.port, "/callback?code=sbtest-code&state=\(state)&\(iss.value)")
+
+    #expect(status == 400)
+    #expect(try !endingError(listener).contains("sbtest-code"))
+  }
+
+  @Test func aMissingIssuerEndsTheWaitWhenItIsRequired() throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: true))
+
+    #expect(try request(listener.port, "/callback?code=sbtest-code&state=\(state)") == 400)
+    #expect(try !endingError(listener).contains("sbtest-code"))
+  }
+
+  /// Another server wrote the text, so neither the page nor the error repeats it.
+  @Test(arguments: wrongIssuers + [Named("missing", "")])
+  func anErrorBesideAWrongIssuerEndsTheWaitWithoutItsText(_ iss: Named<String>) throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: true))
+
+    let (status, text) = try page(
+      listener, "/callback?error=sbtest_error&error_description=sbtest-forged&state=\(state)&\(iss.value)")
+    let error = try endingError(listener)
+
+    #expect(status == 400)
+    for shown in [text, error] {
+      #expect(!shown.contains("sbtest_error") && !shown.contains("sbtest-forged"), "\(shown)")
+    }
+  }
+
+  @Test func anErrorBesideTheRightIssuerEndsTheWaitWithItsText() throws {
+    let listener = try listen(issuer: .init(issuer: issuer, required: true))
+
+    let status = try request(
+      listener.port, "/callback?error=access_denied&error_description=User%20cancelled&state=\(state)&iss=\(issuer)")
+    let error = try endingError(listener)
+
+    #expect(status == 400)
+    #expect(error.contains("access_denied") && error.contains("User cancelled"), "\(error)")
+  }
+}
+
+private struct TestFailure: Error, CustomStringConvertible {
+  let description: String
+  init(_ description: String) { self.description = description }
 }

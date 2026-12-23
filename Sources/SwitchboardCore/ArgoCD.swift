@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// How sbd logs in to ArgoCD. sbd reads it at start, so a change needs a restart.
@@ -29,7 +28,7 @@ public struct ArgoCDSettings: Codable, Equatable, Sendable {
   }
 
   /// The listener binds 127.0.0.1, so the redirect names that address. `localhost` can resolve to ::1 first.
-  public var redirectURI: String { "http://127.0.0.1:\(callbackPort)\(ArgoCD.callbackPath)" }
+  public var redirectURI: String { "http://127.0.0.1:\(callbackPort)\(OAuthCallback.path)" }
 
   /// The Keychain account of the login: the URL's host, with its port when it has one.
   public var keychainAccount: String {
@@ -40,14 +39,8 @@ public struct ArgoCDSettings: Codable, Equatable, Sendable {
 
 public enum ArgoCD {
   public static let keychainService = "switchboard-argocd"
-  public static let callbackPath = "/callback"
   /// sbd refreshes the id_token when less than this much of its life is left.
   public static let refreshMarginMs: Int64 = 60_000
-
-  public static func base64URL(_ data: Data) -> String {
-    data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "=", with: "")
-  }
 
   /// The claims of a JWT, read without checking its signature. ArgoCD checks the signature.
   public static func claims(ofJWT token: String) -> [String: JSON]? {
@@ -57,37 +50,6 @@ public enum ArgoCD {
     text += String(repeating: "=", count: (4 - text.count % 4) % 4)
     guard let data = Data(base64Encoded: text) else { return nil }
     return JSON.parse(data)?.object
-  }
-
-  /// Compares in time that doesn't depend on where the strings first differ.
-  static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
-    let x = Array(a.utf8)
-    let y = Array(b.utf8)
-    guard x.count == y.count else { return false }
-    return zip(x, y).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
-  }
-}
-
-/// The values of one authorization code login with PKCE (RFC 7636).
-public struct ArgoCDPKCE: Equatable, Sendable {
-  public let verifier: String
-  public let challenge: String
-  public let state: String
-
-  /// `random(n)` answers n random bytes.
-  public static func make(random: (Int) -> Data) -> ArgoCDPKCE {
-    let verifier = ArgoCD.base64URL(random(32))
-    return ArgoCDPKCE(verifier: verifier, challenge: challenge(for: verifier), state: ArgoCD.base64URL(random(16)))
-  }
-
-  public static func challenge(for verifier: String) -> String {
-    ArgoCD.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
-  }
-
-  public init(verifier: String, challenge: String, state: String) {
-    self.verifier = verifier
-    self.challenge = challenge
-    self.state = state
   }
 }
 
@@ -149,7 +111,7 @@ public struct ArgoCDOIDC: Equatable, Sendable {
   }
 
   /// The page that starts the login. It keeps the query that the authorization endpoint already has.
-  public func authorizeURL(redirectURI: String, pkce: ArgoCDPKCE) -> URL {
+  public func authorizeURL(redirectURI: String, pkce: OAuthPKCE) -> URL {
     var components = URLComponents(url: authorizationEndpoint, resolvingAgainstBaseURL: false)!
     components.queryItems =
       (components.queryItems ?? []) + [
@@ -165,50 +127,6 @@ public struct ArgoCDOIDC: Equatable, Sendable {
     components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     return components.url!
   }
-
-  /// The form body of a token request.
-  public static func form(_ fields: [(String, String)]) -> Data {
-    let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-    return Data(
-      fields.map {
-        "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")"
-      }.joined(separator: "&").utf8)
-  }
-}
-
-/// What the browser's request to the login's callback says.
-public enum ArgoCDCallback: Equatable, Sendable {
-  /// The authorization code, from a callback whose state matches.
-  case code(String)
-  /// The IdP refused, or the callback with the right state carries no code. The text holds no secret.
-  case idpError(String)
-  /// The callback's state is missing or isn't the login's.
-  case stateMismatch
-  /// The request is for another path.
-  case notCallback
-
-  /// Reads a request target such as `/callback?code=…&state=…`.
-  public static func parse(target: String, expectedState: String) -> ArgoCDCallback {
-    guard let components = URLComponents(string: "http://127.0.0.1" + target),
-      components.path == ArgoCD.callbackPath
-    else { return .notCallback }
-    let items = components.queryItems ?? []
-    // A `state` without a value counts, so `?state&state=<good>` has two states and fails.
-    let states = items.filter { $0.name == "state" }.map { $0.value ?? "" }
-    guard states.count == 1, !expectedState.isEmpty, ArgoCD.constantTimeEqual(states[0], expectedState) else {
-      return .stateMismatch
-    }
-    func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
-    if let error = value("error") {
-      let detail = value("error_description").map { ": \(clean($0))" } ?? ""
-      return .idpError("the IdP refused the login: \(clean(error))\(detail)")
-    }
-    guard let code = value("code"), !code.isEmpty else { return .idpError("the IdP's answer has no code") }
-    return .code(code)
-  }
-
-  /// The text on one line without terminal codes, cut to 200 characters.
-  static func clean(_ text: String) -> String { oneLine(stripTerminalCodes(text), max: 200) }
 }
 
 /// The id_token that sbd holds in memory, and when it expires.
@@ -279,8 +197,8 @@ public struct ArgoCDTokenResponse: Equatable, Sendable {
   public static func failure(status: Int, body: Data) -> String {
     let json = JSON.parse(body)
     var text = "the IdP's token endpoint answered \(status)"
-    if let error = json?["error"]?.string { text += ": \(ArgoCDCallback.clean(error))" }
-    if let detail = json?["error_description"]?.string { text += " (\(ArgoCDCallback.clean(detail)))" }
+    if let error = json?["error"]?.string { text += ": \(OAuthCallback.clean(error))" }
+    if let detail = json?["error_description"]?.string { text += " (\(OAuthCallback.clean(detail)))" }
     return text
   }
 }
