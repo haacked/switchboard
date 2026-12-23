@@ -184,5 +184,5 @@ public struct UserStats: Codable, Equatable, Sendable {
     return days
   }
 
-  private static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+  static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
 }

@@ -523,3 +523,22 @@ enum HeldBeforePause: CaseIterable, Sendable {
     #expect(!built.claudeBlocked)
   }
 }
+
+/// sbd's `inboxItem` reads the facts, and the app's `inInbox` reads the summary that sbd makes from them.
+@Suite struct InboxItemMatchesTheInbox {
+  @Test(arguments: everyKind, inboxShapes)
+  func inboxItemIsThereWhenTheInboxListsTheSession(_ kind: SessionKind, _ shape: InboxShape) throws {
+    let reach = TriageInboxReach()
+    let f = facts(try shape.events())
+    for due in [nil, .reminder, .answer] as [PauseDue?] {
+      var session = reach.session(kind, done: shape.done)
+      session.pause = due.map { TriageDuePause().pause($0) }
+      let verdict = Attention.evaluate(session, f, now: 1000)
+      var s = reach.summary(kind, f, verdict)
+      s.pauseDue = verdict.pauseDue
+      let listed = AttentionState.inbox.contains(s.state) && s.triage != nil && Triage.inInbox(s)
+
+      #expect((Triage.inboxItem(f, verdict, kind: kind) != nil) == listed, "\(String(describing: due))")
+    }
+  }
+}

@@ -86,7 +86,10 @@ struct MergeBatch: View {
         Button("\(title)…") { confirming = true }
       }
       .confirmationDialog("\(title) \(sessions.count) PRs?", isPresented: $confirming) {
-        Button(title) { for s in sessions { model.merge(s.id) } }
+        Button(title) {
+          let place = model.currentInboxItem.map { model.actionPlace($0) }
+          for s in sessions { model.merge(s.id, place: place) }
+        }
       } message: {
         Text(sessions.compactMap(mergeBatchLine).joined(separator: "\n"))
       }

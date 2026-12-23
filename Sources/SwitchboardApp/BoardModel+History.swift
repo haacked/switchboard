@@ -112,7 +112,7 @@ extension BoardModel {
     if updated != history { history = updated }
     if let opened = inboxOpenedFromBoard, location.place != .inbox(opened) { inboxOpenedFromBoard = nil }
     if let answered = inboxAnsweredLast, location.place != .inbox(answered) { inboxAnsweredLast = nil }
-    noteNavigation(mode)
+    noteLocationChange(mode)
   }
 
   var canGoBack: Bool { history.canGo(.back, resolve: resolver()) }

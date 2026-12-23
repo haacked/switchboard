@@ -32,6 +32,14 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       case .permission, .question, .send, .mcp, .script: nil
       }
     }
+
+    /// Whether the card's prompt also shows as a dialog in claude's terminal. The other kinds show only in the app.
+    public var hasTerminalDialog: Bool {
+      switch self {
+      case .permission, .question, .trust, .account: true
+      case .send, .mcp, .script: false
+      }
+    }
   }
 
   /// The id of the PermissionRequest event that opened the card.
