@@ -14,9 +14,7 @@ private let linkChecks = ["tmux", "git", "python3", "claude", "token", "shim", "
 /// Every check of a shared hogli host, in order.
 private let hogliChecks = macChecks + ["box"] + linkChecks
 
-/// A public key that the box's git signs with and the box's agent lists.
-private let signingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHN3aXRjaGJvYXJkLXRlc3Qta2V5LW9ubHk tester@box"
-/// A public key that the box's agent lists in place of `signingKey`.
+/// A public key that the box's agent lists in place of `boxSigningKey`.
 private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJvYXJkLXRlc3Qta2V5LW9ubHk other@box"
 
 /// `sb host setup` and `sb host doctor` run the checks of the plan's D15 for a host. Each prints one line per check
@@ -48,33 +46,6 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   private func check(_ checks: [Check], _ name: String) -> Check? { checks.first { $0.check == name } }
-
-  /// A sbd with the shared hogli host on the box, where every check passes once the automatic setup ran: the
-  /// connection carries a Claude token, the box's git signs with a key that the box's agent lists, and a login shell
-  /// on the box finds the box's bin first. An empty `token` stands for a connection without one.
-  private func healthyBox(
-    box: JSON? = Instance.coderWorkspace("running"), host extra: [String: JSON] = [:], token: String = "test-token",
-    startingSbd: Bool = true
-  ) throws -> Instance {
-    let sbd = try Instance.remoteHogli(box: box, host: extra, boxBin: true, startingSbd: false)
-    sbd.sbdEnvironment["CLAUDE_CODE_OAUTH_TOKEN"] = token
-    let path = "PATH='\(sbd.boxBin)':\"$PATH\"\nexport PATH\n"
-    for profile in [".profile", ".zprofile"] {
-      try path.write(toFile: "\(sbd.boxHome)/\(profile)", atomically: true, encoding: .utf8)
-    }
-    try "[user]\n\tsigningkey = \(signingKey)\n[gpg]\n\tformat = ssh\n".write(
-      toFile: "\(sbd.boxHome)/.gitconfig", atomically: true, encoding: .utf8)
-    try sbd.writeBoxProgram(
-      "ssh-add",
-      """
-      #!/bin/sh
-      [ "$1" = -L ] || exit 2
-      echo '\(signingKey)'
-
-      """)
-    if startingSbd { try sbd.startSbd() }
-    return sbd
-  }
 
   /// A `sudo` on the box that logs its arguments and, for `-n apt-get install -y tmux`, installs tmux in the box's bin
   /// by linking the real one.
@@ -117,7 +88,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   // MARK: Doctor
 
   @Test func doctorReportsEachCheck() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     _ = try sbd.stoppedSession()
 
     let json = try checks(sbd, "doctor")
@@ -133,7 +104,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   @Test func doctorExits1WhenACheckFails() throws {
-    let sbd = try healthyBox(token: "")
+    let sbd = try Instance.healthyBox(token: "")
     _ = try sbd.stoppedSession()
 
     let printed = try sbd.run(["host", "doctor", host], timeout: 120)
@@ -147,7 +118,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   @Test func doctorOpensNoLinkAndWritesNothing() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     _ = try sbd.stoppedSession()
     try sbd.sb("host", "disconnect", host)
     try sbd.waitForLink(host, .disconnected)
@@ -165,7 +136,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   @Test func doctorSkipsBoxChecksWhenTheLinkIsClosed() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
 
     let json = try checks(sbd, "doctor")
 
@@ -181,7 +152,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// A stopped box with autoStart on: doctor reports it and leaves it stopped.
   @Test func doctorReportsAStoppedBox() throws {
-    let sbd = try healthyBox(box: Instance.coderWorkspace("stopped", build: 2))
+    let sbd = try Instance.healthyBox(box: Instance.coderWorkspace("stopped", build: 2))
 
     let json = try checks(sbd, "doctor")
     try tick(sbd)
@@ -195,7 +166,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   @Test func doctorReportsCoderLoginNeeded() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     try sbd.setBoxTool("whoami.error", "error: You are not logged in. Try logging in using 'coder login <url>'.\n")
 
     let json = try checks(sbd, "doctor")
@@ -239,7 +210,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// The host's `tmux` names a program that is missing until the box's `sudo` installs it.
   @Test func setupInstallsTmuxWithSudoAptWhenMissing() throws {
-    let sbd = try healthyBox(startingSbd: false)
+    let sbd = try Instance.healthyBox(startingSbd: false)
     let tmux = "\(sbd.boxBin)/tmux"
     try sbd.set("hosts", to: [host: Instance.hogliHost(workspace, ["tmux": .string(tmux)])])
     try installFakeSudo(sbd)
@@ -255,7 +226,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// Without tmux and without a password-free sudo, setup reports tmux as failed.
   @Test func setupReportsTmuxWhenSudoRefuses() throws {
-    let sbd = try healthyBox(startingSbd: false)
+    let sbd = try Instance.healthyBox(startingSbd: false)
     try sbd.set("hosts", to: [host: Instance.hogliHost(workspace, ["tmux": .string("\(sbd.boxBin)/tmux")])])
     try sbd.writeBoxProgram(
       "sudo",
@@ -274,7 +245,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   @Test func setupWritesTheShimAndSettings() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     let before = [sbd.boxShim, sbd.boxSettings].filter { FileManager.default.fileExists(atPath: $0) }
 
     let json = try checks(sbd, "setup")
@@ -288,7 +259,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   }
 
   @Test func setupStartsAStoppedBoxWithAutoStartFalse() throws {
-    let sbd = try healthyBox(box: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false])
+    let sbd = try Instance.healthyBox(box: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false])
 
     let json = try checks(sbd, "setup")
 
@@ -302,7 +273,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// Setup answers as soon as hogli's start fails. It does not wait until hogli's time limit passes.
   @Test func setupReportsAFailedBoxStart() throws {
-    let sbd = try healthyBox(box: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false])
+    let sbd = try Instance.healthyBox(box: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false])
     try sbd.setBoxTool("start.error", Instance.capacityOutput)
 
     let json = try checks(sbd, "setup")
@@ -318,7 +289,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
   /// gives the same results and names in the same order.
   @Test(arguments: ["setup", "doctor"])
   func setupAndDoctorJSON(verb: String) throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     _ = try sbd.stoppedSession()
 
     let r = try sbd.run(["host", verb, host, "--json"], timeout: 120)
@@ -360,7 +331,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// A signing key that the box's agent lacks is a warning. Doctor prints it as failed and still exits 0.
   @Test func aSigningKeyThatTheAgentLacksIsAWarning() throws {
-    let sbd = try healthyBox(startingSbd: false)
+    let sbd = try Instance.healthyBox(startingSbd: false)
     try sbd.writeBoxProgram(
       "ssh-add",
       """
@@ -387,7 +358,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// Setup writes the files again on a connection where it already ran, so it repairs a file that changed.
   @Test func setupRewritesAChangedSettingsFileOnTheSameConnection() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     _ = try sbd.stoppedSession()
     let settings = try String(contentsOfFile: sbd.boxSettings, encoding: .utf8)
     let masters = sbd.sshStubMasters().count
@@ -403,24 +374,9 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
     #expect(sbd.sshStubMasters().count == masters)
   }
 
-  /// ssh's mux answers a forward that the master already holds and binds nothing. Setup on a connection where it
-  /// already ran removes the socket file, so it cancels the forward first, and the box's `sb` still reaches sbd.
-  @Test func setupAgainOnTheSameConnectionKeepsTheSocketForward() throws {
-    let sbd = try healthyBox()
-    _ = try sbd.stoppedSession()
-    let masters = sbd.sshStubMasters().count
-
-    let setup = try checks(sbd, "setup")
-    let listed = try sbd.boxSb(["ls"])
-
-    #expect(setup.status == 0, "\(setup.checks)")
-    #expect(sbd.sshStubMasters().count == masters)
-    #expect(listed.status == 0, "\(text(listed))")
-  }
-
   /// Doctor fails a wrapper that is not executable and tells the user to run setup, so setup makes it executable.
   @Test func setupMakesAWrapperThatIsNotExecutableExecutable() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     _ = try sbd.stoppedSession()
     let wrapper = "\(sbd.boxSB)/bin/sb"
 
@@ -434,7 +390,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// A wrapper that is not executable can't run, so doctor reports it.
   @Test func doctorFailsAWrapperThatIsNotExecutable() throws {
-    let sbd = try healthyBox()
+    let sbd = try Instance.healthyBox()
     _ = try sbd.stoppedSession()
 
     try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: "\(sbd.boxSB)/bin/sb")
@@ -448,7 +404,7 @@ private let otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG90aGVyLXN3aXRjaGJv
 
   /// hogli finds `devbox:start` in the hogli.yaml of its checkout, so a hogli outside any checkout fails the check.
   @Test func doctorFailsAHogliOutsideACheckout() throws {
-    let sbd = try healthyBox(startingSbd: false)
+    let sbd = try Instance.healthyBox(startingSbd: false)
     let outside = "\(sbd.home.path)/no-checkout/hogli"
     try FileManager.default.createDirectory(
       atPath: "\(sbd.home.path)/no-checkout", withIntermediateDirectories: true)

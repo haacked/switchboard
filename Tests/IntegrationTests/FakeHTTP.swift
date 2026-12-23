@@ -20,7 +20,7 @@ final class LoopbackListener: @unchecked Sendable {
       }
     }
     guard bound else {
-      Darwin.close(listener)
+      Foundation.close(listener)
       throw TestError(description: "can't listen on 127.0.0.1")
     }
     fd = listener
@@ -28,7 +28,7 @@ final class LoopbackListener: @unchecked Sendable {
     _ = ignoreSIGPIPE
   }
 
-  deinit { Darwin.close(fd) }
+  deinit { Foundation.close(fd) }
 
   /// Passes each connection to `handle` on a thread of its own, and closes the connection after it returns. The
   /// threads don't keep the listener alive, so its deinit closes the socket, which ends the accept.
@@ -42,7 +42,7 @@ final class LoopbackListener: @unchecked Sendable {
           return
         }
         Thread.detachNewThread {
-          defer { Darwin.close(client) }
+          defer { Foundation.close(client) }
           handle(client)
         }
       }

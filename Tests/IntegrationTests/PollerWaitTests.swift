@@ -3,10 +3,6 @@ import SwitchboardCore
 import Testing
 
 extension FakeGitHub {
-  func checks(_ number: Int, _ state: String) {
-    change(number) { $0["commits"] = ["nodes": [["commit": ["statusCheckRollup": ["state": .string(state)]]]]] }
-  }
-
   /// Gives the PR's last commit the PR's head as its oid, and GitHub Actions
   /// suites with `statuses`. Call it after `checks`, which replaces the commit.
   func actions(_ number: Int, _ statuses: [String]) {
