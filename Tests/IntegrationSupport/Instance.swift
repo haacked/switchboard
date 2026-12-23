@@ -1692,6 +1692,9 @@ extension Instance {
 
   /// The id of the newest event, which marks where a step starts.
   func lastEventId(_ id: String) throws -> Int64 { try lastEvent(id)?.id ?? 0 }
+
+  /// The `links` of `sb get --json`, or nil when the key is missing.
+  func sessionLinks(_ id: String) throws -> [JSON]? { try summaryJSON(id)["links"]?.array }
 }
 
 /// Removal on a host: a box repo whose pushes reach a bare repo on the box, a box git that a test can hold or end,
