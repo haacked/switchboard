@@ -9,8 +9,10 @@ struct OrphanTrees {
     var otherSessions: Set<String>
     /// The pids of sbd's tmux servers. One that started after `PaneStop` was recorded holds panes that sbd started
     /// since.
-    var servers: Set<Int> = []
+    var servers: Set<Int>
     var links: (ProcessRow) -> ProcessLinks? = { Processes.links(of: $0) }
+    /// Whether the process with the pid is an app that can show windows.
+    var isApp: (Int) -> Bool = { Processes.isApp($0) }
   }
 
   /// Why sbd keeps a tree.
@@ -44,10 +46,12 @@ struct OrphanTrees {
   ///   None has an environment that names another session, that the kernel refuses to show, or that is empty. An
   ///   empty one may have named another session before the process overwrote it. An environment that macOS hides, as
   ///   for /bin/sh, is allowed.
+  /// - No process of the tree is an app that can show windows. Its user needs no terminal.
   /// - A process of the stoppable trees created each terminal that the tree has. So a tmux server's own panes don't
   ///   keep it, and the terminal of a client that is attached to it does.
-  /// - Each Unix socket of the tree is connected to a process of the stoppable trees or to one that no tree here
-  ///   holds and that has no other terminal. A client can relay its terminal over a socket and never pass it on.
+  /// - Each process that a Unix socket of the tree is connected to is in a stoppable tree, or is outside every tree
+  ///   that passed the checks above. One outside must have no terminal, or one that a stoppable tree created. A client
+  ///   can relay its terminal over a socket and never pass it on. `ProcessLinks.peers` leaves out macOS's own daemons.
   init(
     uses: [Int: FolderUser], before: ProcessTable?, table: ProcessTable, startedSince earliest: Int64,
     sparing: Set<Int>, caller: Set<Int>, rule: Rule, environment: (Int) -> ProcessTable.Environment,
@@ -71,10 +75,12 @@ struct OrphanTrees {
         refused[root] = Refusal(reason: .onlyThrough(user.use))
       } else if let refusal = rows.compactMap({ Self.owner(of: $0.pid, rule, environment, argv) }).first {
         refused[root] = refusal
+      } else if rows.contains(where: { rule.isApp($0.pid) }) {
+        refused[root] = Refusal(reason: .app)
       } else if let links = Self.links(of: rows, rule) {
         trees.append(Tree(root: root, rows: rows, links: links))
       } else {
-        refused[root] = Refusal(reason: .unreadable)
+        refused[root] = Refusal(reason: .unreadableFiles)
       }
     }
     let inside = Set(trees.flatMap(\.rows).map(\.pid))

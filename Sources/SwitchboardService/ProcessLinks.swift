@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import SwitchboardCore
@@ -12,7 +13,7 @@ struct ProcessLinks: Equatable, Sendable {
   var opened: Set<Int32> = []
   /// The kernel's ids of the process's Unix sockets.
   var sockets: Set<UInt64> = []
-  /// The kernel's ids of the sockets that those are connected to.
+  /// The kernel's ids of the sockets that those are connected to, without the sockets of `Processes.systemSockets`.
   var peers: Set<UInt64> = []
 
   mutating func formUnion(_ other: ProcessLinks) {
@@ -24,6 +25,18 @@ struct ProcessLinks: Equatable, Sendable {
 }
 
 extension Processes {
+  /// The addresses, as the kernel reports them, of the macOS daemons that resolve names and take log messages. Many
+  /// processes stay connected to them. sbd can't read these daemons, and they relay no terminal. Only root and the
+  /// daemon group can write to /var/run, so no process of the user can take these addresses.
+  static let systemSockets: Set<String> = ["/var/run/mDNSResponder", "/private//var/run/syslog"]
+
+  /// Whether the process is registered with macOS as an app that can show windows. A new instance reads the app's
+  /// current policy, so the result needs no run loop.
+  static func isApp(_ pid: Int) -> Bool {
+    guard let pid = pid_t(exactly: pid), let app = NSRunningApplication(processIdentifier: pid) else { return false }
+    return app.activationPolicy != .prohibited
+  }
+
   /// What the process of the row holds open, or nil when sbd can't read all of it, as for another user's process,
   /// or when the pid no longer names that process.
   static func links(of row: ProcessRow) -> ProcessLinks? {
@@ -42,8 +55,12 @@ extension Processes {
         case .read(let info):
           guard info.psi.soi_kind == Int32(SOCKINFO_UN) else { continue }
           links.sockets.insert(info.psi.soi_so)
-          let peer = info.psi.soi_proto.pri_un.unsi_conn_so
-          if peer != 0 { links.peers.insert(peer) }
+          let unix = info.psi.soi_proto.pri_un
+          // `pathString` needs a NUL byte, and a path that fills `sun_path` has none.
+          let address = withUnsafeBytes(of: unix.unsi_caddr.ua_sun.sun_path) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+          }
+          if unix.unsi_conn_so != 0, !systemSockets.contains(address) { links.peers.insert(unix.unsi_conn_so) }
         case .gone: continue
         case .unreadable: return nil
         }
@@ -77,7 +94,8 @@ extension Processes {
     return true
   }
 
-  /// Every open file of the process, or nil when the kernel refuses the read.
+  /// Every open file of the process, or nil when the kernel refuses the read or the list keeps outgrowing the
+  /// buffer.
   static func openFiles(of pid: pid_t) -> [proc_fdinfo]? {
     let stride = MemoryLayout<proc_fdinfo>.stride
     errno = 0

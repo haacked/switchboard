@@ -190,6 +190,21 @@ private struct OwnTmux {
     try expectRefused(sbd, s, naming: own.pane, running: [own.server, own.pane])
   }
 
+  /// The orphan may belong to the session in the subfolder, so sbd stops nothing that the first session didn't start.
+  @Test func refusesAnOrphanWhileAnotherSessionRunsInASubfolder() throws {
+    let (sbd, s, strays) = try session()
+    defer { strays.killAll() }
+    let inside = "\(s.cwd)/inside"
+    try FileManager.default.createDirectory(atPath: inside, withIntermediateDirectories: false)
+    let other = try sbd.client.call("new", ["path": .string(inside), "prompt": "hello"], as: SessionSummary.self)
+    try sbd.waitFor(other.id, "the first reply") { $0.lastReply == "Done: hello" }
+    let job = try startOrphan(s, strays, nohupJob)
+
+    try expectRefused(sbd, s, naming: job, running: [job])
+
+    #expect(try sbd.client.sessions().map(\.id).contains(other.id))
+  }
+
   // MARK: Requests that keep the worktree
 
   @Test(arguments: KeptFolder.allCases)

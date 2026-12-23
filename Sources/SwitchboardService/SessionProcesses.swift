@@ -19,14 +19,16 @@ struct SessionProcesses {
     case liveParent(Int)
     case startedDuringRead
     case connected
+    case app
+    case unreadableFiles
 
     var description: String {
       switch self {
       case .sentThisRequest: "it sent this request"
       case .spared: "a Switchboard pane or tmux server"
       case .terminal: "it or a process below it uses a terminal"
-      case .sshMaster: "an ssh master that other connections share"
-      case .otherSession(let id): "started by \(id)"
+      case .sshMaster: "it or a process below it is an ssh master that other connections share"
+      case .otherSession(let id): "it or a process below it was started by \(id)"
       case .startedBefore: "started before the session"
       case .notStartedBySession: "not started by the session"
       case .unreadable: "sbd can't read its arguments or its start time"
@@ -34,6 +36,8 @@ struct SessionProcesses {
       case .liveParent(let pid): "its parent \(pid) still runs"
       case .startedDuringRead: "it started while sbd read the folder"
       case .connected: "it is connected to a process that has a terminal or that sbd can't find"
+      case .app: "it or a process below it is an app that can show windows"
+      case .unreadableFiles: "sbd can't read the open files or the terminal of it or a process below it"
       }
     }
   }

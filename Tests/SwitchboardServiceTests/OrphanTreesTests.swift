@@ -34,6 +34,7 @@ import Testing
     var sparing: Set<Int> = []
     var caller: Set<Int> = []
     var servers: Set<Int> = []
+    var apps: Set<Int> = []
     var stopsOrphans = true
 
     /// Adds a process outside the tree.
@@ -47,7 +48,8 @@ import Testing
         users: users, before: ProcessTable(nativeRows: before ?? rows), table: ProcessTable(nativeRows: rows),
         recorded: recorded, sessionId: "swb_k92d2", startedSince: created, sparing: sparing, caller: caller,
         orphans: stopsOrphans
-          ? OrphanTrees.Rule(otherSessions: ["swb_other"], servers: servers) { links[$0.pid] } : nil,
+          ? OrphanTrees.Rule(
+            otherSessions: ["swb_other"], servers: servers, links: { links[$0.pid] }, isApp: apps.contains) : nil,
         environment: { environments[$0] ?? testSession }, argv: { argv[$0] ?? ["tmux"] })
     }
   }
@@ -127,7 +129,39 @@ import Testing
     expectStops(scene)
   }
 
+  /// sbd only lacks proof that nobody uses the tree, so the session's id still makes it the session's own. The scene
+  /// has no pane, because a pane's terminal keeps the tree by the rules for the session's own processes.
+  private func ownServer(_ change: (inout Scene) -> Void) -> Scene {
+    var scene = Scene()
+    scene.rows.removeLast()
+    scene.environments[Self.server] = .readable(["SB_SESSION_ID=swb_k92d2"])
+    change(&scene)
+    return scene
+  }
+
+  @Test func theSessionsOwnTreeWhoseOpenFilesSbdCantReadIsStopped() {
+    expectStops(ownServer { $0.links[Self.server] = nil }, [Self.server])
+  }
+
+  @Test func theSessionsOwnTreeConnectedToAProcessThatSbdCantReadIsStopped() {
+    let scene = ownServer {
+      $0.links[Self.server]?.peers = [7]
+      $0.add(Self.other, nil)
+    }
+    expectStops(scene, [Self.server])
+  }
+
+  @Test func theSessionsOwnAppIsStopped() { expectStops(ownServer { $0.apps = [Self.server] }, [Self.server]) }
+
   // MARK: Kept
+
+  /// A windowed app that a shell in the folder left behind has no terminal and may have no socket.
+  @Test(arguments: [server, pane])
+  func aTreeWithAnAppIsKept(pid: Int) {
+    var scene = Scene()
+    scene.apps = [pid]
+    expectKeeps(scene, .app)
+  }
 
   @Test func nothingIsStoppedByThisRuleUnlessTheFolderIsDeleted() {
     var scene = Scene()
@@ -212,14 +246,14 @@ import Testing
   func aTreeWhoseOpenFilesSbdCantReadIsKept(pid: Int) {
     var scene = Scene()
     scene.links[pid] = nil
-    expectKeeps(scene, .unreadable)
+    expectKeeps(scene, .unreadableFiles)
   }
 
   @Test(arguments: [server, pane])
   func aTreeWithARowWithoutATerminalDeviceIsKept(pid: Int) {
     var scene = Scene()
     scene.rows[pid - Self.server].tty = nil
-    expectKeeps(scene, .unreadable)
+    expectKeeps(scene, .unreadableFiles)
   }
 
   @Test(arguments: [server, pane])
@@ -349,6 +383,36 @@ import Testing
 
     #expect(links.sockets.subtracting(idsBefore).intersection(links.peers).count >= 2)
   }
+
+  /// sbd can't read these daemons, so their sockets would keep every tree that resolves a name or logs.
+  @Test(arguments: ["/var/run/mDNSResponder", "/var/run/syslog"])
+  func aSocketToASystemDaemonNamesNoPeer(path: String) throws {
+    let fd = socket(AF_UNIX, path.hasSuffix("syslog") ? SOCK_DGRAM : SOCK_STREAM, 0)
+    try #require(fd >= 0)
+    defer { close(fd) }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+    let connected = withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+    try #require(connected == 0, "connect: \(errno)")
+    guard case .read(let info) = Processes.fdInfo(getpid(), fd, PROC_PIDFDSOCKETINFO, socket_fdinfo()) else {
+      Issue.record("the kernel gave no socket info")
+      return
+    }
+    let peer = info.psi.soi_proto.pri_un.unsi_conn_so
+    try #require(peer != 0)
+
+    let links = try #require(Processes.links(of: try ownRow()))
+
+    #expect(links.sockets.contains(info.psi.soi_so))
+    #expect(!links.peers.contains(peer))
+  }
+
+  @Test func aProcessWithoutWindowsIsNoApp() { #expect(!Processes.isApp(1)) }
 
   /// launchd belongs to root, so the kernel refuses to list its files.
   @Test func anotherUsersProcessGivesNothing() throws {
