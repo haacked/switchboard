@@ -88,13 +88,8 @@ jobs:
             newer=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA" \
               --jq "[.workflow_runs[] | select(.event == \"pull_request\" and .id > $RUN_ID and any(.pull_requests[]; .number == $PR))] | length") || newer=0
           elif [ "$EVENT" = schedule ]; then
-            # A run that needs no macOS job passes too. The count therefore
-            # leaves out PR runs. A scheduled run that skipped its jobs counts,
-            # because a full run passed at its commit. A failed lookup runs the
-            # jobs.
-            passed=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$SHA&status=success" \
-              --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | length') || passed=0
-            if [ "$passed" -gt 0 ]; then skip="a full run already passed at $SHA"; fi
+            # A failed lookup runs the jobs.
+            if bin/lib/full-run-passed "$REPO" "$SHA"; then skip="a full run already passed at $SHA"; fi
           fi
           if [ -n "$live" ] && [ "${live#* }" != "$HEAD_SHA" ]; then
             skip="the PR's head moved to ${live#* }, and its own run tests it"
