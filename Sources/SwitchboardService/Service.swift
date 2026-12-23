@@ -101,10 +101,8 @@ public final class Service {
     /// skipped. A turn gets one attempt per run of sbd, so a restart retries
     /// a summary that failed.
     var summaryAttempt: Int64 = 0
-    /// The PR and head commit whose merge brief this sbd last started or skipped, as `#N@sha`.
-    var mergeBrief = BriefAttempt()
-    /// The card whose plan brief this sbd last started or skipped.
-    var planBrief = BriefAttempt()
+    var prBrief: PRBriefAttempt?
+    var planBrief = PlanBriefAttempt()
     /// When a start of claude queued behind the live cap.
     var queuedSince: Int64?
     /// What caused the queued start. It is set and cleared with `queuedSince`.
@@ -362,6 +360,9 @@ public final class Service {
   /// When sbd last pruned the recorded ids of the hosts' events.
   var hostEventsPruned: Int64 = 0
   let triageJobs = jobQueue("sbd.triage", width: 2)
+  /// Runs the PR briefs one at a time, apart from `triageJobs`. The first start after an upgrade queues one for each
+  /// idle session with an open PR, and Inbox summaries don't wait for them.
+  let prBriefJobs = jobQueue("sbd.pr-briefs", width: 1)
   /// The skills that each account's Manager conversations and operator can load, by account folder and name.
   var skillIndex: [String: [String: CatalogEntry]] = [:]
   /// The classifier's labels, as `Home.skillLabels` holds them.
@@ -1011,10 +1012,16 @@ public final class Service {
     case "open":
       let id = try lookup(args)
       try openSession(id)
+      if Self.isUser(args) { userLooksAtPR(id) }
       if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id, for: origin)) }
       return try JSON(encoding: summary(id, for: origin))
     case "send":
       return try sendRequest(args, by: Service.author(args))
+    case "brief":
+      // Unlike `open`, it starts no claude and records no view.
+      let id = try lookup(args)
+      if Self.isUser(args) { userLooksAtPR(id) }
+      return try JSON(encoding: summary(id, for: origin))
     case "dependency-resolved":
       return try dependencyResolved(args)
     case "pause-reminder":
@@ -1414,7 +1421,7 @@ public final class Service {
   func afterTrack(_ id: String, _ verdict: Verdict) {
     recordDoneSince(id, verdict)
     summarizeTurn(id, verdict)
-    summarizeMerge(id, verdict)
+    briefEndedTurn(id)
     summarizePlan(id, verdict)
     resolveDraftTargets(id, verdict)
     clearHighlightOnDone(id, verdict)
@@ -3677,6 +3684,7 @@ public final class Service {
       openPrompt: facts.openPermission != nil || facts.openQuestion != nil, pr: facts.pr.map(PRSummary.init),
       markedDone: s.done)
     out.url = SessionLink.url(for: id).absoluteString
+    out.prBrief = PRBriefSummary(facts).map(Box.init)
     if let pr = facts.pr, let github {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))
       // The poller has no read of a PR until its first poll after a restart, so the PR's last `pr` event stands in.

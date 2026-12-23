@@ -362,7 +362,9 @@ extension Service {
     // guard above.
     entries[id]?.summaryAttempt = stop
     let triage = triageAccount(for: id)
-    let skip = e.facts.sessionSummary != nil ? "the session wrote its card" : budgetSkip(e.facts, account: triage.key)
+    let skip =
+      e.facts.sessionSummary != nil
+      ? "the session wrote its card" : budgetSkip(e.facts.summaryCalls, account: triage.key)
     if let skip {
       record(id, "triage", ["stop": .number(Double(stop)), "skipped": .string(skip)])
       return
@@ -393,36 +395,6 @@ extension Service {
     }
   }
 
-  /// Starts the brief of the session's PR when `verdict` asks the user to
-  /// merge or enqueue it. A session that wrote its own card gets none,
-  /// because its card shows no rule's summary.
-  func summarizeMerge(_ id: String, _ verdict: Verdict) {
-    guard verdict.summarizesPR, let e = entries[id], e.facts.sessionSummary == nil else { return }
-    startPRBrief(id)
-  }
-
-  /// Starts the model's brief of the session's PR when the poller read the
-  /// PR's details at its head and no brief exists for that head. The result
-  /// is a `mergeBrief` event. A head gets one call per run of sbd. A head
-  /// whose call the budget skipped gets its call on the first call of this
-  /// function after the budget returns.
-  private func startPRBrief(_ id: String) {
-    guard config.triage.enabled, let e = entries[id], let pr = e.facts.pr, let details = pr.mergeDetails,
-      e.facts.currentMergeBrief == nil
-    else { return }
-    let key: [String: JSON] = ["pr": .number(Double(pr.number)), "head": .string(pr.headSha)]
-    guard
-      let triage = claimBrief(
-        id, \.mergeBrief, attempt: "#\(pr.number)@\(pr.headSha)", event: PRBrief.event, key: key)
-    else { return }
-    let title = pr.title
-    runBrief(
-      id, .mergeBrief, event: PRBrief.event, key: key, input: PRBrief.input(pr, description: details.description),
-      arguments: PRBrief.arguments(model: config.triage.model), account: triage.account,
-      what: "#\(pr.number) of \(id)"
-    ) { ["text": .string(try PRBrief.parse($0, title: title))] }
-  }
-
   /// Starts the model's TL;DR of the plan that the session's first plan card asks the user to approve, when the
   /// session is in the Inbox and no brief exists for that card. The result is a `planBrief` event keyed by the
   /// card's id. The model reads only the plan. A card whose call the budget skipped gets its call on the first tick
@@ -433,68 +405,50 @@ extension Service {
       e.facts.planBrief(for: card) == nil
     else { return }
     let key: [String: JSON] = ["card": .number(Double(card.id))]
-    guard let triage = claimBrief(id, \.planBrief, attempt: String(card.id), event: PlanBrief.event, key: key)
-    else { return }
-    runBrief(
-      id, .planBrief, event: PlanBrief.event, key: key, input: PlanBrief.input(plan),
-      arguments: PlanBrief.arguments(model: config.triage.model), account: triage.account,
-      what: "the plan of \(id)"
-    ) { ["text": .string(try PlanBrief.parse($0))] }
-  }
-
-  /// Returns the account for a brief's call when `attempt` has not had its call in this run of sbd. When the budget
-  /// skips the call, it records one `event` with `key`'s fields and a `skipped` reason, and returns nil until the
-  /// budget returns.
-  private func claimBrief(
-    _ id: String, _ field: WritableKeyPath<Entry, BriefAttempt>, attempt: String, event: String, key: [String: JSON]
-  ) -> (key: String, account: ClaudeAccount?)? {
-    guard let e = entries[id] else { return nil }
-    let last = e[keyPath: field]
-    guard last.key != attempt || last.skipped else { return nil }
+    let last = e.planBrief
+    guard last.card != card.id || last.skipped else { return }
     let triage = triageAccount(for: id)
-    let skip = budgetSkip(e.facts, account: triage.key)
-    if last.key == attempt, skip != nil { return nil }
-    // A skip records an event, which calls the brief's summarize function again.
-    entries[id]?[keyPath: field] = BriefAttempt(key: attempt, skipped: skip != nil)
+    let skip = budgetSkip(e.facts.summaryCalls, account: triage.key)
+    if last.card == card.id, skip != nil { return }
+    // A skip records an event, which calls this again.
+    entries[id]?.planBrief = PlanBriefAttempt(card: card.id, skipped: skip != nil)
     if let skip {
-      record(id, event, .object(key.merging(["skipped": .string(skip)]) { $1 }))
-      return nil
+      record(id, PlanBrief.event, .object(key.merging(["skipped": .string(skip)]) { $1 }))
+      return
     }
-    return triage
-  }
-
-  /// Runs a brief's model call on `triageJobs` and records an `event` with `key`'s fields and either the fields that
-  /// `parse` returns or the error. `what` names the brief in sbd's log.
-  private func runBrief(
-    _ id: String, _ kind: HeadlessKind, event: String, key: [String: JSON], input: String, arguments: [String],
-    account: ClaudeAccount?, what: String, parse: @escaping (String) throws -> [String: JSON]
-  ) {
-    let env = headlessEnv(session: id, account: account)
+    let env = headlessEnv(session: id, account: triage.account)
     triageJobs.addOperation { [self] in
       let call = headlessCall(
-        kind, session: id, arguments: arguments, input: input, env: env, folder: home.path,
-        timeout: config.triage.timeoutSeconds, parse: parse)
+        .planBrief, session: id, arguments: PlanBrief.arguments(model: config.triage.model),
+        input: PlanBrief.input(plan), env: env, folder: home.path, timeout: config.triage.timeoutSeconds
+      ) { ["text": JSON.string(try PlanBrief.parse($0))] }
       queue.async {
         guard self.entries[id] != nil else { return }
-        var data = key.merging(call.reply?.eventFields ?? [:]) { $1 }
-        switch call.result {
-        case .success(let fields): data.merge(fields) { $1 }
-        case .failure(let error):
-          logLine("can't summarize \(what): \(error)")
-          data["error"] = .string("\(error)")
-        }
-        self.record(id, event, .object(data))
+        self.record(
+          id, PlanBrief.event, .object(key.merging(self.briefFields(call, what: "the plan of \(id)")) { $1 }))
       }
     }
   }
 
-  /// Why a model call does not run: the account has no quota left, or the
-  /// session had its calls for the hour.
-  private func budgetSkip(_ facts: SessionFacts, account: String) -> String? {
+  /// The fields that a brief's event records of its call: the tokens and the model, with either the brief or the error.
+  /// `what` names the brief in sbd's log.
+  func briefFields(_ call: HeadlessOutcome<[String: JSON]>, what: String) -> [String: JSON] {
+    let fields = call.reply?.eventFields ?? [:]
+    switch call.result {
+    case .success(let brief): return fields.merging(brief) { $1 }
+    case .failure(let error):
+      logLine("can't summarize \(what): \(error)")
+      return fields.merging(["error": .string("\(error)")]) { $1 }
+    }
+  }
+
+  /// Why a model call does not run: the account has no quota left, or the session had its calls for the hour. `calls`
+  /// holds the times of the session's calls that count against the same `triage.perHour`.
+  func budgetSkip(_ calls: [Int64], account: String) -> String? {
     if !quota.hasBudget(account: account) { return "no quota left for \(account)" }
     let now = nowMs()
-    let calls = facts.summaryCalls.filter { now - $0 < AutoContinue.hourMs }.count
-    if calls >= config.triage.perHour { return "\(calls) summaries in the last hour" }
+    let count = calls.filter { now - $0 < AutoContinue.hourMs }.count
+    if count >= config.triage.perHour { return "\(count) summaries in the last hour" }
     return nil
   }
 
@@ -519,9 +473,9 @@ extension Service {
   }
 }
 
-/// The brief whose call this sbd last started or skipped. A key gets one call per run of sbd. A key whose call the
-/// budget skipped gets its call once the budget returns.
-struct BriefAttempt {
-  var key: String?
+/// The plan card whose brief this sbd last started or skipped. A card gets one call per run of sbd. A card whose call
+/// the budget skipped gets its call once the budget returns.
+struct PlanBriefAttempt {
+  var card: Int64?
   var skipped = false
 }

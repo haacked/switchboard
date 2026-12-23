@@ -409,11 +409,12 @@ private func mergeDetails(
 }
 
 private func briefEvent(
-  _ t: Int64, pr: Int = 42, head: String = samplePRHead, text: String? = nil, error: String? = nil,
-  skipped: String? = nil
+  _ t: Int64, pr: Int = 42, head: String = samplePRHead, text: String? = nil, goal: String? = nil,
+  error: String? = nil, skipped: String? = nil
 ) -> Event {
   var fields: [String: JSON] = ["pr": .number(Double(pr)), "head": .string(head)]
   if let text { fields["text"] = .string(text) }
+  if let goal { fields["goal"] = .string(goal) }
   if let error { fields["error"] = .string(error) }
   if let skipped { fields["skipped"] = .string(skipped) }
   return event(PRBrief.event, t, fields)
@@ -554,31 +555,23 @@ extension MergeAttentionTests {
       #expect(f.mergeBrief?.text == briefText)
     }
 
-    @Test func mergeBriefWithTextCountsAsASummaryCall() {
-      let f = facts([briefEvent(50, text: briefText)])
-
-      #expect(f.summaryCalls == [50])
+    @Test(
+      arguments: [
+        ("brief", briefEvent(50, goal: briefText), [50]), ("failure", briefEvent(50, error: "claude timed out"), [50]),
+        ("skip", briefEvent(50, skipped: "the hourly limit was reached"), []),
+      ] as [(String, Event, [Int64])])
+    func aCallThatRanCountsAsABriefCall(_ label: String, _ event: Event, _ calls: [Int64]) {
+      #expect(facts([event]).briefCalls == calls, "\(label)")
     }
 
-    @Test func failedMergeBriefCountsAsASummaryCall() {
-      let f = facts([briefEvent(50, error: "claude timed out")])
-
-      #expect(f.summaryCalls == [50])
-    }
-
-    @Test func skippedMergeBriefDoesNotCountAsASummaryCall() {
-      let f = facts([briefEvent(50, skipped: "the hourly limit was reached")])
-
-      #expect(f.summaryCalls.isEmpty)
-    }
-
-    @Test func mergeBriefAndTriageShareTheSummaryCalls() {
+    @Test func briefsAndTurnSummariesCountSeparately() {
       let f = facts([
         event("triage", 40, ["stop": 1, "error": "timed out"]),
-        briefEvent(50, text: briefText),
+        briefEvent(50, goal: briefText),
       ])
 
-      #expect(f.summaryCalls == [40, 50])
+      #expect(f.summaryCalls == [40])
+      #expect(f.briefCalls == [50])
     }
   }
 }
@@ -668,6 +661,18 @@ extension MergeAttentionTests {
       #expect(shownSummary(v) == "\(briefText)\n\n\(approvedFacts)")
     }
 
+    @Test func theGoalOfABriefReplacesTheGist() throws {
+      let v = verdict(try summaryFacts(then: [briefEvent(4, goal: briefText)]))
+
+      #expect(shownSummary(v) == "\(briefText)\n\n\(approvedFacts)")
+    }
+
+    @Test func aBriefWithoutAGoalLeavesTheGist() throws {
+      let v = verdict(try summaryFacts(then: [briefEvent(4)]))
+
+      #expect(shownSummary(v) == "\(gist)\n\n\(approvedFacts)")
+    }
+
     /// The event's kind and fields are literals, because databases hold rows in this shape.
     @Test func storedMergeBriefEventStillShowsOnTheCard() throws {
       let row = """
@@ -679,6 +684,16 @@ extension MergeAttentionTests {
 
       #expect(f.mergeBrief?.value == PRBrief(pr: 42, head: samplePRHead, text: briefText))
       #expect(shownSummary(verdict(f)) == "\(briefText)\n\n\(approvedFacts)")
+    }
+
+    @Test func aBriefWithOnlyAnUndoLeavesTheGistOnTheCard() throws {
+      let data: [String: JSON] = [
+        "pr": 42, "head": .string(samplePRHead), "touches": "", "breaks": [], "undo": "Revert it.", "unchecked": [],
+      ]
+      let f = try summaryFacts(then: [event(PRBrief.event, 4, data)])
+
+      #expect(f.currentMergeBrief?.undo == "Revert it.")
+      #expect(shownSummary(verdict(f)) == "\(gist)\n\n\(approvedFacts)")
     }
 
     @Test func briefAtAnOlderHeadIsIgnored() throws {

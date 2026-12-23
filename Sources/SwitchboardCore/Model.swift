@@ -493,6 +493,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// follow-up was added on the date of its line.
   public var created: Int64?
   public var pr: PRSummary?
+  /// The model's last brief of `pr`, or nil when it has none.
+  public var prBrief: Box<PRBriefSummary>?
   /// True when `sb done` or the app marked the session done. A merged or
   /// closed PR can put a session in Done without it.
   public var markedDone: Bool

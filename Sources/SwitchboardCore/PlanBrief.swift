@@ -60,7 +60,10 @@ extension SessionFacts {
   /// Keeps the brief of a `planBrief` event that has one, unless the kept brief is of a later card. Two calls can run
   /// at once, so an earlier card's brief can arrive last.
   mutating func applyPlanBrief(_ event: Event) {
-    guard let brief = brief(PlanBrief.self, from: event, kind: PlanBrief.event),
+    guard event.kind == PlanBrief.event else { return }
+    countSummaryCall(event)
+    guard event.data["error"] == nil, event.data["skipped"] == nil,
+      let brief = try? JSONCoding.convert(event.data, to: PlanBrief.self),
       planBrief.map({ $0.value.card <= brief.card }) ?? true
     else { return }
     planBrief = Box(brief)

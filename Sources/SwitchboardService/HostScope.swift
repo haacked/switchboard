@@ -38,7 +38,7 @@ enum HostScope {
   static let rules: [String: Rule] = [
     "ping": Rule(keys: []),
     "ls": Rule(keys: []),
-    "get": session, "reply": session, "terminals": session, "stop": session,
+    "get": session, "reply": session, "terminals": session, "stop": session, "brief": session,
     "screen": Rule(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Rule(keys: ["session", "open"], refs: ["session"]),
     "open": Rule(keys: ["session", "terminals"], refs: ["session"]),
@@ -300,7 +300,8 @@ extension Service {
       return shown
     }
     guard fromGitHub else { return event }
-    let named = event.data["pr"]?["repo"]
+    // The `pr` of a brief is a number, so the brief names its repo itself.
+    let named = event.data["pr"]?["repo"] ?? (event.kind == PRBrief.event ? event.data["repo"] : nil)
     if showsGitHub(event.session, to: .remote(key)), named == nil || hostMayRead(named?.string, on: key.host) {
       return event
     }
@@ -368,6 +369,7 @@ extension SessionFacts {
     f.readySince = nil
     f.dependencies = []
     f.mergeBrief = nil
+    f.briefAttempts = nil
     f.merge = nil
     f.reviewRequest = nil
     f.draftReplies = DraftReplyFacts()

@@ -186,6 +186,10 @@ let usage = """
                                   \(Event.defaultLimit)
     get <session> [--brief]       show one session. --brief shows only its id,
                                   name, state, reason, PR, open waits, and url
+    brief <session>               print the model's brief of the session's PR: its goal, what it
+                                  touches, what could break, how to undo it, and what was
+                                  not checked. From the Switchboard app, it also starts a
+                                  new one when the brief is missing or out of date
     focus <session>               show the session in the Switchboard app, launching
                                   the app if it isn't running
     slash <session>               the commands that the session's claude takes
@@ -1019,6 +1023,7 @@ func printSession(_ s: SessionSummary) {
   if let b = s.branch { print("  branch:  \(b)") }
   if let note = s.branchSwitchNote { print("  warning: \(note)".printable) }
   if let pr = s.pr { print("  pr:      \(pr.line)\(pr.sourceSuffix)  \(pr.url)") }
+  if let brief = s.prBrief { printPRBrief(brief.value) }
   if let earlier = s.earlierPRs { print("  earlier PRs: " + earlier.map { "#\($0)" }.joined(separator: ", ")) }
   for issue in s.issues ?? [] {
     print(
@@ -1409,6 +1414,8 @@ case "get", "show":
   } else {
     sessionCommand("get", a)
   }
+case "brief":
+  briefCommand(a)
 case "focus":
   focus(a)
 case "open":

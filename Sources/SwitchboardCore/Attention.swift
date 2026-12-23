@@ -202,9 +202,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var sessionSummaryId: Int64 = 0
   /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card.
   public var sessionSummaryStopped = false
-  /// The model's summary of the PR for the merge card, from the last
-  /// `mergeBrief` event that has one. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  /// The model's brief of the PR, from the last `mergeBrief` event that has one. The box keeps `SessionFacts` small
+  /// enough for the server threads' stacks.
   public var mergeBrief: Box<PRBrief>?
+  /// The attempts to write a PR brief. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var briefAttempts: Box<PRBriefAttempts>?
   /// The model's TL;DR of a card's plan, from the last `planBrief` event that has one. The box keeps
   /// `SessionFacts` small enough for the server threads' stacks.
   public var planBrief: Box<PlanBrief>?
