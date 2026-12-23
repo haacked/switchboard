@@ -82,7 +82,7 @@ struct SessionProcesses {
   ///
   /// Only a delete of the session's folder passes `orphans`. A process of a tree that `OrphanTrees` finds stoppable is
   /// then the session's own whatever the rules above say, because `OrphanTrees` checked every process of that tree. A
-  /// tree that it refuses because somebody uses it is never the session's own.
+  /// tree that it refuses is never the session's own while `OrphanTrees.user` finds somebody who uses it.
   static func classify(
     users: [FolderUser], before: ProcessTable? = nil, table: ProcessTable, recorded: [Int: Int64], sessionId: String,
     startedSince since: Int64, sparing: Set<Int> = [], caller: Set<Int> = [],
@@ -122,7 +122,7 @@ struct SessionProcesses {
       }
     }
 
-    let orphans = rule.map {
+    var orphans = rule.map {
       OrphanTrees(
         uses: uses, before: before, table: table, startedSince: earliest, sparing: sparing, caller: caller, rule: $0,
         environment: environment, argv: argv)
@@ -136,10 +136,10 @@ struct SessionProcesses {
     for pid in Set(uses.keys).union(running).sorted() {
       guard let row = live(pid), orphans?.stoppable[pid] == nil else { continue }
       let refused = orphans?.refused[pid]
-      if let refused, refused.inUse {
-        reasons[pid] = refused.reason
-      } else if let reason = notRoot(pid, row) {
-        reasons[pid] = refused?.reason ?? reason
+      if let reason = notRoot(pid, row) {
+        reasons[pid] = refused ?? reason
+      } else if refused != nil, let user = orphans?.user(of: pid, environment: environment) {
+        reasons[pid] = user
       } else {
         roots.append(pid)
       }

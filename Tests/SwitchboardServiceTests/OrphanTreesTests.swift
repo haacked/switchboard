@@ -153,6 +153,64 @@ import Testing
 
   @Test func theSessionsOwnAppIsStopped() { expectStops(ownServer { $0.apps = [Self.server] }, [Self.server]) }
 
+  /// Why sbd lacks proof about a tree, on a process below the server or on the server's use of the folder.
+  private enum Doubt: CaseIterable {
+    case none, app, files, emptied, environment, sshMaster, older, openFile, startedDuringRead
+  }
+
+  /// What shows that somebody uses the tree.
+  private enum Usage: CaseIterable {
+    case none, clientTerminal, connectedTerminal, otherSession, spared
+  }
+
+  /// The server has the session's id, so the rules for the session's own processes claim it. A doubt alone doesn't
+  /// change that, and a user of the tree does whatever the doubt is.
+  @Test(arguments: Doubt.allCases, Usage.allCases)
+  private func theSessionsOwnTreeIsKeptOnlyWhileSomebodyUsesIt(doubt: Doubt, usage: Usage) {
+    let child = 102
+    let user = 103
+    var scene = ownServer { _ in }
+    scene.add(child, ppid: Self.server, ProcessLinks())
+    switch doubt {
+    case .none: break
+    case .app: scene.apps = [child]
+    case .files: scene.links[child] = nil
+    case .emptied: scene.environments[child] = .readable([])
+    case .environment: scene.environments[child] = .unreadable
+    case .sshMaster: scene.argv[child] = ["ssh: /tmp/s [mux]"]
+    case .older: scene.rows[1].startTime = Self.created * 1000 - 1
+    case .openFile: scene.users = [FolderUser(pid: Self.server, use: .openFile, path: "/w/a")]
+    case .startedDuringRead:
+      // The record of the pane's processes makes the server the session's own, although the earlier read lacks it.
+      scene.before = [scene.rows[1]]
+      scene.recorded = [Self.server: Self.after]
+    }
+    let reason: SessionProcesses.Reason
+    switch usage {
+    case .none:
+      let result = scene.classify()
+      #expect(result.own[Self.server] != nil)
+      #expect(!result.foreign.contains { $0.pid == Self.server })
+      return
+    case .clientTerminal:
+      scene.links[Self.server]?.opened = [Self.userTerminal]
+      reason = .terminal
+    case .connectedTerminal:
+      scene.links[Self.server]?.peers = [7]
+      scene.add(Self.other, ppid: 400, tty: Self.userTerminal, ProcessLinks(sockets: [7]))
+      reason = .connected
+    case .otherSession:
+      scene.add(user, ppid: Self.server, ProcessLinks())
+      scene.environments[user] = .readable(["SB_SESSION_ID=swb_other"])
+      reason = .otherSession("swb_other")
+    case .spared:
+      scene.add(user, ppid: Self.server, ProcessLinks())
+      scene.sparing = [user]
+      reason = .spared
+    }
+    expectKeeps(scene, reason)
+  }
+
   // MARK: Kept
 
   /// A windowed app that a shell in the folder left behind has no terminal and may have no socket.
