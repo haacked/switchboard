@@ -394,7 +394,8 @@ let usage = """
                                   session that runs it
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
                                   remove the session and stop the processes that it started. --worktree
-                                  also removes its worktree, and refuses uncommitted files, unpushed
+                                  also removes its worktree and stops every detached process left in it,
+                                  whoever started it. It refuses uncommitted files, unpushed
                                   commits, and a folder sbd didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
@@ -417,7 +418,8 @@ let usage = """
                                   and clear the delete. Refuses a session whose delete didn't fail,
                                   whose folder can't move back, or whose worktree git dropped
     cleanup <session>             remove the worktree and the local branch of a session whose PR merged,
-                                  and keep the session in Done. Refuses uncommitted files, commits
+                                  and keep the session in Done. It also stops every detached process left
+                                  in the worktree, whoever started it. Refuses uncommitted files, commits
                                   after the merge, a running turn, and a folder sbd didn't make.
     reclaim <session> [--dry-run] free disk space: delete the ignored files of a stopped session's worktree
                                   that a tool makes again, such as node_modules, and keep the checkout,
