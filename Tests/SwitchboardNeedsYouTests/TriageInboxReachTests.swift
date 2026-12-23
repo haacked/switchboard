@@ -77,7 +77,7 @@ struct BlockedWorkShape: CustomTestStringConvertible, Sendable {
       }
     // A failed login's own prompt would drop what the turn before it left.
     let block = blocked == .loginFailure && left != .nothing ? Array(blocked.events.dropFirst()) : blocked.events
-    return SwitchboardCoreTests.facts((sendCard ? [TriageConversations.earlySend] : []) + turn + block)
+    return SwitchboardTestSupport.facts((sendCard ? [TriageConversations.earlySend] : []) + turn + block)
   }
 }
 

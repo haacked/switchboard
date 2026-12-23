@@ -334,7 +334,7 @@ extension AutoContinueGuardTests.OpenPrompt {
       card.deferred = true
       f.cards = [card]
     case .sessionCard:
-      f.sessionSummary = Box(SwitchboardCoreTests.sessionCard)
+      f.sessionSummary = Box(SwitchboardTestSupport.sessionCard)
     case .permission:
       f.openPermission = ToolCall(tool: "Bash", summary: "`rm -rf build`", since: since)
     case .question:
