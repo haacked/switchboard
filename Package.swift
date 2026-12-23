@@ -3,8 +3,8 @@ import PackageDescription
 
 let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 
-// Each CI test build compiles only the test targets that its jobs run. bin/lib/ci-build sets the variable for the
-// build, and use_part_targets in bin/lib/swift-testing.sh sets it for a part of bin/test --shards.
+// Each CI test build compiles only the test targets that its jobs run. use_part_targets in bin/lib/swift-testing.sh
+// sets the variable for bin/lib/ci-build and for a part of bin/test --shards.
 let testTargets = Context.environment["SB_TEST_TARGETS"] ?? ""
 
 let package = Package(

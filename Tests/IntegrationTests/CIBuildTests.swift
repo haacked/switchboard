@@ -84,10 +84,10 @@ private final class CIBuildRig {
   ])
   func aWarningInSourcesOrTestsFailsTheBuildAndLeavesNoMark(_ line: String) throws {
     let rig = try CIBuildRig()
-    #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", ["4", "4"]).status == 0)
     try rig.build(prints: line)
 
-    let r = try rig.run("bin/lib/ci-build", ["units"])
+    let r = try rig.run("bin/lib/ci-build", ["4", "4"])
 
     #expect(r.status == 1, "\(r.stdout)\(r.stderr)")
     #expect(r.stdout.contains("::error::The build has warnings"), "\(r.stdout)")
@@ -98,7 +98,7 @@ private final class CIBuildRig {
     let rig = try CIBuildRig()
     try rig.build(prints: "/w/.build/checkouts/x/\(srcDir)/X.swift:1:2: warning: old")
 
-    let r = try rig.run("bin/lib/ci-build", ["units"])
+    let r = try rig.run("bin/lib/ci-build", ["4", "4"])
 
     #expect(r.status == 0, "\(r.stdout)\(r.stderr)")
     #expect(rig.isMarked)
@@ -106,10 +106,10 @@ private final class CIBuildRig {
 
   @Test func aFailedBuildFailsAndRemovesTheMarkOfAnEarlierBuild() throws {
     let rig = try CIBuildRig()
-    #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", ["4", "4"]).status == 0)
     try rig.build(prints: "error: no", status: 1)
 
-    #expect(try rig.run("bin/lib/ci-build", ["units"]).status != 0)
+    #expect(try rig.run("bin/lib/ci-build", ["4", "4"]).status != 0)
     #expect(!rig.isMarked)
   }
 
@@ -117,34 +117,39 @@ private final class CIBuildRig {
     let rig = try CIBuildRig()
     try rig.write(CIBuildRig.source, "let a = 2\n")
 
-    #expect(try rig.run("bin/lib/ci-build", ["units"]).status != 0)
+    #expect(try rig.run("bin/lib/ci-build", ["4", "4"]).status != 0)
     #expect(!rig.isMarked)
   }
 
-  @Test(arguments: [("integration", "integration"), ("units", "units"), ("all", "")])
-  func aBuildHoldsTheTestTargetsItWasAskedFor(_ targets: String, _ variable: String) throws {
+  @Test(arguments: [("1", "4", "integration"), ("3", "4", "integration"), ("4", "4", "units"), ("1", "1", "")])
+  func aBuildHoldsTheTestTargetsOfItsPart(_ part: String, _ parts: String, _ variable: String) throws {
     let rig = try CIBuildRig()
 
-    #expect(try rig.run("bin/lib/ci-build", [targets]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", [part, parts]).status == 0)
 
     #expect(try rig.builtTargets() == variable)
   }
 
-  @Test(arguments: [[], [""], ["every"], ["1/4"]])
-  func unknownTargetsExitTwo(_ args: [String]) throws {
+  @Test(arguments: [[], ["1"], ["", "4"], ["1/4"], ["x", "4"], ["0", "4"], ["5", "4"], ["1", "4", "4"]])
+  func anInvalidPartExitsTwo(_ args: [String]) throws {
     let rig = try CIBuildRig()
 
     #expect(try rig.run("bin/lib/ci-build", args).status == 2)
   }
 
-  /// The Test workflow gives each part the build named here.
-  @Test(arguments: [("1/1", "all"), ("1/2", "integration"), ("2/2", "units"), ("3/4", "integration"), ("4/4", "units")])
+  /// The Test workflow gives part 1's build to every part before the last, and the last part its own build.
+  @Test(arguments: [("1/1", "1 1"), ("1/2", "1 2"), ("2/2", "2 2"), ("3/4", "1 4"), ("4/4", "4 4")])
   func eachPartAcceptsOnlyTheBuildThatTheWorkflowGivesIt(_ part: String, _ given: String) throws {
     let rig = try CIBuildRig()
-    for targets in ["integration", "units", "all"] {
-      #expect(try rig.run("bin/lib/ci-build", [targets]).status == 0)
+    func build(_ arguments: String) throws -> String {
+      #expect(try rig.run("bin/lib/ci-build", arguments.split(separator: " ").map(String.init)).status == 0)
+      return try rig.builtTargets()
+    }
+    let accepted = try build(given)
+    for other in ["1 4", "4 4", "1 1"] {
+      let targets = try build(other)
       let r = try rig.run("bin/test", ["--shards", "2", "--prebuilt", "--part", part])
-      #expect(r.stderr.contains("--prebuilt needs a build of") == (targets != given), "\(targets): \(r.stderr)")
+      #expect(r.stderr.contains("--prebuilt needs a build of") == (targets != accepted), "\(other): \(r.stderr)")
     }
   }
 
@@ -156,19 +161,24 @@ private final class CIBuildRig {
     let refusal = "--prebuilt needs a build of"
     #expect(try rig.run("bin/test", shards + ["1/4"]).stderr.contains(refusal))
 
-    #expect(try rig.run("bin/lib/ci-build", ["integration"]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", ["1", "4"]).status == 0)
     #expect(try !rig.run("bin/test", shards + ["3/4"]).stderr.contains(refusal))
     #expect(try rig.calls().filter { $0.hasPrefix("build ") }.count == 1, "only ci-build compiles")
     #expect(try rig.calls().last?.hasPrefix("test list --skip-build") == true)
+    // The fake swift's test list is invalid, so bin/test also fails for an accepted build. Only the calls tell a
+    // refusal from a run that continued.
+    let accepted = try rig.calls()
     let units = try rig.run("bin/test", shards + ["4/4"])
     #expect(units.status != 0)
     #expect(units.stderr.contains(refusal), "\(units.stderr)")
+    #expect(try rig.calls() == accepted, "a refused build runs nothing")
 
     try rig.write(CIBuildRig.source, "let a = 2\n")
     try rig.commit()
     let moved = try rig.run("bin/test", shards + ["1/4"])
     #expect(moved.status != 0)
     #expect(moved.stderr.contains(refusal), "\(moved.stderr)")
+    #expect(try rig.calls() == accepted, "a refused build runs nothing")
   }
 
   /// The tests run executables and follow the `debug` link, so the archive keeps file modes and links. A file that

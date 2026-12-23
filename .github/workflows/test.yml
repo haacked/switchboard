@@ -129,7 +129,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift --version
       - name: Build without warnings in Sources and Tests
-        run: bin/lib/ci-build integration
+        # Every part before the last runs the same targets as part 1.
+        run: bin/lib/ci-build 1 "$SB_CI_PARTS"
       - name: Pack what the tests run
         run: bin/lib/ci-archive pack "$RUNNER_TEMP/build.tar.zst"
       - uses: actions/upload-artifact@v4
@@ -190,10 +191,8 @@ jobs:
       - run: brew install tmux
       - run: sysctl -n hw.ncpu hw.memsize && uptime
       - run: swift --version
-      # A single part runs IntegrationTests too (use_part_targets in
-      # bin/lib/swift-testing.sh).
       - name: Build without warnings in Sources and Tests
-        run: bin/lib/ci-build "${{ env.SB_CI_PARTS == '1' && 'all' || 'units' }}"
+        run: bin/lib/ci-build "${{ needs.changes.outputs.units }}" "$SB_CI_PARTS"
       - run: bin/test --shards 4 --part "${{ needs.changes.outputs.units }}/$SB_CI_PARTS" --prebuilt
       # macOS writes a crash report for each process that crashes, such as a
       # test process that dies of SIGBUS. The job log shows no backtrace of the

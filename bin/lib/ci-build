@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Builds the integration tests, the unit tests, or both in CI, and fails on a
-# warning in Sources or Tests.
+# Builds the test targets that bin/test --shards N --part <part>/<parts> runs
+# (use_part_targets in bin/lib/swift-testing.sh), and fails on a warning in
+# Sources or Tests. CI runs it.
 #
-#   bin/lib/ci-build integration|units|all
-#
-# The argument is the SB_TEST_TARGETS value that Package.swift reads, or all
-# for no value.
+#   bin/lib/ci-build <part> <parts>
 #
 # It records what it built (mark_build in bin/lib/swift-testing.sh) for
 # bin/test --prebuilt.
@@ -15,12 +13,12 @@
 # "macro expansion". It skips dependency checkouts, which sit under .build.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-case ${1:-} in
-integration | units) export SB_TEST_TARGETS=$1 ;;
-all) unset SB_TEST_TARGETS ;;
-*) echo "usage: bin/lib/ci-build integration|units|all" >&2; exit 2 ;;
-esac
+if [ $# -ne 2 ] || ! [[ "$1 $2" =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || [ "$1" -gt "$2" ]; then
+  echo "usage: bin/lib/ci-build <part> <parts>, with 1 <= part <= parts" >&2
+  exit 2
+fi
 source bin/lib/swift-testing.sh
+use_part_targets "$1" "$2"
 rm -f "$build_mark"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
