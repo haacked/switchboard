@@ -291,13 +291,22 @@ private let writes: [(op: String, args: [String: JSON])] = [
     ["--allowedTools", "Bash"],
     ["--model", "opus"], [],
   ])
-  func anItemsSessionLaunchesWithoutClaudeArgs(_ claudeArgs: [String]) throws {
+  func onlyASessionInManualModeLaunchesWithoutClaudeArgs(_ claudeArgs: [String]) throws {
     try withItems(config: ["claudeArgs": .array(claudeArgs.map(JSON.string))]) { service, _ in
       service.queue.sync {
         let saved = LaunchSettings(env: [:], claudeArgs: claudeArgs)
         for settings in [nil, saved] {
-          #expect(service.launchClaudeArgs(worker("w1", item: "SEC-12"), settings).isEmpty)
-          #expect(service.launchClaudeArgs(worker("w2"), settings) == claudeArgs)
+          // The user can switch a session to auto mode after it started in manual mode.
+          for autoMode in [false, true] {
+            var manual = worker("w1")
+            (manual.manualMode, manual.autoMode) = (true, autoMode)
+            #expect(service.launchClaudeArgs(manual, settings).isEmpty, "autoMode \(autoMode)")
+          }
+          for manualMode in [nil, false] as [Bool?] {
+            var other = worker("w2")
+            other.manualMode = manualMode
+            #expect(service.launchClaudeArgs(other, settings) == claudeArgs)
+          }
         }
       }
     }
