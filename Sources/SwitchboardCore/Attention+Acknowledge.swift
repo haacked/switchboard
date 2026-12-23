@@ -115,8 +115,9 @@ extension SessionFacts {
   mutating func applyAcknowledgment(_ event: Event, promptsBefore before: OpenPrompts?) {
     switch event.kind {
     case "ack":
-      acknowledgment = try? JSONCoding.convert(event.data, to: Acknowledgment.self)
-      acknowledgment?.at = event.t
+      var ack = try? JSONCoding.convert(event.data, to: Acknowledgment.self)
+      ack?.at = event.t
+      acknowledgment = ack.map(Box.init)
       ackBeforeLast = lastAcknowledged
       lastAcknowledged = event.t
     case "unack":
@@ -147,7 +148,7 @@ extension Attention {
   static func acknowledged(
     _ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64, kind: SessionKind
   ) -> Verdict {
-    guard AttentionState.inbox.contains(verdict.state), !verdict.loginFailed, let ack = facts.acknowledgment,
+    guard AttentionState.inbox.contains(verdict.state), !verdict.loginFailed, let ack = facts.acknowledgment?.value,
       ack.stands(for: verdict, facts, kind: kind)
     else { return verdict }
     let at = ack.at ?? now

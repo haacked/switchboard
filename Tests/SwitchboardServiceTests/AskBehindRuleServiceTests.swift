@@ -157,9 +157,7 @@ extension Service {
     try withService { service, _ in
       try service.addDecisionsBehind(rule)
       try service.send(rule.dismissal)
-      service.queue.sync {
-        service.entries["s1"]!.facts.acknowledgment!.at = nowMs() - RecheckSettings().acknowledgedMs
-      }
+      try service.setAckTime("s1", nowMs() - RecheckSettings().acknowledgedMs)
 
       service.expectAnotherItem(rule.dismissal)
 
@@ -451,9 +449,7 @@ extension Service {
     try withService { service, _ in
       try service.addDecisionsBehind(rule)
       try service.send(rule.dismissal)
-      service.queue.sync {
-        service.entries["s1"]!.facts.acknowledgment!.at = nowMs() - RecheckSettings().acknowledgedMs
-      }
+      try service.setAckTime("s1", nowMs() - RecheckSettings().acknowledgedMs)
       let ref = try service.shownItem("s1").ref
 
       try service.send(rule.dismissal(of: ref))
@@ -497,9 +493,7 @@ extension Service {
     try withService { service, _ in
       try service.addRule(rule, decisions: false)
       try service.send(rule.dismissal)
-      service.queue.sync {
-        service.entries["s1"]!.facts.acknowledgment!.at = nowMs() - RecheckSettings().acknowledgedMs
-      }
+      try service.setAckTime("s1", nowMs() - RecheckSettings().acknowledgedMs)
       try #require(service.queue.sync { service.summary("s1") }.state == rule.state)
 
       try service.send(rule.dismissal)

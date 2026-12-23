@@ -239,8 +239,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var merge: MergeAttempt?
   /// The last review request that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var reviewRequest: Box<ReviewRequestAttempt>?
-  /// The Inbox item that the user acknowledged during this turn.
-  public var acknowledgment: Acknowledgment?
+  /// The Inbox item that the user acknowledged during this turn. The box keeps `SessionFacts` small enough for the
+  /// server threads' stacks.
+  public var acknowledgment: Box<Acknowledgment>?
   /// When sbd recorded the last `ack`. Unlike `acknowledgment`, it outlasts the turn.
   public var lastAcknowledged: Int64?
   /// The `lastAcknowledged` before the last `ack`, which an `unack` puts back. It holds only one earlier time.
