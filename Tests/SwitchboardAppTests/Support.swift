@@ -24,6 +24,45 @@ struct Refusal: Error, CustomStringConvertible {
   var description: String
 }
 
+/// A stand-in for a cancellable call to sbd. It records each call's request and token. A held call waits for a release
+/// before it answers, and it ignores a cancel, as a call whose cancel lost the race does.
+final class CallStub<Request: Sendable>: Sendable {
+  private let calls = OSAllocatedUnfairLock<[(request: Request, token: CallCancel)]>(initialState: [])
+  private let finished = Counter()
+  private let release = DispatchSemaphore(value: 0)
+  private let holding: @Sendable (Int) -> Bool
+  private let answering: @Sendable (Request) throws -> JSON
+
+  /// `holding` gets the call's number, from 1, and says whether that call waits for a release.
+  init(holding: @escaping @Sendable (Int) -> Bool, answering: @escaping @Sendable (Request) throws -> JSON) {
+    self.holding = holding
+    self.answering = answering
+  }
+
+  var requests: [Request] { calls.withLock { $0.map(\.request) } }
+  var tokens: [CallCancel] { calls.withLock { $0.map(\.token) } }
+  /// How many calls have returned or thrown.
+  var returned: Int { finished.value }
+
+  /// Lets one held call answer.
+  func releaseOne() { release.signal() }
+
+  /// Lets every held call answer, so no queue thread stays blocked after a test.
+  func releaseAll() { for _ in 0..<8 { release.signal() } }
+
+  var call: @Sendable (Request, CallCancel) throws -> JSON {
+    { [self] request, token in
+      let number = calls.withLock { calls in
+        calls.append((request, token))
+        return calls.count
+      }
+      defer { finished.increment() }
+      if holding(number) { release.wait() }
+      return try answering(request)
+    }
+  }
+}
+
 /// Waits for the main-actor work that `perform` queues after the request ends.
 @MainActor func settle(_ done: () -> Bool) async {
   for _ in 0..<300 where !done() { try? await Task.sleep(nanoseconds: 10_000_000) }
@@ -564,5 +603,7 @@ extension TabDescriptor {
 extension AppShortcut {
   var title: String { title(in: TabDescriptor.builtIn) }
   var menuTitles: [String] { menuTitles(in: TabDescriptor.builtIn) }
-  static func entry(menuTitle: String) -> AppShortcut? { entry(menuTitle: menuTitle, in: TabDescriptor.builtIn) }
+  static func entry(menuTitle: String, in tabs: [TabDescriptor] = TabDescriptor.builtIn) -> AppShortcut? {
+    entries(menuTitle: menuTitle, in: tabs).first
+  }
 }

@@ -47,7 +47,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   // Sessions
   case newSession, newSessionInGroup, newConversation, importSessions, openOperator, openManager
   case openFollowThroughTranscript
-  case stopClaude, resumeClaude, markDone, acknowledge, deleteSelection
+  case stopClaude, resumeClaude, markDone, acknowledge, explainReply, deleteSelection
   case startIssueSession, startFollowup, reloadImport
   // Inbox decisions
   case primaryAction, decisionNext, decisionPrevious, decisionReview, decisionOther, decisionSkip, decisionAsk
@@ -73,7 +73,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
       .searchResultMove, .searchResultOpen, .searchClose,
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection,
       .startIssueSession, .startFollowup, .reloadImport,
       .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk,
       .decisionPick,
@@ -106,7 +106,8 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
       .navigation
     case .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection, .startIssueSession,
+      .startFollowup,
       .reloadImport:
       .sessions
     case .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip,
@@ -162,8 +163,9 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .resumeClaude: "Resume Claude"
     case .markDone: "Mark done or not done"
     case .acknowledge: "Acknowledge"
+    case .explainReply: "Explain the session's last reply"
     case .deleteSelection: "Delete the selected sessions"
-    case .startIssueSession: "Start a session on the issue"
+    case .startIssueSession: "Start a session on the issue or work item"
     case .startFollowup: "Start the follow-up"
     case .reloadImport: "Reload sessions to import"
     case .primaryAction: "Choose the highlighted answer, go to the next decision, or submit"
@@ -222,6 +224,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .resumeClaude: ["Resume Claude"]
     case .markDone: ["Mark Done", "Mark Not Done"]
     case .acknowledge: ["Acknowledge", "Undo Acknowledge"]
+    case .explainReply: ["Explain Last Reply…"]
     case .newGroup: ["New Project"]
     case .focusTerminal: ["Move Focus to Terminal"]
     default: []
@@ -269,6 +272,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .resumeClaude: [Self.command("r", .shift)]
     case .markDone: [Self.command("d", .shift)]
     case .acknowledge: [Self.command("a", .shift)]
+    case .explainReply: [Self.command("e", .shift)]
     case .deleteSelection: [KeyboardShortcut(.delete, modifiers: .command)]
     case .startIssueSession, .startFollowup: [KeyboardShortcut(.return, modifiers: .command)]
     case .sendMessage: [KeyboardShortcut(.return, modifiers: .command), KeyboardShortcut(.return, modifiers: [])]
@@ -369,16 +373,19 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     Press("/", [.command, .shift]),
   ]
 
-  /// The entry that names a menu item titled `title` while the view picker offers `tabs`: an exact title first, then
-  /// the longest title that ends in "…" and starts the item's title, so "New Session in Work…" finds the project item
-  /// and "New Session…" finds New Session. A tab's entry matches only its exact title.
-  static func entry(menuTitle title: String, in tabs: [TabDescriptor]) -> AppShortcut? {
+  /// The entries that name a menu item titled `title` while the view picker offers `tabs`: the ones with that exact
+  /// title, else the one with the longest title that ends in "…" and starts the item's title, so "New Session in
+  /// Work…" finds the project item and "New Session…" finds New Session. A tab's entry matches only its exact title.
+  /// A work item source picks its tab's title, so several entries can have one title.
+  static func entries(menuTitle title: String, in tabs: [TabDescriptor]) -> [AppShortcut] {
     let entries = allCases.filter { $0.isOffered(in: tabs) }
-    if let exact = entries.first(where: { $0.menuTitles(in: tabs).contains(title) }) { return exact }
-    return entries.filter { $0.tab(in: tabs) == nil }
+    let exact = entries.filter { $0.menuTitles(in: tabs).contains(title) }
+    guard exact.isEmpty else { return exact }
+    let longest = entries.filter { $0.tab(in: tabs) == nil }
       .flatMap { entry in entry.menuTitles(in: tabs).map { (entry, $0) } }
       .filter { $0.1.hasSuffix("…") && title.hasPrefix(String($0.1.dropLast())) }
       .max { $0.1.count < $1.1.count }?.0
+    return longest.map { [$0] } ?? []
   }
 
   static func glyphs(_ shortcut: KeyboardShortcut) -> String {

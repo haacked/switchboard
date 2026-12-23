@@ -18,7 +18,7 @@ func waitUntil(seconds: Double, _ done: () -> Bool) -> Bool {
 }
 
 /// A new folder under /tmp, because a Unix socket path can't exceed 103 bytes. The caller
-/// removes it.
+/// removes it. A test that starts a real tmux server uses `TestHome.make` instead.
 func makeShortTempFolder() throws -> String {
   var template = Array("/tmp/sbt.XXXXXX".utf8CString)
   guard let folder = mkdtemp(&template) else { throw APIError("mkdtemp failed") }
@@ -33,10 +33,24 @@ func copySleep(to path: String) throws {
   try #require(signed.status == 0, "codesign failed: \(signed.stderr)")
 }
 
+/// Writes `config` to the home's config.json and returns a `Service` that reads it. Without a `tmux` or `claude` in
+/// `config`, a request that starts a session runs a program that does nothing in its place. The removal of a home
+/// stops no tmux server, so a real one would outlive the test.
+func makeService(
+  home: Home, config: [String: JSON] = [:], sbPath: String = "/usr/bin/true",
+  boxTools: (Config) -> BoxTools = { _ in .refusing }
+) throws -> Service {
+  let standIns: [String: JSON] = ["claude": "/usr/bin/false", "tmux": "/usr/bin/true"]
+  try JSON.object(standIns.merging(config) { $1 }).text
+    .write(toFile: home.config, atomically: true, encoding: .utf8)
+  return try Service(home: home, sbPath: sbPath, boxTools: boxTools)
+}
+
+/// A `Service` in a temporary home.
 func withService(_ body: (Service, Home) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  try body(try Service(home: home, sbPath: "/usr/bin/true"), home)
+  try body(try makeService(home: home), home)
 }
 
 func makeSession(_ id: String, name: String) -> Session {

@@ -1,16 +1,13 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 /// A new folder from the mkdtemp `template` that holds a copy of sbd and a link to sb. The copy of sbd is a real
 /// file, because sbd resolves symlinks when it looks for its own folder. Fixtures/reap removes the folder after this
-/// test process exits. It knows the folder by its name, so a new template needs a pattern there.
+/// test process exits.
 private func sbdFolder(_ template: String) throws -> String {
-  _ = Instance.watcher
-  var template = Array(template.utf8CString)
-  guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
-  let folder = String(cString: dir)
-  try setOwner(getpid(), of: folder)
+  let folder = try TestHome.makeFolder(template)
   try FileManager.default.copyItem(atPath: "\(Instance.bin)/sbd", toPath: "\(folder)/sbd")
   try FileManager.default.createSymbolicLink(atPath: "\(folder)/sb", withDestinationPath: "\(Instance.bin)/sb")
   return folder

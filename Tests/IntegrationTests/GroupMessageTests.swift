@@ -172,6 +172,7 @@ import Testing
     #expect(try s.sbd.cards().isEmpty)
     #expect(try sent(s.sbd, s.a.id) == ["Rebase on main."])
     #expect(try sent(s.sbd, s.b.id) == ["Rebase on main."])
+    #expect(try s.sbd.events(s.a.id, kind: "sent").last?.data[MessageAuthor.userWroteKey] == true)
   }
 
   /// A command typed in a session's shell pane has SB_SESSION_ID but not CLAUDECODE.
@@ -276,6 +277,7 @@ import Testing
     #expect(deliveries.allSatisfy { $0.delivery != nil && $0.error == nil })
     #expect(try sent(s.sbd, s.a.id) == ["Rebase on main."])
     #expect(try sent(s.sbd, s.b.id) == ["Rebase on main."])
+    #expect(try s.sbd.events(s.a.id, kind: "sent").last?.data[MessageAuthor.userWroteKey] == nil)
   }
 
   /// The activity log counts only messages that the user wrote, so a message that Claude wrote stays out of it.

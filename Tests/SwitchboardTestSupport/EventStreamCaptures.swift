@@ -3,14 +3,13 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// Real GitHub Event Streams output that Fixtures/event-streams holds unchanged. Its README.md says what each file
-/// recorded.
-enum EventStreamCaptures {
-  static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .appendingPathComponent("Fixtures/event-streams")
+/// Real GitHub Event Streams output that SwitchboardCoreTests/Fixtures/event-streams holds unchanged. Its
+/// README.md says what each file recorded.
+public enum EventStreamCaptures {
+  public static let folder = coreFixtures.appendingPathComponent("event-streams")
 
   /// The SSE body of a capture. `curl -i` writes the HTTP headers before the body. sbd reads only the body.
-  static func body(_ file: String) throws -> Data {
+  public static func body(_ file: String) throws -> Data {
     let data = try Data(contentsOf: folder.appendingPathComponent(file))
     guard data.starts(with: Data("HTTP/".utf8)) else { return data }
     let end = try #require(
@@ -19,25 +18,25 @@ enum EventStreamCaptures {
   }
 
   /// The events that one chunk of a capture's body gives.
-  static func events(_ file: String) throws -> [SSEEvent] {
+  public static func events(_ file: String) throws -> [SSEEvent] {
     var parser = SSEParser()
     return parser.feed(try body(file))
   }
 
   /// The events of a capture that carry a CloudEvent, without the end of the stream.
-  static func cloudEvents(_ file: String) throws -> [SSEEvent] {
+  public static func cloudEvents(_ file: String) throws -> [SSEEvent] {
     try events(file).filter { $0.event != GitHubEventStream.endEvent }
   }
 
   /// The value of each data line of a capture's body. Every block that GitHub sent has one data line. The body ends
   /// its lines with LF.
-  static func dataLines(_ file: String) throws -> [String] {
+  public static func dataLines(_ file: String) throws -> [String] {
     String(decoding: try body(file), as: UTF8.self).split(separator: "\n")
       .filter { $0.hasPrefix("data: ") }.map { String($0.dropFirst(6)) }
   }
 
   /// The CloudEvents that `gh event listen` printed, one per line.
-  static func listenLines() throws -> [String] {
+  public static func listenLines() throws -> [String] {
     String(decoding: try Data(contentsOf: folder.appendingPathComponent("listen-posthog.jsonl")), as: UTF8.self).split(
       separator: "\n"
     ).map(String.init)
@@ -45,13 +44,13 @@ enum EventStreamCaptures {
 
   /// A CloudEvent as the decoder should read it. `at` is its time in ms. The decoder cuts the nanoseconds and does not
   /// round them.
-  struct Signal: Sendable {
-    var id: String
-    var kind: PRSignal.Kind
-    var at: Int64
-    var failed = false
+  public struct Signal: Sendable {
+    public var id: String
+    public var kind: PRSignal.Kind
+    public var at: Int64
+    public var failed = false
 
-    var type: String {
+    public var type: String {
       switch kind {
       case .checks: "com.github.pull_request.check_suite.status.changed.v1"
       case .review: "com.github.pull_request.review.submitted.v1"
@@ -62,24 +61,24 @@ enum EventStreamCaptures {
       }
     }
 
-    func signal(_ pr: PRRef) -> PRSignal {
+    public func signal(_ pr: PRRef) -> PRSignal {
       PRSignal(provider: GitHubEventStream.provider, id: id, target: .pr(pr), kind: kind, at: at, failed: failed)
     }
   }
 
-  struct Stream: Sendable, CustomTestStringConvertible {
-    var file: String
-    var pr: PRRef
+  public struct Stream: Sendable, CustomTestStringConvertible {
+    public var file: String
+    public var pr: PRRef
     /// The events that carry a CloudEvent, in the order of the file. That order is not always the order of their
     /// times.
-    var signals: [Signal]
+    public var signals: [Signal]
     /// Whether the stream ends with the github.stream.end that a DELETE of the subscription sends.
-    var endsDeleted = false
+    public var endsDeleted = false
 
-    var testDescription: String { file }
+    public var testDescription: String { file }
 
     /// The events of the body: each CloudEvent with its id and type on the SSE id and event lines, then the end.
-    func sseEvents() throws -> [SSEEvent] {
+    public func sseEvents() throws -> [SSEEvent] {
       let data = try dataLines(file)
       var events = zip(signals, data).map { SSEEvent(id: $0.id, event: $0.type, data: $1) }
       if endsDeleted, let end = data.last { events.append(SSEEvent(event: GitHubEventStream.endEvent, data: end)) }
@@ -88,7 +87,7 @@ enum EventStreamCaptures {
   }
 
   /// The lines of listen-posthog.jsonl. The stream in sse-posthog.raw sent the last four.
-  static let listen = [
+  public static let listen = [
     Signal(id: "eda99af6-1b29-5b9f-bd76-8c18b74e3ad1", kind: .checks, at: 1_795_560_739_563),
     Signal(id: "22e4d788-bb21-5fb5-b3b5-0b1c8577125d", kind: .checks, at: 1_795_560_837_049),
     Signal(id: "686135e8-fa2c-4cc8-b6c4-9d65942a0ae2", kind: .review, at: 1_795_560_956_151),
@@ -102,7 +101,7 @@ enum EventStreamCaptures {
     Signal(id: "62fb0ed0-800b-5ee1-b92a-03f897fa6569", kind: .checks, at: 1_795_561_528_648),
   ]
 
-  static let streams = [
+  public static let streams = [
     Stream(file: "sse-520.raw", pr: PRRef(repo: "haacked/switchboard", number: 520), signals: []),
     Stream(
       file: "sse-posthog.raw", pr: PRRef(repo: "PostHog/posthog", number: 141619), signals: Array(listen.suffix(4))),

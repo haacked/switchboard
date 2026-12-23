@@ -158,7 +158,7 @@ extension Service {
     case .merge:
       return Request(op: "merge", args: ["session": session])
     case .dismiss:
-      return Request(op: "merge", args: ["session": session, "dismiss": true])
+      return Request(op: "merge", args: ["session": session, "dismiss": true, "ref": .string(item.ref)])
     case .requestReview:
       let reviewers = ReviewRequests.reviewers(in: args["text"]?.string ?? "")
       guard !reviewers.isEmpty else {
@@ -252,12 +252,21 @@ extension Service {
       let facts = entries[id]!.facts
       return (id, transcriptFinder(id), facts.lastReply, facts.turnRunning)
     }
-    let text = findTranscript()?.tail().lastReply
-    guard let reply = text ?? hooked else { throw APIError("\(id) has no reply yet") }
+    let last = try Self.lastReply(of: id, findTranscript(), hooked: hooked)
     return [
-      "session": .string(id), "reply": .string(reply), "source": .string(text == nil ? "hook" : "transcript"),
-      "turnRunning": .bool(turnRunning),
+      "session": .string(id), "reply": .string(last.text),
+      "source": .string(last.fromTranscript ? "transcript" : "hook"), "turnRunning": .bool(turnRunning),
     ]
+  }
+
+  /// The last reply in the conversation of session `id`, else `hooked`, the one that its Stop hook reported. It reads
+  /// the transcript, so it runs off the state queue.
+  static func lastReply(
+    of id: String, _ conversation: (any Conversation)?, hooked: String?
+  ) throws -> (text: String, fromTranscript: Bool) {
+    if let text = conversation?.tail().lastReply { return (text, true) }
+    guard let hooked else { throw APIError("\(id) has no reply yet") }
+    return (hooked, false)
   }
 
   /// The `item-context` request: the transcript steps that lead up to the

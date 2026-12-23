@@ -34,6 +34,8 @@ public struct Home: Sendable {
   public var drops: String { "\(path)/drops" }
   /// Holds `on` while `sb autocontinue on` is in force.
   public var autoContinue: String { "\(path)/auto-continue" }
+  /// A folder for each installed extension, with its manifest and the cache of its items.
+  public var extensions: String { "\(path)/extensions" }
   /// sbd's cache of open issues from the configured sources.
   public var issues: String { "\(path)/issues.json" }
   /// The labels that the skill classifier gave the skills a Manager can load, by cache key.
@@ -62,6 +64,9 @@ public struct Home: Sendable {
   /// Where the removal job moves a worktree's folder before it deletes it in
   /// the background. Each folder is named after its session's id.
   public var trash: String { "\(path)/trash" }
+  /// Where a running explanation keeps its text copy of a transcript. sbd empties it at start, because a crash can
+  /// leave a copy behind.
+  public var explain: String { "\(path)/explain" }
   /// Where sbd keeps copies of the images sent to a session. Removing the
   /// session removes its session folder, and these with it.
   public func attachmentsFolder(_ id: String) -> String { "\(sessionFolder(id))/attachments" }
@@ -225,6 +230,7 @@ public struct Config: Codable, Equatable, Sendable {
   public var slack = SlackSettings()
   public var planUpdates = PlanUpdateSettings()
   public var quickAsk = QuickAskSettings()
+  public var explain = ExplainSettings()
   public var `operator` = OperatorSettings()
   public var managerSkills = ManagerSkillSettings()
   public var sessionNames = SessionNameSettings()
@@ -256,7 +262,7 @@ public struct Config: Codable, Equatable, Sendable {
     case claudeConfigDirs, codexHomes, github, gitlab, depot, argocd, trunk, snapshotEvery, triage, autoContinue, usage,
       docket,
       slack, planUpdates,
-      quickAsk, managerSkills, sessionNames, reclaim
+      quickAsk, explain, managerSkills, sessionNames, reclaim
     case manager, operatorChat
     case issues, `operator`, selfDriving, extensions, profile
     case recheck = "recheckSeconds"
@@ -378,6 +384,7 @@ public struct Config: Codable, Equatable, Sendable {
     slack = try c.decodeIfPresent(SlackSettings.self, forKey: .slack) ?? d.slack
     planUpdates = try c.decodeIfPresent(PlanUpdateSettings.self, forKey: .planUpdates) ?? d.planUpdates
     quickAsk = try c.decodeIfPresent(QuickAskSettings.self, forKey: .quickAsk) ?? d.quickAsk
+    explain = try c.decodeIfPresent(ExplainSettings.self, forKey: .explain) ?? d.explain
     managerSkills = try c.decodeIfPresent(ManagerSkillSettings.self, forKey: .managerSkills) ?? d.managerSkills
     sessionNames = try c.decodeIfPresent(SessionNameSettings.self, forKey: .sessionNames) ?? d.sessionNames
     reclaim = try c.decodeIfPresent(ReclaimSettings.self, forKey: .reclaim) ?? d.reclaim

@@ -93,6 +93,10 @@ struct ContentView: View {
     Binding(get: { model.quickAsk != nil }, set: { if !$0 { model.closeQuickAsk() } })
   }
 
+  private var isShowingExplain: Binding<Bool> {
+    Binding(get: { model.explain != nil }, set: { if !$0 { model.closeExplain() } })
+  }
+
   var body: some View {
     let column = model.detailColumn
     let deleteConfirmation = model.confirmingDelete.map(DeleteConfirmation.init)
@@ -121,7 +125,7 @@ struct ContentView: View {
         case .main(.issues): IssuesView()
         case .main(.loops): LoopsView()
         case .main(.selfDriving): SelfDrivingView()
-        case .main(.source): EmptyView()
+        case .main(.source(let id)): WorkItemsView(sourceID: id).id(id)
         }
       }
       // The delete dialog is on the split view. Two dialogs on one view can hide each other.
@@ -176,6 +180,9 @@ struct ContentView: View {
     }
     .sheet(isPresented: isShowingQuickAsk) {
       QuickAskView().environmentObject(model)
+    }
+    .sheet(isPresented: isShowingExplain) {
+      ExplainView().environmentObject(model)
     }
     .sheet(isPresented: isShowingDoneRemoval) {
       DoneRemovalSheet().environmentObject(model).inlineLinks(model)

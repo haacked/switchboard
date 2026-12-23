@@ -27,6 +27,26 @@ extension Instance {
   /// The Codex account's folder, which is the CODEX_HOME of its sessions.
   var codexHome: String { account(".codex-work") }
 
+  /// A project that runs its sessions under the Codex account.
+  func codexProject() throws -> GroupSummary {
+    let group = try decode(GroupSummary.self, sb("group", "add", "--json", "Flags"))
+    try sb("group", "account", "Flags", Instance.codexName)
+    return group
+  }
+
+  /// Waits until `r`'s error or an event of the session after `seen` contains `text`, and returns what they say.
+  @discardableResult
+  func waitForRefusal(_ r: CommandResult, of id: String, after seen: Int64, containing text: String) throws -> String {
+    try waitFor(
+      "the refusal", timeout: 15,
+      fetch: { () -> String? in
+        advanceClockQuietly()
+        let said = r.stderr + (try events(id, after: seen).map(\.data.text).joined(separator: "\n"))
+        return said.contains(text) ? said : nil
+      }
+    ) { _ in true }
+  }
+
   /// Makes the codex stub behave as `$CODEX_HOME/stub-<name>` says, such as `nohooks` or `no-rollout`.
   func setCodexStub(_ name: String) {
     FileManager.default.createFile(atPath: "\(codexHome)/stub-\(name)", contents: nil)

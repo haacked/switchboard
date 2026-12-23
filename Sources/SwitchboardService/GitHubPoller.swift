@@ -1287,5 +1287,6 @@ extension Service {
     usageReader?.start()
     selfDriving?.start()
     selfDrivingClaims?.start()
+    startTokenReads()
   }
 }

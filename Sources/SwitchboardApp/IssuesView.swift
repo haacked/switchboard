@@ -132,43 +132,31 @@ private struct IssueListHeader: View {
 /// with the last preset.
 private struct IssueRows: View {
   @EnvironmentObject var model: BoardModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @FocusState private var focused: Bool
   let sections: [IssueSection]
 
   var body: some View {
     let current = model.currentIssue?.id
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 2) {
-          ForEach(sections) { section in
-            let collapsed = model.collapsedIssueSections.contains(section.id)
-            if section.id == IssueSection.backlogID { Divider().padding(.top, 6) }
-            if let hidden = section.hiddenCount {
-              header("Backlog hidden", count: hidden, collapsed: true) { model.showBacklog() }
-                .help("Show the issues with a backlog label")
-            } else {
-              header(section.title, count: section.issues.count, collapsed: collapsed) {
-                model.toggleIssueSection(section.id)
-              }
-            }
-            if !collapsed {
-              ForEach(section.issues) { row in
-                IssueRow(row: row, current: row.id == current).id(row.id)
-                  .simultaneousGesture(TapGesture().onEnded { focused = true })
-              }
-            }
+    ListRows(list: .issues, jumps: model.issueJumps, current: { model.currentIssue?.id }) {
+      model.moveIssue(by: $0, wrap: $1)
+    } open: {
+      if let row = model.currentIssue { model.startIssue(row) }
+    } content: { focus in
+      ForEach(sections) { section in
+        let collapsed = model.collapsedIssueSections.contains(section.id)
+        if section.id == IssueSection.backlogID { Divider().padding(.top, 6) }
+        if let hidden = section.hiddenCount {
+          header("Backlog hidden", count: hidden, collapsed: true) { model.showBacklog() }
+            .help("Show the issues with a backlog label")
+        } else {
+          header(section.title, count: section.issues.count, collapsed: collapsed) {
+            model.toggleIssueSection(section.id)
           }
         }
-        .padding(.vertical, 6)
-      }
-      .listKeys(.issues, $focused, model: model) {
-        model.moveIssue(by: $0, wrap: $1)
-      } open: {
-        if let row = model.currentIssue { model.startIssue(row) }
-      }
-      .onChange(of: model.issueJumps) {
-        if let id = model.currentIssue?.id { proxy.scrollTo(id, reduceMotion: reduceMotion) }
+        if !collapsed {
+          ForEach(section.issues) { row in
+            IssueRow(row: row, current: row.id == current).id(row.id).rowTaps(focus)
+          }
+        }
       }
     }
   }
@@ -274,37 +262,23 @@ private struct IssueDetail: View {
 /// The Start split button, its menu, the group popup, and the error of the last Start.
 struct IssueStart: View {
   @EnvironmentObject var model: BoardModel
-  /// Read only so the button's title follows a Start from the list.
-  @AppStorage(BoardModel.lastIssuePresetKey) private var lastPreset = ""
   let row: ListedIssue
 
   var body: some View {
     let starting = model.startingIssues.contains(row.id)
-    let presets = model.issueList?.presets ?? []
-    let current = IssuePreset.choose(presets, last: lastPreset, default: model.issueList?.defaultPreset)
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        Menu {
-          ForEach(presets.filter { $0.name != current?.name }, id: \.name) { preset in
-            Button("Start: \(preset.name)") { model.startIssue(row, preset: preset) }
-          }
+        PresetStartButton(noun: "issue") {
+          model.startIssue(row, preset: $0)
+        } more: { current in
           Divider()
           Button("Edit the Prompt First…") {
             if let current { model.editIssuePrompt(row, preset: current) }
           }
           Button("Make a Follow-up Instead") { model.followUpIssue(row) }
           Button("Not Mine") { model.dismissIssue(row) }
-        } label: {
-          Label("Start: \(current?.name ?? "none")", systemImage: "play.fill")
-        } primaryAction: {
-          model.startIssue(row)
         }
-        .fixedSize()
-        .disabled(starting || current == nil)
-        .shortcut(.startIssueSession)
-        .help(
-          "Start a session on the issue with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
-        )
+        .disabled(starting || model.issuePreset == nil)
         ProjectPicker(
           selection: Binding(get: { model.issueGroup(row) }, set: { model.issueGroupPicks[row.id] = $0 })
         )
@@ -318,19 +292,70 @@ struct IssueStart: View {
         .secondaryCaption()
       }
       if let error = model.issueErrors[row.id] {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
-          if error.contains(Followup.missingCheckout) {
-            MissingCheckoutActions(repo: row.issue.repo) {
-              model.cloneAndStart(row)
-            } start: {
-              model.startIssue(row, path: $0)
-            }
-          }
+        StartRefusal(error: error, repo: row.issue.repo) {
+          model.cloneAndStart(row)
+        } start: {
+          model.startIssue(row, path: $0)
         }
       }
     }
     .announcesRefusal(model.issueErrors[row.id])
+  }
+}
+
+/// The split button that starts a session with the last preset, and its menu of the other presets and `more`. The
+/// presets and the last one used are the same for every list.
+struct PresetStartButton<More: View>: View {
+  @EnvironmentObject var model: BoardModel
+  /// Read only so the button's title follows a Start from the list.
+  @AppStorage(BoardModel.lastIssuePresetKey) private var lastPreset = ""
+  /// What the session works on, for the help.
+  let noun: String
+  /// Whether the button starts with a prompt that is no preset. The menu then offers every preset.
+  var ownPrompt = false
+  /// Starts with the preset that the menu names, or with the button's own for nil.
+  let start: (IssuePreset?) -> Void
+  @ViewBuilder let more: (_ current: IssuePreset?) -> More
+
+  var body: some View {
+    let presets = model.issueList?.presets ?? []
+    let current =
+      ownPrompt ? nil : IssuePreset.choose(presets, last: lastPreset, default: model.issueList?.defaultPreset)
+    Menu {
+      ForEach(presets.filter { $0.name != current?.name }, id: \.name) { preset in
+        Button("Start: \(preset.name)") { start(preset) }
+      }
+      more(current)
+    } label: {
+      Label(current.map { "Start: \($0.name)" } ?? "Start", systemImage: "play.fill")
+    } primaryAction: {
+      start(nil)
+    }
+    .fixedSize()
+    .shortcut(.startIssueSession)
+    .help(
+      ownPrompt
+        ? "Start a session on the \(noun) (\(AppShortcut.startIssueSession.glyphs)). The arrow offers your presets"
+        : "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
+    )
+  }
+}
+
+/// sbd's refusal of a Start, with the Clone and Choose Folder buttons when it found no checkout of `repo`.
+struct StartRefusal: View {
+  let error: String
+  let repo: String?
+  let clone: () -> Void
+  /// Starts in the chosen folder.
+  let start: (String) -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled)
+      if let repo, error.contains(Followup.missingCheckout) {
+        MissingCheckoutActions(repo: repo, clone: clone, start: start)
+      }
+    }
   }
 }
 

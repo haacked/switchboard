@@ -86,6 +86,13 @@ public struct ProcessTable: Sendable {
     return table
   }
 
+  /// Inserts the pid and each of its parents in this table into `found`. The walk stops at a pid that `found` already
+  /// holds and at a pid that the table doesn't list, after it inserts that pid.
+  public func insertAncestry(of pid: Int, into found: inout Set<Int>) {
+    var next = pid
+    while Processes.isValidPid(next), found.insert(next).inserted, let row = row(next) { next = row.ppid }
+  }
+
   private static func row(_ kp: kinfo_proc) -> ProcessRow {
     ProcessRow(
       pid: Int(kp.kp_proc.p_pid), ppid: Int(kp.kp_eproc.e_ppid), pgid: Int(kp.kp_eproc.e_pgid),
@@ -175,6 +182,12 @@ public struct ProcessTable: Sendable {
     /// The variables, or none when sbd can't see them.
     public var variables: [String] {
       if case .readable(let variables) = self { variables } else { [] }
+    }
+
+    /// The value of each `SB_SESSION_ID` variable.
+    public var sessionIds: [String] {
+      let prefix = "SB_SESSION_ID="
+      return variables.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
   }
 

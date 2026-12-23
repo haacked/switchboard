@@ -73,7 +73,7 @@ enum ReleaseChannelAudit {
   /// The channels that click, type, fill fields, answer dialogs, or send requests.
   static let remoteControls = [
     "SB_SHELL_TEST", "SB_TERMINAL_TEST", "SB_DRAFT_TEST", "SB_DROP_TEST", "SB_TERMINAL_DROP_TEST", "SB_KEY_TEST",
-    "SB_SLASH_TEST", "SB_WAKE_TEST", "SB_ACCOUNTS_CHOOSE", "SB_ACCOUNTS_MOVE", "SB_ACCOUNTS_CONFIRM",
+    "SB_SLASH_TEST", "SB_WAKE_TEST", "SB_ITEMS_TEST", "SB_ACCOUNTS_CHOOSE", "SB_ACCOUNTS_MOVE", "SB_ACCOUNTS_CONFIRM",
     "SB_ACCOUNT_MOVE", "SB_GROUP_ACCOUNT", "SB_SEARCH",
   ]
 

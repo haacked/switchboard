@@ -49,7 +49,7 @@ enum PlannedScope {
     "events": Row(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"],
       refLists: ["sessions"]),
-    "send": Row(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    "send": Row(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
     "items-sources": Row(keys: []),
     "items": Row(keys: ["source", "view"]),
     "item": Row(keys: ["source", "id"]),
@@ -88,7 +88,7 @@ enum PlannedScope {
     "manager-model",
     "item-context", "manager-mcp-request",
     "operator", "operator-chat", "operator-report", "operator-reports", "operator-clear", "operator-tasks",
-    "finish-task", "quick-ask", "ref-details", "pause",
+    "finish-task", "quick-ask", "explain", "ref-details", "pause",
     "pause-reminder",
     "pause-keep-waiting", "snooze", "unsnooze",
     "highlight", "parent", "schedule", "wait-approve",
@@ -115,15 +115,18 @@ enum PlannedScope {
     "plan-artifact-apply", "plan-artifact-reject", "plan-artifact-report", "plan-followup", "plan-ls", "plan-get",
     "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
     "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos", "answer",
-    "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "live-next",
+    "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "activity-metrics",
+    "live-next",
     "draft-post", "draft-check",
     "issues", "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm",
     "issues-settings", "issues-dismiss", "link-open", "wait-check",
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+    "selfdriving-wait",
     "items-refresh", "items-start", "items-do", "items-release",
+    "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
-    "profile", "stats",
+    "profile", "stats", "session-tokens",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and

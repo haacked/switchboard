@@ -10,10 +10,11 @@ private func packageJSON() throws -> Data {
   func product(_ name: String, _ package: String) -> [String: Any] {
     ["product": [name, package, NSNull(), NSNull()] as [Any]]
   }
-  func target(_ name: String, _ type: String, exclude: [String] = [], _ dependencies: [[String: Any]]) -> [String: Any]
-  {
+  func target(
+    _ name: String, _ type: String, path: String? = nil, exclude: [String] = [], _ dependencies: [[String: Any]]
+  ) -> [String: Any] {
     [
-      "name": name, "type": type, "path": NSNull(), "exclude": exclude, "dependencies": dependencies,
+      "name": name, "type": type, "path": path ?? NSNull(), "exclude": exclude, "dependencies": dependencies,
       "resources": [Any](), "settings": [Any](),
     ]
   }
@@ -25,12 +26,17 @@ private func packageJSON() throws -> Data {
     target("sbd", "executable", [byName("SwitchboardService")]),
     target("sb", "executable", [byName("SwitchboardCore")]),
     target("SwitchboardApp", "executable", [byName("SwitchboardCore"), product("SwiftTerm", "SwiftTerm")]),
-    target("SwitchboardCoreTests", "test", exclude: ["Fixtures"], [byName("SwitchboardCore")]),
-    target("SwitchboardServiceTests", "test", [byName("SwitchboardService"), byName("SwitchboardCore")]),
+    target("FxTestSupport", "regular", path: "Tests/FxTestSupport", [byName("SwitchboardCore")]),
+    target("FxHomes", "regular", path: "Tests/FxHomes", [byName("SwitchboardCore")]),
+    target(
+      "SwitchboardCoreTests", "test", exclude: ["Fixtures"], [byName("SwitchboardCore"), byName("FxTestSupport")]),
+    target(
+      "SwitchboardServiceTests", "test",
+      [byName("SwitchboardService"), byName("SwitchboardCore"), byName("FxHomes")]),
     target("SwitchboardAppTests", "test", [byName("SwitchboardApp"), byName("SwitchboardCore")]),
     target(
       "IntegrationTests", "test", exclude: ["Fixtures"],
-      [byName("SwitchboardCore"), byName("sbd"), byName("sb")]),
+      [byName("SwitchboardCore"), byName("FxHomes"), byName("sbd"), byName("sb")]),
   ]
   let package: [String: Any] = ["name": "Switchboard", "targets": targets]
   return try JSONSerialization.data(withJSONObject: package, options: [.prettyPrinted, .sortedKeys])
@@ -77,6 +83,8 @@ private let baselineFiles: [String: String] = [
   "\(srcDir)/sbd/main.swift": "import SwitchboardService\n\nprint(fxService())\n",
   "\(srcDir)/sb/main.swift": "import SwitchboardCore\n\nprint(fxCore())\n",
   "\(srcDir)/SwitchboardApp/App.swift": "import SwitchboardCore\n\nlet fxLaunched = fxCore()\n",
+  "Tests/FxTestSupport/Support.swift": "import SwitchboardCore\n\npublic func fxSupport() -> Int { fxCore() }\n",
+  "Tests/FxHomes/FxHome.swift": "public func fxHome() -> String { \"/tmp/fx\" }\n",
   "Tests/SwitchboardCoreTests/FxCoreTests.swift": suiteFile("FxCoreTests", "parses"),
   "Tests/SwitchboardCoreTests/Fixtures/sample.json": "{}\n",
   "Tests/SwitchboardServiceTests/FxServiceTests.swift": suiteFile("FxServiceTests", "starts", "stops"),
@@ -507,6 +515,9 @@ private let sourceCases: [SelectionCase] = [
     name: "sbd", change: { try $0.edit("\(srcDir)/sbd/main.swift") },
     filters: [sourceScanSuite]),
   SelectionCase(
+    name: "a library in the Tests folder", change: { try $0.edit("Tests/FxTestSupport/Support.swift") },
+    filters: [wholeTarget("SwitchboardCoreTests")]),
+  SelectionCase(
     name: "sb", change: { try $0.edit("\(srcDir)/sb/main.swift") },
     filters: [sourceScanSuite]),
   SelectionCase(
@@ -535,6 +546,9 @@ private let sourceCases: [SelectionCase] = [
   SelectionCase(
     name: "new App file", change: { try $0.add("\(srcDir)/SwitchboardApp/FxToolbar.swift", "struct FxToolbar {}\n") },
     filters: [wholeTarget("SwitchboardAppTests"), sourceScanSuite]),
+  SelectionCase(
+    name: "helper target under Tests", change: { try $0.edit("Tests/FxHomes/FxHome.swift") },
+    filters: [wholeTarget("SwitchboardServiceTests"), smoke]),
   SelectionCase(
     name: "deleted sb file", change: { try $0.delete("\(srcDir)/sb/main.swift") },
     filters: [sourceScanSuite]),

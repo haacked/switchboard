@@ -103,18 +103,18 @@ extension SessionFacts {
 }
 
 extension Attention {
-  /// The verdict that the app and `sb` show for a session of `kind`. It also marks the operator's verdict
+  /// The closed-reports layer of `shown`, where `verdict` is `evaluate`'s. It marks the operator's verdict
   /// `acknowledged` while the operator has no item and an `unack` would reopen reports. The app then offers Undo
   /// Acknowledge, and `sb ack --undo` accepts it. This mark has no recheck time, because closed reports never
   /// come back on their own. It keeps the verdict's state, because the operator is not in the Inbox without an item.
-  public static func shown(
-    _ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64, kind: SessionKind,
-    messageStartsTurn: Bool = false
-  ) -> Verdict {
-    var out = shown(verdict, facts, now: now, acknowledgedMs: acknowledgedMs, messageStartsTurn: messageStartsTurn)
-    if kind == .operator, !facts.acknowledgedReports.isEmpty, Triage.operatorItem(facts, verdict) == nil {
-      out.acknowledged = true
+  static func closedReports(_ shown: Verdict, of verdict: Verdict, _ facts: SessionFacts, kind: SessionKind)
+    -> Verdict
+  {
+    guard kind == .operator, !facts.acknowledgedReports.isEmpty, Triage.operatorItem(facts, verdict) == nil else {
+      return shown
     }
+    var out = shown
+    out.acknowledged = true
     return out
   }
 }

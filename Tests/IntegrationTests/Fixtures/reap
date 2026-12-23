@@ -10,9 +10,9 @@
 #                       then each folder of such a process that held its sbd
 #   reap --watch <pid>  reaps the orphans, waits for the test process to
 #                       exit, then reaps the orphans again, which now include
-#                       the homes and folders that it made. It ignores SIGINT
-#                       and SIGHUP, so a Ctrl-C that ends the tests does not
-#                       end it.
+#                       the homes and folders that it made. It ignores SIGINT,
+#                       SIGHUP, and SIGTERM, so a signal that ends the whole
+#                       run does not end it.
 # A home without owner.pid can belong to a run that is still going, so only
 # `reap` with SB_HOME reaps it. A folder for sbd without owner.pid stays.
 
@@ -59,28 +59,28 @@ reap_sbd_folder() {
   if [ $? -eq 1 ]; then rm -rf "$1"; fi
 }
 
-# Whether the test process that made the home or folder exited.
+# Whether the test process that an owner.pid file names exited.
 orphaned() {
   # /tmp can hold thousands of folders, so this starts no process for each one.
   owner=
-  { read -r owner <"$1/owner.pid"; } 2>/dev/null
+  { read -r owner <"$1"; } 2>/dev/null
   [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null
 }
 
 # The homes go first, because their sbd runs from the folders.
 reap_orphans() {
-  for home in /tmp/sbt.*; do
-    if orphaned "$home"; then reap_home "$home"; fi
+  for file in /tmp/sbt.*/owner.pid; do
+    if orphaned "$file"; then reap_home "${file%/owner.pid}"; fi
   done
-  for folder in /tmp/sb-app.* /tmp/sb-sbapp.*; do
-    if orphaned "$folder"; then reap_sbd_folder "$folder"; fi
+  for file in /tmp/sb-app.*/owner.pid /tmp/sb-sbapp.*/owner.pid; do
+    if orphaned "$file"; then reap_sbd_folder "${file%/owner.pid}"; fi
   done
 }
 
 case ${1:-} in
 --orphans) reap_orphans ;;
 --watch)
-  trap '' INT HUP
+  trap '' INT HUP TERM
   reap_orphans
   while kill -0 "$2" 2>/dev/null; do sleep 1; done
   reap_orphans

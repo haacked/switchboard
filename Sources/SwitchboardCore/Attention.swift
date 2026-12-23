@@ -48,6 +48,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// True when a prompt that the user sent arrived after `lastReply` was written. Nil otherwise.
   public var userPromptSinceReply: Bool?
   public var lastActivity: Int64 = 0
+  /// `lastActivity` without the `ack` and `unack` events. An acknowledgment says that the user saw the item, not that
+  /// the user still wants what the session offered.
+  public var lastActivityBesidesAck: Int64 = 0
   /// The number of replies that claude finished in the main session. Only a
   /// chat's or a Manager conversation's summary shows it.
   public var replies = 0
@@ -236,8 +239,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var merge: MergeAttempt?
   /// The last review request that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var reviewRequest: Box<ReviewRequestAttempt>?
-  /// The Inbox item that the user acknowledged during this turn.
-  public var acknowledgment: Acknowledgment?
+  /// The Inbox item that the user acknowledged during this turn. The box keeps `SessionFacts` small enough for the
+  /// server threads' stacks.
+  public var acknowledgment: Box<Acknowledgment>?
   /// When sbd recorded the last `ack`. Unlike `acknowledgment`, it outlasts the turn.
   public var lastAcknowledged: Int64?
   /// The `lastAcknowledged` before the last `ack`, which an `unack` puts back. It holds only one earlier time.
@@ -334,6 +338,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var conversationStarted: Int64?
   /// The Claude session ids of the conversations that the session had before each `conversation-reset`.
   public var pastConversations: [String] = []
+  /// The times that the user acted to move the session on, over all its conversations. The box keeps `SessionFacts`
+  /// small enough for the server threads' stacks.
+  public var interventions = Box(InterventionLog())
 
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
@@ -360,9 +367,21 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether the claude that the last launch started has reported its SessionStart.
   public var startedSinceLaunch: Bool { (lastStart ?? 0) >= (lastLaunch ?? 0) }
 
+  private mutating func applyInterventions(_ event: Event) {
+    var log = interventions.value
+    log.apply(event)
+    if log != interventions.value { interventions = Box(log) }
+  }
+
   public mutating func apply(_ event: Event) {
     let d = event.data
-    if SessionFacts.activityKinds.contains(event.kind) { lastActivity = max(lastActivity, event.t) }
+    applyInterventions(event)
+    if SessionFacts.activityKinds.contains(event.kind) {
+      lastActivity = max(lastActivity, event.t)
+      if event.kind != "ack", event.kind != "unack" {
+        lastActivityBesidesAck = max(lastActivityBesidesAck, event.t)
+      }
+    }
     let userPrompt = isUserPrompt(event)
     let turnWasRunning = turnRunning
     let reply = mainReply(event)
@@ -420,7 +439,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       permissionMode = d["permission_mode"]?.string
     case "imported":
       // The transcript's last line, not the import, is the session's last activity.
-      if let t = d["lastActivity"]?.int { lastActivity = Int64(t) }
+      if let t = d["lastActivity"]?.int {
+        lastActivity = Int64(t)
+        lastActivityBesidesAck = lastActivity
+      }
       lastReply = d["lastReply"]?.string
       promptSinceReply = false
       userPromptSinceReply = nil
@@ -553,7 +575,13 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         promptSinceReply = false
         userPromptSinceReply = nil
       }
-      if let activity = d["lastActivity"]?.int { lastActivity = Int64(activity) }
+      if let activity = d["lastActivity"]?.int {
+        // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an
+        // older sbd recorded has only that time.
+        let written = d["transcriptActivity"]?.int ?? (Int64(activity) > lastActivity ? activity : 0)
+        lastActivityBesidesAck = max(lastActivityBesidesAck, Int64(written))
+        lastActivity = max(lastActivity, Int64(activity))
+      }
     case "SubagentStart":
       if let id = d["agent_id"]?.string { subagents.insert(id) }
     case "SubagentStop":
@@ -700,6 +728,9 @@ public struct Verdict: Equatable, Sendable {
   /// True when `Attention.shown` moved an acknowledged Inbox verdict to Waiting, or when an `unack` would reopen
   /// the operator's reports. In the second case the state stays as it was. Either way, an undo is possible.
   public var acknowledged = false
+  /// True when `Attention.shown` put the turn's ask in place of a verdict that the user acknowledged. An undo then
+  /// brings that verdict back.
+  public var replacesAcknowledged = false
   /// True when `Attention.requested` holds a rule verdict in Waiting while
   /// the session works on the user's request.
   public var requested = false
@@ -1141,6 +1172,9 @@ public enum Attention {
     return prompt.hasPrefix("<cross-session-message from=\"") && trimmed.hasSuffix(close)
       && trimmed.components(separatedBy: close).count == 2
   }
+
+  /// Claude Code sends this prompt when a session that claude asked to hear about goes idle.
+  static func isIdleNotice(_ prompt: String) -> Bool { prompt.hasPrefix("[Cross-session idle notice] ") }
 
   static func call(_ tool: String, _ d: JSON, _ t: Int64) -> ToolCall {
     let input = d["tool_input"]

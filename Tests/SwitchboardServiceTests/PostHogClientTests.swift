@@ -96,7 +96,10 @@ final class RecordingTransport: @unchecked Sendable {
       return (202, [:], Data())
     case "tools/call":
       let text = sent.call.flatMap { outputs[$0.tool] } ?? "{}"
-      let result: JSON = ["content": [["type": "text", "text": .string(text)]]]
+      // The client must read the text and not this `structuredContent`.
+      let result: JSON = [
+        "content": [["type": "text", "text": .string(text)]], "structuredContent": ["wrong": true],
+      ]
       return answer(["jsonrpc": "2.0", "id": id, "result": result])
     default:
       return (400, ["content-type": "application/json"], Data(#"{"error":"unexpected"}"#.utf8))
@@ -816,5 +819,27 @@ private func claimTransport() throws -> RecordingTransport {
   /// The other MCP clients share `MCPClient.initializeParams`, which keeps its name.
   @Test func theSharedInitializeParamsStillNameSbd() {
     #expect(MCPClient.initializeParams["clientInfo"]?["name"] == "sbd")
+  }
+}
+
+@Suite struct PostHogAnswerTests {
+  /// The tool's output is JSON inside a text block, so an escape in it still spells the key after the transport
+  /// redacted the block.
+  @Test func anOutputThatSpellsTheKeyWithAnEscapeIsRedacted() throws {
+    let transport = try RecordingTransport()
+    let first = try #require(fakeKey.unicodeScalars.first)
+    let spelled = #"\u"# + String(format: "%04x", first.value) + fakeKey.dropFirst()
+    transport.outputs["probe"] = #"{"k":"\#(spelled)"}"#
+
+    #expect(try client(transport).operation(tool: "probe", args: [:]) == ["k": "[key]"])
+  }
+
+  @Test func noRequestCarriesTheProtocolVersion() throws {
+    let transport = try RecordingTransport()
+
+    _ = try client(transport).report(id: "r-1")
+
+    #expect(transport.sent.count == 3)
+    #expect(transport.sent.allSatisfy { $0.header("MCP-Protocol-Version") == nil })
   }
 }

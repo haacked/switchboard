@@ -86,7 +86,7 @@ public struct NewSession: Codable, Sendable {
   /// Whether claude starts in plan mode. It wins over `autoMode` until the plan is approved.
   public var planMode: Bool?
   /// Whether claude starts in manual mode, whatever `autoMode`, `claudeArgs`, and Claude's settings say. It holds
-  /// until claude reports another mode.
+  /// until claude reports another mode. sbd refuses it under a Codex account.
   public var manualMode: Bool?
   /// The remote host to run on, by its name in config.json, or `local` for this Mac. With a remote host, `path` is
   /// a folder on that host, absolute or starting with `~`, which the host resolves. A request from this Mac with
@@ -281,8 +281,13 @@ public enum MessageAuthor: String, Codable, Sendable {
   case you
   /// A Claude Code, inside a session or outside Switchboard.
   case claude
-  /// sbd on its own, such as a wait's outcome.
+  /// sbd on its own, such as a wait's outcome. A message that the user sends to a whole project has this author too,
+  /// because it must not answer a deferred question. The user's question about a decision also has it. `userWroteKey`
+  /// marks both.
   case sbd
+
+  /// The `sent` field that marks the user's own text in a message whose author is `sbd`.
+  public static let userWroteKey = "userWrote"
 
   /// The author of a message that `author` asked sbd to send. Nil means that sbd sends it on its own.
   public init(_ author: Author?) {

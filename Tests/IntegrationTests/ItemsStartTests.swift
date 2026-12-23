@@ -302,13 +302,12 @@ import Testing
   @Test func aStartInAProjectOnACodexAccountIsRefused() throws {
     let b = try ItemsBench(accounts: ["A"], codexAccounts: [".codex-work"])
     try b.sbd.sb("account", "use", "A")
-    let flags = try addGroup(b.sbd, "Flags")
-    try b.sbd.sb("group", "account", "Flags", Instance.codexName)
+    let flags = try b.sbd.codexProject()
 
     let r = try b.expectNoTrace { try b.tryStart("SEC-12", "--project", flags.id) }
 
     #expect(r.status != 0, "\(text(r))")
-    #expect(r.stderr.contains("Codex"), "\(text(r))")
+    #expect(r.stderr.contains("Codex") && r.stderr.contains("manual mode"), "\(text(r))")
     #expect(b.sbd.codexLaunches().isEmpty)
     #expect(try b.start().item?.value.id == "SEC-12")
   }

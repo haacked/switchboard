@@ -1,0 +1,525 @@
+import AppKit
+import SwitchboardCore
+
+/// An item among every source's items. Two sources can have items with one id.
+struct WorkItemKey: Hashable {
+  var source: String
+  var id: String
+}
+
+/// One heading of a source's list and its items. A nil title draws no heading.
+struct WorkItemSection: Identifiable, Equatable {
+  var title: String?
+  var items: [WorkItem]
+
+  var id: String? { title }
+}
+
+struct WorkItemState {
+  /// The last detail that sbd answered. A failed read keeps it.
+  var detail: WorkItemDetail?
+  /// Why the last read of the detail failed.
+  var detailError: String?
+  /// Counts the reads of the detail, so the model drops the answer to an older one.
+  var reads = 0
+  /// The row that the read on its way to sbd is for.
+  var reading: WorkItem?
+  /// Whether the detail can be old although it fits the row: sbd read the source or the user refreshed it after the
+  /// last read began, or that read failed.
+  var isStale = false
+  /// Whether a Start is on its way to sbd.
+  var starting = false
+  /// sbd's refusal of the last Start.
+  var startError: String?
+  /// The preset that the last Start sent, which a retry after a refusal sends again. nil when it sent none.
+  var startPreset: IssuePreset?
+  /// Who holds the item, as a Start answered. A newer read of the detail replaces it.
+  var heldBy: WorkItemHolder?
+  /// The project that the user picked for Start. nil inside picks no project.
+  var groupPick: String??
+  /// The id of the action that is on its way to sbd.
+  var runningAction: String?
+  /// sbd's refusal of the last action.
+  var actionError: String?
+}
+
+struct WorkItemsState {
+  struct Page: Hashable {
+    var source: String
+    var view: String
+  }
+
+  struct Refusal: Equatable {
+    var text: String
+    /// When the app asked for the refresh, in ms.
+    var askedAt: Int64
+  }
+
+  /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
+  var sources: [SourceDescriptor] = []
+  var lists: [Page: WorkItemList] = [:]
+  /// Why the last poll of each list failed.
+  var readErrors: [Page: String] = [:]
+  /// When sbd last read each source, as its last answer said, in ms.
+  var polledAt: [String: Int64] = [:]
+  /// How many refreshes of each source are on their way.
+  var refreshes: [String: Int] = [:]
+  /// Why the last refresh of each source failed, by source.
+  var refusals: [String: Refusal] = [:]
+  /// The view that the user picked for each source.
+  var viewPicks: [String: String] = [:]
+  var queries: [String: String] = [:]
+  /// The item that the user last moved to in each source's list, by id.
+  var focus: [String: String] = [:]
+  var items: [WorkItemKey: WorkItemState] = [:]
+}
+
+enum WorkItemsContent: Equatable {
+  case loading
+  case needsSignIn, needsSettings, needsApproval
+  /// The source has no items to show, because no read ever worked.
+  case failed(String)
+  case empty
+  /// The view has items, and the search matches none of them.
+  case noMatch
+  case sections([WorkItemSection])
+
+  /// `list` is nil until sbd's first answer. `refusal` is why the app's last request for the list failed.
+  static func of(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?, query: String) -> Self {
+    switch state {
+    case .needsSignIn: return .needsSignIn
+    case .needsSettings: return .needsSettings
+    case .needsApproval: return .needsApproval
+    case .failed, .ready: break
+    }
+    guard let list, list.polledAt != nil || !list.items.isEmpty else {
+      return failure(state, list: list, refusal: refusal).map(Self.failed) ?? .loading
+    }
+    if list.items.isEmpty { return .empty }
+    let sections = WorkItemSection.sections(list.items.filter { $0.matches(query) })
+    return sections.isEmpty ? .noMatch : .sections(sections)
+  }
+
+  /// Why the last read failed, or nil when it worked. A source that sbd never read says why first, because the app's
+  /// list and its requests are then about views that this sbd doesn't have. A failed request comes before the list's
+  /// own error, because the list can come from sbd's cache.
+  static func failure(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?) -> String? {
+    if case .failed(let message) = state { return message }
+    return refusal ?? list?.error
+  }
+
+  var sections: [WorkItemSection] {
+    if case .sections(let sections) = self { return sections }
+    return []
+  }
+
+  /// The items in the order that the list draws them.
+  var items: [WorkItem] { sections.flatMap(\.items) }
+}
+
+extension WorkItemSection {
+  /// The items by section, in the order of each section's first item. The items without a section come last, under
+  /// "Other" when another section has a title. A second item with one id is left out, because the id names the row.
+  static func sections(_ items: [WorkItem]) -> [WorkItemSection] {
+    var seen: Set<String> = []
+    var titles: [String?] = []
+    var bySection: [String?: [WorkItem]] = [:]
+    for item in items where seen.insert(item.id).inserted {
+      let title = item.section.flatMap { $0.isEmpty ? nil : $0 }
+      if bySection[title] == nil { titles.append(title) }
+      bySection[title, default: []].append(item)
+    }
+    let named = titles.compactMap { $0 }
+    var sections = named.map { WorkItemSection(title: $0, items: bySection[$0] ?? []) }
+    if let rest = bySection[nil] {
+      if named.isEmpty {
+        sections.append(WorkItemSection(title: nil, items: rest))
+      } else if let other = sections.firstIndex(where: { $0.title == "Other" }) {
+        sections[other].items += rest
+        sections.append(sections.remove(at: other))
+      } else {
+        sections.append(WorkItemSection(title: "Other", items: rest))
+      }
+    }
+    return sections
+  }
+}
+
+extension WorkItem {
+  var key: WorkItemKey { WorkItemKey(source: source, id: id) }
+
+  /// Whether each word of `query` occurs in the item's text, in any case and with or without accents.
+  func matches(_ query: String) -> Bool {
+    let words = query.split(whereSeparator: \.isWhitespace)
+    guard !words.isEmpty else { return true }
+    let text = ([id, title] + caption + badges.map(\.text) + [status, section, repo].compactMap { $0 })
+      .joined(separator: "\n")
+    return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+  }
+
+  /// The item as its tracker has it. Only sbd's `session` differs between two reads of an unchanged item.
+  fileprivate var asTracked: WorkItem {
+    var item = self
+    item.session = nil
+    return item
+  }
+}
+
+extension BoardModel {
+  // MARK: The sources
+
+  var sourceTabs: [TabDescriptor] {
+    work.sources.map { TabDescriptor(.source($0.id), title: $0.title, symbol: $0.symbol) }
+  }
+
+  func itemSource(_ id: String) -> SourceDescriptor? { work.sources.first { $0.id == id } }
+
+  /// Publishes sbd's sources when they differ from the shown ones. When the shown source is gone, the main view moves
+  /// to the Inbox. A source that sbd never read lists only its default views, so it keeps the views that the app last
+  /// listed for it, and the tab keeps showing their items.
+  func apply(itemSources sources: [SourceDescriptor]) {
+    let drawable = sources.map { source in
+      var source = source
+      if case .failed = source.state, let last = itemSource(source.id) { source.views = last.views }
+      if source.title.isEmpty { source.title = source.id }
+      let hasSymbol = NSImage(systemSymbolName: source.symbol, accessibilityDescription: nil) != nil
+      if !hasSymbol { source.symbol = MainView.source(source.id).symbol }
+      return source
+    }
+    if work.sources != drawable { work.sources = drawable }
+    leaveHiddenMainView()
+  }
+
+  // MARK: The list
+
+  /// The view that the source's list shows: the user's pick while the source has it, else the first one.
+  func itemView(of source: String) -> String? {
+    let views = itemSource(source)?.views.map(\.id) ?? []
+    return work.viewPicks[source].flatMap { views.contains($0) ? $0 : nil } ?? views.first
+  }
+
+  func itemList(of source: String) -> WorkItemList? {
+    itemView(of: source).flatMap { work.lists[.init(source: source, view: $0)] }
+  }
+
+  func itemsContent(of source: SourceDescriptor) -> WorkItemsContent {
+    .of(
+      source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id),
+      query: work.queries[source.id] ?? "")
+  }
+
+  /// Why the items on screen can be out of date: the last read failed after an earlier one worked.
+  func itemsWarning(of source: SourceDescriptor) -> String? {
+    WorkItemsContent.failure(source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id))
+  }
+
+  /// Why the app's last request for the source's items failed: the refresh that failed, else the poll of the shown
+  /// view.
+  private func itemsRefusal(of source: String) -> String? {
+    work.refusals[source]?.text ?? itemView(of: source).flatMap { work.readErrors[.init(source: source, view: $0)] }
+  }
+
+  /// The source and the view whose list the window shows, which each poll reads.
+  var shownItems: WorkItemsState.Page? {
+    guard case .source(let source)? = visibleView, let view = itemView(of: source) else { return nil }
+    return .init(source: source, view: view)
+  }
+
+  /// Stores the poll's answer for the page. A failed poll keeps the page's list, and the tab shows why it failed until
+  /// sbd answers a list for the page.
+  func apply(itemRead read: Result<WorkItemList, Error>, for page: WorkItemsState.Page) {
+    switch read {
+    case .success(let list): apply(itemList: list, for: page)
+    case .failure(let error): if work.readErrors[page] != "\(error)" { work.readErrors[page] = "\(error)" }
+    }
+  }
+
+  /// Stores the list. A list that sbd read after a refused refresh clears the refusal. An older one keeps it, even
+  /// with a new error, because sbd answers from its cache and gives no time for a failed read. An sbd that has not
+  /// read the source since it started answers no items, so the items of the app's last read stay, with that answer's
+  /// error.
+  func apply(itemList list: WorkItemList, for page: WorkItemsState.Page) {
+    if work.readErrors[page] != nil { work.readErrors[page] = nil }
+    if let refusal = work.refusals[page.source], let polledAt = list.polledAt, polledAt > refusal.askedAt {
+      work.refusals[page.source] = nil
+    }
+    let reread = noteRead(of: page.source, at: list.polledAt)
+    var list = list
+    if list.polledAt == nil, var last = work.lists[page], last.polledAt != nil {
+      last.error = list.error
+      list = last
+    }
+    if work.lists[page] != list { work.lists[page] = list }
+    if reread, let item = currentItem(of: page.source) { loadItem(item) }
+  }
+
+  /// Records when sbd last read the source. A time that differs from the last one the app saw makes the source's
+  /// details stale, and the function then returns true. A read after sbd's clock went back has an earlier time.
+  private func noteRead(of source: String, at polledAt: Int64?) -> Bool {
+    guard let polledAt else { return false }
+    let last = work.polledAt[source]
+    guard polledAt != last else { return false }
+    work.polledAt[source] = polledAt
+    guard last != nil else { return false }
+    markDetailsStale(of: source)
+    return true
+  }
+
+  private func markDetailsStale(of source: String) {
+    var items = work.items
+    for key in items.keys where key.source == source { items[key]?.isStale = true }
+    work.items = items
+  }
+
+  /// Shows another view of the source. sbd answers from its cache, so this reads no tracker.
+  func showItems(_ view: String, of source: String) {
+    guard work.viewPicks[source] != view else { return }
+    work.viewPicks[source] = view
+    refresh(followups: true)
+  }
+
+  /// Asks sbd to read the source when its last read is older than `seconds`. The refresh that follows every request
+  /// reads the shown list and the sources, because the read can also change the source's views, actions, and state.
+  /// The request names no view, because sbd refuses a view that its new read removed. sbd answers the list of the
+  /// source's first view, which the app stores as it stores a poll's answer. An answer that is no list is a failed
+  /// refresh.
+  func refreshItems(_ source: String, olderThan seconds: Int) {
+    let args: [String: JSON] = ["source": .string(source), "maxAgeSeconds": .number(Double(seconds))]
+    let askedAt = nowMs()
+    let refused = { (why: String) in self.work.refusals[source] = .init(text: why, askedAt: askedAt) }
+    work.refreshes[source, default: 0] += 1
+    perform(
+      "items-refresh", args, on: itemWork,
+      then: { reply in
+        guard let list = try? JSONCoding.convert(reply, to: WorkItemList.self) else {
+          return refused("sbd's answer to the refresh is not a list of items")
+        }
+        self.work.refusals[source] = nil
+        if seconds == 0 { self.markDetailsStale(of: source) }
+        self.apply(itemList: list, for: .init(source: source, view: list.view))
+        if let item = self.currentItem(of: source) { self.loadItem(item) }
+      },
+      failed: { refused("\($0)") },
+      finally: { self.work.refreshes[source, default: 1] -= 1 })
+  }
+
+  func isRefreshingItems(_ source: String) -> Bool { work.refreshes[source, default: 0] > 0 }
+
+  func shownItems(of source: String) -> [WorkItem] {
+    itemSource(source).map { itemsContent(of: $0).items } ?? []
+  }
+
+  /// The source's focused item while the list shows it, else the first row.
+  func currentItem(of source: String) -> WorkItem? {
+    currentItem(of: source, in: shownItems(of: source))
+  }
+
+  func currentItem(of source: String, in items: [WorkItem]) -> WorkItem? {
+    work.focus[source].flatMap { id in items.first { $0.id == id } } ?? items.first
+  }
+
+  func moveItem(of source: String, by step: Int, wrap: Bool = true) {
+    let items = shownItems(of: source)
+    let current = currentItem(of: source, in: items)?.id
+    guard let next = ListStep.step(items.map(\.id), from: current, by: step, wrap: wrap) else { return }
+    work.focus[source] = next
+    itemJumps += 1
+  }
+
+  // MARK: The detail
+
+  func itemState(_ item: WorkItem) -> WorkItemState { work.items[item.key] ?? WorkItemState() }
+
+  /// Reads the item's detail unless the last one still fits the item's row and isn't stale. A source whose detail
+  /// words the item differently than its list gets a read each time the item is shown.
+  func loadItem(_ item: WorkItem) {
+    let state = itemState(item)
+    let known = state.isStale ? nil : state.reading ?? state.detail?.item
+    guard known?.asTracked != item.asTracked else { return }
+    readItem(item)
+  }
+
+  private func readItem(_ item: WorkItem) {
+    let key = item.key
+    let read = itemState(item).reads + 1
+    work.items[key, default: WorkItemState()].reads = read
+    work.items[key]?.reading = item
+    work.items[key]?.isStale = false
+    let send = send
+    itemWork.async {
+      let result = Result {
+        try JSONCoding.convert(
+          try send("item", ["source": .string(key.source), "id": .string(key.id)]), to: WorkItemDetail.self)
+      }
+      Task { @MainActor in
+        guard var state = self.work.items[key], state.reads == read else { return }
+        state.reading = nil
+        switch result {
+        case .success(let detail):
+          state.detail = detail
+          state.detailError = nil
+          state.heldBy = nil
+        case .failure(let error):
+          state.detailError = "\(error)"
+          state.isStale = true
+        }
+        self.work.items[key] = state
+      }
+    }
+  }
+
+  /// Who holds the item in its tracker, as the last answer about it says.
+  func itemHolder(_ item: WorkItem) -> WorkItemHolder? {
+    let state = itemState(item)
+    return state.heldBy ?? state.detail?.holder
+  }
+
+  /// The id of the session that works on the item. The session list is newer than the row, which sbd's next list
+  /// replaces.
+  func itemSession(_ item: WorkItem) -> String? {
+    allSessions.first { $0.item?.value.names(item.source, item.id) == true }?.id ?? item.session
+  }
+
+  /// The ids of the source's items that a listed session works on. The rows share one set, so that each of them
+  /// doesn't search every session.
+  func workedItems(of source: String) -> Set<String> {
+    Set(allSessions.compactMap { $0.item?.value }.filter { $0.source == source }.map(\.id))
+  }
+
+  /// Selects the item's session. A session that Start just made waits for the refresh that lists it. A listed one
+  /// doesn't, so the refresh that drops it clears the selection.
+  func openItemSession(_ item: WorkItem) {
+    guard let session = itemSession(item) else { return }
+    if allBoard.contains(where: { $0.id == session }) { selection = session } else { selectUnlisted(session) }
+  }
+
+  /// Clears the session of each cached row that names a session that `list` drops. sbd's next list of the items
+  /// clears it too. Until then Open Session would select a session that no refresh lists.
+  func forgetItemSessions(keeping list: [SessionSummary]) {
+    let gone = Set(allSessions.map(\.id)).subtracting(list.map(\.id))
+    guard !gone.isEmpty else { return }
+    for (page, cached) in work.lists {
+      for i in cached.items.indices where cached.items[i].session.map(gone.contains) == true {
+        work.lists[page]?.items[i].session = nil
+      }
+    }
+  }
+
+  // MARK: Actions
+
+  func runItemAction(_ action: SourceDescriptor.Action, on item: WorkItem) {
+    let key = item.key
+    guard itemState(item).runningAction == nil else { return }
+    work.items[key, default: WorkItemState()].runningAction = action.id
+    work.items[key]?.actionError = nil
+    perform(
+      "items-do", ["source": .string(key.source), "id": .string(key.id), "action": .string(action.id)], on: itemWork,
+      then: { _ in
+        // The refresh reads the current item's detail again.
+        self.refreshItems(key.source, olderThan: 0)
+        if self.currentItem(of: key.source)?.key != key { self.readItem(item) }
+      },
+      failed: { self.work.items[key]?.actionError = "\($0)" },
+      finally: { self.work.items[key]?.runningAction = nil })
+  }
+
+  // MARK: Start
+
+  /// Whether the tab offers Start: no session works on the item, and no one holds it.
+  func showsItemStart(_ item: WorkItem) -> Bool { itemSession(item) == nil && itemHolder(item) == nil }
+
+  /// The project that Start uses for the item: the user's pick, else the one that holds the most sessions in the
+  /// item's repository.
+  func itemGroup(_ item: WorkItem) -> String? {
+    itemState(item).groupPick
+      ?? item.repo.flatMap { KnownRepos.preferredGroup(repository: $0, sessions: allSessions) }
+  }
+
+  func pickItemGroup(_ group: String?, for item: WorkItem) {
+    work.items[item.key, default: WorkItemState()].groupPick = .some(group)
+  }
+
+  private func canStart(_ item: WorkItem) -> Bool { showsItemStart(item) && !itemState(item).starting }
+
+  /// Whether the item's source has its own first message, which Start uses unless the user picks a preset.
+  func hasOwnPrompt(_ item: WorkItem) -> Bool { itemSource(item.source)?.ownPrompt == true }
+
+  /// The preset of a Start that names none, or nil when the source's own prompt or sbd's default applies.
+  private func startPreset(for item: WorkItem) -> IssuePreset? { hasOwnPrompt(item) ? nil : issuePreset }
+
+  /// Starts a session on the item with `preset`, and remembers it for the next Start. Without one, it starts with the
+  /// source's own prompt, else with the preset that Issues would use. sbd picks the preset when the app has read none.
+  /// An item that names no repository starts in the folder that `chooseFolder` returns.
+  func startItem(
+    _ item: WorkItem, preset: IssuePreset? = nil, path: String? = nil, chooseFolder: () -> String? = { nil }
+  ) {
+    guard canStart(item) else { return }
+    let preset = preset ?? startPreset(for: item)
+    var path = path
+    if path == nil, item.repo == nil {
+      path = chooseFolder()
+      guard path != nil else { return }
+    }
+    beginStart(item, preset)
+    sendStart(item, preset, path: path)
+  }
+
+  /// Clones the item's repository into the first repo root, then starts the item there with the preset of the Start
+  /// that sbd refused.
+  func cloneAndStartItem(_ item: WorkItem) {
+    guard canStart(item), let repo = item.repo else { return }
+    let preset = itemState(item).startPreset ?? startPreset(for: item)
+    beginStart(item, preset)
+    perform(
+      "issues-clone", ["repo": .string(repo)], on: itemWork,
+      then: { self.sendStart(item, preset, path: $0["path"]?.string) },
+      failed: { self.endStart(item, error: "\($0)") })
+  }
+
+  /// Marks the item as starting and keeps it current.
+  private func beginStart(_ item: WorkItem, _ preset: IssuePreset?) {
+    if let preset { rememberPreset(preset) }
+    work.focus[item.source] = item.id
+    work.items[item.key, default: WorkItemState()].starting = true
+    work.items[item.key]?.startError = nil
+    work.items[item.key]?.startPreset = preset
+  }
+
+  private func endStart(_ item: WorkItem, error: String?) {
+    work.items[item.key]?.starting = false
+    work.items[item.key]?.startError = error
+  }
+
+  private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, path: String?) {
+    let key = item.key
+    var args: [String: JSON] = ["source": .string(key.source), "id": .string(key.id)]
+    if let preset { args["preset"] = .string(preset.name) }
+    if let group = itemGroup(item) { args["group"] = .string(group) }
+    if let path { args["path"] = .string(path) }
+    perform(
+      "items-start", args, on: itemWork,
+      then: { reply in
+        let answer = try? JSONCoding.convert(reply, to: ItemStart.self)
+        if let session = answer?.started {
+          self.markWorked(key, by: session.id)
+          self.endStart(item, error: nil)
+        } else if let holder = answer?.heldBy {
+          self.work.items[key]?.heldBy = holder
+          self.endStart(item, error: nil)
+          // A read that began before this answer knows no holder, so a new read takes its place.
+          self.readItem(item)
+        } else {
+          self.endStart(item, error: "sbd's answer to the start names no session and no holder")
+        }
+      },
+      failed: { self.endStart(item, error: "\($0)") })
+  }
+
+  /// Names the session in the item's rows until sbd's next list does, so the tab offers no second Start.
+  private func markWorked(_ key: WorkItemKey, by session: String) {
+    for page in work.lists.keys where page.source == key.source {
+      guard let i = work.lists[page]?.items.firstIndex(where: { $0.id == key.id }) else { continue }
+      work.lists[page]?.items[i].session = session
+    }
+  }
+}

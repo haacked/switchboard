@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 /// The pids of the processes whose arguments match the pattern.
@@ -48,17 +49,27 @@ func reaped(_ home: String) -> Bool {
     #expect(reaped(home))
   }
 
+  @Test func aNewHomeStartsTheWatcherOfThisTestProcess() throws {
+    let home = try TestHome.make()
+    defer { _ = try? TestHome.reap(home) }
+    #expect(!processes(matching: "/reap --watch \(getpid())$").isEmpty)
+  }
+
   @Test func reapsTheHomesOfATestProcessAfterItExits() throws {
     let sbd = try Instance()
     _ = try sbd.newInADialog()
     let owner = try startSleep("/bin/sleep")
-    try sbd.home.setOwner(owner.processIdentifier)
-    try Instance.watch(owner.processIdentifier)
-    // The pause lets the watcher finish its first sweep. The reap below then
-    // comes from its sweep after the owner exits.
-    usleep(500_000)
+    try TestHome.setOwner(owner.processIdentifier, of: sbd.home.path)
+    let watcher = try TestHome.watch(owner.processIdentifier)
+    // The watcher polls its owner only after its first sweep. The reap below
+    // then comes from its sweep after the owner exits.
+    try sbd.waitFor("the watcher's first sweep") {
+      try runCommand("/usr/bin/pgrep", ["-P", String(watcher), "-f", "^sleep "]).status == 0
+    }
     #expect(!processes(of: sbd.home.path).isEmpty)
     #expect(FileManager.default.fileExists(atPath: sbd.home.path))
+    // A signal to the whole run, such as a Ctrl-C, reaches the watcher too.
+    for signal in [SIGINT, SIGHUP, SIGTERM] { kill(watcher, signal) }
     kill(owner.processIdentifier, SIGKILL)
     try sbd.waitFor("the reap") { reaped(sbd.home.path) }
   }
@@ -70,8 +81,8 @@ func reaped(_ home: String) -> Bool {
     let unowned = try Instance()
     try FileManager.default.removeItem(atPath: "\(unowned.home.path)/owner.pid")
     let owner = try runProcess("/usr/bin/true")
-    try sbd.home.setOwner(owner)
-    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    try TestHome.setOwner(owner, of: sbd.home.path)
+    #expect(try TestHome.reapOrphans().status == 0)
     #expect(reaped(sbd.home.path))
     for spared in [live, unowned] {
       #expect(!processes(of: spared.home.path).isEmpty)
@@ -84,7 +95,7 @@ func reaped(_ home: String) -> Bool {
     let owner = try startSleep("/bin/sleep")
     defer { owner.terminate() }
     let folder = try AppFolder(template, owner: owner.processIdentifier)
-    try Instance.watch(owner.processIdentifier)
+    _ = try TestHome.watch(owner.processIdentifier)
     usleep(500_000)
     #expect(folder.exists)
     kill(owner.processIdentifier, SIGKILL)
@@ -101,8 +112,8 @@ func reaped(_ home: String) -> Bool {
     try bystander.run()
     defer { for p in [stray, bystander] where p.isRunning { kill(p.processIdentifier, SIGKILL) } }
     // Another run's sweep can reap the folder from here on, so the checks poll.
-    try setOwner(try runProcess("/usr/bin/true"), of: folder.path)
-    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    try TestHome.setOwner(try runProcess("/usr/bin/true"), of: folder.path)
+    #expect(try TestHome.reapOrphans().status == 0)
     #expect(poll { !folder.exists })
     #expect(poll { !stray.isRunning })
     #expect(bystander.isRunning)
@@ -113,7 +124,7 @@ func reaped(_ home: String) -> Bool {
     let unowned = try AppFolder("/tmp/sb-app.XXXXXX", owner: nil)
     let user = try startSleep(live.sleep)
     defer { kill(user.processIdentifier, SIGKILL) }
-    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    #expect(try TestHome.reapOrphans().status == 0)
     #expect(live.exists)
     #expect(unowned.exists)
     #expect(user.isRunning)
@@ -122,7 +133,7 @@ func reaped(_ home: String) -> Bool {
   @Test func keepsAFolderThatOnlyResemblesAnAppFolder() throws {
     // Seven characters follow the last dot.
     let folder = try AppFolder("/tmp/sb-sbapp.aXXXXXX", owner: try runProcess("/usr/bin/true"))
-    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    #expect(try TestHome.reapOrphans().status == 0)
     #expect(folder.exists)
   }
 
@@ -141,7 +152,7 @@ func reaped(_ home: String) -> Bool {
     decoy.arguments = ["-c", "while :; do sleep 0.1; done", "\(path)/decoy"]
     try decoy.run()
     defer { decoy.terminate() }
-    #expect(try Instance.reapHome(path).status != 0)
+    #expect(try TestHome.reap(path).status != 0)
     #expect(processes(of: path).contains(String(decoy.processIdentifier)))
   }
 }
@@ -184,7 +195,7 @@ private final class AppFolder {
     guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
     path = String(cString: dir)
     try FileManager.default.createSymbolicLink(atPath: sleep, withDestinationPath: "/bin/sleep")
-    if let owner { try setOwner(owner, of: path) }
+    if let owner { try TestHome.setOwner(owner, of: path) }
   }
 
   deinit { try? FileManager.default.removeItem(atPath: path) }

@@ -103,6 +103,13 @@
 # The inboxadvance check makes three sessions, sends a message from the Inbox field of the middle one, and checks that
 # the Inbox moves to another item and that Go > Back returns to it. It then opens the first one with a Board double
 # click, sends a message, and checks that the Inbox stays on it.
+# The items check restarts sbd with a fixture work item source and a checkout of its repository. Through the app's
+# ItemsSelfTest, in a window 1024 pt wide, it checks that the source's tab is in the view picker and that its segment
+# opens the tab, that the window draws the items from the top down by rank with the detail beside them, that a pick in
+# the list's view picker and text typed in the search field change the rows that the window draws, that a view whose read
+# failed still offers the other views, that a source that needs a sign-in shows a notice, that a click on Start makes a
+# session, and that a click on Open Session shows the session, whose header shows the item inside it and stays at most
+# 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd.
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
@@ -118,13 +125,13 @@
 # same item on the Manager conversation's row, checks that the app asks first, presses the confirmation's button, and
 # checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect,
-# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
+# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, items, operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder
 # in /tmp when it exits, whether or not the checks passed. It keeps the app's
 # log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
 # failure it also keeps sbd's log in .build/gui-test/sbd.log.
 # Each launch sets SB_TERMINAL_TEST, SB_TERMINAL_DROP_TEST, SB_QUIT_FILE, SB_DRAFT_TEST, SB_SHELL_TEST,
-# SB_DROP_TEST, SB_KEY_TEST, SB_SLASH_TEST, or SB_WAKE_TEST, so the app runs hidden and never takes focus. SB_TEST_VISIBLE=1
+# SB_DROP_TEST, SB_KEY_TEST, SB_SLASH_TEST, SB_ITEMS_TEST, or SB_WAKE_TEST, so the app runs hidden and never takes focus. SB_TEST_VISIBLE=1
 # shows the app as a normal launch does.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -133,9 +140,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | you | codex | inboxadvance | operatorchat | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | you | codex | inboxadvance | items | operatorchat | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, operatorchat, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, items, operatorchat, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -223,6 +230,13 @@ wait_for() { # <seconds> <command…>
     if [ $SECONDS -ge $deadline ]; then return 1; fi
     sleep 0.2
   done
+}
+
+restart_sbd() {
+  kill "$sbd_pid" 2>/dev/null || true
+  wait "$sbd_pid" 2>/dev/null || true
+  start_sbd
+  wait_for 30 sb ls >/dev/null 2>&1 || fail "sbd did not answer after it restarted"
 }
 
 app_gone() { ! kill -0 "$app_pid" 2>/dev/null; }
@@ -1749,12 +1763,6 @@ check_codex() {
   # sbd reads the accounts from config.json only when it starts, so the check restarts it, and at its end it puts the
   # old config back and restarts it again.
   cp "$home/config.json" "$shots/config.json.saved"
-  restart_sbd() {
-    kill "$sbd_pid" 2>/dev/null || true
-    wait "$sbd_pid" 2>/dev/null || true
-    start_sbd
-    wait_for 30 sb ls >/dev/null 2>&1 || fail "sbd did not answer after it restarted"
-  }
   mkdir "$claude_home" "$codex_home"
   echo '{}' >"$claude_home/.claude.json"
   # With this login a usage read fails at the unreachable endpoint, so sbd doesn't call the account signed out.
@@ -1923,6 +1931,81 @@ check_inboxadvance() {
 }
 
 if wants inboxadvance; then check_inboxadvance; fi
+
+check_items() {
+  check=items
+  local shots="$home/shots/items" roots="$home/item-repos" long repo id height line
+  mkdir "$shots"
+  echo "Checking a work item source's tab…"
+  long="Typo-tolerant search with rate-limit headers for the public flags API v2"
+  repo="$roots/acme/ledger"
+  git init -q -b main "$repo"
+  git -C "$repo" remote add origin https://github.com/acme/ledger.git
+  git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m first
+  # Without a pushed main, sbd refuses to remove the item's worktree.
+  git -C "$repo" update-ref refs/remotes/origin/main main
+  jq -n --arg long "$long" '{
+    views: [{id: "open", title: "Open"}, {id: "mine", title: "Mine"}],
+    actions: [{id: "snooze", title: "Snooze", confirm: "Snooze this item?"}],
+    items: [
+      {id: "SEC-13", title: "Audit the logs", views: ["open", "mine"], section: "Later"},
+      {id: "SEC-12", title: $long, views: ["open"], section: "Now", rank: 1, repo: "acme/ledger",
+       url: "https://example.com/SEC-12", status: "Triaged", caption: ["2 comments"],
+       badges: [{text: "High", tone: "critical"}, {text: "API", tone: "info"}],
+       fields: [{label: "Team", value: "Infra"}], body: "The key is **400 days** old."}
+    ]}' >"$home/items.json"
+  # sbd reads the sources from config.json only when it starts, and a source adds a tab, which would change the toolbar
+  # that the other checks measure.
+  cp "$home/config.json" "$shots/config.json.saved"
+  jq --arg file "$home/items.json" --arg roots "$roots" '.extensions = {fixture: $file} | .repoRoots = [$roots]' \
+    "$home/config.json" >"$home/config.json.tmp"
+  mv "$home/config.json.tmp" "$home/config.json"
+  restart_sbd
+  logged() { line=$(grep -F "itemstest: $1" "$shots/app.log" | tail -n 1); [ -n "$line" ]; }
+  says() { # <step> <expected>
+    logged "$1: " || fail "the self-test did not reach the step $1: $(grep itemstest "$shots/app.log" | tail -n 1)"
+    [ "${line#*itemstest: "$1": }" = "$2" ] || fail "the step $1 shows ${line#*itemstest: "$1": }, not $2"
+  }
+
+  SB_ITEMS_TEST=fixture SB_ITEMS_TEST_START=SEC-12 SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 240 app_gone || fail "the self-test did not end: $(grep itemstest "$shots/app.log" | tail -n 1)"
+  app_pid=''
+  says width "width 1024"
+  says "open tab" pressed
+  logged "tab: " && [[ $line == *",Fixture"* ]] || fail "the view picker has no tab for the source: $line"
+  says rows "SEC-12,SEC-13"
+  says drawn "item-row-SEC-12:in,item-row-SEC-13:in"
+  logged "panes: " && [[ $line != *":out"* && $line == *"items-detail:in"* && $line == *"items-list:in"* ]] ||
+    fail "the list and the detail are not both inside the window at 1024 pt: $line"
+  says "pick mine" ran
+  says "view mine" "item-row-SEC-13:in"
+  says "failed view" "items-notice:in"
+  says "pick open" ran
+  says "view open" "item-row-SEC-12:in,item-row-SEC-13:in"
+  says search "item-row-SEC-12:in"
+  says "no match" none
+  says cleared "item-row-SEC-12:in,item-row-SEC-13:in"
+  says notice "items-notice:in"
+  says start "item-start:in"
+  logged "started: " || fail "Start made no session: $(grep itemstest "$shots/app.log" | tail -n 2)"
+  id=${line##*: }
+  [ "$(sb get "$id" --json | jq -r '.item.id')" = SEC-12 ] || check=sbd fail "$id does not work on SEC-12"
+  says open "item-open-session:in"
+  says badge "session-item:in"
+  logged "header: " || fail "the self-test did not log the session header's size"
+  height=${line##*x}
+  echo "items: the session header's size at 1024 pt: ${line##*: }"
+  [ "$height" -le 80 ] || fail "the header of the item's session is $height pt tall, more than 80 pt"
+
+  sb rm "$id" --worktree >/dev/null || check=sbd fail "sb rm did not remove the item's session $id"
+  cp "$shots/config.json.saved" "$home/config.json"
+  restart_sbd
+  save_shots
+  echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt)"
+}
+
+if wants items; then check_items; fi
 
 check_operatorchat() {
   check=operatorchat

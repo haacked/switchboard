@@ -460,16 +460,19 @@ extension Service {
       throw APIError("the sessions to send to changed since they were confirmed. List them again, and confirm again")
     }
     recordSendActivity(nil, text, via: "group", nil, targets: targets.count)
-    return GroupSend(group: id, targets: list, sent: true, deliveries: deliver(text, to: targets.map(\.id)))
+    return GroupSend(
+      group: id, targets: list, sent: true, deliveries: deliver(text, to: targets.map(\.id), userWrote: true))
   }
 
   /// Sends the text to each session. A session's failure doesn't stop the
   /// others. The message can't answer a session's deferred question, because
-  /// the user confirmed the group and not each session's question.
-  func deliver(_ text: String, to ids: [String]) -> [GroupSend.Result] {
-    ids.map { id in
+  /// the user confirmed the group and not each session's question. `userWrote` says that the text is the user's own.
+  func deliver(_ text: String, to ids: [String], userWrote: Bool = false) -> [GroupSend.Result] {
+    let extra: [String: JSON] = userWrote ? [MessageAuthor.userWroteKey: true] : [:]
+    return ids.map { id in
       do {
-        return GroupSend.Result(session: id, delivery: try deliver(id, text, by: .sbd, trigger: .group).delivery)
+        return GroupSend.Result(
+          session: id, delivery: try deliver(id, text, by: .sbd, trigger: .group, extra: extra).delivery)
       } catch {
         return GroupSend.Result(session: id, error: "\(error)")
       }

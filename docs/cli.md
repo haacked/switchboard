@@ -53,7 +53,7 @@ sb pause <session> --keep-waiting   # drops the Slack answer and waits for a lat
 sb resume <session>          # starts it again with the pause's message, then the messages that waited
 sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
-sb rm <session> --worktree   # also deletes its worktree
+sb rm <session> --worktree   # also deletes its worktree, and stops every detached process left in it, whoever started it
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest
@@ -97,6 +97,7 @@ sb decide <session> --submit # send every answer as one message
 sb decide <session> --resend # send them again when sbd can't tell whether they arrived
 sb decide <session> --ask 2 "why not B?"  # ask the session about decision 2 and print its reply
 sb reply <session>           # the session's last reply, as Markdown
+sb explain <session> [question]  # what the last reply means, from a separate claude that only reads
 sb context <session>         # Claude's steps up to the session's Inbox item (--steps N)
 sb summary set < card.json   # inside a session: write its Inbox card for this turn
 sb summary help              # the card's format
@@ -128,7 +129,7 @@ Only you, from the app, or a Manager conversation can add a script, or change a 
 
 `sb schedule <session> --every <interval> --headless [--account A] [--model M] <prompt>` stores a prompt that `sbd` runs on the interval as its own `claude -p` turn in the session's folder, instead of sending it into the session. Each run starts with empty context, and its reply goes to the run's log, never to the session's conversation. `--account` picks the Claude account that the run uses, by name, and `--model` picks its model. Without them, the run uses the session's account and the model that the session's next launch would pass. `--account` and `--model` need `--headless`, because a schedule that sends its prompt into the session runs on the session's account and model. A Codex account is refused, when the schedule is added and again at each run. `sb schedule edit <id> --account A --model M` changes them, and an empty value resets one to the session's. MCP's `add_schedule` takes `headless`, `account`, and `model`, and `edit_schedule` takes `account` and `model`.
 
-The run has the session's permission mode, its MCP servers, the `claudeArgs` that the session saved when its conversation started (see [Settings](settings.md)), and the environment of the session's pane, with `SB_SESSION_ID` and `SB_SCHEDULE_RUN` set as for a script. In print mode, a tool call that needs your approval is denied, so a run on a session in manual mode can use only what its allow rules allow. A run on a Manager conversation or the Operator also gets that conversation's system prompt. `sbd` passes no hook settings, and `sb hook` sends nothing inside a run, so a run changes nothing about its session. Only a Manager conversation, the Operator, or you can add a headless schedule to a Manager conversation or the Operator, or change its prompt, account, or model, because the run can arm actions as that conversation can.
+The run has the session's permission mode, its MCP servers, the `claudeArgs` that the session saved when its conversation started, or none for a session that sbd started in manual mode (see [Settings](settings.md)), and the environment of the session's pane, with `SB_SESSION_ID` and `SB_SCHEDULE_RUN` set as for a script. In print mode, a tool call that needs your approval is denied, so a run on a session in manual mode can use only what its allow rules allow. A run on a Manager conversation or the Operator also gets that conversation's system prompt. `sbd` passes no hook settings, and `sb hook` sends nothing inside a run, so a run changes nothing about its session. Only a Manager conversation, the Operator, or you can add a headless schedule to a Manager conversation or the Operator, or change its prompt, account, or model, because the run can arm actions as that conversation can.
 
 A headless run obeys the holds, the timeout (30m by default, or the interval when that is shorter), and the limit of 2 runs at once that a script run obeys, and `sb schedule log` prints it in the same way. Before each run, `sbd` checks the run's account for quota. A spent account records a failed run, "no quota is left for <account>", and the schedule moves on to its next due time. The run records the first line of the reply, and the log holds the reply's text and then the JSON that claude printed. An error reply, or a claude that prints none, records a failed run. `sb schedule ls` shows a headless schedule as `headless <model> on <account> · <prompt>`, and `sb usage headless` counts each run's tokens under the kind `schedule`.
 

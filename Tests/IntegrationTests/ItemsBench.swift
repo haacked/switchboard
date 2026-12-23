@@ -105,31 +105,41 @@ final class ItemsBench {
 
   // MARK: What a start leaves
 
-  /// Everything that a start makes. A refused start leaves the traces equal.
-  struct Traces: Equatable {
-    var sessions: [String]
-    /// The item of each session that has one.
-    var items: [WorkItemRef]
-    var branches: String
-    var worktrees: String
-    /// Every path below the folder of sbd's worktrees.
-    var folders: [String]
-  }
+  func traces() throws -> StartTraces { try sbd.startTraces(in: repo) }
 
-  func traces() throws -> Traces {
-    let sessions = try ls(sbd)
-    return Traces(
+  func expectNoTrace<T>(sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T) throws -> T {
+    try sbd.expectNoTrace(in: repo, sourceLocation: sourceLocation, body)
+  }
+}
+
+/// Everything that a start makes. A refused start leaves the traces equal.
+struct StartTraces: Equatable {
+  var sessions: [String]
+  /// The item of each session that has one.
+  var items: [WorkItemRef]
+  var branches: String
+  var worktrees: String
+  /// Every path below the folder of sbd's worktrees.
+  var folders: [String]
+}
+
+extension Instance {
+  func startTraces(in repo: String) throws -> StartTraces {
+    let sessions = try ls(self)
+    return StartTraces(
       sessions: sessions.map(\.id).sorted(), items: sessions.compactMap { $0.item?.value },
       branches: try Repos.git(repo, "for-each-ref", "--format=%(refname)", "refs/heads"),
       worktrees: try Repos.git(repo, "worktree", "list", "--porcelain"),
-      folders: (FileManager.default.subpaths(atPath: "\(sbd.home.path)/worktrees") ?? []).sorted())
+      folders: (FileManager.default.subpaths(atPath: "\(home.path)/worktrees") ?? []).sorted())
   }
 
-  /// Runs `body` and expects that it leaves no session, branch, worktree, or folder.
-  func expectNoTrace<T>(sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T) throws -> T {
-    let before = try traces()
+  /// Runs `body` and expects that it leaves no session, branch of `repo`, worktree, or folder.
+  func expectNoTrace<T>(
+    in repo: String, sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T
+  ) throws -> T {
+    let before = try startTraces(in: repo)
     let result = try body()
-    #expect(try traces() == before, sourceLocation: sourceLocation)
+    #expect(try startTraces(in: repo) == before, sourceLocation: sourceLocation)
     return result
   }
 }

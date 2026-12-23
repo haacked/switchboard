@@ -12,9 +12,7 @@ private let fallback = "haacked/session-750e"
 private func withNamingService(config extra: [String: JSON] = [:], _ body: (Service) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  let config = JSON.object(["claude": "/usr/bin/false"].merging(extra) { $1 })
-  try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  try body(try Service(home: home, sbPath: "/usr/bin/true"))
+  try body(try makeService(home: home, config: extra))
 }
 
 /// A quota that every account has spent.
@@ -24,7 +22,7 @@ private struct NoBudget: QuotaBudget {
 }
 
 private let namingReply = HeadlessReply(
-  output: "{}", usage: HeadlessUsage(input: 100, output: 20, cacheRead: 300, cacheWrite: 40), model: "claude-haiku-5-5")
+  output: "{}", usage: TokenCounts(input: 100, output: 20, cacheRead: 300, cacheWrite: 40), model: "claude-haiku-5-5")
 
 extension Service {
   /// Adds a live session named `name` whose naming call is pending, as `create` leaves it.
