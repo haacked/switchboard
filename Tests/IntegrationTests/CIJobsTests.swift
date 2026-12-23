@@ -68,8 +68,8 @@ private func executableProduct(_ name: String, _ target: String) -> [String: Any
   ["name": name, "targets": [target], "type": ["executable": NSNull()]]
 }
 
-/// The package as `swift package dump-package` prints it, with an executable product for each of the repo's three
-/// executable targets, and `extraProducts`.
+/// The package as `swift package dump-package` prints it, with an executable product for each of the repo's executable
+/// targets.
 private func packageJSON(_ targets: [[String: Any]], extraProducts: [[String: Any]] = []) throws -> Data {
   let products =
     [
