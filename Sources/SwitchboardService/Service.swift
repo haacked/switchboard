@@ -419,6 +419,8 @@ public final class Service {
   let extensions: ExtensionLibrary
   /// The items that a start is in flight on.
   let itemSlots = ActionSlots()
+  /// The links of the sources that aren't Self-driving, by the source's id. `links(of:)` fills it.
+  let itemLinks = OSAllocatedUnfairLock<[String: ItemLinks]>(initialState: [:])
   var argoCD: ArgoCDAuth?
   /// Why the Trunk poller couldn't read trunk, such as a missing login.
   var trunkProblem: String?
@@ -3616,6 +3618,7 @@ public final class Service {
       pruneHostEvents(now: now)
       sweepDoneIfDue(now: now)
       auditIfDue(now: now)
+      settleItemLinks()
     }
     endIdleTurns()
     closeGoneDialogs()

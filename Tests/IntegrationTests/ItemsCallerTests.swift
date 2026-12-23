@@ -12,6 +12,7 @@ import Testing
       ("items-start", ["source": "fixture", "id": "SEC-12"]),
       ("items-do", ["source": "fixture", "id": "SEC-12", "action": "snooze"]),
       ("items-release", ["session": .string(session)]),
+      ("items-start", ["source": "fixture", "id": "SEC-14", "takeover": ["name": "Ana"]]),
     ]
     return requests.map { (op: $0.op, args: $0.args.merging(user) { $1 }) }
   }
@@ -108,7 +109,7 @@ import Testing
     return try sbd.scriptResult("items", timeout: 60)
   }
 
-  /// Sends the three requests as raw JSON on sbd's socket, so no `sb` can refuse them or add a session's fields.
+  /// Sends the requests as raw JSON on sbd's socket, so no `sb` can refuse them or add a session's fields.
   @Test(arguments: Place.allCases)
   func aProcessOfASessionIsRefused(_ place: Place) throws {
     let b = try ItemsBench(besideApp: true)

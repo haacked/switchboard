@@ -30,8 +30,9 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     ItemLinks(
       service: service,
       ItemLinks.Setup(
-        source: SelfDriving.sourceId, steps: self, holdsSlot: poller.holdsActionSlot,
+        source: SelfDriving.sourceId, current: { [unowned self] in self }, holdsSlot: poller.holdsActionSlot,
         session: { [unowned service] in service.sessionWorking(onReport: $0) },
+        gates: "selfdriving", needsToken: true, waitsAfterFailedPR: false,
         words: ItemLinks.LinkWords(log: "self-driving", item: "report", tracker: "PostHog")))
   }
 
@@ -106,12 +107,22 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     // The session's first saved record names the report, so a crash before the claim's record names the session
     // leaves a session that the next settle finds.
     let ref = SelfDrivingReportRef(reportId: id, url: detail.report.posthogURL)
-    let begun = try links.begin(link, takeover: takenFrom, pass: pass) {
-      try service.newSession(request) {
-        $0.selfDrivingReport = ref
-        _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
-      }
-    }
+    let begun = try links.begin(
+      link, takeover: takenFrom, pass: pass,
+      make: {
+        try service.newSession(request) {
+          $0.selfDrivingReport = ref
+          _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
+        }
+      },
+      failed: { error, released in
+        // A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves the session.
+        guard let left = service.queue.sync(execute: { service.sessionWorking(onReport: id).map(service.mention) })
+        else { return error }
+        return APIError(
+          "sbd made \(left) for the report, but couldn't start it: \(error). \(released) Remove the session to start the report again"
+        )
+      })
     switch begun {
     case .started(let session):
       poller.refreshLater()

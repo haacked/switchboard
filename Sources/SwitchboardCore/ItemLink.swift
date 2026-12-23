@@ -12,6 +12,30 @@ public struct ItemLink: Codable, Equatable, Sendable {
     case ending
   }
 
+  /// How the session's work ended, which says what sbd tells the tracker.
+  public enum End: String, Codable, Sendable {
+    case withoutPullRequest, withPullRequest, merged
+  }
+
+  /// How far a step that takes several calls got.
+  public struct Progress: Codable, Equatable, Sendable {
+    /// The step, with the PR's URL for a step that sends one.
+    public var step: String
+    /// The SHA-256 of the step's calls. `done` counts calls of this list only.
+    public var calls: String
+    /// How many of the calls worked.
+    public var done: Int
+    /// Whether the last try of the next call has no known result.
+    public var unsure: Bool
+
+    public init(step: String, calls: String, done: Int = 0, unsure: Bool = false) {
+      self.step = step
+      self.calls = calls
+      self.done = done
+      self.unsure = unsure
+    }
+  }
+
   public var source: String
   public var itemId: String
   /// The MCP endpoint at the start. No later step of the link goes to another one.
@@ -20,7 +44,8 @@ public struct ItemLink: Codable, Equatable, Sendable {
   public var project: Int?
   public var session: String?
   public var state: State
-  /// The PR URLs that the tracker has.
+  /// The PR URLs that sbd has no more to send of: the ones that the tracker has, and one that it refused while the
+  /// link was ending.
   public var sentPRs: [String] = []
   /// The PR of the removed session, which sbd sends before the end.
   public var finalPR: String?
@@ -29,12 +54,36 @@ public struct ItemLink: Codable, Equatable, Sendable {
   /// When sbd wrote the `starting` record, by sbd's clock in ms. Nil reads as long ago.
   public var createdMs: Int64?
 
+  // A Self-driving link has none of the fields below in the store.
+
+  /// The values of the placeholders at the start: the item's, the session's planned name and branch, and the settings
+  /// that aren't secret. The item can leave its list later, and a setting can change.
+  public var values: [String: String]?
+  /// How the item read after the last start call that worked, or nil when sbd doesn't know.
+  public var mark: String?
+  /// How far the current step got, so a retry goes on after the calls that worked.
+  public var progress: Progress?
+  /// Whether a start call worked, so the item is taken in the tracker.
+  public var took: Bool?
+  /// What an `ending` link tells the tracker.
+  public var end: End?
+
   public init(source: String, itemId: String, server: String, state: State, createdMs: Int64?) {
     self.source = source
     self.itemId = itemId
     self.server = server
     self.state = state
     self.createdMs = createdMs
+  }
+
+  /// The PR of the session as far as sbd knows: the last one it had, else the last one that sbd sent.
+  public var lastPR: String? { finalPR ?? sentPRs.last }
+
+  /// Marks the link as ending. `pr` is the session's PR as sbd last saw it.
+  public mutating func finish(with pr: PullRequest?) {
+    state = .ending
+    finalPR = pr?.url
+    end = pr?.state == .merged ? .merged : lastPR == nil ? .withoutPullRequest : .withPullRequest
   }
 
   /// Whether sbd still has to send the PR to the tracker. sbd sends only a github.com PR.

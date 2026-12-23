@@ -65,6 +65,10 @@ enum SourceAudit {
   /// The one file of `sb` that reads the variables that mark a command that an agent runs.
   static let insideAgentFile = "sb/InsideAgent.swift"
 
+  /// `ItemLinks` saves a record before and after each step of a link, so a retry never repeats a call that worked. A
+  /// call from another file would leave no record.
+  static let itemLinksFile = "\(service)ItemLinks.swift"
+
   static let app = "SwitchboardApp/"
   /// The one file of the app that parses Markdown.
   static let markdownReaders: Set<String> = ["\(app)MarkdownView.swift"]
@@ -93,6 +97,7 @@ enum SourceAudit {
     // Every connect goes through `RemoteSite.openLink`, which connects a hogli site's link only while a fresh
     // `coder list` shows its box running.
     Rule("link connect", #"\.connect\(\)"#, under: service, allowed: ["\(service)RemoteSite.swift"]),
+    Rule(".linkStep(", #"\.linkStep\("#, under: service, allowed: [itemLinksFile]),
     // Swift extensions hold no stored properties, so only `Service.swift` can give `Service` one.
     Rule("Service.host", #"\b(?:let|var)\s+host\s*:\s*TerminalHost\b"#, under: serviceFile),
     Rule("Service.git", #"\b(?:let|var)\s+git\s*:\s*String\b"#, under: serviceFile),
@@ -354,6 +359,16 @@ enum SourceAudit {
     #expect(
       SourceAudit.scan(file: file, text: line) == [SourceAudit.Finding(file: file, line: 1, rule: "link connect")])
     #expect(SourceAudit.scan(file: "SwitchboardService/RemoteSite.swift", text: line).isEmpty)
+  }
+
+  @Test func aLinkStepCalledOutsideItemLinksFails() {
+    let line = "      _ = try source.linkStep(.end, link, LinkPass())"
+    let file = "SwitchboardService/Service+Items.swift"
+
+    #expect(SourceAudit.scan(file: file, text: line) == [SourceAudit.Finding(file: file, line: 1, rule: ".linkStep(")])
+    #expect(SourceAudit.scan(file: SourceAudit.itemLinksFile, text: line).isEmpty)
+    let definition = "  func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome {"
+    #expect(SourceAudit.scan(file: "SwitchboardService/ManifestSource+Links.swift", text: definition).isEmpty)
   }
 
   @Test func theProcessAndSnapshotRulesCoverOnlyTheService() {

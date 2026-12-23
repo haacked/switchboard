@@ -34,6 +34,11 @@ extension ExtensionManifest {
   public struct Call: Equatable, Sendable {
     public let tool: String
     public let args: JSON
+
+    /// Whether the arguments have the placeholder, such as `pr.url`.
+    public func names(_ placeholder: String) -> Bool {
+      ManifestTemplate.placeholders(in: args).contains(placeholder)
+    }
   }
 
   /// The calls that tell the server about a session on an item.

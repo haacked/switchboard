@@ -90,7 +90,9 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS removed_host_sessions (id TEXT NOT NULL, host TEXT NOT NULL, PRIMARY KEY (id, host))",
     "CREATE TABLE IF NOT EXISTS removal_notices (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS removed_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, removed INTEGER NOT NULL)",
+    // The links of Self-driving, under the names that an older sbd reads. `item_links` holds every other source's.
     "CREATE TABLE IF NOT EXISTS selfdriving_claims (report TEXT PRIMARY KEY, json TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS item_links (source TEXT NOT NULL, item TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (source, item))",
     // `delete(session:)` leaves a session's start, so the You panel's counts outlive the session.
     "CREATE TABLE IF NOT EXISTS session_starts (id TEXT PRIMARY KEY, t INTEGER NOT NULL, kind TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS session_starts_t ON session_starts (t)",
@@ -263,8 +265,13 @@ public final class Store {
     try run("DELETE FROM removal_notices WHERE id = ?", [id])
   }
 
-  /// Saves the link under its item's id. It replaces the item's earlier record.
+  /// Saves the link under its source and its item's id. It replaces the item's earlier record.
   public func save(link: ItemLink) throws {
+    guard link.source == SelfDriving.sourceId else {
+      return try run(
+        "INSERT OR REPLACE INTO item_links (source, item, json) VALUES (?, ?, ?)",
+        [link.source, link.itemId, try JSONCoding.encode(link)])
+    }
     let claim = try SelfDrivingClaim(link)
     try run(
       "INSERT OR REPLACE INTO selfdriving_claims (report, json) VALUES (?, ?)",
@@ -273,23 +280,33 @@ public final class Store {
 
   /// The source's links, by item id.
   public func links(source: String) throws -> [ItemLink] {
-    try requireLinkTable(source)
+    guard source == SelfDriving.sourceId else { return try linkRows("WHERE source = ? ORDER BY item", [source]) }
     return try claimRows("ORDER BY report")
   }
 
   public func link(source: String, item: String) throws -> ItemLink? {
-    try requireLinkTable(source)
+    guard source == SelfDriving.sourceId else {
+      return try linkRows("WHERE source = ? AND item = ?", [source, item]).first
+    }
     return try claimRows("WHERE report = ?", [item]).first
   }
 
-  /// The link that the session works under.
+  /// The link that the session works under, whatever its source.
   public func link(session: String) throws -> ItemLink? {
-    try claimRows("WHERE json_extract(json, '$.session') = ? LIMIT 1", [session]).first
+    let clause = "WHERE json_extract(json, '$.session') = ? LIMIT 1"
+    return try claimRows(clause, [session]).first ?? linkRows(clause, [session]).first
   }
 
   public func deleteLink(source: String, item: String) throws {
-    try requireLinkTable(source)
+    guard source == SelfDriving.sourceId else {
+      return try run("DELETE FROM item_links WHERE source = ? AND item = ?", [source, item])
+    }
     try run("DELETE FROM selfdriving_claims WHERE report = ?", [item])
+  }
+
+  /// The sources other than Self-driving that have a link.
+  public func linkSources() throws -> [String] {
+    try query("SELECT DISTINCT source FROM item_links ORDER BY source", []) { $0.text(0) }
   }
 
   private func claimRows(_ clause: String, _ args: [String] = []) throws -> [ItemLink] {
@@ -297,11 +314,8 @@ public final class Store {
     return claims.map { ItemLink($0) }
   }
 
-  /// `selfdriving_claims` doesn't name the source, so it answers only for Self-driving.
-  private func requireLinkTable(_ source: String) throws {
-    guard source == SelfDriving.sourceId else {
-      throw APIError("sbd's database has no table for the links of \(source)")
-    }
+  private func linkRows(_ clause: String, _ args: [String]) throws -> [ItemLink] {
+    try jsonRows("SELECT json FROM item_links \(clause)", args)
   }
 
   /// The snapshot that `Snapshots` saved for the session, as JSON text.

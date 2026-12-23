@@ -102,17 +102,82 @@ private let fullLink = {
     }
   }
 
-  /// The claims table has no column for the source, so another source's link there would read back as Self-driving's.
-  @Test func aLinkThatTheClaimsTableCannotHoldIsRefused() throws {
+  @Test func aSelfDrivingLinkWithoutAProjectIsRefused() throws {
     try withStore { store, _ in
-      #expect(throws: APIError.self) { try store.save(link: link(source: "com.example.tickets")) }
       #expect(throws: APIError.self) { try store.save(link: link(project: nil)) }
+    }
+  }
+
+  // MARK: Extensions
+
+  private static let tickets = "com.example.tickets"
+  private static let desk = "com.example.desk"
+
+  private func extensionLink(_ source: String = tickets, session: String? = nil) -> ItemLink {
+    var made = link(.held, source: source, project: nil)
+    made.session = session
+    return made
+  }
+
+  /// Two sources can have an item with the same id.
+  @Test func eachSourceKeepsItsOwnLinks() throws {
+    try withStore { store, db in
+      let (ticket, other) = (extensionLink(), extensionLink(Self.desk))
+      for saved in [ticket, other, fullLink] { try store.save(link: saved) }
+
+      #expect(try store.links(source: Self.tickets) == [ticket])
+      #expect(try store.link(source: Self.desk, item: "0a1b") == other)
+      #expect(try store.links(source: SelfDriving.sourceId) == [fullLink])
+      #expect(
+        try storedRow(db) == JSONCoding.decode(JSON.self, from: fullRow), "the claims table holds no other source")
+
+      try store.deleteLink(source: Self.tickets, item: "0a1b")
+      #expect(try store.links(source: Self.tickets).isEmpty)
+      #expect(try store.links(source: Self.desk) == [other])
+      #expect(try store.links(source: SelfDriving.sourceId) == [fullLink])
+    }
+  }
+
+  @Test func aSessionsLinkIsFoundWhateverItsSource() throws {
+    try withStore { store, _ in
+      let ticket = extensionLink(session: "swb_2")
+      try store.save(link: ticket)
       try store.save(link: fullLink)
 
-      #expect(throws: APIError.self) { try store.links(source: "com.example.tickets") }
-      #expect(throws: APIError.self) { try store.link(source: "com.example.tickets", item: "0a1b") }
-      #expect(throws: APIError.self) { try store.deleteLink(source: "com.example.tickets", item: "0a1b") }
-      #expect(try store.links(source: SelfDriving.sourceId) == [fullLink])
+      #expect(try store.link(session: "swb_2") == ticket)
+      #expect(try store.link(session: "swb_1") == fullLink)
+      #expect(try store.link(session: "swb_3") == nil)
+    }
+  }
+
+  @Test func aRemovalSavesTheLinkOfAnExtension() throws {
+    try withStore { store, _ in
+      var ending = extensionLink(session: "s1")
+      ending.state = .ending
+      ending.finalPR = "https://github.com/acme/ledger/pull/2"
+
+      try store.delete(session: SessionRemoval(id: "s1", name: "one", link: ending))
+
+      #expect(try store.links(source: Self.tickets) == [ending])
+    }
+  }
+
+  /// Each field decides what a retry sends after a restart.
+  @Test(arguments: ["withoutPullRequest", "withPullRequest", "merged"])
+  func everyFieldOfAnExtensionsLinkSurvivesTheStore(_ end: String) throws {
+    let row: JSON = [
+      "source": .string(Self.tickets), "itemId": "T-1", "server": "https://mcp.example.com/mcp", "session": "swb_2",
+      "state": "ending", "sentPRs": ["https://github.com/acme/ledger/pull/1"],
+      "finalPR": "https://github.com/acme/ledger/pull/2", "token": "C-1", "createdMs": 1000,
+      "values": ["item.id": "T-1", "session.name": "Rotate the key"], "mark": #"["Robin",null,"TAKEN"]"#,
+      "progress": ["step": "end", "calls": "5f0c", "done": 1, "unsure": true], "took": true, "end": .string(end),
+    ]
+    try withStore { store, _ in
+      try store.save(link: JSONCoding.decode(ItemLink.self, from: row.text))
+
+      let saved = try #require(try store.link(source: Self.tickets, item: "T-1"))
+
+      #expect(try JSON(encoding: saved) == row)
     }
   }
 

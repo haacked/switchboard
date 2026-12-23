@@ -44,6 +44,7 @@ final class FakeMCP: @unchecked Sendable {
   private var tools: [Tool]
   private var sessions = 0
   private var answers: [String: Answer] = [:]
+  private var toolAnswers: [String: Answer] = [:]
 
   init() throws {
     tools = try FakeMCP.tools()
@@ -79,13 +80,21 @@ final class FakeMCP: @unchecked Sendable {
   /// Answers every later request of the JSON-RPC method this way.
   func answer(_ method: String, _ answer: Answer) { lock.withLock { answers[method] = answer } }
 
+  /// Answers every later call of the tool this way, before any answer for `tools/call`. nil puts the usual answer back.
+  /// The tool still runs, so its `respond` can change what the server holds.
+  func answer(tool: String, _ answer: Answer?) { lock.withLock { toolAnswers[tool] = answer } }
+
   private func handle(_ client: Int32) {
     guard let request = HTTPMessage(from: client) else { return }
     let method = request.body?["method"]?.string ?? ""
     let (answer, usual, session) = lock.withLock { () -> (Answer?, String?, String?) in
       log.append(request)
       if method == "initialize" { sessions += 1 }
-      return (answers[method], reply(request), method == "initialize" ? "fake-session-\(sessions)" : nil)
+      let tool = method == "tools/call" ? request.body?["params"]?["name"]?.string : nil
+      return (
+        tool.flatMap { toolAnswers[$0] } ?? answers[method], reply(request),
+        method == "initialize" ? "fake-session-\(sessions)" : nil
+      )
     }
     var headers = ["Content-Type": "application/json"]
     headers["Mcp-Session-Id"] = session

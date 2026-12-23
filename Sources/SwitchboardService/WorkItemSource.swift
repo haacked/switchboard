@@ -4,9 +4,14 @@ import SwitchboardCore
 /// Something that tells its tracker about the sessions that work on its items. `ItemLinks` calls it, saves a record of
 /// each link, and retries from that record. It calls every method off the state queue.
 protocol ItemLinkSource: AnyObject, Sendable {
-  /// Runs the step in the tracker. The link is sbd's record as the pass read it. An error means that sbd doesn't know
-  /// what the tracker did, except for `LinkRefused`.
+  /// How far the link is with the step's calls, or nil for a step that saves no progress.
+  func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress?
+  /// Runs the step in the tracker, or only the next call of a step that has `progress`. The link is sbd's record as
+  /// the pass read it. Without progress, an error means that sbd doesn't know what the tracker did, except for
+  /// `LinkRefused`. With progress, only `LinkUnknown` means that.
   func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome
+  /// How the item reads after a start call that worked, or nil when sbd doesn't know or never compares it.
+  func markAfterStart(_ link: ItemLink) -> String?
 }
 
 /// Something that lists work items and says how a session on one starts. sbd calls every method off the state queue
@@ -25,6 +30,11 @@ protocol WorkItemSource: ItemLinkSource {
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
+  /// Whether the source can take an item from its holder.
+  var takesOver: Bool { get }
+  /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
+  /// the item lacks a value that a later step needs.
+  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink?
 }
 
 /// Whether a read that ended at `polledAt` is less than `ms` old. A time in the future means that the clock went back,
@@ -51,21 +61,33 @@ enum LinkStep: Equatable {
   /// Finds out what a start did whose end sbd didn't see. `.done` means that sbd's start holds the item.
   case reconcile
   case pullRequest(url: String)
-  case end
+  case end(ItemLink.End)
 }
 
 enum LinkOutcome: Equatable {
   /// `token` is the tracker's id of the link, which a start and a reconcile answer.
   case done(token: String? = nil)
+  /// One call worked, and the step isn't over.
+  case partly(token: String? = nil)
   case heldBy(WorkItemHolder)
   /// The link holds nothing in the tracker, so sbd drops its record and sends nothing more.
   case gone
+  /// The step makes no call, or no further one, and the item stays as it is in the tracker. The text says why.
+  case left(String)
 }
 
-/// The start changed nothing in the tracker and can't change anything later. A start whose result is unknown never
-/// throws it.
-struct LinkRefused: Error {
+/// The step changed nothing in the tracker and can't change anything later. For a start, that covers a call that sbd
+/// never sent. For every other step, the tracker answered with a refusal. A call whose result is unknown never throws
+/// it.
+struct LinkRefused: Error, CustomStringConvertible {
   var underlying: any Error
+  var description: String { "\(underlying)" }
+}
+
+/// The call may have run, and the source can't find out later.
+struct LinkUnknown: Error, CustomStringConvertible {
+  var underlying: any Error
+  var description: String { "\(underlying)" }
 }
 
 /// What the steps of one pass share. A pass reads the source's key at most once, and each later call gets the first
@@ -80,7 +102,17 @@ final class LinkPass {
   }
 }
 
+extension ItemLinkSource {
+  func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress? { nil }
+
+  func markAfterStart(_ link: ItemLink) -> String? { nil }
+}
+
 extension WorkItemSource {
+  var takesOver: Bool { false }
+
+  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
+
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan {
     StartPlan(
       repo: item.repo, branch: WorkItems.branch(for: item, prefix: branchPrefix), name: WorkItems.sessionName(for: item)
