@@ -138,6 +138,7 @@ enum HostScope {
       // this Mac.
       "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
       "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+      "selfdriving-wait",
       // The source runs on this Mac with this Mac's login, and a start makes a session here.
       "items-refresh", "items-start", "items-do", "items-release",
     ] {

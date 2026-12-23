@@ -844,7 +844,7 @@ public final class Service {
     case "issues-refresh", "issues-start", "issues-clone":
       return .success(try issueWorkRequest(request.op, request.args))
     case "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-setup", "selfdriving-key",
-      "selfdriving-start", "selfdriving-release":
+      "selfdriving-start", "selfdriving-release", "selfdriving-wait":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
     case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
