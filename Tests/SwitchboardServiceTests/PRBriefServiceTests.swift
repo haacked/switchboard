@@ -55,10 +55,11 @@ private struct BriefBench {
     return pr
   }
 
-  func add(_ id: String, host: String? = nil) throws {
+  func add(_ id: String, host: String? = nil, _ change: (inout Session) -> Void = { _ in }) throws {
     var session = Session(id: id, name: id, cwd: "/tmp", claudeSessionId: "c-\(id)", created: 1)
     session.started = true
     session.host = host
+    change(&session)
     try service.store.save(session)
     service.queue.sync { service.entries[id] = Service.Entry(session: session) }
   }
@@ -90,8 +91,15 @@ private struct BriefBench {
     }
   }
 
-  func skips(_ id: String = "s1") throws -> Int {
-    try service.store.events(session: id, limit: 100).filter { $0.data["skipped"] != nil }.count
+  func skips(_ id: String = "s1") throws -> [String] {
+    try service.store.events(session: id, limit: 100).compactMap { $0.data["skipped"]?.string }
+  }
+
+  /// The id of the session's only brief event. Ids grow in the order that sbd records events.
+  func briefEvent(_ id: String) throws -> Int64 {
+    let events = try service.store.events(session: id, limit: 100).filter { $0.kind == PRBrief.event }
+    try #require(events.count == 1)
+    return events[0].id
   }
 
   /// Waits for every brief's job and the event that it records.
@@ -119,7 +127,9 @@ private struct BriefBench {
   }
 }
 
-private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (BriefBench) throws -> Void) throws {
+private func withBench(
+  perHour: Int = 6, enabled: Bool = true, hosts: [String: JSON] = [:], _ body: (BriefBench) throws -> Void
+) throws {
   let folder = try makeShortTempFolder()
   defer { try? FileManager.default.removeItem(atPath: folder) }
   func script(_ name: String, _ text: String) throws -> JSON {
@@ -147,7 +157,8 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
     cat "$home/answer.json"
     """)
   let config: [String: JSON] = [
-    "claude": claude, "github": ["gh": gh], "triage": ["perHour": .number(Double(perHour)), "systemPrompt": ""],
+    "claude": claude, "github": ["gh": gh],
+    "triage": ["enabled": .bool(enabled), "perHour": .number(Double(perHour)), "systemPrompt": ""],
   ]
   try withHostService(hosts: hosts, config: config) { service, home in
     let bench = BriefBench(service: service, home: home)
@@ -297,6 +308,68 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
     }
   }
 
+  @Test func triageTurnedOffReadsNothing() throws {
+    try withBench(enabled: false) { b in
+      try b.poll(b.pr())
+      b.look()
+      b.settle()
+
+      #expect(b.reads.isEmpty)
+    }
+  }
+
+  /// The poller records a PR that any session's transcript links, and the app shows a brief only for a work session.
+  @Test func aSessionThatIsNotWorkGetsNoRead() throws {
+    try withBench { b in
+      try b.add("chat") { $0.chat = "g1" }
+      try b.add("manager") { $0.manager = true }
+      for id in ["chat", "manager"] {
+        try b.poll(b.pr(), id)
+        try #require(b.service.queue.sync { b.service.entries[id]!.facts.pr } != nil)
+        b.look(id)
+      }
+      b.settle()
+
+      #expect(b.reads.isEmpty)
+    }
+  }
+
+  @Test func theEndOfATurnStartsTheBriefThatTheTurnHeldBack() throws {
+    try withBench { b in
+      b.record("s1", "UserPromptSubmit", ["prompt": "Go on."])
+      try b.poll(b.pr())
+      b.settle()
+      #expect(b.reads.isEmpty)
+
+      b.record("s1", "Stop", ["last_assistant_message": "Done."])
+      b.settle()
+      #expect(b.brief()?.outOfDate == false)
+
+      // The turn's summary uses the same claude script.
+      b.service.triageJobs.waitUntilAllOperationsAreFinished()
+    }
+  }
+
+  /// s1's job runs and s2's waits. The look at s4 starts its job, and the look at s3 finds its job in the queue.
+  @Test func theBriefOfASessionThatTheUserLooksAtRunsBeforeTheWaitingOnes() throws {
+    try withBench { b in
+      for id in ["s2", "s3", "s4"] { try b.add(id) }
+      try b.write("gh-gate", "")
+      try b.poll(b.pr())
+      try b.waitFor("first read") { b.reads.count == 1 }
+      b.record("s4", "UserPromptSubmit", ["prompt": "Go on."])
+      for id in ["s2", "s3", "s4"] { try b.poll(b.pr(), id) }
+      b.look("s3")
+      b.look("s4")
+      try b.remove("gh-gate")
+      b.settle()
+
+      let waited = try b.briefEvent("s2")
+      #expect(try b.briefEvent("s3") < waited)
+      #expect(try b.briefEvent("s4") < waited)
+    }
+  }
+
   /// gh would read the GitHub repo of the same name.
   @Test func aGitLabMergeRequestGetsNoRead() throws {
     try withBench { b in
@@ -414,7 +487,7 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
       b.look()
       b.settle()
       #expect(b.reads.isEmpty)
-      #expect(try b.skips() == 1)
+      #expect(try b.skips() == ["1 briefs in the last hour"])
 
       b.setCalls([nowMs() - AutoContinue.hourMs])
       b.tick()
@@ -436,13 +509,38 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
       b.look()
       b.settle()
       #expect(b.reads.isEmpty)
-      #expect(try b.skips() == 1)
+      #expect(try b.skips().count == 1)
 
       if limit == "quota" { b.setQuota(true) } else { b.setCalls([]) }
       b.tick()
       b.settle()
       #expect(b.reads.count == 2)
       #expect(b.calls == 1)
+      #expect(b.brief()?.outOfDate == false)
+    }
+  }
+
+  /// sbd already briefed this head, so only a look may start the brief that the quota skipped.
+  @Test func aSkippedBriefOfAnEditWaitsForAnotherLook() throws {
+    try withBench { b in
+      try b.poll(b.pr())
+      b.settle()
+      try #require(b.calls == 1)
+      try b.servePull(body: "Edited.")
+      try b.poll(b.pr(body: "Edited."))
+      b.setQuota(false)
+      b.look()
+      b.settle()
+      #expect(try b.skips().count == 1)
+
+      b.setQuota(true)
+      b.tick()
+      b.settle()
+      #expect(b.calls == 1)
+
+      b.look()
+      b.settle()
+      #expect(b.calls == 2)
       #expect(b.brief()?.outOfDate == false)
     }
   }
@@ -457,7 +555,7 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
     b.settle()
     try #require(b.reads.count == 2)
     try #require(b.calls == 0)
-    try #require(try b.skips() == 1)
+    try #require(try b.skips().count == 1)
   }
 
   @Test func aBriefWhoseQuotaRunsOutDuringTheReadsReadsNothingAgain() throws {

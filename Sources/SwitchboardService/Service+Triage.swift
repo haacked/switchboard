@@ -443,12 +443,13 @@ extension Service {
   }
 
   /// Why a model call does not run: the account has no quota left, or the session had its calls for the hour. `calls`
-  /// holds the times of the session's calls that count against the same `triage.perHour`.
-  func budgetSkip(_ calls: [Int64], account: String) -> String? {
+  /// holds the times of the session's calls that count against the same `triage.perHour`, and `what` names them in the
+  /// reason.
+  func budgetSkip(_ calls: [Int64], of what: String = "summaries", account: String) -> String? {
     if !quota.hasBudget(account: account) { return "no quota left for \(account)" }
     let now = nowMs()
     let count = calls.filter { now - $0 < AutoContinue.hourMs }.count
-    if count >= config.triage.perHour { return "\(count) summaries in the last hour" }
+    if count >= config.triage.perHour { return "\(count) \(what) in the last hour" }
     return nil
   }
 

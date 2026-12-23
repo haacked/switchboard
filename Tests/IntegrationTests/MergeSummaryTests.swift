@@ -158,7 +158,12 @@ extension Instance {
     #expect(brief["diffRead"] == true)
     let listed = JSON.parse(try sbd.sb("ls", "--json"))?.array?.first { $0["id"]?.string == s.id }
     #expect(listed?["prBrief"] == brief)
-    #expect(try sbd.sb("get", s.id).contains("It makes cohort results independent of child order."))
+    let printed = try sbd.sb("get", s.id)
+    for line in [
+      "goal:    It makes cohort results independent of child order.", "touches: Flag evaluation.",
+      "could break: Flags could flip. (Sources/App.swift)", "undo:    Revert it.",
+      "not checked: The database suites.",
+    ] { #expect(printed.contains("  \(line)\n"), "\(printed)") }
     try sbd.poll()
     try sbd.poll()
     #expect(sbd.briefCalls().count == 1)
@@ -323,6 +328,7 @@ extension Instance {
 
     let after = try sbd.get(s.id)
     #expect(try sbd.prBrief(s.id)?["outOfDate"] == true)
+    #expect(try sbd.sb("get", s.id).contains("The PR changed since the brief."))
     #expect(after.state == before.state)
     #expect(after.since == before.since)
     #expect(after.triage?.ref == before.triage?.ref)
@@ -357,7 +363,10 @@ extension Instance {
     let github = try github()
     let sbd = try Instance.withMergeStub(github)
     let s = try MergeTests().readySession(sbd)
-    try sbd.waitFor("the failed reads") { sbd.briefReads().count == 2 }
+    // The stub logs a read before it answers, and a look during the attempt starts nothing.
+    try sbd.waitFor("the failed attempt") {
+      try sbd.events(s.id, kind: PRBrief.event).last?.data[PRBrief.unreadKey] != nil
+    }
     try sbd.serveBrief(github)
 
     try sbd.sb("open", s.id)
@@ -377,6 +386,7 @@ extension Instance {
 
     #expect(brief["goal"] == "It changes the code.")
     #expect(brief["diffRead"] == false)
+    #expect(try sbd.sb("get", s.id).contains("The brief did not read the diff."))
     let input = try String(contentsOfFile: "\(sbd.home.path)/pr-brief-input.txt", encoding: .utf8)
     #expect(input.contains("depends on child order"))
     #expect(!input.contains("a changed line"))

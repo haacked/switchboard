@@ -130,6 +130,7 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     let (model, sent) = lookingModel([terminalSession("t"), cleanedSession("a")])
 
     model.selection = "t"
+    await sent.waitForBrief(of: "t")
     await rest()
     model.selection = "a"
     await sent.waitForBrief(of: "a")
@@ -145,6 +146,7 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     #expect(TriageDetail.pane(for: b, showingTerminal: model.showingTerminal) == .terminal)
 
     model.inboxFocus = "b"
+    await sent.waitForBrief(of: "b")
     await rest()
     model.selection = "c"
     await sent.waitForBrief(of: "c")
@@ -187,6 +189,34 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
 
     #expect(sent.briefs(of: "m") == 0)
     #expect(sent.briefs(of: "a") == 1)
+  }
+
+  /// A docket row runs no claude and has no PR of its own.
+  @Test func aDocketRowSendsNoBrief() async {
+    let (model, sent) = lookingModel([docketSession("m"), cleanedSession("a")])
+
+    model.selection = "m"
+    await rest()
+    model.selection = "a"
+    await sent.waitForBrief(of: "a")
+
+    #expect(sent.briefs(of: "m") == 0)
+    #expect(sent.briefs(of: "a") == 1)
+  }
+
+  /// The detail pane shows the multi-selection, although "a" stays the selected session.
+  @Test func aSelectionOfTwoSessionsSendsNoBrief() async throws {
+    let (model, sent) = lookingModel([cleanedSession("a"), cleanedSession("b"), cleanedSession("c")])
+
+    model.selection = "a"
+    model.sidebarSelection.wrappedValue = ["a", "b"]
+    try #require(model.showsMultiSelectionPane)
+    await rest()
+    model.sidebarSelection.wrappedValue = ["c"]
+    await sent.waitForBrief(of: "c")
+
+    #expect(sent.briefs(of: "a") == 0)
+    #expect(sent.briefs(of: "b") == 0)
   }
 
   @Test(arguments: [(false, true), (true, false)])
@@ -234,7 +264,7 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
   @Test func hidingTheTerminalOfAnInboxItemSendsNoOtherBrief() async {
     let (model, sent) = lookingModel([inboxSession("a"), cleanedSession("c")])
     model.showingTerminal = true
-    await rest()
+    await sent.waitForBrief(of: "a")
 
     model.showingTerminal = false
     await rest()
@@ -249,6 +279,7 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
   func comingBackToTheAppOnATerminalSendsAnotherBrief(_ selected: Bool) async {
     let (model, sent) = lookingModel([selected ? terminalSession("t") : inboxSession("t")])
     if selected { model.selection = "t" } else { model.showingTerminal = true }
+    await sent.waitForBrief(of: "t")
     await rest()
     #expect(sent.briefs(of: "t") == 1)
 
@@ -296,11 +327,12 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
   @Test func selectingATerminalAgainSendsAnotherBrief() async {
     let (model, sent) = lookingModel([terminalSession("t"), cleanedSession("a")])
     model.selection = "t"
-    await rest()
+    await sent.waitForBrief(of: "t")
     model.selection = "a"
     await sent.waitForBrief(of: "a")
 
     model.selection = "t"
+    await sent.waitForBrief(of: "t", count: 2)
     await rest()
 
     #expect(sent.briefs(of: "t") == 2)

@@ -212,6 +212,17 @@ extension MergeBriefTests {
       #expect(shown + diff.leftOut == files.count)
     }
 
+    @Test func cutsAPatchThatIsLongerThanTheWholeLimitToItsStart() {
+      let long = "+start" + String(repeating: "x", count: PRDiff.maxBytes) + "end"
+
+      let diff = PRDiff.cut([file("a.swift", patch: long)], changedFiles: 1)
+
+      #expect(diff.text.contains("+start"))
+      #expect(diff.text.contains("[cut]"))
+      #expect(!diff.text.contains("end"))
+      #expect(diff.leftOut == 0)
+    }
+
     @Test func countsAGeneratedFileAndAFileWithoutAPatchAsLeftOut() {
       let files = [file("a.swift"), file("pnpm-lock.yaml"), file("logo.png", patch: nil)]
 
@@ -234,6 +245,12 @@ extension MergeBriefTests {
     @Test func systemPromptTreatsTheBodyAsData() {
       #expect(PRBrief.system.contains("data"))
       #expect(PRBrief.system.contains("instruction"))
+    }
+
+    /// `parse` drops a risk with another source, and ignores only this answer for the undo.
+    @Test func systemPromptAsksForTheWordsThatParseCompares() {
+      #expect(PRBrief.system.contains("\"\(PRBrief.descriptionSource)\""))
+      #expect(PRBrief.system.contains("\"not stated\""))
     }
 
     /// The exact list also shows that the schema asks for no likelihood and no overall risk level.

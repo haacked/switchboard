@@ -18,7 +18,7 @@ Each work session shows the GitHub issue it works on, as `#174`, in its sidebar 
 
 ## The PR brief
 
-A work session with an open GitHub PR, draft or not, gets a brief that a model writes, so you can recall what the PR is for without asking the session. The brief shows these parts, and leaves out any that the PR says nothing about:
+A work session with an open GitHub PR, draft or not, gets a brief that a model writes, so you can recall what the PR is for without asking the session. The brief shows these parts, and leaves out any that the PR says nothing about, except Undo:
 
 - **Goal:** the problem and what the PR changes. When the model gives none, it shows the start of the PR's description, if sbd has read it, or else the session's own goal.
 - **Touches:** the running behavior or the users that the change reaches.
@@ -39,7 +39,7 @@ A note in the section says what to know before you trust the brief:
 
 Before a brief exists, the section shows the session's own goal: one sentence that a model writes once, from the session's first prompt. A session has none when its prompt only names a file, an issue, a link, or a command to follow (see [Settings](settings.md)).
 
-The brief is a `claude -p` call with no tools, under the `triage` settings (see [The Inbox](inbox.md)). It reads the PR's title, its description, its list of files, and as much of the diff as fits, without generated files, snapshots, and lock files. All of it is marked as data, and nothing goes to the session. Briefs run one at a time, and sbd records each brief, failure, and skip as a `mergeBrief` event. sbd skips a brief when the account has no quota left or the session had `triage.perHour` briefs in the last hour. It starts a skipped brief once the budget returns, unless it already tried one for that commit. In that case it starts the next one when you look again or the PR gets a new commit.
+The brief is a `claude -p` call with no tools, under the `triage` settings (see [The Inbox](inbox.md)). It reads the PR's title, its description, the paths of its first 100 files, and as much of those files' diff as fits, without generated files, snapshots, and lock files. A risk never names a later file as its source. All of it is marked as data, and nothing goes to the session. Briefs run one at a time, and the brief of a session that you look at goes before the others that wait. sbd records each brief, failure, and skip as a `mergeBrief` event. sbd skips a brief when the account has no quota left or the session had `triage.perHour` brief calls in the last hour, failed ones included. It starts a skipped brief once the budget returns, unless it already tried one for that commit. In that case it starts the next one when you look again or the PR gets a new commit.
 
 ## Deleting sessions
 

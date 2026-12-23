@@ -28,6 +28,8 @@ struct PRBriefAttempt {
   var bodyHash: String?
   /// What the job read before the budget skipped its model call.
   var read: PRBriefRead?
+  /// Its job in `prBriefJobs`. The queue keeps the job until it ends.
+  weak var job: Operation?
   var state = State.running
 
   init(_ pr: PullRequest) {
@@ -51,31 +53,33 @@ extension Service {
   /// Starts a brief when the user looks at a session whose brief is missing or out of date, also after a failed
   /// attempt and while a turn runs. The poller can see an edited description later than the brief's own read, which
   /// makes a new brief look out of date. So an attempt that wrote a brief starts again only once the poller sees a
-  /// change.
+  /// change. The job of the session that the user looks at runs before the other waiting jobs.
   func userLooksAtPR(_ id: String) {
     guard let e = entries[id], let pr = briefablePR(e), PRBriefSummary(e.facts)?.outOfDate ?? true else { return }
     if let last = e.prBrief, last.state == .running || last.state == .wrote, last.key.isAtHead(of: pr),
       last.bodyHash == pr.bodyHash
     {
+      last.job?.queuePriority = .high
       return
     }
     // The kept read has the description from before the edit that the user looks at.
     if let last = e.prBrief, let read = last.read, read.bodyHash != pr.bodyHash, last.bodyHash != pr.bodyHash {
       entries[id]?.prBrief?.read = nil
     }
-    startPRBrief(id, pr)
+    startPRBrief(id, pr, priority: .high)
   }
 
-  /// The session's PR when sbd may brief it. gh reads GitHub, so a GitLab merge request gets no brief. A session on a
-  /// host gets one only for a repo that the host may read.
+  /// The session's PR when sbd may brief it. Only a work session gets a brief, although the poller can record a PR for
+  /// a session of another kind. gh reads GitHub, so a GitLab merge request gets no brief. A session on a host gets one
+  /// only for a repo that the host may read.
   private func briefablePR(_ e: Entry) -> PullRequest? {
-    guard config.triage.enabled, !loading, let pr = e.facts.pr, pr.takesBrief,
+    guard config.triage.enabled, !loading, e.session.kind == .work, let pr = e.facts.pr, pr.takesBrief,
       e.session.siteKey.map({ hostMayRead(pr.repo, on: $0.host) }) ?? true
     else { return nil }
     return pr
   }
 
-  private func startPRBrief(_ id: String, _ pr: PullRequest) {
+  private func startPRBrief(_ id: String, _ pr: PullRequest, priority: Operation.QueuePriority = .normal) {
     guard let e = entries[id] else { return }
     let skip = briefSkip(id)
     // A running attempt keeps its place, and a skip is recorded once.
@@ -93,11 +97,14 @@ extension Service {
     // A skip records an event, which calls `briefEndedTurn` again.
     entries[id]?.prBrief = attempt
     if let skip { return skipPRBrief(id, attempt, skip) }
-    prBriefJobs.addOperation { [self] in runPRBrief(id, attempt) }
+    let job = BlockOperation { [self] in runPRBrief(id, attempt) }
+    job.queuePriority = priority
+    entries[id]?.prBrief?.job = job
+    prBriefJobs.addOperation(job)
   }
 
   private func briefSkip(_ id: String) -> String? {
-    entries[id].flatMap { budgetSkip($0.facts.briefCalls, account: triageAccount(for: id).key) }
+    entries[id].flatMap { budgetSkip($0.facts.briefCalls, of: "briefs", account: triageAccount(for: id).key) }
   }
 
   private func skipPRBrief(_ id: String, _ attempt: PRBriefAttempt, _ reason: String) {

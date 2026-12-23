@@ -365,7 +365,7 @@ public final class Service {
   var hostEventsPruned: Int64 = 0
   let triageJobs = jobQueue("sbd.triage", width: 2)
   /// Runs the PR briefs one at a time, apart from `triageJobs`. The first start after an upgrade queues one for each
-  /// idle session with an open PR, and Inbox summaries don't wait for them.
+  /// idle session with an open PR, and Inbox summaries don't wait for them. A brief that the user looks at goes first.
   let prBriefJobs = jobQueue("sbd.pr-briefs", width: 1)
   /// The skills that each account's Manager conversations and operator can load, by account folder and name.
   var skillIndex: [String: [String: CatalogEntry]] = [:]
