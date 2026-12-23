@@ -118,12 +118,18 @@ tool() { # session minutes-ago tool input-json
   event "$1" "$2" PreToolUse "$(jq -cn --arg t "$3" --argjson i "$4" '{tool_name: $t, tool_input: $i, tool_use_id: "toolu_seed"}')"
 }
 reply() { event "$1" "$2" Stop "$(jq -cn --arg m "$3" '{last_assistant_message: $m}')"; }
+# The head commit of every seeded PR. A brief of another head shows as out of date.
+head_sha=0123456789abcdef0123456789abcdef01234567
 pr() { # session minutes-ago repo number title branch extra-json
   event "$1" "$2" pr "$(jq -cn --arg repo "acme/$3" --argjson n "$4" --arg t "$5" --arg b "$6" --arg created "$(iso "$2")" \
-    --argjson x "$7" '{pr: ({id: "PR_seed_\($n)", number: $n, url: "https://github.com/\($repo)/pull/\($n)", repo: $repo,
-      title: $t, state: "OPEN", draft: false, head: $b, headSha: "0123456789abcdef0123456789abcdef01234567",
+    --arg sha "$head_sha" --argjson x "$7" '{pr: ({id: "PR_seed_\($n)", number: $n, url: "https://github.com/\($repo)/pull/\($n)", repo: $repo,
+      title: $t, state: "OPEN", draft: false, head: $b, headSha: $sha,
       base: "main", defaultBranch: "main", mergeable: "MERGEABLE", verdicts: [], reviews: [], labels: [],
       checks: "SUCCESS", reviewDecisionRead: true, reviewRequests: [], author: "dev", createdAt: $created} + $x)}')"
+}
+brief() { # session minutes-ago repo number brief-json
+  event "$1" "$2" mergeBrief "$(jq -cn --arg repo "acme/$3" --argjson n "$4" --arg sha "$head_sha" --argjson b "$5" \
+    '{repo: $repo, pr: $n, head: $sha, diffRead: true} + $b')"
 }
 approved() { # minutes-ago
   jq -cn --arg at "$(iso "$1")" '{author: "dana", state: "APPROVED", submittedAt: $at} as $review
@@ -162,6 +168,10 @@ SQL
   reply swait1 12 "Pushed the trigram index to PR #4812. CI is running, and I'll pick it up when the checks finish."
   pr swait1 12 search-service 4812 "Tolerate typos in product search" typo-tolerant-search \
     '{"checks": "PENDING", "reviewDecision": "REVIEW_REQUIRED", "reviewRequests": ["dana"]}'
+  # Short, because the session-panel image has room for only a few lines above the waits.
+  brief swait1 11 search-service 4812 '{"goal": "Shoppers find products when they misspell a word.",
+    "touches": "Product search.", "breaks": [{"what": "Building the index locks product writes.", "source": "description"}],
+    "undo": "Turn off the typo_search flag.", "unchecked": ["Languages other than English."]}'
   session ssrch3 "Rebuild index without downtime" search-service zero-downtime-reindex gsrchx 60 personal
   prompt ssrch3 58 "Rebuild the search index without taking search offline"
   tool ssrch3 1 Edit '{"file_path": "Sources/Indexer/Rebuild.swift", "old_string": "a", "new_string": "b"}'
