@@ -20,21 +20,20 @@ private final class CIBuildRig {
     mark = "\(dir)/.build/built-from"
     let files = FileManager.default
     try files.copyItem(atPath: Instance.root.appendingPathComponent("bin").path, toPath: "\(dir)/bin")
-    for folder in ["\(dir)/Sources", "\(dir)/Tests", "\(dir)/.build", fake] {
+    for folder in ["\(dir)/Sources", "\(dir)/Tests", "\(dir)/.build"] {
       try files.createDirectory(atPath: folder, withIntermediateDirectories: true)
     }
     try write(Self.source, "let a = 1\n")
     try write(Self.test, "let b = 1\n")
     try write(".gitignore", ".build/\n")
     try commit()
-    let swift = """
-      #!/bin/sh
+    try writeScript(
+      "\(fake)/swift",
+      """
       printf '%s' "${SB_TEST_TARGETS-}" > '\(fake)/targets'
       cat '\(fake)/output'
       exit "$(cat '\(fake)/status')"
-      """
-    try #require(
-      files.createFile(atPath: "\(fake)/swift", contents: Data(swift.utf8), attributes: [.posixPermissions: 0o755]))
+      """)
     try build(prints: "Build complete!")
   }
 
@@ -65,16 +64,15 @@ private final class CIBuildRig {
 
   func builtTargets() throws -> String { try String(contentsOfFile: "\(fake)/targets", encoding: .utf8) }
 
-  func time(_ path: String) throws -> timespec {
+  /// The modification time in nanoseconds.
+  func time(_ path: String) throws -> Int {
     var info = stat()
     try #require(lstat("\(dir)/\(path)", &info) == 0, "no \(path)")
-    return info.st_mtimespec
+    return info.st_mtimespec.tv_sec * 1_000_000_000 + info.st_mtimespec.tv_nsec
   }
 
   var isMarked: Bool { FileManager.default.fileExists(atPath: mark) }
 }
-
-private func == (a: timespec, b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec }
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct CIBuildTests {
   @Test func aFileKeepsItsTimeAcrossCheckoutsAndAChangeOfOneByteGivesItAnother() throws {
@@ -88,7 +86,7 @@ private func == (a: timespec, b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.t
     try rig.commit()
     #expect(try rig.run("bin/lib/content-mtimes").status == 0)
 
-    #expect(try !(rig.time(CIBuildRig.source) == source))
+    #expect(try rig.time(CIBuildRig.source) != source)
     #expect(try rig.time(CIBuildRig.test) == test)
   }
 
@@ -110,10 +108,10 @@ private func == (a: timespec, b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.t
   ])
   func aWarningInSourcesOrTestsFailsTheBuildAndLeavesNoMark(_ line: String) throws {
     let rig = try CIBuildRig()
-    #expect(try rig.run("bin/lib/ci-build", ["1/2"]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
     try rig.build(prints: line)
 
-    let r = try rig.run("bin/lib/ci-build", ["1/2"])
+    let r = try rig.run("bin/lib/ci-build", ["units"])
 
     #expect(r.status == 1, "\(r.stdout)\(r.stderr)")
     #expect(r.stdout.contains("::error::The build has warnings"), "\(r.stdout)")
@@ -124,7 +122,7 @@ private func == (a: timespec, b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.t
     let rig = try CIBuildRig()
     try rig.build(prints: "/w/.build/checkouts/x/Sources/X.swift:1:2: warning: old")
 
-    let r = try rig.run("bin/lib/ci-build", ["1/2"])
+    let r = try rig.run("bin/lib/ci-build", ["units"])
 
     #expect(r.status == 0, "\(r.stdout)\(r.stderr)")
     #expect(rig.isMarked)
@@ -132,24 +130,24 @@ private func == (a: timespec, b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.t
 
   @Test func aFailedBuildFailsAndRemovesTheMarkOfAnEarlierBuild() throws {
     let rig = try CIBuildRig()
-    #expect(try rig.run("bin/lib/ci-build", ["1/2"]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
     try rig.build(prints: "error: no", status: 1)
 
-    #expect(try rig.run("bin/lib/ci-build", ["1/2"]).status != 0)
+    #expect(try rig.run("bin/lib/ci-build", ["units"]).status != 0)
     #expect(!rig.isMarked)
   }
 
-  @Test(arguments: [("1/4", "integration"), ("3/4", "integration"), ("4/4", "units"), ("1/1", "")])
-  func aPartBuildsItsOwnTestTargets(_ part: String, _ targets: String) throws {
+  @Test(arguments: ["integration", "units"])
+  func aBuildHoldsTheTestTargetsItWasAskedFor(_ targets: String) throws {
     let rig = try CIBuildRig()
 
-    #expect(try rig.run("bin/lib/ci-build", [part]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", [targets]).status == 0)
 
     #expect(try rig.builtTargets() == targets)
   }
 
-  @Test(arguments: [[], ["0/4"], ["5/4"], ["x"]])
-  func aMalformedPartExitsTwo(_ args: [String]) throws {
+  @Test(arguments: [[], [""], ["all"], ["1/4"]])
+  func unknownTargetsExitTwo(_ args: [String]) throws {
     let rig = try CIBuildRig()
 
     #expect(try rig.run("bin/lib/ci-build", args).status == 2)
@@ -163,7 +161,7 @@ private func == (a: timespec, b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.t
     let refusal = "--prebuilt needs a build of"
     #expect(try rig.run("bin/test", shards + ["1/4"]).stderr.contains(refusal))
 
-    #expect(try rig.run("bin/lib/ci-build", ["1/4"]).status == 0)
+    #expect(try rig.run("bin/lib/ci-build", ["integration"]).status == 0)
     #expect(try !rig.run("bin/test", shards + ["3/4"]).stderr.contains(refusal))
     let units = try rig.run("bin/test", shards + ["4/4"])
     #expect(units.status != 0)

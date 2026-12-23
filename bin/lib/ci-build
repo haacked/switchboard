@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Builds the tests of one part of CI's swift-test job, and fails on a warning
+# Builds the integration tests or the unit tests in CI, and fails on a warning
 # in Sources or Tests.
 #
-#   bin/lib/ci-build <part>/<parts>
+#   bin/lib/ci-build integration|units
+#
+# The argument is the SB_TEST_TARGETS value that Package.swift reads.
 #
 # It sets every tracked file's modification time from its content first
 # (bin/lib/content-mtimes), so a .build folder restored from an earlier run
@@ -18,13 +20,11 @@
 # "macro expansion". It skips dependency checkouts, which sit under .build.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if ! [[ ${1:-} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
-  echo "usage: bin/lib/ci-build K/P, with 1 <= K <= P" >&2
-  exit 2
-fi
-part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
+case ${1:-} in
+integration | units) export SB_TEST_TARGETS=$1 ;;
+*) echo "usage: bin/lib/ci-build integration|units" >&2; exit 2 ;;
+esac
 source bin/lib/swift-testing.sh
-use_part_targets "$part" "$parts"
 rm -f "$build_mark"
 bin/lib/content-mtimes
 log=$(mktemp)

@@ -20,10 +20,11 @@ import os
 import subprocess
 import sys
 
-# Every time lies in the 8.5 years before this one, 2020-01-01. swift build
-# also treats some inputs that are newer than the last build as changed.
-NEWEST = 1_577_836_800
-SECONDS = 1 << 28
+# Every time lies in the 8.5 years before this one, 2020-01-01, in nanoseconds.
+# swift build also treats some inputs that are newer than the last build as
+# changed.
+NEWEST = 1_577_836_800 * 10**9
+RANGE = (1 << 28) * 10**9
 
 
 def git(*args):
@@ -31,9 +32,8 @@ def git(*args):
 
 
 def content_time(blob):
-    """Returns the time in nanoseconds for a blob id. It uses the id's first 23 hex digits."""
-    seconds = NEWEST - 1 - int(blob[:7], 16) % SECONDS
-    return seconds * 1_000_000_000 + int(blob[7:23], 16) % 1_000_000_000
+    """Returns the time in nanoseconds for a blob id."""
+    return NEWEST - 1 - int(blob, 16) % RANGE
 
 
 def main():
