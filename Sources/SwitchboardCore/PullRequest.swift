@@ -253,11 +253,27 @@ public struct PullRequest: Codable, Equatable, Sendable {
     self.closesIssues = closesIssues
   }
 
-  /// The state of the head commit's checks that the rules read.
-  public var ciChecks: String? { checks }
+  /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure.
+  public var approvalGap: ApprovalGap? {
+    guard ChecksRollup(checks) == .failed, depotFailure == nil else { return nil }
+    return failedChecks?.value.approval
+  }
 
-  /// The review decision that the rules read.
-  public var effectiveReviewDecision: ReviewDecision? { reviewDecision }
+  /// The state of the head commit's checks that the rules read: the rollup without the approval checks in
+  /// `approvalGap`. `checks` keeps GitHub's own state.
+  public var ciChecks: String? {
+    guard let gap = approvalGap else { return checks }
+    return gap.others
+  }
+
+  /// The review decision that the rules read. While `approvalGap` is set, an owner's review is missing, whatever
+  /// GitHub decided. `reviewDecision` keeps GitHub's own decision.
+  public var effectiveReviewDecision: ReviewDecision? {
+    guard approvalGap != nil else { return reviewDecision }
+    let changesRequested =
+      reviewDecision == .changesRequested || (reviewDecision == nil && !changesRequestedBy.isEmpty)
+    return changesRequested ? .changesRequested : .reviewRequired
+  }
 
   /// The PR's `git pr` words. The review decision picks them, or the
   /// reviewers' verdicts do when the base branch requires no review.
@@ -488,13 +504,17 @@ public enum ChecksRollup: Equatable, Sendable {
       if let state = c["state"]?.string?.uppercased() { return ChecksRollup(state) ?? .failed }
       if c["status"]?.string?.uppercased() != "COMPLETED" { return .running }
       let conclusion = c["conclusion"]?.string?.uppercased() ?? ""
-      return ["SUCCESS", "NEUTRAL", "SKIPPED"].contains(conclusion) ? .passed : .failed
+      return GitHub.passingConclusions.contains(conclusion) ? .passed : .failed
     }
     self = states.contains(.failed) ? .failed : states.contains(.running) ? .running : .passed
   }
 
-  /// "checks success" for the rollup state `checks`, or nil when the commit has no checks.
-  static func text(_ checks: String?) -> String? { checks.map { "checks \($0.lowercased())" } }
+  /// "checks success" for the rollup state `checks`, or nil when the commit has no checks. A `gap` adds "except" and
+  /// the approval checks that `checks` leaves out.
+  static func text(_ checks: String?, except gap: ApprovalGap? = nil) -> String? {
+    let text = checks.map { "checks \($0.lowercased())" }
+    return gap.map { "\(text ?? "no checks") except \($0.names)" } ?? text
+  }
 
   /// Whether the rollup `checks` failed for a reason besides cancelled runs, as `read` shows them.
   static func failed(_ checks: String?, _ read: FailedChecks?) -> Bool {
@@ -582,6 +602,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
     head = pr.head.isEmpty ? nil : pr.head
     checks = pr.ciChecks
     failedChecks = pr.failedChecks?.value
+    failedChecks?.approval = pr.approvalGap
     mergeable = pr.mergeable
     queue = pr.queue
     depot = pr.headDepot
@@ -626,7 +647,8 @@ public struct PRSummary: Codable, Equatable, Sendable {
   /// The PR in one line, such as "#18303 Approved, checks success, Trunk
   /// testing".
   public var line: String {
-    var line = "#\(number) \(status.rawValue)\(ChecksRollup.text(checks).map { ", \($0)" } ?? "")"
+    var line =
+      "#\(number) \(status.rawValue)\(ChecksRollup.text(checks, except: failedChecks?.approval).map { ", \($0)" } ?? "")"
     if let queuePhrase { line += ", \(queuePhrase)" }
     if trunkLoginNeeded == true { line += "; trunk login needed" }
     return line

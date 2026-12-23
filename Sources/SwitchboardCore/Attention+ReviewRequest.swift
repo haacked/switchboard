@@ -85,7 +85,7 @@ extension Attention {
     guard let pr = reviewablePR(facts), facts.requestedReviewers == [], !pr.hasReview,
       !facts.dependencies.contains(where: \.holds)
     else { return nil }
-    let checks = Triage.capitalized(ChecksRollup.text(pr.ciChecks) ?? "no checks")
+    let checks = Triage.capitalized(ChecksRollup.text(pr.ciChecks, except: pr.approvalGap) ?? "no checks")
     return Verdict(
       state: .needsYou, reason: "#\(pr.number) is ready for review",
       options: [TriageOption(label: "Request review", action: .requestReview, recommended: true)],

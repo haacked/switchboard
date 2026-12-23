@@ -543,6 +543,22 @@ extension SnoozeTests {
       #expect(f.snooze?.wokeEarly == ciFailed)
     }
 
+    @Test func aFailedApprovalCheckDoesNotWakeIt() throws {
+      let f = try prFacts(mergeablePR(), then: [snoozeEvent(3), try prEvent(4, withApprovalGap(mergeablePR()))])
+
+      expectNoWake(f)
+    }
+
+    @Test func anotherFailureAfterTheApprovalChecksWakesIt() throws {
+      let failing = withoutApprovalGap(withApprovalGap(mergeablePR(), checks: [signOff, "Lint"]))
+
+      let f = try prFacts(
+        mergeablePR(),
+        then: [snoozeEvent(3), try prEvent(4, withApprovalGap(mergeablePR())), try prEvent(5, failing)])
+
+      #expect(f.snooze?.wokeEarly == ciFailed)
+    }
+
     @Test func depotFailureOnTheHeadWithoutARollupFailureWakesIt() throws {
       var failing = mergeablePR(checks: "PENDING")
       failing.depot = failedDepotRun()

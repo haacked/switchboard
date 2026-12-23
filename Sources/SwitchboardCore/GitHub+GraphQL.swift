@@ -513,8 +513,9 @@ public struct ActionsRead: Equatable, Sendable {
 
   /// Whether the read shows that `pr`'s rollup state is the result of a
   /// GitHub Actions run of its head commit that completed. A read of another
-  /// commit, or of another rollup state, shows nothing about `pr`.
+  /// commit, or of another rollup state, shows nothing about `pr`. A failed approval check fails the rollup while the
+  /// other checks still run, so equal states then show nothing either.
   public func showsFinishedRun(of pr: PullRequest) -> Bool {
-    completed && sha == pr.headSha && checks == pr.checks
+    completed && sha == pr.headSha && checks == pr.checks && pr.approvalGap == nil
   }
 }

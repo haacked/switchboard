@@ -45,6 +45,111 @@ import Testing
     #expect(failed.reason.hasPrefix("fix the checks on #18303"))
   }
 
+  static let signOff = "Team sign-off"
+
+  /// Asks team-widgets to review #18303, which stamphog approved, and fails its rollup.
+  func requestTeamReview(_ github: FakeGitHub) {
+    github.change(MergeTests.number) {
+      $0["title"] = "Fix"
+      $0["reviewRequests"] = [
+        "totalCount": 1,
+        "nodes": [
+          ["requestedReviewer": ["__typename": "Team", "slug": "team-widgets", "combinedSlug": "acme/team-widgets"]]
+        ],
+      ]
+    }
+    failChecks(github)
+  }
+
+  /// How the approval check fails, and the checks beside it.
+  enum SignOff: String, CaseIterable, Sendable {
+    case checkRun, status, besideAReplacedRun
+
+    func fail(_ github: FakeGitHub) {
+      let run = (name: PRFactsTests.signOff, conclusion: "FAILURE", required: true)
+      switch self {
+      case .checkRun: github.checkRuns(MergeTests.number, failed: [run], passed: 3)
+      case .status:
+        github.checkRuns(
+          MergeTests.number, failed: [], passed: 3, statuses: [(context: PRFactsTests.signOff, state: "FAILURE")])
+      case .besideAReplacedRun: github.checkRuns(MergeTests.number, failed: [run], replaced: ["Lint"])
+      }
+    }
+  }
+
+  /// The PR is in review while only its approval check fails. A second failure at the same head doesn't move the
+  /// rollup, and a plain poll still finds it.
+  @Test(arguments: SignOff.allCases)
+  func aFailedApprovalCheckWaitsOnAReviewUntilAnotherCheckFails(_ signOff: SignOff) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
+    requestTeamReview(github)
+    signOff.fail(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+
+    try sbd.poll()
+
+    let inReview = try sbd.waitFor(s.id, "the missing review") { $0.pr?.failedChecks?.approval != nil }
+    #expect(inReview.state == .readyForReview)
+    #expect(
+      inReview.reason
+        == "#18303 Fix; review required by Team sign-off; approved by stamphog; "
+        + "review requested from team-widgets, checks success")
+    #expect(inReview.pr?.line == "#18303 Review required, checks success except Team sign-off")
+    #expect(inReview.board?.column == .inReview)
+    #expect(inReview.board?.line == "waits on team-widgets")
+
+    github.checkRuns(
+      MergeTests.number, failed: [(Self.signOff, "FAILURE", true), ("Lint", "FAILURE", true)], passed: 2)
+    // `poll(all: true)` reads the failed checks whatever the last read showed.
+    try sbd.poll()
+
+    let failed = try sbd.waitFor(s.id, "the second failure") { $0.reason.hasPrefix("fix the checks on #18303") }
+    #expect(failed.state == .needsYou)
+    #expect(failed.pr?.failedChecks?.approval == nil)
+    #expect(failed.board?.column == .waiting)
+
+    github.checks(MergeTests.number, "SUCCESS")
+    // An approved PR with failed checks polls at the idle rate, so a plain poll would not read it.
+    try sbd.poll(all: true)
+
+    try sbd.waitFor(s.id, "the merge") { $0.state == .readyToMerge }
+  }
+
+  @Test func aPRWhoseApprovalCheckPassesReachesReadyToMerge() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
+    requestTeamReview(github)
+    github.checkRuns(MergeTests.number, failed: [(Self.signOff, "FAILURE", true)], passed: 2, running: 1)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    let inReview = try sbd.waitFor(s.id, "the missing review") { $0.state == .readyForReview }
+    #expect(inReview.pr?.line == "#18303 Review required, checks pending except Team sign-off")
+    #expect(inReview.board?.line == "waits on team-widgets, CI running")
+
+    github.checks(MergeTests.number, "SUCCESS")
+    try sbd.poll()
+
+    let ready = try sbd.waitFor(s.id, "the merge") { $0.state == .readyToMerge }
+    #expect(ready.pr?.failedChecks == nil)
+  }
+
+  @Test func aRepoWithoutApprovalChecksAsksToFixTheChecks() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: ["acme/widgets": [Self.signOff]])
+    requestTeamReview(github)
+    SignOff.checkRun.fail(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+
+    try sbd.poll()
+
+    let failed = try sbd.waitFor(s.id, "the failed checks") { $0.pr?.failedChecks != nil }
+    #expect(failed.state == .needsYou)
+    #expect(failed.reason == "fix the checks on #18303; approved by stamphog")
+    #expect(failed.pr?.failedChecks?.approval == nil)
+    #expect(failed.pr?.line == "#18303 Approved, checks failure")
+  }
+
   @Test func passingChecksAreNotRead() throws {
     let github = try FakeGitHub()
     let sbd = try Instance.withGitHub(github)
