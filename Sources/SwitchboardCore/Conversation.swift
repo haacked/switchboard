@@ -27,6 +27,8 @@ public protocol Conversation: Sendable {
   func hasUserMessage(holding text: String, from offset: UInt64) -> Bool
   func context(anchor: TranscriptAnchor, steps: Int) -> (steps: [TranscriptStep], anchored: Bool, more: Bool)
   func contextTokens() -> Int?
+  /// What one line of the file adds to a `TranscriptText` copy, or nothing for a line that the copy leaves out.
+  static func entries(_ line: Data) -> [TranscriptText.Entry]
   /// Folds the conversation's skill listings into `state`, as `SkillListing.read` does. It returns false when a read
   /// of the machine failed.
   func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool
