@@ -48,10 +48,11 @@ jobs:
   # scheduled or manual run already passed at the same commit. A ready PR runs
   # the last swift-test part, unless only root Markdown files changed, and
   # gui-test when its changed files can affect it. It never runs the parts
-  # before the last, so the integration suites run on main only. A skipped job counts as passed, so a PR whose
-  # files no job reads still gets passing checks. A closed event skips this job
-  # and every job that needs it. A closed PR needs no test. Its merge ref may
-  # also be gone. The checkout reads that ref.
+  # before the last, so only scheduled and manual runs run the integration
+  # suites. A skipped job counts as passed, so a PR whose files no job reads
+  # still gets passing checks. A closed event skips this job and every job that
+  # needs it. A closed PR needs no test. Its merge ref may also be gone. The
+  # checkout reads that ref.
   changes:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest

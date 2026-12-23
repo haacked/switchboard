@@ -11,6 +11,8 @@ private let integrationFile = "Tests/IntegrationTests/FxCLITests.swift"
 
 private func byName(_ name: String) -> [String: Any] { ["byName": [name, NSNull()] as [Any]] }
 
+private func targetDependency(_ name: String) -> [String: Any] { ["target": [name, NSNull()] as [Any]] }
+
 private func product(_ name: String, _ package: String) -> [String: Any] {
   ["product": [name, package, NSNull(), NSNull()] as [Any]]
 }
@@ -393,9 +395,11 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   }
 
   /// The library is in the Tests folder, but gui-test builds it into a tool.
-  @Test func aLibraryThatANonTestTargetUsesRunsGuiTest() throws {
+  @Test(arguments: ["byName", "target"])
+  func aLibraryThatANonTestTargetUsesRunsGuiTest(_ form: String) throws {
+    let dependency = form == "byName" ? byName("FxTestSupport") : targetDependency("FxTestSupport")
     let repo = try CIJobsRepo(
-      targets: Self.helperTargets(extra: [target("FxTool", "executable", [byName("FxTestSupport")])]))
+      targets: Self.helperTargets(extra: [target("FxTool", "executable", [dependency])]))
 
     expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
   }
