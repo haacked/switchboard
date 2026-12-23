@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Decides which macOS jobs of .github/workflows/test.yml a change runs.
+# Decides which macOS jobs of .github/workflows/test.yml a run needs.
 #
-#   bin/lib/ci-jobs <pr|draft|push> <count> <package-json> < changed-paths
+#   bin/lib/ci-jobs <pr|draft|full> <count> <package-json> < changed-paths
 #
 # Reads the changed paths on stdin, one per line, and prints two lines for
 # $GITHUB_OUTPUT. parts= is a JSON array of the swift-test parts to run, of
@@ -9,13 +9,13 @@
 # why. Run it from the repository root, because it reads the repository's
 # files.
 #
-# A job runs unless these rules show that no changed path can affect it:
+# full mode runs every job. The workflow's scheduled and manual runs use it.
+# draft mode runs none, because GitHub does not merge a draft, and marking the
+# PR ready starts a run in pr mode. In pr mode, a job runs unless these rules
+# show that no changed path can affect it:
 # - A Markdown file at the repository root affects no job, because no build
 #   or test reads it.
-# - A draft PR runs no job. GitHub does not merge a draft, and marking the PR
-#   ready starts a run in pr mode.
-# - A push runs every job.
-# - In pr mode, the last part builds every target but IntegrationTests, fails
+# - The last part builds every target but IntegrationTests, fails
 #   on a warning, and runs the test targets it builds, so it runs for every
 #   change. The parts before it build and run IntegrationTests
 #   (bin/lib/shard-plan).
@@ -38,10 +38,10 @@
 # package dump-package prints. When jq cannot read targets from it, every job
 # runs. Exits 2 on a bad argument.
 set -euo pipefail
-usage() { echo "usage: bin/lib/ci-jobs <pr|draft|push> <count> <package-json> < changed-paths" >&2; exit 2; }
+usage() { echo "usage: bin/lib/ci-jobs <pr|draft|full> <count> <package-json> < changed-paths" >&2; exit 2; }
 [ $# -eq 3 ] || usage
 mode=$1 count=$2 package=$3
-case $mode in pr | draft | push) ;; *) usage ;; esac
+case $mode in pr | draft | full) ;; *) usage ;; esac
 [[ $count =~ ^[0-9]+$ ]] || usage
 parts=${SB_CI_PARTS:-}
 [[ $parts =~ ^[1-9][0-9]*$ ]] || { echo "ci-jobs: SB_CI_PARTS must be a positive whole number, not '$parts'" >&2; exit 2; }
@@ -69,6 +69,7 @@ if [ "$mode" = draft ]; then
   echo "ci-jobs: a draft PR runs no job. Marking it ready starts the jobs it needs." >&2
   run 0 0 0
 fi
+[ "$mode" = pr ] || everything "this is a full run"
 paths=$(grep . || true)
 listed=$(grep -c . <<<"$paths" || true)
 if [ "$count" -eq 0 ] || [ "$listed" -ne "$count" ]; then
@@ -82,7 +83,6 @@ if [ -z "$paths" ]; then
   echo "ci-jobs: only Markdown files at the repository root changed, so no job runs" >&2
   run 0 0 0
 fi
-[ "$mode" = pr ] || everything "this is a push"
 
 json=$(cat "$package" 2>/dev/null || true)
 if ! graph=$(target_graph "$json" 2>/dev/null) || [ -z "$graph" ]; then

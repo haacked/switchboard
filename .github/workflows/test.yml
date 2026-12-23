@@ -6,8 +6,13 @@ on:
     # tests it. A closed event, merged or not, runs no job. Its run cancels
     # the PR's run in progress, which frees that run's macOS runners.
     types: [opened, synchronize, reopened, ready_for_review, closed]
-  push:
-    branches: [main]
+  # The full suite runs on main twice a day and not for each merge, because the
+  # account runs only 5 macOS jobs at once and PR checks need them. The times
+  # are UTC. GitHub can start a scheduled run late.
+  schedule:
+    - cron: "17 6 * * *"
+    - cron: "17 16 * * *"
+  workflow_dispatch:
 
 permissions:
   actions: read
@@ -21,14 +26,14 @@ env:
   SB_CI_PARTS: 4
 
 concurrency:
-  # A PR's runs share a group named for the PR's number. Pushes to main share
-  # a group named for main's ref. A PR's group can't use github.ref, because a
-  # merged PR's closed event sets github.ref to the base branch. That run would
-  # then join main's group and cancel main's run.
+  # A PR's runs share a group named for the PR's number. Scheduled runs and
+  # manual runs on main share a group named for main's ref. A PR's group can't
+  # use github.ref, because a merged PR's closed event sets github.ref to the
+  # base branch. That run would then join main's group and cancel main's run.
   group: test-${{ github.event.pull_request.number || github.ref }}
-  # A push to main never cancels the main run in progress, so every main run
-  # that starts gets to finish. GitHub keeps at most one pending run in the
-  # group. A newer push replaces the pending run.
+  # A scheduled or manual run never cancels the main run in progress, so every
+  # main run that starts gets to finish. GitHub keeps at most one pending run
+  # in the group. A newer run replaces the pending run.
   #
   # A pull_request event other than ready_for_review cancels that PR's run in
   # progress. A ready_for_review run never cancels a run. GitHub can handle a
@@ -38,9 +43,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' }}
 
 jobs:
-  # Decides which macOS jobs the change runs (bin/lib/ci-jobs). A draft PR
-  # runs none, and a push to main runs all of them. A ready PR runs the
-  # swift-test parts and gui-test that its changed files can affect. A
+  # Decides which macOS jobs the run needs (bin/lib/ci-jobs). A draft PR runs
+  # none. A manual run runs all of them. So does a scheduled run, unless a
+  # scheduled or manual run already passed at the same commit. A ready PR runs
+  # the swift-test parts and gui-test that its changed files can affect. A
   # skipped job counts as passed, so a PR whose files no job reads still gets
   # passing checks. A closed event skips this job and every job that needs
   # it. A closed PR needs no test. Its merge ref may also be gone. The
@@ -62,35 +68,39 @@ jobs:
           PR_FILES: ${{ github.event.pull_request.changed_files }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_ID: ${{ github.run_id }}
-          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          names='.filename, (.previous_filename // empty)'
           package=$RUNNER_TEMP/package.json
           # A pull_request event's payload describes the PR when the event
           # happened, so the PR's draft state and head come from the API. A
           # failed lookup runs the jobs.
-          live='' newer=0
+          live='' newer=0 skip=''
           if [ -n "$PR" ]; then
             live=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.draft) \(.head.sha)"') || live=''
             # A run of this PR that starts later at the same commit waits for
             # this one, and it decides which jobs the commit runs. The runs API
             # lists a run's PR only while that PR is open. The count therefore
             # leaves out a closed PR's runs, such as the closed run, which
-            # tests nothing. It also leaves out another PR's runs.
+            # tests nothing. It also leaves out another PR's runs, and a manual
+            # run on the PR's branch, which doesn't test the merge with main.
             newer=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA" \
-              --jq "[.workflow_runs[] | select(.id > $RUN_ID and any(.pull_requests[]; .number == $PR))] | length") || newer=0
+              --jq "[.workflow_runs[] | select(.event == \"pull_request\" and .id > $RUN_ID and any(.pull_requests[]; .number == $PR))] | length") || newer=0
+          elif [ "$EVENT" = schedule ]; then
+            # A run that needs no macOS job passes too. The count therefore
+            # leaves out PR runs. A scheduled run that skipped its jobs counts,
+            # because a full run passed at its commit. A failed lookup runs the
+            # jobs.
+            passed=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$SHA&status=success" \
+              --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | length') || passed=0
+            if [ "$passed" -gt 0 ]; then skip="a full run already passed at $SHA"; fi
           fi
-          skip=''
           if [ -n "$live" ] && [ "${live#* }" != "$HEAD_SHA" ]; then
             skip="the PR's head moved to ${live#* }, and its own run tests it"
           elif [ "$newer" -gt 0 ]; then
             skip="a later run tests this commit"
           fi
-          # The PR API lists at most 3000 files. A compare lists at most 300
-          # and does not say how many it left out, so a full page runs every
-          # job.
           if [ -n "$skip" ]; then
             echo "$skip, so no job runs"
             printf 'parts=[]\ngui=false\n' | tee -a "$GITHUB_OUTPUT"
@@ -99,17 +109,14 @@ jobs:
             mode=draft files='' count=0
           elif [ -n "$PR" ]; then
             mode='pr'
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq ".[] | $names")
+            # The API lists at most 3000 files. bin/lib/ci-jobs runs every job
+            # when the list is shorter than the PR's count.
+            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
             count=$PR_FILES
             # bin/lib/ci-jobs runs every job when the package can't be read.
             swift package dump-package >"$package" || echo "::warning::swift package dump-package failed, so every job runs"
-          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
-            mode=push
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --jq ".files[] | $names")
-            count=$(grep -c . <<<"$files" || true)
-            if [ "$count" -ge 300 ]; then count=0; fi
           else
-            mode=push files='' count=0
+            mode=full files='' count=0
           fi
           echo "$files"
           bin/lib/ci-jobs "$mode" "$count" "$package" <<<"$files" | tee -a "$GITHUB_OUTPUT"
@@ -185,3 +192,36 @@ jobs:
           name: gui-test
           path: .build/gui-test
           if-no-files-found: ignore
+
+  # Nobody watches a scheduled run, so a failed one opens an issue assigned to
+  # the repository's owner, or comments on the issue that is still open. A job
+  # that reaches its timeout has the result cancelled.
+  report:
+    needs: [changes, swift-test, gui-test]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'schedule' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          title='The scheduled test run fails on main'
+          jobs=$(jq -r '[to_entries[] | select(.value.result | IN("failure", "cancelled")) | "\(.key) (\(.value.result))"] | join(", ")' <<<"$NEEDS")
+          body="[The scheduled run]($RUN_URL) failed at $SHA: $jobs."
+          issue=$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq "[.[] | select(.title == \"$title\") | .number][0] // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --assignee "$OWNER" --body "$body Close this issue when main passes again."
+          fi
