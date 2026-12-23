@@ -423,8 +423,15 @@ public final class Service {
   var autoContinueOn = false
   /// Whether `sb activity on` is in force.
   var activityOn = false
-  /// When sbd last deleted activity rows past their retention.
-  var activityPruned: Int64 = 0
+  /// When sbd last ran `countActivity`, or 0 before the first tick.
+  var activityCounted: Int64 = 0
+  /// The open Inbox items, for `inbox_items`. `observeInbox` makes it while the activity log is on.
+  var inboxTracker: InboxTracker?
+  /// Whether an `observeInbox` waits for the state queue.
+  var inboxObserving = false
+  /// When the log turned off, while `stopInbox` has not saved the end of the items that were open then.
+  var inboxOff: Int64?
+  let build = BuildInfo.current
   /// When the last audit ran, or nil before the first tick.
   var audited: Int64?
   /// The session id and check of each finding that the last audit found.
@@ -651,21 +658,32 @@ public final class Service {
           reply($0)
         }
       }
-      reply(try route(request, origin: .mac, caller: caller, hookGone: hookGone))
+      // `sender` takes a snapshot, so it runs before `route`'s state queue block.
+      let sender = try sender(of: request.op, origin: .mac, caller: caller)
+      reply(try route(request, from: sender, origin: .mac, caller: caller, hookGone: hookGone))
     } catch {
       if !replied { reply(.failure("\(error)")) }
     }
   }
 
-  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned. In the state queue
-  /// block that runs the op, each session that a host's request names is checked again to be on that host: by
-  /// `requireOnHost`, or for the parent of `new` and `spawn`, by `create`.
-  func route(_ request: Request, origin: RequestOrigin, caller: Caller, hookGone: @escaping @Sendable () -> Bool) throws
-    -> Response
-  {
-    // `sender` takes a snapshot, so it runs before the state queue block.
-    let sender = try sender(of: request.op, origin: origin, caller: caller)
+  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned, as the request of
+  /// `sender`, which `sender(of:origin:caller:)` found for it. In the state queue block that runs the op, each
+  /// session that a host's request names is checked again to be on that host: by `requireOnHost`, or for the parent
+  /// of `new` and `spawn`, by `create`.
+  func route(
+    _ request: Request, from sender: Sender, origin: RequestOrigin, caller: Caller,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     let request = try attributed(request, by: sender)
+    return try notingInboxAct(request, sender: sender, caller: caller) {
+      try perform(request, origin: origin, caller: caller, sender: sender, hookGone: hookGone)
+    }
+  }
+
+  private func perform(
+    _ request: Request, origin: RequestOrigin, caller: Caller, sender: Sender,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     if Self.appWriteOps.contains(request.op) {
       return try .success(
         prepared(request, origin: origin) { try groupRequest(request.op, request.args, fromApp: sender == .app) })
@@ -826,7 +844,7 @@ public final class Service {
     case "issues-refresh", "issues-start", "issues-clone":
       return .success(try issueWorkRequest(request.op, request.args))
     case "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-setup", "selfdriving-key",
-      "selfdriving-start", "selfdriving-release":
+      "selfdriving-start", "selfdriving-release", "selfdriving-wait":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
     case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
@@ -1172,8 +1190,11 @@ public final class Service {
       return try activityRequest(args)
     case "activity-report":
       return try activityReport(args)
+    case "activity-metrics":
+      return try activityMetrics(args)
     case "activity-clear":
       try store.clearActivity()
+      inboxTracker = nil
       return try activityRequest([:])
     case "headless-usage":
       return try headlessUsage(args)
@@ -1927,7 +1948,9 @@ public final class Service {
     return sessionMention(name: name, id: id)
   }
 
-  func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
+  func paneName(_ id: String, _ pane: Pane) -> String { Self.paneName(id, pane) }
+
+  static func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
 
   /// The environment of a pane that sbd is about to start. A pane on a host gets the session's id and `SB_HOME`
   /// set to the host's `~/.sb`, and nothing of this Mac. It throws `HostUnread` while the host's site is not ready.
@@ -3556,7 +3579,8 @@ public final class Service {
       applyMCPChanges(now: now)
       autoContinueSessions(now: now)
       resumeFailedLogins(now: now)
-      pruneActivityIfDue(now: now)
+      countActivityIfDue(now: now)
+      observeInboxSoon()
       compactSnapshots()
       pruneHostEvents(now: now)
       sweepDoneIfDue(now: now)

@@ -183,17 +183,34 @@ extension Service {
   /// Clears the waits of `id` and the waits that it handed off, or only the
   /// one that `waitId` names. It returns the ids it cleared.
   private func clearWaits(_ id: String, _ waitId: String?) throws -> [String] {
+    let held = try waitsToClear(id, waitId)
+    for (holder, ids) in held { try drop(ids, from: holder, handedFrom: holder == id ? nil : id) }
+    return held.flatMap(\.ids)
+  }
+
+  /// The waits that `clearWaits` removes, by the session that holds them.
+  private func waitsToClear(_ id: String, _ waitId: String?, quiet: Bool = false) throws
+    -> [(holder: String, ids: [String])]
+  {
     if let waitId {
       let (holder, wait) = try openWait(id, waitId)
-      try drop([wait.id], from: holder, handedFrom: holder == id ? nil : id)
-      return [wait.id]
+      return [(holder, [wait.id])]
     }
-    let own = (entries[id]?.session.waits ?? []).map(\.id)
-    try drop(own, from: id, handedFrom: nil)
-    guard let handed = handedOff(from: id) else { return own }
-    let ids = handed.waits.map(\.id)
-    try drop(ids, from: handed.holder, handedFrom: id)
-    return own + ids
+    let own = (holder: id, ids: (entries[id]?.session.waits ?? []).map(\.id))
+    return [own] + (handedOff(from: id, quiet: quiet).map { [($0.holder, $0.waits.map(\.id))] } ?? [])
+  }
+
+  /// The waits that a `clear-wait` or a `resolve-wait` on `id` ends, by the session that holds them, or none for
+  /// another request. A wait's id is unique only among the waits of its holder.
+  func waitsEnded(by request: Request, on id: String) -> [(holder: String, ids: [String])] {
+    let waitId = request.args["wait"]?.string
+    switch request.op {
+    case "clear-wait": return (try? waitsToClear(id, waitId, quiet: true)) ?? []
+    case "resolve-wait":
+      guard pauseCondition(id, waitId) == nil, let (holder, wait) = try? openWait(id, waitId) else { return [] }
+      return [(holder, [wait.id])]
+    default: return []
+    }
   }
 
   /// Removes the waits `ids` from `holder` and records `wait-cleared`.
