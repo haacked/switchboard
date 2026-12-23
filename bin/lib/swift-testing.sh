@@ -66,8 +66,9 @@ build_tests() {
 # use_part_targets <part> <parts>
 # Makes every later swift call build and list only the test targets that part
 # <part> of bin/test --shards runs, as bin/lib/shard-plan splits them. The last
-# part gets every test target but IntegrationTests, and the parts before it get
-# IntegrationTests. With one part, it gets every target. Package.swift reads
+# part gets every test target but IntegrationTests, so it gets MacOnlyTests. The
+# parts before it get IntegrationTests. With one part, it gets every target.
+# Package.swift reads
 # SB_TEST_TARGETS. CI's prebuild and bin/test both call this, so they share one
 # build.
 use_part_targets() {

@@ -10,12 +10,13 @@
 # reaches, they select whole test targets outside ci_only_targets and the smoke
 # suites, never nothing. They never select a whole ci_only_targets target.
 
-# CI runs these targets on main twice a day and never on a PR. Locally they
-# run only a changed file's own suites, the suites of the test files that use
-# its names or quote its path, and the smoke suites. The search does not follow
-# the files that use those test files. The tests of these targets start sbd and
-# tmux, so they take most of the suite's run time.
-ci_only_targets=" IntegrationTests "
+# Locally these targets run only a changed file's own suites, the suites of the
+# test files that use its names or quote its path, and the smoke suites. The
+# search does not follow the files that use those test files. The tests of
+# these targets start sbd and tmux or run whole bin/ scripts, so they take most
+# of the suite's run time. CI runs MacOnlyTests on each ready PR, and
+# IntegrationTests on main twice a day and never on a PR.
+ci_only_targets=" IntegrationTests MacOnlyTests "
 
 # A changed file that more test files of a ci-only target use than this runs
 # the smoke suites in place of those files.
@@ -180,8 +181,8 @@ select_tests() {
   }
 
   # add_ci_only_file <target> <target-dir> <file>
-  # Selects a ci-only test file that test_file_selection cannot narrow: its own
-  # suites, and the suites of the target's other test files that name one of
+  # Selects for a ci-only test file that test_file_selection cannot narrow, or
+  # for a file of a library that only tests use: the file's own suites, and the suites of the target's other test files that name one of
   # its non-private top-level names. A deleted file, a file with a top-level
   # line that the parse cannot read, a file with a non-private extension, and a
   # file without tests whose names no other test file uses add the smoke
@@ -266,6 +267,8 @@ select_tests() {
           is_ci_only "$reached" || continue
           echo "bin/test: $changed: the smoke suites run too, because $reached uses $name" >&2
           smoke=1
+          dir=$(awk -F'\t' -v t="$reached" '$1 == t { print $3 }' <<<"$graph")
+          add_ci_only_file "$reached" "$dir" "$changed"
         done
       fi
     fi

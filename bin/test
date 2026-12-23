@@ -27,7 +27,7 @@
 # SB_TEST_SLOTS sets how many integration tests, each with its own sbd, run at
 # once in one swift test process. The default is 4, or one less than the CPU
 # count when that is lower, and a value above one less than the CPU count
-# counts as that (Tests/IntegrationTests/Blocking.swift). The cap applies to
+# counts as that (Tests/IntegrationSupport/Blocking.swift). The cap applies to
 # each process, so --shards N runs up to N times as many at once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -72,7 +72,7 @@ warn_if_tests_start_at_once
 # out in 8 of 8 CI runs. Swift Testing reads the variable from Swift 6.3. The
 # one in Xcode 26.0, Swift 6.2, ignores it and starts every test at once, so
 # the integration suites also limit how many of their tests run at once
-# (Tests/IntegrationTests/Blocking.swift). The other suites' time limits still
+# (Tests/IntegrationSupport/Blocking.swift). The other suites' time limits still
 # fail under load there. bin/test warns about that Swift Testing
 # (warn_if_tests_start_at_once). An existing value of the variable wins.
 export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-2}"
@@ -202,8 +202,7 @@ build_bundles() {
 
 # Builds the bundles of the tests it selects and sets `run` to the swift test
 # arguments that filter them to the selection. It never selects all of a
-# ci-only target (bin/lib/test-selection.sh), which CI runs on main twice a
-# day. Exits when no test can read a changed file.
+# ci-only target (bin/lib/test-selection.sh), which CI runs. Exits when no test can read a changed file.
 # A bundle that it does not build keeps its last build, which can predate the
 # change, so every --filter must name a target whose bundle it built. The
 # selection names every test target that depends on a changed target.
@@ -215,7 +214,7 @@ targeted() {
   local base changed json test_targets selection filters filter target built missing
   if ! read_package; then
     for target in $ci_only_targets; do
-      echo "bin/test: could not read the package's targets, so every test outside $target runs. CI runs $target on main twice a day." >&2
+      echo "bin/test: could not read the package's targets, so every test outside $target runs. CI runs all of $target." >&2
       run+=(--skip "^$target\\.")
     done
     return
@@ -240,7 +239,7 @@ targeted() {
     echo "bin/test: runs the tests that match $filter" >&2
     run+=(--filter "$filter")
   done <<<"$filters"
-  echo "bin/test: CI runs every unit test once the PR is ready for review, and every integration test on main twice a day, so a local run does not need the rest" >&2
+  echo "bin/test: CI runs every unit test and MacOnlyTests once the PR is ready for review, and every test of IntegrationTests on main twice a day, so a local run does not need the rest" >&2
 }
 
 # filter_bundles <arg>…
