@@ -574,6 +574,22 @@ let usage = """
     project show [<project>]      show one project with its links, every note in
                                   full, its artifacts, and its plans. The project
                                   defaults to the one of $SB_SESSION_ID
+    project history [<project> | --no-project] [--search TEXT] [--since WHEN]
+        [--limit N]               list the closing records of the project's removed
+                                  sessions, newest first, one line each. sbd saves
+                                  a record when it removes a session. The project
+                                  can be a removed one, and defaults to the one of
+                                  $SB_SESSION_ID. --search needs every word, in any
+                                  case. --since takes a date or time, or a duration
+                                  such as 7d. --limit defaults to \(ProjectHistory.defaultLimit)
+    project history --show <session>
+                                  print the full record of a removed session, by
+                                  its exact id
+    project history --forget <session>
+                                  delete that record's text for good
+    project history --backfill    add records for sessions removed before sbd kept
+                                  records, from the summaries in ~/.sb/audit. A
+                                  session without a summary there gets none
     project add <name> [<session>...] [--note N] [--description D]
     project rm <project>          remove the project; its sessions move to No Project
     project move <session>... --to <project> | --no-project
@@ -887,6 +903,7 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
+      "--search", "--show", "--forget",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -907,6 +924,13 @@ struct Args {
   }
 
   var json: Bool { switches.contains("--json") }
+
+  /// The value of --limit. It ends `sb` with an error when the value is no positive number.
+  var limit: Int? {
+    guard let value = values["--limit"] else { return nil }
+    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
+    return limit
+  }
 
   func session(_ command: String) -> String {
     guard let s = positional.first else { die("\(command) needs a session") }
@@ -1202,10 +1226,7 @@ func events(_ a: Args) -> Never {
   var cursor = EventCursor(
     since: a.values["--since"].flatMap(Int64.init), session: a.values["--session"], kinds: a.allValues["--kind"],
     full: a.switches.contains("--full"), all: a.switches.contains("--all"))
-  let limit = a.values["--limit"].map { value -> Int in
-    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
-    return limit
-  }
+  let limit = a.limit
   if cursor.all, limit != nil { die("pass --all or --limit, not both") }
   while true {
     let list: [Event]

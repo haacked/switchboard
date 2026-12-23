@@ -410,6 +410,7 @@ private let otherDestination = "haacked@other.local"
     "dependency-resolved", "activity", "activity-report", "activity-clear", "live-next", "draft-post", "draft-check",
     "issues", "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm",
     "issues-settings", "issues-dismiss", "items-refresh", "items-start", "items-do", "items-release",
+    "project-history", "project-history-forget", "project-history-backfill",
   ]
 
   /// The keys that the requests below carry and their ops do not read.
