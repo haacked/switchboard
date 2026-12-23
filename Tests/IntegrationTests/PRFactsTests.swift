@@ -177,6 +177,28 @@ import Testing
     #expect(try sbd.poll()["resolved"]?.int == 1)
   }
 
+  /// A review nudge quotes the PR's size, which the first poll reads for a PR in review.
+  @Test(arguments: [
+    ("the approval check", signOff, true, 1), ("another check", "Lint", true, 0),
+    ("the approval check, in a repo that does not name it", signOff, false, 0),
+  ])
+  func onlyAPRThatWaitsOnItsApprovalCheckReadsTheNudgesDetails(
+    _ label: String, _ check: String, _ configured: Bool, _ reads: Int
+  ) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(
+      github, approvalChecks: configured ? [MergeTests.charts: [Self.signOff]] : [:])
+    requestTeamReview(github)
+    github.checkRuns(MergeTests.number, failed: [(check, "FAILURE", true)], passed: 2)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+
+    try sbd.poll()
+
+    #expect(try sbd.get(s.id).pr?.additions == (reads == 0 ? nil : 12), "\(label)")
+    try sbd.poll()
+    #expect(github.requests.filter { $0.kind == "mergeDetails" }.count == reads, "\(label)")
+  }
+
   @Test func aRepoWithoutApprovalChecksAsksToFixTheChecks() throws {
     let github = try FakeGitHub()
     let sbd = try Instance.withGitHub(github, approvalChecks: ["acme/widgets": [Self.signOff]])

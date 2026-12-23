@@ -478,6 +478,18 @@ extension PullRequestTests {
       #expect(pr.effectiveReviewDecision == .approved)
     }
 
+    /// sbd reads the failed checks of open PRs only, so nothing would update a finished PR's gap.
+    @Test(arguments: [PRState.merged, .closed], others)
+    func aFinishedPRHasNoGap(_ state: PRState, _ others: String?) {
+      let pr = withApprovalGap(samplePR(state: state, reviewDecision: .approved), others: others)
+
+      #expect(pr.approvalGap == nil)
+      #expect(pr.ciChecks == "FAILURE")
+      #expect(pr.effectiveReviewDecision == .approved)
+      #expect(PRSummary(pr).checks == "FAILURE")
+      #expect(PRSummary(pr).line.hasSuffix("checks failure"))
+    }
+
     @Test func aFailedDepotJobLeavesNoGap() {
       let pr = withDepot(withApprovalGap(samplePR(reviewDecision: .approved)), sampleDepot(["a"]))
 

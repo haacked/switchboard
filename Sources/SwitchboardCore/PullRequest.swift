@@ -253,9 +253,10 @@ public struct PullRequest: Codable, Equatable, Sendable {
     self.closesIssues = closesIssues
   }
 
-  /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure.
+  /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure. A
+  /// merged or closed PR has none, because sbd reads the failed checks of open PRs only and an old read can be wrong.
   public var approvalGap: ApprovalGap? {
-    guard ChecksRollup(checks) == .failed, depotFailure == nil else { return nil }
+    guard state == .open, ChecksRollup(checks) == .failed, depotFailure == nil else { return nil }
     return failedChecks?.value.approval
   }
 

@@ -541,10 +541,11 @@ final class GitHubPoller {
     let codeOwnersError = readCodeOwners(all: all, now: now, stats: &stats)
     applyCodeOwners()
     stats.trunkRuns = readTrunk(sessions, all: all, now: now)
-    let mergeDetailsError = readMergeDetails(sessions, now: now, stats: &stats)
-    applyMergeDetails()
     let failedChecksError = readFailedChecks(all: all, now: now, stats: &stats)
     applyFailedChecks()
+    // Whether a PR's details are read depends on its failed checks, so this follows their apply.
+    let mergeDetailsError = readMergeDetails(sessions, now: now, stats: &stats)
+    applyMergeDetails()
     let viewerError = readViewer(stats: &stats)
     for s in sessions { stats.changed += record(s, all: all, now: now) ? 1 : 0 }
     resolveWaits(interest, stats: &stats)
