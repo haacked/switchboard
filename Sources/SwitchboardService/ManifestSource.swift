@@ -181,7 +181,8 @@ final class ManifestSource: WorkItemSource {
     let now = now()
     let asked = state.withLock { state -> Int? in
       let last = max(state.attemptedAt ?? 0, state.cache.views.values.compactMap(\.polledAt).min() ?? 0)
-      guard !state.polling, !(0..<Self.waitMs(manifest.list.pollSeconds, state.failures)).contains(now - last) else {
+      guard !state.polling, !isFresh(last, within: Self.waitMs(manifest.list.pollSeconds, state.failures), now: now)
+      else {
         return nil
       }
       state.polling = true
@@ -295,12 +296,9 @@ final class ManifestSource: WorkItemSource {
           if let item = manifest.item(from: row), seen.insert(item.id).inserted { items.append(item) }
         }
         count += min(rows.count, room)
-        guard count < WorkItems.maxItems else {
-          more = rows.count > room || total.map { $0 > count } ?? (list.paging != nil)
-          break
-        }
-        if list.paging == nil || rows.isEmpty || total.map({ count >= $0 }) ?? (rows.count < size) {
-          more = total.map { $0 > count } ?? false
+        let isFull = count >= WorkItems.maxItems
+        if isFull || list.paging == nil || rows.isEmpty || total.map({ count >= $0 }) ?? (rows.count < size) {
+          more = rows.count > room || total.map { $0 > count } ?? (isFull && list.paging != nil)
           break
         }
       }
