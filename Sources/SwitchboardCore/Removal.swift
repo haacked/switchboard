@@ -70,8 +70,9 @@ extension SessionSummary {
   /// session, not the Manager or a chat, and not a follow-up that hasn't started.
   public var isRemovableWork: Bool { kind == .work && !waitsToStart }
 
-  /// A Done session that the Done delete icon and Delete All may remove.
-  public var isRemovableDone: Bool { state == .done && isRemovableWork }
+  /// A Done session that the Done delete icon, Delete All, and the `removeDoneAfterDays` sweep may remove. A merged PR
+  /// shows a paused session in Done while it can still hold messages, so a paused session needs the user's Done mark.
+  public var isRemovableDone: Bool { state == .done && isRemovableWork && !isPausedNotDone }
 
   /// True while sbd's removal job holds the session. The app leaves such a session out of every list.
   public var isBeingRemoved: Bool { removal?.holdsSession == true }

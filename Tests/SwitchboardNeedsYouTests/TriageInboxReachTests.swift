@@ -492,7 +492,7 @@ enum HeldBeforePause: CaseIterable, Sendable {
     }
   }
 
-  /// An acknowledgment or a snooze moves the due pause to Waiting and keeps `pauseDue`, so it gives no item.
+  /// An acknowledgment moves the due pause to Waiting and keeps `pauseDue`, so it gives no item.
   @Test(arguments: [SessionKind.work, .manager, .chat])
   func aDuePauseSetAsideHasNoItem(_ kind: SessionKind) throws {
     var session = TriageInboxReach().session(kind, done: false)

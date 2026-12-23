@@ -314,8 +314,8 @@ extension Instance {
   }
 
   @Test(arguments: [
-    // The guard reads the evaluated state, not the snoozed shown state.
-    Named("aSnoozedSessionThatReachesDoneLosesItsHighlight", "snooze"),
+    // The guard reads the evaluated state, not the shown state.
+    Named("aPausedSessionThatReachesDoneLosesItsHighlight", "pause"),
     Named("anAcknowledgedSessionThatReachesDoneLosesItsHighlight", "ack"),
   ])
   func aSessionSetAsideThenDoneLosesItsHighlight(_ command: Named<String>) throws {
@@ -330,12 +330,12 @@ extension Instance {
     #expect(try sbd.clearsOnDone(s.id).count == 1)
   }
 
-  @Test func aSnoozedSessionThatIsNotDoneKeepsItsHighlight() throws {
+  @Test func aPausedSessionThatIsNotDoneKeepsItsHighlight() throws {
     let sbd = try Instance()
     let s = try needsYouSession(sbd)
     try sbd.sb("highlight", s.id)
 
-    try sbd.sb("snooze", s.id)
+    try sbd.sb("pause", s.id)
     try sbd.advanceClock(5_000)
 
     #expect(try sbd.highlightField(s.id) == .bool(true))
@@ -475,19 +475,21 @@ extension Instance {
     #expect(row["highlighted"] == .bool(true))
   }
 
-  @Test func aHighlightedSnoozedSessionStaysOutOfTriageUntilItWakes() throws {
-    let sbd = try Instance()
+  @Test func aHighlightedPausedSessionStaysOutOfTriageUntilItWakes() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
     let older = try needsYouSession(sbd, name: "older")
-    let newer = try needsYouSession(sbd, name: "newer")
+    let newer = try MergeTests().readySession(sbd)
     let ids = [older.id, newer.id]
     try sbd.sb("highlight", newer.id)
-    try sbd.sb("snooze", newer.id)
+    try sbd.sb("pause", newer.id)
 
-    let snoozed = try triageIDs(sbd, of: ids)
-    try sbd.advanceClock(61 * SnoozeTests.minuteMs)
+    let paused = try triageIDs(sbd, of: ids)
+    github.checks(MergeTests.number, "FAILURE")
+    try sbd.poll(all: true)
     let woken = try triageIDs(sbd, of: ids)
 
-    #expect(snoozed == [older.id])
+    #expect(paused == [older.id])
     #expect(woken == [newer.id, older.id])
     #expect(try sbd.highlightField(newer.id) == .bool(true))
   }

@@ -215,6 +215,13 @@ public struct Pause: Codable, Equatable, Sendable {
     }
   }
 
+  /// The note that a woken session's Inbox title and reason line carry, such as "paused, woke: CI failed".
+  static func wakeNote(_ why: String) -> String { "paused, woke: \(why)" }
+
+  /// The reason of sbd's deny of a paused session's PreToolUse, which claude reads.
+  public static let toolDenial =
+    "This session is paused in Switchboard, so no tool call runs until it resumes. End your turn now without another tool call."
+
   /// Why sbd delivers nothing to the session on its own, or nil when it isn't paused. A session marked done
   /// keeps its pause, so it keeps the blocker too.
   public static func blocker(_ session: Session) -> String? {
@@ -313,6 +320,16 @@ extension Session {
 extension SessionSummary {
   /// The items that ending the conversation drops.
   public var ownItems: [OwnItem] { OwnItem.list(waits: waits, pause: pause, schedules: allSchedules) }
+
+  /// When a paused session's agent still runs, when it stops: "stops after the current tool call", or "stops when
+  /// its turn ends" on a host or for Codex. Nil for a session that isn't paused or whose agent doesn't run.
+  public var pauseStopNote: String? {
+    guard pause != nil, claudePid != nil else { return nil }
+    switch PauseStopGate(host: host, agent: agent) {
+    case .toolBoundary: return "stops after the current tool call"
+    case .turnEnd: return "stops when its turn ends"
+    }
+  }
 }
 
 /// One of a Manager conversation's own waits, its pause condition, or one of its schedules. Ending the
@@ -352,6 +369,9 @@ extension Session: GroupPauseMember {
 extension SessionSummary: GroupPauseMember {}
 
 extension GroupPauseMember {
+  /// Whether the pause is in effect. A session marked done keeps its pause, but shows in Done.
+  public var isPausedNotDone: Bool { pause != nil && !markedDone }
+
   /// The row that a group pause gives the member without pausing it, or nil when it pauses the member. It skips a
   /// member that hasn't started or is marked done.
   /// It keeps the pause that a member already has.

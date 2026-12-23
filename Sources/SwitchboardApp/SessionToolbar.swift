@@ -29,7 +29,7 @@ struct SessionToolbarItems: ToolbarContent {
     switch action {
     case .run(.resumePaused):
       Button("Resume", systemImage: "play.circle") { model.resume(session.id) }
-        .help(PauseBanner.resumeHelp)
+        .help(PauseBanner.resumeHelp(session))
     case .run(.stop):
       Button(session.stopTitle, systemImage: "stop.circle") { model.stop(session.id) }
         .help(help(.stopClaude, BoardModel.stopHelp))

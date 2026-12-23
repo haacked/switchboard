@@ -19,6 +19,13 @@ struct Named<Value: Sendable>: Sendable, CustomTestStringConvertible {
 
 func decode<T: Decodable>(_ type: T.Type, _ text: String) throws -> T { try JSONCoding.decode(type, from: text) }
 
+extension Instance {
+  /// The rows of `sb triage --json`.
+  func triageJSON() throws -> [JSON] {
+    try #require(JSON.parse(try sb("triage", "--json"))?.array)
+  }
+}
+
 func decode(_ text: String) throws -> SessionSummary { try JSONCoding.decode(SessionSummary.self, from: text) }
 
 /// Signs the program at `path` with an ad hoc signature. macOS kills a copy of a system program that keeps Apple's

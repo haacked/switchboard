@@ -1,16 +1,18 @@
 extension SessionSummary {
-  /// Whether sbd can merge or enqueue the session's PR: it is Ready to merge
-  /// and sbd knows how its repository merges.
+  /// Whether sbd can merge or enqueue the session's PR: it is Ready to merge, it isn't paused, and sbd knows how its
+  /// repository merges.
   public var canMerge: Bool {
-    guard state == .readyToMerge, let method = pr?.mergeMethod else { return false }
+    guard state == .readyToMerge, pause == nil, let method = pr?.mergeMethod else { return false }
     return method != .unknown
   }
 
   /// Whether the user can acknowledge the session's item, or undo that.
   public var canAcknowledge: Bool { acknowledged == true || AttentionState.inbox.contains(state) }
 
-  /// Whether sbd accepts a snooze of the session: a work session that isn't marked done.
-  public var canSnooze: Bool { kind == .work && !markedDone }
+  /// Whether the pause hides the session's own state: it is not marked done, its pause isn't due, and it hasn't woken.
+  public var inPausedGroup: Bool {
+    isPausedNotDone && pauseWake == nil && !AttentionState.inbox.contains(state)
+  }
 
   /// Whether sbd accepts a highlight of the session: a work session that isn't Done.
   public var canHighlight: Bool { kind == .work && state != .done }

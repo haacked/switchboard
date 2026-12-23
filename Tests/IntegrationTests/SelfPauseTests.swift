@@ -75,7 +75,10 @@ extension Instance {
     #expect(prompt.contains(outcome), "\(prompt)")
     #expect(try pauseField(id) == nil)
     #expect(try count("unpaused", of: id, after: mark) == 1)
-    #expect(try launchEvents(id, after: mark).compactMap { $0.data["trigger"]?.string } == ["wait"])
+    // A condition that is already met can end the pause before sbd stops claude. The same claude then goes on.
+    let stopped = try count("stopped", of: id, after: mark) > 0
+    #expect(
+      try launchEvents(id, after: mark).compactMap { $0.data["trigger"]?.string } == (stopped ? ["wait"] : []))
   }
 }
 
@@ -420,7 +423,7 @@ extension Instance {
 
   enum Replacer: String, CaseIterable, Sendable { case you, anotherSession, project }
 
-  /// A pause from elsewhere stops claude in the middle of its turn, as it does without a pending pause.
+  /// A pause from elsewhere applies at once, and claude stops after its running call, as it does without a pending pause.
   @Test(arguments: Replacer.allCases)
   func anImmediatePauseReplacesThePendingOne(_ replacer: Replacer) throws {
     let sbd = try Instance()
@@ -444,12 +447,16 @@ extension Instance {
     }
 
     #expect(try sbd.pending(s.id) == nil)
+    #expect(try sbd.get(s.id).reason == expected)
+    #expect(try sbd.count("paused", of: s.id) == 1)
+    #expect(try sbd.count("stopped", of: s.id) == 0)
+    #expect(try sbd.count("Stop", of: s.id) == 0)
+    sbd.endTurn()
     try sbd.waitForPausedExit(s.id)
     try sbd.advanceClock(1)
     #expect(try sbd.get(s.id).reason == expected)
     #expect(try sbd.pauseField(s.id)?["itself"] != true)
     #expect(try sbd.count("paused", of: s.id) == 1)
-    #expect(try sbd.count("Stop", of: s.id) == 0)
   }
 
   /// sbd checks a condition at the request, so claude can still act on the refusal.

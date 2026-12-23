@@ -125,7 +125,7 @@ private func work(
     let model = model(
       [work("n", name: "billing", state: .needsYou), work("w", name: "login")], query: "login")
 
-    #expect(model.sidebarGroups.map(\.state) == [.working])
+    #expect(model.sidebarGroups.map(\.key) == [.state(.working)])
   }
 
   /// The sidebar filters its rows and keeps their order. It does not sort them by match score or by activity.

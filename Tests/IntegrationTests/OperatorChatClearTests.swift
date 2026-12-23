@@ -470,12 +470,13 @@ import Testing
     #expect(tasks.first?.sessions.last?.state != nil)
   }
 
-  /// A snooze changes the state that `sb get` shows and not the state that sbd tracks.
-  @Test func tasksGiveASnoozedSessionTheStateThatGetShows() throws {
+  /// An acknowledgment changes the state that `sb get` shows and not the state that sbd tracks. A pause changes both.
+  @Test(arguments: ["pause", "ack"])
+  func tasksGiveASessionSetAsideTheStateThatGetShows(_ command: String) throws {
     let sbd = try Instance()
     let (_, kid) = try finishedChat(sbd)
     try sbd.waitForReply(kid)
-    try sbd.sb("snooze", kid.id)
+    try sbd.sb(command, kid.id)
 
     let shown = try sbd.get(kid.id).state
     let tasks = try decode([OperatorTask].self, sbd.sb("operator", "tasks", "--json"))

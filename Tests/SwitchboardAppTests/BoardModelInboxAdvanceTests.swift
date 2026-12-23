@@ -117,6 +117,12 @@ private let stayingActions: [Named<InboxAdvanceAction>] = [
   Named("resumeWithoutADuePause", InboxAdvanceAction(shape: { dueSession($0, nil) }) { $0.resume($1) }),
 ]
 
+/// The two ways that a Pause menu pauses a session.
+private let pauseActions: [Named<InboxAdvanceAction>] = [
+  Named("pauseUntilResumed", InboxAdvanceAction { $0.pause($1) }),
+  Named("pauseUntilATime", InboxAdvanceAction { $0.pause($1, until: Date().addingTimeInterval(3_600)) }),
+]
+
 // MARK: - Models
 
 /// A model that has applied `list` and shows the Inbox on `focus`. Each request answers null, and the counter
@@ -794,9 +800,10 @@ private func inboxState(_ model: BoardModel) -> InboxState {
     #expect(model.currentInboxItem != "b")
   }
 
-  @Test func backAfterSnoozeDoesNotReturnToTheSnoozedItem() throws {
+  @Test(arguments: pauseActions)
+  func backAfterPauseDoesNotReturnToThePausedItem(_ action: Named<InboxAdvanceAction>) throws {
     let (model, _) = try plainInbox()
-    model.snooze("b", until: Date().addingTimeInterval(3_600))
+    action.value.act(model, "b")
     try #require(model.inboxFocus == "c")
 
     model.goBack()
@@ -824,20 +831,12 @@ private func inboxState(_ model: BoardModel) -> InboxState {
     #expect(model.history.entries.count == entries)
   }
 
-  // MARK: Acknowledge and Snooze
+  // MARK: Acknowledge
 
   @Test func acknowledgingTheOnlyItemClearsTheFocus() throws {
     let (model, _) = try inbox([needsItem("b")], focus: "b")
 
     model.acknowledge("b")
-
-    #expect(model.inboxFocus == nil)
-  }
-
-  @Test func snoozingTheOnlyItemClearsTheFocus() throws {
-    let (model, _) = try inbox([needsItem("b")], focus: "b")
-
-    model.snooze("b", until: Date().addingTimeInterval(3_600))
 
     #expect(model.inboxFocus == nil)
   }
@@ -854,11 +853,48 @@ private func inboxState(_ model: BoardModel) -> InboxState {
     #expect(model.inboxJumps == jumps + 1)
   }
 
-  @Test func snoozeMovesOnOnlyAtTheClick() async throws {
+  // MARK: Pause
+
+  /// Pause moves at the click. The answer of sbd must not move a second time.
+  @Test(arguments: pauseActions)
+  func pauseMovesOnOnlyAtTheClick(_ action: Named<InboxAdvanceAction>) async throws {
     let (model, sent) = try plainInbox()
     let jumps = model.inboxJumps
 
-    model.snooze("b", until: Date().addingTimeInterval(3_600))
+    action.value.act(model, "b")
+    #expect(model.inboxFocus == "c")
+    await answered(sent)
+
+    #expect(model.inboxFocus == "c")
+    #expect(model.inboxJumps == jumps + 1)
+  }
+
+  @Test(arguments: pauseActions)
+  func pausingTheOnlyItemClearsTheFocus(_ action: Named<InboxAdvanceAction>) throws {
+    let (model, _) = try inbox([needsItem("b")], focus: "b")
+
+    action.value.act(model, "b")
+
+    #expect(model.inboxFocus == nil)
+  }
+
+  @Test(arguments: pauseActions)
+  func pausingAnotherItemLeavesTheFocus(_ action: Named<InboxAdvanceAction>) async throws {
+    let (model, sent) = try plainInbox()
+
+    action.value.act(model, "c")
+    await answered(sent)
+
+    #expect(model.inboxFocus == "b")
+  }
+
+  /// The second click lands while the first request is in flight, when the Inbox already shows the next item.
+  @Test func aSecondPauseClickMovesTheInboxOnce() async throws {
+    let (model, sent) = try plainInbox()
+    let jumps = model.inboxJumps
+
+    model.pause("b")
+    model.pause("b")
     await answered(sent)
 
     #expect(model.inboxFocus == "c")

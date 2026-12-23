@@ -1,7 +1,7 @@
 import Foundation
 
-/// The times that the app's Snooze menu offers and the end time that the snooze mark shows.
-public enum SnoozePresets {
+/// The times that the app's Pause and Remind Me Again menus offer, and the end time that a paused session's row shows.
+public enum TimePresets {
   static let durations: [(title: String, ms: Int64)] = [
     ("15 minutes", 900_000), ("1 hour", 3_600_000), ("3 hours", 10_800_000),
   ]
@@ -24,9 +24,9 @@ public enum SnoozePresets {
     return durations.map { (title: $0.title, until: second + $0.ms) } + dated
   }
 
-  /// The snooze mark's end time: `HH:mm` when it ends today in `zone`,
+  /// The end time that a paused session's row shows: `HH:mm` when it ends today in `zone`,
   /// `EEE HH:mm` within the next 6 calendar days, and `MMM d HH:mm` after that.
-  /// The snooze mark calls it on every refresh of the app, so it formats the
+  /// The row calls it on every refresh of the app, so it formats the
   /// parts itself. A DateFormatter costs about 30 times as much to build.
   public static func shortTime(until: Int64, now: Int64, zone: TimeZone) -> String {
     let calendar = gregorian(zone)

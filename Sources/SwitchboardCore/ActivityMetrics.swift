@@ -56,7 +56,7 @@ public struct ActivityMetrics: Codable, Equatable, Sendable {
     // The record starts with the first count that a metric reads. sbd's own events can be older than the app's.
     let read = counts.filter(startsRecord).map(\.day)
     let first = (read + items.map { ActivityDaily.day($0.entered, calendar) }).min()
-    guard let first, let current = calendar.dateInterval(of: .weekOfYear, for: SnoozePresets.date(now)) else {
+    guard let first, let current = calendar.dateInterval(of: .weekOfYear, for: TimePresets.date(now)) else {
       return ActivityMetrics(enabled: enabled, weeks: [])
     }
     // sbd records an item with the app closed, so an item's arrival doesn't say that the app's events cover its week.
