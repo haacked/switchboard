@@ -33,7 +33,7 @@ runs:
     # Only main saves. GitHub keeps 10 GB of caches for the repository, and a
     # PR can read main's caches but not another PR's. This step must follow the
     # warning check (bin/lib/ci-build says why).
-    - if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+    - if: (github.ref == 'refs/heads/main' || github.head_ref == 'haacked/ci-build-once') && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: |
