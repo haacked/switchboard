@@ -68,7 +68,7 @@ extension AcknowledgeTests {
     @Test func ackEventSetsTheAcknowledgment() throws {
       let f = facts(turn("Done.") + [try ackEvent(2, .needsYou, readTheReply, head: "abc")])
 
-      #expect(f.acknowledgment == Acknowledgment(state: .needsYou, reason: readTheReply, head: "abc", at: 2))
+      #expect(f.acknowledgment?.value == Acknowledgment(state: .needsYou, reason: readTheReply, head: "abc", at: 2))
     }
 
     /// The data that the spec gives as the wire format.
@@ -76,13 +76,13 @@ extension AcknowledgeTests {
       let f = facts(
         turn("Done.") + [event("ack", 2, ["state": "needs_you", "reason": .string(readTheReply), "head": "abc"])])
 
-      #expect(f.acknowledgment == Acknowledgment(state: .needsYou, reason: readTheReply, head: "abc", at: 2))
+      #expect(f.acknowledgment?.value == Acknowledgment(state: .needsYou, reason: readTheReply, head: "abc", at: 2))
     }
 
     @Test func ackEventWithoutAHeadSetsANilHead() {
       let f = facts(turn("Done.") + [event("ack", 2, ["state": "needs_you", "reason": .string(readTheReply)])])
 
-      #expect(f.acknowledgment == Acknowledgment(state: .needsYou, reason: readTheReply, head: nil, at: 2))
+      #expect(f.acknowledgment?.value == Acknowledgment(state: .needsYou, reason: readTheReply, head: nil, at: 2))
     }
 
     @Test func laterAckEventReplacesTheEarlierOne() throws {
@@ -91,7 +91,7 @@ extension AcknowledgeTests {
           try ackEvent(2, .needsYou, "first"), try ackEvent(3, .needsYou, readTheReply),
         ])
 
-      #expect(f.acknowledgment == Acknowledgment(state: .needsYou, reason: readTheReply, head: nil, at: 3))
+      #expect(f.acknowledgment?.value == Acknowledgment(state: .needsYou, reason: readTheReply, head: nil, at: 3))
     }
 
     @Test func unackEventClearsTheAcknowledgment() throws {
@@ -138,7 +138,8 @@ extension AcknowledgeTests {
 
       let f = facts(events)
 
-      #expect(f.acknowledgment == Acknowledgment(state: .needsYou, reason: "approve `touch x`", head: nil, at: 3))
+      #expect(
+        f.acknowledgment?.value == Acknowledgment(state: .needsYou, reason: "approve `touch x`", head: nil, at: 3))
     }
 
     @Test func subagentPreToolUseKeepsTheAcknowledgment() throws {
