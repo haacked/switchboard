@@ -90,6 +90,23 @@ private let stubAnswer = ExplainAnswer(
     #expect(sbd.explainInput().contains("what is zephyr?"))
   }
 
+  @Test(arguments: [
+    (["what", "does", "--force", "do"], "what does --force do"), (["what does --force do"], "what does --force do"),
+    (["what", "does", "--model", "sonnet", "mean"], "what does --model sonnet mean"),
+    (["what", "is", "--base"], "what is --base"), (["--force", "means", "what"], "--force means what"),
+    (["what", "does", "--json", "do"], "what does --json do"),
+    (["what", "is", "done", "--json"], "what is done --json"), (["--json", "what", "is", "--json"], "what is --json"),
+  ])
+  func aFlagInTheQuestionStaysInIt(_ words: [String], _ question: String) throws {
+    let sbd = try instance()
+    let s = try sbd.idleSession()
+
+    let out = try sbd.sb(["explain", s.id] + words)
+
+    #expect(sbd.explainInput().contains(question))
+    #expect(out.hasPrefix("{") == (words.first == "--json"))
+  }
+
   @Test func explainWithoutAQuestionAsksForPlainWords() throws {
     let sbd = try instance()
     let s = try sbd.idleSession()

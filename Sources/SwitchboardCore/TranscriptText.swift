@@ -1,7 +1,8 @@
 import Foundation
 
 /// A plain text copy of a conversation that a model can search. The file itself is JSON whose lines can hold
-/// megabytes, which Grep and Read cut or skip.
+/// megabytes, which Grep and Read cut or skip. A line that starts with `[` is always a heading: any other such line
+/// gets a space first, so text in the conversation can't pass for an entry of its own.
 public enum TranscriptText {
   /// One block of the copy: its heading and its text.
   public struct Entry: Equatable, Sendable {
@@ -43,19 +44,21 @@ public enum TranscriptText {
 
   private static func block(_ entry: Entry) -> String {
     let lines = entry.text.replacingOccurrences(of: "\r\n", with: "\n")
-      .split(separator: "\n", omittingEmptySubsequences: false).flatMap(wrapped)
+      .utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).flatMap { wrapped(Substring($0)) }
     return "\n[\(entry.heading)]\n\(lines.joined(separator: "\n"))\n"
   }
 
-  private static func wrapped(_ line: Substring) -> [Substring] {
-    var pieces: [Substring] = []
+  private static func wrapped(_ line: Substring) -> [String] {
+    var pieces: [String] = []
     var rest = line
-    while rest.utf8.count > maxLine,
-      let cut = rest.index(rest.startIndex, offsetBy: maxLine, limitedBy: rest.endIndex), cut < rest.endIndex
-    {
-      pieces.append(rest[..<cut])
+    while true {
+      let indent = rest.utf8.first == UInt8(ascii: "[") ? " " : ""
+      let room = maxLine - indent.count
+      guard rest.utf8.count > room,
+        let cut = rest.index(rest.startIndex, offsetBy: room, limitedBy: rest.endIndex), cut < rest.endIndex
+      else { return pieces + [indent + rest] }
+      pieces.append(indent + rest[..<cut])
       rest = rest[cut...]
     }
-    return pieces + [rest]
   }
 }
