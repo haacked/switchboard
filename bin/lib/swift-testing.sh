@@ -68,8 +68,8 @@ build_tests() {
 # <part> of bin/test --shards runs, as bin/lib/shard-plan splits them. The last
 # part gets every test target but IntegrationTests, and the parts before it get
 # IntegrationTests. With one part, it gets every target. Package.swift reads
-# SB_TEST_TARGETS. CI's prebuild and bin/test both call this, so they share one
-# build.
+# SB_TEST_TARGETS. bin/lib/ci-build sets the same values from its argument, and
+# bin/test --prebuilt refuses a build whose value differs from this one.
 use_part_targets() {
   if [ "$2" -eq 1 ]; then
     unset SB_TEST_TARGETS

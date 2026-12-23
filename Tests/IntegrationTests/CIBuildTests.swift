@@ -3,7 +3,8 @@ import SwitchboardCore
 import Testing
 
 /// A git repo that holds a copy of the repo's bin/ folder and two source files. A fake swift at the front of PATH
-/// prints the file `output`, writes its SB_TEST_TARGETS to `targets`, and exits with the number in `status`.
+/// prints the file `output`, writes its SB_TEST_TARGETS to `targets`, adds its arguments to `calls`, and exits with
+/// the number in `status`.
 private final class CIBuildRig {
   static let source = "Sources/A.swift"
   static let test = "Tests/B.swift"
@@ -31,6 +32,7 @@ private final class CIBuildRig {
       "\(fake)/swift",
       """
       printf '%s' "${SB_TEST_TARGETS-}" > '\(fake)/targets'
+      echo "$*" >> '\(fake)/calls'
       cat '\(fake)/output'
       exit "$(cat '\(fake)/status')"
       """)
@@ -63,6 +65,10 @@ private final class CIBuildRig {
   }
 
   func builtTargets() throws -> String { try String(contentsOfFile: "\(fake)/targets", encoding: .utf8) }
+
+  func calls() throws -> [Substring] {
+    try String(contentsOfFile: "\(fake)/calls", encoding: .utf8).split(separator: "\n")
+  }
 
   /// The modification time in nanoseconds.
   func time(_ path: String) throws -> Int {
@@ -137,6 +143,26 @@ private final class CIBuildRig {
     #expect(!rig.isMarked)
   }
 
+  /// A staged edit matches the index but not the commit, so only the mark's own check can refuse it.
+  @Test func aBuildOfUncommittedCodeFailsAndLeavesNoMark() throws {
+    let rig = try CIBuildRig()
+    try rig.write(CIBuildRig.source, "let a = 2\n")
+    try Repos.git(rig.dir, ["add", "-A"])
+
+    #expect(try rig.run("bin/lib/ci-build", ["units"]).status != 0)
+    #expect(!rig.isMarked)
+  }
+
+  @Test func aBuildSetsTheContentTimes() throws {
+    let rig = try CIBuildRig()
+    #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
+    let built = try rig.time(CIBuildRig.source)
+
+    #expect(try rig.run("bin/lib/content-mtimes").status == 0)
+
+    #expect(try rig.time(CIBuildRig.source) == built)
+  }
+
   @Test(arguments: ["integration", "units"])
   func aBuildHoldsTheTestTargetsItWasAskedFor(_ targets: String) throws {
     let rig = try CIBuildRig()
@@ -163,6 +189,8 @@ private final class CIBuildRig {
 
     #expect(try rig.run("bin/lib/ci-build", ["integration"]).status == 0)
     #expect(try !rig.run("bin/test", shards + ["3/4"]).stderr.contains(refusal))
+    #expect(try rig.calls().filter { $0.hasPrefix("build ") }.count == 1, "only ci-build compiles")
+    #expect(try rig.calls().last?.hasPrefix("test list --skip-build") == true)
     let units = try rig.run("bin/test", shards + ["4/4"])
     #expect(units.status != 0)
     #expect(units.stderr.contains(refusal), "\(units.stderr)")
@@ -180,7 +208,9 @@ private final class CIBuildRig {
     let rig = try CIBuildRig()
     let files = FileManager.default
     let build = "\(rig.dir)/.build"
-    for folder in ["arm64/debug/A.build", "arm64/debug/index", "repositories"] {
+    for folder in [
+      "arm64/debug/A.build", "arm64/debug/index", "arm64/debug/Modules", "arm64/debug/ModuleCache", "repositories",
+    ] {
       try files.createDirectory(atPath: "\(build)/\(folder)", withIntermediateDirectories: true)
       try rig.write(".build/\(folder)/file", "x")
     }
