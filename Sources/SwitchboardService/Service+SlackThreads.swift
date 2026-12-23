@@ -57,9 +57,10 @@ extension Service {
 
   /// The threads that the open `reply` waits and the `reply` pause conditions of `waitHolders` name. sbd keeps
   /// their rows whether or not a link lists them. With `answered` false, it leaves out the condition of a pause that
-  /// already has its answer, which sbd keeps but doesn't read until Keep Waiting drops the answer.
+  /// already has its answer, which sbd keeps but doesn't read until Keep Waiting drops the answer. The condition of a
+  /// pause that starts when the turn ends counts too, so sbd keeps a reply that comes during the turn.
   func replyWaitThreads(answered: Bool = true) -> [SlackThreadRef] {
-    waitHolders().flatMap { s in answered || s.pause?.answer == nil ? s.resolvableWaits : s.waits ?? [] }
+    waitHolders().flatMap { s in answered || s.pause?.answer == nil ? s.trackedWaits : s.waits ?? [] }
       .compactMap { wait in wait.kind == .reply ? wait.replyThread.flatMap(SlackThreadRef.init(target:)) : nil }
   }
 

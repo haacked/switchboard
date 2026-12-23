@@ -122,7 +122,7 @@ extension Service {
   }
 
   func canTakeNotice(_ e: Entry, now: Int64) -> Bool {
-    Pause.blocker(e.session) == nil && !messageWaiting(e, now: now) && !e.facts.turnRunning
-      && !mcpStarting(now: now)
+    e.session.messageHold == nil && !messageWaiting(e, now: now)
+      && !e.facts.turnRunning && !mcpStarting(now: now)
   }
 }
