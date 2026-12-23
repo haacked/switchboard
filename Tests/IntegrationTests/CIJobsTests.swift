@@ -509,6 +509,28 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectJobs(try repo.run([unitTestFile]), parts: [4], gui: false)
   }
 
+  /// The scan reads one folder, so the changed file's folder decides whether the scan can see it. The targets that use
+  /// the library decide only whether gui-test runs.
+  @Test(arguments: [srcDir, "Tests"], [false, true])
+  func aScanOfTheSourceFolderRunsEveryPartForALibraryInThatFolderOnly(_ folder: String, _ aToolUsesIt: Bool) throws {
+    let library = [
+      target("FxLib", "regular", path: "\(folder)/FxLib", [byName("SwitchboardCore")]),
+      target("FxLibTests", "test", path: "\(folder)/FxLibTests", [byName("FxLib")]),
+    ]
+    let tool = aToolUsesIt ? [target("FxTool", "executable", [byName("FxLib")])] : []
+    let scan = "import Foundation\n\nlet fxScan = Instance.root.appendingPathComponent(\"\(srcDir)/SwitchboardApp\")\n"
+    let targets = packageTargets(extra: library + tool)
+    let file = "\(folder)/FxLib/Thing.swift"
+
+    let scanned = try CIJobsRepo(files: ["Tests/IntegrationTests/FxSourceScanTests.swift": scan], targets: targets)
+    let scannedParts = folder == srcDir ? allParts : [4]
+    expectJobs(try scanned.run([file]), parts: scannedParts, gui: aToolUsesIt)
+    expectJobs(try scanned.run(["\(folder)/FxLibTests/ThingTests.swift"]), parts: scannedParts, gui: false)
+
+    let unscanned = try CIJobsRepo(targets: targets)
+    expectJobs(try unscanned.run([file]), parts: [4], gui: aToolUsesIt)
+  }
+
   /// A test can run a product without depending on the target that builds it.
   @Test(
     arguments: [

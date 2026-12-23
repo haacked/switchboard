@@ -24,12 +24,14 @@
 #   folder that its target excludes, or when it is not a Swift file.
 # - The IntegrationTests parts run for a path of IntegrationTests or of a
 #   target that IntegrationTests depends on, directly or through other
-#   targets. They run for a path of any other non-test target when an
-#   IntegrationTests file reads Sources at run time, or names a product built
-#   from that target as the last part of a path, as \(Instance.bin)/sbd does.
-#   They also run for a path that a file in the IntegrationTests folder names.
-# - A library that no product and no non-test target uses can change only
-#   tests, so the rules treat it as a test target.
+#   targets. They run for a path under Sources when an IntegrationTests file
+#   reads Sources at run time. They run for a path of a non-test target that
+#   IntegrationTests does not depend on when an IntegrationTests file names a
+#   product built from that target as the last part of a path, as
+#   \(Instance.bin)/sbd does. They also run for a path that a file in the
+#   IntegrationTests folder names.
+# - The rules treat a library that no product and no non-test target uses as a
+#   test target.
 # - gui-test runs for a path of a non-test target, and for a path that
 #   bin/test-gui or a file in bin/lib names. It runs for every path when
 #   bin/test-gui builds the tests.
@@ -124,7 +126,7 @@ integration_reason() {
     echo "it is in $integration"
   elif grep -qxF "$2" <<<"$integration_deps"; then
     echo "$integration depends on $2"
-  elif [ "$3" != test ] && [ -n "$sources_reader" ]; then
+  elif [[ $1 == Sources/* ]] && [ -n "$sources_reader" ]; then
     echo "$sources_reader reads Sources at run time"
   elif [ "$3" != test ] && [ -n "$user" ]; then
     echo "$user runs a product built from $2"
