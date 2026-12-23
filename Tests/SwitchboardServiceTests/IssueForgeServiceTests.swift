@@ -16,9 +16,7 @@ private func issue(_ number: Int, host: String?, source: IssueSource, assignees:
 private func withIssueService(sources: [IssueSource], _ body: (Service) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  let config = JSON.object(["claude": "/usr/bin/false", "issues": ["sources": try JSON(encoding: sources)]])
-  try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  try body(try Service(home: home, sbPath: "/usr/bin/true"))
+  try body(try makeService(home: home, config: ["issues": ["sources": try JSON(encoding: sources)]]))
 }
 
 /// A GitHub and a GitLab source or issue with the same path and number stay apart in sbd's requests.

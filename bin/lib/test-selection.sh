@@ -260,6 +260,10 @@ select_tests() {
     else
       echo "bin/test: $changed: runs the test targets that depend on $name" >&2
       sources+="$name "
+      if [[ $dir == Tests/* ]]; then
+        echo "bin/test: $changed: the smoke suites run too, because $name holds test helpers" >&2
+        smoke=1
+      fi
     fi
   done
 

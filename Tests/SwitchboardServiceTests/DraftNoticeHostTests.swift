@@ -21,9 +21,7 @@ private func postedReply() throws -> JSON {
   private func prompt(stamped: Bool) throws -> (answer: String, heardThrough: Int64) {
     let home = Home(path: try makeShortTempFolder())
     defer { try? FileManager.default.removeItem(atPath: home.path) }
-    let config: JSON = ["claude": "/usr/bin/false"]
-    try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-    let service = try Service(home: home, sbPath: "/usr/bin/true")
+    let service = try makeService(home: home)
     var session = Session(id: "s1", name: "s1", cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
     session.host = "mini"
     session.started = true
