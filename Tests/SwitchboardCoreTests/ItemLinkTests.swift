@@ -187,6 +187,39 @@ private let fullLink = {
     #expect(!fullLink.needsSending("https://gitlab.com/acme/ledger/-/merge_requests/3"))
   }
 
+  /// How a session's PR ends its link. `pr` is the PR's URL and its state, or nil for a session without one.
+  struct Ending: Sendable, CustomTestStringConvertible {
+    var testDescription: String
+    var pr: (url: String, state: PRState)?
+    var sent: [String] = []
+    var end: ItemLink.End
+    var lastPR: String?
+  }
+
+  private static let gitHubPR = "https://github.com/acme/ledger/pull/3"
+  private static let gitLabPR = "https://gitlab.com/acme/ledger/-/merge_requests/3"
+
+  @Test(arguments: [
+    Ending(testDescription: "no PR", end: .withoutPullRequest),
+    Ending(testDescription: "an open PR", pr: (gitHubPR, .open), end: .withPullRequest, lastPR: gitHubPR),
+    Ending(testDescription: "a closed PR", pr: (gitHubPR, .closed), end: .withPullRequest, lastPR: gitHubPR),
+    Ending(testDescription: "a merged PR", pr: (gitHubPR, .merged), end: .merged, lastPR: gitHubPR),
+    Ending(testDescription: "a PR sent earlier", sent: [gitHubPR], end: .withPullRequest, lastPR: gitHubPR),
+    Ending(testDescription: "an open GitLab PR", pr: (gitLabPR, .open), end: .withPullRequest, lastPR: gitLabPR),
+    Ending(testDescription: "a merged GitLab PR", pr: (gitLabPR, .merged), end: .merged, lastPR: gitLabPR),
+  ])
+  func theSessionsPullRequestDecidesTheEnd(_ ending: Ending) {
+    var link = extensionLink(session: "s1")
+    link.sentPRs = ending.sent
+
+    link.finish(
+      with: ending.pr.map { PullRequest(id: "PR_3", number: 3, url: $0.url, repo: "acme/ledger", state: $0.state) })
+
+    #expect(link.state == .ending)
+    #expect(link.end == ending.end)
+    #expect(link.lastPR == ending.lastPR)
+  }
+
   /// An app that predates `claimId` reads the same JSON for every source that gives none.
   @Test func aHolderWithoutAClaimIdLeavesItOutOfTheJSON() throws {
     let holder = WorkItemHolder(name: "Ana")

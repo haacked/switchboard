@@ -276,6 +276,48 @@ final class ExtensionBench {
     try sbd.waitFor("a failure that waits \(seconds) s", timeout: 30) { waits(of: seconds) > 0 }
   }
 
+  /// How many failures the log shows, whatever their wait.
+  var failures: Int {
+    let log = (try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? ""
+    return log.components(separatedBy: " s to be settled:").count - 1
+  }
+
+  /// Lets a link's call fail until its wait is 120 s. No wait of a test takes that long, so a call that comes without
+  /// an advance of the clock shows that something cleared the wait.
+  func failUntilTheWaitIsLong() throws {
+    try waitForFailure(waiting: 30)
+    try sbd.advanceClock(31_000)
+    try waitForFailure(waiting: 60)
+    try sbd.advanceClock(61_000)
+    try waitForFailure(waiting: 120)
+  }
+
+  /// Waits until a settle has found that the extension can't make the link's next call.
+  func waitForBlock() throws { try waitForFailure(waiting: 300) }
+
+  /// The tools that sbd called, oldest first, without the reads of the list. Those can come at any time.
+  var linkCalls: [String] { fake.calls.compactMap { $0["name"]?.string }.filter { $0 != "list_tickets" } }
+
+  /// `links` of the extension's source in `items-sources`.
+  func sourceLinks() throws -> JSON? {
+    try sbd.client.call("items-sources").array?.first { $0["id"] == .string(Self.id) }?["links"]
+  }
+
+  /// The answer of `sb ext rm`.
+  func remove() throws -> JSON? { JSON.parse(try sbd.sb("ext", "rm", Self.id, "--json")) }
+
+  /// Runs `body` while sbd can't save an extension's entry in config.json.
+  func withUnsavableConfig(_ body: () throws -> Void) throws {
+    let good = try String(contentsOfFile: sbd.home.config, encoding: .utf8)
+    var config = try sbd.config()
+    var section = try #require(config["extensions"]?.object)
+    section["installed"] = "broken"
+    config["extensions"] = .object(section)
+    try JSON.object(config).text.write(toFile: sbd.home.config, atomically: true, encoding: .utf8)
+    defer { try? good.write(toFile: sbd.home.config, atomically: true, encoding: .utf8) }
+    try body()
+  }
+
   /// Moves sbd's clock past the longest wait after a failure, a few times, so every link has had several turns.
   func passWaits() throws {
     for _ in 0..<3 {

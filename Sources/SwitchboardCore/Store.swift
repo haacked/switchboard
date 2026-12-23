@@ -304,6 +304,11 @@ public final class Store {
     try run("DELETE FROM selfdriving_claims WHERE report = ?", [item])
   }
 
+  /// Deletes every link of a source other than Self-driving, and returns how many there were.
+  public func deleteLinks(source: String) throws -> Int {
+    try query("DELETE FROM item_links WHERE source = ? RETURNING item", [source]) { $0.text(0) }.count
+  }
+
   /// The sources other than Self-driving that have a link.
   public func linkSources() throws -> [String] {
     try query("SELECT DISTINCT source FROM item_links ORDER BY source", []) { $0.text(0) }

@@ -183,6 +183,19 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
     }
   }
 
+  /// What sbd does for the source's items beside listing them.
+  public struct Links: Codable, Equatable, Sendable {
+    /// Whether the user can take an item over from its holder.
+    public var takesOver: Bool
+    /// How many items sbd still has to tell the tracker about. It is 0 for a host, because the sessions are on this Mac.
+    public var waiting: Int
+
+    public init(takesOver: Bool, waiting: Int = 0) {
+      self.takesOver = takesOver
+      self.waiting = waiting
+    }
+  }
+
   /// It encodes as `{"kind": "ready"}`, with a `message` for `failed`.
   public enum State: Equatable, Sendable {
     case ready, needsSignIn, needsSettings, needsApproval
@@ -204,6 +217,8 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
   public var runsCode: Bool
   /// Whether the source has its own first message, which a start without a preset uses. nil is the same as false.
   public var ownPrompt: Bool?
+  /// nil for a source whose tracker hears nothing about sessions.
+  public var links: Links?
 
   public init(
     id: String, title: String, symbol: String, kind: Kind, views: [View], actions: [Action] = [],

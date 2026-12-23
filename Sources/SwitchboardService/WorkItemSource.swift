@@ -12,6 +12,8 @@ protocol ItemLinkSource: AnyObject, Sendable {
   func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome
   /// How the item reads after a start call that worked, or nil when sbd doesn't know or never compares it.
   func markAfterStart(_ link: ItemLink) -> String?
+  /// Reads the source's list again without waiting, because sbd changed an item.
+  func refreshLater()
 }
 
 /// Something that lists work items and says how a session on one starts. sbd calls every method off the state queue
@@ -30,8 +32,8 @@ protocol WorkItemSource: ItemLinkSource {
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
-  /// Whether the source can take an item from its holder.
-  var takesOver: Bool { get }
+  /// What the source's tracker hears about sessions, with `waiting` 0, or nil when it hears nothing.
+  var links: SourceDescriptor.Links? { get }
   /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
   /// the item lacks a value that a later step needs.
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink?
@@ -90,6 +92,13 @@ struct LinkUnknown: Error, CustomStringConvertible {
   var description: String { "\(underlying)" }
 }
 
+/// The extension can't make the link's calls as it is now, such as while it is off. sbd sent nothing, and only a change
+/// of the extension helps.
+struct LinkBlocked: Error, CustomStringConvertible {
+  var why: String
+  var description: String { why }
+}
+
 /// What the steps of one pass share. A pass reads the source's key at most once, and each later call gets the first
 /// read's key or error.
 final class LinkPass {
@@ -106,10 +115,12 @@ extension ItemLinkSource {
   func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress? { nil }
 
   func markAfterStart(_ link: ItemLink) -> String? { nil }
+
+  func refreshLater() {}
 }
 
 extension WorkItemSource {
-  var takesOver: Bool { false }
+  var links: SourceDescriptor.Links? { nil }
 
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
 

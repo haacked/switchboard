@@ -35,10 +35,8 @@ extension ExtensionManifest {
     public let tool: String
     public let args: JSON
 
-    /// Whether the arguments have the placeholder, such as `pr.url`.
-    public func names(_ placeholder: String) -> Bool {
-      ManifestTemplate.placeholders(in: args).contains(placeholder)
-    }
+    /// The names of the placeholders in the arguments, such as `pr.url`.
+    public var placeholders: Set<String> { ManifestTemplate.placeholders(in: args) }
   }
 
   /// The calls that tell the server about a session on an item.

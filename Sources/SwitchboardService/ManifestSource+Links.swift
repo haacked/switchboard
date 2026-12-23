@@ -6,7 +6,15 @@ import SwitchboardCore
 extension ManifestSource {
   private typealias Call = ExtensionManifest.Call
 
-  var takesOver: Bool { manifest.takesOver }
+  var links: SourceDescriptor.Links? {
+    manifest.link == nil ? nil : .init(takesOver: manifest.takesOver)
+  }
+
+  func refreshLater() {
+    DispatchQueue.global(qos: .utility).async { [self] in
+      if !isRetired { refresh(olderThan: 0) }
+    }
+  }
 
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? {
     guard let calls = manifest.link?.calls else { return nil }
@@ -70,7 +78,7 @@ extension ManifestSource {
 
   /// Makes the next call of a start or a takeover.
   private func start(_ calls: [Call], _ at: ItemLink.Progress?, _ link: ItemLink) throws -> LinkOutcome {
-    try requireServer(of: link)
+    try requireUnblocked(for: link)
     let changed = APIError("\(manifest.name) changed during the start")
     guard let at else {
       if link.took == true { throw changed }
@@ -104,19 +112,23 @@ extension ManifestSource {
   private func next(
     _ event: LinkEvent, _ calls: [Call], _ at: ItemLink.Progress?, _ step: LinkStep, _ link: ItemLink
   ) throws -> LinkOutcome {
-    try requireServer(of: link)
+    try requireUnblocked(for: link)
     guard let at else { return .left("the manifest of \(manifest.id) has no link.\(event.rawValue)") }
-    var values = link.values ?? [:]
+    var values = values(of: link)
     values["session.id"] = link.session
     values["link.token"] = link.token
     let pr = if case .pullRequest(let url) = step { url } else { link.lastPR }
     values["pr.url"] = pr.flatMap { SelfDriving.isAttachablePR($0) ? $0 : nil }
     // The check covers every call, so no list stops halfway over a value that never comes.
-    for name in ["link.token", "pr.url"] where values[name] == nil && calls.contains(where: { $0.names(name) }) {
-      return .left(
-        name == "pr.url"
-          ? "link.\(event.rawValue) needs the URL of a PR on github.com"
-          : "link.\(event.rawValue) needs {link.token}, and the answer to the start had none")
+    let used = calls.reduce(into: Set<String>()) { $0.formUnion($1.placeholders) }
+    if let name = used.filter({ values[$0] == nil }).min() {
+      let why =
+        switch name {
+        case "pr.url": "the URL of a PR on github.com"
+        case "link.token": "{link.token}, and the answer to the start had none"
+        default: "{\(name)}, and sbd has no value for it"
+        }
+      return .left("link.\(event.rawValue) needs \(why)")
     }
     let givesBack = event == .endWithoutPullRequest && at.done == 0
     if givesBack, let why = try changeSinceStart(link, unsure: at.unsure) { return .left(why) }
@@ -124,28 +136,37 @@ extension ManifestSource {
     return at.done + 1 == calls.count ? .done() : .partly()
   }
 
-  /// Throws unless the source may call the server that the link started on.
-  private func requireServer(of link: ItemLink) throws {
+  /// Throws `LinkBlocked` unless the source can call the server that the link started on. An update that the user hasn't
+  /// approved doesn't decide that a step has no calls either. It reads the key last, because each read runs a program.
+  private func requireUnblocked(for link: ItemLink) throws {
+    try requireCurrent()
+    if !isApproved, let refusal { throw LinkBlocked(why: "\(refusal)") }
     let url = manifest.server.url.absoluteString
     guard SelfDriving.sameEndpoint(link.server, url) else {
-      throw APIError(
-        "the item was started at \(link.server), and \(manifest.id) now uses \(url), so sbd sends nothing there")
+      throw LinkBlocked(
+        why: "the item was started at \(link.server), and \(manifest.id) now uses \(url), so sbd sends nothing there")
     }
-    // An update that the user hasn't approved doesn't decide that a step has no calls either.
-    if !isApproved, let refusal { throw refusal }
+    loadKey()
+    if let refusal { throw LinkBlocked(why: "\(refusal)") }
+  }
+
+  private func requireCurrent() throws {
+    if isRetired { throw LinkBlocked(why: "\(manifest.id) was changed, turned off, or removed meanwhile") }
+  }
+
+  /// The values that the link started with. A setting that the manifest of the start didn't have gets its value of now.
+  private func values(of link: ItemLink) -> [String: String] {
+    ExtensionManifest.values(settings: installed.settings).merging(link.values ?? [:]) { $1 }
   }
 
   /// Every tool call of a link goes through here. `body` makes the call with `ask`. The extension can change while an
   /// earlier call or the handshake runs, so `ask` checks right before the call that this source is still the current one.
   private func answer(
-    _ tool: String, _ args: JSON, _ values: [String: String], _ body: (() throws -> JSON) throws -> JSON
+    _ tool: String, _ args: JSON, _ body: (() throws -> JSON) throws -> JSON
   ) throws -> JSON {
-    let args = try ExtensionManifest.arguments(args, values)
-    return try connected { connection in
+    try connected { connection in
       try body {
-        guard !isRetired else {
-          throw APIError("\(manifest.id) was changed, turned off, or removed before sbd called \(tool)")
-        }
+        try requireCurrent()
         return try connection.answer(tool, args)
       }
     }
@@ -154,7 +175,7 @@ extension ManifestSource {
   /// Runs the call and returns its answer. A refusal after a try whose result is unknown means that the earlier try
   /// worked, such as "already linked".
   private func send(_ call: Call, _ values: [String: String], _ at: ItemLink.Progress) throws -> JSON {
-    try answer(call.tool, call.args, values) { ask in
+    try answer(call.tool, ExtensionManifest.arguments(call.args, values)) { ask in
       do {
         return try ask()
       } catch MCPError.notJSON(_, let text) {
@@ -180,7 +201,7 @@ extension ManifestSource {
   func markAfterStart(_ link: ItemLink) -> String? {
     guard manifest.link?.calls[.endWithoutPullRequest] != nil else { return nil }
     do {
-      try requireServer(of: link)
+      try requireUnblocked(for: link)
       return try mark(link)
     } catch {
       logLine("\(manifest.id): sbd can't read item \(link.itemId) after its start: \(error)")
@@ -189,8 +210,10 @@ extension ManifestSource {
   }
 
   private func mark(_ link: ItemLink) throws -> String? {
-    guard let detail = manifest.detail else { return nil }
-    let answer = try answer(detail.tool, detail.args, link.values ?? [:]) { try $0() }
+    // A value that the link lacks never comes, so an error here would make sbd try for ever.
+    guard let detail = manifest.detail, let args = try? ExtensionManifest.arguments(detail.args, values(of: link))
+    else { return nil }
+    let answer = try answer(detail.tool, args) { try $0() }
     return manifest.mark(id: link.itemId, answer: answer)
   }
 

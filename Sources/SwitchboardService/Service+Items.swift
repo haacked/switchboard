@@ -17,7 +17,8 @@ extension Service {
   func itemsRequest(_ op: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
     switch op {
     case "items-sources":
-      return try JSON(encoding: allItemSources.values.map(cleanDescriptor).sorted { $0.id < $1.id })
+      return try JSON(
+        encoding: allItemSources.values.map { describe($0, for: origin) }.sorted { $0.id < $1.id })
     case "items-refresh":
       // The read can change the source's views, so it comes before the request's view is looked up.
       try itemSource(args).refresh(olderThan: Self.maxAgeMs(args))
@@ -61,6 +62,16 @@ extension Service {
   /// The source's descriptor as sbd shows and checks it. A source passes on its tracker's text as it is.
   private func cleanDescriptor(_ source: any WorkItemSource) -> SourceDescriptor {
     WorkItems.cleaned(source.descriptor)
+  }
+
+  /// The source's descriptor with its links. The count is about sessions on this Mac, so a host gets 0.
+  private func describe(_ source: any WorkItemSource, for origin: RequestOrigin) -> SourceDescriptor {
+    var descriptor = cleanDescriptor(source)
+    descriptor.links = source.links
+    if descriptor.links != nil, origin == .mac {
+      descriptor.links?.waiting = queue.sync { links(of: descriptor.id)?.waiting() ?? 0 }
+    }
+    return descriptor
   }
 
   private func itemSource(_ args: JSON) throws -> any WorkItemSource {
@@ -174,6 +185,24 @@ extension Service {
     }
   }
 
+  /// Tries the links of a changed extension again at once, whatever waits they had. Any id can come from a request, so
+  /// it makes no engine and never reaches Self-driving's.
+  func retryLinks(of source: String) {
+    itemLinks.withLock { $0[source] }?.retryAll()
+  }
+
+  /// Drops the links of an extension that is gone, and returns how many there were. Their items stay as they are in the
+  /// tracker.
+  func dropLinks(of source: String) throws -> Int {
+    do {
+      return try queue.sync { try store.deleteLinks(source: source) }
+    } catch {
+      throw APIError(
+        "sbd removed \(source), but not its records of the items that its sessions took: \(error). Add it and remove it again"
+      )
+    }
+  }
+
   /// `items-release`: ends the link of a session with its item. The session's `item` stays, because clearing it would
   /// let a second session start on the item.
   private func releaseItem(_ args: JSON) throws -> JSON {
@@ -213,7 +242,7 @@ extension Service {
     if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
     let takeover = try args["takeover"].map(Self.seenHolder)
     let (source, id) = try itemNamed(args)
-    if takeover != nil, !source.takesOver {
+    if takeover != nil, source.links?.takesOver != true {
       throw APIError("\(source.descriptor.id) can't take an item over from its holder")
     }
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.

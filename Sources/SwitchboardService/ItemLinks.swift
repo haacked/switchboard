@@ -57,14 +57,16 @@ final class ItemLinks: @unchecked Sendable {
   private struct Backoff {
     /// When the link may next call the tracker.
     var at: Int64
-    /// The last wait. The next failure doubles it.
-    var wait: Int64
-    /// Why the last call failed.
+    /// The last wait after a failed call, which the next failure doubles. nil for a blocked link.
+    var wait: Int64?
+    /// Why the link waits.
     var failure: String
   }
 
   static let firstWaitMs: Int64 = 30_000
   static let longestWaitMs: Int64 = 30 * 60_000
+  /// How long a blocked link waits each time. A change of its extension ends the wait.
+  static let blockedWaitMs: Int64 = 5 * 60_000
 
   init(service: Service, _ setup: Setup) {
     self.service = service
@@ -96,6 +98,15 @@ final class ItemLinks: @unchecked Sendable {
     }
   }
 
+  /// Forgets every wait and settles every record on `queue` without waiting, after a change of the source. The waits go
+  /// on `queue`, so a step that the change stopped leaves none.
+  func retryAll() {
+    queue.async { [self] in
+      backoffs.withLock { $0 = [:] }
+      settleAll()
+    }
+  }
+
   /// Waits for the work that `queue` holds, such as the release of a session that was just removed.
   func waitForQueue() {
     queue.sync {}
@@ -123,7 +134,8 @@ final class ItemLinks: @unchecked Sendable {
 
   /// Takes the link's item in the tracker and starts a session on it with `make`. The caller holds the item's slot. A
   /// failure after the tracker gave the item releases it. `failed` gives the error of a start whose `make` threw, from
-  /// that error and what became of the release.
+  /// that error and what became of the release. When the source's records go during the start, the start goes on without
+  /// a link and never writes its record again.
   func begin(
     _ link: ItemLink, takeover: WorkItemHolder?, pass: LinkPass, make: () throws -> SessionSummary,
     failed: (_ error: any Error, _ released: String) -> any Error
@@ -138,6 +150,7 @@ final class ItemLinks: @unchecked Sendable {
     }
     let outcome: LinkOutcome
     do {
+      defer { if link.took == true { setup.current()?.refreshLater() } }
       outcome = try run(.start(takeover: takeover), &link, pass)
     } catch let error where link.took == true {
       throw APIError("\(error). \(releaseFailedStart(&link))")
@@ -163,7 +176,7 @@ final class ItemLinks: @unchecked Sendable {
       try delete(link)
       return .refused(APIError("\(words.tracker) no longer has the \(words.item), so sbd started no session"))
     }
-    try service.queue.sync { try service.store.save(link: link) }
+    try service.queue.sync { _ = try saveStored(link) }
     logLine("\(words.log): claimed \(words.item) \(id)\(link.token.map { " as \($0)" } ?? "")")
     service.waitAtGate("hold-\(setup.gates)-session")
     let session: SessionSummary
@@ -173,15 +186,14 @@ final class ItemLinks: @unchecked Sendable {
       throw failed(error, releaseFailedStart(&link))
     }
     service.waitAtGate("hold-\(setup.gates)-record")
-    let removed: Bool
+    let (removed, isLinked): (Bool, Bool)
     do {
       // One state-queue step checks the session and saves the record, so a removal lands before or after both.
-      removed = try service.queue.sync {
+      (removed, isLinked) = try service.queue.sync {
         let gone = service.entries[session.id] == nil
         link.session = session.id
         if gone { link.finish(with: nil) } else { link.state = .held }
-        try service.store.save(link: link)
-        return gone
+        return (gone, try saveStored(link))
       }
     } catch {
       // The next settle finds the session that names the item and records it.
@@ -189,7 +201,7 @@ final class ItemLinks: @unchecked Sendable {
       throw error
     }
     if removed {
-      let released = releaseNote(settleNow(id))
+      let released = isLinked ? releaseNote(settleNow(id)) : unlinkedNote
       let name = service.queue.sync { service.mention(session.id) }
       throw APIError("\(name) was removed before its start finished. \(released)")
     }
@@ -199,8 +211,13 @@ final class ItemLinks: @unchecked Sendable {
   /// Ends the link of a start that failed after the tracker gave the item, and returns what became of the release.
   private func releaseFailedStart(_ link: inout ItemLink) -> String {
     link.finish(with: nil)
-    try? service.queue.sync { try service.store.save(link: link) }
-    return releaseNote(settleNow(link.itemId))
+    let isLinked = (try? service.queue.sync { try saveStored(link) }) ?? true
+    return isLinked ? releaseNote(settleNow(link.itemId)) : unlinkedNote
+  }
+
+  /// What a start that failed after its record went tells the user.
+  private var unlinkedNote: String {
+    "\(words.tracker) was removed during the start, so sbd left the \(words.item) as it is there."
   }
 
   /// What a start that failed after the tracker gave the item tells the user about the release.
@@ -413,6 +430,7 @@ final class ItemLinks: @unchecked Sendable {
       switch try run(.end(link.end ?? .withoutPullRequest), &link, pass) {
       case .done:
         logLine("\(words.log): released \(claim(of: link))")
+        setup.current()?.refreshLater()
         try drop(link)
       case .left(let why): return leave(link, why)
       case .gone, .heldBy, .partly: gone(link)
@@ -427,7 +445,7 @@ final class ItemLinks: @unchecked Sendable {
   private func send(_ url: String, of link: inout ItemLink, _ pass: LinkPass) throws -> Bool {
     switch try run(.pullRequest(url: url), &link, pass) {
     case .done: logLine("\(words.log): attached \(url) to \(claim(of: link))")
-    case .left: break
+    case .left(let why): logLine("\(words.log): sbd skipped \(url) for \(claim(of: link)): \(why)")
     case .gone, .heldBy, .partly: return false
     }
     try setSent(url, &link)
@@ -454,11 +472,13 @@ final class ItemLinks: @unchecked Sendable {
   }
 
   /// Waits before the link's next call. The wait is 30 s after the first failure. Each later failure doubles it, up
-  /// to 30 minutes.
+  /// to 30 minutes. A blocked link sent nothing, so it waits 5 minutes each time.
   private func failed(_ link: ItemLink, _ error: Error) {
     let wait = backoffs.withLock { backoffs in
-      let wait = backoffs[link.itemId].map { min($0.wait * 2, Self.longestWaitMs) } ?? Self.firstWaitMs
-      backoffs[link.itemId] = Backoff(at: nowMs() + wait, wait: wait, failure: "\(error)")
+      let isBlocked = error is LinkBlocked
+      let next = backoffs[link.itemId]?.wait.map { min($0 * 2, Self.longestWaitMs) } ?? Self.firstWaitMs
+      let wait = isBlocked ? Self.blockedWaitMs : next
+      backoffs[link.itemId] = Backoff(at: nowMs() + wait, wait: isBlocked ? nil : wait, failure: "\(error)")
       return wait
     }
     logLine("\(words.log): \(claim(of: link)) waits \(wait / 1000) s to be settled: \(error)")
@@ -469,25 +489,30 @@ final class ItemLinks: @unchecked Sendable {
   // MARK: Steps
 
   /// Runs every call of the step that is left. It resolves the source before each one. The record says that the call's
-  /// result is unknown before sbd sends it, so a crash during the call leaves that in the record.
+  /// result is unknown before sbd sends it, so a crash during the call leaves that in the record. When the record is
+  /// gone, sbd makes no further call for it.
   private func run(_ step: LinkStep, _ link: inout ItemLink, _ pass: LinkPass) throws -> LinkOutcome {
     while true {
       guard let source = setup.current() else {
-        let off = APIError("\(words.tracker) is off, or sbd can't load it")
-        if case .start = step { throw LinkRefused(underlying: off) }
+        let off = LinkBlocked(why: "\(words.tracker) is off or removed, or sbd can't load it")
+        if case .start = step { throw stopped(link, off) }
         throw off
       }
       guard let at = source.progress(of: step, link) else { return try source.linkStep(step, link, pass) }
       let before = link.progress
       var sending = at
       sending.unsure = true
-      try modify(link.itemId) { $0.progress = sending }
+      guard try modify(link, { $0.progress = sending }) else {
+        let why = "\(words.tracker) was removed meanwhile"
+        if case .start = step { throw stopped(link, LinkBlocked(why: why)) }
+        return .left(why)
+      }
       let outcome: LinkOutcome
       do {
         outcome = try source.linkStep(step, link, pass)
       } catch {
         if !(error is LinkUnknown) {
-          logFailure("can't save \(claim(of: link))") { try modify(link.itemId) { $0.progress = before } }
+          logFailure("can't save \(claim(of: link))") { _ = try modify(link) { $0.progress = before } }
         }
         throw error
       }
@@ -509,6 +534,11 @@ final class ItemLinks: @unchecked Sendable {
     }
   }
 
+  /// The error of a start whose next call can't run. Without a call that worked, the start changed nothing.
+  private func stopped(_ link: ItemLink, _ why: LinkBlocked) -> any Error {
+    link.took == true ? APIError("only part of the start ran, because \(why)") : LinkRefused(underlying: why)
+  }
+
   /// How the item reads after a call of a start. It resolves the source again, because the call took time.
   private func markAfterStart(_ step: LinkStep, _ link: ItemLink) -> String? {
     guard case .start = step else { return nil }
@@ -520,9 +550,25 @@ final class ItemLinks: @unchecked Sendable {
 
   // MARK: Records
 
-  /// Deletes the item's record. `drop` also forgets the item's failures.
+  /// The stored record of the link, or nil when it is gone. An extension that was removed and added again can have a new
+  /// record of the item. It runs on the state queue.
+  private func stored(_ link: ItemLink) throws -> ItemLink? {
+    let stored = try service.store.link(source: setup.source, item: link.itemId)
+    return stored?.createdMs == link.createdMs ? stored : nil
+  }
+
+  /// Saves the link over its stored record, and returns whether there was one. It runs on the state queue.
+  private func saveStored(_ link: ItemLink) throws -> Bool {
+    guard try stored(link) != nil else { return false }
+    try service.store.save(link: link)
+    return true
+  }
+
+  /// Deletes the link's record. `drop` also forgets the item's failures.
   private func delete(_ link: ItemLink) throws {
-    try service.queue.sync { try service.store.deleteLink(source: setup.source, item: link.itemId) }
+    try service.queue.sync {
+      if try stored(link) != nil { try service.store.deleteLink(source: setup.source, item: link.itemId) }
+    }
   }
 
   /// Deletes the item's record and forgets its failures.
@@ -545,15 +591,16 @@ final class ItemLinks: @unchecked Sendable {
   /// Makes the change in `link` and in the item's stored record.
   private func update(_ link: inout ItemLink, _ change: (inout ItemLink) -> Void) throws {
     change(&link)
-    try modify(link.itemId, change)
+    _ = try modify(link, change)
   }
 
-  /// Changes the item's stored record, when there is one.
-  private func modify(_ item: String, _ change: (inout ItemLink) -> Void) throws {
+  /// Changes the link's stored record, and returns whether there is one.
+  private func modify(_ link: ItemLink, _ change: (inout ItemLink) -> Void) throws -> Bool {
     try service.queue.sync {
-      guard var link = try service.store.link(source: setup.source, item: item) else { return }
+      guard var link = try stored(link) else { return false }
       change(&link)
       try service.store.save(link: link)
+      return true
     }
   }
 }

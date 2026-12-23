@@ -596,7 +596,8 @@ import os
     #expect(b.calls("set_ticket_phase").count == 2)
   }
 
-  /// An update that the user hasn't approved gets no call, and the approved one goes on where it stopped.
+  /// An update that the user hasn't approved gets no call and counts as no failure. The approved one goes on at once
+  /// where the end stopped.
   @Test func anUnapprovedUpdateKeepsTheProgressOfTheEnd() throws {
     let b = try bench(["endWithPullRequest": Self.twoEndCalls], github: true)
     b.refuse("label_ticket", "no such label")
@@ -606,16 +607,15 @@ import os
     try b.waitForFailure()
     try b.add(
       b.linked(["endWithPullRequest": [["tool": "close_ticket", "args": ["key": "{item.id}"]]]]), approve: false)
-    try b.sbd.advanceClock(31_000)
-    try b.waitForFailure(waiting: 60)
+    try b.waitForBlock()
     b.fake.add("label_ticket") { _ in ["ok": true] }
     try b.add(b.linked(["endWithPullRequest": Self.twoEndCalls]))
 
-    try b.sbd.advanceClock(61_000)
     try b.waitForNoRecord()
 
     #expect(ends(b) == ["set_ticket_phase": 1])
     #expect(b.calls("label_ticket").count == 2)
+    #expect(b.waits(of: 60) == 0)
   }
 
   /// sbd can't send a PR that isn't on github.com, and the session had a PR all the same.
@@ -719,8 +719,9 @@ import os
     #expect(ends(b) == ["drop_ticket": 1])
   }
 
-  /// The extension changes after sbd asked how the item reads and before the give-back call.
-  @Test(arguments: ["off", "an unapproved update"])
+  /// The extension changes after sbd asked how the item reads and before the give-back call. An extension that is back
+  /// before the read answers leaves no wait behind.
+  @Test(arguments: ["off", "an unapproved update", "off and on"])
   func anExtensionThatChangesDuringTheReadGetsNoGiveBackCall(_ change: String) throws {
     let b = try bench()
     let (armed, began, go) = (
@@ -738,20 +739,23 @@ import os
     armed.withLock { $0 = true }
     try b.sbd.sb("rm", s.id)
     try #require(began.wait(timeout: .now() + 30) == .success)
-    if change == "off" {
-      _ = try b.ext(["off", ExtensionBench.id])
-    } else {
+    if change == "an unapproved update" {
       try b.add(b.linked(["endMerged": .null]), approve: false)
+    } else {
+      _ = try b.ext(["off", ExtensionBench.id])
+      if change == "off and on" { _ = try b.ext(["on", ExtensionBench.id]) }
     }
     armed.withLock { $0 = false }
     go.signal()
 
-    try b.waitForFailure()
-    #expect(b.calls("drop_ticket").isEmpty)
-    if change == "off" { _ = try b.ext(["on", ExtensionBench.id]) } else { try b.add(b.withLink) }
-    try b.sbd.advanceClock(31_000)
+    if change != "off and on" {
+      try b.waitForBlock()
+      #expect(b.calls("drop_ticket").isEmpty)
+      if change == "off" { _ = try b.ext(["on", ExtensionBench.id]) } else { try b.add(b.withLink) }
+    }
     try b.waitForNoRecord()
     #expect(b.calls("drop_ticket").count == 1)
+    #expect(b.waits(of: 30) == 0)
   }
 
   /// The first call ran and its answer was lost, so the item reads differently at the retry.
@@ -996,36 +1000,585 @@ import os
     #expect(ends(b) == ["drop_ticket": 1])
   }
 
-  /// The user approved the other server too. The link still belongs to the first one.
-  @Test func aLinkNeverMovesToAnotherServer() throws {
-    let b = try bench()
-    let other = try FakeMCP()
-    let s = try linked(b)
-    try b.add(
-      b.withLink.merging([
-        "server": ["transport": "http", "url": .string(other.url.absoluteString), "auth": "none"]
-      ]) { $1 })
+  // MARK: An extension that can't make a call
 
-    try b.sbd.sb("rm", s.id)
-    try b.passWaits()
+  /// A state of the extension in which sbd must not call its server.
+  enum Block: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case off, unapproved, missingKey, missingSetting, unreadable, otherServer
 
-    #expect(try b.records().map { $0["state"] } == ["ending"])
-    #expect(ends(b).isEmpty)
-    #expect(!other.calls.contains { Self.endTools.contains($0["name"]?.string ?? "") })
+    /// Whether `items-sources` still has the extension.
+    var isListed: Bool { self != .off && self != .unreadable }
+
+    func manifest(_ b: ExtensionBench) -> [String: JSON] {
+      switch self {
+      case .missingKey: b.withLink.merging(b.withKey) { $1 }
+      case .missingSetting:
+        b.withLink.merging(["settings": [["key": "team", "label": "Team", "type": "string"]]]) { $1 }
+      case .off, .unapproved, .unreadable, .otherServer: b.withLink
+      }
+    }
+
+    func install(_ b: ExtensionBench) throws {
+      try b.add(manifest(b))
+      if self == .missingKey { try setKey(b) }
+      if self == .missingSetting { _ = try b.ext(["set", ExtensionBench.id, "team=infra"]) }
+    }
+
+    func apply(_ b: ExtensionBench, other: FakeMCP) throws {
+      switch self {
+      case .off: _ = try b.ext(["off", ExtensionBench.id])
+      case .unapproved:
+        let calls: JSON = [["tool": "close_ticket", "args": ["key": "{item.id}"]]]
+        try #require(try !b.add(b.linked(["endWithoutPullRequest": calls]), approve: false).approved)
+      case .missingKey: _ = try b.ext(["set", ExtensionBench.id, "token="])
+      case .missingSetting: _ = try b.ext(["set", ExtensionBench.id, "team="])
+      case .unreadable:
+        b.sbd.stopSbd()
+        try "{".write(toFile: "\(b.folder)/manifest.json", atomically: true, encoding: .utf8)
+        try b.sbd.startSbd()
+      case .otherServer:
+        // The user approves the other server too. The link still belongs to the first one.
+        let server: JSON = ["transport": "http", "url": .string(other.url.absoluteString), "auth": "none"]
+        try #require(try b.add(b.withLink.merging(["server": server]) { $1 }).approved)
+      }
+    }
+
+    func undo(_ b: ExtensionBench) throws {
+      switch self {
+      case .off: _ = try b.ext(["on", ExtensionBench.id])
+      case .missingKey: try setKey(b)
+      case .missingSetting: _ = try b.ext(["set", ExtensionBench.id, "team=infra"])
+      case .unapproved, .unreadable, .otherServer: try b.add(manifest(b))
+      }
+    }
+
+    private func setKey(_ b: ExtensionBench) throws {
+      let r = try b.setKey()
+      try #require(r.status == 0, "\(text(r))")
+    }
   }
 
-  /// The update names another tool for the end, and the user hasn't approved it.
-  @Test func anEndRunsNoToolThatTheUserHasNotApproved() throws {
-    let b = try bench()
+  @Test(arguments: Block.allCases) func aBlockedLinkEndsOnceTheExtensionIsBack(_ block: Block) throws {
+    let b = try ExtensionBench()
+    let other = try FakeMCP()
+    try block.install(b)
     let s = try linked(b)
-    let info = try b.add(
-      b.linked(["endWithoutPullRequest": [["tool": "close_ticket", "args": ["key": "{item.id}"]]]]), approve: false)
-    #expect(!info.approved)
+    try block.apply(b, other: other)
+    let before = b.linkCalls
 
     try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
     try b.passWaits()
 
+    #expect(b.linkCalls == before)
     #expect(try b.records().map { $0["state"] } == ["ending"])
+    #expect(b.waits(of: 30) == 0, "a blocked link is no failed call")
+    if block.isListed { #expect(try b.sourceLinks() == ["takesOver": true, "waiting": 1]) }
+
+    try block.undo(b)
+    try b.waitForNoRecord()
+
+    #expect(ends(b) == ["drop_ticket": 1])
+    #expect(try b.sourceLinks() == ["takesOver": true, "waiting": 0])
+    #expect(other.requests.isEmpty)
+  }
+
+  @Test func aBlockedLinkWaitsFiveMinutesEachTime() throws {
+    let b = try bench()
+    let s = try linked(b)
+    _ = try b.ext(["off", ExtensionBench.id])
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+    // A tick can settle the link just before the removal does, so the first count is 1 or 2.
+    try tick(b.sbd)
+    let first = b.waits(of: 300)
+
+    for turn in first..<first + 3 {
+      #expect(b.waits(of: 300) == turn)
+      try b.sbd.advanceClock(240_000)
+      try tick(b.sbd)
+      #expect(b.waits(of: 300) == turn)
+      try b.sbd.advanceClock(61_000)
+      try b.sbd.waitFor("turn \(turn + 1)") { b.waits(of: 300) == turn + 1 }
+    }
+    #expect(b.failures == b.waits(of: 300))
+  }
+
+  /// Each read of the key runs the `security` program, and a tick comes every second.
+  @Test func aMissingKeyIsNotReadOnEveryTick() throws {
+    let b = try ExtensionBench()
+    try Block.missingKey.install(b)
+    let s = try linked(b)
+    func reads() -> Int { b.keychain.calls.filter { $0.hasPrefix("find-generic-password") }.count }
+    _ = try b.ext(["set", ExtensionBench.id, "token="])
+    let before = reads()
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+    try tick(b.sbd)
+    let blocked = reads()
+    for _ in 0..<60 { try b.sbd.advanceClock(1_000) }
+
+    #expect(blocked - before <= 2)
+    #expect(reads() == blocked, "the link waits 5 minutes")
+    #expect(try b.records().map { $0["state"] } == ["ending"])
+  }
+
+  /// The key comes back without a request, as from a Keychain that the user unlocks. The first failed call after that
+  /// waits 30 s and not twice the wait of the block.
+  @Test func aFailureAfterABlockWaitsAsAFirstOne() throws {
+    let b = try ExtensionBench()
+    try Block.missingKey.install(b)
+    let s = try linked(b)
+    let keys = try FileManager.default.contentsOfDirectory(atPath: b.keychain.folder).filter { $0.hasPrefix("item-") }
+    let (item, hidden) = ("\(b.keychain.folder)/\(try #require(keys.first))", "\(b.keychain.folder)/hidden")
+    b.sbd.stopSbd()
+    try FileManager.default.moveItem(atPath: item, toPath: hidden)
+    try b.sbd.startSbd()
+    b.fake.answer(tool: "read_ticket", .http(status: 503, body: "busy"))
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+    try FileManager.default.moveItem(atPath: hidden, toPath: item)
+
+    try b.sbd.advanceClock(301_000)
+
+    try b.waitForFailure(waiting: 30)
+    b.fake.answer(tool: "read_ticket", nil)
+    try b.sbd.advanceClock(31_000)
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["drop_ticket": 1])
+  }
+
+  @Test func aPullRequestWaitsForAnExtensionThatIsOff() throws {
+    let b = try bench(github: true)
+    let s = try linked(b)
+    _ = try b.ext(["off", ExtensionBench.id])
+    let url = try b.givePR(s)
+    try b.waitForBlock()
+    #expect(b.calls("add_ticket_link").isEmpty)
+
+    _ = try b.ext(["on", ExtensionBench.id])
+
+    try b.sbd.waitFor("the PR to be sent", timeout: 30) { try b.records().first?["sentPRs"] == [.string(url)] }
+    #expect(b.calls("add_ticket_link").count == 1)
+  }
+
+  /// Runs `change` while the tool's first call runs. The fake holds its lock during the call, so `change` can't read
+  /// its calls.
+  private func during(
+    _ tool: String, of b: ExtensionBench, answering answer: JSON, _ trigger: () throws -> Void,
+    _ change: () throws -> Void
+  ) throws {
+    let (began, go) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    b.fake.add(tool) { _ in
+      began.signal()
+      _ = go.wait(timeout: .now() + 25)
+      return answer
+    }
+    defer { go.signal() }
+    try trigger()
+    try #require(began.wait(timeout: .now() + 30) == .success)
+    try change()
+  }
+
+  @Test func theSecondEndCallWaitsForAnExtensionThatWentOffDuringTheFirst() throws {
+    let b = try bench(["endWithPullRequest": Self.twoEndCalls], github: true)
+    b.fake.add("label_ticket") { _ in ["ok": true] }
+    let s = try linked(b)
+    try b.givePR(s)
+
+    try during("set_ticket_phase", of: b, answering: ["phase": "REVIEW"]) {
+      try b.sbd.sb("rm", s.id)
+    } _: {
+      _ = try b.ext(["off", ExtensionBench.id])
+    }
+    try b.waitForBlock()
+    #expect(b.calls("label_ticket").isEmpty)
+    _ = try b.ext(["on", ExtensionBench.id])
+    try b.waitForNoRecord()
+
+    #expect(ends(b) == ["set_ticket_phase": 1])
+    #expect(b.calls("label_ticket").count == 1)
+  }
+
+  // MARK: Changes of the extension
+
+  /// A change of the extension after which its link steps are the same.
+  enum Harmless: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case add, enable, approve, setting
+
+    func apply(_ b: ExtensionBench, _ manifest: [String: JSON]) throws {
+      switch self {
+      case .add: try b.add(manifest, approve: false)
+      case .enable: _ = try b.ext(["on", ExtensionBench.id])
+      case .approve:
+        // `sb ext approve` sends nothing for an extension that is approved.
+        let hash = try #require(try b.infos().first?.permissionsHash)
+        _ = try b.sbd.client.call(
+          "extension-approve", ["id": .string(ExtensionBench.id), "permissions": .string(hash)])
+      case .setting: _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+      }
+    }
+  }
+
+  @Test(arguments: Harmless.allCases) func everyChangeOfTheExtensionSettlesItsLinksAtOnce(_ change: Harmless) throws {
+    let b = try ExtensionBench()
+    let manifest = Block.missingSetting.manifest(b)
+    try Block.missingSetting.install(b)
+    let s = try linked(b)
+    b.fake.answer(tool: "read_ticket", .http(status: 503, body: "busy"))
+    try b.sbd.sb("rm", s.id)
+    try b.failUntilTheWaitIsLong()
+    b.fake.answer(tool: "read_ticket", nil)
+
+    try change.apply(b, manifest)
+
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["drop_ticket": 1])
+  }
+
+  @Test func anApprovedUpdateEndsAnOldLinkWithItsNewSteps() throws {
+    let b = try bench()
+    let s = try linked(b)
+    try b.add(
+      b.linked(["endWithoutPullRequest": [["tool": "close_ticket", "args": ["key": "{item.id}"]]]]), approve: false)
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
     #expect(ends(b).isEmpty)
+
+    _ = try b.ext(["approve", ExtensionBench.id, "--yes"])
+
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["close_ticket": 1])
+  }
+
+  /// The first call worked and the second didn't when the user approved another list.
+  @Test func anEndBeginsAgainWhenItsCallsChanged() throws {
+    let b = try bench(["endWithPullRequest": Self.twoEndCalls], github: true)
+    b.refuse("label_ticket", "no such label")
+    let s = try linked(b)
+    try b.givePR(s)
+    try b.sbd.sb("rm", s.id)
+    try b.failUntilTheWaitIsLong()
+    #expect(ends(b) == ["set_ticket_phase": 1])
+    let tried = b.calls("label_ticket").count
+
+    let calls: JSON = [
+      ["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "REVIEW"]],
+      ["tool": "close_ticket", "args": ["key": "{item.id}"]],
+    ]
+    try b.add(b.linked(["endWithPullRequest": calls]))
+
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["set_ticket_phase": 2, "close_ticket": 1])
+    #expect(b.calls("label_ticket").count == tried)
+  }
+
+  /// The save of config.json fails after the key is in the Keychain.
+  @Test func aKeyChangeThatCanNotBeSavedLeavesTheExtensionWorking() throws {
+    let b = try ExtensionBench()
+    try Block.missingKey.install(b)
+    let s = try linked(b)
+
+    try b.withUnsavableConfig {
+      let r = try b.setKey("tok_FAKE_ticket_other")
+      #expect(r.status != 0, "\(text(r))")
+    }
+    try b.sbd.sb("rm", s.id)
+
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["drop_ticket": 1])
+    #expect(b.failures == 0)
+  }
+
+  // MARK: A value that an old link lacks
+
+  /// The update asks for a setting that the manifest of the start didn't have.
+  @Test func aValueThatTheRecordLacksComesFromTheCurrentSetting() throws {
+    let b = try bench()
+    let s = try linked(b)
+    let drop: JSON = [["tool": "drop_ticket", "args": ["key": "{item.id}", "team": "{setting.team}"]]]
+    try b.add(
+      b.linked(["endWithoutPullRequest": drop])
+        .merging(["settings": [["key": "team", "label": "Team", "type": "string"]]]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+
+    try b.sbd.sb("rm", s.id)
+
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "team": "ops"]])
+  }
+
+  /// The approved update has a setting that the user hasn't set yet. The value can still come, so the end waits.
+  @Test func anEndWaitsForASettingThatTheUserHasNotSet() throws {
+    let b = try bench()
+    let s = try linked(b)
+    let drop: JSON = [["tool": "drop_ticket", "args": ["key": "{item.id}", "team": "{setting.team}"]]]
+    try b.add(
+      b.linked(["endWithoutPullRequest": drop])
+        .merging(["settings": [["key": "team", "label": "Team", "type": "string"]]]) { $1 })
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+    #expect(try b.records().map { $0["state"] } == ["ending"])
+
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "team": "ops"]])
+  }
+
+  /// sbd can't ask how the item reads, now or later, so it doesn't give the item back.
+  @Test func aReadThatNamesAValueThatNothingHasGivesNoItemBack() throws {
+    let (b, s) = try benchWithoutAURL()
+    var update = b.withLink
+    var detail = try #require(update["detail"]?.object)
+    detail["args"] = ["key": "{item.id}", "url": "{item.url}"]
+    update["detail"] = .object(detail)
+    try b.add(update)
+
+    try b.sbd.sb("rm", s.id)
+
+    try b.waitForNoRecord()
+    #expect(ends(b).isEmpty)
+    #expect(b.failures == 0)
+  }
+
+  /// A bench with a link on an item without a URL.
+  private func benchWithoutAURL(github: Bool = false) throws -> (ExtensionBench, SessionSummary) {
+    let b = try ExtensionBench(
+      rows: [ExtensionBench.row("T-1", "Rotate the key", ["link": .null])], github: github ? try FakeGitHub() : nil)
+    try b.add(b.withLink)
+    return (b, try linked(b))
+  }
+
+  /// No retry finds the value, so sbd drops the end.
+  @Test func anEndThatNamesAValueThatNothingHasIsDropped() throws {
+    let (b, s) = try benchWithoutAURL()
+    try b.add(
+      b.linked(["endWithoutPullRequest": [["tool": "drop_ticket", "args": ["key": "{item.id}", "url": "{item.url}"]]]]))
+
+    try b.sbd.sb("rm", s.id)
+
+    try b.waitForNoRecord()
+    #expect(ends(b).isEmpty)
+    #expect(b.failures == 0)
+  }
+
+  @Test func aPullRequestStepThatNamesAValueThatNothingHasIsSkipped() throws {
+    let (b, s) = try benchWithoutAURL(github: true)
+    try b.add(b.linked(["pullRequest": [["tool": "add_ticket_link", "args": ["url": "{item.url}"]]]]))
+
+    try b.givePR(s)
+    try b.passWaits()
+    #expect(try b.records().map { $0["state"] } == ["held"])
+    try b.sbd.sb("rm", s.id)
+
+    try b.waitForNoRecord()
+    #expect(b.calls("add_ticket_link").isEmpty)
+    #expect(ends(b) == ["set_ticket_phase": 1])
+    #expect(b.failures == 0)
+  }
+
+  // MARK: The extension's removal
+
+  @Test func removingTheExtensionDropsItsLinksAndCountsThem() throws {
+    let b = try bench()
+    let ending = try linked(b)
+    let held = try b.started("T-2")
+    b.fake.answer(tool: "read_ticket", .http(status: 503, body: "busy"))
+    try b.sbd.sb("rm", ending.id)
+    try b.waitForFailure()
+    try #require(try b.records().map { $0["state"] } == ["ending", "held"])
+
+    #expect(try b.remove() == ["removed": .string(ExtensionBench.id), "links": 2])
+
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).map(\.id) == [held.id])
+    try b.sbd.sb("rm", held.id)
+    try b.passWaits()
+    #expect(try b.records().isEmpty)
+    #expect(ends(b).isEmpty)
+  }
+
+  @Test func removingAnExtensionWithoutLinksCountsNone() throws {
+    let b = try bench()
+
+    #expect(try b.remove() == ["removed": .string(ExtensionBench.id), "links": 0])
+  }
+
+  @Test func aRemovalOfTheExtensionThatFailsKeepsItsLinks() throws {
+    let b = try bench()
+    let s = try linked(b)
+
+    try b.withUnsavableConfig {
+      let r = try b.sbd.run("ext", "rm", ExtensionBench.id)
+      #expect(r.status != 0, "\(text(r))")
+    }
+
+    #expect(try b.records().map { $0["state"] } == ["held"])
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["drop_ticket": 1])
+  }
+
+  /// `begin` saves the record after each of these points.
+  @Test(arguments: ["the start call", ItemsBench.sessionGate, recordGate])
+  func removingTheExtensionDuringAStartLeavesASessionWithoutALink(_ point: String) throws {
+    let b = try bench()
+    let start: BackgroundSb
+    if point == "the start call" {
+      var begun: BackgroundSb?
+      try during("take_ticket", of: b, answering: ["claim": ["id": "C-1"]]) {
+        begun = try b.backgroundStart()
+      } _: {
+        let answer = try b.remove()
+        #expect(answer?["links"] == 1)
+      }
+      start = try #require(begun)
+    } else {
+      b.sbd.hold(point)
+      start = try b.backgroundStart()
+      if point == Self.recordGate {
+        _ = try heldAtTheRecord(b)
+      } else {
+        try b.sbd.waitFor("the start's success to be saved", timeout: 30) { try b.records().first?["mark"] != nil }
+      }
+      #expect(try b.remove()?["links"] == 1)
+      try b.sbd.release(point)
+    }
+
+    let r = try start.finish(within: 60)
+
+    #expect(r.status == 0, "\(text(r))")
+    let sessions = try ls(b.sbd)
+    #expect(sessions.count == 1)
+    #expect(try b.records().isEmpty)
+    for s in sessions { try b.sbd.sb("rm", s.id) }
+    try b.passWaits()
+    #expect(try b.records().isEmpty)
+    #expect(ends(b).isEmpty)
+  }
+
+  /// The start read the item before the change, and writes its record after the removal dropped every record.
+  @Test(arguments: ["rm", "off"]) func anExtensionThatGoesBeforeTheStartCallStartsNothing(_ change: String) throws {
+    let b = try bench()
+    var begun: BackgroundSb?
+    try during("read_ticket", of: b, answering: ExtensionBench.row("T-1", "Rotate the key")) {
+      begun = try b.backgroundStart()
+    } _: {
+      _ = try b.sbd.sb("ext", change, ExtensionBench.id, "--json")
+    }
+
+    let r = try #require(begun).finish(within: 60)
+
+    #expect(r.status != 0 && r.stderr.contains("is off or removed"), "\(text(r))")
+    #expect(b.calls("take_ticket").isEmpty)
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+  }
+
+  /// The first of two start calls worked. The start goes no further, also when the same extension is back at once.
+  @Test(arguments: [false, true]) func removingTheExtensionBetweenTwoStartCallsStartsNoSession(_ isBack: Bool) throws {
+    let b = try bench([
+      "start": [
+        ["tool": "take_ticket", "args": ["key": "{item.id}"]],
+        ["tool": "label_ticket", "args": ["key": "{item.id}"]],
+      ]
+    ])
+    b.fake.add("label_ticket") { _ in ["ok": true] }
+    let manifest = try String(contentsOfFile: b.file, encoding: .utf8)
+    var begun: BackgroundSb?
+    try during("take_ticket", of: b, answering: ["claim": ["id": "C-1"]]) {
+      begun = try b.backgroundStart()
+    } _: {
+      #expect(try b.remove()?["links"] == 1)
+      if isBack {
+        try manifest.write(toFile: b.file, atomically: true, encoding: .utf8)
+        _ = try b.ext(["add", b.file, "--yes"])
+      }
+    }
+
+    let r = try #require(begun).finish(within: 60)
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(r.stderr.contains("only part of the start ran") && r.stderr.contains("as it is"), "\(text(r))")
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+    try b.passWaits()
+    #expect(b.calls("label_ticket").isEmpty)
+    #expect(ends(b).isEmpty)
+  }
+
+  /// The failed start would give the item back, but its extension and its record are gone.
+  @Test func aStartThatFailsAfterTheExtensionIsRemovedLeavesNoRecord() throws {
+    let b = try bench()
+    b.sbd.hold(ItemsBench.sessionGate)
+    let start = try b.backgroundStart()
+    try b.sbd.waitFor("the start's success to be saved", timeout: 30) { try b.records().first?["mark"] != nil }
+    _ = try b.remove()
+    // A file where the worktree's parent folder goes makes git fail.
+    try write("", to: "\(b.sbd.home.path)/worktrees/ledger/robin")
+    try b.sbd.release(ItemsBench.sessionGate)
+
+    let r = try start.finish(within: 60)
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+    #expect(ends(b).isEmpty)
+  }
+
+  // MARK: Beside the links
+
+  @Test func theListShowsTheItemsNewStateAfterAnEnd() throws {
+    let b = try bench()
+    let s = try linked(b)
+    func status() throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
+    _ = try b.list("--refresh")
+    try #require(try status() == "TAKEN")
+
+    try b.sbd.sb("rm", s.id)
+
+    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "OPEN" }
+  }
+
+  @Test func theListShowsTheItemsNewStateAfterAStart() throws {
+    let b = try bench()
+    func status() throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
+    _ = try b.list("--refresh")
+    try #require(try status() == "OPEN")
+
+    _ = try linked(b)
+
+    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "TAKEN" }
+  }
+
+  /// The release of the PostHog claim ends while the extension's server still holds its call.
+  @Test func aStalledServerDoesNotDelayAPostHogRelease() throws {
+    let b = try bench()
+    let posthog = try FakePostHog()
+    let checkout = try b.repos.make("PostHog/posthog")
+    try Repos.git(checkout, "update-ref", "refs/remotes/origin/main", "main")
+    let security = try FakeSecurity(in: b.sbd.home.path, key: "phx_FAKEKEY_links")
+    try b.sbd.restart(
+      setting: "selfDriving",
+      to: [
+        "enabled": true, "projectId": 2, "reviewers": ["01991b99-37a2-0000-f5df-b09b03210908"],
+        "url": .string(posthog.url), "appURL": .string(posthog.appURL), "security": .string(security.path),
+        "pollSeconds": 0,
+      ])
+    let ticket = try linked(b)
+    let report = try b.sbd.client.call(
+      "selfdriving-start", ["id": "0a1b2c3d-0000-4000-8000-000000000001"], as: SelfDrivingStart.self, timeout: 60)
+    let claimed = try #require(report.started)
+    b.fake.answer(tool: "drop_ticket", .stall)
+    try b.sbd.sb("rm", ticket.id)
+    try b.sbd.waitFor("the end call") { b.calls("drop_ticket").count == 1 }
+
+    try b.sbd.sb("rm", claimed.id)
+
+    #expect(posthog.claimCalls(.release).count == 1)
+    #expect(b.failures == 0, "the extension's call still runs")
+    #expect(try b.records().map { $0["state"] } == ["ending"])
   }
 }
