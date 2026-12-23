@@ -51,10 +51,7 @@ func reaped(_ home: String) -> Bool {
   @Test func reapsTheHomesOfATestProcessAfterItExits() throws {
     let sbd = try Instance()
     _ = try sbd.newInADialog()
-    let owner = Process()
-    owner.executableURL = URL(fileURLWithPath: "/bin/sleep")
-    owner.arguments = ["60"]
-    try owner.run()
+    let owner = try startSleep("/bin/sleep")
     try sbd.home.setOwner(owner.processIdentifier)
     try Instance.watch(owner.processIdentifier)
     // The pause lets the watcher finish its first sweep. The reap below then
@@ -82,6 +79,59 @@ func reaped(_ home: String) -> Bool {
     }
   }
 
+  @Test(arguments: ["/tmp/sb-app.XXXXXX", "/tmp/sb-sbapp.XXXXXX"])
+  func reapsTheAppFolderOfATestProcessAfterItExits(_ template: String) throws {
+    let owner = try startSleep("/bin/sleep")
+    defer { owner.terminate() }
+    let folder = try AppFolder(template, owner: owner.processIdentifier)
+    try Instance.watch(owner.processIdentifier)
+    usleep(500_000)
+    #expect(folder.exists)
+    kill(owner.processIdentifier, SIGKILL)
+    #expect(poll { !folder.exists })
+  }
+
+  @Test func reapsAnAppFolderAndTheProgramsThatStillRunFromIt() throws {
+    let folder = try AppFolder("/tmp/sb-sbapp.XXXXXX", owner: getpid())
+    let stray = try startSleep(folder.sleep)
+    // Its arguments name the folder, as a claude's prompt can, but it does not run from the folder.
+    let bystander = Process()
+    bystander.executableURL = URL(fileURLWithPath: "/bin/sh")
+    bystander.arguments = ["-c", "while :; do sleep 0.1; done", folder.sleep]
+    try bystander.run()
+    defer { for p in [stray, bystander] where p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+    // Another run's sweep can reap the folder from here on, so the checks poll.
+    try setOwner(try runProcess("/usr/bin/true"), of: folder.path)
+    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    #expect(poll { !folder.exists })
+    #expect(poll { !stray.isRunning })
+    #expect(bystander.isRunning)
+  }
+
+  @Test func keepsAnAppFolderWhoseTestProcessRunsOrIsUnknown() throws {
+    let live = try AppFolder("/tmp/sb-sbapp.XXXXXX", owner: getpid())
+    let unowned = try AppFolder("/tmp/sb-app.XXXXXX", owner: nil)
+    let user = try startSleep(live.sleep)
+    defer { kill(user.processIdentifier, SIGKILL) }
+    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    #expect(live.exists)
+    #expect(unowned.exists)
+    #expect(user.isRunning)
+  }
+
+  @Test func keepsAFolderThatOnlyResemblesAnAppFolder() throws {
+    // Seven characters follow the last dot.
+    let folder = try AppFolder("/tmp/sb-sbapp.aXXXXXX", owner: try runProcess("/usr/bin/true"))
+    #expect(try runCommand(Instance.reap, ["--orphans"]).status == 0)
+    #expect(folder.exists)
+  }
+
+  @Test func theTestProcessOwnsItsAppFolders() throws {
+    for folder in [try SbAsApp.folder(), try AppBeside.folder()] {
+      #expect(try String(contentsOfFile: "\(folder)/owner.pid", encoding: .utf8) == String(getpid()))
+    }
+  }
+
   @Test(arguments: ["/tmp/sbt.", "/var/sbt.abcdef", "/tmp/sbt.ab-def", "/tmp/sbt.ab/def", "/tmp/sbt.abcdefg"])
   func refusesAHomeThatMkdtempDidNotMake(_ path: String) throws {
     // The decoy's arguments name the path, so a reap of the path would end it.
@@ -103,4 +153,39 @@ private func runProcess(_ path: String) throws -> pid_t {
   try p.run()
   p.waitUntilExit()
   return p.processIdentifier
+}
+
+/// Whether the condition holds within 20 s.
+private func poll(_ done: () -> Bool) -> Bool {
+  let deadline = Date().addingTimeInterval(20)
+  while !done() {
+    guard Date() < deadline else { return false }
+    usleep(50_000)
+  }
+  return true
+}
+
+private func startSleep(_ path: String) throws -> Process {
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: path)
+  p.arguments = ["60"]
+  try p.run()
+  return p
+}
+
+/// A folder named as a test process's folder for sbd is, with a link to `sleep` in place of sbd. deinit removes it.
+private final class AppFolder {
+  let path: String
+  var sleep: String { "\(path)/sleep" }
+  var exists: Bool { FileManager.default.fileExists(atPath: path) }
+
+  init(_ template: String, owner: pid_t?) throws {
+    var template = Array(template.utf8CString)
+    guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
+    path = String(cString: dir)
+    try FileManager.default.createSymbolicLink(atPath: sleep, withDestinationPath: "/bin/sleep")
+    if let owner { try setOwner(owner, of: path) }
+  }
+
+  deinit { try? FileManager.default.removeItem(atPath: path) }
 }

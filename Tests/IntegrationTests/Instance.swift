@@ -20,11 +20,13 @@ func text(_ r: CommandResult) -> String { "exit \(r.status), stdout: \(r.stdout)
 /// have not run yet never run. macOS refuses SO_NOSIGPIPE on a socket whose peer has already closed.
 let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 
+/// Names the test process that owns the folder, for Fixtures/reap.
+func setOwner(_ pid: pid_t, of folder: String) throws {
+  try String(pid).write(toFile: "\(folder)/owner.pid", atomically: true, encoding: .utf8)
+}
+
 extension Home {
-  /// Names the test process that owns the home, for Fixtures/reap.
-  func setOwner(_ pid: pid_t) throws {
-    try String(pid).write(toFile: "\(path)/owner.pid", atomically: true, encoding: .utf8)
-  }
+  func setOwner(_ pid: pid_t) throws { try IntegrationTests.setOwner(pid, of: path) }
 }
 
 /// A private sbd for one test, with its own SB_HOME, tmux server, and stub
@@ -58,11 +60,11 @@ final class Instance {
     try? FileManager.default.removeItem(atPath: "\(home.path)/shell-go")
   }
 
-  /// Runs once per test process, before the first home.
-  private static let watcher: Void = { try? watch(getpid()) }()
+  /// Runs once per test process, before its first home or folder for sbd.
+  static let watcher: Void = { try? watch(getpid()) }()
 
-  /// Starts a process that reaps the homes of test processes that exited,
-  /// both now and after `pid` exits.
+  /// Starts a process that reaps the homes and the folders for sbd of test
+  /// processes that exited, both now and after `pid` exits.
   static func watch(_ pid: pid_t) throws {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: reap)
