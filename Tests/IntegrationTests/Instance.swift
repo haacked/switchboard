@@ -291,9 +291,12 @@ final class Instance {
   /// Runs sb with this instance's SB_HOME, whatever its exit status.
   func run(_ args: String...) throws -> CommandResult { try run(args) }
 
-  func run(_ args: [String], env extra: [String: String] = [:], timeout: Double? = nil) throws -> CommandResult {
+  func run(_ args: [String], env extra: [String: String] = [:], input: Data? = nil, timeout: Double? = nil)
+    throws -> CommandResult
+  {
     try runCommand(
-      "\(Instance.bin)/sb", args, env: environment(extra), timeout: timeout.map { $0 * Instance.timeoutScale })
+      "\(Instance.bin)/sb", args, env: environment(extra), input: input,
+      timeout: timeout.map { $0 * Instance.timeoutScale })
   }
 
   /// The settings in config.json.

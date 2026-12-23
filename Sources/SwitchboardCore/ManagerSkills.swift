@@ -183,7 +183,7 @@ public enum SkillHash {
   /// The SHA-256 of the file's first 64 KiB followed by its size in decimal. A file that grows past the head still
   /// changes the hash through its size.
   public static func file(head: Data, size: UInt64) -> String {
-    hex(head + Data(String(size).utf8))
+    sha256Hex(head + Data(String(size).utf8))
   }
 
   /// The head of the file at `path` and its hash, or nil when it can't be read.
@@ -194,12 +194,13 @@ public enum SkillHash {
 
   /// The hash of a name that only the listing holds, from its description.
   public static func listing(name: String, description: String) -> String {
-    hex(Data("listing\n\(name)\n\(description)".utf8))
+    sha256Hex(Data("listing\n\(name)\n\(description)".utf8))
   }
+}
 
-  private static func hex(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-  }
+/// The SHA-256 of the data as 64 hex digits.
+public func sha256Hex(_ data: Data) -> String {
+  SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 /// The `claude -p` turn that labels one skill `work` or `safe` from its file.

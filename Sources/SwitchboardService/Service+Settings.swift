@@ -42,15 +42,21 @@ extension Service {
   /// Writes one setting into a top-level object of config.json, such as `manager`, and keeps every other setting,
   /// including the object's other keys. It refuses to replace a value of `section` that isn't an object.
   func saveSetting(section: String, _ key: String, _ value: JSON) throws {
+    try updateSection(section, saving: key) { $0[key] = value }
+  }
+
+  /// Lets `change` edit one top-level object of config.json. `what` names the change in the error for a value of
+  /// `section` that isn't an object.
+  func updateSection(_ section: String, saving what: String, _ change: (inout [String: JSON]) throws -> Void) throws {
     try updateSettings { settings in
       var object: [String: JSON] = [:]
       if let existing = settings[section] {
         guard let existing = existing.object else {
-          throw APIError("config.json's \(section) isn't a JSON object, so sbd can't save \(key) there")
+          throw APIError("config.json's \(section) isn't a JSON object, so sbd can't save \(what) there")
         }
         object = existing
       }
-      object[key] = value
+      try change(&object)
       settings[section] = .object(object)
     }
   }

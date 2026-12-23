@@ -97,6 +97,39 @@ private func over(limitBy bytes: Int) -> JSON {
     #expect(try call("structured") == ["[key]": "x"])
   }
 
+  /// The JSON inside the text block spells the token with an escape of its own, which only the second parse decodes.
+  @Test func aTokenThatAnEscapeSpellsInsideATextAnswerIsRedacted() throws {
+    fake.add(
+      "nested",
+      result: ["content": [["type": "text", "text": .string(#"{"k":"\u0074ok_FAKE_51c9","\u0074ok_FAKE_51c9":1}"#)]]])
+
+    #expect(try call("nested") == ["k": "[key]", "[key]": 1])
+
+    let connection = try connect()
+    let result = try connection.callTool("nested", [:])
+    #expect(try connection.textAnswer(of: result, tool: "nested") == ["k": "[key]", "[key]": 1])
+  }
+
+  // MARK: The protocol version
+
+  @Test func onlyATransportThatAsksForItSendsTheServersProtocolVersion() throws {
+    let connection = try MCPConnection(over: MCPHTTPTransport(url: fake.url, sendsVersion: true))
+    _ = try connection.callTool("structured", [:])
+    #expect(fake.requests.map { $0.headers["mcp-protocol-version"] } == [nil, "2025-06-18", "2025-06-18"])
+
+    _ = try call("structured")
+    #expect(fake.requests.suffix(3).allSatisfy { $0.headers["mcp-protocol-version"] == nil })
+  }
+
+  @Test func aVersionThatIsNoDateIsNotSent() throws {
+    let body = #"{"id":1,"result":{"protocolVersion":"2025-06-18, x"}}"#
+    fake.answer("initialize", .http(status: 200, headers: ["Content-Type": "application/json"], body: body))
+
+    _ = try MCPConnection(over: MCPHTTPTransport(url: fake.url, sendsVersion: true)).callTool("structured", [:])
+
+    #expect(fake.requests.allSatisfy { $0.headers["mcp-protocol-version"] == nil })
+  }
+
   // MARK: The size limit
 
   @Test func anAnswerOverTheLimitFails() throws {

@@ -398,7 +398,8 @@ let usage = """
                                   session that runs it
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
                                   remove the session and stop the processes that it started. --worktree
-                                  also removes its worktree, and refuses uncommitted files, unpushed
+                                  also removes its worktree and stops every detached process left in it,
+                                  whoever started it. It refuses uncommitted files, unpushed
                                   commits, and a folder sbd didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
@@ -421,7 +422,8 @@ let usage = """
                                   and clear the delete. Refuses a session whose delete didn't fail,
                                   whose folder can't move back, or whose worktree git dropped
     cleanup <session>             remove the worktree and the local branch of a session whose PR merged,
-                                  and keep the session in Done. Refuses uncommitted files, commits
+                                  and keep the session in Done. It also stops every detached process left
+                                  in the worktree, whoever started it. Refuses uncommitted files, commits
                                   after the merge, a running turn, and a folder sbd didn't make.
     reclaim <session> [--dry-run] free disk space: delete the ignored files of a stopped session's worktree
                                   that a tool makes again, such as node_modules, and keep the checkout,
@@ -682,6 +684,19 @@ let usage = """
     items do <source> <item> <action>
                                   run one of the source's actions on the item
     items release <session>       release the session's claim on its item
+
+  Extensions, each a JSON manifest that maps an MCP server to a source of work
+  items. sbd refuses every command but the list from inside a session:
+    ext                           list the installed extensions and their
+                                  settings
+    ext add <file> [--yes]        install a manifest, or replace the one with
+                                  its id. It prints what the extension can do
+                                  and asks for your approval
+    ext approve <id> [--yes]      ask for the approval again
+    ext rm <id>                   remove it and its API key
+    ext on|off <id>               show or hide its source
+    ext set <id> <key>=<value>    set one setting. <key>= clears it
+    ext set <id> <key>            set the API key, which it reads from stdin
 
   Self-driving, PostHog's self-driving inbox reports for your reviewers:
     self-driving                  list the cached reports by priority, then age
@@ -1623,6 +1638,8 @@ case "self-driving":
   selfDriving(a)
 case "items":
   items(a)
+case "ext":
+  ext(a)
 case "argocd":
   argoCD(a)
 case "ref":

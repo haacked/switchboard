@@ -47,6 +47,8 @@ private final class CountingSource: WorkItemSource {
   private let actions: [SourceDescriptor.Action]
   private let title: String
   private let items: [WorkItem]
+  /// The one view that lists `items`, or nil when every view does.
+  private let onlyView: String?
   private let error: String?
   private let listSource: String
   private let total: Int?
@@ -54,13 +56,14 @@ private final class CountingSource: WorkItemSource {
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
-    items: [WorkItem], title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
+    items: [WorkItem], onlyView: String? = nil, title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
     total: Int? = nil, id: String = fixtureId,
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
+    self.onlyView = onlyView
     self.title = title
     shownViews = OSAllocatedUnfairLock(initialState: views)
     self.refreshed = refreshed
@@ -81,7 +84,9 @@ private final class CountingSource: WorkItemSource {
   }
 
   func list(view: String) -> WorkItemList {
-    WorkItemList(source: listSource, view: view, items: items, polledAt: 5, error: error, total: total)
+    WorkItemList(
+      source: listSource, view: view, items: onlyView ?? view == view ? items : [], polledAt: 5, error: error,
+      total: total)
   }
 
   func refresh(olderThan ms: Int64) {
@@ -622,6 +627,39 @@ enum StartLeftover: CaseIterable, Sendable {
       let detail = try JSONCoding.convert(
         try #require(answer.result, "\(answer.error ?? "")"), to: WorkItemDetail.self)
       #expect(detail.item.session == expected)
+    }
+  }
+
+  /// The view that lists the item, or nil for an item that no view lists. sbd asks the tracker with this Mac's login,
+  /// so a host can't name an item outside the lists.
+  @Test(
+    arguments: [
+      (mini, "open", true), (mini, "mine", true), (mini, nil, false), (.mac, "open", true), (.mac, "mine", true),
+      (.mac, nil, true),
+    ] as [(RequestOrigin, String?, Bool)])
+  func aHostReadsOnlyAnItemThatAViewLists(_ origin: RequestOrigin, _ view: String?, _ reads: Bool) throws {
+    let source = CountingSource(items: view == nil ? [listed("SEC-1")] : [listed("SEC-12")], onlyView: view) {
+      held($0)
+    }
+    try withItems(source) { service, source in
+      let answer = ask(
+        service, "item", ["source": "fixture", "id": "SEC-12"], from: origin,
+        caller: origin == .mac ? testProcessAsApp : .client(pid: nil))
+
+      #expect(answer.ok == reads, "\(answer.error ?? "")")
+      #expect(source.calls.detail == (reads ? 1 : 0))
+      if !reads { #expect(answer.error?.contains("no view of fixture lists") == true, "\(answer.error ?? "")") }
+    }
+  }
+
+  @Test func aHostLearnsWhyASourceListsNothing() throws {
+    let source = CountingSource(items: [], error: "Acme needs your approval") { held($0) }
+    try withItems(source) { service, source in
+      let answer = ask(
+        service, "item", ["source": "fixture", "id": "SEC-12"], from: mini, caller: .client(pid: nil))
+
+      #expect(answer.error == "Acme needs your approval")
+      #expect(source.calls.detail == 0)
     }
   }
 

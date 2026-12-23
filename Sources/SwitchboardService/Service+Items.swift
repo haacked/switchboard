@@ -17,7 +17,7 @@ extension Service {
   func itemsRequest(_ op: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
     switch op {
     case "items-sources":
-      return try JSON(encoding: itemSources.values.map(cleanDescriptor).sorted { $0.id < $1.id })
+      return try JSON(encoding: allItemSources.values.map(cleanDescriptor).sorted { $0.id < $1.id })
     case "items-refresh":
       // The read can change the source's views, so it comes before the request's view is looked up.
       try itemSource(args).refresh(olderThan: Self.maxAgeMs(args))
@@ -27,6 +27,7 @@ extension Service {
       return try JSON(encoding: shown(source.list(view: view), of: source, to: origin))
     case "item":
       let (source, id) = try itemNamed(args)
+      if case .remote = origin { try requireListed(id, by: source, for: origin) }
       var detail = try itemDetail(id, of: source)
       detail.item.session = itemSessions(detail.item.source, for: origin)[id]
       return try JSON(encoding: detail)
@@ -55,6 +56,11 @@ extension Service {
 
   // MARK: Reads
 
+  /// The fixture and the extensions. An extension's id has a dot, so it never is `fixture`.
+  private var allItemSources: [String: any WorkItemSource] {
+    itemSources.merging(extensions.sources) { fixed, _ in fixed }
+  }
+
   /// The source's descriptor as sbd shows and checks it. A source passes on its tracker's text as it is.
   private func cleanDescriptor(_ source: any WorkItemSource) -> SourceDescriptor {
     WorkItems.cleaned(source.descriptor)
@@ -62,7 +68,7 @@ extension Service {
 
   private func itemSource(_ args: JSON) throws -> any WorkItemSource {
     let id = args["source"]?.string ?? ""
-    guard let source = itemSources[id] else { throw APIError("no source \(id). sb items lists the sources") }
+    guard let source = allItemSources[id] else { throw APIError("no source \(id). sb items lists the sources") }
     return source
   }
 
@@ -121,6 +127,17 @@ extension Service {
     return list
   }
 
+  /// Throws unless one of the source's views lists the item. A source asks its tracker for a detail with this Mac's
+  /// login, so without this check a host could read every item that the login can.
+  private func requireListed(_ id: String, by source: any WorkItemSource, for origin: RequestOrigin) throws {
+    let descriptor = cleanDescriptor(source)
+    let lists = descriptor.views.map { shown(source.list(view: $0.id), of: source, to: origin) }
+    guard !lists.contains(where: { $0.items.contains { $0.ref.names(descriptor.id, id) } }) else { return }
+    // The source's own error, such as a missing approval, says why the lists lack the item.
+    throw APIError(
+      lists.lazy.compactMap(\.error).first ?? "no view of \(descriptor.id) lists \(id) as of sbd's last read")
+  }
+
   /// The source's answer for the item, cleaned. It throws when the answer is another item, because the item's id
   /// decides which session works on it.
   private func itemDetail(_ id: String, of source: any WorkItemSource) throws -> WorkItemDetail {
@@ -155,24 +172,25 @@ extension Service {
   private func startItem(_ id: String, of source: any WorkItemSource, _ args: JSON) throws -> ItemStart {
     let descriptor = cleanDescriptor(source)
     let sourceId = descriptor.id
-    let (group, preset) = try queue.sync {
+    let (group, named, usual) = try queue.sync {
       if let session = sessionWorking(onItem: id, of: sourceId) {
         throw APIError(
           "\(mention(session)) already works on this item. Remove the session and its branch to start the item again")
       }
       let group = try args["group"]?.string.map { try lookupGroup(["group": .string($0)]) }
       let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: issueSettings.allPresets) }
-      return (group, preset ?? issueSettings.startPreset)
+      return (group, preset, issueSettings.startPreset)
     }
     let detail = try itemDetail(id, of: source)
     if let holder = detail.holder { return ItemStart(heldBy: holder) }
-    let prompt = WorkItems.prompt(detail, preset: preset)
+    let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
+    let preset = named ?? plan.preset ?? usual
+    let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
     guard prompt.utf8.count <= WorkItems.maxPrompt else {
       throw APIError(
-        "the preset \(preset.name) gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(WorkItems.maxPrompt)"
+        "\(named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)") gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(WorkItems.maxPrompt)"
       )
     }
-    let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
     // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
     return try itemSlots.hold(

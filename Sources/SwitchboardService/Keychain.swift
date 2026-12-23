@@ -107,6 +107,17 @@ enum Keychain {
     guard r.status == 0 else { throw APIError("security exited with status \(r.status)") }
   }
 
+  /// Deletes every item of the service, whatever its account. `security` deletes one item per run.
+  static func deleteGenericPasswords(service: String, security: String) throws {
+    // The limit ends the loop when `security` says that it deleted an item and didn't.
+    for _ in 0..<20 {
+      let r = try run(security, ["delete-generic-password", "-s", service])
+      if r.status == itemNotFound { return }
+      if let failure = failure(status: r.status, stderr: r.stderr) { throw APIError(failure) }
+    }
+    throw APIError("the Keychain still has an item \(service) after 20 deletions")
+  }
+
   /// Why `security find-generic-password` failed, or nil when it succeeded or found no item.
   static func failure(status: Int32, stderr: String) -> String? {
     guard status != 0, status != itemNotFound else { return nil }

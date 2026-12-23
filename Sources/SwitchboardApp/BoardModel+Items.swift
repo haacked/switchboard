@@ -31,6 +31,8 @@ struct WorkItemState {
   var starting = false
   /// sbd's refusal of the last Start.
   var startError: String?
+  /// The preset that the last Start sent, which a retry after a refusal sends again. nil when it sent none.
+  var startPreset: IssuePreset?
   /// Who holds the item, as a Start answered. A newer read of the detail replaces it.
   var heldBy: WorkItemHolder?
   /// The project that the user picked for Start. nil inside picks no project.
@@ -439,14 +441,20 @@ extension BoardModel {
 
   private func canStart(_ item: WorkItem) -> Bool { showsItemStart(item) && !itemState(item).starting }
 
-  /// Starts a session on the item with `preset`, or with the preset that Issues would use, and remembers it for the
-  /// next Start. sbd picks the preset when the app has read none. An item that names no repository starts in the folder
-  /// that `chooseFolder` returns.
+  /// Whether the item's source has its own first message, which Start uses unless the user picks a preset.
+  func hasOwnPrompt(_ item: WorkItem) -> Bool { itemSource(item.source)?.ownPrompt == true }
+
+  /// The preset of a Start that names none, or nil when the source's own prompt or sbd's default applies.
+  private func startPreset(for item: WorkItem) -> IssuePreset? { hasOwnPrompt(item) ? nil : issuePreset }
+
+  /// Starts a session on the item with `preset`, and remembers it for the next Start. Without one, it starts with the
+  /// source's own prompt, else with the preset that Issues would use. sbd picks the preset when the app has read none.
+  /// An item that names no repository starts in the folder that `chooseFolder` returns.
   func startItem(
     _ item: WorkItem, preset: IssuePreset? = nil, path: String? = nil, chooseFolder: () -> String? = { nil }
   ) {
     guard canStart(item) else { return }
-    let preset = preset ?? issuePreset
+    let preset = preset ?? startPreset(for: item)
     var path = path
     if path == nil, item.repo == nil {
       path = chooseFolder()
@@ -456,10 +464,11 @@ extension BoardModel {
     sendStart(item, preset, path: path)
   }
 
-  /// Clones the item's repository into the first repo root, then starts the item there.
+  /// Clones the item's repository into the first repo root, then starts the item there with the preset of the Start
+  /// that sbd refused.
   func cloneAndStartItem(_ item: WorkItem) {
     guard canStart(item), let repo = item.repo else { return }
-    let preset = issuePreset
+    let preset = itemState(item).startPreset ?? startPreset(for: item)
     beginStart(item, preset)
     perform(
       "issues-clone", ["repo": .string(repo)], on: itemWork,
@@ -473,6 +482,7 @@ extension BoardModel {
     work.focus[item.source] = item.id
     work.items[item.key, default: WorkItemState()].starting = true
     work.items[item.key]?.startError = nil
+    work.items[item.key]?.startPreset = preset
   }
 
   private func endStart(_ item: WorkItem, error: String?) {

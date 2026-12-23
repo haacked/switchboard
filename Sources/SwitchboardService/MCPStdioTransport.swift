@@ -55,6 +55,9 @@ final class MCPStdioTransport: MCPTransport {
     queue.asyncAfter(deadline: .now() + timeout, execute: kill)
   }
 
+  /// The transport has no secret of its own.
+  func redacting(_ value: JSON) -> JSON { value }
+
   func send(_ message: JSON, id: Int?) throws -> JSON {
     try write(Data((message.text + "\n").utf8))
     guard let id else { return .null }

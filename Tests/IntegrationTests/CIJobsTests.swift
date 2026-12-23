@@ -68,11 +68,13 @@ private func executableProduct(_ name: String, _ target: String) -> [String: Any
   ["name": name, "targets": [target], "type": ["executable": NSNull()]]
 }
 
-/// The package as `swift package dump-package` prints it, with an executable product for each executable target.
-private func packageJSON(_ targets: [[String: Any]]) throws -> Data {
-  let products = [
-    executableProduct(appProduct, "SwitchboardApp"), executableProduct("sbd", "sbd"), executableProduct("sb", "sb"),
-  ]
+/// The package as `swift package dump-package` prints it, with an executable product for each of the repo's executable
+/// targets.
+private func packageJSON(_ targets: [[String: Any]], extraProducts: [[String: Any]] = []) throws -> Data {
+  let products =
+    [
+      executableProduct(appProduct, "SwitchboardApp"), executableProduct("sbd", "sbd"), executableProduct("sb", "sb"),
+    ] + extraProducts
   let package: [String: Any] = ["name": "Switchboard", "products": products, "targets": targets]
   return try JSONSerialization.data(withJSONObject: package, options: [.prettyPrinted, .sortedKeys])
 }
@@ -137,12 +139,14 @@ private final class CIJobsRepo {
   let dir: String
   let packagePath: String
 
-  init(files: [String: String] = [:], targets: [[String: Any]] = packageTargets()) throws {
+  init(
+    files: [String: String] = [:], targets: [[String: Any]] = packageTargets(), extraProducts: [[String: Any]] = []
+  ) throws {
     repos = try Repos()
     dir = "\(repos.root)/repo"
     packagePath = "\(repos.root)/package.json"
     for (path, text) in baselineFiles.merging(files, uniquingKeysWith: { $1 }) { try write(path, text) }
-    try packageJSON(targets).write(to: URL(fileURLWithPath: packagePath))
+    try packageJSON(targets, extraProducts: extraProducts).write(to: URL(fileURLWithPath: packagePath))
   }
 
   func write(_ path: String, _ text: String) throws {
@@ -300,7 +304,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
   // MARK: Markdown
 
-  @Test(arguments: ["pr", "push", "draft"], rootMarkdown)
+  @Test(arguments: ["pr", "draft"], rootMarkdown)
   func markdownAtTheRepoRootRunsNoJob(_ mode: String, _ path: String) throws {
     let repo = try CIJobsRepo()
     if mode != "pr" { try repo.setPackage(nil) }
@@ -350,7 +354,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectJobs(try repo.run([appFile, ""], count: 1), parts: [4], gui: true)
   }
 
-  // MARK: Drafts and pushes
+  // MARK: Drafts and full runs
 
   /// The workflow writes no package JSON for a draft.
   @Test(arguments: [[coreFile], [appFile], ["Package.swift"], [readme]])
@@ -367,27 +371,13 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectNoJob(try repo.run("draft", [coreFile], count: 0))
   }
 
-  /// The workflow writes no package JSON for a push to main.
-  @Test(arguments: [[appFile], [unitTestFile], [integrationFile], ["bin/test"], ["docs/x.md"], ["docs/x.md", readme]])
-  func aPushRunsEveryJobForACodeChange(_ paths: [String]) throws {
+  /// The workflow lists no path and writes no package JSON for a full run.
+  @Test(arguments: [[], [readme]] as [[String]])
+  func aFullRunRunsEveryJob(_ paths: [String]) throws {
     let repo = try CIJobsRepo()
     try repo.setPackage(nil)
 
-    expectEveryJob(try repo.run("push", paths))
-  }
-
-  @Test func aPushOfMarkdownOnlyRunsNoJob() throws {
-    let repo = try CIJobsRepo()
-    try repo.setPackage(nil)
-
-    expectNoJob(try repo.run("push", [readme, "FxNotes.md"]))
-  }
-
-  @Test func aPushOfMarkdownWithACountOfZeroRunsEveryJob() throws {
-    let repo = try CIJobsRepo()
-    try repo.setPackage(nil)
-
-    expectEveryJob(try repo.run("push", [readme], count: 0))
+    expectEveryJob(try repo.run("full", paths))
   }
 
   // MARK: Package JSON
@@ -431,6 +421,51 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectEveryJob(try repo.run([appFile]))
   }
 
+  // MARK: Libraries that only tests use
+
+  /// A library in the Tests folder. The unit tests use it.
+  private static func helperTargets(
+    integration: [[String: Any]]? = nil, extra: [[String: Any]] = []
+  ) -> [[String: Any]] {
+    packageTargets(
+      integrationDependencies: integration,
+      extra: [
+        target("FxTestSupport", "regular", path: "Tests/FxTestSupport", [byName("SwitchboardCore")]),
+        target("FxHelperTests", "test", [byName("FxTestSupport")]),
+      ] + extra)
+  }
+
+  private static let helperFile = "Tests/FxTestSupport/Helpers.swift"
+
+  @Test func aLibraryThatOnlyUnitTestsUseRunsTheLastPartOnly() throws {
+    let repo = try CIJobsRepo(targets: Self.helperTargets())
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: false)
+  }
+
+  @Test func aLibraryThatIntegrationTestsUseRunsEveryPartWithoutGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(integration: [byName("SwitchboardCore"), byName("FxTestSupport")]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: allParts, gui: false)
+  }
+
+  /// The library is in the Tests folder, but gui-test builds it into a tool.
+  @Test func aLibraryThatANonTestTargetUsesRunsGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(extra: [target("FxTool", "executable", [byName("FxTestSupport")])]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+  }
+
+  @Test func aLibraryThatAProductListsRunsGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(),
+      extraProducts: [["name": "FxKit", "targets": ["FxTestSupport"], "type": ["library": ["automatic"]]]])
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+  }
+
   // MARK: Files that IntegrationTests reads at run time
 
   @Test(
@@ -458,6 +493,28 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
     expectEveryJob(try repo.run([appFile]))
     expectJobs(try repo.run([unitTestFile]), parts: [4], gui: false)
+  }
+
+  /// The scan reads one folder, so the changed file's folder decides whether the scan can see it. The targets that use
+  /// the library decide only whether gui-test runs.
+  @Test(arguments: [srcDir, "Tests"], [false, true])
+  func aScanOfTheSourceFolderRunsEveryPartForALibraryInThatFolderOnly(_ folder: String, _ aToolUsesIt: Bool) throws {
+    let library = [
+      target("FxLib", "regular", path: "\(folder)/FxLib", [byName("SwitchboardCore")]),
+      target("FxLibTests", "test", path: "\(folder)/FxLibTests", [byName("FxLib")]),
+    ]
+    let tool = aToolUsesIt ? [target("FxTool", "executable", [byName("FxLib")])] : []
+    let scan = "import Foundation\n\nlet fxScan = Instance.root.appendingPathComponent(\"\(srcDir)/SwitchboardApp\")\n"
+    let targets = packageTargets(extra: library + tool)
+    let file = "\(folder)/FxLib/Thing.swift"
+
+    let scanned = try CIJobsRepo(files: ["Tests/IntegrationTests/FxSourceScanTests.swift": scan], targets: targets)
+    let scannedParts = folder == srcDir ? allParts : [4]
+    expectJobs(try scanned.run([file]), parts: scannedParts, gui: aToolUsesIt)
+    expectJobs(try scanned.run(["\(folder)/FxLibTests/ThingTests.swift"]), parts: scannedParts, gui: false)
+
+    let unscanned = try CIJobsRepo(targets: targets)
+    expectJobs(try unscanned.run([file]), parts: [4], gui: aToolUsesIt)
   }
 
   /// A test can run a product without depending on the target that builds it.
