@@ -156,22 +156,7 @@ extension Service {
     if old?.locked == true {
       throw APIError("git keeps its worktree locked. Unlock it with \(gitCommand(repo, "worktree", "unlock", cwd)).")
     }
-    let detached = { (commit: String) in
-      APIError(
-        "it had \(commit.prefix(8)) checked out and no branch. To start at that commit, run \(self.gitCommand(repo, "worktree", "add", "-f", "--detach", cwd, commit)) and resume again."
-      )
-    }
-    if let old, old.branch == nil { throw detached(old.head ?? "HEAD") }
-    if old == nil, let last, last.branch == nil {
-      let add = gitCommand(repo, "worktree", "add", cwd)
-      try requireCommit(
-        last.commit, in: repo,
-        orElse:
-          "The folder had no branch. To start elsewhere, run \(add) with the branch that you want and resume again.")
-      throw detached(last.commit)
-    }
-    guard let branch = old?.branch ?? lastBranch else { throw APIError("sbd doesn't know which branch it had.") }
-    guard try branchExists(repo, branch, at: mac) else { throw try missingBranch(branch, in: repo) }
+    let branch = try branchOfGoneWorktree(old, last: last, lastBranch: lastBranch, in: repo, cwd)
     let inUse = { (other: String) in
       "its branch \(branch) is in use in \(other). Free the branch there and resume again."
     }
@@ -182,7 +167,7 @@ extension Service {
     // git drops its record of the gone folder even when the checkout then fails. `worktree-head` keeps the
     // branch and its commit for the next resume, and `branch` is the one that the session shows.
     queue.sync {
-      if branch != lastBranch { record(session.id, "branch", ["branch": .string(branch)]) }
+      if branch != self.entries[session.id]?.branch { record(session.id, "branch", ["branch": .string(branch)]) }
       recordWorktreeHead(session.id, WorktreeHead(commit: commit, branch: branch))
     }
     try mac.machine.createFolder((cwd as NSString).deletingLastPathComponent)
@@ -227,6 +212,30 @@ extension Service {
     }
     if added.status != 0 { logLine("git worktree add for \(session.id) made \(cwd), then failed: \(added.problem)") }
     return (branch, commit)
+  }
+
+  /// The branch that the gone folder had: the one in git's record `old`, else `lastBranch`. Throws when the folder had
+  /// no branch, or when the repository no longer has it.
+  private func branchOfGoneWorktree(
+    _ old: WorktreeEntry?, last: WorktreeHead?, lastBranch: String?, in repo: String, _ cwd: String
+  ) throws -> String {
+    let detached = { (commit: String) in
+      APIError(
+        "it had \(commit.prefix(8)) checked out and no branch. To start at that commit, run \(self.gitCommand(repo, "worktree", "add", "-f", "--detach", cwd, commit)) and resume again."
+      )
+    }
+    if let old, old.branch == nil { throw detached(old.head ?? "HEAD") }
+    if old == nil, let last, last.branch == nil {
+      let add = gitCommand(repo, "worktree", "add", cwd)
+      try requireCommit(
+        last.commit, in: repo,
+        orElse:
+          "The folder had no branch. To start elsewhere, run \(add) with the branch that you want and resume again.")
+      throw detached(last.commit)
+    }
+    guard let branch = old?.branch ?? lastBranch else { throw APIError("sbd doesn't know which branch it had.") }
+    guard try branchExists(repo, branch, at: mac) else { throw try missingBranch(branch, in: repo) }
+    return branch
   }
 
   /// Throws unless the branch, whose tip is `tip`, contains the last commit that sbd read in the folder. The repository

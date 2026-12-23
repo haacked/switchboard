@@ -14,6 +14,13 @@ import Testing
     #expect(WorktreeHead(revParse: output) == nil)
   }
 
+  /// Codex sends Interrupt and no Stop when Escape ends a turn. A subagent's Stop leaves the main turn running.
+  @Test(arguments: [("Stop", false), ("Interrupt", true)])
+  func anEventEndsTheMainTurn(_ kind: String, fromASubagentToo: Bool) {
+    #expect(Event(session: "s", t: 1, kind: kind, data: [:]).endsTurn)
+    #expect(Event(session: "s", t: 1, kind: kind, data: ["agent_id": "a"]).endsTurn == fromASubagentToo)
+  }
+
   @Test func theEventSetsTheFactAndMovesNoActivity() throws {
     var facts = SessionFacts()
     let head = WorktreeHead(commit: "abc", branch: "x")

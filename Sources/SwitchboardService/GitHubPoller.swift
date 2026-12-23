@@ -820,12 +820,11 @@ final class GitHubPoller {
     else { return }
     let stamp = headStamp(b, gitDir: gitDir, common: common, head: head, s.site.machine)
     let last = tracked[s.id]?.worktreeHead
-    guard all || stamp != last?.stamp || GitHub.elapsed(since: last?.at, settings.idleMs, now: now),
-      waiting(
-        on: "the last commit of \(s.id) in \(s.cwd)",
-        { service.readWorktreeHead(s.id, gitSeconds: Self.gitSeconds) })
-    else { return }
-    tracked[s.id]?.worktreeHead = (stamp, now)
+    guard all || stamp != last?.stamp || GitHub.elapsed(since: last?.at, settings.idleMs, now: now) else { return }
+    let done = waiting(on: "the last commit of \(s.id) in \(s.cwd)") {
+      service.readWorktreeHead(s.id, gitSeconds: Self.gitSeconds)
+    }
+    if done { tracked[s.id]?.worktreeHead = (stamp, now) }
   }
 
   /// The folder's count of uncommitted files, or nil when git can't count them, and whether the folder is

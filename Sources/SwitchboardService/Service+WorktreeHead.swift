@@ -13,7 +13,8 @@ extension Service {
 
   /// Reads what the session's worktree has checked out, and records it when it changed. A read that fails, as for a
   /// folder that is gone, keeps the last value. It returns false when a retry can read more, because git didn't answer
-  /// within `gitSeconds` or `resume` recreates the folder. It runs off the state queue.
+  /// within `gitSeconds` or `resume` recreates the folder. It also returns false for a session whose worktree sbd
+  /// doesn't recreate. It runs off the state queue.
   @discardableResult
   func readWorktreeHead(_ id: String, gitSeconds: Double = 30) -> Bool {
     let site = CheckedSite(mac, machine: mac.machine, gitSeconds: gitSeconds)

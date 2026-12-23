@@ -2655,7 +2655,8 @@ public final class Service {
       let terminals = mac.terminals()
       poll(seconds: config.stopWaitSeconds) { panes.allSatisfy { terminals.isDead($0) != false } }
     }
-    // The caller can delete a worktree as soon as this returns.
+    // The caller can delete a worktree as soon as this returns. The caller also waits for this read, so it gets less
+    // time than the poll's.
     for id in picked { readWorktreeHead(id, gitSeconds: 5) }
     return picked
   }

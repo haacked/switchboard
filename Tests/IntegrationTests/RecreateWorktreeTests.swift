@@ -834,6 +834,7 @@ import Testing
 
     #expect(error.contains(tip.prefix(7)), "\(error)")
     #expect(error.contains(branch), "\(error)")
+    #expect(error.contains("worktree add"), "\(error)")
   }
 
   /// Neither a poll of the gone folder, a restart, nor a refused resume makes sbd forget the commit.
@@ -874,8 +875,9 @@ import Testing
   }
 
   /// No poll runs after the commit. The clone's branch has the commit that sbd read before it.
-  @Test(arguments: [false, true])
-  func aCommitThatTheSessionMadeBeforeItsClaudeExitedIsTheLastCommit(paused: Bool) throws {
+  /// In the first row, claude stops only after the folder is gone, so only the read at the end of the turn finds it.
+  @Test(arguments: ["a turn ends", "claude stops", "the session is paused"])
+  func aCommitThatTheSessionMadeAfterTheLastPollIsTheLastCommit(_ row: String) throws {
     let sbd = try Instance.withGitHub(try FakeGitHub())
     let repo = try sbd.repoWithOrigin()
     let s = try sbd.worktreeSession(repo, branch: branch)
@@ -884,14 +886,20 @@ import Testing
     try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }
     try sbd.commit(s.cwd, "a.txt")
     let tip = try sbd.git(s.cwd, "rev-parse", "HEAD")
-    if paused {
+    switch row {
+    case "a turn ends":
+      try sbd.sb("send", s.id, "go on")
+    case "claude stops":
+      try sbd.stop(s.id)
+    default:
       try sbd.pauseJSON(s.id)
       try sbd.waitForPausedExit(s.id)
-    } else {
-      try sbd.stop(s.id)
     }
-    try sbd.tickThrice()
+    try sbd.waitFor("the read of the last commit") {
+      try sbd.events(s.id).contains { $0.kind == WorktreeHead.event && $0.data["commit"]?.string == tip }
+    }
     try FileManager.default.removeItem(atPath: s.cwd)
+    if row == "a turn ends" { try sbd.stop(s.id) }
     try cloneAgain(sbd, repo)
 
     let error = try refusal(sbd, s, repo: repo)
@@ -966,14 +974,15 @@ import Testing
     try expectResumed(sbd, s, after: mark, at: tip)
   }
 
-  /// sbd still knows the branch that the folder had before, and that branch lacks the detached commit.
-  @Test func aPrunedFolderWhoseLastCommitWasOnADetachedHeadIsRefused() throws {
+  /// sbd still knows the branch that the folder had before. In one row that branch contains the detached commit.
+  @Test(arguments: [false, true])
+  func aPrunedFolderWhoseLastCommitWasOnADetachedHeadIsRefused(onTheBranch: Bool) throws {
     let sbd = try Instance.withGitHub(try FakeGitHub())
     let repo = try sbd.makeRepo()
     let (s, tip) = try goneSession(sbd, repo) { s in
       try letSbdRead(sbd)
       try sbd.git(s.cwd, "checkout", "-q", "--detach")
-      try sbd.commit(s.cwd, "b.txt")
+      if !onTheBranch { try sbd.commit(s.cwd, "b.txt") }
       try letSbdRead(sbd)
     }
     try sbd.git(repo, "worktree", "prune")
@@ -981,6 +990,7 @@ import Testing
     let error = try refusal(sbd, s, repo: repo)
 
     #expect(error.contains(tip.prefix(7)), "\(error)")
+    #expect(error.contains("--detach"), "\(error)")
   }
 
   /// A session from an sbd that stored no commit.
@@ -995,6 +1005,7 @@ import Testing
 
     #expect(error.contains("commit"), "\(error)")
     #expect(error.contains(branch), "\(error)")
+    #expect(error.contains("worktree add"), "\(error)")
   }
 
   @Test func aFolderInGitsRecordComesBackWithoutAStoredCommit() throws {

@@ -410,9 +410,11 @@ public struct Event: Codable, Equatable, Sendable {
   /// Hooks fire for a subagent's tool calls too, with its agent_id.
   public var fromSubagent: Bool { data["agent_id"]?.string != nil }
 
-  /// Whether the main session's turn, or its claude, ended.
+  /// Whether the main session's turn, or its claude, ended. As in `SessionFacts`, an Interrupt with an agent_id ends
+  /// the main turn too.
   public var endsTurn: Bool {
-    ["Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent
+    kind == "Interrupt"
+      || ["Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent
   }
 }
 
