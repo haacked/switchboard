@@ -7,8 +7,8 @@ import Testing
 private let srcDir = "Sour" + "ces"
 
 /// A git repo that holds a copy of the repo's bin/ folder and two source files. A fake swift at the front of PATH
-/// prints the file `output`, writes its SB_TEST_TARGETS to `targets` and the source file's time to `time`, adds its
-/// arguments to `calls`, and exits with the number in `status`.
+/// prints the file `output`, writes its SB_TEST_TARGETS to `targets`, adds its arguments to `calls`, and exits with the
+/// number in `status`.
 private final class CIBuildRig {
   static let source = "\(srcDir)/A.swift"
   static let test = "Tests/B.swift"
@@ -37,7 +37,6 @@ private final class CIBuildRig {
       """
       printf '%s' "${SB_TEST_TARGETS-}" > '\(fake)/targets'
       echo "$*" >> '\(fake)/calls'
-      /usr/bin/stat -f %m '\(dir)/\(Self.source)' > '\(fake)/time'
       cat '\(fake)/output'
       exit "$(cat '\(fake)/status')"
       """)
@@ -75,49 +74,10 @@ private final class CIBuildRig {
     try String(contentsOfFile: "\(fake)/calls", encoding: .utf8).split(separator: "\n")
   }
 
-  /// The source file's modification time, in whole seconds, when swift last ran.
-  func timeAtBuild() throws -> Int? {
-    try Int(String(contentsOfFile: "\(fake)/time", encoding: .utf8).trimmingCharacters(in: .newlines))
-  }
-
-  /// The modification time in nanoseconds.
-  func time(_ path: String) throws -> Int {
-    var info = stat()
-    try #require(lstat("\(dir)/\(path)", &info) == 0, "no \(path)")
-    return info.st_mtimespec.tv_sec * 1_000_000_000 + info.st_mtimespec.tv_nsec
-  }
-
   var isMarked: Bool { FileManager.default.fileExists(atPath: mark) }
 }
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct CIBuildTests {
-  @Test func aFileKeepsItsTimeAcrossCheckoutsAndAChangeOfOneByteGivesItAnother() throws {
-    let rig = try CIBuildRig()
-    #expect(try rig.run("bin/lib/content-mtimes").status == 0)
-    let source = try rig.time(CIBuildRig.source)
-    let test = try rig.time(CIBuildRig.test)
-
-    try rig.write(CIBuildRig.source, "let a = 2\n")
-    try rig.write(CIBuildRig.test, "let b = 1\n")
-    try rig.commit()
-    #expect(try rig.run("bin/lib/content-mtimes").status == 0)
-
-    #expect(try rig.time(CIBuildRig.source) != source)
-    #expect(try rig.time(CIBuildRig.test) == test)
-  }
-
-  /// The blob id in the index does not describe the edited file. The old time would hide the edit from the build.
-  @Test func contentTimesRefuseAFileThatDiffersFromTheIndex() throws {
-    let rig = try CIBuildRig()
-    try rig.write(CIBuildRig.source, "let a = 2\n")
-    let before = try rig.time(CIBuildRig.source)
-
-    let r = try rig.run("bin/lib/content-mtimes")
-
-    #expect(r.status == 1, "\(r.stderr)")
-    #expect(try rig.time(CIBuildRig.source) == before)
-  }
-
   @Test(arguments: [
     "/w/\(srcDir)/A.swift:1:2: warning: unused", "/w/Tests/B.swift:1:2: warning: unused",
     "macro expansion #expect:1:2: warning: unused",
@@ -153,25 +113,12 @@ private final class CIBuildRig {
     #expect(!rig.isMarked)
   }
 
-  /// A staged edit matches the index but not the commit, so only the mark's own check can refuse it.
   @Test func aBuildOfUncommittedCodeFailsAndLeavesNoMark() throws {
     let rig = try CIBuildRig()
     try rig.write(CIBuildRig.source, "let a = 2\n")
-    try Repos.git(rig.dir, ["add", "-A"])
 
     #expect(try rig.run("bin/lib/ci-build", ["units"]).status != 0)
     #expect(!rig.isMarked)
-  }
-
-  @Test func aBuildSetsTheContentTimesBeforeItCompiles() throws {
-    let rig = try CIBuildRig()
-    #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
-    let built = try rig.time(CIBuildRig.source)
-
-    #expect(try rig.run("bin/lib/content-mtimes").status == 0)
-
-    #expect(try rig.time(CIBuildRig.source) == built)
-    #expect(try rig.timeAtBuild() == built / 1_000_000_000)
   }
 
   @Test(arguments: [("integration", "integration"), ("units", "units"), ("all", "")])

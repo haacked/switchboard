@@ -127,9 +127,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/build-tests
-        with:
-          targets: integration
+      - run: swift --version
+      - name: Build without warnings in Sources and Tests
+        run: bin/lib/ci-build integration
       - name: Pack what the tests run
         run: bin/lib/ci-archive pack "$RUNNER_TEMP/build.tar.zst"
       - uses: actions/upload-artifact@v4
@@ -189,11 +189,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: brew install tmux
       - run: sysctl -n hw.ncpu hw.memsize && uptime
-      - uses: ./.github/actions/build-tests
-        with:
-          # A single part runs IntegrationTests too (use_part_targets in
-          # bin/lib/swift-testing.sh).
-          targets: ${{ env.SB_CI_PARTS == '1' && 'all' || 'units' }}
+      - run: swift --version
+      # A single part runs IntegrationTests too (use_part_targets in
+      # bin/lib/swift-testing.sh).
+      - name: Build without warnings in Sources and Tests
+        run: bin/lib/ci-build "${{ env.SB_CI_PARTS == '1' && 'all' || 'units' }}"
       - run: bin/test --shards 4 --part "${{ needs.changes.outputs.units }}/$SB_CI_PARTS" --prebuilt
       # macOS writes a crash report for each process that crashes, such as a
       # test process that dies of SIGBUS. The job log shows no backtrace of the

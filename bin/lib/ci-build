@@ -7,14 +7,8 @@
 # The argument is the SB_TEST_TARGETS value that Package.swift reads, or all
 # for no value.
 #
-# It sets every tracked file's modification time from its content first
-# (bin/lib/content-mtimes), so a .build folder restored from an earlier run
-# recompiles only what changed. It records what it built (mark_build in
-# bin/lib/swift-testing.sh) for bin/test --prebuilt.
-#
-# A file that is not recompiled prints no warning. So CI saves .build to the
-# cache only after this script passes, and a restored folder never hides a
-# warning.
+# It records what it built (mark_build in bin/lib/swift-testing.sh) for
+# bin/test --prebuilt.
 #
 # A warning inside a macro expansion, such as an @Test's arguments, prints
 # without a path. The check therefore also matches lines that start with
@@ -28,7 +22,6 @@ all) unset SB_TEST_TARGETS ;;
 esac
 source bin/lib/swift-testing.sh
 rm -f "$build_mark"
-bin/lib/content-mtimes
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 build_tests 2>&1 | tee "$log"
