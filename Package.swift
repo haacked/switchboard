@@ -8,8 +8,8 @@ let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 let testTargets = Context.environment["SB_TEST_TARGETS"] ?? ""
 
 // The tests of SwitchboardCore, split because Swift writes a target's whole module file after each edit to one of its
-// files. SwitchboardCoreTests holds the tests that fit none of these. No name here holds a suite's name, or `--filter`
-// with that suite would match the whole target.
+// files. SwitchboardCoreTests holds the tests that fit none of these. No suite's name may be part of a name here, or
+// `--filter` with that suite would match the whole target.
 let coreTestTargets: [Target] = [
   "SwitchboardAgentTests", "SwitchboardDataTests", "SwitchboardForgeTests", "SwitchboardInboxTests",
   "SwitchboardNeedsYouTests", "SwitchboardWaitsTests",

@@ -1,5 +1,3 @@
-import Foundation
-
 @testable import SwitchboardCore
 
 /// A turn whose call opens a prompt for a tool whose dialog sbd can't tell apart.
