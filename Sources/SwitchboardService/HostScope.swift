@@ -57,8 +57,9 @@ enum HostScope {
     "events": Rule(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"], refLists: ["sessions"]
     ),
-    // No `images`, so the path that reads image files never runs.
-    "send": Rule(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    // No `images`, so the path that reads image files never runs. `sb` inside Claude sends `insideClaude`, which
+    // `attributed` sets on every host's request anyway.
+    "send": Rule(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
     "items-sources": Rule(keys: []),
     "items": Rule(keys: ["source", "view"]),
     "item": Rule(keys: ["source", "id"]),
@@ -127,7 +128,8 @@ enum HostScope {
       "plan-artifact-apply", "plan-artifact-reject", "plan-artifact-report", "plan-followup", "plan-ls", "plan-get",
       "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
       "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
-      "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "headless-usage",
+      "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "activity-metrics",
+      "headless-usage",
       "stats", "draft-post", "draft-check", "issues",
       "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm", "issues-settings",
       "issues-dismiss", "link-open",

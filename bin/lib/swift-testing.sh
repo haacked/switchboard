@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sets `args` to the flags that swift needs to find Swift Testing in the
-# active developer directory, and defines build_tests and list_tests.
+# active developer directory, and defines build_tests, list_tests, and
+# use_part_targets.
 # bin/test, bin/test-gui, and CI source it.
 #
 # The Command Line Tools' build system can leave out the folder that holds
@@ -60,6 +61,23 @@ warn_if_tests_start_at_once() {
 
 build_tests() {
   "$swiftpm" build --build-tests ${args[@]+"${args[@]}"}
+}
+
+# use_part_targets <part> <parts>
+# Makes every later swift call build and list only the test targets that part
+# <part> of bin/test --shards runs, as bin/lib/shard-plan splits them. The last
+# part gets every test target but IntegrationTests, and the parts before it get
+# IntegrationTests. With one part, it gets every target. Package.swift reads
+# SB_TEST_TARGETS. CI's prebuild and bin/test both call this, so they share one
+# build.
+use_part_targets() {
+  if [ "$2" -eq 1 ]; then
+    unset SB_TEST_TARGETS
+  elif [ "$1" -eq "$2" ]; then
+    export SB_TEST_TARGETS=units
+  else
+    export SB_TEST_TARGETS=integration
+  fi
 }
 
 # build_test_bundles <test-target>…

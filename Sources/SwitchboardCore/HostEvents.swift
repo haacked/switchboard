@@ -66,6 +66,23 @@ public struct SpoolLine: Equatable, Sendable {
   public var bytes: Range<Int>
 }
 
+/// What the spool cut does with a line.
+public enum SpoolLineFate: Sendable {
+  case remove
+  /// The host moves the line to a file beside the spool.
+  case setAside
+  /// The line and every line behind it stay in the spool.
+  case stay
+}
+
+/// The start of a spool that sbd takes out of it.
+public struct SpoolCut: Equatable, Sendable {
+  /// The count of bytes, which ends at the end of a line.
+  public var length = 0
+  /// The zero-based numbers of the lines to set aside, lowest first. sbd removes the cut's other lines.
+  public var setAside: [Int] = []
+}
+
 public enum Spool {
   /// The version of the line format that this reader knows.
   public static let version = 1
@@ -90,22 +107,23 @@ public enum Spool {
     return (lines, firstUnreadable, start)
   }
 
-  /// The count of bytes at the start of a spool that sbd may remove, where `lines` is what `parse` returned for that
-  /// spool. It is the longest run of whole spool lines from the first byte in which each line is one that `recorded`
-  /// or `removed` accepts.
-  /// `recorded` says whether this sbd recorded the line's event, and `removed` whether this sbd removed the session
-  /// of that id. The run ends before the first line that neither accepts, before the first line that is not a spool
-  /// line, and before a last line that has no newline yet.
-  public static func cutLength(
-    _ lines: [SpoolLine], recorded: (SpoolLine) -> Bool, removed: (String) -> Bool
-  ) -> Int {
-    var end = 0
-    for line in lines {
-      // `lines` leaves out a line that is not a spool line, so a line that starts later than `end` follows one.
-      guard line.bytes.lowerBound == end, recorded(line) || removed(line.session) else { break }
-      end = line.bytes.upperBound
+  /// The start of a spool that sbd may take out of it, where `lines` is what `parse` returned for that spool. It is
+  /// the longest run of whole spool lines from the first byte in which no line's fate is `.stay`. The run ends
+  /// before a line that is not a spool line, and before a last line that has no newline yet.
+  public static func cut(_ lines: [SpoolLine], fate: (SpoolLine) -> SpoolLineFate) -> SpoolCut {
+    var cut = SpoolCut()
+    for (number, line) in lines.enumerated() {
+      // `lines` leaves out a line that is not a spool line, so a line that starts later than the cut's end follows
+      // one. Within the cut, a line's place in `lines` is therefore its number in the file.
+      guard line.bytes.lowerBound == cut.length else { return cut }
+      switch fate(line) {
+      case .stay: return cut
+      case .setAside: cut.setAside.append(number)
+      case .remove: break
+      }
+      cut.length = line.bytes.upperBound
     }
-    return end
+    return cut
   }
 
   private static func line(_ bytes: ArraySlice<UInt8>, at range: Range<Int>) -> SpoolLine? {

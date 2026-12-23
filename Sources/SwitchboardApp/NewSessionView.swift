@@ -400,6 +400,10 @@ struct NewSessionView: View {
   }
 }
 
+/// Asks for the folder of a session whose report or item names no repository, or returns nil when the user cancels.
+@MainActor
+func chooseCheckout() -> String? { chooseFolder(message: "Choose the folder to start the session in") }
+
 /// Asks for a folder, or returns nil when the user cancels.
 @MainActor
 func chooseFolder(message: String? = nil, at start: String? = nil) -> String? {

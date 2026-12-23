@@ -136,6 +136,9 @@ public final class Service {
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
+    var accountDialogs = AccountDialogWatch()
+    /// sbd keeps it in memory only, so a restart reads each moved session's pane again.
+    var accountDialogPassed = AccountDialogPassed()
   }
 
   /// A message on its way to claude.
@@ -169,8 +172,11 @@ public final class Service {
   /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
   /// with or without a message. These launches come at most every 5 s. A paused session's messages wait for the
   /// resume, a reclaimed session's wait for the restore, and a start that the live cap queued waits for its slot.
+  /// A claude that exited at the account dialog waits for a new message.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000 else {
+    guard e.session.startHold == nil, e.queuedSince == nil, now - (e.facts.lastLaunch ?? 0) >= 5_000,
+      !e.facts.exitedAtAccountDialog
+    else {
       return nil
     }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -417,8 +423,15 @@ public final class Service {
   var autoContinueOn = false
   /// Whether `sb activity on` is in force.
   var activityOn = false
-  /// When sbd last deleted activity rows past their retention.
-  var activityPruned: Int64 = 0
+  /// When sbd last ran `countActivity`, or 0 before the first tick.
+  var activityCounted: Int64 = 0
+  /// The open Inbox items, for `inbox_items`. `observeInbox` makes it while the activity log is on.
+  var inboxTracker: InboxTracker?
+  /// Whether an `observeInbox` waits for the state queue.
+  var inboxObserving = false
+  /// When the log turned off, while `stopInbox` has not saved the end of the items that were open then.
+  var inboxOff: Int64?
+  let build = BuildInfo.current
   /// When the last audit ran, or nil before the first tick.
   var audited: Int64?
   /// The session id and check of each finding that the last audit found.
@@ -645,21 +658,32 @@ public final class Service {
           reply($0)
         }
       }
-      reply(try route(request, origin: .mac, caller: caller, hookGone: hookGone))
+      // `sender` takes a snapshot, so it runs before `route`'s state queue block.
+      let sender = try sender(of: request.op, origin: .mac, caller: caller)
+      reply(try route(request, from: sender, origin: .mac, caller: caller, hookGone: hookGone))
     } catch {
       if !replied { reply(.failure("\(error)")) }
     }
   }
 
-  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned. In the state queue
-  /// block that runs the op, each session that a host's request names is checked again to be on that host: by
-  /// `requireOnHost`, or for the parent of `new` and `spawn`, by `create`.
-  func route(_ request: Request, origin: RequestOrigin, caller: Caller, hookGone: @escaping @Sendable () -> Bool) throws
-    -> Response
-  {
-    // `sender` takes a snapshot, so it runs before the state queue block.
-    let sender = try sender(of: request.op, origin: origin, caller: caller)
+  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned, as the request of
+  /// `sender`, which `sender(of:origin:caller:)` found for it. In the state queue block that runs the op, each
+  /// session that a host's request names is checked again to be on that host: by `requireOnHost`, or for the parent
+  /// of `new` and `spawn`, by `create`.
+  func route(
+    _ request: Request, from sender: Sender, origin: RequestOrigin, caller: Caller,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     let request = try attributed(request, by: sender)
+    return try notingInboxAct(request, sender: sender, caller: caller) {
+      try perform(request, origin: origin, caller: caller, sender: sender, hookGone: hookGone)
+    }
+  }
+
+  private func perform(
+    _ request: Request, origin: RequestOrigin, caller: Caller, sender: Sender,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     if Self.appWriteOps.contains(request.op) {
       return try .success(
         prepared(request, origin: origin) { try groupRequest(request.op, request.args, fromApp: sender == .app) })
@@ -1166,8 +1190,11 @@ public final class Service {
       return try activityRequest(args)
     case "activity-report":
       return try activityReport(args)
+    case "activity-metrics":
+      return try activityMetrics(args)
     case "activity-clear":
       try store.clearActivity()
+      inboxTracker = nil
       return try activityRequest([:])
     case "headless-usage":
       return try headlessUsage(args)
@@ -1925,7 +1952,9 @@ public final class Service {
     return sessionMention(name: name, id: id)
   }
 
-  func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
+  func paneName(_ id: String, _ pane: Pane) -> String { Self.paneName(id, pane) }
+
+  static func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
 
   /// The environment of a pane that sbd is about to start. A pane on a host gets the session's id and `SB_HOME`
   /// set to the host's `~/.sb`, and nothing of this Mac. It throws `HostUnread` while the host's site is not ready.
@@ -2002,11 +2031,11 @@ public final class Service {
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It ends an open trust card and reads the pane for a Code Mode refusal, as the tick does.
+  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
-    if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
@@ -2191,9 +2220,10 @@ public final class Service {
   /// message is on its way. A claude that shows a dialog at startup, such as
   /// the workspace trust dialog, has not reported SessionStart. A paused session takes no paste.
   /// A session that `awaitsFirstThread` counts from the launch once the tick marks it running.
+  /// A session takes no paste while `accountDialogHoldsPaste` holds it.
   func readyForPaste(_ id: String, now: Int64) -> Bool {
     guard let e = entries[id], Pause.blocker(e.session) == nil, e.facts.live, !e.facts.turnRunning,
-      e.facts.openPermission == nil, e.facts.openQuestion == nil
+      e.facts.openPermission == nil, e.facts.openQuestion == nil, !accountDialogHoldsPaste(e)
     else {
       return false
     }
@@ -2470,10 +2500,14 @@ public final class Service {
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
+    let followsMove = entries[id]?.facts.launchFollowsMove == true
     pasteQueue.async { [self] in
       waitAtGate("hold-paste")
       guard let site, let terminals,
-        !readsPromptBox || (try? site.screen(name, colors: true)).map(ClaudeScreen.promptIsEmpty) == true
+        !readsPromptBox
+          || (try? site.screen(name, colors: true)).map({
+            ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove)
+          }) == true
       else {
         queue.async { [self] in
           if entries[id]?.heldText != text {
@@ -2529,7 +2563,11 @@ public final class Service {
     entries[id]?.heldText = nil
     // The removal job can take the session after `deliverPending` let the paste start.
     // A pause that came after the paste was queued keeps the message for the resume.
-    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil {
+    // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
+    // dialog.
+    if removalRefusal(id) != nil || entries[id].flatMap({ Pause.blocker($0.session) }) != nil
+      || entries[id].map(accountDialogHoldsPaste) == true
+    {
       requeue(id, message)
       return false
     }
@@ -3552,7 +3590,8 @@ public final class Service {
       applyMCPChanges(now: now)
       autoContinueSessions(now: now)
       resumeFailedLogins(now: now)
-      pruneActivityIfDue(now: now)
+      countActivityIfDue(now: now)
+      observeInboxSoon()
       compactSnapshots()
       pruneHostEvents(now: now)
       sweepDoneIfDue(now: now)
@@ -3561,6 +3600,7 @@ public final class Service {
     endIdleTurns()
     closeGoneDialogs()
     noteTrustDialogs()
+    noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()
   }
@@ -3604,8 +3644,8 @@ public final class Service {
       }
     case .stopped:
       entries[id]?.unreportedSince = nil
-      // Exit typed in the terminal, a stop, or a crash ends claude at the trust dialog.
-      if let card = entries[id]?.facts.trustCard { closeTrust(card) }
+      // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
+      if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
       // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
       // Without the event, the session reads Working until `launchPromptWindowMs` passes.
       if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }

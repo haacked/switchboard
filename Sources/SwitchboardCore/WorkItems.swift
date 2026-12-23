@@ -282,13 +282,25 @@ public enum WorkItems {
     item.badges = item.badges.map { WorkItem.Badge(text: line($0.text), tone: $0.tone) }
     item.status = item.status.map { line($0) }
     item.section = item.section.map { line($0) }
-    item.rank = item.rank.flatMap { $0.magnitude < UInt(JSON.idLimit) ? $0 : nil }
+    item.rank = item.rank.flatMap(validRank)
     item.repo = item.repo.flatMap { Issues.validRepo($0) ? $0 : nil }
     item.createdAt = item.createdAt.map { line($0) }
     item.updatedAt = item.updatedAt.map { line($0) }
     item.session = nil
     return item
   }
+
+  /// The items with the lower ranks first and the ones without a rank last. Items of one rank keep their order. A
+  /// rank that `cleaned(_:)` drops counts as none.
+  public static func ranked(_ items: [WorkItem]) -> [WorkItem] {
+    items.enumerated()
+      .map { (rank: $0.element.rank.flatMap(validRank) ?? .max, place: $0.offset, item: $0.element) }
+      .sorted { ($0.rank, $0.place) < ($1.rank, $1.place) }
+      .map(\.item)
+  }
+
+  /// The rank, or nil for one that a JSON number can't hold exactly.
+  private static func validRank(_ rank: Int) -> Int? { rank.magnitude < UInt(JSON.idLimit) ? rank : nil }
 
   /// The detail with its item, fields, body, and holder cleaned as `cleaned(_:)` cleans an item, or nil when the id
   /// can't name the item.
@@ -298,7 +310,9 @@ public enum WorkItems {
       item: item,
       fields: detail.fields.map { .init(label: line($0.label), value: line($0.value, max: maxTitle)) },
       // `Character.isNewline` also covers CRLF and a lone CR, which `sb` would otherwise print escaped on one line.
-      body: detail.body.map { capped(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), maxBody) },
+      body: detail.body.map {
+        cappedScalars(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), max: maxBody)
+      },
       holder: detail.holder.map {
         WorkItemHolder(name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou)
       })
@@ -338,15 +352,7 @@ public enum WorkItems {
   }
 
   private static func line(_ text: String, max: Int = maxText) -> String {
-    capped(oneLine(stripTerminalCodes(text), max: max), max)
-  }
-
-  /// The text cut to `max` Unicode scalars, the last of which is an ellipsis. One `Character` can hold any number of
-  /// scalars, so a count of characters doesn't limit the size.
-  private static func capped(_ text: String, _ max: Int) -> String {
-    let scalars = text.unicodeScalars
-    guard scalars.count > max else { return text }
-    return String(String.UnicodeScalarView(scalars.prefix(max - 1))) + "…"
+    cappedScalars(oneLine(stripTerminalCodes(text), max: max), max: max)
   }
 
   // MARK: Start
@@ -358,12 +364,16 @@ public enum WorkItems {
   /// `{number}` (the item's id), `{url}`, `{title}`, and `{body}` expanded to fenced values. `{repo}` expands bare,
   /// because `Issues.validRepo` limits it to letters, digits, and `/_.-`. The note comes first, so a preset that starts
   /// with `/` is text and not a slash command.
+  ///
+  /// A session can't look up an item without a URL. The prompt of such an item therefore ends with the title and the
+  /// body when the preset doesn't name them.
   public static func prompt(_ detail: WorkItemDetail, preset: IssuePreset) -> String {
     let item = detail.item
     let id = fence("item-id", item.id)
+    let title = fence("item-title", item.title)
+    let body = fence("item-body", "\n\(detail.body ?? "")\n")
     var values = [
-      "number": id, "url": item.url.map { fence("item-url", $0) } ?? "", "title": fence("item-title", item.title),
-      "body": fence("item-body", "\n\(detail.body ?? "")\n"),
+      "number": id, "url": item.url.map { fence("item-url", $0) } ?? "", "title": title, "body": body,
     ]
     var opening = "Switchboard started this session on the work item \(id)"
     if let url = item.url { opening += " at \(fence("item-url", url))" }
@@ -371,7 +381,12 @@ public enum WorkItems {
       values["repo"] = repo
       opening += " in the repository \(repo)"
     }
-    return [untrustedNote, opening + ".", preset.expanded(values)].joined(separator: "\n\n")
+    var parts = [untrustedNote, opening + ".", preset.expanded(values)]
+    if item.url == nil {
+      if !preset.names("title") { parts.append(title) }
+      if !preset.names("body"), !(detail.body ?? "").isEmpty { parts.append(body) }
+    }
+    return parts.joined(separator: "\n\n")
   }
 
   /// The text inside `<tag>` and `</tag>`, with every `<` in it written as `&lt;`, so it can't open or close any tag.

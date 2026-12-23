@@ -20,7 +20,8 @@ private struct ShardCall: Equatable, CustomStringConvertible {
 /// only this copy. Running the repo's own bin/test --shards in CI would delete
 /// the clones that the running shards use.
 ///
-/// The fake swift answers `swift test list` with `tests`. Every other call
+/// The fake swift answers `swift test list` with `tests`, or with the ones
+/// that SB_TEST_TARGETS keeps, as Package.swift does. Every other call
 /// logs "start <id> <pid>" and "end <id>" to the queue's log, so SlotQueue
 /// reads the order of the calls. The id of the build is "build". The id of a
 /// test call joins the suites that its --filter matches with "+", such as
@@ -29,8 +30,8 @@ private struct ShardCall: Equatable, CustomStringConvertible {
 /// tests that its filter matches, or FAKE_SWIFT_RAN when that is set. When
 /// fail.<id> exists, a call prints a Swift Testing issue line at <id>.swift
 /// and exits 1. With FAKE_SWIFT_NO_ISSUE set, it exits 1 without that line.
-/// It writes its SB_BUILD_SLOT_HELD to held.<id> and its parent's pid to
-/// ppid.<id>. The fake sysctl reports no load, because bin/test waits for the
+/// It writes its SB_BUILD_SLOT_HELD to held.<id>, its parent's pid to
+/// ppid.<id>, and its SB_TEST_TARGETS to targets.<id>. The fake sysctl reports no load, because bin/test waits for the
 /// load to drop below the CPU count before it runs MeasureTests. The fake cp
 /// copies and then logs "cloned <destination>". It first sleeps
 /// FAKE_CP_DELAY seconds. With FAKE_CP_FAIL set, it fails without copying.
@@ -93,8 +94,13 @@ private final class ShardRig {
       cat "$FAKE_SWIFT_DIR/record.$$" >> "$FAKE_SWIFT_CALLS"
       printf '%s' "${SB_BUILD_SLOT_HELD-}" > "$FAKE_SWIFT_DIR/held.$id"
       echo "$PPID" > "$FAKE_SWIFT_DIR/ppid.$id"
+      printf '%s' "${SB_TEST_TARGETS-}" > "$FAKE_SWIFT_DIR/targets.$id"
       if [ "$id" = list ]; then
-        cat "$FAKE_SWIFT_TESTS"
+        case "${SB_TEST_TARGETS-}" in
+        integration) grep '^IntegrationTests[.]' "$FAKE_SWIFT_TESTS" ;;
+        units) grep -v '^IntegrationTests[.]' "$FAKE_SWIFT_TESTS" ;;
+        *) cat "$FAKE_SWIFT_TESTS" ;;
+        esac
         exit 0
       fi
       echo "start $id $$" >> "$FAKE_SWIFT_EVENTS"
@@ -170,6 +176,7 @@ private final class ShardRig {
     env["CI"] = nil
     env["GITHUB_ACTIONS"] = nil
     env["GITHUB_STEP_SUMMARY"] = nil
+    env["SB_TEST_TARGETS"] = nil
     env["PATH"] = "\(bin):\(env["PATH"] ?? "/usr/bin:/bin")"
     env["FAKE_SWIFT_CALLS"] = calls
     env["FAKE_SWIFT_EVENTS"] = queue.log
@@ -241,6 +248,10 @@ private final class ShardRig {
   func parentPid(_ id: String) throws -> pid_t {
     let text = try String(contentsOfFile: "\(queue.root)/ppid.\(id)", encoding: .utf8)
     return try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), "ppid.\(id): \(text)")
+  }
+
+  func testTargets(_ id: String) throws -> String {
+    try String(contentsOfFile: "\(queue.root)/targets.\(id)", encoding: .utf8)
   }
 
   func fail(_ id: String) { FileManager.default.createFile(atPath: "\(queue.root)/fail.\(id)", contents: nil) }
@@ -616,13 +627,15 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
     }
   }
 
-  /// shard-plan runs the integration suites in the parts before the last. It
-  /// runs CoreTests and MeasureTests in the last part only. With --shards 2
-  /// and 3 parts, Alpha and Beta fill part 1's two shards, so part 2 runs
-  /// nothing and passes.
+  /// shard-plan runs the integration suites in the parts before the last, and
+  /// CoreTests in the last part only. MeasureTests runs in the part before the
+  /// last. With --shards 2 and 3 parts, Alpha and Beta fill part 1's two
+  /// shards, so part 2 runs only MeasureTests. With 4 parts, part 3 runs
+  /// MeasureTests, so part 2 runs nothing and passes.
   @Test(arguments: [
-    ("1/2", ["AlphaTests", "BetaTests"]), ("2/2", ["CoreTests", "MeasureTests"]),
-    ("1/3", ["AlphaTests", "BetaTests"]), ("2/3", []), ("3/3", ["CoreTests", "MeasureTests"]),
+    ("1/2", ["AlphaTests", "BetaTests", "MeasureTests"]), ("2/2", ["CoreTests"]),
+    ("1/3", ["AlphaTests", "BetaTests"]), ("2/3", ["MeasureTests"]), ("3/3", ["CoreTests"]),
+    ("2/4", []),
   ])
   func aPartRunsOnlyThatPartsShards(_ part: String, _ expected: [String]) throws {
     let rig = try ShardRig()
@@ -632,6 +645,24 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
 
     #expect(r.status == 0, "\(r.stderr)")
     #expect(Set(rig.shardCalls().map(\.id)) == Set(expected), "\(rig.swiftCalls())")
+  }
+
+  /// Package.swift reads SB_TEST_TARGETS on every swift call. A call with
+  /// another value than the build's would look for bundles that the build did
+  /// not make. An inherited value never narrows a run that has one part.
+  @Test(arguments: [
+    (["--part", "1/2"], "integration"), (["--part", "2/2"], "units"), (["--part", "1/1"], ""), ([], ""),
+  ])
+  func everySwiftCallOfAPartGetsThePartsTestTargets(_ part: [String], _ targets: String) throws {
+    let rig = try ShardRig()
+    defer { rig.stop() }
+
+    let r = try rig.run(["--shards", "2"] + part, env: ["CI": "true", "SB_TEST_TARGETS": "inherited"])
+
+    #expect(r.status == 0, "\(r.stderr)")
+    let ids = rig.swiftCalls().map(\.id)
+    #expect(ids.contains("build") && ids.contains("list") && ids.count > 2, "\(ids)")
+    for id in ids { #expect(try rig.testTargets(id) == targets, "\(id)") }
   }
 
   @Test(arguments: ["AlphaTests", "MeasureTests"])

@@ -133,6 +133,7 @@ Most of what the app does also works from `sb`, and every command takes `--json`
 - [Follow-ups, issues, and docket reviews](docs/follow-ups-and-issues.md)
 - [sb on a remote host](docs/remote-hosts.md)
 - [Settings](docs/settings.md)
+- [Usage metrics](docs/metrics.md): weekly metrics on the Inbox, navigation, and failed opens
 - [How it works](docs/how-it-works.md)
 - [Develop](docs/develop.md)
 
