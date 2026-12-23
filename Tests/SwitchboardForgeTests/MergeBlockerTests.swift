@@ -9,7 +9,7 @@ import Testing
 extension MergeBlockerTests {
   /// The ready PR, approved by alice and with no review request open.
   static func readyPR(_ edit: (inout PullRequest) -> Void = { _ in }) -> PullRequest {
-    var pr = SwitchboardCoreTests.readyPR(
+    var pr = SwitchboardTestSupport.readyPR(
       reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED")], reviewRequests: [])
     edit(&pr)
     return pr

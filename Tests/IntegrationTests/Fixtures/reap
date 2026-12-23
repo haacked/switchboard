@@ -6,14 +6,27 @@
 # test process that made the home.
 #   reap                reaps $SB_HOME. The home is not an argument, so this
 #                       script's own arguments never match it.
-#   reap --orphans      reaps each /tmp/sbt.* home whose test process exited
+#   reap --orphans      reaps each /tmp/sbt.* home whose test process exited,
+#                       then each folder of such a process that held its sbd
 #   reap --watch <pid>  reaps the orphans, waits for the test process to
 #                       exit, then reaps the orphans again, which now include
-#                       the homes that it made. It ignores SIGINT, SIGHUP, and
-#                       SIGTERM, so a signal that ends the whole run does
-#                       not end it.
+#                       the homes and folders that it made. It ignores SIGINT,
+#                       SIGHUP, and SIGTERM, so a signal that ends the whole
+#                       run does not end it.
 # A home without owner.pid can belong to a run that is still going, so only
-# `reap` with SB_HOME reaps it.
+# `reap` with SB_HOME reaps it. A folder for sbd without owner.pid stays.
+
+# Ends every process whose command line matches the pattern.
+end_matching() {
+  # A process that forks during a pass, such as sbd starting tmux, escapes
+  # that pass.
+  pkill -KILL -f "$1"
+  n=0
+  while pkill -KILL -f "$1" && [ $n -lt 20 ]; do
+    n=$((n + 1))
+    sleep 0.1
+  done
+}
 
 reap_home() {
   # Only a path that mkdtemp made from /tmp/sbt.XXXXXX passes. Any other
@@ -25,26 +38,42 @@ reap_home() {
     return 1
     ;;
   esac
-  pattern="/tmp/sbt\\.${1#/tmp/sbt.}(/| |\$)"
-  # A process that forks during a pass, such as sbd starting tmux, escapes
-  # that pass.
-  pkill -KILL -f "$pattern"
-  n=0
-  while pkill -KILL -f "$pattern" && [ $n -lt 20 ]; do
-    n=$((n + 1))
-    sleep 0.1
-  done
+  end_matching "/tmp/sbt\\.${1#/tmp/sbt.}(/| |\$)"
   rm -rf "$1"
 }
 
-# Reaps each home whose test process exited.
+# Reaps a folder that sbdFolder in AppClient.swift made.
+reap_sbd_folder() {
+  case $1 in
+  /tmp/sb-app.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;;
+  /tmp/sb-sbapp.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;;
+  *) return ;;
+  esac
+  # Only a program that runs from the folder matches. A hook's `sb` can outlive
+  # its home and name no home. The prompt of a user's claude can name the folder
+  # in a later argument, and that claude must not end.
+  pattern="^(/private)?${1%.*}\\.${1##*.}/"
+  end_matching "$pattern"
+  # 1 means that nothing matched. Any other failure says nothing about the folder.
+  pgrep -f "$pattern" >/dev/null
+  if [ $? -eq 1 ]; then rm -rf "$1"; fi
+}
+
+# Whether the test process that an owner.pid file names exited.
+orphaned() {
+  # /tmp can hold thousands of folders, so this starts no process for each one.
+  owner=
+  { read -r owner <"$1"; } 2>/dev/null
+  [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null
+}
+
+# The homes go first, because their sbd runs from the folders.
 reap_orphans() {
-  # /tmp can hold thousands of homes without owner.pid, so this starts no
-  # process for each home.
   for file in /tmp/sbt.*/owner.pid; do
-    owner=
-    { read -r owner <"$file"; } 2>/dev/null
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then reap_home "${file%/owner.pid}"; fi
+    if orphaned "$file"; then reap_home "${file%/owner.pid}"; fi
+  done
+  for file in /tmp/sb-app.*/owner.pid /tmp/sb-sbapp.*/owner.pid; do
+    if orphaned "$file"; then reap_sbd_folder "${file%/owner.pid}"; fi
   done
 }
 

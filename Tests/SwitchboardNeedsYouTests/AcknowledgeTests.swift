@@ -677,7 +677,7 @@ private struct OverdueWaitAck {
     var wait = waitOn(.ci, pr: Wait.PullRequest(number: 1))
     wait.recheck = ackAt
     session = withWaits([wait])
-    facts = SwitchboardCoreTests.facts(turn("Done.") + [try ackEvent(ackAt, .needsYou, reason)])
+    facts = SwitchboardTestSupport.facts(turn("Done.") + [try ackEvent(ackAt, .needsYou, reason)])
   }
 }
 

@@ -1155,7 +1155,7 @@ enum PushedPRStage: String, CaseIterable, Sendable, CustomTestStringConvertible 
   }
 
   var session: Session {
-    var s = SwitchboardCoreTests.session()
+    var s = SwitchboardTestSupport.session()
     if self == .ciWait { s.waits = [Wait(id: "wa", kind: .ci, created: 0)] }
     return s
   }

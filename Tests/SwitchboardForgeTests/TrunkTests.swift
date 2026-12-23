@@ -7,7 +7,7 @@ import Testing
 /// Some recordings had the colors stripped. The rest keep trunk's colors and
 /// its CRLF line ends.
 func trunkFixture(_ name: String) throws -> String {
-  let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/trunk")
+  let dir = coreFixtures.appendingPathComponent("trunk")
   return try String(contentsOf: dir.appendingPathComponent("\(name).txt"), encoding: .utf8)
 }
 

@@ -8,8 +8,7 @@ private func config(_ text: String) throws -> Config { try JSONCoding.decode(Con
 /// The PostHog replies under Fixtures/selfdriving. They follow posthog's products/signals/mcp/tools.yaml and the
 /// report serializers in products/signals/backend/serializers.py.
 enum SelfDrivingFixtures {
-  static let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(
-    "Fixtures/selfdriving")
+  static let dir = coreFixtures.appendingPathComponent("selfdriving")
 
   static func text(_ name: String) throws -> String {
     try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
