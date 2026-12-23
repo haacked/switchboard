@@ -21,10 +21,9 @@ public enum ActivityField: Sendable {
 /// and every field it has passes that field's rule, so the log can't hold message text, search queries, paths,
 /// or error messages.
 public enum ActivityKinds {
-  public static let places: Set<String> = [
-    "session", "manager", "chat", "operator", "operator-chat", "inbox", "board", "issues", "loops", "self-driving",
-    "source",
-  ]
+  /// The places that show one session.
+  public static let sessionPlaces: Set<String> = ["session", "manager", "chat", "operator", "operator-chat"]
+  public static let places = sessionPlaces.union(["inbox", "board", "issues", "loops", "self-driving", "source"])
   /// How the user reached a place. `list` is a sidebar, Inbox, or Board selection by mouse or arrow key.
   /// `launch` is a launch hook such as SB_SELECT. `auto` is a place that the app showed on its own, as when the
   /// selected session goes away or the log turns on.
@@ -49,6 +48,9 @@ public enum ActivityKinds {
     ],
     "terminal.ready": ["ms": .number, "wasLive": .bool, "left": .bool, "timedOut": .bool],
     "command": ["name": .oneOf(commands), "via": .oneOf(inputs)],
+    // The Inbox showed the session's item for a second while the app was in front. `terminal` says whether the
+    // Inbox's right pane showed claude's terminal.
+    "inbox.shown": ["terminal": .bool],
     "window": ["width": .number, "height": .number, "fullScreen": .bool],
     "error": ["where": .oneOf(requests.union(["other"])), "code": .oneOf(errorCodes)],
   ]

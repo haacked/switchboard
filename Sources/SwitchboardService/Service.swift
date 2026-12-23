@@ -423,8 +423,15 @@ public final class Service {
   var autoContinueOn = false
   /// Whether `sb activity on` is in force.
   var activityOn = false
-  /// When sbd last deleted activity rows past their retention.
-  var activityPruned: Int64 = 0
+  /// When sbd last ran `countActivity`, or 0 before the first tick.
+  var activityCounted: Int64 = 0
+  /// The open Inbox items, for `inbox_items`. `observeInbox` makes it while the activity log is on.
+  var inboxTracker: InboxTracker?
+  /// Whether an `observeInbox` waits for the state queue.
+  var inboxObserving = false
+  /// When the log turned off, while `stopInbox` has not saved the end of the items that were open then.
+  var inboxOff: Int64?
+  let build = BuildInfo.current
   /// When the last audit ran, or nil before the first tick.
   var audited: Int64?
   /// The session id and check of each finding that the last audit found.
@@ -667,6 +674,15 @@ public final class Service {
     // `sender` takes a snapshot, so it runs before the state queue block.
     let sender = try sender(of: request.op, origin: origin, caller: caller)
     let request = try attributed(request, by: sender)
+    return try notingInboxAct(request, sender: sender, caller: caller) {
+      try perform(request, origin: origin, caller: caller, sender: sender, hookGone: hookGone)
+    }
+  }
+
+  private func perform(
+    _ request: Request, origin: RequestOrigin, caller: Caller, sender: Sender,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     if Self.appWriteOps.contains(request.op) {
       return try .success(
         prepared(request, origin: origin) { try groupRequest(request.op, request.args, fromApp: sender == .app) })
@@ -1176,8 +1192,11 @@ public final class Service {
       return try activityRequest(args)
     case "activity-report":
       return try activityReport(args)
+    case "activity-metrics":
+      return try activityMetrics(args)
     case "activity-clear":
       try store.clearActivity()
+      inboxTracker = nil
       return try activityRequest([:])
     case "headless-usage":
       return try headlessUsage(args)
@@ -3560,7 +3579,8 @@ public final class Service {
       applyMCPChanges(now: now)
       autoContinueSessions(now: now)
       resumeFailedLogins(now: now)
-      pruneActivityIfDue(now: now)
+      countActivityIfDue(now: now)
+      observeInboxSoon()
       compactSnapshots()
       pruneHostEvents(now: now)
       sweepDoneIfDue(now: now)

@@ -4,8 +4,10 @@ import Testing
 
 extension Instance {
   @discardableResult
-  func recordActivity(_ events: [ActivityEvent]) throws -> JSON {
-    try client.call("activity-record", ["events": try JSON(encoding: events)])
+  func recordActivity(_ events: [ActivityEvent], build: String? = nil) throws -> JSON {
+    var args: [String: JSON] = ["events": try JSON(encoding: events)]
+    if let build { args["build"] = .string(build) }
+    return try client.call("activity-record", args)
   }
 
   /// The rows of the activity log, oldest first, read straight from the database.
@@ -65,6 +67,37 @@ extension Instance {
     try sbd.recordActivity([ActivityEvent(t: nowMs(), kind: "nav", session: s.id, data: ["to": "session"])])
 
     #expect(try sbd.activityRows().map(\.session) == [s.id])
+  }
+
+  /// An event for a session that sbd doesn't know, and whether sbd stores it.
+  @Test(
+    arguments: [
+      ("error", "sabcde", ["where": "open", "code": "refused"], true),
+      ("error", "not a session", ["where": "open", "code": "refused"], false),
+      ("nav", "sabcde", ["to": "session"], false), ("inbox.shown", "sabcde", ["terminal": true], false),
+    ] as [(String, String, JSON, Bool)])
+  func onlyAFailureKeepsASessionThatIsGone(_ kind: String, _ session: String, _ data: JSON, _ stored: Bool) throws {
+    let sbd = try Instance()
+    try sbd.sb("activity", "on")
+
+    let result = try sbd.recordActivity([ActivityEvent(t: nowMs(), kind: kind, session: session, data: data)])
+
+    #expect(result["stored"]?.int == (stored ? 1 : 0))
+    #expect(try sbd.activityRows().map(\.session) == (stored ? [session] : []))
+  }
+
+  @Test func failedOpensOfTwoSessionsThatAreGoneCountTwice() throws {
+    let sbd = try Instance()
+    try sbd.sb("activity", "on")
+    let t = nowMs()
+    let failures = ["sabcde", "sabcdf"].enumerated().map { i, id in
+      ActivityEvent(t: t + Int64(i) * 10_000, kind: "error", session: id, data: ["where": "open", "code": "refused"])
+    }
+
+    try sbd.recordActivity(failures)
+
+    let counts = ActivityDaily.count(try sbd.activityRows()) { _ in "day" }
+    #expect(counts.filter { $0.metric == ActivityDaily.failedOpens }.map(\.count).reduce(0, +) == 2)
   }
 
   @Test func aSendThatNamesASenderIsNotTheUsers() throws {
