@@ -21,7 +21,7 @@ struct IssuesView: View {
     if let list = model.issueList {
       if list.sources.isEmpty {
         ContentUnavailableView {
-          Label("Pick the repositories you work in", systemImage: "smallcircle.filled.circle")
+          Label("Pick the repositories you work in", systemImage: MainView.issues.symbol)
         } description: {
           Text("Issues lists open issues from the orgs and repositories you choose.")
         } actions: {
@@ -62,26 +62,17 @@ private struct IssueBanners: View {
   let list: IssueList
 
   var body: some View {
-    if let until = list.pausedUntil {
-      WarningBanner(
-        "GitHub's rate limit is spent. The next try is at \(clock(until)). Showing issues from \(list.polledAt.map(clock) ?? "the last poll")."
-      )
+    if let text = list.rateLimitText {
+      WarningBanner("\(text) Showing issues from \(list.polledAt.map(IssueList.clock) ?? "the last poll").")
     } else if let error = list.error {
       WarningBanner(error) { Button("Retry") { model.pollIssueSources() } }
     }
-    if !list.sourceErrors.isEmpty {
-      WarningBanner(
-        list.sourceErrors.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: " ")
-      ) {
+    if let text = list.sourceErrorText {
+      WarningBanner(text) {
         Button("Edit Sources…") { model.openSettings(.issues) }
       }
     }
   }
-}
-
-/// The time of day of a time in ms, such as 14:00.
-private func clock(_ ms: Int64) -> String {
-  Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .omitted, time: .shortened)
 }
 
 /// Mine, Team, and All, the sort and grouping menu, and the button that opens Settings ▸ Issues.

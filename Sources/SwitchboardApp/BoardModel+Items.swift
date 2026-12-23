@@ -168,8 +168,10 @@ extension WorkItem {
 extension BoardModel {
   // MARK: The sources
 
+  /// The tabs of the sources that the generic view shows. Issues has its own view, `MainView.issues`.
   var sourceTabs: [TabDescriptor] {
-    work.sources.map { TabDescriptor(.source($0.id), title: $0.title, symbol: $0.symbol) }
+    work.sources.filter { $0.id != Issues.sourceId }
+      .map { TabDescriptor(.source($0.id), title: $0.title, symbol: $0.symbol) }
   }
 
   func itemSource(_ id: String) -> SourceDescriptor? { work.sources.first { $0.id == id } }

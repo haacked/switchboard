@@ -1949,10 +1949,18 @@ extension Instance {
 
 /// Commands in a session's panes.
 extension Instance {
+  /// Waits for the session's claude to run, and returns its pid.
+  func waitForClaudePid(_ id: String) throws -> Int {
+    try #require(try waitFor(id, "claude to run") { $0.claudePid != nil }.claudePid)
+  }
+
   /// Types the text into the session's shell pane and presses Enter.
-  func typeInShell(_ t: Terminals, _ text: String) throws {
+  func typeInShell(_ t: Terminals, _ text: String) throws { try typeLine(t, pane: t.shell, text) }
+
+  /// Types the text into the pane and presses Enter.
+  func typeLine(_ t: Terminals, pane: String, _ text: String) throws {
     for keys in [["-l", text], ["Enter"]] {
-      let r = try runCommand(t.tmux, ["-S", t.socket, "send-keys", "-t", "=\(t.shell):"] + keys)
+      let r = try runCommand(t.tmux, ["-S", t.socket, "send-keys", "-t", "=\(pane):"] + keys)
       guard r.status == 0 else { throw TestError(description: "tmux send-keys: \(r.stderr)") }
     }
   }

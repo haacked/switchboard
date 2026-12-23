@@ -391,7 +391,7 @@ extension Service {
   /// only the switchboard MCP server from its next launch. `mcpScoped`
   /// records that switch, so a later change to the full setup stays. A local
   /// session that started before sbd saved launch settings gets the current
-  /// config's, which are the settings in effect at the upgrade.
+  /// config's, which are the settings in effect at the upgrade. An `atTurnEnd` that this sbd can't read goes.
   func upgraded(_ session: Session) throws -> Session {
     var s = session
     if let note = s.waitNote {
@@ -400,6 +400,7 @@ extension Service {
     }
     let now = nowMs()
     s.waits = s.waits?.map { config.recheck.stamped($0, from: now) }
+    if s.atTurnEnd?.value.isEmpty == true { s.atTurnEnd = nil }
     if s.manager == true, s.mcpScoped != true {
       s.mcp = []
       s.mcpScoped = true

@@ -40,7 +40,7 @@ enum MainView: Hashable, CaseIterable {
     switch self {
     case .inbox: "Inbox"
     case .board: "Board"
-    case .issues: "Issues"
+    case .issues: Issues.sourceTitle
     case .loops: "Loops"
     case .selfDriving: "Self-driving"
     case .source(let id): id
@@ -51,7 +51,7 @@ enum MainView: Hashable, CaseIterable {
     switch self {
     case .inbox: "tray"
     case .board: "square.grid.3x3"
-    case .issues: "smallcircle.filled.circle"
+    case .issues: Issues.sourceSymbol
     case .loops: "clock.arrow.circlepath"
     case .selfDriving: "sparkles"
     case .source: "puzzlepiece.extension"

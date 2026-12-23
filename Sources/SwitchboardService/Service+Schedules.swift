@@ -388,6 +388,7 @@ extension Service {
   /// session holds the paste, so the session's claude never works in the folder while the run does.
   func pasteBlocker(_ id: String, _ e: Entry, now: Int64) -> String? {
     if runsInFlight.values.contains(where: { $0.session == id }) { return "a headless or script run is in flight" }
+    if let hold = e.session.messageHold { return hold }
     return Schedule.blocker(facts: e.facts, process: promptProcess(id), messageWaiting: messageWaiting(e, now: now))
   }
 

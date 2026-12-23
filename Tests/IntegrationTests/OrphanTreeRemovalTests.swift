@@ -204,8 +204,12 @@ private struct OwnTmux {
     try sbd.waitFor(other.id, "the first reply") { $0.lastReply == "Done: hello" }
     let job = try startOrphan(s, strays, nohupJob)
 
-    try expectRefused(sbd, s, naming: job, running: [job])
+    let r = try sbd.deleteSession(s.id)
 
+    try #require(r.status != 0, "sbd deleted the worktree")
+    #expect(r.stderr.contains("\(other.id) also runs in"), Comment(rawValue: r.stderr))
+    #expect(try sbd.intact(s))
+    try expectNoSignal(sbd, [job])
     #expect(try sbd.client.sessions().map(\.id).contains(other.id))
   }
 

@@ -143,6 +143,23 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(model.tabs.last?.shortcut == .showView(builtIn + 1))
   }
 
+  /// Issues has its own tab. The source that sbd lists after it gets the next number key.
+  @Test func issuesGetsNoSecondTabAndAnotherBuiltInSourceGetsOne() {
+    let model = offlineModel()
+    let builtIn = model.tabs
+    var issues = source(Issues.sourceId, title: Issues.sourceTitle)
+    issues.kind = .builtIn
+    var linear = source("linear", title: "Linear")
+    linear.kind = .builtIn
+
+    model.apply(itemSources: [issues])
+    #expect(model.tabs == builtIn)
+
+    model.apply(itemSources: [issues, linear])
+    #expect(model.tabs.map(\.view) == builtIn.map(\.view) + [.source("linear")])
+    #expect(model.tabs.last?.shortcut == .showView(builtIn.count + 1))
+  }
+
   @Test func aSourceWithNoTitleOrAnUnknownSymbolStillGetsADrawableTab() {
     let model = offlineModel()
     model.apply(itemSources: [source(title: "", symbol: "no.such.symbol")])
