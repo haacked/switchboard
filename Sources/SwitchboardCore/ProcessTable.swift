@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// A process from a process table.
@@ -40,46 +39,16 @@ public struct ProcessTable: Sendable {
     for row in nativeRows { append(row) }
   }
 
-  /// Every process on this Mac, from one `sysctl` call. It runs no program. A failed read gives an empty table.
-  public static func readLocal() -> ProcessTable {
-    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
-    let stride = MemoryLayout<kinfo_proc>.stride
-    // Processes can start between the size call and the read, so the read gets more room and retries on ENOMEM.
-    for _ in 0..<3 {
-      var size = 0
-      guard sysctl(&mib, 3, nil, &size, nil, 0) == 0 else { return ProcessTable() }
-      let capacity = (size + size / 10) / stride + 1
-      var status: Int32 = 0
-      var error: Int32 = 0
-      let procs = [kinfo_proc](unsafeUninitializedCapacity: capacity) { buffer, count in
-        size = capacity * stride
-        status = sysctl(&mib, 3, buffer.baseAddress, &size, nil, 0)
-        error = errno
-        count = status == 0 ? size / stride : 0
-      }
-      if status == 0 { return ProcessTable(listing: procs) }
-      guard error == ENOMEM else { return ProcessTable() }
-    }
-    return ProcessTable()
-  }
-
-  /// The rows sorted as `ps` sorts them: by terminal device, then pid. A process without a terminal has device -1,
-  /// so it comes first. `ps` never lists pid 0, the kernel.
-  private init(listing procs: [kinfo_proc]) {
-    let listed = procs.lazy.filter { $0.kp_proc.p_pid != 0 }.map(Self.row)
-    self.init(nativeRows: listed.sorted { ($0.tty ?? 0, $0.pid) < ($1.tty ?? 0, $1.pid) })
-  }
-
   /// The process and each of its parents up to launchd, nearest first, with one `sysctl` call per process. It reads
   /// every command at once, so the table keeps them after the processes exit.
   public static func ancestors(of pid: Int) -> ProcessTable {
     var rows: [ProcessRow] = []
     var next = pid
     while Processes.isValidPid(next), !rows.contains(where: { $0.pid == next }),
-      let kp = Processes.info(of: pid_t(next))
+      let entry = Processes.entry(of: pid_t(next))
     {
-      rows.append(row(kp))
-      next = Int(kp.kp_eproc.e_ppid)
+      rows.append(entry.row)
+      next = entry.row.ppid
     }
     var table = ProcessTable(nativeRows: rows)
     table.commands = Dictionary(uniqueKeysWithValues: rows.map { ($0.pid, table.command(of: $0.pid) ?? "") })
@@ -91,12 +60,6 @@ public struct ProcessTable: Sendable {
   public func insertAncestry(of pid: Int, into found: inout Set<Int>) {
     var next = pid
     while Processes.isValidPid(next), found.insert(next).inserted, let row = row(next) { next = row.ppid }
-  }
-
-  private static func row(_ kp: kinfo_proc) -> ProcessRow {
-    ProcessRow(
-      pid: Int(kp.kp_proc.p_pid), ppid: Int(kp.kp_eproc.e_ppid), pgid: Int(kp.kp_eproc.e_pgid),
-      startTime: startTime(kp), isZombie: Int32(kp.kp_proc.p_stat) == SZOMB, tty: kp.kp_eproc.e_tdev)
   }
 
   /// The rows of `ps` output whose columns are pid, ppid, pgid, and the command. A line without three numbers
@@ -140,11 +103,10 @@ public struct ProcessTable: Sendable {
     if row.isZombie { return "<defunct>" }
     let argv = Self.argv(of: id)
     let path = argv.isEmpty ? Self.programPath(of: id) : nil
-    guard let now = Processes.info(of: id), Self.startTime(now) == row.startTime else { return nil }
-    if Int32(now.kp_proc.p_stat) == SZOMB { return "<defunct>" }
+    guard let now = Processes.entry(of: id), now.row.startTime == row.startTime else { return nil }
+    if now.row.isZombie { return "<defunct>" }
     if !argv.isEmpty { return argv.joined(separator: " ") }
-    var name = now.kp_proc.p_comm
-    return path ?? "(\(Processes.pathString(&name)))"
+    return path ?? "(\(now.name))"
   }
 
   /// Every pid in `roots` and every process below them.
@@ -156,15 +118,6 @@ public struct ProcessTable: Sendable {
     }
     return found
   }
-
-  static func startTime(_ kp: kinfo_proc) -> Int64 {
-    let start = kp.kp_proc.p_un.__p_starttime
-    return Int64(start.tv_sec) * 1_000_000 + Int64(start.tv_usec)
-  }
-
-  /// The process's argv as it reads now, which a process can overwrite to rename itself. It is empty when the kernel
-  /// refuses the read, as it does for another user's process.
-  public static func argv(of pid: pid_t) -> [String] { argv(fromProcArgs: procArgs(of: pid)) }
 
   /// What a process's `KERN_PROCARGS2` buffer shows of its environment.
   public enum Environment: Equatable, Sendable {
@@ -188,18 +141,6 @@ public struct ProcessTable: Sendable {
     public var sessionIds: [String] {
       let prefix = "SB_SESSION_ID="
       return variables.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
-    }
-  }
-
-  public static func environment(of pid: pid_t) -> Environment { environment(fromProcArgs: procArgs(of: pid)) }
-
-  /// The process's `KERN_PROCARGS2` buffer, or an empty one when the kernel refuses the read.
-  private static func procArgs(of pid: pid_t) -> [UInt8] {
-    var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-    var size = 0
-    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return [] }
-    return [UInt8](unsafeUninitializedCapacity: size) { buffer, count in
-      count = sysctl(&mib, 3, buffer.baseAddress, &size, nil, 0) == 0 ? size : 0
     }
   }
 
@@ -235,11 +176,5 @@ public struct ProcessTable: Sendable {
       rest = rest[(end + 1)...]
     }
     return (args, args.count == argc ? rest : nil)
-  }
-
-  /// The path of the process's program, or nil when the kernel can't read it.
-  public static func programPath(of pid: pid_t) -> String? {
-    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-    return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
   }
 }

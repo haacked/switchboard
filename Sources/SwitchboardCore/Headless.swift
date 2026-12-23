@@ -59,7 +59,7 @@ public enum Headless {
     p.standardError = FileHandle.nullDevice
     // A process that ends before it reads all of its input makes the write fail with EPIPE.
     // Without this flag, that write raises SIGPIPE, which ends a process that doesn't ignore it.
-    _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    SIGPIPEGuard.set(onPipe: stdin.fileHandleForWriting.fileDescriptor)
     do { try p.run() } catch { throw NotStarted(reason: "\(error)") }
     let ending = OSAllocatedUnfairLock<RunEnd?>(initialState: nil)
     let deadline = DispatchTime.now() + timeout
@@ -88,7 +88,7 @@ public enum Headless {
       }
       try? stdout.fileHandleForReading.close()
       // A process can ignore SIGTERM. A refused claude must not reach its first model turn.
-      let kill = DispatchWorkItem { if p.isRunning { Darwin.kill(p.processIdentifier, SIGKILL) } }
+      let kill = DispatchWorkItem { if p.isRunning { Foundation.kill(p.processIdentifier, SIGKILL) } }
       DispatchQueue(label: "Headless.kill").asyncAfter(deadline: .now() + 1, execute: kill)
       escalation = kill
     }
