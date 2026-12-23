@@ -67,7 +67,7 @@ func reaped(_ home: String) -> Bool {
     // The watcher polls its owner only after its first sweep. The reap below
     // then comes from its sweep after the owner exits.
     try sbd.waitFor("the watcher's first sweep") {
-      try runCommand("/usr/bin/pgrep", ["-P", String(watcher), "-f", "^sleep 1$"]).status == 0
+      try runCommand("/usr/bin/pgrep", ["-P", String(watcher), "-f", "^sleep "]).status == 0
     }
     #expect(!processes(of: sbd.home.path).isEmpty)
     #expect(FileManager.default.fileExists(atPath: sbd.home.path))
