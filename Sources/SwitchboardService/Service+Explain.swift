@@ -61,14 +61,18 @@ extension Service {
   /// The git worktree that holds the session's folder, or nil when there is none that the turn may read. A removed
   /// folder has none.
   private func explainWorktree(_ session: Session) -> String? {
-    guard mac.machine.isFolder(session.cwd) else { return nil }
+    // The repository's core.worktree can name any folder. The `.git` entry shows that git's answer is a checkout.
+    guard mac.machine.isFolder(session.cwd),
+      let toplevel = try? gitOutput(session.cwd, ["rev-parse", "--show-toplevel"], at: mac),
+      mac.machine.exists("\(toplevel)/.git")
+    else { return nil }
     return Explain.worktree(
-      toplevel: try? gitOutput(session.cwd, ["rev-parse", "--show-toplevel"], at: mac),
-      home: realFolder(mac.userHome()), state: realFolder(home.path))
+      toplevel: toplevel, cwd: realFolder(session.cwd), home: realFolder(mac.userHome()),
+      state: realFolder(home.path))
   }
 
-  /// The PR's description from GitHub. When GitHub can't be read, and for a GitLab merge request, it is the summary of
-  /// the description that the poller holds, or nil without one. It can wait on GitHub.
+  /// The PR's description from GitHub. When GitHub can't be read, it is the summary of the description that the poller
+  /// holds, or nil without one. The poller holds none for a GitLab merge request. It can wait on GitHub.
   private func pullRequestDescription(_ pr: PullRequest) -> String? {
     let body = GitLab.isMR(pr.id) ? nil : github?.readDescription(pr)
     return body ?? pr.mergeDetails?.description

@@ -143,7 +143,7 @@ struct SwitchboardApp: App {
           .disabled(acknowledgeTarget?.canAcknowledge != true)
           Button("Explain Last Reply…") { model.track(.explainReply) { model.openExplain() } }
             .shortcut(.explainReply)
-            .disabled(model.presentingSheet || model.selected == nil || model.selected?.runsClaude == false)
+            .disabled(model.presentingSheet || model.explainTarget == nil)
           CopyLinkMenuItem(session: model.selected)
         }
         .disabled(model.showsMultiSelection)

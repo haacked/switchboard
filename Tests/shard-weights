@@ -183,6 +183,7 @@
 2 IntegrationTests.ShardPlanTests
 0 IntegrationTests.BinDir
 0 IntegrationTests.ClaudeTests
+0 IntegrationTests.ExplainConfinementClaudeTests
 0 IntegrationTests.HookTests
 0 IntegrationTests.MeasureTests
 0 IntegrationTests.PlanUpdateClaudeTests

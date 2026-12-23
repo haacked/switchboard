@@ -525,7 +525,8 @@ public struct ClaudeTranscript: Conversation {
     else { return [] }
     return line.blocks.map { block in
       switch block {
-      case .text(let text): .message(role, text)
+      case .text(let text):
+        role == .user && !line.isMainConversation ? .addedByClaudeCode(text) : .message(role, text)
       case .toolUse(_, let name, let input): .toolCall(name, input: input.text)
       case .toolResult(let text): .toolResult(text)
       }

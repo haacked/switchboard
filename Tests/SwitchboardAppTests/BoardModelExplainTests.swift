@@ -63,8 +63,8 @@ private func workSession(_ id: String) -> SessionSummary {
   return s
 }
 
-/// The Explain panel: it opens for the selected session, takes the clipboard's text as the passage only when the
-/// session's last reply holds it, and discards the answer when it closes.
+/// The Explain panel: it opens for the selected session or the current Inbox item, takes the clipboard's text as the
+/// passage only when the session's last reply holds it, and discards the answer when it closes.
 @MainActor
 @Suite struct BoardModelExplainTests {
   /// A model with s1 selected and the panel closed. The clipboard is always a stub, so no test reads the user's own.
@@ -97,13 +97,53 @@ private func workSession(_ id: String) -> SessionSummary {
     #expect(model.explain?.ask == AskState())
   }
 
-  @Test func openWithNoSelectedSessionOpensNothing() {
+  @Test func openWithNoSelectedSessionAndAnEmptyInboxOpensNothing() {
     let model = closedModel()
     model.selection = nil
 
     model.openExplain()
 
     #expect(model.explain == nil)
+  }
+
+  @Test func openInTheInboxOpensForTheCurrentItem() throws {
+    let model = appliedModel([needsItem("a"), needsItem("b")])
+    model.clipboardText = { nil }
+    model.inboxFocus = "b"
+    try #require(model.selection == nil && model.visibleView == .inbox)
+
+    model.openExplain()
+
+    #expect(model.explain?.session == "b")
+  }
+
+  @Test func openForASessionWithoutAClaudeOpensNothing() {
+    var session = workSession("s1")
+    session.cwd = ""
+    let model = appliedModel([session])
+    model.clipboardText = { nil }
+    model.selection = "s1"
+
+    model.openExplain()
+
+    #expect(model.explainTarget == nil)
+    #expect(model.explain == nil)
+  }
+
+  @Test func theReasonForARemoteSessionsRefusalShowsInThePanel() async {
+    var session = workSession("s1")
+    session.host = "mini"
+    let stub = ExplainStub(answer: { _ in throw Refusal(description: "s1 runs on mini") })
+    let model = appliedModel([session])
+    model.explainCall = stub.call
+    model.clipboardText = { nil }
+    model.selection = "s1"
+
+    model.openExplain()
+    model.submitExplain("")
+    await settle { model.explain?.ask.phase == .failed("s1 runs on mini") }
+
+    #expect(model.explain?.ask.phase == .failed("s1 runs on mini"))
   }
 
   @Test func onlyTheOpenPanelCountsAsASheet() throws {
@@ -164,6 +204,22 @@ private func workSession(_ id: String) -> SessionSummary {
     #expect(!stub.requests.contains { JSON.object($0).text.contains(unrelated) })
   }
 
+  @Test func aSubmitBeforeTheReplyArrivesWaitsAndSendsThePassage() async {
+    let stub = ExplainStub()
+    let replies = ReplyStub(holds: true)
+    defer { replies.release() }
+    let model = openModel(stub, clipboard: "gate holds the rollout", replies: replies)
+    await settle { replies.sessions.count == 1 }
+
+    model.submitExplain("what is the gate?")
+    await pause()
+    #expect(stub.requests.isEmpty)
+    replies.release()
+    await settle { stub.requests.count == 1 }
+
+    #expect(stub.requests.map { $0["passage"]?.string } == ["gate holds the rollout"])
+  }
+
   @Test(arguments: [nil, "", " \n\t"])
   func aClipboardWithoutTextAsksForNoReply(_ clipboard: String?) async {
     let replies = ReplyStub()
@@ -200,6 +256,24 @@ private func workSession(_ id: String) -> SessionSummary {
 
     #expect(stub.requests.count == 1)
     #expect(stub.requests.allSatisfy { $0["passage"]?.string == nil })
+  }
+
+  @Test func droppingThePassageDuringAnAskAsksAgainWithoutIt() async throws {
+    let stub = ExplainStub(holds: { $0 == 1 })
+    defer { stub.releaseAll() }
+    let model = openModel(stub, clipboard: "gate holds the rollout")
+    await settle { model.explain?.passage != nil }
+    model.submitExplain("what is the gate?")
+    await settle { stub.requests.count == 1 }
+    let first = try #require(stub.tokens.first)
+
+    model.dropExplainPassage()
+    #expect(first.isCancelled)
+    stub.releaseOne()
+    await settle { stub.requests.count == 2 }
+
+    #expect(stub.requests.map { $0["passage"]?.string } == ["gate holds the rollout", nil])
+    #expect(stub.requests.map { $0["question"]?.string } == ["what is the gate?", "what is the gate?"])
   }
 
   @Test func aReplyThatArrivesAfterCloseLeavesTheNextPanelWithoutAPassage() async {

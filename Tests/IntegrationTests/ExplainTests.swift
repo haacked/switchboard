@@ -76,12 +76,13 @@ private let stubAnswer = ExplainAnswer(
   @Test func explainJoinsTheWordsAndPrintsTheAnswerText() throws {
     let sbd = try instance()
     let s = try sbd.idleSession()
-    try #"{"answered":false,"answer":" Nothing defines it.\n","basis":[]}"#.write(
+    try #"{"answered":false,"answer":" Nothing\u001b[2K defines it.\n","basis":[]}"#.write(
       toFile: "\(sbd.home.path)/explain-answer.json", atomically: true, encoding: .utf8)
 
     let out = try sbd.sb("explain", s.id, "what", "is", "zephyr?")
 
-    #expect(out.contains("Nothing defines it."))
+    #expect(out.contains("Nothing\\u{1b}[2K defines it."))
+    #expect(!out.contains("\u{1B}"))
     #expect(sbd.explainInput().contains("what is zephyr?"))
   }
 
@@ -160,6 +161,24 @@ private let stubAnswer = ExplainAnswer(
     #expect(sbd.explainArguments() == Explain.arguments(model: "sonnet", worktree: nil))
   }
 
+  /// The repository's own config can name any folder as its worktree. "nest" holds the repository, and "outside" does
+  /// not.
+  @Test(arguments: ["nest", "outside"])
+  func aConfiguredWorktreeThatIsNoCheckoutIsNotAdded(_ name: String) throws {
+    let sbd = try instance()
+    let repo = try sbd.makeRepo("nest/repo")
+    let s = try sbd.idleSession(in: repo)
+    let folder = "\(sbd.home.path)/\(name)"
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try sbd.git(repo, "config", "core.worktree", folder)
+    try #require(
+      try physical(sbd.git(repo, "rev-parse", "--show-toplevel").trimmingCharacters(in: .newlines)) == physical(folder))
+
+    try sbd.explain(s.id)
+
+    #expect(sbd.explainArguments() == Explain.arguments(model: "sonnet", worktree: nil))
+  }
+
   @Test func aSessionWhoseFolderIsGoneStillWorks() throws {
     let sbd = try instance()
     let repo = try sbd.makeRepo()
@@ -230,12 +249,14 @@ private let stubAnswer = ExplainAnswer(
     #expect(input.contains("Run the zephyr drill."))
   }
 
-  @Test func aDescriptionThatGitHubRefusesDoesNotStopTheRun() throws {
+  /// The poller's summary stands in for the description of the ready PR. It holds none for the draft.
+  @Test(arguments: [false, true])
+  func aDescriptionThatGitHubRefusesDoesNotStopTheRun(_ draft: Bool) throws {
     let github = try FakeGitHub()
     github.change(MergeTests.number) {
       $0["title"] = "Add the zephyr step"
       $0["body"] = "The step waits for the canary."
-      $0["isDraft"] = true
+      $0["isDraft"] = .bool(draft)
     }
     github.fail(MergeTests.number, in: .description)
     let sbd = try Instance.withMergeStub(github, config: ["triage": ["systemPrompt": "", "enabled": false]])
@@ -246,7 +267,7 @@ private let stubAnswer = ExplainAnswer(
     #expect(answer["answer"]?.string == stubAnswer.answer)
     let pr = try #require(sbd.explainInput().components(separatedBy: "<explain-pr>").last)
     #expect(pr.contains("Add the zephyr step"))
-    #expect(pr.localizedCaseInsensitiveContains("read"), "\(pr)")
+    #expect(pr.contains(draft ? "couldn't read the description" : "The step waits for the canary."), "\(pr)")
   }
 
   // MARK: What the run leaves behind
@@ -362,6 +383,19 @@ private let stubAnswer = ExplainAnswer(
     try sbd.waitFor(s.id, "the first reply on the box", timeout: 30) { $0.lastReply == "Done: hello" }
 
     expectRefusal(sbd, s.id, naming: "mini")
+  }
+
+  /// The active account A is signed in, so only the session's own account can refuse the run.
+  @Test func aSessionWhoseAccountIsSignedOutIsRefused() throws {
+    let fake = try FakeUsage()
+    let sbd = try Instance.withUsage(fake, accounts: ["A", "B"])
+    try sbd.signIn("A", token: "token-a")
+    let s = try decode(sbd.sb("new", "--json", "--account", "B", "--prompt", "hello", sbd.work))
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    try #require(try sbd.usage(of: "A").error == nil)
+    try #require(try sbd.usage(of: "B").signedOut == true)
+
+    expectRefusal(sbd, s.id, naming: "/login")
   }
 
   @Test func sbExplainWithNoSessionExitsNonZero() throws {

@@ -14,10 +14,15 @@ struct ExplainState: Equatable {
 }
 
 extension BoardModel {
-  /// Opens the panel for the selected session. The clipboard's text reaches the panel and sbd only when the session's
+  /// The session that Explain Last Reply asks about: the selected session, else the current Inbox item or Board card.
+  /// It is nil for a session without a claude. A session on a remote host stays a target, so the panel can show why sbd
+  /// refuses it.
+  var explainTarget: SessionSummary? { terminalTarget.flatMap { $0.runsClaude ? $0 : nil } }
+
+  /// Opens the panel for `explainTarget`. The clipboard's text reaches the panel and sbd only when the session's
   /// last reply holds it.
   func openExplain() {
-    guard explain == nil, let session = selection else { return }
+    guard explain == nil, let session = explainTarget?.id else { return }
     let copied = clipboardText().flatMap { $0.isBlank ? nil : $0 }
     let opened = ExplainState(session: session, findingPassage: copied != nil)
     explain = opened
@@ -35,7 +40,11 @@ extension BoardModel {
     }
   }
 
-  func dropExplainPassage() { explain?.passage = nil }
+  /// Drops the passage. A running ask is about the passage, so it starts again without it.
+  func dropExplainPassage() {
+    explain?.passage = nil
+    if let ask = explain?.ask, ask.phase == .asking, let asked = ask.asked { submitExplain(asked) }
+  }
 
   /// Asks about the reply, or for a plain explanation of it when the question is empty. It cancels an ask that is
   /// still running first. While the panel looks for the passage, the question waits for it.

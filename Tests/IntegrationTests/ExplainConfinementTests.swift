@@ -3,13 +3,9 @@ import SwitchboardCore
 import Testing
 
 /// Whether the real claude refuses the reads that `Explain.arguments` must rule out. One run costs the account a
-/// Haiku turn, so it runs only with SB_LIVE_CLAUDE=1. The checks read the tool results, never the model's wording.
-@Suite(
-  .enabled(
-    if: ProcessInfo.processInfo.environment["SB_LIVE_CLAUDE"] == "1" && ClaudeTier.claude != nil,
-    "SB_LIVE_CLAUDE=1 bin/test --filter ExplainConfinementTests runs it"),
-  .blocking(timeLimit: .seconds(360)))
-struct ExplainConfinementTests {
+/// Haiku turn, so it runs only with `bin/test --claude`. The checks read the tool results, never the model's wording.
+@Suite(.enabled(if: ClaudeTier.enabled, "bin/test --claude runs it"), .blocking(timeLimit: .seconds(360)))
+struct ExplainConfinementClaudeTests {
   /// One tool call that the prompt asks for.
   private struct Call {
     enum Expected {

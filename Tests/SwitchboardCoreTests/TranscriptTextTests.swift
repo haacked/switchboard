@@ -62,10 +62,10 @@ private func count(_ scalar: Unicode.Scalar, in text: String) -> Int { text.unic
       message("user", [result("gate.md")]),
     ])
 
-    #expect(headings(text) == ["[assistant text]", "[assistant tool]", "[user result]"])
+    #expect(headings(text) == ["[assistant text]", "[tool call]", "[tool result]"])
     #expect(text.contains("Bash"))
     #expect(text.contains("ls docs"))
-    #expect(text.contains("[user result]\ngate.md"))
+    #expect(text.contains("[tool result]\ngate.md"))
   }
 
   @Test func aResultCanBeAListOfTextBlocks() throws {
@@ -73,10 +73,19 @@ private func count(_ scalar: Unicode.Scalar, in text: String) -> Int { text.unic
 
     let text = try copy([message("user", [result([textBlock("first part"), image, textBlock("second part")])])])
 
-    #expect(headings(text) == ["[user result]"])
+    #expect(headings(text) == ["[tool result]"])
     #expect(text.contains("first part"))
     #expect(text.contains("second part"))
     #expect(!text.contains("AAAA"))
+  }
+
+  @Test(arguments: ["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"])
+  func userTextThatClaudeCodeAddedGetsItsOwnHeading(_ mark: String) throws {
+    let text = try copy([message("user", "summary so far", [mark: true]), message("user", "typed")])
+
+    #expect(
+      text.trimmingCharacters(in: .newlines)
+        == "[added by Claude Code]\nsummary so far\n\n[user text]\ntyped")
   }
 
   @Test func sidechainsAndLinesThatAreNotJSONAreSkipped() throws {
@@ -118,10 +127,10 @@ private func count(_ scalar: Unicode.Scalar, in text: String) -> Int { text.unic
         codex("event_msg", ["type": "task_complete", "last_agent_message": "Fixed it"]),
       ], as: CodexRollout.self)
 
-    #expect(headings(text) == ["[user text]", "[assistant tool]", "[user result]", "[assistant text]"])
+    #expect(headings(text) == ["[user text]", "[tool call]", "[tool result]", "[assistant text]"])
     #expect(text.contains("[user text]\nfix the gate"))
     #expect(text.contains("ls docs"))
-    #expect(text.contains("[user result]\ngate.md"))
+    #expect(text.contains("[tool result]\ngate.md"))
     #expect(text.contains("[assistant text]\nFixed it"))
   }
 
@@ -168,6 +177,18 @@ private func count(_ scalar: Unicode.Scalar, in text: String) -> Int { text.unic
     #expect(count("€", in: text) == entries * 30_000)
     #expect(count("\u{FFFD}", in: text) == 0)
     #expect(headings(text).count == entries + 1)
+  }
+
+  /// A read takes 4 MB, so at least one read of the long line holds no newline.
+  @Test func aLineLongerThanOneReadArrivesWhole() throws {
+    let length = 9 << 20
+
+    let text = try copy([
+      message("assistant", [textBlock(String(repeating: "q", count: length))]), message("user", "after"),
+    ])
+
+    #expect(count("q", in: text) == length)
+    #expect(headings(text) == ["[assistant text]", "[user text]"])
   }
 
   // MARK: The file

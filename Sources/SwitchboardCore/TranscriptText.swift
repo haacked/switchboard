@@ -12,12 +12,15 @@ public enum TranscriptText {
       Entry(heading: "\(role.rawValue) text", text: text)
     }
 
+    /// Text of a user line that Claude Code wrote, such as the summary of a compacted conversation.
+    static func addedByClaudeCode(_ text: String) -> Entry { Entry(heading: "added by Claude Code", text: text) }
+
     static func toolCall(_ name: String, input: String) -> Entry {
-      Entry(heading: "assistant tool", text: "\(name) \(truncated(input, max: maxInput))")
+      Entry(heading: "tool call", text: "\(name) \(truncated(input, max: maxInput))")
     }
 
     static func toolResult(_ text: String) -> Entry {
-      Entry(heading: "user result", text: truncated(text, max: maxResult))
+      Entry(heading: "tool result", text: truncated(text, max: maxResult))
     }
   }
 

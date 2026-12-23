@@ -269,6 +269,8 @@ extension ExplainTests {
     @Test(arguments: [
       "", "  \n", "sb", "- s b -", "**`…`**", "The gate checks sbd twice", "gate checks first",
       "The rollout holds at ten percent. Then it stops.", "correct horse battery staple",
+      "then the [merge queue](https://files.example.com/x?sig=SECRET) picks it up",
+      "[gate](https://files.example.com/x?sig=SECRET)",
     ])
     func anyOtherTextIsNoPassage(_ clipboard: String) {
       #expect(Explain.passage(in: clipboard, of: Self.reply) == nil)
@@ -290,12 +292,28 @@ extension ExplainTests {
 extension ExplainTests {
   /// The run can read everything in the folder, so it must not get one that holds the user's home or sbd's state.
   @Suite struct Worktree {
+    /// A folder inside `toplevel`, so the session's folder refuses nothing.
+    private static func cwd(in toplevel: String?) -> String { "\(toplevel ?? "")/Sources" }
+
+    @Test(arguments: ["/Users/me/.ssh", "/Users/me/dev/widgets-two", "/Users/me/dev/widgets/Sources/app"])
+    func aFolderThatDoesNotHoldTheSessionsFolderIsRefused(_ toplevel: String) {
+      let cwd = "/Users/me/dev/widgets/Sources"
+      #expect(Explain.worktree(toplevel: toplevel, cwd: cwd, home: "/Users/me", state: "/Volumes/data/sb") == nil)
+    }
+
+    @Test(arguments: ["/Users/me/dev/widgets", "/Users/me/dev/widgets/Sources", "/users/me/dev/Widgets/sources"])
+    func theSessionsFolderCanBeTheWorktreeOrAFolderInIt(_ cwd: String) {
+      let toplevel = "/Users/me/dev/widgets"
+      #expect(Explain.worktree(toplevel: toplevel, cwd: cwd, home: "/Users/me", state: "/Volumes/data/sb") == toplevel)
+    }
+
     @Test(arguments: [
       nil, "/", "/Users", "/Users/", "/users", "/Users/me", "/Users/me/", "/USERS/ME", "/Volumes", "/Volumes/data",
       "/Volumes/data/sb", "/volumes/DATA/sb",
     ])
     func aFolderThatHoldsTheHomeOrTheStateIsRefused(_ toplevel: String?) {
-      #expect(Explain.worktree(toplevel: toplevel, home: "/Users/me", state: "/Volumes/data/sb") == nil)
+      let cwd = Self.cwd(in: toplevel)
+      #expect(Explain.worktree(toplevel: toplevel, cwd: cwd, home: "/Users/me", state: "/Volumes/data/sb") == nil)
     }
 
     @Test(arguments: [
@@ -303,7 +321,8 @@ extension ExplainTests {
       "/Volumes/data/sb/worktrees/widgets",
     ])
     func anyOtherFolderIsTheWorktree(_ toplevel: String) {
-      #expect(Explain.worktree(toplevel: toplevel, home: "/Users/me", state: "/Volumes/data/sb") == toplevel)
+      let cwd = Self.cwd(in: toplevel)
+      #expect(Explain.worktree(toplevel: toplevel, cwd: cwd, home: "/Users/me", state: "/Volumes/data/sb") == toplevel)
     }
   }
 }
