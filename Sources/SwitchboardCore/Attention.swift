@@ -166,6 +166,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The branch that the session's folder has checked out, as the poller last
   /// read it. Nil until the folder's branch differs from `Session.branch`.
   public var branch: String?
+  /// What the folder had checked out when sbd last read it. nil for a session whose worktree sbd doesn't recreate, and
+  /// until the first read. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var worktreeHead: Box<WorktreeHead>?
   /// The uncommitted files in the folder, which the poller counts once the
   /// PR has merged or closed.
   public var dirty: Int?
@@ -608,6 +611,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "branch":
       branch = d["branch"]?.string
+    case WorktreeHead.event:
+      worktreeHead = (try? JSONCoding.convert(d, to: WorktreeHead.self)).map(Box.init)
     case "remote-branch":
       remoteBranch = d["divergence"].flatMap { try? JSONCoding.convert($0, to: BranchDivergence.self) }.map(Box.init)
     case "worktree":
