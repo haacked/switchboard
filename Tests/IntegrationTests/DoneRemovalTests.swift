@@ -409,6 +409,40 @@ private func heldAndCleanDone() throws -> (Instance, SessionSummary, SessionSumm
     #expect(try sbd.intact(other))
   }
 
+  /// No folder is left that the other session could lose, so neither session blocks the other.
+  @Test func removesBothSessionsOfAWorktreeWhoseFolderIsGone() throws {
+    let sbd = try Instance()
+    let repo = try sbd.repoWithOrigin()
+    let first = try sbd.worktreeSession(repo, branch: "haacked/shared")
+    let second = try sbd.worktreeSession(repo, branch: "haacked/shared")
+    #expect(second.cwd == first.cwd)
+    for s in [first, second] { try sbd.markSessionDone(s.id) }
+    try FileManager.default.removeItem(atPath: first.cwd)
+
+    let result = try parse(try sbd.rmDone("--worktree", "--yes", "--json"))
+
+    #expect(Set(removed(result)) == [first.id, second.id], Comment(rawValue: result.text))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try !sbd.git(repo, "worktree", "list", "--porcelain").contains(first.cwd))
+  }
+
+  /// The job checked the folder while it was gone, so nothing checked the one that came back.
+  @Test func keepsAFolderThatCameBackDuringItsRemoval() throws {
+    let sbd = try Instance()
+    let s = try sbd.worktreeSession(try sbd.repoWithOrigin())
+    try FileManager.default.moveItem(atPath: s.cwd, toPath: "\(s.cwd)-aside")
+    sbd.hold("hold-removal-delete")
+    _ = try sbd.queueRemoval([s.id], scope: "work")
+    try sbd.waitFor(s.id, "the job to stop claude", timeout: 60) { !$0.live }
+
+    try FileManager.default.moveItem(atPath: "\(s.cwd)-aside", toPath: s.cwd)
+    try sbd.release("hold-removal-delete")
+
+    let failed = try sbd.waitForRemoval(s.id, "failed")
+    #expect(failed["error"]?.string?.contains("came back during the removal") == true, Comment(rawValue: failed.text))
+    #expect(try sbd.intact(s))
+  }
+
   @Test func skipsAMergedBranchWithACommitAfterTheMerge() throws {
     let s = try MergedPRRepo()
     let merged = try s.finished(.breaker, state: "MERGED")

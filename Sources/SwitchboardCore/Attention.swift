@@ -40,6 +40,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The number of prompts that the user sent. A subagent's result also
   /// arrives as a prompt. This count leaves it out.
   public var prompts = 0
+  /// The number of messages from other Claude sessions that started a turn. `prompts` leaves them out.
+  public var peerPrompts = 0
+  /// The prompts that the user or another session sent.
+  public var outsidePrompts: Int { prompts + peerPrompts }
   public var lastReply: String?
   /// Whether a prompt arrived after `lastReply` was written. A turn can end
   /// without a Stop. The reply then belongs to a turn that the user already
@@ -471,6 +475,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "UserPromptSubmit" where !fromSubagent:
       promptOnItsWaySince = nil
       if userPrompt { prompts += 1 }
+      if Attention.isPeerMessage(d["prompt"]?.string ?? "") { peerPrompts += 1 }
       turnsSinceReset += 1
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
@@ -1172,9 +1177,10 @@ public enum Attention {
   /// user's. On 2.1.310 a peer message had no block, so it counts as the
   /// user's.
   static func isPeerMessage(_ prompt: String) -> Bool {
+    guard prompt.hasPrefix("<cross-session-message from=\"") else { return false }
     let close = "</cross-session-message>"
     let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    return prompt.hasPrefix("<cross-session-message from=\"") && trimmed.hasSuffix(close)
+    return trimmed.hasSuffix(close)
       && trimmed.components(separatedBy: close).count == 2
   }
 

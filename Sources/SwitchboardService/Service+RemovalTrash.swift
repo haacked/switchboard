@@ -100,22 +100,29 @@ extension Service {
   /// Records `trash` in the session's removal, then renames `cwd` to it, so a
   /// restart after the rename finds the folder. Returns false, with the
   /// folder at `cwd`, when the rename finds the trash on another volume. Any
-  /// other failure throws, with the folder at `cwd`. A failed rename clears
-  /// `trash`, so that Keep and the purge don't take what is at that path for
-  /// the worktree's folder.
+  /// other failure throws, with the folder at `cwd`, and so does a removal that `requireStillRemovable` refuses. A
+  /// failed rename clears `trash`, so that Keep and the purge don't take what is at that path for the worktree's
+  /// folder.
   private func moveToTrash(_ session: Session, _ trash: String) throws -> Bool {
     guard linkStatus(trash) == nil else {
       throw APIError("sbd couldn't move \(session.cwd) to the trash, because \(trash) exists.")
     }
     try queue.sync { try update(session.id) { $0.removal?.trash = trash } }
     waitAtGate("hold-removal-rename")
-    let failure = rename(session.cwd, to: trash)
-    guard failure != 0 else { return true }
+    // The check and the rename run in one block of the state queue, so nothing cancels the removal between them.
+    let moved = Result {
+      try queue.sync {
+        try requireStillRemovable(session)
+        return rename(session.cwd, to: trash)
+      }
+    }
+    if case .success(0) = moved { return true }
     queue.sync {
       _ = logFailure("can't clear the trash path of \(session.id)'s removal") {
         try update(session.id, keepUnsaved: true) { $0.removal?.trash = nil }
       }
     }
+    let failure = try moved.get()
     if failure == EXDEV { return false }
     throw APIError("sbd couldn't move \(session.cwd) to the trash at \(trash): \(UnixSocket.errnoText(failure)).")
   }

@@ -46,11 +46,29 @@ func makeService(
   return try Service(home: home, sbPath: sbPath, boxTools: boxTools)
 }
 
-/// A `Service` in a temporary home.
-func withService(_ body: (Service, Home) throws -> Void) throws {
+/// A `Service` in a temporary home, with `config` as `makeService` reads it.
+func withService(config: [String: JSON] = [:], _ body: (Service, Home) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  try body(try makeService(home: home), home)
+  try body(try makeService(home: home, config: config), home)
+}
+
+/// Slack's poll is on. `makeService` runs claude as /usr/bin/false, so a Slack call reads no thread.
+let slackPollConfig: [String: JSON] = ["slack": ["pollSeconds": 1200]]
+
+extension Home {
+  /// Makes the store refuse every save of a row in the table until `unblockWrites`. `Store.save` writes with INSERT OR
+  /// REPLACE.
+  func blockWrites(to table: String) throws {
+    try sqlite("CREATE TRIGGER block_\(table) BEFORE INSERT ON \(table) BEGIN SELECT RAISE(ABORT, 'blocked'); END;")
+  }
+
+  func unblockWrites(to table: String) throws { try sqlite("DROP TRIGGER block_\(table);") }
+
+  private func sqlite(_ statement: String) throws {
+    let r = try runCommand("/usr/bin/sqlite3", [database, statement])
+    try #require(r.status == 0, Comment(rawValue: r.stderr))
+  }
 }
 
 func makeSession(_ id: String, name: String) -> Session {

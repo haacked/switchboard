@@ -13,9 +13,9 @@ extension Instance {
     try #require(try lsRows().first { $0["id"]?.string == id })
   }
 
-  /// The number of the session's events of the kind.
-  func count(_ kind: String, of id: String) throws -> Int {
-    try events(id).filter { $0.kind == kind }.count
+  /// The number of the session's events of the kind after the event `mark`.
+  func count(_ kind: String, of id: String, after mark: Int64 = 0) throws -> Int {
+    try events(id, after: mark).filter { $0.kind == kind }.count
   }
 }
 

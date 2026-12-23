@@ -55,15 +55,18 @@ extension Service {
     return e.inFlight?.startsTurn == true || turnMessage()
   }
 
-  /// The session, when its folder exists, its claude is stopped, it isn't paused or reclaimed, no `rm` is removing it,
-  /// the removal job doesn't hold it, and the account that its pane would set is no Codex folder. Every start
-  /// of claude calls it, so a start that misses the pause check of its own still refuses.
+  /// The session, when its folder exists, its claude is stopped, it isn't paused or reclaimed, it doesn't pause when
+  /// its turn ends, no `rm` is removing it, the removal job doesn't hold it, and the account that its pane would set
+  /// is no Codex folder. Every start of claude calls it, so a start that misses the pause check of its own still refuses.
   /// It also returns the `codexProject` of a local Codex session.
   func requireStartable(_ id: String) throws -> (session: Session, codexProject: String?) {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     if let refusal = beingDeletedRefusal(id) { throw refusal }
     if let blocker = Pause.blocker(session) {
       throw APIError("\(id) is \(session.pause?.line ?? blocker). Resume it with: sb resume \(id)")
+    }
+    if session.pendingPause != nil {
+      throw APIError("\(mention(id)) pauses itself when its turn ends. Cancel that with: sb resume \(id)")
     }
     if session.reclaim != nil {
       throw APIError(
@@ -244,13 +247,14 @@ extension Service {
   /// ahead of every queued start. It moves `lastOpened` to this session before
   /// it launches, so the session opened before it loses its protection, and
   /// this launch may stop it to make room. It refuses a session that can't
-  /// start before it records anything. A paused or reclaimed session only records the view.
+  /// start before it records anything. A paused or reclaimed session only records the view, and so does one that
+  /// pauses when its turn ends.
   /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
   /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
   /// `autoStart` says, and starts a box creation that stopped again.
   func openSession(_ id: String) throws {
     // A reclaimed session restores only when something asks for claude, because a restore can take minutes.
-    let startHeld = entries[id]?.session.startHold != nil
+    let startHeld = entries[id].map { $0.session.startHold != nil || $0.session.pendingPause != nil } == true
     let stopped = claudeState(id) == .stopped && !startHeld
     let held = claudeState(id) == .unknown && !startHeld && boxHoldsStart(id)
     if stopped { _ = try requireStartable(id) }

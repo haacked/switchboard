@@ -108,6 +108,11 @@ extension Service {
     // the queue.
     if e.session.reclaim?.state == .reclaiming || restoresInFlight.contains(id) { return nil }
     if let refusal = busyRefusal(id) { throw refusal }
+    if let deleting = deletingInPlace.flatMap({ entries[$0]?.session }), deleting.host == nil,
+      deleting.cwd == e.session.cwd
+    {
+      throw APIError("sbd is removing \(deleting.mention), which has the same folder. Resume again when it is gone.")
+    }
     // sbd can't keep a run or a restore that it already dispatched from starting its command in the folder. A job
     // outlives its removed session by up to its kill grace, and a folder that is gone can have another spelling here.
     let mayWorkHere = { [self] (other: String) -> Bool in

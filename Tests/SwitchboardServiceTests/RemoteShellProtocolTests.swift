@@ -364,4 +364,25 @@ private func requestText(
     #expect(folder.contains("sb-sh."))
     #expect(!FileManager.default.fileExists(atPath: folder))
   }
+
+  /// Apple's bash does not have the bug that `bootScript` describes, so the test runs the trap in a subshell
+  /// itself. Apple's bash does not set `BASHPID`, so the subshell sets it to a value that is not the shell's pid.
+  @Test(.timeLimit(.minutes(1)))
+  func aSubshellThatRunsTheExitTrapKeepsTheTemporaryFolder() throws {
+    let script =
+      RemoteShellProtocol.bootScript(token: "00000000000000000000000000000000") + #"""
+        sb_a=$(trap -p EXIT)
+        ( BASHPID=0; eval "$sb_a" )
+        [ -d "$sb_d" ] && echo kept
+        printf '%s' "$sb_d"
+        """#
+
+    let r = try runCommand("/bin/bash", ["--posix"], input: Data(script.utf8))
+
+    let lines = r.stdout.components(separatedBy: "\n")
+    let folder = try #require(lines.last)
+    #expect(folder.contains("sb-sh."))
+    #expect(lines.contains("kept"), "the subshell removed the folder: \(r.stdout)\(r.stderr)")
+    #expect(!FileManager.default.fileExists(atPath: folder), "the shell left its folder behind")
+  }
 }
