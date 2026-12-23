@@ -14,8 +14,11 @@
 # the count, it splits the tests into P parts for P machines, such as the jobs
 # of a CI matrix, and runs part K. With more than one part, the last part
 # builds and runs only the other tests, and the parts before it build and run
-# only the integration tests (bin/lib/shard-plan). --shards is for CI. It
-# prints a warning elsewhere unless --force-shards follows the count.
+# only the integration tests (bin/lib/shard-plan). With --prebuilt after the
+# count, it compiles nothing and runs the build that .build already holds,
+# which must come from the same commit and test targets (mark_build in
+# bin/lib/swift-testing.sh). --shards is for CI. It prints a warning elsewhere
+# unless --force-shards follows the count.
 # bin/lib/swift-testing.sh sets the flags that swift needs to find Swift
 # Testing.
 # A run without --shards holds one machine-wide build slot (bin/lib/build-slot)
@@ -44,13 +47,14 @@ else
 fi
 sharded= shard_part=1/1
 if [ "${1:-}" = --shards ]; then
-  shards_usage() { echo "usage: bin/test --shards N [--part K/P] [--force-shards]" >&2; exit 2; }
+  shards_usage() { echo "usage: bin/test --shards N [--part K/P] [--prebuilt] [--force-shards]" >&2; exit 2; }
   [ $# -ge 2 ] || shards_usage
-  sharded=1 shard_count=$2 forced=
+  sharded=1 shard_count=$2 forced= prebuilt=
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
     --part) [ $# -ge 2 ] || shards_usage; shard_part=$2; shift 2 ;;
+    --prebuilt) prebuilt=1; shift ;;
     --force-shards) forced=1; shift ;;
     *) shards_usage ;;
     esac
@@ -92,7 +96,7 @@ shards() {
   fi
   local part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
   use_part_targets "$part" "$parts"
-  build_tests
+  if [ -n "$prebuilt" ]; then require_marked_build; else build_tests; fi
   local list total p i pattern plan patterns=()
   list=$(list_tests)
   plan=$(bin/lib/shard-plan "$n" "$parts" Tests/shard-weights <<<"$list")

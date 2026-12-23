@@ -592,7 +592,7 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
     let r = try rig.run(arguments)
 
     #expect(r.status == 2, "\(r.stderr)")
-    #expect(r.stderr.contains("usage: bin/test --shards N [--part K/P] [--force-shards]"), "\(r.stderr)")
+    #expect(r.stderr.contains("usage: bin/test --shards N [--part K/P] [--prebuilt] [--force-shards]"), "\(r.stderr)")
     #expect(rig.swiftCalls().isEmpty, "\(rig.swiftCalls())")
   }
 

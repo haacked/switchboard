@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sets `args` to the flags that swift needs to find Swift Testing in the
-# active developer directory, and defines build_tests, list_tests, and
-# use_part_targets.
+# active developer directory, and defines build_tests, list_tests,
+# use_part_targets, mark_build, and require_marked_build.
 # bin/test, bin/test-gui, and CI source it.
 #
 # The Command Line Tools' build system can leave out the folder that holds
@@ -78,6 +78,25 @@ use_part_targets() {
   else
     export SB_TEST_TARGETS=integration
   fi
+}
+
+# The commit's tree and the test targets that a build in .build came from.
+build_mark=.build/built-from
+build_source() { echo "$(git rev-parse 'HEAD^{tree}') ${SB_TEST_TARGETS:-all}"; }
+
+# Records what .build was built from, so another machine that gets a copy of
+# the folder can check it. Fails when a tracked file differs from the commit.
+mark_build() {
+  git diff --quiet HEAD || { echo "mark_build: a tracked file differs from the commit" >&2; return 1; }
+  build_source >"$build_mark"
+}
+
+# Fails unless mark_build recorded this commit and these test targets.
+require_marked_build() {
+  local want have
+  want=$(build_source)
+  have=$(cat "$build_mark" 2>/dev/null) || have=nothing
+  [ "$have" = "$want" ] || { echo "bin/test: --prebuilt needs a build of $want, and .build holds $have" >&2; return 1; }
 }
 
 # build_test_bundles <test-target>…
