@@ -109,6 +109,8 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
   private var hosting: FirstClickHostingView<AnyView>?
   private var anchor: HoverAnchor?
   private var shown: ID?
+  /// The room that `hosting` last got a root view for, or nil when the next `place` must give it one.
+  private var room: CGFloat?
 
   /// A clickable panel is its card's `clickableWindow`, so a click on a link in it does not close the card.
   init(clickable: Bool, content: @escaping (ID) -> AnyView) {
@@ -120,6 +122,7 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
     guard let window = anchor.view.window else { return }
     let panel = self.panel ?? makePanel()
     shown = id
+    room = nil
     self.anchor = anchor
     ChildPanel.attach(panel, to: window)
     place()
@@ -131,6 +134,7 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
     ChildPanel.detach(panel)
     anchor = nil
     shown = nil
+    room = nil
     // A hidden card stops observing the model.
     hosting?.rootView = AnyView(EmptyView())
   }
@@ -150,7 +154,11 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
     guard let shown, let anchor, let window = anchor.view.window, let panel, let hosting else { return }
     let (tile, screen) = ChildPanel.frames(of: anchor, in: window)
     let (below, above) = ChildPanel.room(anchor: tile, screen: screen)
-    hosting.rootView = root(shown, room: max(below, above))
+    let room = max(below, above)
+    if room != self.room {
+      self.room = room
+      hosting.rootView = root(shown, room: room)
+    }
     let size = hosting.fittingSize
     let x = max(screen.minX, min(tile.minX, screen.maxX - size.width))
     let (y, height) = ChildPanel.fit(height: size.height, anchor: tile, screen: screen)

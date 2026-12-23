@@ -15,10 +15,7 @@ private let goal = "Logging in returns people to the page they left."
     answer: Result<SessionNamer.Answer, any Error> = .success(
       SessionNamer.Answer(name: "fix-login-redirect", goal: goal)), _ body: (Service) throws -> Void
   ) throws {
-    let hosts: [String: JSON] = [
-      "mini": ["kind": "ssh", "destination": .string(LinkBench.destination), "repos": .object([listed: "~/repo"])]
-    ]
-    try withHostService(hosts: hosts) { service, _ in
+    try withHostService(hosts: miniHosts(listing: listed)) { service, _ in
       var session = Session(id: "m1", name: "repo", cwd: "/srv/repo", claudeSessionId: "u-m1", created: 5)
       session.host = "mini"
       session.started = true

@@ -16,11 +16,6 @@ private let envelope: JSON = [
   ],
 ]
 
-private struct NoBudget: QuotaBudget {
-  func hasBudget(account: String) -> Bool { false }
-  func loginWorks(account: String, since: Int64) -> Bool { true }
-}
-
 /// A `Service` whose gh and claude are scripts that log their calls in the home. A script waits while its gate file
 /// exists.
 private struct BriefBench {
@@ -83,12 +78,14 @@ private struct BriefBench {
     }
   }
 
-  func setQuota(_ left: Bool) { service.queue.sync { service.quota = left ? UnlimitedBudget() : NoBudget() } }
+  func setQuota(_ left: Bool) {
+    service.queue.sync { service.quota = left ? UnlimitedBudget() : NoBudget(loginWorks: true) }
+  }
 
   /// Replaces the times of the session's brief calls.
   func setCalls(_ calls: [Int64], _ id: String = "s1") {
     service.queue.sync {
-      let last = service.entries[id]!.facts.briefAttempts?.value.last ?? PRBrief(pr: number, head: "old")
+      let last = service.entries[id]!.facts.briefAttempts?.value.last ?? PRBriefKey(repo: nil, pr: number, head: "old")
       service.entries[id]!.facts.briefAttempts = Box(PRBriefAttempts(calls: calls, last: last))
     }
   }
@@ -105,11 +102,7 @@ private struct BriefBench {
 
   /// Drops what sbd keeps in memory and folds the stored events again.
   func restart(_ id: String = "s1") throws {
-    try service.queue.sync {
-      var entry = Service.Entry(session: service.entries[id]!.session)
-      for event in try service.store.events(session: id, limit: 1_000) { entry.facts.apply(event) }
-      service.entries[id] = entry
-    }
+    try service.reload(id)
     tick(id)
   }
 
@@ -131,8 +124,7 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
   defer { try? FileManager.default.removeItem(atPath: folder) }
   func script(_ name: String, _ text: String) throws -> JSON {
     let path = "\(folder)/\(name)"
-    try "#!/bin/bash\n\(text)\n".write(toFile: path, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+    try writeStub(path, text)
     return .string(path)
   }
   // The scripts live outside the home, whose path they get from the file `home`.
@@ -320,10 +312,7 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
 
   @Test(arguments: [("acme/widgets", 2), ("acme/other", 0)])
   func aHostSessionGetsABriefOnlyOfARepoThatTheHostMayRead(_ listed: String, _ reads: Int) throws {
-    let hosts: [String: JSON] = [
-      "mini": ["kind": "ssh", "destination": .string(LinkBench.destination), "repos": .object([listed: "~/repo"])]
-    ]
-    try withBench(hosts: hosts) { b in
+    try withBench(hosts: miniHosts(listing: listed)) { b in
       try b.add("m1", host: "mini")
       try b.poll(b.pr(), "m1")
       b.look("m1")
@@ -397,10 +386,7 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
   /// A host's request carries no field that makes it the user's, even one that says so.
   @Test(arguments: ["brief", "open"])
   func aHostsRequestStartsNoBrief(_ op: String) throws {
-    let hosts: [String: JSON] = [
-      "mini": ["kind": "ssh", "destination": .string(LinkBench.destination), "repos": ["acme/widgets": "~/repo"]]
-    ]
-    try withBench(hosts: hosts) { b in
+    try withBench(hosts: miniHosts(listing: "acme/widgets")) { b in
       try b.add("m1", host: "mini")
       b.record("m1", "UserPromptSubmit", ["prompt": "Go on."])
       try b.poll(b.pr(), "m1")
@@ -532,6 +518,28 @@ private func withBench(perHour: Int = 6, hosts: [String: JSON] = [:], _ body: (B
       b.settle()
 
       #expect(b.reads.count == 4)
+      #expect(b.calls == 1)
+      #expect(b.brief()?.outOfDate == false)
+    }
+  }
+
+  /// The app sends two looks when it opens a session with a terminal. The kept reads already have the edited
+  /// description, so the second look must not start another brief.
+  @Test func twoLooksAtAnEditThatTheReadsAlreadyHaveStartOneBrief() throws {
+    try withBench { b in
+      try b.servePull(body: "Edited.")
+      try skipAfterTheReads(b)
+      try b.poll(b.pr(body: "Edited."))
+      b.setQuota(true)
+      try b.write("claude-gate", "")
+
+      b.look()
+      try b.waitFor("model call") { b.calls == 1 }
+      b.look()
+      try b.remove("claude-gate")
+      b.settle()
+
+      #expect(b.reads.count == 2)
       #expect(b.calls == 1)
       #expect(b.brief()?.outOfDate == false)
     }

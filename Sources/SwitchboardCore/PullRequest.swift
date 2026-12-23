@@ -98,7 +98,7 @@ public struct PRComment: Codable, Equatable, Sendable {
 }
 
 /// A PR as the poller last read it from GitHub.
-public struct PullRequest: Codable, Equatable, Sendable {
+public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
   /// GitHub's node id.
   public var id: String
   public var number: Int

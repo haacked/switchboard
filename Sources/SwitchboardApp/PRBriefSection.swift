@@ -6,7 +6,7 @@ struct PRBriefSection: Equatable {
   struct Row: Equatable {
     struct Item: Equatable {
       var text: String
-      /// "description", or the path of a file that the PR changes.
+      /// `PRBrief.descriptionSource`, or the path of a file that the PR changes.
       var source: String?
     }
     var heading: String
@@ -15,18 +15,16 @@ struct PRBriefSection: Equatable {
 
   static let goalHeading = "Goal"
   static let risksHeading = "Could break"
-  static let changed = "The PR changed since the brief."
-  static let diffNotRead = "The brief did not read the diff."
   static let noBrief = "There is no brief of this PR yet."
   static let noPR = "The risk is not assessed because there is no PR yet."
 
-  var rows: [Row] = []
+  var goal: Row?
+  var details: [Row] = []
   /// What the user should know about the brief before they trust it.
   var notes: [String] = []
 
+  var rows: [Row] { (goal.map { [$0] } ?? []) + details }
   var isEmpty: Bool { rows.isEmpty && notes.isEmpty }
-  var goal: Row? { rows.first { $0.heading == Self.goalHeading } }
-  var details: [Row] { rows.filter { $0.heading != Self.goalHeading } }
 }
 
 extension PRBriefSection {
@@ -34,24 +32,23 @@ extension PRBriefSection {
   init(_ s: SessionSummary) {
     guard s.kind == .work else { return }
     let brief = s.pr == nil ? nil : s.prBrief?.value
-    func add(_ heading: String, _ items: [Row.Item]) {
+    func row(_ heading: String, _ items: [Row.Item]) -> Row? {
       let filled = items.filter { !$0.text.isEmpty }
-      if !filled.isEmpty { rows.append(Row(heading: heading, items: filled)) }
+      return filled.isEmpty ? nil : Row(heading: heading, items: filled)
     }
-    func add(_ heading: String, _ text: String?) { add(heading, text.map { [Row.Item(text: $0)] } ?? []) }
+    func row(_ heading: String, _ text: String?) -> Row? { row(heading, text.map { [Row.Item(text: $0)] } ?? []) }
 
-    add(Self.goalHeading, brief?.goal ?? s.goal)
-    add("Touches", brief?.touches)
-    add(Self.risksHeading, brief?.breaks.map { Row.Item(text: $0.what, source: $0.source) } ?? [])
-    add("Undo", brief?.undo)
-    add("Not checked", brief?.unchecked.map { Row.Item(text: $0) } ?? [])
-
+    goal = row(Self.goalHeading, brief?.goal ?? s.goal)
     if let brief {
-      if brief.outOfDate { notes.append(Self.changed) }
-      if brief.diffRead == false { notes.append(Self.diffNotRead) }
+      details = [
+        row("Touches", brief.touches),
+        row(Self.risksHeading, brief.breaks.map { Row.Item(text: $0.what, source: $0.source) }),
+        row("Undo", brief.undo),
+        row("Not checked", brief.unchecked.map { Row.Item(text: $0) }),
+      ].compactMap { $0 }
+      notes = brief.notes
     } else if let pr = s.pr {
-      // sbd writes no brief of a finished PR or of a GitLab merge request.
-      if pr.state == .open, pr.gitlabHost == nil { notes.append(Self.noBrief) }
+      if pr.takesBrief { notes.append(Self.noBrief) }
     } else {
       notes.append(Self.noPR)
     }
@@ -67,7 +64,7 @@ extension PRBriefSection {
     return ((goal.map(lines) ?? []) + notes + details.flatMap(lines)).joined(separator: "\n")
   }
 
-  static func shown(source: String) -> String { source == "description" ? "PR description" : source }
+  static func shown(source: String) -> String { source == PRBrief.descriptionSource ? "PR description" : source }
   static func spoken(source: String) -> String { "Source: \(shown(source: source))" }
 }
 
@@ -141,14 +138,15 @@ struct PRBriefPopover: View {
     [.init(), .init(rest: 2), .init(rest: 1)] + (1...8).reversed().map { .init(main: $0, rest: 1) }
 
   let brief: PRBriefSection
-  private let session: SessionSummary
+  /// The tooltip of the link. The card takes the tooltip's place, so it shows the same text.
+  private let help: String?
 
   /// nil when there is nothing to show. A docket row links to the PR that docket reviews, and the brief is about
   /// another PR.
   init?(_ session: SessionSummary) {
     brief = PRBriefSection(session)
-    self.session = session
     if session.docket != nil || session.pr == nil || brief.isEmpty { return nil }
+    help = SessionHeaderLine.links(for: session).first { $0.kind == .pr }?.help
   }
 
   /// A scroll closes a hover card, so a brief that is too tall for the screen is cut instead of scrolled.
@@ -161,8 +159,7 @@ struct PRBriefPopover: View {
   private func card(lines: PRBriefSectionView.Lines) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       PRBriefSectionView(brief: brief, lines: lines)
-      // The card takes the place of the link's tooltip, so it shows the tooltip's text.
-      if let help = SessionHeaderLine.links(for: session).first(where: { $0.kind == .pr })?.help {
+      if let help {
         Divider()
         Text(verbatim: help).secondaryCaption().lineLimit(lines.rest)
           .fixedSize(horizontal: false, vertical: true)

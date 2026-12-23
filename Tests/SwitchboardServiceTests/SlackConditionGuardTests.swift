@@ -10,11 +10,6 @@ private let slackRoot = "https://example.slack.com/archives/C0EXAMPLE01/p1794965
 private let otherThread = SlackThreadRef(
   target: LinkTarget.parse("https://example.slack.com/archives/C0EXAMPLE02/p1794965000000100")!)!
 
-private struct NoBudget: QuotaBudget {
-  func hasBudget(account: String) -> Bool { false }
-  func loginWorks(account: String, since: Int64) -> Bool { true }
-}
-
 /// A `Service` in a temporary home with the Slack poll on. config.json runs claude as /usr/bin/false, so a Slack call
 /// that a guard lets through fails rather than reading a thread. The service never loads, so it starts no tmux server.
 private func withSlackService(_ body: (Service) throws -> Void) throws {
@@ -102,7 +97,7 @@ private func refusal(_ body: () throws -> Void) -> String {
   @Test func theProbeRefusesAnAccountWithNoUsageLeft() throws {
     try withSlackService { service in
       try service.addStarted("s1")
-      service.queue.sync { service.quota = NoBudget() }
+      service.queue.sync { service.quota = NoBudget(loginWorks: true) }
       let request = Request(
         op: "wait", args: ["session": "s1", "kind": "reply", "target": .string(slackRoot), "by": "you"])
 

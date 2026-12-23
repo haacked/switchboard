@@ -12,30 +12,27 @@ struct PRBriefRead {
 
 /// The PR brief that this sbd last started or skipped for a session.
 struct PRBriefAttempt {
+  enum State {
+    /// Its job waits or runs.
+    case running
+    /// The budget skipped it.
+    case skipped
+    /// It ended without a brief.
+    case failed
+    case wrote
+  }
+
   let id = UUID()
-  let repo: String
-  let number: Int
-  let head: String
+  let key: PRBriefKey
   /// The poller's hash of the description when the attempt started.
   var bodyHash: String?
   /// What the job read before the budget skipped its model call.
   var read: PRBriefRead?
-  /// Whether the budget skipped it.
-  var skipped = false
-  /// Whether its job waits or runs.
-  var running = true
-  /// Whether it wrote a brief.
-  var wrote = false
+  var state = State.running
 
   init(_ pr: PullRequest) {
-    repo = pr.repo
-    number = pr.number
-    head = pr.headSha
+    key = PRBriefKey(pr)
     bodyHash = pr.bodyHash
-  }
-
-  func isAtHead(of pr: PullRequest) -> Bool {
-    number == pr.number && Dependencies.sameRepo(repo, pr.repo) && head == pr.headSha
   }
 }
 
@@ -47,7 +44,7 @@ extension Service {
     guard let e = entries[id], let pr = briefablePR(e), e.facts.currentMergeBrief == nil, !e.facts.triedBriefAtHead,
       !turnRuns(e)
     else { return }
-    if let last = e.prBrief, last.isAtHead(of: pr), !last.skipped { return }
+    if let last = e.prBrief, last.key.isAtHead(of: pr), last.state != .skipped { return }
     startPRBrief(id, pr)
   }
 
@@ -57,7 +54,11 @@ extension Service {
   /// change.
   func userLooksAtPR(_ id: String) {
     guard let e = entries[id], let pr = briefablePR(e), PRBriefSummary(e.facts)?.outOfDate ?? true else { return }
-    if let last = e.prBrief, last.running || last.wrote, last.isAtHead(of: pr), last.bodyHash == pr.bodyHash { return }
+    if let last = e.prBrief, last.state == .running || last.state == .wrote, last.key.isAtHead(of: pr),
+      last.bodyHash == pr.bodyHash
+    {
+      return
+    }
     // The kept read has the description from before the edit that the user looks at.
     if let last = e.prBrief, let read = last.read, read.bodyHash != pr.bodyHash, last.bodyHash != pr.bodyHash {
       entries[id]?.prBrief?.read = nil
@@ -68,7 +69,7 @@ extension Service {
   /// The session's PR when sbd may brief it. gh reads GitHub, so a GitLab merge request gets no brief. A session on a
   /// host gets one only for a repo that the host may read.
   private func briefablePR(_ e: Entry) -> PullRequest? {
-    guard config.triage.enabled, !loading, let pr = e.facts.pr, pr.state == .open, !GitLab.isMR(pr.id),
+    guard config.triage.enabled, !loading, let pr = e.facts.pr, pr.takesBrief,
       e.session.siteKey.map({ hostMayRead(pr.repo, on: $0.host) }) ?? true
     else { return nil }
     return pr
@@ -78,12 +79,16 @@ extension Service {
     guard let e = entries[id] else { return }
     let skip = briefSkip(id)
     // A running attempt keeps its place, and a skip is recorded once.
-    if skip != nil, let last = e.prBrief, last.running || (last.skipped && last.isAtHead(of: pr)) { return }
+    if skip != nil, let last = e.prBrief,
+      last.state == .running || (last.state == .skipped && last.key.isAtHead(of: pr))
+    {
+      return
+    }
     var attempt = PRBriefAttempt(pr)
-    if let last = e.prBrief, last.isAtHead(of: pr), let read = last.read {
+    if let last = e.prBrief, last.key.isAtHead(of: pr), let read = last.read {
       attempt.read = read
-      // The kept read is as old as this hash, so a look after an edit can start another brief.
-      attempt.bodyHash = last.bodyHash
+      // A read of another description is as old as this hash, so a look after an edit can start another brief.
+      if read.bodyHash != pr.bodyHash { attempt.bodyHash = last.bodyHash }
     }
     // A skip records an event, which calls `briefEndedTurn` again.
     entries[id]?.prBrief = attempt
@@ -96,20 +101,15 @@ extension Service {
   }
 
   private func skipPRBrief(_ id: String, _ attempt: PRBriefAttempt, _ reason: String) {
-    entries[id]?.prBrief?.running = false
-    entries[id]?.prBrief?.skipped = true
-    record(id, PRBrief.event, .object(eventKey(attempt).merging(["skipped": .string(reason)]) { $1 }))
-  }
-
-  private func eventKey(_ attempt: PRBriefAttempt) -> [String: JSON] {
-    ["repo": .string(attempt.repo), "pr": .number(Double(attempt.number)), "head": .string(attempt.head)]
+    entries[id]?.prBrief?.state = .skipped
+    record(id, PRBrief.event, .object(attempt.key.eventFields.merging(["skipped": .string(reason)]) { $1 }))
   }
 
   /// The PR of `attempt` while it is still the session's last attempt and its PR is still open at its head. It drops an
   /// attempt whose PR moved on, so that sbd can start another. It runs on the state queue.
   private func currentTarget(_ id: String, _ attempt: PRBriefAttempt) -> PullRequest? {
     guard let e = entries[id], e.prBrief?.id == attempt.id else { return nil }
-    guard let pr = briefablePR(e), attempt.isAtHead(of: pr) else {
+    guard let pr = briefablePR(e), attempt.key.isAtHead(of: pr) else {
       entries[id]?.prBrief = nil
       return nil
     }
@@ -142,7 +142,7 @@ extension Service {
     let source: [String: JSON] = ["bodyHash": .string(read.bodyHash), "diffRead": .bool(read.diffRead)]
     queue.async {
       self.finishPRBrief(
-        id, attempt, source.merging(self.briefFields(call, what: "#\(attempt.number) of \(id)")) { $1 })
+        id, attempt, source.merging(self.briefFields(call, what: "#\(attempt.key.pr) of \(id)")) { $1 })
     }
   }
 
@@ -159,7 +159,7 @@ extension Service {
       queue.async { self.finishPRBrief(id, attempt, [PRBrief.unreadKey: .string("\(error)")]) }
       return nil
     }
-    guard live["head"]?["sha"]?.string == attempt.head else {
+    guard live["head"]?["sha"]?.string == attempt.key.head else {
       // The poller finds the new head, which gets its own brief.
       queue.async { self.finishPRBrief(id, attempt, nil) }
       return nil
@@ -196,10 +196,10 @@ extension Service {
   /// Ends the attempt, and records `fields` unless they are nil.
   private func finishPRBrief(_ id: String, _ attempt: PRBriefAttempt, _ fields: [String: JSON]?) {
     if entries[id]?.prBrief?.id == attempt.id {
-      entries[id]?.prBrief?.running = false
-      entries[id]?.prBrief?.wrote = fields.map { $0["error"] == nil && $0[PRBrief.unreadKey] == nil } ?? false
+      let wrote = fields.map { $0["error"] == nil && $0[PRBrief.unreadKey] == nil } ?? false
+      entries[id]?.prBrief?.state = wrote ? .wrote : .failed
     }
     guard entries[id] != nil, let fields else { return }
-    record(id, PRBrief.event, .object(eventKey(attempt).merging(fields) { $1 }))
+    record(id, PRBrief.event, .object(attempt.key.eventFields.merging(fields) { $1 }))
   }
 }

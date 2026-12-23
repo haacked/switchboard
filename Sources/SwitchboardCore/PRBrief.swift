@@ -1,6 +1,48 @@
 import CryptoKit
 import Foundation
 
+/// A PR that sbd can write a brief of.
+public protocol Briefable {
+  var state: PRState { get }
+  var gitlabHost: String? { get }
+}
+
+extension Briefable {
+  /// Whether sbd may write a new brief: the PR is open, and it is on GitHub, because gh reads the brief's input.
+  public var takesBrief: Bool { state == .open && gitlabHost == nil }
+}
+
+extension PullRequest: Briefable {}
+extension PRSummary: Briefable {}
+
+/// The PR and the head commit that a brief or an attempt is about. Stored events and snapshots use these field names.
+public struct PRBriefKey: Codable, Equatable, Sendable {
+  /// nil in events that an older sbd recorded, and then `pr` alone names the PR.
+  public var repo: String?
+  public var pr: Int
+  public var head: String
+
+  init(repo: String?, pr: Int, head: String) {
+    self.repo = repo
+    self.pr = pr
+    self.head = head
+  }
+
+  public init(_ pull: PullRequest) { self.init(repo: pull.repo, pr: pull.number, head: pull.headSha) }
+
+  /// Whether it names `pull`, at any head.
+  func isAbout(_ pull: PullRequest) -> Bool { pull.same(repo: repo ?? pull.repo, number: pr) }
+
+  public func isAtHead(of pull: PullRequest) -> Bool { isAbout(pull) && head == pull.headSha }
+
+  /// The fields that name the PR in an event.
+  public var eventFields: [String: JSON] {
+    var fields: [String: JSON] = ["pr": .number(Double(pr)), "head": .string(head)]
+    fields["repo"] = repo.map(JSON.string)
+    return fields
+  }
+}
+
 /// The model's reminder of what a PR is for and what could go wrong when it merges. sbd asks for one once per head
 /// commit of a PR, and again when the user opens a session whose brief is out of date.
 public struct PRBrief: Codable, Equatable, Sendable, HeadlessPrompt {
@@ -24,7 +66,7 @@ public struct PRBrief: Codable, Equatable, Sendable, HeadlessPrompt {
   /// One way that merging could hurt someone.
   public struct Risk: Codable, Equatable, Sendable {
     public var what: String
-    /// "description", or the path of a file that the PR changes.
+    /// `descriptionSource`, or the path of a file that the PR changes.
     public var source: String
   }
 
@@ -37,16 +79,15 @@ public struct PRBrief: Codable, Equatable, Sendable, HeadlessPrompt {
   /// What the PR is for, or nil when the model gave no goal.
   public var shownGoal: String? { goal ?? text }
 
-  /// Whether the brief is about `pull`, at any head.
-  func isAbout(_ pull: PullRequest) -> Bool {
-    pr == pull.number && repo.map { Dependencies.sameRepo($0, pull.repo) } ?? true
-  }
+  var key: PRBriefKey { PRBriefKey(repo: repo, pr: pr, head: head) }
 
   /// The kind of the event that records a brief, a failure, or a skip.
   /// Stored events use this name, so it can't change.
   public static let event = "mergeBrief"
   /// The key of an event whose job could not read the open PR, so it made no model call. It holds the reason.
   public static let unreadKey = "unread"
+  /// The source of a risk that the PR's description states.
+  public static let descriptionSource = "description"
   static let maxText = 600
   static let maxItems = 3
 }
@@ -119,8 +160,8 @@ extension PRBrief {
   }
 
   /// Reads the output of `claude -p --output-format json`. Each text is at most `maxText` characters. It drops a goal
-  /// that only repeats the title, and a risk whose source is neither "description" nor one of `paths`. Throws when no
-  /// field says anything. An undo of "not stated", which the prompt asks for, says nothing.
+  /// that only repeats the title, and a risk whose source is neither `descriptionSource` nor one of `paths`. Throws
+  /// when no field says anything. An undo of "not stated", which the prompt asks for, says nothing.
   public static func parse(_ output: String, title: String, paths: [String]) throws -> Answer {
     let raw = try Headless.answer(output)
     func line(_ value: JSON?) -> String { Headless.plainLine(value?.string ?? "", max: maxText) }
@@ -129,7 +170,7 @@ extension PRBrief {
     let breaks = (raw["breaks"]?.array ?? []).compactMap { item -> Risk? in
       let source = (item["source"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let risk = Risk(what: line(item["what"]), source: source)
-      return !risk.what.isEmpty && (source == "description" || sources.contains(source)) ? risk : nil
+      return !risk.what.isEmpty && (source == descriptionSource || sources.contains(source)) ? risk : nil
     }
     let answer = Answer(
       goal: goal.isEmpty || MergeDetails.repeats(goal, title) ? nil : goal, touches: line(raw["touches"]),
@@ -170,7 +211,7 @@ public struct PRBriefSummary: Codable, Equatable, Sendable {
 
   /// nil when the session's PR has no brief.
   public init?(_ facts: SessionFacts) {
-    guard let pr = facts.pr, let brief = facts.mergeBrief?.value, brief.isAbout(pr) else { return nil }
+    guard let pr = facts.pr, let brief = facts.mergeBrief?.value, brief.key.isAbout(pr) else { return nil }
     func filled(_ text: String?) -> String? { text?.isEmpty == false ? text : nil }
     goal = filled(brief.shownGoal) ?? pr.mergeDetails?.gist
     touches = filled(brief.touches)
@@ -182,6 +223,12 @@ public struct PRBriefSummary: Codable, Equatable, Sendable {
     let edited = brief.bodyHash.flatMap { read in pr.bodyHash.map { $0 != read } } ?? false
     outOfDate = brief.head != pr.headSha || edited
   }
+
+  /// What the user should know about the brief before they trust it.
+  public var notes: [String] {
+    (outOfDate ? ["The PR changed since the brief."] : [])
+      + (diffRead == false ? ["The brief did not read the diff."] : [])
+  }
 }
 
 /// The attempts to write a PR brief that were not skipped.
@@ -189,7 +236,7 @@ public struct PRBriefAttempts: Codable, Equatable, Sendable {
   /// When each model call within the last hour ended.
   public var calls: [Int64] = []
   /// The PR and head of the last attempt, which can have failed.
-  public var last: PRBrief
+  public var last: PRBriefKey
 }
 
 extension SessionFacts {
@@ -200,10 +247,8 @@ extension SessionFacts {
       let brief = try? JSONCoding.convert(event.data, to: PRBrief.self)
     else { return }
     let unread = event.data[PRBrief.unreadKey] != nil
-    var attempt = PRBrief(pr: brief.pr, head: brief.head)
-    attempt.repo = brief.repo
     let calls = briefCalls.filter { event.t - $0 < AutoContinue.hourMs } + (unread ? [] : [event.t])
-    briefAttempts = Box(PRBriefAttempts(calls: calls, last: attempt))
+    briefAttempts = Box(PRBriefAttempts(calls: calls, last: brief.key))
     if !unread, event.data["error"] == nil { mergeBrief = Box(brief) }
   }
 
@@ -214,12 +259,12 @@ extension SessionFacts {
   /// Whether sbd already tried to brief the PR at its current head, also when the attempt failed.
   public var triedBriefAtHead: Bool {
     guard let pr, let last = briefAttempts?.last else { return false }
-    return last.isAbout(pr) && last.head == pr.headSha
+    return last.isAtHead(of: pr)
   }
 
   /// The brief of the PR's current head commit.
   public var currentMergeBrief: PRBrief? {
-    guard let brief = mergeBrief?.value, let pr, brief.isAbout(pr), brief.head == pr.headSha else { return nil }
+    guard let brief = mergeBrief?.value, let pr, brief.key.isAtHead(of: pr) else { return nil }
     return brief
   }
 }

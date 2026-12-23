@@ -16,6 +16,5 @@ func printPRBrief(_ brief: PRBriefSummary) {
   for risk in brief.breaks { print("  could break: \(risk.what) (\(risk.source))".printable) }
   if let undo = brief.undo { print("  undo:    \(undo)".printable) }
   for item in brief.unchecked { print("  not checked: \(item)".printable) }
-  if brief.diffRead == false { print("  The brief did not read the diff.") }
-  if brief.outOfDate { print("  The PR changed since the brief.") }
+  for note in brief.notes { print("  \(note)") }
 }

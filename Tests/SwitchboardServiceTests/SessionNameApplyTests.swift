@@ -15,12 +15,6 @@ private func withNamingService(config extra: [String: JSON] = [:], _ body: (Serv
   try body(try makeService(home: home, config: extra))
 }
 
-/// A quota that every account has spent.
-private struct NoBudget: QuotaBudget {
-  func hasBudget(account: String) -> Bool { false }
-  func loginWorks(account: String, since: Int64) -> Bool { false }
-}
-
 private let namingReply = HeadlessReply(
   output: "{}", usage: HeadlessUsage(input: 100, output: 20, cacheRead: 300, cacheWrite: 40), model: "claude-haiku-5-5")
 
@@ -49,15 +43,6 @@ extension Service {
     queue.sync { queueSessionName(id, prompt: prompt, worktree: false, named: named) }
     nameJobs.waitUntilAllOperationsAreFinished()
     queue.sync {}
-  }
-
-  /// Drops what sbd keeps in memory of the session, then builds it from the store as a start does.
-  fileprivate func reload(_ id: String) throws {
-    try queue.sync {
-      var entry = Entry(session: try #require(try store.sessions().first { $0.id == id }))
-      for event in try store.events(session: id, limit: 1_000) { entry.facts.apply(event) }
-      entries[id] = entry
-    }
   }
 
   fileprivate func nameEvents(_ id: String) throws -> [Event] {
@@ -207,14 +192,13 @@ private func withAnsweringClaude(
   ]
   try answer.text.write(toFile: "\(folder)/answer.json", atomically: true, encoding: .utf8)
   let claude = "\(folder)/claude"
-  try """
-  #!/bin/bash
-  cat >/dev/null
-  echo call >>"\(folder)/calls.log"
-  cat "\(folder)/answer.json"
-
-  """.write(toFile: claude, atomically: true, encoding: .utf8)
-  try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude)
+  try writeStub(
+    claude,
+    """
+    cat >/dev/null
+    echo call >>"\(folder)/calls.log"
+    cat "\(folder)/answer.json"
+    """)
   try withNamingService(config: ["claude": .string(claude)].merging(extra) { $1 }) { service in
     try body(service) {
       ((try? String(contentsOfFile: "\(folder)/calls.log", encoding: .utf8)) ?? "").split(separator: "\n").count
@@ -280,7 +264,8 @@ extension SessionNameApplyTests {
         try service.remove("s1")
 
         service.queue.sync {
-          service.finishSessionGoal("s1", HeadlessOutcome(reply: namingReply, result: .success("x")))
+          let answer = SessionNamer.Answer(name: nil, goal: "x")
+          service.finishSessionName("s1", HeadlessOutcome(reply: namingReply, result: .success(answer)), named: true)
         }
 
         #expect(service.liveName("s1") == nil)

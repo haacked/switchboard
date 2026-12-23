@@ -79,26 +79,23 @@ public enum SessionNamer: HeadlessPrompt {
 
   /// The model's answer.
   public struct Answer: Equatable, Sendable {
-    public var name: String
+    /// nil for a session that keeps its own name.
+    public var name: String?
     /// What the session is for, in one sentence, or nil when the prompt doesn't say.
     public var goal: String?
   }
 
   /// The answer in the output of `claude -p --output-format json`. It throws unless `validate` accepts the name. The
-  /// goal is plain text on one line of at most `maxGoal` characters, and a missing or unusable goal is nil.
-  public static func parse(_ output: String) throws -> Answer {
+  /// goal is plain text on one line of at most `maxGoal` characters, and a missing or unusable goal is nil. With
+  /// `named`, the session keeps its own name, so an invalid name in the answer doesn't lose the goal.
+  public static func parse(_ output: String, named: Bool = false) throws -> Answer {
     let raw = try Headless.answer(output)
+    let goal = Headless.plainLine(raw["goal"]?.string ?? "", max: maxGoal)
+    var answer = Answer(name: nil, goal: goal.isEmpty ? nil : goal)
+    if named { return answer }
     guard let name = raw["name"]?.string else { throw APIError("claude's answer holds no name") }
-    return Answer(name: try validate(name), goal: goal(in: raw))
-  }
-
-  /// The goal in the output, as `parse` reads it. It ignores the name, so an invalid name doesn't lose the goal of a
-  /// session that keeps its own name.
-  public static func parseGoal(_ output: String) throws -> String? { goal(in: try Headless.answer(output)) }
-
-  private static func goal(in answer: [String: JSON]) -> String? {
-    let goal = Headless.plainLine(answer["goal"]?.string ?? "", max: maxGoal)
-    return goal.isEmpty ? nil : goal
+    answer.name = try validate(name)
+    return answer
   }
 
   /// The answer, trimmed and lowercased, when it matches `pattern` and has

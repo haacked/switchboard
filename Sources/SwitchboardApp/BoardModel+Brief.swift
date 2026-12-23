@@ -23,18 +23,10 @@ extension BoardModel {
     return summary(id).flatMap { $0.kind == .work && $0.runsClaude ? $0 : nil }
   }
 
-  /// Whether the view that shows the session sends `open`, which tells sbd the same.
-  private func viewSendsOpen(_ s: SessionSummary) -> Bool {
-    s.hasTerminals
-      && (selection == s.id || TriageDetail.pane(for: s, showingTerminal: showingTerminal) == .terminal)
-  }
-
   /// Starts a look when another session came on screen, or the same one after the app was in the background. Each
   /// refresh calls it, and so does each change of the location and each `noteFront`.
   func noteLook() {
-    let session = onScreen
-    if openedOnScreen != session?.id { openedOnScreen = nil }
-    let shown = isAppActive() && showsMainWindow() ? session : nil
+    let shown = isAppActive() && showsMainWindow() ? onScreen : nil
     guard look?.session != shown?.id else { return }
     look?.rest.cancel()
     look = shown.map { s in
@@ -46,16 +38,12 @@ extension BoardModel {
     }
   }
 
-  /// Sends `brief` once per look, except for the look whose view sends `open`. The view sends no other `open` when the
-  /// user comes back to the app.
+  /// Sends `brief` once per look. The view of a session with terminals also sends `open`, which tells sbd the same. The
+  /// view sends no other `open` when the user comes back to the app, and sbd can refuse an `open`.
   private func lookRested(_ id: String) {
     // The app can go to the background without a call of `noteLook`.
     noteLook()
-    guard look?.session == id, let s = onScreen else { return }
-    if viewSendsOpen(s), openedOnScreen != id {
-      openedOnScreen = id
-      return
-    }
-    perform("brief", ["session": .string(id)], failed: { NSLog("brief \(id): \($0)") })
+    guard look?.session == id else { return }
+    perform("brief", ["session": .string(id)], failed: { NSLog("brief \(id): \($0)") }, refreshes: false)
   }
 }

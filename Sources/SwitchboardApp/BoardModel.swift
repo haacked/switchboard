@@ -591,8 +591,6 @@ final class BoardModel: ObservableObject {
   var lastChatRead: (session: String, replies: Int)?
   /// The session that the user looks at now. Only `BoardModel+Brief` changes it.
   var look: SessionLook?
-  /// The session on screen whose view sent `open` for an earlier look. Only `BoardModel+Brief` changes it.
-  var openedOnScreen: String?
   /// Each session as the last refresh listed it.
   private var lastSeen: [String: SessionSummary] = [:]
   /// The session that `create` or `openManager` selected before a refresh
@@ -1197,11 +1195,12 @@ final class BoardModel: ObservableObject {
 
   /// Runs a request off the main thread, then refreshes. `finally` runs
   /// whether the request succeeds or fails. `failed` takes sbd's refusal in
-  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts.
+  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts. A request that
+  /// changes nothing the app lists passes false for `refreshes`.
   func perform(
     _ op: String, _ args: [String: JSON], on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil,
     failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil, advance: InboxAdvance? = nil,
-    place: ActionPlace? = nil
+    place: ActionPlace? = nil, refreshes: Bool = true
   ) {
     let send = send
     let args = addingPlace(op, args, place)
@@ -1219,7 +1218,7 @@ final class BoardModel: ObservableObject {
           if let failed { failed(error) } else { self.actionError = "\(op): \(error)" }
         }
         finally?()
-        self.refresh(followups: true)
+        if refreshes { self.refresh(followups: true) }
       }
     }
   }

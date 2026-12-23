@@ -13,7 +13,7 @@ private func withPR(_ s: SessionSummary) -> SessionSummary {
 /// A session in the Inbox. The Inbox shows its summary, which opens no terminal, until the Terminal toggle is on.
 private func inboxSession(_ id: String) -> SessionSummary { withPR(needsItem(id)) }
 
-/// A session with terminals. Its view sends `open` when it is selected.
+/// A session with terminals. Its view also sends `open` when it is selected.
 private func terminalSession(_ id: String) -> SessionSummary {
   var s = withPR(needsItem(id, state: .working))
   s.triage = nil
@@ -53,8 +53,8 @@ extension SentRequests {
 @MainActor
 private func rest() async { try? await Task.sleep(for: .seconds(1)) }
 
-/// A `brief` request tells sbd that the user is looking at a session. The view of a session with terminals sends
-/// `open`, which tells sbd the same.
+/// A `brief` request tells sbd that the user is looking at a session. The model sends one per look, also when the
+/// session's view sends `open`.
 ///
 /// A test that expects no request rests on the session, then selects another one and waits for that one's request. The
 /// model sends in order, so an unexpected request would arrive first.
@@ -126,7 +126,7 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     #expect(sent.briefs(of: "b") == 1)
   }
 
-  @Test func selectingASessionWithTerminalsSendsNoBriefBecauseItsViewSendsOpen() async {
+  @Test func selectingASessionWithTerminalsSendsOneBrief() async {
     let (model, sent) = lookingModel([terminalSession("t"), cleanedSession("a")])
 
     model.selection = "t"
@@ -134,11 +134,11 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     model.selection = "a"
     await sent.waitForBrief(of: "a")
 
-    #expect(sent.briefs(of: "t") == 0)
+    #expect(sent.briefs(of: "t") == 1)
     #expect(sent.briefs(of: "a") == 1)
   }
 
-  @Test func anInboxItemThatShowsItsTerminalSendsNoBriefBecauseItsViewSendsOpen() async {
+  @Test func anInboxItemThatShowsItsTerminalSendsOneBrief() async {
     let b = inboxSession("b")
     let (model, sent) = lookingModel([inboxSession("a"), b, cleanedSession("c")])
     model.showingTerminal = true
@@ -149,7 +149,7 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     model.selection = "c"
     await sent.waitForBrief(of: "c")
 
-    #expect(sent.briefs(of: "b") == 0)
+    #expect(sent.briefs(of: "b") == 1)
     #expect(sent.briefs(of: "c") == 1)
   }
 
@@ -230,8 +230,8 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     #expect(sent.briefs(of: "a") == 0)
   }
 
-  /// The terminal's `open` already told sbd about this look.
-  @Test func hidingTheTerminalOfAnInboxItemSendsNoBrief() async {
+  /// Hiding the terminal is not another look.
+  @Test func hidingTheTerminalOfAnInboxItemSendsNoOtherBrief() async {
     let (model, sent) = lookingModel([inboxSession("a"), cleanedSession("c")])
     model.showingTerminal = true
     await rest()
@@ -241,19 +241,38 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     model.selection = "c"
     await sent.waitForBrief(of: "c")
 
-    #expect(sent.briefs(of: "a") == 0)
+    #expect(sent.briefs(of: "a") == 1)
   }
 
   /// The view sends `open` only when it appears, so nothing else tells sbd that the user came back.
   @Test(arguments: [true, false])
-  func comingBackToTheAppOnATerminalSendsOneBrief(_ selected: Bool) async {
+  func comingBackToTheAppOnATerminalSendsAnotherBrief(_ selected: Bool) async {
     let (model, sent) = lookingModel([selected ? terminalSession("t") : inboxSession("t")])
     if selected { model.selection = "t" } else { model.showingTerminal = true }
     await rest()
-    #expect(sent.briefs(of: "t") == 0)
+    #expect(sent.briefs(of: "t") == 1)
 
     model.isAppActive = { false }
     model.noteFront()
+    model.isAppActive = { true }
+    model.noteFront()
+    await sent.waitForBrief(of: "t", count: 2)
+    model.noteFront()
+    await rest()
+
+    #expect(sent.briefs(of: "t") == 2)
+  }
+
+  /// The view sends its `open` while the app is in the background, and sends no other one when the user comes back.
+  @Test func comingBackToATerminalThatAppearedInTheBackgroundSendsOneBrief() async {
+    let (model, sent) = lookingModel([])
+    model.isAppActive = { false }
+    model.noteFront()
+    model.apply(.success([terminalSession("t")]), followups: nil)
+    model.selection = "t"
+    await rest()
+    #expect(sent.briefs(of: "t") == 0)
+
     model.isAppActive = { true }
     model.noteFront()
     await sent.waitForBrief(of: "t")
@@ -263,8 +282,18 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     #expect(sent.briefs(of: "t") == 1)
   }
 
-  /// Each selection makes a new view, which sends `open` again.
-  @Test func selectingATerminalAgainSendsNoBrief() async {
+  /// `recordingModel` starts no poll, so only the request's own refresh would read the follow-ups.
+  @Test func aBriefStartsNoFullRefresh() async {
+    let (model, sent) = lookingModel([cleanedSession("a")])
+
+    model.selection = "a"
+    await sent.waitForBrief(of: "a")
+    await rest()
+
+    #expect(model.followupsRead == .distantPast)
+  }
+
+  @Test func selectingATerminalAgainSendsAnotherBrief() async {
     let (model, sent) = lookingModel([terminalSession("t"), cleanedSession("a")])
     model.selection = "t"
     await rest()
@@ -274,10 +303,10 @@ private func rest() async { try? await Task.sleep(for: .seconds(1)) }
     model.selection = "t"
     await rest()
 
-    #expect(sent.briefs(of: "t") == 0)
+    #expect(sent.briefs(of: "t") == 2)
   }
 
-  /// Cleanup removed the worktree, so the Terminal toggle shows a view that sends no `open`.
+  /// Cleanup removed the worktree, so the Terminal toggle shows a view without terminals.
   @Test func aCleanedInboxItemWithTheTerminalOnSendsOneBrief() async {
     var a = inboxSession("a")
     a.cleanup = CleanupStatus(state: .removed)
