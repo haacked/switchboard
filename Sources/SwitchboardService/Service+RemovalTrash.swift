@@ -1,6 +1,10 @@
 import Foundation
 import SwitchboardCore
 
+#if os(Linux)
+  import CLinux
+#endif
+
 /// The removal job's fast release of a worktree. The job renames the
 /// worktree's folder to `<sb home>/trash/<session id>`, runs the lossless
 /// check on it there, and drops git's record of the worktree through the old
@@ -259,5 +263,9 @@ private func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFD
 
 /// Renames `from` to `to`, and refuses when `to` exists. Returns 0, or the errno of the failure.
 func rename(_ from: String, to: String) -> Int32 {
-  renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+  #if os(Linux)
+    return linux_rename_exclusive(from, to) == 0 ? 0 : errno
+  #else
+    return renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+  #endif
 }

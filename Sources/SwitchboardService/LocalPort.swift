@@ -38,7 +38,7 @@ enum LocalPort {
   /// Binds a new socket to 127.0.0.1 at the port with SO_REUSEADDR and listens on it. The caller closes the socket.
   static func listen(_ port: Int) throws -> Int32 {
     let fd = try boundSocket(port, reuseAddress: true)
-    guard Darwin.listen(fd, 4) == 0 else {
+    guard Foundation.listen(fd, 4) == 0 else {
       let reason = String(cString: strerror(errno))
       close(fd)
       throw APIError("can't listen on 127.0.0.1:\(port): \(reason)")
@@ -91,7 +91,9 @@ enum LocalPort {
 
   private static func loopback(_ port: Int) -> sockaddr_in {
     var addr = sockaddr_in()
-    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    #if !os(Linux)
+      addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    #endif
     addr.sin_family = sa_family_t(AF_INET)
     addr.sin_port = in_port_t(UInt16(exactly: port) ?? 0).bigEndian
     addr.sin_addr.s_addr = inet_addr("127.0.0.1")

@@ -39,6 +39,8 @@ public enum DetachedRun {
   /// The child starts stopped, and it continues only after `onStart` returns with its pid. A caller that records the
   /// pid in `onStart` has it recorded before the child runs any code.
   ///
+  /// On Linux it always throws, and starts nothing, because Linux can't start a child stopped.
+  ///
   /// It throws only when the child never starts: a NUL in an argument or in the environment, a log that can't be
   /// opened, or a program or folder that can't be used.
   public static func run(
@@ -78,35 +80,39 @@ public enum DetachedRun {
   private static func spawn(
     _ executable: String, _ arguments: [String], env: [String: String], folder: String, output: Int32
   ) throws -> pid_t {
-    var actions: posix_spawn_file_actions_t?
-    posix_spawn_file_actions_init(&actions)
-    defer { posix_spawn_file_actions_destroy(&actions) }
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-    posix_spawn_file_actions_adddup2(&actions, output, 1)
-    posix_spawn_file_actions_adddup2(&actions, output, 2)
-    // chdir(2) would change the folder of every thread of sbd.
-    posix_spawn_file_actions_addchdir_np(&actions, folder)
-    var attr: posix_spawnattr_t?
-    posix_spawnattr_init(&attr)
-    defer { posix_spawnattr_destroy(&attr) }
-    posix_spawnattr_setflags(
-      &attr,
-      Int16(
-        POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
-          | POSIX_SPAWN_START_SUSPENDED))
-    var all = ~sigset_t(0)
-    var none = sigset_t(0)
-    posix_spawnattr_setsigdefault(&attr, &all)
-    posix_spawnattr_setsigmask(&attr, &none)
-    let argv = ([executable] + arguments).map { strdup($0) } + [nil]
-    let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
-    defer { (argv + envp).forEach { free($0) } }
-    var pid: pid_t = 0
-    let status = posix_spawn(&pid, executable, &actions, &attr, argv, envp)
-    guard status == 0 else {
-      throw APIError("can't start \(executable) in \(folder): \(String(cString: strerror(status)))")
-    }
-    return pid
+    #if os(Linux)
+      throw APIError("can't start \(executable): Linux can't start a process stopped")
+    #else
+      var actions: posix_spawn_file_actions_t?
+      posix_spawn_file_actions_init(&actions)
+      defer { posix_spawn_file_actions_destroy(&actions) }
+      posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+      posix_spawn_file_actions_adddup2(&actions, output, 1)
+      posix_spawn_file_actions_adddup2(&actions, output, 2)
+      // chdir(2) would change the folder of every thread of sbd.
+      posix_spawn_file_actions_addchdir_np(&actions, folder)
+      var attr: posix_spawnattr_t?
+      posix_spawnattr_init(&attr)
+      defer { posix_spawnattr_destroy(&attr) }
+      posix_spawnattr_setflags(
+        &attr,
+        Int16(
+          POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+            | POSIX_SPAWN_START_SUSPENDED))
+      var all = ~sigset_t(0)
+      var none = sigset_t(0)
+      posix_spawnattr_setsigdefault(&attr, &all)
+      posix_spawnattr_setsigmask(&attr, &none)
+      let argv = ([executable] + arguments).map { strdup($0) } + [nil]
+      let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+      defer { (argv + envp).forEach { free($0) } }
+      var pid: pid_t = 0
+      let status = posix_spawn(&pid, executable, &actions, &attr, argv, envp)
+      guard status == 0 else {
+        throw APIError("can't start \(executable) in \(folder): \(String(cString: strerror(status)))")
+      }
+      return pid
+    #endif
   }
 
   /// Reads the output until the child has exited and its group is gone, and signals the group on a timeout, a
@@ -234,7 +240,7 @@ public enum DetachedRun {
       bytes.withUnsafeBytes { buffer in
         var offset = 0
         while offset < buffer.count {
-          let n = Darwin.write(logFd, buffer.baseAddress! + offset, buffer.count - offset)
+          let n = Foundation.write(logFd, buffer.baseAddress! + offset, buffer.count - offset)
           if n < 0, errno == EINTR { continue }
           guard n > 0 else {
             writable = false
