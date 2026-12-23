@@ -53,7 +53,7 @@ sb pause <session> --keep-waiting   # drops the Slack answer and waits for a lat
 sb resume <session>          # starts it again with the pause's message, then the messages that waited
 sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
-sb rm <session> --worktree   # also deletes its worktree
+sb rm <session> --worktree   # also deletes its worktree, and stops every detached process left in it, whoever started it
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest
@@ -97,6 +97,7 @@ sb decide <session> --submit # send every answer as one message
 sb decide <session> --resend # send them again when sbd can't tell whether they arrived
 sb decide <session> --ask 2 "why not B?"  # ask the session about decision 2 and print its reply
 sb reply <session>           # the session's last reply, as Markdown
+sb explain <session> [question]  # what the last reply means, from a separate claude that only reads
 sb context <session>         # Claude's steps up to the session's Inbox item (--steps N)
 sb summary set < card.json   # inside a session: write its Inbox card for this turn
 sb summary help              # the card's format

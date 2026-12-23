@@ -88,7 +88,7 @@ enum PlannedScope {
     "manager-model",
     "item-context", "manager-mcp-request",
     "operator", "operator-chat", "operator-report", "operator-reports", "operator-clear", "operator-tasks",
-    "finish-task", "quick-ask", "ref-details", "pause",
+    "finish-task", "quick-ask", "explain", "ref-details", "pause",
     "pause-reminder",
     "pause-keep-waiting", "snooze", "unsnooze",
     "highlight", "parent", "schedule", "wait-approve",

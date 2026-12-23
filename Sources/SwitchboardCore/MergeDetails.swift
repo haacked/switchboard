@@ -306,6 +306,14 @@ extension GitHub {
     }
     """
 
+  /// The body of one PR.
+  public static let descriptionQuery = """
+    query Description($id: ID!) {
+      rateLimit { cost }
+      node(id: $id) { ... on PullRequest { body } }
+    }
+    """
+
   /// The details of one node of a merge details response, and the head
   /// commit they belong to. nil when the node lacks a field.
   public static func parseMergeDetails(_ node: JSON) -> (head: String, details: MergeDetails)? {

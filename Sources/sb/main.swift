@@ -394,7 +394,8 @@ let usage = """
                                   session that runs it
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
                                   remove the session and stop the processes that it started. --worktree
-                                  also removes its worktree, and refuses uncommitted files, unpushed
+                                  also removes its worktree and stops every detached process left in it,
+                                  whoever started it. It refuses uncommitted files, unpushed
                                   commits, and a folder sbd didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
@@ -417,7 +418,8 @@ let usage = """
                                   and clear the delete. Refuses a session whose delete didn't fail,
                                   whose folder can't move back, or whose worktree git dropped
     cleanup <session>             remove the worktree and the local branch of a session whose PR merged,
-                                  and keep the session in Done. Refuses uncommitted files, commits
+                                  and keep the session in Done. It also stops every detached process left
+                                  in the worktree, whoever started it. Refuses uncommitted files, commits
                                   after the merge, a running turn, and a folder sbd didn't make.
     reclaim <session> [--dry-run] free disk space: delete the ignored files of a stopped session's worktree
                                   that a tool makes again, such as node_modules, and keep the checkout,
@@ -524,6 +526,12 @@ let usage = """
                                   answers in a turn that keeps its Inbox item. --no-wait
                                   prints the question's id
     reply <session>               the session's last reply, as Markdown
+    explain <session> [question]  answer a question about the session's last
+                                  reply, or explain it in plain words. The
+                                  answer comes from a separate claude that can
+                                  only read the transcript and the worktree, so
+                                  nothing enters the session. Ctrl-C ends it.
+                                  --json goes before the question
     context <session> [--steps N] Claude's last steps up to the session's Inbox item, with
                                   N steps before it (5 by default)
     summary set [<session>]       record the session's Inbox card for this turn, as JSON
@@ -1324,12 +1332,14 @@ if ["new", "spawn"].contains(command), argv.contains("--plan") {
   die("use --plan-mode to start in plan mode. --plan names a plan document")
 }
 // The text of these commands is everything after the session. All but
-// `send` and `rename` read flags instead when the word after the session is
-// one. `send` reads its leading --image pairs itself, in Send.swift.
+// `send`, `rename`, and `explain` read flags instead when the word after the
+// session is one. `send` reads its leading --image pairs itself, in Send.swift,
+// and `explain` its leading --json, in Ask.swift.
 let flagsAfterSession = ["wait", "note", "deny", "answer", "schedule"]
 // `group` and `groups` are the old words. A running session's system prompt still tells Claude to run sb group show.
 let projectCommands = ["project", "projects", "group", "groups"]
-var a = Args(argv, literalAfter: (["send", "rename", "choose"] + flagsAfterSession).contains(command) ? 1 : .max)
+var a = Args(
+  argv, literalAfter: (["send", "rename", "choose", "explain"] + flagsAfterSession).contains(command) ? 1 : .max)
 // The text of `sb project note` and `sb project describe` is everything after the
 // project. `describe` reads flags instead when the word after the project is
 // `--clear` or `--json`.
@@ -1577,6 +1587,8 @@ case "decide":
   decide(a)
 case "reply":
   replyCommand(a)
+case "explain":
+  explainCommand(a)
 case "context":
   contextCommand(a)
 case "slash":
