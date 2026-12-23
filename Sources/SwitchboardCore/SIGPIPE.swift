@@ -1,6 +1,7 @@
 import Foundation
 
 /// Makes a write to a pipe or socket whose other end closed fail with EPIPE instead of raising SIGPIPE.
+/// Linux has no setting for one descriptor, so the first call there makes the whole process ignore SIGPIPE.
 public enum SIGPIPEGuard {
   public static func set(onPipe fd: Int32) {
     #if os(Linux)
@@ -20,7 +21,6 @@ public enum SIGPIPEGuard {
   }
 
   #if os(Linux)
-    /// Linux has no setting for one descriptor, so the whole process ignores SIGPIPE.
     private static let ignored: Void = { _ = signal(SIGPIPE, SIG_IGN) }()
   #endif
 }

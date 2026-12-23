@@ -8,7 +8,7 @@
     guard fd >= 0 else { return nil }
     defer { close(fd) }
     var bytes: [UInt8] = []
-    var chunk = [UInt8](repeating: 0, count: 65536)
+    var chunk = [UInt8](repeating: 0, count: 4096)
     while true {
       let count = read(fd, &chunk, chunk.count)
       if count > 0 {
@@ -51,7 +51,7 @@
       // The name is in parentheses, and it can hold spaces and parentheses.
       guard let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close else { return nil }
       // proc_pid_stat(5) numbers the state as field 3, which is index 0 here.
-      let fields = text[text.index(after: close)...].split(separator: " ")
+      let fields = text[text.index(after: close)...].split(separator: " ", maxSplits: 20)
       guard fields.count > 19, let ppid = Int(fields[1]), let pgid = Int(fields[2]), let tty = Int32(fields[4]),
         let start = Int64(fields[19])
       else { return nil }

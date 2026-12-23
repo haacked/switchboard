@@ -91,9 +91,7 @@ enum LocalPort {
 
   private static func loopback(_ port: Int) -> sockaddr_in {
     var addr = sockaddr_in()
-    #if !os(Linux)
-      addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-    #endif
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     addr.sin_family = sa_family_t(AF_INET)
     addr.sin_port = in_port_t(UInt16(exactly: port) ?? 0).bigEndian
     addr.sin_addr.s_addr = inet_addr("127.0.0.1")

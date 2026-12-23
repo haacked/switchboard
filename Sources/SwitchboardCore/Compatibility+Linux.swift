@@ -21,6 +21,14 @@
     public var st_mtimespec: timespec { st_mtim }
   }
 
+  extension sockaddr_in {
+    /// Linux's address has no length field, so a write does nothing.
+    public var sin_len: UInt8 {
+      get { UInt8(MemoryLayout<sockaddr_in>.size) }
+      set {}
+    }
+  }
+
   /// `memmem` with macOS's optional pointers. An empty buffer has none.
   func memmem(
     _ text: UnsafeRawPointer?, _ textCount: Int, _ term: UnsafeRawPointer?, _ termCount: Int
@@ -44,22 +52,10 @@
   extension StringProtocol {
     /// Splits as macOS does. Foundation on Linux compares by Character, so it doesn't split `\r\n` at `\n`.
     public func components(separatedBy separator: String) -> [String] {
-      let bytes = Array(utf8)
-      let mark = Array(separator.utf8)
-      guard !mark.isEmpty else { return [String(self)] }
-      var parts: [String] = []
-      var start = 0
-      var next = 0
-      while next + mark.count <= bytes.count {
-        if bytes[next] == mark[0], bytes[next..<next + mark.count].elementsEqual(mark) {
-          parts.append(String(decoding: bytes[start..<next], as: UTF8.self))
-          next += mark.count
-          start = next
-        } else {
-          next += 1
-        }
+      guard !separator.isEmpty else { return [String(self)] }
+      return Array(utf8).split(separator: Array(separator.utf8), omittingEmptySubsequences: false).map {
+        String(decoding: $0, as: UTF8.self)
       }
-      return parts + [String(decoding: bytes[start...], as: UTF8.self)]
     }
   }
 #endif

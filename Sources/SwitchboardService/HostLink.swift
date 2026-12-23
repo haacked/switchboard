@@ -377,13 +377,41 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  #if !os(Linux)
+  #if os(Linux)
+    /// Connects the socket to the socket file `name` in the open folder. It returns 0 or the errno of the connect, and
+    /// nil when it can't tell what the file is.
+    ///
+    /// Linux has no working folder per thread, and /proc/self/fd names the open folder instead. Linux also answers
+    /// ECONNREFUSED for a file that is no socket, where macOS answers ENOTSOCK.
+    private static func connect(_ descriptor: Int32, to name: String, inFolder folder: Int32) -> Int32? {
+      var info = stat()
+      guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFSOCK else {
+        return nil
+      }
+      return try? UnixSocket.withAddress("/proc/self/fd/\(folder)/\(name)") { address, length in
+        Foundation.connect(descriptor, address, length) == 0 ? 0 : errno
+      }
+    }
+  #else
     /// Sets the calling thread's working folder to the descriptor's folder, and with -1 back to
     /// the process's. The SDK's headers do not declare it. It is nil when the system has none.
     private static let setThreadFolder: (@convention(c) (Int32) -> Int32)? =
       dlsym(UnsafeMutableRawPointer(bitPattern: -2), "pthread_fchdir_np").map {
         unsafeBitCast($0, to: (@convention(c) (Int32) -> Int32).self)
       }
+
+    /// Connects the socket to the socket file `name` in the open folder. It returns 0 or the errno of the connect, and
+    /// nil when it can't use the folder.
+    ///
+    /// A connect takes a path and no folder descriptor. So the thread's working folder becomes
+    /// the open folder for the length of the connect, and the connect names the file alone.
+    private static func connect(_ descriptor: Int32, to name: String, inFolder folder: Int32) -> Int32? {
+      guard let setThreadFolder, setThreadFolder(folder) == 0 else { return nil }
+      defer { _ = setThreadFolder(-1) }
+      return try? UnixSocket.withAddress(name) { address, length in
+        Foundation.connect(descriptor, address, length) == 0 ? 0 : errno
+      }
+    }
   #endif
 
   /// Whether a process still has a socket open that is bound to the socket file `name` in the
@@ -394,39 +422,16 @@ final class HostLink: @unchecked Sendable {
   /// ECONNREFUSED when no socket is bound to it, EPROTOTYPE when a stream socket is. A stream
   /// connect proves nothing, because a listener whose accept queue is full, and a socket that
   /// is bound and does not listen yet, also answer it with ECONNREFUSED.
-  ///
-  /// A connect takes a path and no folder descriptor. So the thread's working folder becomes
-  /// the open folder for the length of the connect, and the connect names the file alone.
   static func hasOpenSocket(_ name: String, inFolder folder: Int32) -> Bool? {
     guard !name.utf8.contains(UInt8(ascii: "/")) else { return nil }
-    #if os(Linux)
-      // Linux has no working folder per thread, and /proc/self/fd names the open folder instead. Linux also answers
-      // ECONNREFUSED for a file that is no socket, where macOS answers ENOTSOCK.
-      var info = stat()
-      guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFSOCK else {
-        return nil
-      }
-      let path = "/proc/self/fd/\(folder)/\(name)"
-    #else
-      guard let setThreadFolder else { return nil }
-      let path = name
-    #endif
     let descriptor = socket(AF_UNIX, SOCK_DGRAM, 0)
     guard descriptor >= 0 else { return nil }
     defer { close(descriptor) }
-    #if !os(Linux)
-      guard setThreadFolder(folder) == 0 else { return nil }
-      defer { _ = setThreadFolder(-1) }
-    #endif
-    var code: Int32 = 0
-    let result = try? UnixSocket.withAddress(path) { address, length in
-      let result = Foundation.connect(descriptor, address, length)
-      code = errno
-      return result
+    switch connect(descriptor, to: name, inFolder: folder) {
+    case 0, EPROTOTYPE: return true
+    case ECONNREFUSED: return false
+    default: return nil
     }
-    guard let result else { return nil }
-    if result == 0 || code == EPROTOTYPE { return true }
-    return code == ECONNREFUSED ? false : nil
   }
 
   private static func failure(_ what: String, _ r: CommandResult) -> APIError {
