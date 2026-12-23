@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Succeeds when a scheduled or manual run of .github/workflows/test.yml passed
+# at a commit.
+#
+#   bin/lib/full-run-passed <owner/repo> <sha>
+#
+# A run that needs no macOS job passes too. The count therefore leaves out PR
+# runs. A scheduled run that skipped its jobs counts, because a full run passed
+# at its commit. It fails when the lookup fails, so the caller runs the jobs.
+# Exits 2 on a bad argument.
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: bin/lib/full-run-passed <owner/repo> <sha>" >&2; exit 2; }
+passed=$(gh api "repos/$1/actions/workflows/test.yml/runs?head_sha=$2&status=success" \
+  --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | length') || exit 1
+[ "$passed" -gt 0 ]

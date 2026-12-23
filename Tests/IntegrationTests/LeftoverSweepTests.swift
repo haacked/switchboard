@@ -33,7 +33,8 @@ enum KeptFolder: String, CaseIterable, Sendable, CustomTestStringConvertible {
     try expectStopped(sbd, [pid])
   }
 
-  private func request(_ how: KeptFolder, _ sbd: Instance, _ s: SessionSummary) throws {
+  /// Sends the request, and waits until the sweep that `done` queues has ended.
+  func request(_ how: KeptFolder, _ sbd: Instance, _ s: SessionSummary) throws {
     try sbd.sb(how.rawValue, s.id)
     if how == .done { try finishSweeps(sbd) }
   }

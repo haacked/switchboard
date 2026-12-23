@@ -74,11 +74,16 @@ public enum AlwaysAllow {
     .control, .format, .lineSeparator, .paragraphSeparator,
   ]
 
+  /// Whether the text holds a scalar of `misleading`.
+  static func misleads(_ text: some StringProtocol) -> Bool {
+    text.unicodeScalars.contains { misleading.contains($0.properties.generalCategory) }
+  }
+
   /// A string that reads the same in every place the description shows. An
   /// empty or blank string names nothing.
   private static func text(_ value: JSON?) -> String? {
     guard let string = value?.string, !string.trimmingCharacters(in: .whitespaces).isEmpty,
-      !string.unicodeScalars.contains(where: { misleading.contains($0.properties.generalCategory) })
+      !misleads(string)
     else { return nil }
     return string
   }

@@ -40,10 +40,13 @@ extension Instance {
     try inboxItems(open["session"]?.string ?? "").first { $0["entered"] == open["entered"] }
   }
 
-  /// Waits until the row that `open` was has an outcome.
+  /// Waits until the row that `open` was has its final outcome. sbd saves `unknown` for an item that leaves while a
+  /// request on it runs, and a later tick replaces it. A caller that expects `unknown` to stay passes `unknown`.
   @discardableResult
-  fileprivate func waitForClose(_ open: JSON) throws -> JSON {
-    try waitFor("the item to close", fetch: { try current(open) }) { $0.closed }
+  fileprivate func waitForClose(_ open: JSON, unknown: Bool = false) throws -> JSON {
+    try waitFor("the item to close", fetch: { try current(open) }) {
+      $0.closed && ($0["outcome"]?.string == "unknown") == unknown
+    }
   }
 
   /// A session that asks a question with two options, whose item has an open row.
@@ -387,7 +390,7 @@ extension JSON {
       try sbd.startSbd()
       if how == .whileDown { try sbd.tickOnce() }
     }
-    if how != .whileDownWithNoTick { #expect(try sbd.waitForClose(open)["outcome"]?.string == "unknown") }
+    if how != .whileDownWithNoTick { try sbd.waitForClose(open, unknown: true) }
 
     try sbd.sb("activity", "on")
     try sbd.tickOnce()
@@ -432,8 +435,7 @@ extension JSON {
     #expect(try sbd.current(open)?.closed == false)
     try letItSaveItems(sbd)
     try sbd.advanceClock(300_000)
-    let closed = try sbd.waitForClose(open)
-    #expect(closed["outcome"]?.string == "unknown")
+    let closed = try sbd.waitForClose(open, unknown: true)
     let lasted = try #require(closed["resolved"]?.int) - (try #require(closed["entered"]?.int))
     #expect(lasted < 150_000)
   }

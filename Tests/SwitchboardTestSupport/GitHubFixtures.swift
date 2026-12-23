@@ -3,27 +3,27 @@ import Foundation
 @testable import SwitchboardCore
 
 /// Responses that Phase 0 test 6 recorded from GitHub's GraphQL API.
-enum GitHubFixtures {
+public enum GitHubFixtures {
   /// The integration tests serve the same recorded responses from this folder.
-  static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  public static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("IntegrationTests/Fixtures").path
 
-  static func nodes(_ file: String) -> [JSON] {
+  public static func nodes(_ file: String) -> [JSON] {
     let text = (try? String(contentsOfFile: "\(folder)/\(file)", encoding: .utf8)) ?? ""
     return JSON.parse(text)?["data"]?["nodes"]?.array ?? []
   }
 
   /// The nodes of a `GitHub.statusQuery` response for eight PRs.
-  static let statusNodes = nodes("github-status.json")
+  public static let statusNodes = nodes("github-status.json")
 
   /// The nodes of a `GitHub.bodyQuery` response for the trunk-io and
   /// deployment-status-posthog comments of the PRs in `statusNodes`.
-  static let bodyNodes = nodes("github-bodies.json")
+  public static let bodyNodes = nodes("github-bodies.json")
 
-  static func statusNode(_ number: Int) -> JSON? { statusNodes.first { $0["number"]?.int == number } }
+  public static func statusNode(_ number: Int) -> JSON? { statusNodes.first { $0["number"]?.int == number } }
 
   /// The PRs of `statusNodes`, in their order.
-  static let statusPRs: [PullRequest] = [
+  public static let statusPRs: [PullRequest] = [
     PullRequest(
       id: "PR_kwDODg-Tdc8AAAABKXWYeg",
       number: 122953,
@@ -284,7 +284,7 @@ enum GitHubFixtures {
   ]
 
   /// The comments of each PR in `statusNodes`, oldest first.
-  static let statusComments: [Int: [PRComment]] = [
+  public static let statusComments: [Int: [PRComment]] = [
     122953: [
       PRComment(id: "IC_kwDODg-Tdc8AAAABfBZM8A", author: "trunk-io[bot]", createdAt: "2026-10-23T23:29:49Z"),
       PRComment(

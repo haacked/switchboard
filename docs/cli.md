@@ -53,7 +53,7 @@ sb pause <session> --keep-waiting   # drops the Slack answer and waits for a lat
 sb resume <session>          # starts it again with the pause's message, then the messages that waited
 sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
-sb rm <session> --worktree   # also deletes its worktree
+sb rm <session> --worktree   # also deletes its worktree, and stops every detached process left in it, whoever started it
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest

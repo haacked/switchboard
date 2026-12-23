@@ -133,7 +133,7 @@ dependent_tests() {
 # each path selects.
 select_tests() {
   local graph changed found name type dir excludes deps
-  local unknown=${2:-} smoke= sources= whole_targets=" " seen=" " suites=() file line reached
+  local unknown=${2:-} smoke= sources= sources_changed= whole_targets=" " seen=" " suites=() file line reached
   graph=$(target_graph "$1") || return 1
 
   add_test_file() {
@@ -260,9 +260,14 @@ select_tests() {
     else
       echo "bin/test: $changed: runs the test targets that depend on $name" >&2
       sources+="$name "
-      if [[ $dir == Tests/* ]]; then
-        echo "bin/test: $changed: the smoke suites run too, because $name holds test helpers" >&2
-        smoke=1
+      if [[ $changed == Sources/* ]]; then
+        sources_changed=1
+      else
+        for reached in $(dependent_tests "$graph" "$name"); do
+          is_ci_only "$reached" || continue
+          echo "bin/test: $changed: the smoke suites run too, because $reached uses $name" >&2
+          smoke=1
+        done
       fi
     fi
   done
@@ -276,6 +281,8 @@ select_tests() {
         whole_targets+="$name "
       fi
     done
+  fi
+  if [ -n "$sources_changed" ]; then
     # A test file reads source files at run time when it finds the repo root
     # through #filePath or Instance.root and names a Sources path in a string.
     # Tests that pass made-up paths such as "/tmp/x/Sources" do neither.

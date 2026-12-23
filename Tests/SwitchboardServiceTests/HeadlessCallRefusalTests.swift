@@ -71,7 +71,7 @@ extension Service {
 
       let call = try #require(try service.storedCalls().first)
 
-      #expect(call.usage == HeadlessUsage(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
+      #expect(call.usage == TokenCounts(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
       #expect(call.model == "claude-haiku-5-5")
     }
   }

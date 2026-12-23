@@ -15,12 +15,18 @@ final class MCPHTTPTransport: MCPTransport {
   private let http: OperationHTTP
   /// The `Mcp-Session-Id` that the server gave in its answer to `initialize`.
   private var session: String?
+  private let sendsVersion: Bool
+  /// The protocol version that the server gave in its answer to `initialize`.
+  private var version: String?
 
-  /// `headers` go with every request, and `secret` is the token among them, or empty for none.
+  /// `headers` go with every request, and `secret` is the token among them, or empty for none. With `sendsVersion`,
+  /// every request after `initialize` has the `MCP-Protocol-Version` header, which MCP has required since 2025-06-18.
   init(
     url: URL, headers: [String: String] = [:], secret: String = "",
-    transport: @escaping OperationHTTP.Transport = MCPHTTPTransport.live, deadline: TimeInterval = 30
+    sendsVersion: Bool = false, transport: @escaping OperationHTTP.Transport = MCPHTTPTransport.live,
+    deadline: TimeInterval = 30
   ) {
+    self.sendsVersion = sendsVersion
     self.url = url
     self.headers = headers
     self.secret = secret
@@ -35,18 +41,28 @@ final class MCPHTTPTransport: MCPTransport {
     request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     if let session { request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id") }
+    if let version { request.setValue(version, forHTTPHeaderField: "MCP-Protocol-Version") }
     request.httpBody = Data(message.text.utf8)
     let (status, answered, body) = try exchange(request)
     guard (200..<300).contains(status) else { throw MCPError.http(status: status, body: body) }
     if method == "initialize" { session = answered["mcp-session-id"] }
     guard let id else { return .null }
     do {
-      return try MCPClient.reply(body: body, contentType: answered["content-type"], id: id, method: method)
-        .redacting(secret)
+      let result = redacting(
+        try MCPClient.reply(body: body, contentType: answered["content-type"], id: id, method: method))
+      if sendsVersion, method == "initialize" {
+        // The value goes into a header, so only the date form that MCP uses passes.
+        version = result["protocolVersion"]?.string.flatMap {
+          $0.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) == nil ? nil : $0
+        }
+      }
+      return result
     } catch MCPError.rpc(let method, let error) {
       throw MCPError.rpc(method: method, error: error.redacting(secret))
     }
   }
+
+  func redacting(_ value: JSON) -> JSON { value.redacting(secret) }
 
   private func exchange(_ request: URLRequest) throws -> (Int, [String: String], String) {
     do {

@@ -90,7 +90,7 @@ struct PostHogClient {
     let connection = try MCPConnection(over: http, params: PostHogMCP.initializeParams)
     let result = try connection.callTool("exec", ["command": .string(PostHogMCP.execCommand(tool: tool, args: args))])
     // `exec` puts the inner tool's output in the text, so this doesn't read `structuredContent`.
-    return try MCPClient.textAnswer(of: result, tool: tool)
+    return try connection.textAnswer(of: result, tool: tool)
   }
 }
 

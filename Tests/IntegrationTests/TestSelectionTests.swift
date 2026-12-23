@@ -26,8 +26,10 @@ private func packageJSON() throws -> Data {
     target("sbd", "executable", [byName("SwitchboardService")]),
     target("sb", "executable", [byName("SwitchboardCore")]),
     target("SwitchboardApp", "executable", [byName("SwitchboardCore"), product("SwiftTerm", "SwiftTerm")]),
+    target("FxTestSupport", "regular", path: "Tests/FxTestSupport", [byName("SwitchboardCore")]),
     target("FxHomes", "regular", path: "Tests/FxHomes", [byName("SwitchboardCore")]),
-    target("SwitchboardCoreTests", "test", exclude: ["Fixtures"], [byName("SwitchboardCore")]),
+    target(
+      "SwitchboardCoreTests", "test", exclude: ["Fixtures"], [byName("SwitchboardCore"), byName("FxTestSupport")]),
     target(
       "SwitchboardServiceTests", "test",
       [byName("SwitchboardService"), byName("SwitchboardCore"), byName("FxHomes")]),
@@ -81,6 +83,7 @@ private let baselineFiles: [String: String] = [
   "\(srcDir)/sbd/main.swift": "import SwitchboardService\n\nprint(fxService())\n",
   "\(srcDir)/sb/main.swift": "import SwitchboardCore\n\nprint(fxCore())\n",
   "\(srcDir)/SwitchboardApp/App.swift": "import SwitchboardCore\n\nlet fxLaunched = fxCore()\n",
+  "Tests/FxTestSupport/Support.swift": "import SwitchboardCore\n\npublic func fxSupport() -> Int { fxCore() }\n",
   "Tests/FxHomes/FxHome.swift": "public func fxHome() -> String { \"/tmp/fx\" }\n",
   "Tests/SwitchboardCoreTests/FxCoreTests.swift": suiteFile("FxCoreTests", "parses"),
   "Tests/SwitchboardCoreTests/Fixtures/sample.json": "{}\n",
@@ -511,6 +514,9 @@ private let sourceCases: [SelectionCase] = [
   SelectionCase(
     name: "sbd", change: { try $0.edit("\(srcDir)/sbd/main.swift") },
     filters: [sourceScanSuite]),
+  SelectionCase(
+    name: "a library in the Tests folder", change: { try $0.edit("Tests/FxTestSupport/Support.swift") },
+    filters: [wholeTarget("SwitchboardCoreTests")]),
   SelectionCase(
     name: "sb", change: { try $0.edit("\(srcDir)/sb/main.swift") },
     filters: [sourceScanSuite]),

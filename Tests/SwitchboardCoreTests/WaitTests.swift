@@ -3,61 +3,13 @@ import Testing
 
 @testable import SwitchboardCore
 
-let utc = TimeZone(identifier: "UTC")!
-let losAngeles = TimeZone(identifier: "America/Los_Angeles")!
-let kolkata = TimeZone(identifier: "Asia/Kolkata")!
 let lordHowe = TimeZone(identifier: "Australia/Lord_Howe")!
 let santiago = TimeZone(identifier: "America/Santiago")!
-/// Years away from the real clock, so a test catches code that reads the clock in place of `now`.
-let fixedNow = epochMs(2030, 6, 15, 12, 0, zone: utc)
-let farFuture = epochMs(2090, 1, 1, zone: utc)
 let localNineAM = epochMs(2026, 10, 26, 9, 0, zone: .current)
-let pr1204 = Wait.PullRequest(number: 1204)
 let posthog1204 = Wait.PullRequest(repository: "PostHog/posthog", number: 1204)
-let flagCache = Wait.SessionTarget(id: "k3x9p", name: "flag-cache")
 let prKinds: [Wait.Kind] = [.ci, .review, .botReview, .approval, .queue, .merge, .deploy]
 /// The kinds that count only what happened after a time, which `since` can move earlier.
 let sinceKinds: Set<Wait.Kind> = [.review, .botReview, .queue]
-
-func epochMs(
-  _ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0, _ second: Int = 0, zone: TimeZone
-) -> Int64 {
-  var calendar = Calendar(identifier: .gregorian)
-  calendar.timeZone = zone
-  let parts = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
-  return Int64(calendar.date(from: parts)!.timeIntervalSince1970 * 1000)
-}
-
-func waitOn(
-  _ kind: Wait.Kind, pr: Wait.PullRequest? = nil, session: Wait.SessionTarget? = nil, state: AttentionState? = nil,
-  who: String? = nil, environment: String? = nil, service: String? = nil, until: Int64? = nil, note: String? = nil,
-  then: Wait.Then = .resume
-) -> Wait {
-  Wait(
-    id: "w1", kind: kind, pr: pr, session: session, state: state, who: who, environment: environment, service: service,
-    until: until, note: note, created: 0, then: then)
-}
-
-func withWaits(_ waits: [Wait]?, done: Bool = false) -> Session {
-  var s = session(done: done)
-  s.waits = waits
-  return s
-}
-
-func resolved(_ wait: Wait, _ outcome: String, _ t: Int64) throws -> Event {
-  event("wait-resolved", t, ["wait": try JSON(encoding: wait), "outcome": .string(outcome)])
-}
-
-struct NoSuchSession: Error {}
-
-func findFlagCache(_ text: String) throws -> Wait.SessionTarget {
-  guard ["k3x9p", "k3", "flag-cache"].contains(text) else { throw NoSuchSession() }
-  return flagCache
-}
-
-func buildWait(_ request: WaitRequest, waiter: String = "s1", now: Int64 = fixedNow) throws -> Wait {
-  try request.makeWait(id: "w7", waiter: waiter, now: now, findSession: findFlagCache)
-}
 
 /// The fewest arguments that make a valid wait of the kind.
 func minimalRequest(_ kind: Wait.Kind) -> WaitRequest {

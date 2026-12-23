@@ -129,7 +129,7 @@ enum HostScope {
       "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
       "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
       "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "activity-metrics",
-      "headless-usage",
+      "headless-usage", "session-tokens",
       "stats", "draft-post", "draft-check", "issues",
       "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm", "issues-settings",
       "issues-dismiss", "link-open",
@@ -141,6 +141,8 @@ enum HostScope {
       "selfdriving-wait",
       // The source runs on this Mac with this Mac's login, and a start makes a session here.
       "items-refresh", "items-start", "items-do", "items-release",
+      // An extension's server and its API key are this Mac's.
+      "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     ] {
       refused[op] = actsHere
     }

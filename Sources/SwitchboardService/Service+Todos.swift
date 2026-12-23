@@ -95,7 +95,8 @@ extension Service {
       ? nil : artifactGroup(of: session).flatMap { groups[$0] }.map { keepingArtifacts(of: [entry], in: $0) }
     let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
     return SessionRemoval(
-      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim)
+      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim,
+      tokens: tokenSession(entry, removed: nowMs()), readsTranscripts: readsTokens(of: session))
   }
 
   /// Deletes a session record. It refuses unless `resolving` names exactly
@@ -121,6 +122,9 @@ extension Service {
     let removed = entries[id]?.facts.pr?.state == .merged ? summary(id) : nil
     let record = try removal(id, resolving: resolving)
     try store.delete(session: record)
+    // A removal leaves the transcripts, so sbd reads their last lines after it. The next start repeats a read that
+    // a restart cut off.
+    if record.readsTranscripts { tokenReader.read(session: id) }
     waitAtGate("hold-selfdriving-removed")
     if let group = record.group { groups[group.id] = group }
     removedNames[id] = session.name

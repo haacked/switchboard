@@ -34,6 +34,8 @@ public struct Home: Sendable {
   public var drops: String { "\(path)/drops" }
   /// Holds `on` while `sb autocontinue on` is in force.
   public var autoContinue: String { "\(path)/auto-continue" }
+  /// A folder for each installed extension, with its manifest and the cache of its items.
+  public var extensions: String { "\(path)/extensions" }
   /// sbd's cache of open issues from the configured sources.
   public var issues: String { "\(path)/issues.json" }
   /// The labels that the skill classifier gave the skills a Manager can load, by cache key.

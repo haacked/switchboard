@@ -115,9 +115,6 @@ enum BlockedClaude: String, CaseIterable, Sendable, CustomTestStringConvertible 
   var testDescription: String { rawValue }
 }
 
-/// The kinds whose Inbox shows only what stops their turn.
-let conversationKinds = everyKind.filter { $0.inboxItems == .blockingPrompts }
-
 let inboxShapes: [InboxShape] = [
   InboxShape(name: "a reply", events: { reply }, work: true, conversation: false),
   InboxShape(name: "a summary of the reply", events: { reply + [triageEvent(5)] }, work: true, conversation: false),

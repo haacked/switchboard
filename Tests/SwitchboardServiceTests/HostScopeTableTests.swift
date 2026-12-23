@@ -124,8 +124,9 @@ enum PlannedScope {
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
     "selfdriving-wait",
     "items-refresh", "items-start", "items-do", "items-release",
+    "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
-    "profile", "stats",
+    "profile", "stats", "session-tokens",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and
