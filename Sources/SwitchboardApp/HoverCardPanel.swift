@@ -26,7 +26,7 @@ private struct HoverCardHint: ViewModifier {
 /// Watches the pointer over a tile with its own tracking area. A model update
 /// redraws the tile but keeps this view and its tracking area. An open card
 /// therefore stays open.
-private struct HoverCardAnchor: NSViewRepresentable {
+struct HoverCardAnchor: NSViewRepresentable {
   let id: String
   let card: HoverCard<String>?
   let pinned: Bool
@@ -59,7 +59,7 @@ class PointerTrackingView: NSView {
 final class HoverCardAnchorView: PointerTrackingView {
   var id = ""
   weak var card: HoverCard<String>?
-  /// SB_HOVER names this tile, so its card opens without a pointer.
+  /// SB_HOVER or SB_HOVER_BRIEF names this tile, so its card opens without a pointer.
   var pinned = false
 
   /// The tile's button gets every click.
@@ -108,6 +108,7 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
   /// A link in a card takes the click that reaches its panel, which is never key.
   private var hosting: FirstClickHostingView<AnyView>?
   private var anchor: HoverAnchor?
+  private var shown: ID?
 
   /// A clickable panel is its card's `clickableWindow`, so a click on a link in it does not close the card.
   init(clickable: Bool, content: @escaping (ID) -> AnyView) {
@@ -118,14 +119,7 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
   func show(_ id: ID, below anchor: HoverAnchor) {
     guard let window = anchor.view.window else { return }
     let panel = self.panel ?? makePanel()
-    hosting?.rootView = AnyView(
-      content(id)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGSize.self) {
-          $0.size
-        } action: { [weak self] _ in
-          self?.placeLater()
-        })
+    shown = id
     self.anchor = anchor
     ChildPanel.attach(panel, to: window)
     place()
@@ -136,6 +130,7 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
     guard let panel else { return }
     ChildPanel.detach(panel)
     anchor = nil
+    shown = nil
     // A hidden card stops observing the model.
     hosting?.rootView = AnyView(EmptyView())
   }
@@ -150,15 +145,29 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
     DispatchQueue.main.async { [weak self] in self?.place() }
   }
 
-  /// Below the anchor, or above it when the screen has no room below.
+  /// Places the panel beside the anchor, and never over it, so a click still reaches what the anchor marks.
   private func place() {
-    guard let anchor, let window = anchor.view.window, let panel, let hosting else { return }
-    let size = hosting.fittingSize
+    guard let shown, let anchor, let window = anchor.view.window, let panel, let hosting else { return }
     let (tile, screen) = ChildPanel.frames(of: anchor, in: window)
+    let (below, above) = ChildPanel.room(anchor: tile, screen: screen)
+    hosting.rootView = root(shown, room: max(below, above))
+    let size = hosting.fittingSize
     let x = max(screen.minX, min(tile.minX, screen.maxX - size.width))
-    let frame = NSRect(
-      origin: NSPoint(x: x, y: ChildPanel.y(height: size.height, anchor: tile, screen: screen)), size: size)
+    let (y, height) = ChildPanel.fit(height: size.height, anchor: tile, screen: screen)
+    let frame = NSRect(x: x, y: y, width: size.width, height: height)
     if frame != panel.frame { panel.setFrame(frame, display: true) }
+  }
+
+  private func root(_ id: ID, room: CGFloat) -> AnyView {
+    AnyView(
+      HoverCardRoom(height: room) { content(id) }
+        .onGeometryChange(for: CGSize.self) {
+          $0.size
+        } action: { [weak self] _ in
+          self?.placeLater()
+        }
+        // A card that is cut to the screen loses its end, not its start.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top))
   }
 
   private func makePanel() -> NSPanel {
@@ -173,6 +182,27 @@ final class HoverCardPanel<ID: Hashable & Sendable>: HoverCardPresenter {
     self.hosting = hosting
     if clickable { card?.clickableWindow = panel }
     return panel
+  }
+}
+
+/// Gives a hover card its ideal height. A card that is taller than `height` is laid out in that height instead, so its
+/// content can choose what to cut. The panel's current height has no effect, so an open card can grow.
+struct HoverCardRoom: Layout {
+  let height: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let card = subviews.first else { return .zero }
+    return card.sizeThatFits(fit(card, width: proposal.width))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard let card = subviews.first else { return }
+    card.place(at: bounds.origin, proposal: fit(card, width: proposal.width))
+  }
+
+  private func fit(_ card: LayoutSubview, width: CGFloat?) -> ProposedViewSize {
+    let ideal = ProposedViewSize(width: width, height: nil)
+    return card.sizeThatFits(ideal).height <= height ? ideal : ProposedViewSize(width: width, height: height)
   }
 }
 
@@ -221,10 +251,14 @@ extension HoverCard {
 }
 
 extension BoardModel {
-  /// The session card, and the reference card, whose links take clicks. Each reads the model.
+  /// The session card, the brief card of a header's PR link, and the reference card, whose links take clicks. Each
+  /// reads the model.
   func makeHoverCards() {
     hoverCard = HoverCard<String>.panel(clickable: false) { [weak self] id in
       self.map { AnyView(HoverCardView(model: $0, id: id)) } ?? AnyView(EmptyView())
+    }
+    briefCard = HoverCard<String>.panel(clickable: false) { [weak self] id in
+      self.map { AnyView(PRBriefCardView(model: $0, id: id)) } ?? AnyView(EmptyView())
     }
     referenceCard = HoverCard<ReferenceCardID>.panel(clickable: true) { [weak self] id in
       guard let self else { return AnyView(EmptyView()) }
@@ -317,9 +351,9 @@ struct HoverCardBody: View {
 
 extension View {
   /// The padding, width, background, and border of a hover card.
-  func hoverCardFrame() -> some View {
+  func hoverCardFrame(width: CGFloat = HoverCardBody.width) -> some View {
     padding(12)
-      .frame(width: HoverCardBody.width, alignment: .leading)
+      .frame(width: width, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .windowBackgroundColor)))
       .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)))
   }

@@ -195,6 +195,7 @@ extension BoardModel {
     let t = nowMs()
     noteNavigation(mode, at: t)
     noteInboxShown(at: t)
+    noteLook()
   }
 
   func settleNavigation(_ token: Int) {
@@ -274,6 +275,7 @@ extension BoardModel {
       recordActivity("app", ["event": front ? "activate" : "deactivate"])
     }
     noteInboxShown()
+    noteLook()
   }
 
   /// Where the user is when they act on the session's item, or with no session, on a project. An act on a session
