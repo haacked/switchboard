@@ -2,22 +2,10 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// The source folder's name. bin/lib/test-selection.sh and bin/lib/ci-jobs treat a test file that finds the repo
-/// through #filePath or Instance.root and quotes this name as one that reads the source folder at run time. This file
-/// builds the name so that neither script treats this file that way.
-private let srcDir = "Sour" + "ces"
-
-/// The app's product name. bin/lib/ci-jobs runs the IntegrationTests parts for an app change when a file in the
-/// IntegrationTests folder names this product as the last part of a path. This file builds the name so that a change
-/// to the repo's own app still runs only the last part.
-private let appProduct = "Switch" + "board"
-
 private let readme = "README.md"
 
-private let allParts = [1, 2, 3, 4]
-
-private let appFile = "\(srcDir)/SwitchboardApp/App.swift"
-private let coreFile = "\(srcDir)/SwitchboardCore/Core.swift"
+private let appFile = "Sources/SwitchboardApp/App.swift"
+private let coreFile = "Sources/SwitchboardCore/Core.swift"
 private let unitTestFile = "Tests/SwitchboardCoreTests/FxCoreTests.swift"
 private let integrationFile = "Tests/IntegrationTests/FxCLITests.swift"
 
@@ -38,11 +26,9 @@ private func target(
   ]
 }
 
-/// The fake package's targets. IntegrationTests reaches SwitchboardCore directly and SwitchboardService through sbd.
-/// No target that IntegrationTests reaches depends on SwitchboardApp or SwitchboardCoreKit.
-/// `integrationDependencies` replaces the dependencies of IntegrationTests, and `extra` adds targets.
+/// The fake package's targets, and `extra`.
 private func packageTargets(
-  appPath: String? = nil, integrationDependencies: [[String: Any]]? = nil, extra: [[String: Any]] = []
+  appPath: String? = nil, extra: [[String: Any]] = []
 ) -> [[String: Any]] {
   [
     target(
@@ -60,7 +46,7 @@ private func packageTargets(
     target("SwitchboardAppTests", "test", [byName("SwitchboardApp"), byName("SwitchboardCore")]),
     target(
       "IntegrationTests", "test", exclude: ["Fixtures"],
-      integrationDependencies ?? [byName("SwitchboardCore"), byName("sbd"), byName("sb")]),
+      [byName("SwitchboardCore"), byName("sbd"), byName("sb")]),
   ] + extra
 }
 
@@ -73,7 +59,8 @@ private func executableProduct(_ name: String, _ target: String) -> [String: Any
 private func packageJSON(_ targets: [[String: Any]], extraProducts: [[String: Any]] = []) throws -> Data {
   let products =
     [
-      executableProduct(appProduct, "SwitchboardApp"), executableProduct("sbd", "sbd"), executableProduct("sb", "sb"),
+      executableProduct("Switchboard", "SwitchboardApp"), executableProduct("sbd", "sbd"),
+      executableProduct("sb", "sb"),
     ] + extraProducts
   let package: [String: Any] = ["name": "Switchboard", "products": products, "targets": targets]
   return try JSONSerialization.data(withJSONObject: package, options: [.prettyPrinted, .sortedKeys])
@@ -85,14 +72,14 @@ private let baselineFiles: [String: String] = [
   "Package.swift": "// swift-tools-version: 6.0\n",
   readme: "# Fixture\n",
   "docs/x.md": "# X\n",
-  "\(srcDir)/SwitchboardCore/Core.swift": "public func fxCore() -> Int { 1 }\n",
-  "\(srcDir)/SwitchboardCoreKit/Kit.swift": "import SwitchboardCore\n\npublic func fxKit() -> Int { fxCore() }\n",
-  "\(srcDir)/SwitchboardService/Service.swift":
+  "Sources/SwitchboardCore/Core.swift": "public func fxCore() -> Int { 1 }\n",
+  "Sources/SwitchboardCoreKit/Kit.swift": "import SwitchboardCore\n\npublic func fxKit() -> Int { fxCore() }\n",
+  "Sources/SwitchboardService/Service.swift":
     "import SwitchboardCore\n\npublic func fxService() -> Int { fxCore() }\n",
-  "\(srcDir)/sbd/main.swift": "import SwitchboardService\n\nprint(fxService())\n",
-  "\(srcDir)/sb/main.swift": "import SwitchboardCore\n\nprint(fxCore())\n",
-  "\(srcDir)/SwitchboardApp/App.swift": "import SwitchboardCore\n\nlet fxLaunched = fxCore()\n",
-  "\(srcDir)/SwitchboardApp/Info.plist": "<plist/>\n",
+  "Sources/sbd/main.swift": "import SwitchboardService\n\nprint(fxService())\n",
+  "Sources/sb/main.swift": "import SwitchboardCore\n\nprint(fxCore())\n",
+  "Sources/SwitchboardApp/App.swift": "import SwitchboardCore\n\nlet fxLaunched = fxCore()\n",
+  "Sources/SwitchboardApp/Info.plist": "<plist/>\n",
   "Tests/SwitchboardCoreTests/FxCoreTests.swift": suiteFile("FxCoreTests", "parses"),
   "Tests/SwitchboardCoreTests/Fixtures/sample.json": "{}\n",
   "Tests/SwitchboardServiceTests/FxServiceTests.swift": suiteFile("FxServiceTests", "starts"),
@@ -181,16 +168,22 @@ private final class CIJobsRepo {
   }
 }
 
+/// Checks the jobs that a run picked. A PR run that falls back prints the same jobs as an app change, so `fallback`
+/// says whether the run fell back.
 private func expectJobs(
-  _ run: CIJobs, parts: [Int], gui: Bool, sourceLocation: SourceLocation = #_sourceLocation
+  _ run: CIJobs, parts: [Int], gui: Bool, fallback: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
 ) {
   #expect(run.result.status == 0, "\(run.result.stderr)", sourceLocation: sourceLocation)
   #expect(run.parts == parts, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
   #expect(run.gui == gui, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
+  #expect(
+    run.result.stderr.contains("so the last part and gui-test run") == fallback, "\(run.result.stderr)",
+    sourceLocation: sourceLocation)
 }
 
-private func expectEveryJob(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
-  expectJobs(run, parts: allParts, gui: true, sourceLocation: sourceLocation)
+/// Checks that a PR run whose changes the rules cannot map runs the last part and gui-test.
+private func expectFallback(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
+  expectJobs(run, parts: [4], gui: true, fallback: true, sourceLocation: sourceLocation)
 }
 
 private func expectNoJob(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
@@ -201,12 +194,12 @@ private func expectNoJob(_ run: CIJobs, sourceLocation: SourceLocation = #_sourc
 private let pathsOutsideEveryTarget = [
   "Package.swift", "Package.resolved", ".github/workflows/test.yml", "bin/test", "bin/test-gui",
   "bin/lib/swift-testing.sh", "Tests/smoke-suites", "Tests/GUI/received-bytes-stub", "Tests/Shared.swift",
-  "\(srcDir)/FxUnlisted/Thing.swift",
+  "Sources/FxUnlisted/Thing.swift",
 ]
 
 /// Paths that a target holds but that are not Swift sources it compiles.
 private let pathsInsideATargetThatAreNotSources = [
-  "\(srcDir)/SwitchboardApp/Info.plist", "\(srcDir)/SwitchboardApp/Notes.md",
+  "Sources/SwitchboardApp/Info.plist", "Sources/SwitchboardApp/Notes.md",
   "Tests/SwitchboardCoreTests/Fixtures/sample.json", "Tests/SwitchboardCoreTests/Fixtures/Nested/Thing.swift",
   "Tests/IntegrationTests/Fixtures/reap", "Tests/IntegrationTests/Fixtures/Stub.swift",
 ]
@@ -216,90 +209,66 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 @Suite(.blocking(timeLimit: .seconds(60))) struct CIJobsTests {
   // MARK: Ready PRs
 
-  /// IntegrationTests does not depend on SwitchboardApp, so an app change needs the last part and gui-test only.
-  @Test func anAppSwiftFileRunsTheLastPartAndGuiTest() throws {
+  @Test(arguments: [
+    appFile, coreFile, "Sources/SwitchboardCoreKit/Kit.swift", "Sources/SwitchboardService/Service.swift",
+    "Sources/sbd/main.swift", "Sources/sb/main.swift",
+  ])
+  func aSourceFileRunsTheLastPartAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run([appFile]), parts: [4], gui: true)
+    expectJobs(try repo.run([path]), parts: [4], gui: true)
   }
 
-  /// gui-test builds the products without the tests, so a unit test change does not need it.
+  /// gui-test builds the products without the tests, so a test change does not need it.
   @Test(arguments: [
     unitTestFile, "Tests/SwitchboardServiceTests/FxServiceTests.swift", "Tests/SwitchboardAppTests/FxAppTests.swift",
+    integrationFile,
   ])
-  func aUnitTestSwiftFileRunsTheLastPartOnly(_ path: String) throws {
+  func aTestSwiftFileRunsTheLastPartOnly(_ path: String) throws {
     let repo = try CIJobsRepo()
 
     expectJobs(try repo.run([path]), parts: [4], gui: false)
   }
 
-  @Test func anIntegrationTestsSwiftFileRunsEveryPartWithoutGuiTest() throws {
-    let repo = try CIJobsRepo()
-
-    expectJobs(try repo.run([integrationFile]), parts: allParts, gui: false)
-  }
-
-  /// SwitchboardService reaches IntegrationTests only through sbd.
   @Test(arguments: [
-    coreFile, "\(srcDir)/SwitchboardService/Service.swift", "\(srcDir)/sbd/main.swift", "\(srcDir)/sb/main.swift",
+    ([appFile, unitTestFile], true, false),
+    ([unitTestFile, integrationFile], false, false),
+    ([appFile, integrationFile], true, false),
+    ([appFile, readme], true, false),
+    ([unitTestFile, "docs/x.md"], true, true),
+    ([appFile, "Tests/IntegrationTests/Fixtures/reap"], true, true),
   ])
-  func aSourceFileThatIntegrationTestsReachesRunsEveryJob(_ path: String) throws {
+  func aChangeRunsTheUnionOfWhatItsPathsRun(_ paths: [String], _ gui: Bool, _ fallback: Bool) throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([path]))
-  }
-
-  /// SwitchboardCoreKit's folder starts with SwitchboardCore's folder name. Only the app depends on it.
-  @Test func aTargetWhoseFolderStartsWithAnotherTargetsFolderNameMapsToItsOwnTarget() throws {
-    let repo = try CIJobsRepo()
-
-    expectJobs(try repo.run(["\(srcDir)/SwitchboardCoreKit/Kit.swift"]), parts: [4], gui: true)
-  }
-
-  @Test func anAppFileAndAnIntegrationFixtureRunEveryJob() throws {
-    let repo = try CIJobsRepo()
-
-    expectEveryJob(try repo.run([appFile, "Tests/IntegrationTests/Fixtures/reap"]))
-  }
-
-  @Test(arguments: [
-    ([appFile, unitTestFile], [4], true),
-    ([unitTestFile, integrationFile], allParts, false),
-    ([appFile, integrationFile], allParts, true),
-    ([appFile, readme], [4], true),
-    ([unitTestFile, "docs/x.md"], allParts, true),
-  ])
-  func aChangeRunsTheUnionOfWhatItsPathsRun(_ paths: [String], _ parts: [Int], _ gui: Bool) throws {
-    let repo = try CIJobsRepo()
-
-    expectJobs(try repo.run(paths), parts: parts, gui: gui)
+    expectJobs(try repo.run(paths), parts: [4], gui: gui, fallback: fallback)
   }
 
   // MARK: Paths that no rule shows irrelevant
 
   @Test(arguments: pathsOutsideEveryTarget)
-  func aPathOutsideEveryTargetRunsEveryJob(_ path: String) throws {
+  func aPathOutsideEveryTargetRunsTheLastPartAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([path]))
+    expectFallback(try repo.run([path]))
   }
 
   /// A target's excluded Fixtures folder holds files that tests read at run time, Swift files included.
   @Test(arguments: pathsInsideATargetThatAreNotSources)
-  func aNonSourceFileInsideATargetRunsEveryJob(_ path: String) throws {
+  func aNonSourceFileInsideATargetRunsTheLastPartAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([path]))
+    expectFallback(try repo.run([path]))
   }
 
   /// Only Markdown at the repo root can skip a job.
   @Test(arguments: [
     "docs/x.md", "docs/sub/y.md", ".github/FxNotes.md", "Tests/IntegrationTests/Fixtures/notes.md", "bin/FxNotes.md",
   ])
-  func markdownOutsideTheRootRunsEveryJob(_ path: String) throws {
+  func markdownOutsideTheRootRunsTheLastPartAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([path]))
+    expectFallback(try repo.run([path]))
   }
 
   // MARK: Markdown
@@ -322,36 +291,36 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   // MARK: Counts
 
   /// A rename lists its old path and its new path for a count of 1.
-  @Test func aListLongerThanTheCountRunsEveryJob() throws {
+  @Test func aListLongerThanTheCountRunsTheLastPartAndGuiTest() throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([appFile, "\(srcDir)/SwitchboardApp/Old.swift"], count: 1))
+    expectFallback(try repo.run([unitTestFile, integrationFile], count: 1))
   }
 
-  @Test func aListShorterThanTheCountRunsEveryJob() throws {
+  @Test func aListShorterThanTheCountRunsTheLastPartAndGuiTest() throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([readme], count: 2))
+    expectFallback(try repo.run([readme], count: 2))
   }
 
-  @Test(arguments: [[appFile], [readme], [String]()])
-  func aCountOfZeroRunsEveryJob(_ paths: [String]) throws {
+  @Test(arguments: [[unitTestFile], [readme], [String]()])
+  func aCountOfZeroRunsTheLastPartAndGuiTest(_ paths: [String]) throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run(paths, count: 0))
+    expectFallback(try repo.run(paths, count: 0))
   }
 
   @Test(arguments: [0, 2])
-  func anEmptyListRunsEveryJob(_ count: Int) throws {
+  func anEmptyListRunsTheLastPartAndGuiTest(_ count: Int) throws {
     let repo = try CIJobsRepo()
 
-    expectEveryJob(try repo.run([], count: count))
+    expectFallback(try repo.run([], count: count))
   }
 
   @Test func blankLinesDoNotCountAsPaths() throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run([appFile, ""], count: 1), parts: [4], gui: true)
+    expectJobs(try repo.run([unitTestFile, ""], count: 1), parts: [4], gui: false)
   }
 
   // MARK: Drafts and full runs
@@ -377,83 +346,62 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     let repo = try CIJobsRepo()
     try repo.setPackage(nil)
 
-    expectEveryJob(try repo.run("full", paths))
+    expectJobs(try repo.run("full", paths), parts: [1, 2, 3, 4], gui: true)
   }
 
   // MARK: Package JSON
 
   @Test(arguments: [nil, "", "not json", "{}", "{\"targets\": 3}", "{\"targets\": []}"] as [String?])
-  func aPackageThatDoesNotDescribeTheTargetsRunsEveryJob(_ text: String?) throws {
+  func aPackageThatDoesNotDescribeTheTargetsRunsTheLastPartAndGuiTest(_ text: String?) throws {
     let repo = try CIJobsRepo()
     try repo.setPackage(text)
 
-    expectEveryJob(try repo.run([appFile]))
+    expectFallback(try repo.run([unitTestFile]))
   }
 
-  @Test(arguments: ["\(srcDir)/FxAppFolder", "\(srcDir)/FxAppFolder/"])
+  @Test(arguments: ["Sources/FxAppFolder", "Sources/FxAppFolder/"])
   func aTargetsExplicitPathHoldsItsFiles(_ appPath: String) throws {
     let repo = try CIJobsRepo(
-      files: ["\(srcDir)/FxAppFolder/App.swift": "let fxApp = 1\n"], targets: packageTargets(appPath: appPath))
+      files: ["Sources/FxAppFolder/App.swift": "let fxApp = 1\n"], targets: packageTargets(appPath: appPath))
 
-    expectJobs(try repo.run(["\(srcDir)/FxAppFolder/App.swift"]), parts: [4], gui: true)
+    expectJobs(try repo.run(["Sources/FxAppFolder/App.swift"]), parts: [4], gui: true)
   }
 
   /// With an explicit path, the app's default folder belongs to no target.
-  @Test func aFileInATargetsDefaultFolderRunsEveryJobWhenTheTargetHasAnExplicitPath() throws {
-    let repo = try CIJobsRepo(targets: packageTargets(appPath: "\(srcDir)/FxAppFolder"))
+  @Test func aFileInATargetsDefaultFolderIsOutsideEveryTargetWhenTheTargetHasAnExplicitPath() throws {
+    let repo = try CIJobsRepo(targets: packageTargets(appPath: "Sources/FxAppFolder"))
 
-    expectEveryJob(try repo.run([appFile]))
-  }
-
-  /// FxBridge depends on SwitchboardApp, so IntegrationTests reaches the app through FxBridge.
-  @Test(arguments: ["byName", "target"], ["byName", "target"])
-  func anAppFileRunsEveryPartWhenIntegrationTestsReachesTheAppThroughAnotherTarget(
-    _ integrationForm: String, _ bridgeForm: String
-  ) throws {
-    func dependency(_ form: String, _ name: String) -> [String: Any] {
-      form == "byName" ? byName(name) : targetDependency(name)
-    }
-    let targets = packageTargets(
-      integrationDependencies: [byName("SwitchboardCore"), dependency(integrationForm, "FxBridge")],
-      extra: [target("FxBridge", "regular", [dependency(bridgeForm, "SwitchboardApp")])])
-    let repo = try CIJobsRepo(targets: targets)
-
-    expectEveryJob(try repo.run([appFile]))
+    expectFallback(try repo.run([appFile]))
   }
 
   // MARK: Libraries that only tests use
 
-  /// A library in the Tests folder. The unit tests use it.
+  /// A library in `folder`. The unit tests use it.
   private static func helperTargets(
-    integration: [[String: Any]]? = nil, extra: [[String: Any]] = []
+    in folder: String = "Tests", extra: [[String: Any]] = []
   ) -> [[String: Any]] {
     packageTargets(
-      integrationDependencies: integration,
       extra: [
-        target("FxTestSupport", "regular", path: "Tests/FxTestSupport", [byName("SwitchboardCore")]),
+        target("FxTestSupport", "regular", path: "\(folder)/FxTestSupport", [byName("SwitchboardCore")]),
         target("FxHelperTests", "test", [byName("FxTestSupport")]),
       ] + extra)
   }
 
   private static let helperFile = "Tests/FxTestSupport/Helpers.swift"
 
-  @Test func aLibraryThatOnlyUnitTestsUseRunsTheLastPartOnly() throws {
-    let repo = try CIJobsRepo(targets: Self.helperTargets())
+  @Test(arguments: ["Tests", "Sources"])
+  func aLibraryThatOnlyUnitTestsUseRunsTheLastPartOnly(_ folder: String) throws {
+    let repo = try CIJobsRepo(targets: Self.helperTargets(in: folder))
 
-    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: false)
-  }
-
-  @Test func aLibraryThatIntegrationTestsUseRunsEveryPartWithoutGuiTest() throws {
-    let repo = try CIJobsRepo(
-      targets: Self.helperTargets(integration: [byName("SwitchboardCore"), byName("FxTestSupport")]))
-
-    expectJobs(try repo.run([Self.helperFile]), parts: allParts, gui: false)
+    expectJobs(try repo.run(["\(folder)/FxTestSupport/Helpers.swift"]), parts: [4], gui: false)
   }
 
   /// The library is in the Tests folder, but gui-test builds it into a tool.
-  @Test func aLibraryThatANonTestTargetUsesRunsGuiTest() throws {
+  @Test(arguments: ["byName", "target"])
+  func aLibraryThatANonTestTargetUsesRunsGuiTest(_ form: String) throws {
+    let dependency = form == "byName" ? byName("FxTestSupport") : targetDependency("FxTestSupport")
     let repo = try CIJobsRepo(
-      targets: Self.helperTargets(extra: [target("FxTool", "executable", [byName("FxTestSupport")])]))
+      targets: Self.helperTargets(extra: [target("FxTool", "executable", [dependency])]))
 
     expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
   }
@@ -466,104 +414,16 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
   }
 
-  // MARK: Files that IntegrationTests reads at run time
-
-  @Test(
-    arguments: [
-      "Tests/IntegrationTests/FxPathTests.swift", "Tests/IntegrationTests/Fixtures/path-list",
-    ],
-    [appFile, unitTestFile, "\(srcDir)/SwitchboardCoreKit/Kit.swift", "Tests/SwitchboardCoreTests/Fx[1].Tests.swift"])
-  func aPathThatAnIntegrationTestsFileNamesRunsEveryPart(_ namer: String, _ path: String) throws {
-    let repo = try CIJobsRepo(files: [namer: "let fxPath = \"\(path)\"\n"])
-
-    let run = try repo.run([path])
-
-    #expect(run.result.status == 0, "\(run.result.stderr)")
-    #expect(run.parts == allParts, "\(run.result.stdout)\n\(run.result.stderr)")
-  }
-
-  @Test(arguments: [
-    "Instance.root.appendingPathComponent(\"\(srcDir)/SwitchboardApp\")",
-    "URL(fileURLWithPath: #filePath).appendingPathComponent(\"../../\(srcDir)/\")",
-  ])
-  func anAppFileRunsEveryPartWhenAnIntegrationTestsFileReadsTheSourceFolder(_ expression: String) throws {
-    let repo = try CIJobsRepo(files: [
-      "Tests/IntegrationTests/FxSourceScanTests.swift": "import Foundation\n\nlet fxScan = \(expression)\n"
-    ])
-
-    expectEveryJob(try repo.run([appFile]))
-    expectJobs(try repo.run([unitTestFile]), parts: [4], gui: false)
-  }
-
-  /// The scan reads one folder, so the changed file's folder decides whether the scan can see it. The targets that use
-  /// the library decide only whether gui-test runs.
-  @Test(arguments: [srcDir, "Tests"], [false, true])
-  func aScanOfTheSourceFolderRunsEveryPartForALibraryInThatFolderOnly(_ folder: String, _ aToolUsesIt: Bool) throws {
-    let library = [
-      target("FxLib", "regular", path: "\(folder)/FxLib", [byName("SwitchboardCore")]),
-      target("FxLibTests", "test", path: "\(folder)/FxLibTests", [byName("FxLib")]),
-    ]
-    let tool = aToolUsesIt ? [target("FxTool", "executable", [byName("FxLib")])] : []
-    let scan = "import Foundation\n\nlet fxScan = Instance.root.appendingPathComponent(\"\(srcDir)/SwitchboardApp\")\n"
-    let targets = packageTargets(extra: library + tool)
-    let file = "\(folder)/FxLib/Thing.swift"
-
-    let scanned = try CIJobsRepo(files: ["Tests/IntegrationTests/FxSourceScanTests.swift": scan], targets: targets)
-    let scannedParts = folder == srcDir ? allParts : [4]
-    expectJobs(try scanned.run([file]), parts: scannedParts, gui: aToolUsesIt)
-    expectJobs(try scanned.run(["\(folder)/FxLibTests/ThingTests.swift"]), parts: scannedParts, gui: false)
-
-    let unscanned = try CIJobsRepo(targets: targets)
-    expectJobs(try unscanned.run([file]), parts: [4], gui: aToolUsesIt)
-  }
-
-  /// A test can run a product without depending on the target that builds it.
-  @Test(
-    arguments: [
-      "Tests/IntegrationTests/FxAppRunTests.swift", "Tests/IntegrationTests/Fixtures/app-launcher",
-    ],
-    [
-      "let fxApp = \"\\(Instance.bin)/\(appProduct)\"\n", "exec \"$BIN\"/\(appProduct) --self-test\n",
-      "exec bin/\(appProduct)\n",
-    ])
-  func anAppFileRunsEveryPartWhenAnIntegrationTestsFileNamesTheAppProductAsAPath(
-    _ namer: String, _ text: String
-  ) throws {
-    let repo = try CIJobsRepo(files: [namer: text])
-
-    expectEveryJob(try repo.run([appFile]))
-  }
-
-  /// The app bundle's name puts a dot after the product name, so it does not name the product.
-  @Test(arguments: [
-    "let fxBundle = \"/Applications/\(appProduct).app\"\n", "let fxKit = \"\\(Instance.bin)/\(appProduct)Kit\"\n",
-    "let fxName = \"\(appProduct)\"\n",
-  ])
-  func anIntegrationTestsFileThatNamesTheAppOnlyInOtherFormsLeavesAnAppFileToTheLastPart(_ text: String) throws {
-    let repo = try CIJobsRepo(files: ["Tests/IntegrationTests/FxBundleTests.swift": text])
-
-    expectJobs(try repo.run([appFile]), parts: [4], gui: true)
-  }
-
-  /// A made-up path that quotes the source folder's name does not find the repo, so it reads nothing.
-  @Test func anIntegrationTestsFileWithAMadeUpSourcePathLeavesAnAppFileToTheLastPart() throws {
-    let repo = try CIJobsRepo(files: [
-      "Tests/IntegrationTests/FxRepoPathTests.swift": "let fxMadeUp = \"/tmp/x/\(srcDir)/deep\"\n"
-    ])
-
-    expectJobs(try repo.run([appFile]), parts: [4], gui: true)
-  }
-
   // MARK: gui-test
 
-  @Test(arguments: [
-    ("bin/test-gui", "#!/bin/bash\nls \(unitTestFile)\n"),
-    ("bin/lib/fx-gui-seed.sh", "cat \(unitTestFile)\n"),
-  ])
-  func aUnitTestFileRunsGuiTestWhenTheGuiScriptsNameIt(_ path: String, _ text: String) throws {
-    let repo = try CIJobsRepo(files: [path: text])
+  @Test(
+    arguments: [
+      ("bin/test-gui", "#!/bin/bash\nls "), ("bin/lib/fx-gui-seed.sh", "cat "),
+    ], [unitTestFile, integrationFile])
+  func aTestFileRunsGuiTestWhenTheGuiScriptsNameIt(_ script: (path: String, text: String), _ path: String) throws {
+    let repo = try CIJobsRepo(files: [script.path: "\(script.text)\(path)\n"])
 
-    expectJobs(try repo.run([unitTestFile]), parts: [4], gui: true)
+    expectJobs(try repo.run([path]), parts: [4], gui: true)
   }
 
   @Test(arguments: [
@@ -573,19 +433,14 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   func aUnitTestFileRunsGuiTestWhenBinTestGuiBuildsTheTests(_ text: String) throws {
     let repo = try CIJobsRepo(files: ["bin/test-gui": text])
 
-    let run = try repo.run([unitTestFile])
-
-    #expect(run.result.status == 0, "\(run.result.stderr)")
-    #expect(run.gui == true, "\(run.result.stdout)\n\(run.result.stderr)")
+    expectFallback(try repo.run([unitTestFile]))
   }
 
-  @Test(arguments: [
-    ("bin/test-gui", "#!/bin/bash\nls \(integrationFile)\n"), ("bin/lib/fx-gui-seed.sh", "cat \(integrationFile)\n"),
-  ])
-  func anIntegrationTestsFileRunsGuiTestWhenTheGuiScriptsNameIt(_ path: String, _ text: String) throws {
-    let repo = try CIJobsRepo(files: [path: text])
+  @Test func aUnitTestFileRunsGuiTestWhenBinTestGuiIsMissing() throws {
+    let repo = try CIJobsRepo()
+    try FileManager.default.removeItem(atPath: "\(repo.dir)/bin/test-gui")
 
-    expectEveryJob(try repo.run([integrationFile]))
+    expectFallback(try repo.run([unitTestFile]))
   }
 
   // MARK: SB_CI_PARTS
@@ -600,17 +455,20 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     #expect(!run.result.stdout.contains("parts="), "\(run.result.stdout)")
   }
 
-  @Test(arguments: [
-    ("2", coreFile, [1, 2]), ("2", appFile, [2]), ("2", integrationFile, [1, 2]), ("1", coreFile, [1]),
-    ("1", appFile, [1]), ("6", appFile, [6]), ("6", "bin/test", [1, 2, 3, 4, 5, 6]),
-  ])
-  func theLastPartIsThePartCount(_ count: String, _ path: String, _ parts: [Int]) throws {
+  @Test(arguments: [1, 2, 6], [coreFile, integrationFile, "bin/test"])
+  func aPRRunsOnlyTheLastOfAnyPartCount(_ count: Int, _ path: String) throws {
     let repo = try CIJobsRepo()
 
-    let run = try repo.run([path], parts: count)
+    expectJobs(
+      try repo.run([path], parts: "\(count)"), parts: [count], gui: path != integrationFile,
+      fallback: path == "bin/test")
+  }
 
-    #expect(run.result.status == 0, "\(run.result.stderr)")
-    #expect(run.parts == parts, "\(run.result.stdout)\n\(run.result.stderr)")
+  @Test(arguments: [1, 2, 6])
+  func aFullRunRunsEveryPartOfAnyPartCount(_ count: Int) throws {
+    let repo = try CIJobsRepo()
+
+    expectJobs(try repo.run("full", [], parts: "\(count)"), parts: Array(1...count), gui: true)
   }
 
   // MARK: Output
