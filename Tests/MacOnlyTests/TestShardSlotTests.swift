@@ -39,7 +39,7 @@ private final class ShardRig {
   static let tests = [
     "IntegrationTests.AlphaTests/a()",
     "IntegrationTests.BetaTests/b()",
-    "IntegrationTests.MeasureTests/m()",
+    "MacOnlyTests.MeasureTests/m()",
     "SwitchboardCoreTests.CoreTests/c()",
   ]
   /// With --shards 2, shards 0, 1, and 2 run Alpha, Beta, and Core at once,
@@ -628,14 +628,12 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
   }
 
   /// shard-plan runs the integration suites in the parts before the last, and
-  /// CoreTests in the last part only. MeasureTests runs in the part before the
-  /// last. With --shards 2 and 3 parts, Alpha and Beta fill part 1's two
-  /// shards, so part 2 runs only MeasureTests. With 4 parts, part 3 runs
-  /// MeasureTests, so part 2 runs nothing and passes.
+  /// CoreTests in the last part only. The last part then runs MeasureTests.
+  /// With --shards 2 and 3 parts, Alpha and Beta fill part 1's two shards, so
+  /// part 2 runs nothing and passes.
   @Test(arguments: [
-    ("1/2", ["AlphaTests", "BetaTests", "MeasureTests"]), ("2/2", ["CoreTests"]),
-    ("1/3", ["AlphaTests", "BetaTests"]), ("2/3", ["MeasureTests"]), ("3/3", ["CoreTests"]),
-    ("2/4", []),
+    ("1/2", ["AlphaTests", "BetaTests"]), ("2/2", ["CoreTests", "MeasureTests"]),
+    ("1/3", ["AlphaTests", "BetaTests"]), ("2/3", []), ("3/3", ["CoreTests", "MeasureTests"]),
   ])
   func aPartRunsOnlyThatPartsShards(_ part: String, _ expected: [String]) throws {
     let rig = try ShardRig()

@@ -37,6 +37,7 @@ private func packageJSON() throws -> Data {
     target(
       "IntegrationTests", "test", exclude: ["Fixtures"],
       [byName("SwitchboardCore"), byName("FxHomes"), byName("sbd"), byName("sb")]),
+    target("MacOnlyTests", "test", [byName("SwitchboardCore"), byName("sbd"), byName("sb")]),
   ]
   let package: [String: Any] = ["name": "Switchboard", "targets": targets]
   return try JSONSerialization.data(withJSONObject: package, options: [.prettyPrinted, .sortedKeys])
@@ -121,6 +122,9 @@ private let baselineFiles: [String: String] = [
 
   """,
   "Tests/IntegrationTests/Fixtures/claude-stub": "#!/bin/sh\nexit 0\n",
+  "bin/fx-script": "#!/bin/sh\nexit 0\n",
+  "Tests/MacOnlyTests/FxScriptTests.swift":
+    "import Testing\n\nstruct FxScriptTests {\n  @Test func runs() { #expect(\"bin/fx-script\" != \"\") }\n}\n",
   "Tests/smoke-suites":
     "# Smoke suites\nIntegrationTests.FxRepoPathTests\nIntegrationTests.Nested.Skipped\nIntegrationTests.FxGroupTests\n",
 ]
@@ -137,6 +141,7 @@ private let baselineListing = [
   "IntegrationTests.FxGroupTests/groups()",
   "IntegrationTests.FxMergeTests/merges()",
   "IntegrationTests.FxRepoPathTests/addsAPath()",
+  "MacOnlyTests.FxScriptTests/runs()",
 ]
 
 /// The swift invocations that one run of bin/test logged, each as its arguments.
@@ -204,7 +209,9 @@ private final class SelectionRepo {
   let listingPath: String
   var listing: [String]
   let binPath: String
-  var bundles = ["SwitchboardCoreTests", "SwitchboardServiceTests", "SwitchboardAppTests", "IntegrationTests"]
+  var bundles = [
+    "SwitchboardCoreTests", "SwitchboardServiceTests", "SwitchboardAppTests", "IntegrationTests", "MacOnlyTests",
+  ]
   var buildStatus: Int32 = 0
   var testStatus: Int32 = 0
   var dumpPackage: String
@@ -549,6 +556,17 @@ private let sourceCases: [SelectionCase] = [
   SelectionCase(
     name: "helper target under Tests", change: { try $0.edit("Tests/FxHomes/FxHome.swift") },
     filters: [wholeTarget("SwitchboardServiceTests"), smoke]),
+  SelectionCase(
+    name: "helper target under Tests whose name an integration suite uses",
+    files: [
+      "Tests/IntegrationTests/FxHomeTests.swift":
+        "import Testing\n\nstruct FxHomeTests {\n  @Test func makes() { #expect(fxHome() != \"\") }\n}\n"
+    ],
+    listing: ["IntegrationTests.FxHomeTests/makes()"], change: { try $0.edit("Tests/FxHomes/FxHome.swift") },
+    filters: [wholeTarget("SwitchboardServiceTests"), smoke, suiteFilter("IntegrationTests", "FxHomeTests")]),
+  SelectionCase(
+    name: "script that a MacOnlyTests suite names", change: { try $0.edit("bin/fx-script") },
+    filters: unitsAndSmoke.union([suiteFilter("MacOnlyTests", "FxScriptTests")])),
   SelectionCase(
     name: "deleted sb file", change: { try $0.delete("\(srcDir)/sb/main.swift") },
     filters: [sourceScanSuite]),

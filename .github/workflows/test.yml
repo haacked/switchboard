@@ -121,8 +121,8 @@ jobs:
   # The suite takes longer than one 3-CPU runner can finish within the time
   # limit, so the matrix splits it across runners. Each part builds the tests
   # and runs its share of them (bin/lib/shard-plan). The last part builds and
-  # runs the unit test targets. The parts before it build and run the
-  # integration suites. The matrix holds only the parts that the changes job
+  # runs the unit test targets and MacOnlyTests. The parts before it build and
+  # run IntegrationTests. The matrix holds only the parts that the changes job
   # picked.
   swift-test:
     needs: changes
