@@ -690,14 +690,15 @@ let usage = """
                                   the cached issues first, else GitHub. #N needs
                                   --repo
 
-  Work items, from the sources that config.json's extensions sets up:
+  Work items, from Issues and the sources that config.json's extensions sets up:
     items                         list the sources and their views
     items <source> [--view V] [--refresh]
                                   list a view's items. --refresh reads them again
     items show <source> <item>    show one item: its fields, holder, and body
     items start <source> <item> [--preset P] [--project <project>] [--path FOLDER]
                                   start a session on the item in a worktree, in
-                                  manual mode. sbd takes start, do, and release
+                                  manual mode. An item of issues starts as with
+                                  issues start. sbd takes start, do, and release
                                   only from the Switchboard app
     items do <source> <item> <action>
                                   run one of the source's actions on the item

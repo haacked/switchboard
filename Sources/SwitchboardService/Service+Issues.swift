@@ -53,8 +53,7 @@ extension Service {
       return try JSON(encoding: issueList())
     case "issues-dismiss":
       let issue = try cachedIssue(args["issue"]?.string ?? "")
-      issueCache.dismissed[issue.id] = issue.updatedAt
-      saveIssueCache()
+      dismissIssue(issue)
       return try JSON(encoding: issueList())
     default:
       throw APIError("unknown request \(op)")
@@ -65,13 +64,7 @@ extension Service {
   func issueWorkRequest(_ op: String, _ args: JSON) throws -> JSON {
     switch op {
     case "issues-refresh":
-      // The Issues view sends it as it opens. Presets edited in config.json then show without a restart.
-      reloadIssueSettings()
-      // A refresh waits for a running poll. The reply includes that poll's issues. A recent poll needs no refresh.
-      let age = Self.maxAgeMs(args)
-      if GitHub.elapsed(since: queue.sync(execute: { issueCache.polledAt }), age, now: nowMs()) {
-        github?.refreshIssues(olderThan: age)
-      }
+      refreshIssues(olderThan: Self.maxAgeMs(args))
       return try queue.sync { try JSON(encoding: issueList()) }
     case "issues-start":
       return try JSON(encoding: startIssue(args))
@@ -82,12 +75,27 @@ extension Service {
     }
   }
 
+  /// Polls the sources unless the last poll is younger than `age` ms. It runs off the state queue.
+  func refreshIssues(olderThan age: Int64) {
+    // The Issues view asks for a refresh as it opens. Presets edited in config.json then show without a restart.
+    reloadIssueSettings()
+    // A refresh waits for a running poll, so its caller then reads that poll's issues.
+    if GitHub.elapsed(since: queue.sync(execute: { issueCache.polledAt }), age, now: nowMs()) {
+      github?.refreshIssues(olderThan: age)
+    }
+  }
+
+  /// "Not mine": hides the issue until it changes on GitHub. It runs on the state queue.
+  func dismissIssue(_ issue: InboxIssue) {
+    issueCache.dismissed[issue.id] = issue.updatedAt
+    saveIssueCache()
+  }
+
   /// The cached issues with their buckets. It runs on the state queue.
   func issueList() -> IssueList {
     let inbox = issueCache.inbox(team: issueSettings.team)
-    let sessions = summaries().filter { !$0.waitsToStart }
     let issues = inbox.list(
-      issueCache.issues, sessions: sessions, marks: issueCache.marks, dismissed: issueCache.dismissed)
+      issueCache.issues, sessions: summaries(), marks: issueCache.marks, dismissed: issueCache.dismissed)
     return IssueList(
       viewer: issueCache.viewer, gitlabViewers: issueCache.gitlabViewers, issues: issues,
       sources: issueSettings.sources, team: issueSettings.team,
@@ -193,20 +201,26 @@ extension Service {
     return issue
   }
 
-  /// Starts a session on a cached issue: a worktree on `<branchPrefix><number>-<slug>` in the repository's checkout,
-  /// the session's issue set to the issue, and the preset's prompt as its first message. An issue that the viewer or a
-  /// teammate didn't write starts its session in manual mode.
+  /// Starts a session on the cached issue that `args` names.
   private func startIssue(_ args: JSON) throws -> SessionSummary {
-    let (issue, presets, startPreset, trusted) = try queue.sync {
-      let issue = try cachedIssue(args["issue"]?.string ?? "")
-      let inbox = issueCache.inbox(team: issueSettings.team)
-      return (issue, issueSettings.allPresets, issueSettings.startPreset, inbox.trusts(issue))
+    let (issue, presets, startPreset) = try queue.sync {
+      (try cachedIssue(args["issue"]?.string ?? ""), issueSettings.allPresets, issueSettings.startPreset)
     }
     let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) } ?? startPreset
-    return try startIssueSession(
-      issue, prompt: preset.prompt(for: issue), group: args["group"]?.string, path: args["path"]?.string,
-      manualMode: !trusted)
+    return try startIssue(issue, preset: preset, group: args["group"]?.string, path: args["path"]?.string)
   }
+
+  /// Starts a session on the issue: a worktree on `<branchPrefix><number>-<slug>` in the repository's checkout, the
+  /// session's issue set to the issue, and the preset's prompt as its first message. An issue that the viewer or a
+  /// teammate didn't write starts its session in manual mode. It runs off the state queue.
+  func startIssue(_ issue: InboxIssue, preset: IssuePreset, group: String?, path: String?) throws -> SessionSummary {
+    let trusted = queue.sync { trustsIssue(issue) }
+    return try startIssueSession(
+      issue, prompt: preset.prompt(for: issue), group: group, path: path, manualMode: !trusted)
+  }
+
+  /// Whether the viewer or a teammate wrote the issue. It runs on the state queue.
+  func trustsIssue(_ issue: InboxIssue) -> Bool { issueCache.inbox(team: issueSettings.team).trusts(issue) }
 
   /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in `path`, or in the repository's
   /// checkout when `path` is nil, with the session's issue set to the issue. It runs off the state queue.
