@@ -288,6 +288,7 @@ public final class Service {
   /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
   /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
   var recreating: Set<String> = []
+  let worktreeHeadQueue = DispatchQueue(label: "sbd.worktree-head")
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
@@ -1420,7 +1421,8 @@ public final class Service {
     let id = event.session
     if var e = entries[id] {
       e.facts.apply(event)
-      if e.skillBypass == .turn, Service.endsSkillBypass(event) { e.skillBypass = nil }
+      // The bypass lets through the Skill calls of a run-here message until its turn ends.
+      if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
       let verdict = track(e.session, &e.facts, now: event.t)
       e.events += 1
       entries[id] = e
@@ -1428,6 +1430,7 @@ public final class Service {
       // background job outlasts the turn or a PR rule stops applying.
       afterTrack(id, verdict)
       dropStaleFailedRemoval(id, event: event)
+      readWorktreeHead(after: event)
       // `recordReport` syncs after it routes the report, so the ask never shows on a fallback owner first.
       if e.session.kind == .operator, event.kind != OperatorReport.event { syncOperatorItems() }
     }
@@ -2652,6 +2655,8 @@ public final class Service {
       let terminals = mac.terminals()
       poll(seconds: config.stopWaitSeconds) { panes.allSatisfy { terminals.isDead($0) != false } }
     }
+    // The caller can delete a worktree as soon as this returns.
+    for id in picked { readWorktreeHead(id, gitSeconds: 5) }
     return picked
   }
 

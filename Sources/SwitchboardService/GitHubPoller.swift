@@ -165,6 +165,8 @@ final class GitHubPoller {
     var branch = Branch()
     var divergence = DivergenceRead()
     var remoteBranch = RemoteBranchRead()
+    /// What `refreshWorktreeHead` compared when sbd last read the worktree's HEAD, and when.
+    var worktreeHead: (stamp: [String], at: Int64)?
     var transcript: Transcript
     /// When the poller last counted the folder's uncommitted files, the session's last activity at that time, and
     /// the count's key: the finished PR's id, or "" for a work session without a PR.
@@ -476,7 +478,10 @@ final class GitHubPoller {
     let ids = Set(sessions.map(\.id))
     tracked = tracked.filter { ids.contains($0.key) }
     var shared = Shared()
-    for s in sessions { refreshLocal(s, all: all, now: now, shared: &shared) }
+    for s in sessions {
+      refreshLocal(s, all: all, now: now, shared: &shared)
+      refreshWorktreeHead(s, all: all, now: now)
+    }
     let counted = tracked.compactMapValues(\.divergence.counted)
     divergences.withLock { $0 = counted }
     refreshPlans(all: all, now: now, stats: &stats)
@@ -782,17 +787,45 @@ final class GitHubPoller {
     d.counted = output.flatMap { BranchDivergence(base: base, revListCount: $0).map(counted) }
   }
 
-  /// What a count against `ref` depends on: the ref, the HEAD file, the reflog's size, the loose files of HEAD's
-  /// branch and of `ref`, and the packed refs' modification time.
+  /// What a count against `ref` depends on: the ref, its loose file, the folder's `headStamp`, and the packed refs'
+  /// modification time.
   private func countStamp(
     _ ref: String, _ b: Branch, gitDir: String, common: String, head: String, _ machine: any Machine
   ) -> [String] {
-    [
-      ref, head, machine.size("\(gitDir)/logs/HEAD").map { "\($0)" } ?? "",
-      // A repo with reflogs turned off records a commit only in the branch's ref.
-      b.name.flatMap { machine.text("\(common)/refs/heads/\($0)") } ?? "", machine.text("\(common)/\(ref)") ?? "",
-      machine.modified("\(common)/packed-refs").map { "\($0.timeIntervalSince1970)" } ?? "",
+    [ref, machine.text("\(common)/\(ref)") ?? "", packedStamp(common, machine)]
+      + headStamp(b, gitDir: gitDir, common: common, head: head, machine)
+  }
+
+  /// What the folder's commit depends on: the HEAD file, the reflog's size, and the loose file of HEAD's branch, or
+  /// the packed refs' modification time when the branch has no loose file.
+  private func headStamp(
+    _ b: Branch, gitDir: String, common: String, head: String, _ machine: any Machine
+  ) -> [String] {
+    // A repo with reflogs turned off records a commit only in the branch's ref.
+    let ref = b.name.flatMap { machine.text("\(common)/refs/heads/\($0)") }
+    return [
+      head, machine.size("\(gitDir)/logs/HEAD").map { "\($0)" } ?? "", ref ?? packedStamp(common, machine),
     ]
+  }
+
+  private func packedStamp(_ common: String, _ machine: any Machine) -> String {
+    machine.modified("\(common)/packed-refs").map { "\($0.timeIntervalSince1970)" } ?? ""
+  }
+
+  /// Has sbd read what the session's worktree has checked out when HEAD, its reflog, or its branch changed, and once
+  /// per idle interval besides. It records at once, because the reads of GitHub that follow can take long.
+  private func refreshWorktreeHead(_ s: Watched, all: Bool, now: Int64) {
+    guard s.site.hostName == nil, let b = tracked[s.id]?.branch, let gitDir = b.gitDir, let common = b.commonDir,
+      let head = b.head
+    else { return }
+    let stamp = headStamp(b, gitDir: gitDir, common: common, head: head, s.site.machine)
+    let last = tracked[s.id]?.worktreeHead
+    guard all || stamp != last?.stamp || GitHub.elapsed(since: last?.at, settings.idleMs, now: now),
+      waiting(
+        on: "the last commit of \(s.id) in \(s.cwd)",
+        { service.readWorktreeHead(s.id, gitSeconds: Self.gitSeconds) })
+    else { return }
+    tracked[s.id]?.worktreeHead = (stamp, now)
   }
 
   /// The folder's count of uncommitted files, or nil when git can't count them, and whether the folder is

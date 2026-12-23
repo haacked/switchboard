@@ -409,6 +409,11 @@ public struct Event: Codable, Equatable, Sendable {
 
   /// Hooks fire for a subagent's tool calls too, with its agent_id.
   public var fromSubagent: Bool { data["agent_id"]?.string != nil }
+
+  /// Whether the main session's turn, or its claude, ended.
+  public var endsTurn: Bool {
+    ["Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent
+  }
 }
 
 /// What `sb ls` and the GUI show for a session.
