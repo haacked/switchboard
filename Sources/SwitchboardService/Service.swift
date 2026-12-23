@@ -1713,17 +1713,7 @@ public final class Service {
     // a worktree.
     try refuseReservedName(args.name ?? args.branch)
     let path = (args.path as NSString).standardizingPath
-    let codexFolder: String? = try queue.sync {
-      var probe = try probeSession(parent: args.parent, group: args.group)
-      guard case .codex(let account) = try accountForNew(named: args.account, parent: probe.parent, for: probe) else {
-        return nil
-      }
-      probe.name = args.name ?? args.branch ?? (path as NSString).lastPathComponent
-      probe.planMode = args.planMode
-      probe.item = args.item.map { Box($0) }
-      if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
-      return account.folder
-    }
+    let codexFolder = try queue.sync { try codexFolderForNew(args) }
     let codexProject = codexFolder.map { _ in (try? mainCheckout(of: path)) ?? realFolder(path) }
     if let codexFolder, let codexProject,
       let refusal = codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: nil)
@@ -1746,6 +1736,20 @@ public final class Service {
       if let main { try? store.remember(repo: main, used: summary.created ?? nowMs()) }
       return summary
     }
+  }
+
+  /// The Codex account folder that the new session on this Mac runs under, or nil when it runs under a Claude account.
+  /// It throws when sbd refuses the group, the account, or a Codex start of the session. It runs on the state queue.
+  func codexFolderForNew(_ args: NewSession) throws -> String? {
+    var probe = try probeSession(parent: args.parent, group: args.group)
+    guard case .codex(let account) = try accountForNew(named: args.account, parent: probe.parent, for: probe) else {
+      return nil
+    }
+    probe.name = args.name ?? args.branch ?? ((args.path as NSString).standardizingPath as NSString).lastPathComponent
+    probe.planMode = args.planMode
+    probe.manualMode = args.manualMode
+    if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
+    return account.folder
   }
 
   /// Starts a session on a remote host. The folder is absolute or starts with `~`, and the host resolves it.
@@ -2022,6 +2026,13 @@ public final class Service {
     let text = Manager.systemPrompt(for: session.kind) ?? config.triage.systemPrompt(for: session.runningAgent)
     let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session), profile.promptBlock].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+  }
+
+  /// The claudeArgs of a launch of the session with `settings`, which are none for a session that started in manual
+  /// mode. An option there can turn the permission checks off or take `--permission-mode` as its value, and sbd can't
+  /// tell which ones do. A launch after claude reported another mode gets none either.
+  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) -> [String] {
+    session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start

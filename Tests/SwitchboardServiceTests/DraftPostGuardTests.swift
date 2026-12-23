@@ -73,9 +73,7 @@ private func withSessions(_ body: (Service, Home) throws -> Void) throws {
   let gh = "\(home.path)/gh"
   try fakeGh.write(toFile: gh, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh)
-  let config: JSON = ["claude": "/usr/bin/false", "github": ["gh": .string(gh), "pollSeconds": 0]]
-  try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  let service = try Service(home: home, sbPath: "/usr/bin/true")
+  let service = try makeService(home: home, config: ["github": ["gh": .string(gh), "pollSeconds": 0]])
   let app = try service.trustTestProcessAsTheApp()
   defer { app.remove() }
   let facts = try readyFacts(now: Int64(Date().timeIntervalSince1970 * 1000))

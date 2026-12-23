@@ -1572,7 +1572,7 @@ enum UntrustedControlPath: String, CaseIterable {
 private func withHostService(_ body: (Service, Home) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  let config: JSON = [
+  let config: [String: JSON] = [
     "ssh": .string(LinkBench.stub),
     "hosts": [
       "mini": ["kind": "ssh", "destination": .string(LinkBench.destination)],
@@ -1580,8 +1580,7 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
       "typo": ["kind": "hogli"],
     ],
   ]
-  try Data(config.text.utf8).write(to: URL(fileURLWithPath: home.config))
-  let service = try Service(home: home, sbPath: "/usr/bin/true")
+  let service = try makeService(home: home, config: config)
   defer { service.sites.all.values.map(\.link).forEach { $0.disconnect() } }
   try body(service, home)
 }

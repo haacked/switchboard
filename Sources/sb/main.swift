@@ -441,8 +441,10 @@ let usage = """
                                   or @copilot with gh. --dismiss acknowledges the card, as ack
                                   does. sbd takes it only from the Switchboard app
     ack <session> [--undo]        acknowledge the session's Inbox item: it moves to Waiting until its
-                                  reason or its PR's head commit changes or a new turn starts. Nothing
-                                  else about the session changes. --undo puts it back in the Inbox.
+                                  reason or its PR's head commit changes or a new turn starts. A
+                                  question behind a PR problem or another rule takes the item's
+                                  place, and a second ack covers it. Nothing else about the session
+                                  changes. --undo puts it back in the Inbox.
                                   On a background follow-through question it closes the question
                                   instead, and --undo refuses. Refuses the session that runs it
     snooze <session> [--until WHEN | --for DURATION]
@@ -832,7 +834,8 @@ let usage = """
   operator.mergeRepos in config.json. review, bot-review, and queue take --since WHEN, a past time
   after which a review or a change in Trunk's queue counts, instead of the
   time the wait was set. A wait still open past its recheck time
-  (recheckSeconds in config.json) moves the session to Needs you.
+  (recheckSeconds in config.json) moves the session to Needs you, once no
+  background job or subagent of the session runs.
   """
 
 struct Args {

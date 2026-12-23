@@ -28,12 +28,13 @@ struct AccountRow: Identifiable, Equatable {
 }
 
 extension AccountInfo {
-  /// The agent of the account in `folder`: the listed account's, else the one that the folder's name gives, as
-  /// `Account.name(ofFolder:)` reads it. A `codexHomes` entry with any name is listed while its folder exists.
+  /// The agent of the account in `folder`: the listed account's, else the one that the folder's name gives in any
+  /// case, as sbd's `CodexAccount.whyCodex` reads it. A `codexHomes` entry with any name is listed while its folder
+  /// exists.
   static func agent(ofFolder folder: String, in accounts: [AccountInfo]) -> Agent {
     let normalized = ClaudeAccount.normalize(folder)
     return accounts.first { ClaudeAccount.normalize($0.folder) == normalized }?.agent
-      ?? (CodexAccount.isNamedLikeCodex(folder) ? .codex : .claude)
+      ?? (CodexAccount.isNamedLikeCodex(folder, ignoringCase: true) ? .codex : .claude)
   }
 }
 
