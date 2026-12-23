@@ -49,6 +49,12 @@ func reaped(_ home: String) -> Bool {
     #expect(reaped(home))
   }
 
+  @Test func aNewHomeStartsTheWatcherOfThisTestProcess() throws {
+    let home = try TestHome.make()
+    defer { _ = try? TestHome.reap(home) }
+    #expect(!processes(matching: "/reap --watch \(getpid())$").isEmpty)
+  }
+
   @Test func reapsTheHomesOfATestProcessAfterItExits() throws {
     let sbd = try Instance()
     _ = try sbd.newInADialog()

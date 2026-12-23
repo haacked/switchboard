@@ -39,7 +39,6 @@ public enum TestHome {
 
   /// Starts a process that reaps the homes of test processes that exited, both now and after `pid` exits.
   /// Returns the pid of that process.
-  @discardableResult
   public static func watch(_ pid: pid_t) throws -> pid_t {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: script)
