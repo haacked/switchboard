@@ -189,10 +189,12 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
   public var count: Int?
   /// Whether the source runs a program on this Mac.
   public var runsCode: Bool
+  /// Whether the source has its own first message, which a start without a preset uses. nil is the same as false.
+  public var ownPrompt: Bool?
 
   public init(
     id: String, title: String, symbol: String, kind: Kind, views: [View], actions: [Action] = [],
-    state: State = .ready, count: Int? = nil, runsCode: Bool = false
+    state: State = .ready, count: Int? = nil, runsCode: Bool = false, ownPrompt: Bool? = nil
   ) {
     self.id = id
     self.title = title
@@ -203,6 +205,7 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
     self.state = state
     self.count = count
     self.runsCode = runsCode
+    self.ownPrompt = ownPrompt
   }
 }
 
@@ -252,8 +255,102 @@ public struct ItemStart: Codable, Sendable {
 public struct ExtensionSettings: Codable, Equatable, Sendable {
   /// A JSON file of work items for the `fixture` source, or nil for no such source. sbd reads the path when it starts.
   public var fixture: String?
+  /// Whether an extension's server can be `http://127.0.0.1`, for tests.
+  public var allowLoopback = false
+  /// The `security` program that reads and writes an extension's API key in the login Keychain.
+  public var security = "/usr/bin/security"
+  /// The installed extensions by id. An entry that sbd can't read is skipped, and the others stay.
+  public var installed: [String: InstalledExtension] = [:]
 
   public init(fixture: String? = nil) { self.fixture = fixture }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    fixture = try c.decodeIfPresent(String.self, forKey: .fixture)
+    allowLoopback = try c.decodeIfPresent(Bool.self, forKey: .allowLoopback) ?? false
+    security = try c.decodeIfPresent(String.self, forKey: .security) ?? security
+    for (id, entry) in try c.decodeIfPresent([String: JSON].self, forKey: .installed) ?? [:] {
+      do {
+        installed[id] = try JSONCoding.convert(entry, to: InstalledExtension.self)
+      } catch {
+        logLine("skipping the extension \(id) of config.json: \(error)")
+      }
+    }
+  }
+}
+
+/// What config.json's `extensions.installed` says of one extension. Its manifest is in `~/.sb/extensions/<id>/`.
+public struct InstalledExtension: Codable, Equatable, Sendable {
+  /// The hash of the permission set that the user approved, or nil before the first approval.
+  public var approved: String?
+  public var enabled: Bool
+  /// The values of the settings that aren't secret, by key.
+  public var settings: [String: String]
+
+  public init(approved: String? = nil, enabled: Bool = true, settings: [String: String] = [:]) {
+    self.approved = approved
+    self.enabled = enabled
+    self.settings = settings
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    approved = try c.decodeIfPresent(String.self, forKey: .approved)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    settings = try c.decodeIfPresent([String: String].self, forKey: .settings) ?? [:]
+  }
+}
+
+/// One installed extension, as `sb ext` lists it.
+public struct ExtensionInfo: Codable, Equatable, Sendable {
+  public struct Setting: Codable, Equatable, Sendable {
+    public var key: String
+    public var label: String
+    public var secret: Bool
+    public var optional: Bool
+    /// The value, or nil for a secret and for a setting without one.
+    public var value: String?
+    public var isSet: Bool
+
+    public init(key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool) {
+      self.key = key
+      self.label = label
+      self.secret = secret
+      self.optional = optional
+      self.value = value
+      self.isSet = isSet
+    }
+  }
+
+  public var id: String
+  public var name: String
+  public var version: String
+  public var description: String
+  public var enabled: Bool
+  /// Whether the user approved the permissions that the manifest asks for now.
+  public var approved: Bool
+  public var state: SourceDescriptor.State
+  /// nil when sbd can't read the manifest.
+  public var permissions: ExtensionPermissions?
+  /// The hash that `extension-approve` takes.
+  public var permissionsHash: String?
+  public var settings: [Setting]
+
+  public init(
+    id: String, name: String, version: String = "", description: String = "", enabled: Bool, approved: Bool = false,
+    state: SourceDescriptor.State, permissions: ExtensionPermissions? = nil, settings: [Setting] = []
+  ) {
+    self.id = id
+    self.name = name
+    self.version = version
+    self.description = description
+    self.enabled = enabled
+    self.approved = approved
+    self.state = state
+    self.permissions = permissions
+    permissionsHash = permissions?.hash
+    self.settings = settings
+  }
 }
 
 /// What sbd does with the text of any source's items before it shows the text or puts it in a prompt.
@@ -341,7 +438,7 @@ public enum WorkItems {
   public static func validId(_ id: String) -> Bool {
     (1...maxId).contains(id.unicodeScalars.count)
       && id.trimmingCharacters(in: .whitespaces) == id
-      && !id.unicodeScalars.contains { AlwaysAllow.misleading.contains($0.properties.generalCategory) }
+      && !AlwaysAllow.misleads(id)
       && id.unicodeScalars.elementsEqual(id.precomposedStringWithCanonicalMapping.unicodeScalars)
   }
 
@@ -367,7 +464,13 @@ public enum WorkItems {
   ///
   /// A session can't look up an item without a URL. The prompt of such an item therefore ends with the title and the
   /// body when the preset doesn't name them.
-  public static func prompt(_ detail: WorkItemDetail, preset: IssuePreset) -> String {
+  ///
+  /// A preset can also name `{item.id}`, `{item.url}`, and `{item.repo}`, with the same values, and `{item.slug}`,
+  /// which holds only letters, digits, and dashes. `extra` has the values of other placeholders. They expand bare, so
+  /// none of them may come from a tracker.
+  public static func prompt(
+    _ detail: WorkItemDetail, preset: IssuePreset, extra: [String: String] = [:]
+  ) -> String {
     let item = detail.item
     let id = fence("item-id", item.id)
     let title = fence("item-title", item.title)
@@ -381,6 +484,11 @@ public enum WorkItems {
       values["repo"] = repo
       opening += " in the repository \(repo)"
     }
+    values["item.id"] = id
+    values["item.url"] = values["url"]
+    values["item.repo"] = values["repo"] ?? ""
+    values["item.slug"] = titleSlug(item)
+    values.merge(extra) { own, _ in own }
     var parts = [untrustedNote, opening + ".", preset.expanded(values)]
     if item.url == nil {
       if !preset.names("title") { parts.append(title) }
@@ -410,5 +518,5 @@ public enum WorkItems {
     return title.isEmpty ? Followup.slug("\(item.source) \(item.id)") : title
   }
 
-  private static func titleSlug(_ item: WorkItem) -> String { Followup.slug(item.title, max: 30) }
+  static func titleSlug(_ item: WorkItem) -> String { Followup.slug(item.title, max: 30) }
 }

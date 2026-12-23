@@ -12,7 +12,8 @@ protocol WorkItemSource: AnyObject, Sendable {
   /// descriptor's views and actions.
   func refresh(olderThan ms: Int64)
   func detail(id: String) throws -> WorkItemDetail
-  /// Where a session on the item starts. A source never writes the session's prompt, which has to fence the item.
+  /// Where a session on the item starts. A source gives at most a template of the session's prompt. `Service+Items`
+  /// expands it, because it has to fence the item.
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
@@ -27,6 +28,10 @@ struct StartPlan: Equatable {
   var repo: String?
   var branch: String
   var name: String
+  /// The source's own prompt, which a start that names no preset uses.
+  var preset: IssuePreset?
+  /// The values of the placeholders that only this source has, such as `setting.team`. The user wrote them.
+  var promptValues: [String: String] = [:]
 }
 
 enum LinkStep: Equatable {

@@ -18,11 +18,11 @@ private func list(_ items: [WorkItem], error: String? = nil, polledAt: Int64? = 
 private func source(
   _ id: String = "fixture", title: String = "Fixture", symbol: String = "shippingbox",
   views: [String] = ["open", "mine"],
-  state: SourceDescriptor.State = .ready
+  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil
 ) -> SourceDescriptor {
   SourceDescriptor(
     id: id, title: title, symbol: symbol, kind: .extension, views: views.map { .init(id: $0, title: $0.capitalized) },
-    state: state)
+    state: state, ownPrompt: ownPrompt)
 }
 
 private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
@@ -219,6 +219,21 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     model.issueList = nil
 
     #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
+  }
+
+  /// The source's own prompt wins over the remembered preset, and a preset that the user picks wins over both.
+  @Test func startOnASourceWithItsOwnPromptSendsOnlyAPickedPreset() async {
+    let model = itemsModel([item("A")])
+    model.apply(itemSources: [source(ownPrompt: true)])
+
+    #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
+
+    let picked = itemsModel([item("A")])
+    picked.apply(itemSources: [source(ownPrompt: true)])
+    let plain = IssuePreset(name: "plain", prompt: "{url}")
+    #expect(
+      await startArgs(of: picked) { $0.startItem(item("A"), preset: plain) }
+        == ["source": "fixture", "id": "A", "preset": "plain"])
   }
 
   /// A pick of no project is a pick, so the default doesn't come back.

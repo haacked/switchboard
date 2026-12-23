@@ -1,0 +1,345 @@
+import Foundation
+import SwitchboardCore
+import os
+
+/// The source of an installed extension. It makes every call to the extension's MCP server itself, and calls only the
+/// tools that the manifest names. `list` answers from a cache that a file keeps between runs of sbd.
+final class ManifestSource: WorkItemSource {
+  /// The longest wait before sbd reads a source that keeps failing again, unless its `pollSeconds` is longer.
+  private static let maxBackoffSeconds = 1_800
+
+  private struct Cache: Codable {
+    /// `digest` of the source that wrote the cache. Another manifest or other settings can list other items.
+    var digest: String
+    var views: [String: WorkItemList] = [:]
+  }
+
+  private enum KeyState {
+    case unread, missing
+    case found(String)
+    case failed(String)
+  }
+
+  private struct State {
+    var cache: Cache
+    var key = KeyState.unread
+    /// When the last read of the server began.
+    var attemptedAt: Int64?
+    /// How many reads of the server have begun.
+    var reads = 0
+    /// How many reads in a row had a view that failed.
+    var failures = 0
+    /// Whether a read that `list` started is on its way.
+    var polling = false
+  }
+
+  let manifest: ExtensionManifest
+  let installed: InstalledExtension
+  let isApproved: Bool
+  /// The views whose optional settings all have a value.
+  private let views: [ExtensionManifest.View]
+  private let folder: String
+  /// Reads the API key. nil means that the Keychain has none.
+  private let readKey: @Sendable () throws -> String?
+  private let now: @Sendable () -> Int64
+  private let state: OSAllocatedUnfairLock<State>
+  /// Held through a read of the server, so two reads store their results in the order that they began.
+  private let reading = NSLock()
+  /// Whether the source may no longer write its cache's file. A write holds the lock.
+  private let retired = OSAllocatedUnfairLock(initialState: false)
+
+  /// `folder` holds the cache's file.
+  init(
+    _ manifest: ExtensionManifest, _ installed: InstalledExtension, folder: String,
+    readKey: @escaping @Sendable () throws -> String?, now: @escaping @Sendable () -> Int64 = { nowMs() }
+  ) {
+    self.manifest = manifest
+    self.installed = installed
+    isApproved = installed.approved == manifest.permissions.hash
+    views = manifest.list.views.filter { $0.needs.allSatisfy { installed.settings[$0] != nil } }
+    self.folder = folder
+    self.readKey = readKey
+    self.now = now
+    let digest = Self.digest(manifest, installed.settings)
+    let saved = (try? Data(contentsOf: URL(fileURLWithPath: Self.cacheFile(folder))))
+      .flatMap { try? JSONCoding.decoder.decode(Cache.self, from: $0) }
+    state = OSAllocatedUnfairLock(
+      initialState: State(cache: saved.flatMap { $0.digest == digest ? $0 : nil } ?? Cache(digest: digest)))
+  }
+
+  static func cacheFile(_ folder: String) -> String { "\(folder)/items.json" }
+
+  private static func digest(_ manifest: ExtensionManifest, _ settings: [String: String]) -> String {
+    let parts = [manifest.text, JSON.object(settings.mapValues(JSON.string)).text]
+    return sha256Hex(Data(JSON.array(parts.map(JSON.string)).text.utf8))
+  }
+
+  /// Stops the source from writing its cache's file again. Its folder can then go away while a read runs.
+  func retire() { retired.withLock { $0 = true } }
+
+  // MARK: What the source needs
+
+  /// Whether the last read of the Keychain found the API key.
+  var hasKey: Bool { if case .found = state.withLock({ $0.key }) { true } else { false } }
+
+  /// What keeps the source from calling its server, or nil. It reads no Keychain, because the app asks for it every
+  /// few seconds.
+  private var blocked: SourceDescriptor.State? {
+    if !isApproved { return .needsApproval }
+    let missing = manifest.settings.contains { !$0.secret && !$0.optional && installed.settings[$0.key] == nil }
+    if missing || views.isEmpty { return .needsSettings }
+    guard manifest.server.apiKey != nil else { return nil }
+    return switch state.withLock({ $0.key }) {
+    case .missing: .needsSettings
+    case .failed(let why): .failed(why)
+    case .unread, .found: nil
+    }
+  }
+
+  /// Reads the API key unless an earlier read found it.
+  func loadKey() {
+    guard manifest.server.apiKey != nil, !hasKey else { return }
+    let key: KeyState
+    do {
+      key = try readKey().map(KeyState.found) ?? .missing
+    } catch {
+      key = .failed("\(error)")
+    }
+    state.withLock { $0.key = key }
+  }
+
+  /// Why the source can't call its server, or nil when it can.
+  private var refusal: APIError? {
+    switch blocked {
+    case .needsApproval: APIError("\(manifest.name) needs your approval. Run sb ext approve \(manifest.id)")
+    case .needsSettings:
+      APIError("\(manifest.name) needs settings. sb ext lists them, and sb ext set \(manifest.id) sets one")
+    case .failed(let why): APIError(why)
+    case .ready, .needsSignIn, nil: nil
+    }
+  }
+
+  private func requireUsable() throws {
+    loadKey()
+    if let refusal { throw refusal }
+  }
+
+  /// Opens a session with the server and passes it to `body`. Every call that the source makes goes through here, so
+  /// no call happens without the approval, the settings, and the key.
+  private func connected<T>(_ body: (MCPConnection) throws -> T) throws -> T {
+    try requireUsable()
+    var headers: [String: String] = [:]
+    var secret = ""
+    if let apiKey = manifest.server.apiKey, case .found(let key) = state.withLock({ $0.key }) {
+      headers[apiKey.header] = apiKey.prefix + key
+      secret = key
+    }
+    do {
+      return try body(
+        MCPConnection(
+          over: MCPHTTPTransport(url: manifest.server.url, headers: headers, secret: secret, sendsVersion: true)))
+    } catch let error as MCPError {
+      throw APIError(error.message(server: manifest.name))
+    }
+  }
+
+  // MARK: The list
+
+  var descriptor: SourceDescriptor {
+    let blocked = blocked
+    let views = views.isEmpty ? manifest.list.views : views
+    let lists = state.withLock { $0.cache.views }
+    let first = lists[views[0].id]
+    var shown = SourceDescriptor.State.ready
+    if !lists.values.contains(where: { $0.polledAt != nil }), let error = first?.error { shown = .failed(error) }
+    return SourceDescriptor(
+      id: manifest.id, title: manifest.name, symbol: manifest.icon, kind: .extension,
+      views: views.map { .init(id: $0.id, title: $0.title) },
+      actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
+      state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
+      ownPrompt: manifest.preset != nil)
+  }
+
+  /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's
+  /// `pollSeconds`, so sbd polls a source only while something asks for its items.
+  func list(view: String) -> WorkItemList {
+    if let refusal {
+      return WorkItemList(source: manifest.id, view: view, items: [], error: refusal.description)
+    }
+    pollWhenDue()
+    return state.withLock { $0.cache.views[view] } ?? WorkItemList(source: manifest.id, view: view, items: [])
+  }
+
+  private func pollWhenDue() {
+    let now = now()
+    let asked = state.withLock { state -> Int? in
+      let last = max(state.attemptedAt ?? 0, state.cache.views.values.compactMap(\.polledAt).min() ?? 0)
+      guard !state.polling, !(0..<Self.waitMs(manifest.list.pollSeconds, state.failures)).contains(now - last) else {
+        return nil
+      }
+      state.polling = true
+      return state.reads
+    }
+    guard let asked else { return }
+    DispatchQueue.global(qos: .utility).async { [self] in
+      read(after: asked)
+      state.withLock { $0.polling = false }
+    }
+  }
+
+  /// How long after a read the next one is due. Each failure in a row doubles it, to at most 30 minutes.
+  private static func waitMs(_ pollSeconds: Int, _ failures: Int) -> Int64 {
+    Int64(max(pollSeconds, min(pollSeconds << min(failures, 10), maxBackoffSeconds))) * 1000
+  }
+
+  func refresh(olderThan ms: Int64) {
+    let now = now()
+    let (lists, asked) = state.withLock { ($0.cache.views, $0.reads) }
+    // A last read in the future means that the clock went back, so its age is unknown.
+    let fresh = views.allSatisfy { lists[$0.id]?.polledAt.map { (0..<ms).contains(now - $0) } ?? false }
+    if fresh && !views.isEmpty { return }
+    read(after: asked)
+  }
+
+  /// Reads every view, each in a session of its own and all at once, so the slowest one sets the time. A view that
+  /// fails keeps its last items. It does nothing when a read has begun since `asked` reads had.
+  private func read(after asked: Int) {
+    reading.withLock {
+      let began = now()
+      let isFirst = state.withLock { state -> Bool in
+        guard state.reads == asked else { return false }
+        state.reads += 1
+        state.attemptedAt = began
+        return true
+      }
+      guard isFirst else { return }
+      loadKey()
+      guard blocked == nil else { return }
+      let results = concurrentMap(views) { view in Result { try self.read(view) } }
+      let polledAt = now()
+      let cache = state.withLock { state -> Cache in
+        var lists: [String: WorkItemList] = [:]
+        for (view, result) in zip(views, results) {
+          switch result {
+          case .success(var list):
+            list.polledAt = polledAt
+            lists[view.id] = list
+          case .failure(let error):
+            var last = state.cache.views[view.id] ?? WorkItemList(source: manifest.id, view: view.id, items: [])
+            last.error = "\(error)"
+            lists[view.id] = last
+          }
+        }
+        state.cache.views = lists
+        state.failures = lists.values.contains { $0.error != nil } ? state.failures + 1 : 0
+        return state.cache
+      }
+      save(cache)
+    }
+  }
+
+  private func save(_ cache: Cache) {
+    retired.withLock { retired in
+      guard !retired else { return }
+      do {
+        try JSONCoding.encoder.encode(cache).write(
+          to: URL(fileURLWithPath: Self.cacheFile(folder)), options: .atomic)
+      } catch {
+        logLine("can't save the items of \(manifest.id): \(error)")
+      }
+    }
+  }
+
+  /// The view's rows, from as many calls as its pages take. The offset and the cap count the server's rows, so a
+  /// server that ignores the offset still ends.
+  private func read(_ view: ExtensionManifest.View) throws -> WorkItemList {
+    let list = manifest.list
+    let args =
+      try ExtensionManifest.arguments(
+        .object(view.args), ExtensionManifest.values(settings: installed.settings)
+      ).object ?? [:]
+    return try connected { connection in
+      var items: [WorkItem] = []
+      var seen: Set<String> = []
+      var count = 0
+      var total: Int?
+      var more = false
+      while true {
+        var args = args
+        let room = WorkItems.maxItems - count
+        let size = min(list.paging?.pageSize ?? 0, room)
+        if let paging = list.paging {
+          args[paging.offset] = .number(Double(count))
+          args[paging.limit] = .number(Double(size))
+        }
+        let answer = try connection.answer(list.tool, .object(args))
+        guard let rows = list.rows.value(in: answer)?.array else {
+          throw APIError("\(manifest.name)'s answer to \(list.tool) has no list where list.rows says")
+        }
+        total = list.total?.value(in: answer)?.int
+        for row in rows.prefix(room) {
+          if let item = manifest.item(from: row), seen.insert(item.id).inserted { items.append(item) }
+        }
+        count += min(rows.count, room)
+        guard count < WorkItems.maxItems else {
+          more = rows.count > room || total.map { $0 > count } ?? (list.paging != nil)
+          break
+        }
+        if list.paging == nil || rows.isEmpty || total.map({ count >= $0 }) ?? (rows.count < size) { break }
+      }
+      guard count == 0 || !items.isEmpty else {
+        throw APIError("no row of \(manifest.name)'s answer to \(list.tool) has an id where item.id says")
+      }
+      return WorkItemList(
+        source: manifest.id, view: view.id, items: items, total: total.map { max($0, items.count) }, truncated: more)
+    }
+  }
+
+  // MARK: One item
+
+  /// The item's row in the cache, or nil when no view lists it.
+  private func cached(_ id: String) -> WorkItem? {
+    state.withLock { state in
+      state.cache.views.values.lazy.compactMap { $0.items.first { $0.id == id } }.first
+    }
+  }
+
+  private func values(for id: String) -> [String: String] {
+    ExtensionManifest.values(id: id, item: cached(id), settings: installed.settings)
+  }
+
+  func detail(id: String) throws -> WorkItemDetail {
+    let cached = cached(id)
+    guard let detail = manifest.detail else {
+      try requireUsable()
+      guard let cached else { throw APIError("no item \(id) in \(manifest.id)") }
+      return WorkItemDetail(item: cached)
+    }
+    let args = try ExtensionManifest.arguments(detail.args, values(for: id))
+    let answer = try connected { try $0.answer(detail.tool, args) }
+    return try manifest.detail(id: id, answer: answer, cached: cached)
+  }
+
+  func perform(action: String, id: String) throws -> JSON {
+    guard let action = manifest.actions.first(where: { $0.id == action }) else {
+      throw APIError("\(manifest.id) has no action \(action)")
+    }
+    let args = try ExtensionManifest.arguments(action.args, values(for: id))
+    return try connected {
+      do {
+        return try $0.answer(action.tool, args)
+      } catch MCPError.notJSON(_, let text) {
+        // The tool ran, so its prose is an answer and not a failure.
+        return .string(text)
+      }
+    }
+  }
+
+  func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan {
+    StartPlan(
+      repo: item.repo,
+      branch: manifest.branch(for: item, prefix: branchPrefix) ?? WorkItems.branch(for: item, prefix: branchPrefix),
+      name: WorkItems.sessionName(for: item), preset: manifest.preset,
+      promptValues: ExtensionManifest.values(settings: installed.settings))
+  }
+}

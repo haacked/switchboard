@@ -63,7 +63,7 @@ The stub plays the hook payloads that `bin/test --claude` records in `Tests/Inte
 
 ## Work items from a fixture
 
-A work item source lists tickets, issues, or findings from an outside tool, and every source answers the same requests (`Sources/SwitchboardService/WorkItemSource.swift`). The one source so far is `fixture`, which reads a JSON file, for tests and for work on the app. Name the file in `config.json` and restart sbd:
+A work item source lists tickets, issues, or findings from an outside tool, and every source answers the same requests (`Sources/SwitchboardService/WorkItemSource.swift`). The source `fixture` reads a JSON file, for tests and for work on the app. Every other source is an [extension](#work-items-from-an-extension). Name the file in `config.json` and restart sbd:
 
 ```json
 {"extensions": {"fixture": "~/items.json"}}
@@ -87,3 +87,58 @@ An item needs only an `id` and a `title`. An item without `views` is in every vi
 sbd takes a start, an action, or a release only from the Switchboard app, so `sb items start` from a terminal is refused. A fixture action changes nothing and answers with the action and the item's id. A release always fails for now, because sbd doesn't claim items in a tracker yet.
 
 A start makes a worktree on `<branchPrefix><source>-<id>-<title>` and a session in manual mode. Its first prompt names the item's id and URL, then adds the preset's text, which holds the title and the body only where the preset names `{title}` and `{body}`. An item without a URL gets both either way, because the session has nowhere else to read them. Each of these values is inside tags that the prompt marks as data. An item has one session at a time. A paused, stopped, or done session still counts, so remove the session and its branch to start the item again. sbd refuses a start under a Codex account, because sbd can't be sure that Codex would ask before it acts. An item's session launches without the `claudeArgs` of `config.json`, because an option there can turn the permission checks off. It also refuses a start whose first prompt is over 512 KiB, which a long body reaches only under a preset that names `{body}` several times.
+
+## Work items from an extension
+
+An extension is a JSON manifest that maps the tools of one MCP server to a source of work items. sbd makes every call itself, and calls only the tools that the manifest names, only on its server. `sb ext add ./tickets.json` installs one, prints what it can do, and asks for your approval. The source then shows as a tab, and in `sb items`.
+
+```json
+{
+  "schema": 1,
+  "id": "acme.tickets",
+  "name": "Tickets",
+  "version": "1.0.0",
+  "icon": "ticket",
+  "server": {
+    "transport": "http", "url": "https://tickets.example.com/mcp", "auth": "apiKey",
+    "apiKey": {"header": "Authorization", "prefix": "Bearer ", "setting": "token"}
+  },
+  "settings": [
+    {"key": "token", "label": "API key", "type": "secret"},
+    {"key": "team", "label": "Team", "type": "string", "optional": true}
+  ],
+  "list": {
+    "tool": "list_tickets", "rows": "$.tickets", "total": "$.count", "pollSeconds": 600,
+    "paging": {"offset": "skip", "limit": "take", "pageSize": 50},
+    "views": [
+      {"id": "open", "title": "Open", "args": {"phase": "open"}},
+      {"id": "team", "title": "My team", "args": {"teams": ["{setting.team}"]}, "needs": ["team"]}
+    ]
+  },
+  "item": {
+    "id": "$.key", "title": "$.name", "url": "$.link", "repo": "$.repository", "status": "$.phase",
+    "caption": ["$.team"],
+    "badges": [{"value": "$.urgency", "tones": {"high": "critical", "low": "info"}}],
+    "rank": {"value": "$.urgency", "order": ["high", "low"]},
+    "section": {"value": "$.phase", "titles": {"OPEN": "Open"}}
+  },
+  "detail": {
+    "tool": "read_ticket", "args": {"key": "{item.id}"}, "body": "$.notes",
+    "fields": [{"label": "Team", "value": "$.team"}],
+    "holder": {"name": "$.owner", "when": {"path": "$.phase", "equals": "TAKEN"}}
+  },
+  "start": {"branch": "{item.id}-{item.slug}", "prompt": "Fix ticket {item.id}.\n\n{title}\n\n{body}"},
+  "actions": [{"id": "close", "title": "Close", "confirm": "Close it?", "tool": "close_ticket", "args": {"key": "{item.id}"}}]
+}
+```
+
+- **Keys:** `description`, `icon`, `settings`, `detail`, `start`, and `actions` are optional. sbd refuses a manifest with a key that it doesn't know. Sign-in in the browser, stdio servers, and steps that follow a session's PR aren't supported yet.
+- **`id`:** lowercase letters, digits, dots, and hyphens. It starts with a letter and has at least one dot.
+- **`server`:** the URL is `https`. `http://127.0.0.1` passes only while config.json sets `extensions.allowLoopback`. `auth` is `none` or `apiKey`.
+- **Paths:** `$`, then `.name` or `[index]` steps. A path in `item` starts at one row, and a path in `detail` starts at the tool's answer. The paths of `item` also read the detail's answer, and the row fills what they don't find there.
+- **Placeholders:** `{setting.<key>}` works in every tool's `args`. `{item.id}`, `{item.slug}`, `{item.url}`, and `{item.repo}` work in the `args` of `detail` and `actions`, and in `start`. The prompt also takes `{title}`, `{url}`, `{body}`, and settings. sbd puts each item value in the prompt inside tags that mark it as data. An action on an item without a value that the action names fails and sends nothing.
+- **Settings:** `sb ext set acme.tickets team=infra` sets one, and `sb ext set acme.tickets token` reads the API key from stdin. The key is in the login Keychain as `switchboard-ext-<id>`, for the server's origin only, so a manifest that moves to another server needs the key again. A view with `needs` shows once those settings have a value.
+- **Reading:** sbd reads every view at once, with 30 seconds for each, up to 1,000 items a view. It answers from a cache in `~/.sb/extensions/<id>/items.json`, and reads again in the background when a tab or a command asks for items older than `pollSeconds`. After a failed read it waits twice as long each time, up to 30 minutes.
+- **Approval:** it covers the server's URL, the sign-in, each tool with its arguments, and the start's prompt. Adding the file again replaces the manifest. When the new one asks for something else, sbd makes no call until you approve it.
+
+Only the app can run an action or a start, as for the fixture. sbd refuses `sb ext` inside a session, except to list the extensions.

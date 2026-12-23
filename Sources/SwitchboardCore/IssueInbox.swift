@@ -126,7 +126,7 @@ public struct IssuePreset: Codable, Equatable, Sendable {
   func expanded(_ values: [String: String]) -> String {
     var text = ""
     var rest = Substring(prompt)
-    while let match = rest.firstMatch(of: #/\{(\w+)\}/#) {
+    while let match = rest.firstMatch(of: #/\{([\w.]+)\}/#) {
       text += rest[..<match.range.lowerBound]
       text += values[String(match.1)] ?? String(match.0)
       rest = rest[match.range.upperBound...]

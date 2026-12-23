@@ -7,8 +7,10 @@ final class FakeMCP: @unchecked Sendable {
   struct Tool {
     /// The tool as `tools/list` describes it.
     var tool: JSON
-    /// The result of every call of it.
+    /// The result of every call of it, unless `respond` gives one.
     var result: JSON
+    /// The result of a call with these arguments.
+    var respond: (@Sendable (JSON) -> JSON)?
   }
 
   /// How the fake answers a request in place of the usual answer.
@@ -58,9 +60,20 @@ final class FakeMCP: @unchecked Sendable {
   /// The params of each `tools/call`, oldest first.
   var calls: [JSON] { requests.filter { $0.body?["method"] == "tools/call" }.compactMap { $0.body?["params"] } }
 
-  /// Adds a tool that answers with this result.
-  func add(_ name: String, result: JSON) {
-    lock.withLock { tools.append(Tool(tool: ["name": .string(name)], result: result)) }
+  /// Adds a tool that answers with this result, or replaces the one with its name.
+  func add(_ name: String, result: JSON) { add(Tool(tool: ["name": .string(name)], result: result)) }
+
+  private func add(_ tool: Tool) {
+    lock.withLock {
+      tools.removeAll { $0.tool["name"] == tool.tool["name"] }
+      tools.append(tool)
+    }
+  }
+
+  /// Adds a tool, or replaces the one with its name, whose structuredContent is what `respond` gives for a call's
+  /// arguments.
+  func add(_ name: String, respond: @escaping @Sendable (JSON) -> JSON) {
+    add(Tool(tool: ["name": .string(name)], result: .null, respond: { ["structuredContent": respond($0)] }))
   }
 
   /// Answers every later request of the JSON-RPC method this way.
@@ -122,7 +135,7 @@ final class FakeMCP: @unchecked Sendable {
       guard let tool = tools.first(where: { $0.tool["name"] == name }) else {
         return message("error", ["code": -32602, "message": .string("unknown tool \(name?.string ?? "")")])
       }
-      return message("result", tool.result)
+      return message("result", tool.respond?(params?["arguments"] ?? [:]) ?? tool.result)
     default:
       return message("error", ["code": -32601, "message": "method not found"])
     }

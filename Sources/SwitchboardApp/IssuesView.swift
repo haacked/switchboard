@@ -311,13 +311,16 @@ struct PresetStartButton<More: View>: View {
   @AppStorage(BoardModel.lastIssuePresetKey) private var lastPreset = ""
   /// What the session works on, for the help.
   let noun: String
+  /// Whether the button starts with a prompt that is no preset. The menu then offers every preset.
+  var ownPrompt = false
   /// Starts with the preset that the menu names, or with the button's own for nil.
   let start: (IssuePreset?) -> Void
   @ViewBuilder let more: (_ current: IssuePreset?) -> More
 
   var body: some View {
     let presets = model.issueList?.presets ?? []
-    let current = IssuePreset.choose(presets, last: lastPreset, default: model.issueList?.defaultPreset)
+    let current =
+      ownPrompt ? nil : IssuePreset.choose(presets, last: lastPreset, default: model.issueList?.defaultPreset)
     Menu {
       ForEach(presets.filter { $0.name != current?.name }, id: \.name) { preset in
         Button("Start: \(preset.name)") { start(preset) }
@@ -331,7 +334,9 @@ struct PresetStartButton<More: View>: View {
     .fixedSize()
     .shortcut(.startIssueSession)
     .help(
-      "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
+      ownPrompt
+        ? "Start a session on the \(noun) (\(AppShortcut.startIssueSession.glyphs)). The arrow offers your presets"
+        : "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
     )
   }
 }

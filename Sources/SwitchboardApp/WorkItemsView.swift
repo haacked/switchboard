@@ -450,7 +450,7 @@ private struct WorkItemStart: View {
         Button("Open Session") { model.openItemSession(item) }.clickAnchor("item-open-session")
       } else if model.showsItemStart(item) {
         HStack(spacing: Spacing.small) {
-          PresetStartButton(noun: "item") {
+          PresetStartButton(noun: "item", ownPrompt: model.hasOwnPrompt(item)) {
             model.startItem(item, preset: $0, chooseFolder: chooseCheckout)
           } more: { _ in
           }

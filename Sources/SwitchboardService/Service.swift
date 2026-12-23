@@ -413,8 +413,9 @@ public final class Service {
   var usageReader: UsageReader?
   var selfDriving: SelfDrivingPoller?
   var selfDrivingClaims: SelfDrivingClaims?
-  /// The sources of work items, by id. sbd sets it once, before it takes requests.
+  /// The sources of work items that aren't extensions, by id. sbd sets it once, before it takes requests.
   var itemSources: [String: any WorkItemSource] = [:]
+  let extensions: ExtensionLibrary
   /// The items that a start is in flight on.
   let itemSlots = ActionSlots()
   var argoCD: ArgoCDAuth?
@@ -516,6 +517,7 @@ public final class Service {
     self.boxTools = boxTools(config)
     self.store = try Store(path: home.database)
     self.mac = try MacSite(home: home, config: config)
+    self.extensions = ExtensionLibrary(root: home.extensions, settings: config.extensions)
     self.sbPath = sbPath
     self.hostCLIRunner = HostCLIRunner(program: sbPath)
     self.keeper = SnapshotKeeper(path: home.database, every: config.snapshotEvery)
@@ -594,6 +596,7 @@ public final class Service {
     selfDriving = poller
     selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
     itemSources = Self.workItemSources(config.extensions)
+    extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
@@ -856,6 +859,9 @@ public final class Service {
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
     case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
       return .success(try itemsRequest(request.op, request.args, origin: origin, caller: caller))
+    case "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve",
+      "extension-settings":
+      return .success(try extensionRequest(request.op, request.args, sender: sender))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))
