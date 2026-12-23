@@ -45,6 +45,43 @@ import Testing
     #expect(try buckets(stats, .month).count == 6)
   }
 
+  // MARK: Merged sessions
+
+  private func merged(_ t: Int64, interventions: Int, tokens: Int?) -> MergedSession {
+    MergedSession(
+      merged: t,
+      cost: SessionCost(
+        tokens.map { TokenTotal(requests: 1, usage: TokenCounts(output: $0)) } ?? TokenTotal(),
+        Array(repeating: Intervention(t: 0, kind: .prompt), count: interventions)))
+  }
+
+  @Test func mergedSessionsCountOnTheDayOfTheirMerge() throws {
+    let stats = UserStats.build(
+      buckets: StatsBuckets.all(calendar: la, now: now), sessionStarts: [], github: nil, githubError: nil, since: nil,
+      mergedSessions: [
+        merged(noon(daysAgo: 0), interventions: 0, tokens: 100),
+        merged(noon(daysAgo: 0), interventions: 3, tokens: 300),
+        merged(noon(daysAgo: 0), interventions: 0, tokens: nil),
+        merged(noon(daysAgo: 2), interventions: 1, tokens: nil),
+      ])
+
+    let days = try buckets(stats, .day)
+    let today = try #require(days.last?.mergedSessions)
+    #expect(today.sessions == 3)
+    #expect(today.unattended == 2)
+    #expect(today.interventionsPerSession == 1)
+    #expect(today.tokensPerSession == 200)
+    #expect(days[12].mergedSessions == nil)
+    #expect(days[11].mergedSessions?.interventionsPerSession == 1)
+    #expect(days[11].mergedSessions?.tokensPerSession == nil)
+    #expect(stats.streak() == 0)
+  }
+
+  @Test func averagesAreShort() {
+    #expect(StatsFormat.average(2.46) == "2.5")
+    #expect(StatsFormat.tokens(1_234_567) == "1.23M")
+  }
+
   // MARK: Sessions
 
   @Test func sessionsCountInTheBucketOfTheirLocalDay() throws {
