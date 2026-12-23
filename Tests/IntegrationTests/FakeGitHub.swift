@@ -14,7 +14,7 @@ import SwitchboardCore
 final class FakeGitHub {
   struct Request {
     /// lookup, status, base, bodies, codeowners, files, approvals, actions,
-    /// mergeDetails, issues, reference, or userStats.
+    /// mergeDetails, description, issues, reference, or userStats.
     var kind: String
     /// The node ids that a status, base, body, files, approvals, or actions query
     /// asked for, each lookup key as owner/name:branch or owner/name#number,
@@ -72,7 +72,7 @@ final class FakeGitHub {
 
   /// The queries that ask for PR nodes.
   enum PRQuery: String {
-    case status, base, files, approvals, actions, mergeDetails, failedChecks
+    case status, base, files, approvals, actions, mergeDetails, failedChecks, description
 
     /// The queries whose answer projects each PR node through the query's selection, by operation name.
     static let selecting: [String: PRQuery] = [
@@ -1031,6 +1031,17 @@ final class FakeGitHub {
         } else {
           ids = variables["ids"]?.array?.compactMap(\.string) ?? []
           data["nodes"] = nodes(page, failing: { failing.contains(self.prs[$0]?["number"]?.int ?? 0) })
+        }
+      case "Description":
+        kind = PRQuery.description.rawValue
+        let id = variables["id"]?.string ?? ""
+        ids = [id]
+        let failing = failingPRs[.description, default: []].contains(prs[id]?["number"]?.int ?? 0)
+        if let pr = prs[id], !failing {
+          data["node"] = Selection(query: query, on: "PullRequest", variables: variables)!.project(.object(pr))
+        } else {
+          data["node"] = .null
+          errors.append(["type": failing ? "INTERNAL" : "NOT_FOUND", "path": ["node"], "message": "Failed"])
         }
       case "Issues":
         kind = "issues"

@@ -187,8 +187,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     .sessions: [
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
-      .reloadImport,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection, .startIssueSession,
+      .startFollowup, .reloadImport,
     ],
     .inboxDecisions: [
       .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk,
@@ -410,13 +410,6 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(
       AppShortcut.Press(AppShortcut.newConversation.keys[0]) != AppShortcut.Press(AppShortcut.focusTerminal.keys[0]))
     #expect(AppShortcut.Press(AppShortcut.quickAsk.keys[0]) != AppShortcut.Press(AppShortcut.searchSessions.keys[0]))
-  }
-
-  /// The session view has no message field to show, so no entry takes ⇧⌘E.
-  @Test func noEntryTakesShiftCommandE() {
-    let press = AppShortcut.Press(KeyboardShortcut("e", modifiers: [.command, .shift]))
-
-    #expect(!AppShortcut.allCases.contains { $0.keys.contains { AppShortcut.Press($0) == press } })
   }
 }
 
