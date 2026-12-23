@@ -386,9 +386,43 @@ import Testing
 
     #expect(ProcessTable.environment(of: sleep.process.processIdentifier) == .readable(["SB_SESSION_ID=swb_live"]))
   }
+
+  // MARK: The /proc/<pid>/stat parser
+
+  @Test func statGivesTheRowAndTheNameOfAProcess() throws {
+    let entry = try #require(statEntry("42 (sleep) S 7 40 39 34817 40 4194304 1 2 3 4 5 6 7 8 20 0 1 0 250 9000 100"))
+
+    #expect(entry.name == "sleep")
+    #expect(entry.row == ProcessRow(pid: 42, ppid: 7, pgid: 40, startTime: 1_002_500_000, isZombie: false, tty: 34817))
+  }
+
+  @Test func statKeepsSpacesAndParenthesesInTheName() throws {
+    let entry = try #require(statEntry("42 (a) R (b c) S 7 40 39 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 1 0 250 9000 100"))
+
+    #expect(entry.name == "a) R (b c")
+    #expect(entry.row.ppid == 7)
+    #expect(entry.row.startTime == 1_002_500_000)
+  }
+
+  @Test func statOfAZombieWithoutATerminalSaysBoth() throws {
+    let entry = try #require(statEntry("42 (sh) Z 1 42 42 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 250 0 0"))
+
+    #expect(entry.row.isZombie)
+    #expect(entry.row.tty == ProcessRow.noTerminal)
+  }
+
+  @Test(arguments: ["", "42 sleep S 7", "42 (sleep) S 7 40 39 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 1 0"])
+  func statWithoutEveryFieldHasNoEntry(_ stat: String) {
+    #expect(statEntry(stat)?.name == nil)
+  }
 }
 
 // MARK: Helpers
+
+/// The entry of pid 42 in the stat text, for a kernel that booted 1000 s after the epoch and counts 100 ticks a second.
+private func statEntry(_ stat: String) -> (row: ProcessRow, name: String)? {
+  ProcessTable.entry(of: 42, fromStat: Array(stat.utf8), bootTime: 1_000_000_000, ticksPerSecond: 100)
+}
 
 /// A process that a test starts, with stdout and stderr on the null device. Its stdin is `input`, or the null device
 /// without one. The child holds `input`. The pipe's write end therefore stays open until the child is released.

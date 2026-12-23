@@ -35,30 +35,24 @@
         ? String(path.dropLast(suffix.count)) : path
     }
 
-    /// When the kernel booted, in microseconds since the epoch. One read serves the whole run, because the kernel
-    /// derives the value from the clock, and a clock change would move every start time.
+    /// When the kernel booted, in microseconds since the epoch. One read serves the whole run, because a clock change
+    /// would move every start time. /proc/stat holds the boot time in whole seconds, which would put a process's start
+    /// up to a second before the session that started it.
+    ///
+    /// Two programs get values that differ by microseconds, so a start time that one saves never equals the one that
+    /// another reads.
     private static let bootTime: Int64? = {
-      let text = String(decoding: readProcFile("/proc/stat") ?? [], as: UTF8.self)
-      let line = text.split(separator: "\n").first { $0.hasPrefix("btime ") }
-      return line.flatMap { Int64($0.dropFirst("btime ".count)) }.map { $0 * 1_000_000 }
+      var now = timespec()
+      var sinceBoot = timespec()
+      guard clock_gettime(CLOCK_REALTIME, &now) == 0, clock_gettime(CLOCK_BOOTTIME, &sinceBoot) == 0 else { return nil }
+      return Int64(now.tv_sec - sinceBoot.tv_sec) * 1_000_000 + Int64(now.tv_nsec - sinceBoot.tv_nsec) / 1_000
     }()
     private static let ticksPerSecond = Int64(sysconf(Int32(_SC_CLK_TCK)))
 
     /// The process's row and the kernel's name for its program, or nil when no process has the pid.
     static func entry(of pid: pid_t) -> (row: ProcessRow, name: String)? {
       guard let bootTime, let bytes = readProcFile("/proc/\(pid)/stat") else { return nil }
-      let text = String(decoding: bytes, as: UTF8.self)
-      // The name is in parentheses, and it can hold spaces and parentheses.
-      guard let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close else { return nil }
-      // proc_pid_stat(5) numbers the state as field 3, which is index 0 here.
-      let fields = text[text.index(after: close)...].split(separator: " ", maxSplits: 20)
-      guard fields.count > 19, let ppid = Int(fields[1]), let pgid = Int(fields[2]), let tty = Int32(fields[4]),
-        let start = Int64(fields[19])
-      else { return nil }
-      let row = ProcessRow(
-        pid: Int(pid), ppid: ppid, pgid: pgid, startTime: bootTime + start * 1_000_000 / ticksPerSecond,
-        isZombie: fields[0] == "Z", tty: tty == 0 ? ProcessRow.noTerminal : tty)
-      return (row, String(text[text.index(after: open)..<close]))
+      return ProcessTable.entry(of: pid, fromStat: bytes, bootTime: bootTime, ticksPerSecond: ticksPerSecond)
     }
   }
 

@@ -1222,6 +1222,10 @@ func events(_ a: Args) -> Never {
     }
     if !a.switches.contains("--follow") { exit(0) }
     fflush(stdout)
+    #if os(Linux)
+      // sb ignores SIGPIPE on Linux, so a write to a closed stdout fails there instead of ending sb.
+      if ferror(stdout) != 0 { exit(1) }
+    #endif
     usleep(500_000)
   }
 }
