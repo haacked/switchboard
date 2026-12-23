@@ -10,6 +10,9 @@ struct CachedFailedChecks {
 
   /// Whether the read belongs to `pr`'s head commit and rollup state.
   func matches(_ pr: PullRequest) -> Bool { head == pr.headSha && checks == pr.checks }
+
+  /// Whether the poller read the PR's status after this.
+  func isOlder(than status: GitHubPoller.CachedPR) -> Bool { read < status.polled }
 }
 
 extension GitHubPoller {
@@ -23,8 +26,8 @@ extension GitHubPoller {
     let due = prs.filter { id, read in
       guard read.pr.state == .open, ChecksRollup(read.pr.checks) == .failed else { return false }
       guard let cached = failedChecks[id] else { return true }
-      guard cached.matches(read.pr) else { return cached.read < read.polled }
-      if cached.read < read.polled, !settings.approvalChecks(of: read.pr.repo).isEmpty { return true }
+      guard cached.matches(read.pr) else { return cached.isOlder(than: read) }
+      if cached.isOlder(than: read), !settings.approvalChecks(of: read.pr.repo).isEmpty { return true }
       return all || GitHub.elapsed(since: cached.read, settings.idleMs, now: now)
     }
     var failure: String?
@@ -56,7 +59,7 @@ extension GitHubPoller {
     for (id, read) in prs {
       guard let cached = failedChecks[id], cached.matches(read.pr) else { continue }
       var value = cached.value
-      if cached.read < read.polled { value.approval?.others = "PENDING" }
+      if cached.isOlder(than: read) { value.approval?.others = "PENDING" }
       prs[id]!.pr.failedChecks = Box(value)
     }
   }
@@ -69,13 +72,13 @@ extension GitHubPoller {
       !settings.approvalChecks(of: pr.repo).isEmpty
     else { return false }
     guard let cached = failedChecks[pr.id], cached.matches(pr) else { return true }
-    return cached.read < read.polled
+    return cached.isOlder(than: read)
   }
 
   /// Keeps the reads that match a PR in `prs`, and the reads newer than the PR's last status read.
   func pruneFailedChecks() {
     failedChecks = failedChecks.filter { id, cached in
-      prs[id].map { cached.matches($0.pr) || cached.read >= $0.polled } ?? false
+      prs[id].map { cached.matches($0.pr) || !cached.isOlder(than: $0) } ?? false
     }
   }
 }

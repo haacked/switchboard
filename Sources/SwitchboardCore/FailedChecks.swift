@@ -151,7 +151,8 @@ extension ApprovalGap {
       GitHub.failingStatuses.contains($0["state"]?.string ?? "")
     }
     func total(_ counts: [String: Int], _ states: [String]) -> Int { states.reduce(0) { $0 + counts[$1, default: 0] } }
-    let names = failed.map(\.name) + failedStatuses.compactMap { $0["context"]?.string }
+    let statusNames = failedStatuses.compactMap { $0["context"]?.string }
+    let names = failed.map(\.name) + statusNames
     guard !names.isEmpty, names.allSatisfy(approvalChecks.contains),
       failed.allSatisfy({ Self.missingConclusions.contains($0.conclusion) }),
       failedStatuses.allSatisfy({ $0["state"]?.string == "FAILURE" && $0["context"]?.string != nil }),
@@ -159,7 +160,7 @@ extension ApprovalGap {
       failedStatuses.count == total(statuses, GitHub.failingStatuses),
       let listing = Self.runs(commit), Self.replacedCancelledRuns(listing) == total(runs, ["CANCELLED"])
     else { return nil }
-    let missing = Self.unreplacedFailures(listing) + failedStatuses.compactMap { $0["context"]?.string }
+    let missing = Self.unreplacedFailures(listing) + statusNames
     guard !missing.isEmpty else { return nil }
     let settled = GitHub.failingConclusions + GitHub.failingStatuses + ["CANCELLED"]
     let others = Set(runs.keys).union(statuses.keys).subtracting(settled)
@@ -180,22 +181,22 @@ extension ApprovalGap {
     return out
   }
 
-  /// A check that can run again on the same commit, in a later suite of its workflow. A suite without a workflow, as an
-  /// app other than GitHub Actions makes, compares by its app.
-  private struct Check: Hashable {
+  /// A check run of the commit. A field is nil when the response lacks it.
+  private struct Run {
+    /// The suite's id. A later suite has a higher id.
+    var suite: Int?
     var workflow: Int?
     var app: Int?
-    var name: String
-  }
-
-  private struct Run {
-    /// nil when the response lacks the run's name, or its suite's id, or both the workflow and the app.
-    var check: Check?
     var name: String?
-    /// The suite's id, or 0 when the response lacks it. A later suite has a higher id.
-    var suite: Int
-    /// nil while the run hasn't ended.
+    /// nil also while the run hasn't ended.
     var conclusion: String?
+
+    /// Whether this run is of the same check as `other`, in a later suite of the same workflow. A suite without a
+    /// workflow, as an app other than GitHub Actions makes, compares by its app.
+    func isLater(than other: Run) -> Bool {
+      guard let suite, let otherSuite = other.suite, let name, workflow != nil || app != nil else { return false }
+      return suite > otherSuite && name == other.name && workflow == other.workflow && app == other.app
+    }
   }
 
   /// Every check run of the commit, or nil when the response leaves out a suite or a run. A missing one could be the
@@ -206,27 +207,16 @@ extension ApprovalGap {
     var out: [Run] = []
     for suite in GitHub.nodes(commit["checkSuites"]) {
       guard !isCut(suite["all"]) else { return nil }
-      let id = suite["databaseId"]?.int
       let workflow = suite["workflowRun"]?["workflow"]?["databaseId"]?.int
       let app = suite["app"]?["databaseId"]?.int
-      let isKnown = id != nil && (workflow != nil || app != nil)
       for run in GitHub.nodes(suite["all"]) {
-        let name = run["name"]?.string
-        let check = isKnown ? name.map { Check(workflow: workflow, app: app, name: $0) } : nil
-        out.append(Run(check: check, name: name, suite: id ?? 0, conclusion: run["conclusion"]?.string))
+        out.append(
+          Run(
+            suite: suite["databaseId"]?.int, workflow: workflow, app: app, name: run["name"]?.string,
+            conclusion: run["conclusion"]?.string))
       }
     }
     return out
-  }
-
-  /// The id of the newest suite that holds a run of each check, among the `runs` that `isIncluded` accepts.
-  private static func newestSuites(_ runs: [Run], where isIncluded: (Run) -> Bool) -> [Check: Int] {
-    var newest: [Check: Int] = [:]
-    for run in runs where isIncluded(run) {
-      guard let check = run.check else { continue }
-      newest[check] = max(newest[check] ?? run.suite, run.suite)
-    }
-    return newest
   }
 
   /// How many of `runs` were cancelled, or nil when one was not replaced. A workflow that starts again on the same
@@ -234,23 +224,19 @@ extension ApprovalGap {
   /// when a later suite has a run of the same check that is not cancelled.
   private static func replacedCancelledRuns(_ runs: [Run]) -> Int? {
     let cancelled = runs.filter { $0.conclusion == "CANCELLED" }
-    let newest = newestSuites(runs) { $0.conclusion != "CANCELLED" }
     let allReplaced = cancelled.allSatisfy { run in
-      run.check.flatMap { newest[$0] }.map { $0 > run.suite } ?? false
+      runs.contains { $0.conclusion != "CANCELLED" && $0.isLater(than: run) }
     }
     return allReplaced ? cancelled.count : nil
   }
 
-  /// The names of the failed `runs`, without those of a check that succeeded in a later suite than its newest failure.
+  /// The names of the failed `runs` whose check did not succeed in a later suite.
   /// The rollup keeps counting a failed run after a later suite passes the check. A skipped or neutral run doesn't
   /// replace a failure, because it doesn't show that anyone approved.
   private static func unreplacedFailures(_ runs: [Run]) -> [String] {
-    func isFailed(_ run: Run) -> Bool { missingConclusions.contains(run.conclusion ?? "") }
-    let failed = newestSuites(runs, where: isFailed)
-    let succeeded = newestSuites(runs) { $0.conclusion == "SUCCESS" }
-    return runs.filter(isFailed).filter { run in
-      guard let check = run.check, let failure = failed[check], let success = succeeded[check] else { return true }
-      return success <= failure
+    runs.filter { run in
+      missingConclusions.contains(run.conclusion ?? "")
+        && !runs.contains { $0.conclusion == "SUCCESS" && $0.isLater(than: run) }
     }.compactMap(\.name)
   }
 }

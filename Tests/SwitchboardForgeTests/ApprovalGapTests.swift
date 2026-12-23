@@ -29,13 +29,14 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     var app: Int?
     var runs: [Run]
     /// Whether the response leaves out more runs of the suite.
-    var isCut = false
+    var isCut: Bool
 
-    init(_ id: Int?, workflow: Int? = 10, app: Int? = 100, _ runs: [Run]) {
+    init(_ id: Int?, workflow: Int? = 10, app: Int? = 100, _ runs: [Run], isCut: Bool = false) {
       self.id = id
       self.workflow = workflow
       self.app = app
       self.runs = runs
+      self.isCut = isCut
     }
 
     var node: JSON {
@@ -226,6 +227,12 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       testDescription: "a completed run without a conclusion", suites: [signOffSuite], runCounts: ["COMPLETED": 1]),
     Commit(testDescription: "an unknown run state", suites: [signOffSuite], runCounts: ["SOMETHING_NEW": 1]),
     Commit(testDescription: "an unknown status state", suites: [signOffSuite], statusCounts: ["SOMETHING_NEW": 1]),
+    // A suite or run that the response leaves out could hold the run that passed.
+    Commit(
+      testDescription: "more suites than the response lists", suites: [passingSuite, signOffSuite], isCut: true),
+    Commit(
+      testDescription: "more runs in a suite than the response lists",
+      suites: [signOffSuite, CheckSuite(2, [Run("Lint", "SUCCESS")], isCut: true)]),
   ]
 
   @Test(arguments: ApprovalGapTests.refused)
@@ -362,13 +369,6 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     conclusions.enumerated().map { CheckSuite($0.offset + 1, [Run(signOff, $0.element)]) }
   }
 
-  /// A suite whose response leaves out some of its runs.
-  static let cutSuite: CheckSuite = {
-    var suite = CheckSuite(2, [Run("Lint", "SUCCESS")])
-    suite.isCut = true
-    return suite
-  }()
-
   static let stillFailed: [Commit] = [
     Commit(
       testDescription: "passed, then failed again", suites: signOffRuns("FAILURE", "SUCCESS", "FAILURE"),
@@ -434,20 +434,9 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     #expect(try Self.read(commit, configured).approval == nil)
   }
 
-  /// A suite or run that the response leaves out could hold the run that passed.
-  static let cut: [Commit] = [
-    Commit(testDescription: "more suites", suites: [passingSuite, signOffSuite], isCut: true),
-    Commit(testDescription: "more runs in a suite", suites: [signOffSuite, cutSuite]),
-  ]
-
-  @Test(arguments: ApprovalGapTests.cut)
-  func aResponseThatLeavesOutRunsGivesNoGap(_ commit: Commit) throws {
-    #expect(try Self.read(commit, configured).approval == nil)
-  }
-
   // MARK: The rest of the read
 
-  static let all: [Commit] = classified + refused + replaced + notReplaced + stillFailed + passedAgain + cut
+  static let all: [Commit] = classified + refused + replaced + notReplaced + stillFailed + passedAgain
 
   /// The Trunk rule reads `failed`, so a failed status in it would change repos without the setting.
   @Test func aFailedStatusStaysOutOfTheFailedRuns() throws {
