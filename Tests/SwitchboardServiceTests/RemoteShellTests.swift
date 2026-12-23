@@ -737,7 +737,10 @@ private let everyByte = Data((0...255).map { UInt8($0) })
 @Suite struct RemoteShellFailureTests {
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
   func aKilledShellFailsTheCommandInFlightAndClosesOnce(program: String) throws {
-    let t = try TestShell.start(program)
+    // A shell that a signal ends can leave its temporary folder behind.
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let t = try TestShell.start(program, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": folder])
     let finished = DispatchSemaphore(value: 0)
     let lock = NSLock()
     var threw = false
@@ -852,7 +855,10 @@ private let everyByte = Data((0...255).map { UInt8($0) })
 
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
   func closeFailsTheCommandInFlightAndEndsAShellThatWaits(program: String) throws {
-    let t = try TestShell.start(program)
+    // A shell that a signal ends can leave its temporary folder behind.
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let t = try TestShell.start(program, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": folder])
     let pid = Int(t.shell.pid)
     let started = DispatchSemaphore(value: 0)
     let finished = DispatchSemaphore(value: 0)
@@ -971,7 +977,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
           atPath: folder + "/" + (tool as NSString).lastPathComponent, withDestinationPath: tool)
       }
 
-      let t = try TestShell.open(program, environment: ["PATH": folder])
+      let t = try TestShell.open(program, environment: ["PATH": folder, "TMPDIR": folder])
       defer { t.shell.close() }
 
       #expect(t.events.readies == 0)
