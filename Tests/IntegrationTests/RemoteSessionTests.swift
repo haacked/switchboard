@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 private let tmuxInstall = "tmux is not installed on mini. Install it there with `sudo apt-get install -y tmux`"
@@ -706,7 +707,7 @@ private struct Lifecycle {
       socket = "\(sbd.boxSB)/tmux.sock"
       try #require(try sbd.boxTmuxSessions().count == 2)
 
-      try Instance.reapHome(home)
+      try TestHome.reap(home)
     }
 
     let servers = try runCommand("/usr/bin/pgrep", ["-f", socket])
