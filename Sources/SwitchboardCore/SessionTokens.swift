@@ -307,28 +307,29 @@ public struct SessionTokensReport: Codable, Equatable, Sendable {
     ) -> String {
       let subagents = rows.filter(\.subagent).reduce(0) { $0 + $1.usage.output }
       let share = usage.output == 0 ? 0 : Int((Double(subagents) / Double(usage.output) * 100).rounded())
-      return left(name, 34) + left(pr, 34)
-        + ([requests, usage.input, usage.output, usage.cacheRead, usage.cacheWrite].map(String.init)
-        + [
-          "\(share)%", String(interventions), toMerge.map { String($0.usage.total) } ?? "-",
-          toMerge.map { String($0.interventions.total) } ?? "-",
-        ]).map(right).joined()
+      let mergeTokens: String = toMerge.map { String($0.usage.total) } ?? "-"
+      let mergeInterventions: String = toMerge.map { String($0.interventions.total) } ?? "-"
+      let columns: [String] = [
+        String(requests), String(usage.input), String(usage.output), String(usage.cacheRead),
+        String(usage.cacheWrite), "\(share)%", String(interventions), mergeTokens, mergeInterventions,
+      ]
+      return left(name, 34) + left(pr, 34) + columns.map(right).joined()
     }
     let header = [
       "requests", "input", "output", "cache read", "cache write", "subagent out", "interventions", "to merge",
       "merge interv.",
     ]
-    return [left("session", 34) + left("PR", 34) + header.map(right).joined()]
-      + sessions.map { s in
-        let pr = s.info.pr.map { "\($0.repo)#\($0.number) \($0.state.rawValue.lowercased())" }
-        return line(
-          s.info.name, pr: pr ?? "", requests: s.requests, usage: s.usage, rows: s.rows,
-          interventions: s.interventions.total, toMerge: s.toMerge)
-      } + [
-        line(
-          "total", pr: "", requests: sessions.reduce(0) { $0 + $1.requests },
-          usage: sessions.reduce(TokenCounts()) { $0 + $1.usage }, rows: sessions.flatMap(\.rows),
-          interventions: sessions.reduce(0) { $0 + $1.interventions.total }, toMerge: nil)
-      ]
+    let headerLine: String = left("session", 34) + left("PR", 34) + header.map(right).joined()
+    let lines: [String] = sessions.map { s in
+      let pr = s.info.pr.map { "\($0.repo)#\($0.number) \($0.state.rawValue.lowercased())" }
+      return line(
+        s.info.name, pr: pr ?? "", requests: s.requests, usage: s.usage, rows: s.rows,
+        interventions: s.interventions.total, toMerge: s.toMerge)
+    }
+    let total: String = line(
+      "total", pr: "", requests: sessions.reduce(0) { $0 + $1.requests },
+      usage: sessions.reduce(TokenCounts()) { $0 + $1.usage }, rows: sessions.flatMap(\.rows),
+      interventions: sessions.reduce(0) { $0 + $1.interventions.total }, toMerge: nil)
+    return [headerLine] + lines + [total]
   }
 }
