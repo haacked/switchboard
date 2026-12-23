@@ -65,11 +65,14 @@ public struct WorkItemHolder: Codable, Equatable, Sendable {
   /// ISO 8601, as the tracker writes it.
   public var since: String?
   public var isYou: Bool
+  /// The PostHog claim of a Self-driving report's holder. It is nil for every other source.
+  public var claimId: String?
 
-  public init(name: String, since: String? = nil, isYou: Bool = false) {
+  public init(name: String, since: String? = nil, isYou: Bool = false, claimId: String? = nil) {
     self.name = name
     self.since = since
     self.isYou = isYou
+    self.claimId = claimId
   }
 }
 

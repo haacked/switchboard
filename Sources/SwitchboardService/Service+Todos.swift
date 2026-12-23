@@ -93,9 +93,9 @@ extension Service {
     let group =
       entry.facts.artifacts.isEmpty
       ? nil : artifactGroup(of: session).flatMap { groups[$0] }.map { keepingArtifacts(of: [entry], in: $0) }
-    let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
+    let link = try selfDrivingLinks?.removalLink(id, pr: entry.facts.pr?.url)
     return SessionRemoval(
-      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim,
+      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, link: link,
       tokens: tokenSession(entry, removed: nowMs()), readsTranscripts: readsTokens(of: session))
   }
 
@@ -129,7 +129,7 @@ extension Service {
     if let group = record.group { groups[group.id] = group }
     removedNames[id] = session.name
     if let removed { markAddressedIssues(removed) }
-    if let claim = record.claim { selfDrivingClaims?.releaseRemoved(claim) }
+    if let link = record.link { selfDrivingLinks?.releaseRemoved(link) }
     entries[id] = nil
     restoreQueue.removeAll { $0 == id }
     cancelRestore(of: id)

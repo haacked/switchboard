@@ -412,7 +412,8 @@ public final class Service {
   var github: GitHubPoller?
   var usageReader: UsageReader?
   var selfDriving: SelfDrivingPoller?
-  var selfDrivingClaims: SelfDrivingClaims?
+  var selfDrivingSource: SelfDrivingSource?
+  var selfDrivingLinks: ItemLinks?
   /// The sources of work items that aren't extensions, by id. sbd sets it once, before it takes requests.
   var itemSources: [String: any WorkItemSource] = [:]
   let extensions: ExtensionLibrary
@@ -596,7 +597,9 @@ public final class Service {
     quota = reader
     let poller = SelfDrivingPoller(settings: config.selfDriving)
     selfDriving = poller
-    selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
+    let reports = SelfDrivingSource(service: self, poller: poller)
+    selfDrivingSource = reports
+    selfDrivingLinks = reports.links()
     itemSources = Self.workItemSources(config.extensions)
     extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
@@ -2817,7 +2820,7 @@ public final class Service {
       try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
       if let kept { sweepLeftovers(of: entry.session, kept) }
       // The removal answers after PostHog answers the release of the session's claim.
-      if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
+      if entry.session.selfDrivingReport != nil { selfDrivingLinks?.waitForQueue() }
       return released
     }
   }

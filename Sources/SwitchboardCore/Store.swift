@@ -12,8 +12,8 @@ public struct SessionRemoval: Equatable, Sendable {
   public var host: String?
   /// The group to save in the same transaction, with the session's artifacts added to its kept rows.
   public var group: SessionGroup?
-  /// The record of the session's PostHog claim to save in the same transaction, marked for release.
-  public var claim: SelfDrivingClaim?
+  /// The link of the session's work item to save in the same transaction, marked as ending.
+  public var link: ItemLink?
   /// What the session's token totals and interventions keep about it.
   public var tokens: TokenSession?
   /// Whether sbd reads the session's transcripts, so the delete records those that its events name.
@@ -21,14 +21,14 @@ public struct SessionRemoval: Equatable, Sendable {
 
   public init(
     id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil,
-    claim: SelfDrivingClaim? = nil, tokens: TokenSession? = nil, readsTranscripts: Bool = true
+    link: ItemLink? = nil, tokens: TokenSession? = nil, readsTranscripts: Bool = true
   ) {
     self.id = id
     self.name = name
     self.todos = todos
     self.host = host
     self.group = group
-    self.claim = claim
+    self.link = link
     self.tokens = tokens
     self.readsTranscripts = readsTranscripts
   }
@@ -176,7 +176,7 @@ public final class Store {
   private func deleteRows(_ removal: SessionRemoval) throws {
     try refuseUnresolvedTodos(removal)
     if let group = removal.group { try save(group: group) }
-    if let claim = removal.claim { try save(claim: claim) }
+    if let link = removal.link { try save(link: link) }
     for todo in removal.todos { try insert(todo) }
     if let tokens = removal.tokens {
       // The event log names the transcripts, so this runs before the delete of the events.
@@ -263,31 +263,45 @@ public final class Store {
     try run("DELETE FROM removal_notices WHERE id = ?", [id])
   }
 
-  /// Saves the record under its report id. The record replaces the report's earlier record.
-  public func save(claim: SelfDrivingClaim) throws {
+  /// Saves the link under its item's id. It replaces the item's earlier record.
+  public func save(link: ItemLink) throws {
+    let claim = try SelfDrivingClaim(link)
     try run(
       "INSERT OR REPLACE INTO selfdriving_claims (report, json) VALUES (?, ?)",
       [claim.reportId, try JSONCoding.encode(claim)])
   }
 
-  /// The records of the claims that sbd made, by report id.
-  public func selfDrivingClaims() throws -> [SelfDrivingClaim] {
-    try jsonRows("SELECT json FROM selfdriving_claims ORDER BY report")
+  /// The source's links, by item id.
+  public func links(source: String) throws -> [ItemLink] {
+    try requireLinkTable(source)
+    return try claimRows("ORDER BY report")
   }
 
-  /// The record of the claim of the report, by its lowercased id.
-  public func selfDrivingClaim(report: String) throws -> SelfDrivingClaim? {
-    try jsonRows("SELECT json FROM selfdriving_claims WHERE report = ?", [report]).first
+  public func link(source: String, item: String) throws -> ItemLink? {
+    try requireLinkTable(source)
+    return try claimRows("WHERE report = ?", [item]).first
   }
 
-  /// The record of the claim that the session works under.
-  public func selfDrivingClaim(session: String) throws -> SelfDrivingClaim? {
-    try jsonRows("SELECT json FROM selfdriving_claims WHERE json_extract(json, '$.session') = ? LIMIT 1", [session])
-      .first
+  /// The link that the session works under.
+  public func link(session: String) throws -> ItemLink? {
+    try claimRows("WHERE json_extract(json, '$.session') = ? LIMIT 1", [session]).first
   }
 
-  public func deleteClaim(report: String) throws {
-    try run("DELETE FROM selfdriving_claims WHERE report = ?", [report])
+  public func deleteLink(source: String, item: String) throws {
+    try requireLinkTable(source)
+    try run("DELETE FROM selfdriving_claims WHERE report = ?", [item])
+  }
+
+  private func claimRows(_ clause: String, _ args: [String] = []) throws -> [ItemLink] {
+    let claims: [SelfDrivingClaim] = try jsonRows("SELECT json FROM selfdriving_claims \(clause)", args)
+    return claims.map { ItemLink($0) }
+  }
+
+  /// `selfdriving_claims` doesn't name the source, so it answers only for Self-driving.
+  private func requireLinkTable(_ source: String) throws {
+    guard source == SelfDriving.sourceId else {
+      throw APIError("sbd's database has no table for the links of \(source)")
+    }
   }
 
   /// The snapshot that `Snapshots` saved for the session, as JSON text.

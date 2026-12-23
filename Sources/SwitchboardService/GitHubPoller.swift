@@ -1286,7 +1286,8 @@ extension Service {
     github?.start()
     usageReader?.start()
     selfDriving?.start()
-    selfDrivingClaims?.start()
+    // It runs whether or not the view shows, so sbd releases claims while Self-driving is off.
+    if let selfDriving { selfDrivingLinks?.start(every: min(selfDriving.currentSettings.pollSeconds, 60)) }
     startTokenReads()
   }
 }
