@@ -612,7 +612,7 @@ public final class Service {
     let poller = SelfDrivingPoller(settings: config.selfDriving)
     selfDriving = poller
     selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
-    itemSources = Self.workItemSources(config.extensions)
+    itemSources = workItemSources(config.extensions)
     extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
     // The deliveries change `entries` on the state queue, so they start after load's own changes.

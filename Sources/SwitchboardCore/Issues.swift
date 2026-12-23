@@ -233,6 +233,12 @@ public enum Issues {
     return SessionIssue(repo: repo, number: number, via: via, url: url, host: host)
   }
 
+  /// The id of Issues among the work item sources.
+  public static let sourceId = "issues"
+  public static let sourceTitle = "Issues"
+  /// The name of an SF Symbol.
+  public static let sourceSymbol = "smallcircle.filled.circle"
+
   /// Start, Edit Prompt, and Follow-up open a GitHub checkout, so they refuse a GitLab issue with this message.
   public static let gitlabStartRefusal = "Switchboard can't start a session on a GitLab issue yet"
 

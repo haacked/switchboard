@@ -127,7 +127,10 @@ final class ExtensionBench {
     try decode(WorkItemList.self, sbd.sb(["items", Self.id] + args + ["--json"]))
   }
 
-  func sources() throws -> [SourceDescriptor] { try decode([SourceDescriptor].self, sbd.sb("items", "--json")) }
+  /// The sources that extensions add. sbd also lists its built-in ones.
+  func sources() throws -> [SourceDescriptor] {
+    try decode([SourceDescriptor].self, sbd.sb("items", "--json")).filter { $0.kind == .extension }
+  }
 
   /// The arguments of each call of the tool, oldest first.
   func calls(_ tool: String) -> [JSON] {
