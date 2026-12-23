@@ -77,7 +77,7 @@ private final class AckHarness {
     }
     record("ack", try JSON(encoding: Acknowledgment(verdict, facts)))
     let at = nowMs() - acknowledgedMs - ago
-    service.queue.sync { service.entries[sessionId]!.facts.acknowledgment?.at = at }
+    try service.setAckTime(sessionId, at)
   }
 
   func poll() { _ = poller.poll(all: false) }

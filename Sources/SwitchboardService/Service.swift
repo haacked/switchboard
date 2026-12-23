@@ -241,7 +241,7 @@ public final class Service {
   var entries: [String: Entry] = [:]
   /// The name of each session that sbd removed, by id, as `removed_sessions` records it.
   var removedNames: [String: String] = [:]
-  /// The follow-ups that `followup start` is starting.
+  /// The follow-ups that `followup start` is starting and the sessions in `recreating`.
   var starting: Set<String> = []
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
@@ -284,6 +284,10 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
+  /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
+  /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
+  /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
+  var recreating: Set<String> = []
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
@@ -771,6 +775,9 @@ public final class Service {
           if let probe { try applySlackProbe(probe, clientGone: hookGone) }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
+    case "resume":
+      // Recreating a worktree checks out a whole repo, so it runs before the state queue block.
+      return try .success(resume(request, origin: origin))
     case "pause":
       // A Slack condition's read can take minutes, so it runs before the state queue block.
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
@@ -1039,8 +1046,6 @@ public final class Service {
       return try pauseReminderRequest(args)
     case "pause-keep-waiting":
       return try pauseKeepWaitingRequest(args)
-    case "resume":
-      return try resumeRequest(args, origin: origin)
     case "done":
       let id = try lookup(args)
       let done = args["done"]?.bool ?? true
@@ -1726,9 +1731,7 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
-      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
-        return refusal.description
-      }
+      if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd) }) { return refusal.description }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }
@@ -1892,6 +1895,8 @@ public final class Service {
       }
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
+    // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
+    if session.host == nil, let refusal = recreatingRefusal(folder: session.cwd) { throw refusal }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {

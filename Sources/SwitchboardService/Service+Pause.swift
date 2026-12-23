@@ -392,19 +392,27 @@ extension Service {
     entries[id]?.pending.insert(QueuedMessage(text: text, sent: sent), at: 0)
   }
 
-  /// Resumes the session or each paused session of the group that the request names, with the request's
-  /// message, else each pause's own. A session that isn't paused launches with the message as its prompt, or
-  /// queues the message behind the messages that already wait. A group skips a session that isn't paused.
-  func resumeRequest(_ args: JSON, origin: RequestOrigin = .mac) throws -> JSON {
+  /// What a `resume` request asks for. It throws for a request that sbd refuses whatever the session's state is. It
+  /// runs on the state queue.
+  func resumeArguments(_ args: JSON) throws -> (target: PauseTarget, text: String?, by: Author, from: String?) {
     let target = try pauseTarget(args)
     let message = args["message"]?.string
     let prompt = args["prompt"]?.string
     if message != nil && prompt != nil { throw APIError("resume takes a message or a prompt, not both") }
-    let text = (message ?? prompt).flatMap(nonBlank)
     let (by, from) = try asker(args)
+    return (target, (message ?? prompt).flatMap(nonBlank), by, from)
+  }
+
+  /// Resumes the session or each paused session of the group that the request names, with the request's
+  /// message, else each pause's own. A session that isn't paused launches with the message as its prompt, or
+  /// queues the message behind the messages that already wait. A group skips a session that isn't paused. `gone` says
+  /// why `recreateWorktree` couldn't put the named session's folder back.
+  func resumeRequest(_ args: JSON, origin: RequestOrigin, gone: FolderGone?) throws -> JSON {
+    let (target, text, by, from) = try resumeArguments(args)
     let resumeOne = { (id: String) in
       let other = from == id ? nil : from
-      try self.unpause(id, outcome: nil, message: text, trigger: other == nil ? .resume : .session, by: by, from: other)
+      try self.unpause(
+        id, outcome: nil, message: text, trigger: other == nil ? .resume : .session, by: by, from: other, gone: gone)
     }
     switch target {
     case .session(let id):
@@ -415,6 +423,7 @@ extension Service {
         }
         try resumeOne(id)
       } else {
+        if let gone { throw gone }
         // A request that names its sending session in `from` comes from a Claude Code, as `Service.author` reads it.
         let author = Self.author(args) == .claude ? MessageAuthor.claude : MessageAuthor(by)
         try launch(id, prompt: text, by: author, trigger: .resume)
@@ -429,16 +438,17 @@ extension Service {
   /// resumes, and `message` replaces the pause's text. `by` is nil when sbd resumes the session on its own. A host
   /// that sbd can't read keeps the pause. A folder that is gone ends the pause, then throws the folder's error
   /// before anything is sent, so a gone folder never keeps a pause. A session that is being deleted keeps its pause,
-  /// so a met condition resumes it after an Undo.
+  /// so a met condition resumes it after an Undo. `gone` is the folder's error when the caller already knows it.
   func unpause(
-    _ id: String, outcome: String?, message: String?, trigger: LaunchTrigger, by: Author?, from: String?
+    _ id: String, outcome: String?, message: String?, trigger: LaunchTrigger, by: Author?, from: String?,
+    gone: FolderGone? = nil
   ) throws {
     guard let session = entries[id]?.session, let pause = session.pause else { throw APIError("\(id) isn't paused") }
     if let refusal = beingDeletedRefusal(id) { throw refusal }
     try requireRead(id)
-    var folderGone: FolderGone?
+    var folderGone = gone
     do {
-      try requireFolder(session)
+      if gone == nil { try requireFolder(session) }
     } catch let gone as FolderGone {
       folderGone = gone
     }

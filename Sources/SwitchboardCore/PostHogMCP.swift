@@ -1,7 +1,7 @@
 import Foundation
 
-/// The pure parts of sbd's client for PostHog's MCP endpoint: the headers, the `exec` command, reply parsing, and
-/// the error classifier.
+/// The pure parts of sbd's client for PostHog's MCP endpoint: the headers, the `exec` command, and the error
+/// classifier.
 public enum PostHogMCP {
   public static let listTool = "inbox-reports-list"
   public static let retrieveTool = "inbox-reports-retrieve"
@@ -30,47 +30,30 @@ public enum PostHogMCP {
   /// as `exec` requires.
   public static func execCommand(tool: String, args: JSON) -> String { "call --json \(tool) \(args.text)" }
 
-  /// The headers of every request of an operation of `tool`. `session` is the `Mcp-Session-Id` that initialize
-  /// answered, or nil for initialize itself.
-  public static func headers(key: String, projectId: Int, tool: String, session: String?) -> [String: String] {
+  /// The headers that every request of an operation of `tool` adds to MCP's own.
+  public static func headers(key: String, projectId: Int, tool: String) -> [String: String] {
     var headers = [
       "Authorization": "Bearer \(key)",
       "x-posthog-project-id": "\(projectId)",
-      "Accept": "application/json, text/event-stream",
-      "Content-Type": "application/json",
       // The server otherwise picks a mode from the client's name, and only the cli mode has `exec`.
       "x-posthog-mcp-mode": "cli",
     ]
     if readOnly(tool: tool) { headers["x-posthog-read-only"] = "true" }
-    if let session { headers["Mcp-Session-Id"] = session }
     return headers
   }
 
-  /// The `result` of the JSON-RPC answer whose id is `id`. A `text/event-stream` body is read as server-sent
-  /// events, and any other body as JSON. A JSON-RPC error or an `isError` tool result throws a classified error.
-  public static func reply(body: Data, contentType: String?, id: Int) throws -> JSON {
-    let message: JSON?
-    if contentType?.lowercased().hasPrefix("text/event-stream") == true {
-      var parser = SSEParser()
-      // The second feed ends a last event that has no blank line after it.
-      let events = parser.feed(body) + parser.feed(Data("\n\n".utf8))
-      message = events.lazy.compactMap { JSON.parse($0.data) }.first { $0["id"]?.int == id }
-    } else {
-      message = JSON.parse(body).flatMap { $0["id"]?.int == id || $0["error"] != nil ? $0 : nil }
+  /// The error for a failed operation.
+  public static func error(_ error: MCPError) -> SelfDrivingError {
+    func other(_ message: String) -> SelfDrivingError { SelfDrivingError(code: .other, message: message) }
+    switch error {
+    case .http(let status, let body): return classify(status: status, text: body)
+    case .rpc(_, let error): return classify(status: 200, text: error["message"]?.string ?? error.text)
+    case .tool(_, let text): return classify(status: 200, text: text)
+    case .notJSON(let tool, let text):
+      return other("PostHog's \(tool) answered text that isn't JSON: \(oneLine(text, max: 300))")
+    case .timedOut, .transport, .notJSONRPC, .noResult, .redirected, .tooLarge, .launch, .exited:
+      return other(error.message(server: "PostHog"))
     }
-    guard let message, message.object != nil else {
-      throw SelfDrivingError(
-        code: .other,
-        message: "PostHog's answer is not JSON-RPC: \(oneLine(String(decoding: body, as: UTF8.self), max: 300))")
-    }
-    if let error = message["error"] {
-      throw classify(status: 200, text: error["message"]?.string ?? error.text)
-    }
-    guard let result = message["result"] else {
-      throw SelfDrivingError(code: .other, message: "PostHog's answer has no result")
-    }
-    if result["isError"]?.bool == true { throw classify(status: 200, text: MCPClient.text(of: result)) }
-    return result
   }
 
   /// The error for an answer with this HTTP status and text. Text that names a missing scope is a `scope` error at
@@ -103,10 +86,5 @@ public enum PostHogMCP {
     let rest = text[start...]
     let list = rest[..<(rest.firstIndex(of: ".") ?? rest.endIndex)]
     return list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-  }
-
-  /// The text with every copy of the key replaced by `[key]`.
-  public static func redact(_ text: String, key: String) -> String {
-    key.isEmpty ? text : text.replacingOccurrences(of: key, with: "[key]")
   }
 }
