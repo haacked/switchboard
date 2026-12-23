@@ -430,7 +430,7 @@ extension Service {
     }
     // A restore writes where the in-place deletes run, so the reclaim stays `reclaiming` until they end.
     if inPlace.isEmpty { queue.sync { finishReclaimMoves(id, count: trashed.count, resumed: resumed) } }
-    trashQueue.async { [self] in
+    trashQueue.async { [self, trashed, inPlace] in
       // The queue runs one delete at a time, so no other reclaim's delete falls between the two samples.
       let before = freeBytes(cwd)
       for target in trashed {
@@ -601,9 +601,15 @@ extension Service {
 
   /// The bytes free to this user on the volume of `path`, or nil when `statfs` fails.
   func freeBytes(_ path: String) -> Int64? {
-    var fs = statfs()
-    guard statfs(path, &fs) == 0 else { return nil }
-    return Int64(fs.f_bavail) * Int64(fs.f_bsize)
+    #if os(Linux)
+      var fs = statvfs()
+      guard statvfs(path, &fs) == 0 else { return nil }
+      return Int64(fs.f_bavail) * Int64(fs.f_frsize)
+    #else
+      var fs = statfs()
+      guard statfs(path, &fs) == 0 else { return nil }
+      return Int64(fs.f_bavail) * Int64(fs.f_bsize)
+    #endif
   }
 
   // MARK: Restoring
@@ -684,7 +690,7 @@ extension Service {
     }
     record(id, "restoring", ["log": .string(log)])
     restoresInFlight.insert(id)
-    scheduleRunQueue.async { [self] in
+    scheduleRunQueue.async { [self, env] in
       let result = Result {
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         return try DetachedRun.run(
@@ -823,7 +829,7 @@ extension Service {
     asked.forEach(restoreIfAsked)
     startQueuedRestores()
     guard !markers.isEmpty else { return }
-    scheduleRunQueue.async { [self] in
+    scheduleRunQueue.async { [self, markers, leaders] in
       stopOrphanedRuns(markers)
       stopRestoreGroups(leaders)
       // The record names the restore's process until here, so a restart before the stop ends finds the orphan again.

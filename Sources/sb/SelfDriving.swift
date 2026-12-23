@@ -172,12 +172,16 @@ private func printSetup(_ setup: SelfDrivingSetup) {
 func readSecret(_ prompt: String, missing: String) -> String {
   var text: String
   if isatty(STDIN_FILENO) != 0 {
-    var buffer = [CChar](repeating: 0, count: 4096)
-    guard readpassphrase(prompt, &buffer, buffer.count, RPP_ECHO_OFF) != nil else {
-      die("couldn't read the key")
-    }
-    text = String(cString: buffer)
-    buffer.withUnsafeMutableBufferPointer { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    #if os(Linux)
+      die("sb can't hide a typed key on Linux. Pipe the key to sb")
+    #else
+      var buffer = [CChar](repeating: 0, count: 4096)
+      guard readpassphrase(prompt, &buffer, buffer.count, RPP_ECHO_OFF) != nil else {
+        die("couldn't read the key")
+      }
+      text = String(cString: buffer)
+      buffer.withUnsafeMutableBufferPointer { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    #endif
   } else {
     text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
   }

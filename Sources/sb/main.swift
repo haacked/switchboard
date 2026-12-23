@@ -1245,6 +1245,10 @@ func events(_ a: Args) -> Never {
     }
     if !a.switches.contains("--follow") { exit(0) }
     fflush(stdout)
+    #if os(Linux)
+      // sb ignores SIGPIPE on Linux, so a write to a closed stdout fails there instead of ending sb.
+      if ferror(stdout) != 0 { exit(1) }
+    #endif
     usleep(500_000)
   }
 }
@@ -1259,6 +1263,11 @@ func service(_ a: Args) {
   let uid = getuid()
   // SB_LAUNCHCTL lets a test keep `service` away from the real launchd.
   let launchctl = ProcessInfo.processInfo.environment["SB_LAUNCHCTL"] ?? "/bin/launchctl"
+  #if os(Linux)
+    if ["install", "uninstall"].contains(a.positional.first), !FileManager.default.isExecutableFile(atPath: launchctl) {
+      die("sb service needs launchd, which Linux doesn't have. Run sbd instead")
+    }
+  #endif
   func launch(_ args: [String]) { _ = try? runCommand(launchctl, args) }
   switch a.positional.first {
   case "install":
