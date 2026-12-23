@@ -39,8 +39,8 @@ public struct ProcessTable: Sendable {
     for row in nativeRows { append(row) }
   }
 
-  /// The process and each of its parents up to launchd, nearest first, with one `sysctl` call per process. It reads
-  /// every command at once, so the table keeps them after the processes exit.
+  /// The process and each of its parents up to launchd, nearest first. It reads every command at once, so the table keeps
+  /// them after the processes exit.
   public static func ancestors(of pid: Int) -> ProcessTable {
     var rows: [ProcessRow] = []
     var next = pid

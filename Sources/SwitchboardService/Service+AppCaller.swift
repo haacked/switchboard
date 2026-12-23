@@ -1,7 +1,7 @@
 import Foundation
 import SwitchboardCore
 
-#if canImport(Security)
+#if !os(Linux)
   import Security
 #endif
 

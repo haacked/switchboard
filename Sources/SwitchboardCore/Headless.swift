@@ -58,7 +58,7 @@ public enum Headless {
     p.standardOutput = stdout
     p.standardError = FileHandle.nullDevice
     // A process that ends before it reads all of its input makes the write fail with EPIPE.
-    // Without this flag, that write raises SIGPIPE, which ends a process that doesn't ignore it.
+    // Without this guard, that write raises SIGPIPE, which ends a process that doesn't ignore it.
     SIGPIPEGuard.set(onPipe: stdin.fileHandleForWriting.fileDescriptor)
     do { try p.run() } catch { throw NotStarted(reason: "\(error)") }
     let ending = OSAllocatedUnfairLock<RunEnd?>(initialState: nil)

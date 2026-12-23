@@ -39,6 +39,10 @@ jobs:
       # compiles the file. The check matches the one in test.yml.
       - name: Build without warnings in Sources
         shell: bash
+        # Swift on Linux colors its warnings even in a pipe, and the color codes
+        # would hide them from grep.
+        env:
+          NO_COLOR: "1"
         run: |
           for product in sbd sb; do
             swift build --product "$product" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
