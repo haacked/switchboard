@@ -15,16 +15,16 @@ struct CachedFailedChecks {
 extension GitHubPoller {
   /// Reads the failed checks of each open PR whose rollup failed, when no read matches the PR's head and rollup
   /// state, or once per idle interval besides. A read that saw a newer head than the status read waits for the next
-  /// status read. A rerun at the same head can change which checks fail without moving the head or the rollup. A PR
-  /// with an approval gap gets a read after each status read, because an old read could hide a new failure. `all` reads
-  /// every such PR. A request reads one PR, because `isRequired` needs the PR.
+  /// status read. A rerun at the same head can change which checks fail without moving the head or the rollup. In a
+  /// repo with approval checks, a PR gets a read after each status read. An old read there could hide a new failure, or
+  /// show one that a rerun fixed. `all` reads every such PR. A request reads one PR, because `isRequired` needs the PR.
   /// A failed read keeps the last one. Returns the first failure.
   func readFailedChecks(all: Bool, now: Int64, stats: inout Stats) -> String? {
     let due = prs.filter { id, read in
       guard read.pr.state == .open, ChecksRollup(read.pr.checks) == .failed else { return false }
       guard let cached = failedChecks[id] else { return true }
       guard cached.matches(read.pr) else { return cached.read < read.polled }
-      if cached.value.approval != nil, cached.read < read.polled { return true }
+      if cached.read < read.polled, !settings.approvalChecks(of: read.pr.repo).isEmpty { return true }
       return all || GitHub.elapsed(since: cached.read, settings.idleMs, now: now)
     }
     var failure: String?
@@ -59,6 +59,17 @@ extension GitHubPoller {
       if cached.read < read.polled { value.approval?.others = "PENDING" }
       prs[id]!.pr.failedChecks = Box(value)
     }
+  }
+
+  /// Whether `read` shows a failed rollup that an approval check may fail alone, because no failed checks read is as
+  /// new as `read`. A failed Depot job is a failure of its own, and sbd reads no failed checks of a merge request.
+  func mayFailOnlyOnApproval(_ read: CachedPR) -> Bool {
+    let pr = read.pr
+    guard pr.state == .open, ChecksRollup(pr.checks) == .failed, pr.depotFailure == nil, !GitLab.isMR(pr.id),
+      !settings.approvalChecks(of: pr.repo).isEmpty
+    else { return false }
+    guard let cached = failedChecks[pr.id], cached.matches(pr) else { return true }
+    return cached.read < read.polled
   }
 
   /// Keeps the reads that match a PR in `prs`, and the reads newer than the PR's last status read.

@@ -58,6 +58,14 @@ import Testing
     #expect(c.idleStopSeconds == 30)
   }
 
+  @Test(arguments: ["widgets", "", "acme/", "acme/widgets/extra", "https://github.com/acme/widgets", "acme/my widgets"])
+  func aKeyThatIsNotAnOwnerAndNameIsSkippedAndTheRestStillDecodes(_ key: String) throws {
+    let c = try Self.config(#"{"\#(key)": ["Security sign-off"], "acme/gadgets": ["Team sign-off"]}"#)
+
+    #expect(c.github.approvalChecks == ["acme/gadgets": ["Team sign-off"]])
+    #expect(c.github.pollSeconds == 7)
+  }
+
   @Test(arguments: [#""Team sign-off""#, "3", "true", "null", #"["Team sign-off"]"#])
   func aValueThatIsNotAnObjectNamesNoChecksAndTheRestStillDecodes(_ value: String) throws {
     let c = try Self.config(value)

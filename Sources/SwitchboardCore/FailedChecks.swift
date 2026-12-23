@@ -82,11 +82,15 @@ extension GitHub {
                   }
                 }
                 checkSuites(first: 100) {
+                  pageInfo @include(if: $approval) { hasNextPage }
                   nodes {
                     databaseId @include(if: $approval)
                     app @include(if: $approval) { databaseId }
                     workflowRun @include(if: $approval) { workflow { databaseId } }
-                    all: checkRuns(first: 100) @include(if: $approval) { nodes { name conclusion } }
+                    all: checkRuns(first: 100) @include(if: $approval) {
+                      pageInfo { hasNextPage }
+                      nodes { name conclusion }
+                    }
                     checkRuns(first: 100, filterBy: {conclusions: [\(failingConclusions.joined(separator: ", "))]}) {
                       nodes { name conclusion isRequired(pullRequestId: $id) }
                     }
@@ -136,7 +140,8 @@ extension ApprovalGap {
   /// The gap of `commit`, a head commit of a failed checks response, or nil unless the response proves that only
   /// checks in `approvalChecks` fail its rollup. The response lists `listed` failed check runs, and `failed` holds those
   /// that sbd could read. The response's counts cover every check run and status, so a count above what the response
-  /// lists gives nil, as does a state that sbd does not know.
+  /// lists gives nil, as does a state that sbd does not know. The gap leaves out an approval check that passed again,
+  /// and it is nil when no other approval check failed.
   init?(_ commit: JSON, rollup: String?, listed: Int, failed: [FailedCheck], approvalChecks: [String]) {
     guard ChecksRollup(rollup) == .failed, let contexts = commit["statusCheckRollup"]?["contexts"],
       let runs = Self.counts(contexts["checkRunCountsByState"]),
@@ -152,13 +157,15 @@ extension ApprovalGap {
       failedStatuses.allSatisfy({ $0["state"]?.string == "FAILURE" && $0["context"]?.string != nil }),
       failed.count == listed, listed == total(runs, GitHub.failingConclusions),
       failedStatuses.count == total(statuses, GitHub.failingStatuses),
-      Self.replacedCancelledRuns(commit) == total(runs, ["CANCELLED"])
+      let listing = Self.runs(commit), Self.replacedCancelledRuns(listing) == total(runs, ["CANCELLED"])
     else { return nil }
+    let missing = Self.unreplacedFailures(listing) + failedStatuses.compactMap { $0["context"]?.string }
+    guard !missing.isEmpty else { return nil }
     let settled = GitHub.failingConclusions + GitHub.failingStatuses + ["CANCELLED"]
     let others = Set(runs.keys).union(statuses.keys).subtracting(settled)
     guard others.allSatisfy({ (GitHub.passingConclusions + Self.runningStates).contains($0) }) else { return nil }
     self.init(
-      checks: Set(names).sorted(),
+      checks: Set(missing).sorted(),
       others: others.isEmpty ? nil : others.contains(where: Self.runningStates.contains) ? "PENDING" : "SUCCESS")
   }
 
@@ -173,37 +180,77 @@ extension ApprovalGap {
     return out
   }
 
-  /// How many cancelled check runs the response lists, or nil when one was not replaced. A workflow that starts again
-  /// on the same commit can cancel its earlier run, whose cancelled check runs still fail the rollup. A cancelled run
-  /// was replaced when a later suite of the same workflow has a run of the same name that is not cancelled.
-  /// A suite without a workflow, as an app other than GitHub Actions makes, compares by its app.
-  private static func replacedCancelledRuns(_ commit: JSON) -> Int? {
-    struct Check: Hashable {
-      var workflow: Int?
-      var app: Int?
-      var name: String
-    }
-    var cancelled: [(check: Check, suite: Int)] = []
-    var newest: [Check: Int] = [:]
+  /// A check that can run again on the same commit, in a later suite of its workflow. A suite without a workflow, as an
+  /// app other than GitHub Actions makes, compares by its app.
+  private struct Check: Hashable {
+    var workflow: Int?
+    var app: Int?
+    var name: String
+  }
+
+  private struct Run {
+    /// nil when the response lacks the run's name, or its suite's id, or both the workflow and the app.
+    var check: Check?
+    var name: String?
+    /// The suite's id, or 0 when the response lacks it. A later suite has a higher id.
+    var suite: Int
+    /// nil while the run hasn't ended.
+    var conclusion: String?
+  }
+
+  /// Every check run of the commit, or nil when the response leaves out a suite or a run. A missing one could be the
+  /// later run that passed.
+  private static func runs(_ commit: JSON) -> [Run]? {
+    func isCut(_ connection: JSON?) -> Bool { connection?["pageInfo"]?["hasNextPage"]?.bool == true }
+    guard !isCut(commit["checkSuites"]) else { return nil }
+    var out: [Run] = []
     for suite in GitHub.nodes(commit["checkSuites"]) {
-      guard let id = suite["databaseId"]?.int else { continue }
+      guard !isCut(suite["all"]) else { return nil }
+      let id = suite["databaseId"]?.int
       let workflow = suite["workflowRun"]?["workflow"]?["databaseId"]?.int
       let app = suite["app"]?["databaseId"]?.int
+      let isKnown = id != nil && (workflow != nil || app != nil)
       for run in GitHub.nodes(suite["all"]) {
-        let isCancelled = run["conclusion"]?.string == "CANCELLED"
-        guard workflow != nil || app != nil, let name = run["name"]?.string else {
-          if isCancelled { return nil }
-          continue
-        }
-        let check = Check(workflow: workflow, app: app, name: name)
-        if isCancelled {
-          cancelled.append((check, id))
-        } else {
-          newest[check] = max(newest[check] ?? id, id)
-        }
+        let name = run["name"]?.string
+        let check = isKnown ? name.map { Check(workflow: workflow, app: app, name: $0) } : nil
+        out.append(Run(check: check, name: name, suite: id ?? 0, conclusion: run["conclusion"]?.string))
       }
     }
-    return cancelled.allSatisfy { check, suite in newest[check].map { $0 > suite } ?? false }
-      ? cancelled.count : nil
+    return out
+  }
+
+  /// The id of the newest suite that holds a run of each check, among the `runs` that `isIncluded` accepts.
+  private static func newestSuites(_ runs: [Run], where isIncluded: (Run) -> Bool) -> [Check: Int] {
+    var newest: [Check: Int] = [:]
+    for run in runs where isIncluded(run) {
+      guard let check = run.check else { continue }
+      newest[check] = max(newest[check] ?? run.suite, run.suite)
+    }
+    return newest
+  }
+
+  /// How many of `runs` were cancelled, or nil when one was not replaced. A workflow that starts again on the same
+  /// commit can cancel its earlier run, whose cancelled check runs still fail the rollup. A cancelled run was replaced
+  /// when a later suite has a run of the same check that is not cancelled.
+  private static func replacedCancelledRuns(_ runs: [Run]) -> Int? {
+    let cancelled = runs.filter { $0.conclusion == "CANCELLED" }
+    let newest = newestSuites(runs) { $0.conclusion != "CANCELLED" }
+    let allReplaced = cancelled.allSatisfy { run in
+      run.check.flatMap { newest[$0] }.map { $0 > run.suite } ?? false
+    }
+    return allReplaced ? cancelled.count : nil
+  }
+
+  /// The names of the failed `runs`, without those of a check that succeeded in a later suite than its newest failure.
+  /// The rollup keeps counting a failed run after a later suite passes the check. A skipped or neutral run doesn't
+  /// replace a failure, because it doesn't show that anyone approved.
+  private static func unreplacedFailures(_ runs: [Run]) -> [String] {
+    func isFailed(_ run: Run) -> Bool { missingConclusions.contains(run.conclusion ?? "") }
+    let failed = newestSuites(runs, where: isFailed)
+    let succeeded = newestSuites(runs) { $0.conclusion == "SUCCESS" }
+    return runs.filter(isFailed).filter { run in
+      guard let check = run.check, let failure = failed[check], let success = succeeded[check] else { return true }
+      return success <= failure
+    }.compactMap(\.name)
   }
 }

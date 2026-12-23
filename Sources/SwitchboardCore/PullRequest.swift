@@ -294,10 +294,9 @@ public struct PullRequest: Codable, Equatable, Sendable {
     }
   }
 
-  /// Whether the base branch's rules ask for a review that GitHub does not
-  /// count as given: true for REVIEW_REQUIRED and CHANGES_REQUESTED, false
-  /// for APPROVED and for a branch that requires no review. nil when the
-  /// poll did not read the decision.
+  /// Whether the PR still needs a review, from `effectiveReviewDecision`: true for REVIEW_REQUIRED and
+  /// CHANGES_REQUESTED, and while `approvalGap` is set, whatever GitHub decided. Otherwise false for APPROVED and for a
+  /// branch that requires no review, and nil when the poll did not read the decision.
   public var needsReview: Bool? {
     switch effectiveReviewDecision {
     case .reviewRequired, .changesRequested: true
@@ -547,6 +546,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
   public var base: String?
   /// The PR's own branch. nil in a summary from before sbd recorded it.
   public var head: String?
+  /// `PullRequest.ciChecks`: the rollup state without a failed approval check, which `failedChecks` names.
   public var checks: String?
   /// The head commit's checks that did not pass, when sbd read them.
   public var failedChecks: FailedChecks?

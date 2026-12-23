@@ -59,6 +59,10 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
     let checks = SettingsSection(
       try c.decodeIfPresent(JSON.self, forKey: .approvalChecks), name: "github.approvalChecks")
     for repository in checks?.fields.keys.sorted() ?? [] {
+      guard Issues.validRepo(repository) else {
+        logLine("skipping github.approvalChecks.\(repository): its key must be an owner/name")
+        continue
+      }
       approvalChecks[repository] = checks?.field(repository, must: "a list of check names") { value in
         value.strings.flatMap { $0.contains { $0.allSatisfy(\.isWhitespace) } ? nil : $0 }
       }

@@ -519,6 +519,20 @@ extension ReadyForReviewTests {
       #expect(!v.options.contains { $0.label == "Fix the checks" })
     }
 
+    /// Trunk's rule asks to fix a failed required check of a submitted PR.
+    @Test func aPRSubmittedToTrunkWaitsOnTheReviewAndNotOnTheCheck() throws {
+      var pr = approvalGapPR()
+      pr.queue = .submitted
+
+      let v = verdict(try prFacts(pr))
+      let withoutGap = verdict(try prFacts(withoutApprovalGap(pr)))
+
+      #expect(v.state == .readyForReview)
+      #expect(!v.options.contains { $0.label == "Fix the checks" })
+      #expect(withoutGap.state == .needsYou)
+      #expect(withoutGap.options.map(\.label) == ["Fix the checks"])
+    }
+
     @Test func theSamePRWithoutTheGapAsksToFixTheChecks() throws {
       let v = verdict(try prFacts(withoutApprovalGap(approvalGapPR())))
 

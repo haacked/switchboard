@@ -134,6 +134,49 @@ import Testing
     #expect(ready.pr?.failedChecks == nil)
   }
 
+  /// The approval check keeps the rollup at FAILURE from start to end, so only the failed checks read shows what moved.
+  @Test func aCIWaitResolvesOnceOnlyTheApprovalCheckFails() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
+    requestTeamReview(github)
+    github.checkRuns(
+      MergeTests.number, failed: [(Self.signOff, "FAILURE", true), ("Lint", "FAILURE", true)], passed: 2)
+    let s = try chartsSession(github, sbd)
+    try sbd.sb("wait", s.id, "--kind", "ci")
+
+    // The rerun of Lint runs.
+    github.checkRuns(MergeTests.number, failed: [(Self.signOff, "FAILURE", true)], passed: 2, running: 1)
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.get(s.id).waits.count == 1)
+
+    // The rerun passed.
+    github.checkRuns(MergeTests.number, failed: [(Self.signOff, "FAILURE", true)], passed: 3)
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.poll()["resolved"]?.int == 1)
+    try resumed(
+      sbd, s, with: "CI on the session's PR: every check passed except Team sign-off, which waits on a review.")
+  }
+
+  /// A failed read can't show whether another check failed beside the approval check.
+  @Test func aCIWaitStaysOpenWhileTheFailedChecksCannotBeRead() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
+    requestTeamReview(github)
+    SignOff.checkRun.fail(github)
+    github.fail(MergeTests.number, in: .failedChecks)
+    let s = try chartsSession(github, sbd)
+    try sbd.sb("wait", s.id, "--kind", "ci")
+
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.get(s.id).waits.count == 1)
+
+    github.recover(MergeTests.number, in: .failedChecks)
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.poll()["resolved"]?.int == 1)
+  }
+
   @Test func aRepoWithoutApprovalChecksAsksToFixTheChecks() throws {
     let github = try FakeGitHub()
     let sbd = try Instance.withGitHub(github, approvalChecks: ["acme/widgets": [Self.signOff]])

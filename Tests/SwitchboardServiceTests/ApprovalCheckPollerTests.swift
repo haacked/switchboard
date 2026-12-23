@@ -36,6 +36,10 @@ private final class FailedChecksReads {
   /// The failed checks that the rules see.
   var shown: FailedChecks? { poller.prs["PR_7"]?.pr.failedChecks?.value }
 
+  func mayFailOnlyOnApproval() throws -> Bool {
+    poller.mayFailOnlyOnApproval(try #require(poller.prs["PR_7"]))
+  }
+
   /// Puts a read of the failed checks from `read` in the poller's cache.
   func cache(read: Int64, _ value: FailedChecks) {
     poller.failedChecks["PR_7"] = CachedFailedChecks(head: "head1", checks: "FAILURE", read: read, value: value)
@@ -49,6 +53,12 @@ private final class FailedChecksReads {
       poller.applyFailedChecks()
     }
   }
+
+  static let lintFailed = FailedChecks(
+    failed: [
+      FailedCheck(name: "Lint", conclusion: "FAILURE", required: true),
+      FailedCheck(name: signOff, conclusion: "FAILURE", required: true),
+    ], onlyCancelled: false)
 
   static func failed(_ others: String?) -> FailedChecks {
     FailedChecks(
@@ -130,13 +140,16 @@ private final class FailedChecksReads {
   // MARK: Reading again
 
   @Test(arguments: [
-    ("a gap, after a newer status read", true, 4, 1), ("a gap, after no newer status read", true, 5, 0),
-    ("no gap, after a newer status read", false, 4, 0),
+    ("a gap, after a newer status read", true, true, 4, 1),
+    ("a gap, after no newer status read", true, true, 5, 0),
+    ("no gap, after a newer status read", true, false, 4, 1),
+    ("no gap, after no newer status read", true, false, 5, 0),
+    ("a repo without approval checks, after a newer status read", false, false, 4, 0),
   ])
-  func aMatchingReadIsReadAgainOnlyWithAGapAndAfterANewerStatusRead(
-    _ label: String, _ gap: Bool, _ read: Int, _ requests: Int
+  func aMatchingReadIsReadAgainOnlyInAConfiguredRepoAndAfterANewerStatusRead(
+    _ label: String, _ configured: Bool, _ gap: Bool, _ read: Int, _ requests: Int
   ) throws {
-    let r = try FailedChecksReads(polled: 5, answer: FailedChecksReads.answer())
+    let r = try FailedChecksReads(configured: configured, polled: 5, answer: FailedChecksReads.answer())
     var value = FailedChecksReads.failed("SUCCESS")
     if !gap { value.approval = nil }
     r.cache(read: Int64(read), value)
@@ -154,6 +167,69 @@ private final class FailedChecksReads {
 
     #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
   }
+
+  /// Lint failed beside the approval check, then a rerun passed it. The rollup never moved.
+  @Test func aReadAfterARerunFindsThatOnlyTheApprovalCheckStillFails() throws {
+    let r = try FailedChecksReads(polled: 5, answer: FailedChecksReads.answer())
+    r.cache(read: 4, FailedChecksReads.lintFailed)
+
+    r.poll(now: 5)
+
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  // MARK: Settling a `ci` wait
+
+  @Test(
+    arguments: [
+      ("no read", true, nil, true), ("an old read", true, 4, true),
+      ("a read as new as the status read", true, 5, false),
+      ("a repo without approval checks and no read", false, nil, false),
+    ] as [(String, Bool, Int?, Bool)])
+  func aFailedRollupNeedsAReadAsNewAsItself(
+    _ label: String, _ configured: Bool, _ read: Int?, _ mayBeApproval: Bool
+  ) throws {
+    let r = try FailedChecksReads(configured: configured, polled: 5)
+    if let read { r.cache(read: Int64(read), FailedChecksReads.lintFailed) }
+
+    #expect(try r.mayFailOnlyOnApproval() == mayBeApproval, "\(label)")
+  }
+
+  /// GitHub answers each request for the failed checks with a 502.
+  @Test func aFailedRequestLeavesTheCauseUnknown() throws {
+    let r = try FailedChecksReads(polled: 5)
+
+    r.poll(now: 5)
+
+    try #require(r.count > 0)
+    #expect(try r.mayFailOnlyOnApproval())
+  }
+
+  @Test func aReadOfAnotherHeadLeavesTheCauseUnknown() throws {
+    let r = try FailedChecksReads(polled: 5, answer: FailedChecksReads.answer(head: "head2"))
+
+    r.poll(now: 5)
+
+    #expect(try r.mayFailOnlyOnApproval())
+  }
+
+  @Test func aFailedDepotJobIsAKnownCause() throws {
+    let r = try FailedChecksReads(polled: 5)
+    r.poller.prs["PR_7"]?.pr.depot = DepotRun(
+      id: "run1", headSha: "head1", status: "failed", errors: ["ci.yml does not compile"])
+
+    #expect(try !r.mayFailOnlyOnApproval())
+  }
+
+  @Test(arguments: ["PENDING", "SUCCESS", nil] as [String?])
+  func aRollupThatDidNotFailHasNoCauseToFind(_ checks: String?) throws {
+    let r = try FailedChecksReads(polled: 5)
+    r.poller.prs["PR_7"]?.pr.checks = checks
+
+    #expect(try !r.mayFailOnlyOnApproval())
+  }
+
+  // MARK: Failed requests
 
   @Test func aFailedReadKeepsTheApprovalCheckAndShowsTheOthersAsPending() throws {
     let r = try FailedChecksReads(polled: 5)

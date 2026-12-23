@@ -39,8 +39,10 @@ public struct ReferenceDetails: Codable, Equatable, Sendable {
   /// ISO 8601 times, as GitHub sends them. nil when the source did not read them.
   public var createdAt: String?
   public var updatedAt: String?
-  /// The rollup state of the head commit's checks. nil for an issue and for a commit with no checks.
+  /// The rollup state of the head commit's checks. nil for an issue and for a commit with no checks. For a session's
+  /// PR, this is `PullRequest.ciChecks`, which leaves out a failed approval check.
   public var checks: String?
+  /// GitHub's decision, or `PullRequest.effectiveReviewDecision` for a session's PR.
   public var reviewDecision: ReviewDecision?
   /// The users, apps, and team slugs that GitHub has a pending review request for. nil for an issue and when the
   /// source did not read them.

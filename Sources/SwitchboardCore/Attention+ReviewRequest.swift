@@ -63,11 +63,10 @@ extension PullRequest {
 
 extension Attention {
   /// The open PR of a session whose last reply asks nothing and offers
-  /// nothing, when the PR waits for a reviewer and nothing else: the base
-  /// branch's rules ask for a review that GitHub does not count as given, the
-  /// PR is not a draft, Trunk shows no state for it or only waits on its
-  /// review, and it has no failed check or Depot job, no conflict, and no
-  /// merged base.
+  /// nothing, when the PR waits for a reviewer and nothing else: it needs a
+  /// review (`needsReview`), it is not a draft, Trunk shows no state for it or
+  /// only waits on its review, and it has no failed check or Depot job, no
+  /// conflict, and no merged base.
   static func reviewablePR(_ facts: SessionFacts) -> PullRequest? {
     guard let pr = facts.pr, pr.ready, pr.needsReview == true, !pr.ciFailed, pr.mergeable != .conflicting,
       pr.mergedBase == nil, pr.queueLeavesItToReview, classify(facts.askReply ?? "") == .other
