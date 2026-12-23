@@ -22,23 +22,6 @@ func ftyp(_ brand: String) -> Data {
   Data([0x00, 0x00, 0x00, 0x18]) + Data("ftyp\(brand)".utf8) + Data([0x00, 0x00, 0x00, 0x00]) + Data("mif1heic".utf8)
 }
 
-/// The text of the error that `body` throws, or nil when it returns.
-func refusal<T>(_ body: () throws -> T) -> String? {
-  do {
-    _ = try body()
-    return nil
-  } catch {
-    return String(describing: error)
-  }
-}
-
-/// A new empty folder under the temporary folder.
-func scratchFolder() throws -> String {
-  let path = "\(NSTemporaryDirectory())attachments-\(UUID().uuidString)"
-  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-  return path
-}
-
 @Suite struct AttachmentsKindTests {
   static let images: [(String, Data, Attachments.Kind)] = [
     ("png", onePixelPNG, .png),

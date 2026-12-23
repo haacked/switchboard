@@ -3,14 +3,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// A new folder in the temporary folder. A database needs a folder of its
-/// own, because WAL mode adds files next to it.
-func tempFolder() throws -> String {
-  let dir = NSTemporaryDirectory() + "sb-test-\(UUID().uuidString)"
-  try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-  return dir
-}
-
 @Suite struct StoreTests {
   /// Another connection, as after a crash, sees none of the writes until
   /// the body ends, and then all of them.

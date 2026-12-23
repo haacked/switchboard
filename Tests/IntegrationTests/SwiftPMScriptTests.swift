@@ -303,7 +303,8 @@ private struct JobsCase: Sendable, CustomTestStringConvertible {
     _ = try rig.run("bin/bundle")
 
     let calls = rig.swiftCalls().map(\.args)
-    #expect(calls.first == ["build", "--jobs", "4", "-c", "release"], "\(calls)")
+    let builds = ["Switchboard", "sbd", "sb"].map { ["build", "--jobs", "4", "-c", "release", "--product", $0] }
+    #expect(Array(calls.prefix(3)) == builds, "\(calls)")
     let binPath = calls.filter { $0.contains("--show-bin-path") }
     #expect(binPath == [["build", "-c", "release", "--show-bin-path"]], "\(calls)")
   }

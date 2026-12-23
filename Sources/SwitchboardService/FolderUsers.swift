@@ -68,16 +68,10 @@ extension Processes {
       if matches(cwd), !isSSHMultiplexer(pid, program: program) { return (.workingFolder, cwd) }
     }
     if let program, matches(program) { return (.program, program) }
-    let listed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-    guard listed > 0 else { return nil }
-    let stride = MemoryLayout<proc_fdinfo>.stride
-    var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(listed) / stride + 16)
-    let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * stride))
-    guard got > 0 else { return nil }
-    let infoSize = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-    for fd in fds.prefix(Int(got) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
-      var info = vnode_fdinfowithpath()
-      guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, infoSize) == infoSize else { continue }
+    for fd in openFiles(of: pid) ?? [] where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+      guard case .read(var info) = fdInfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, vnode_fdinfowithpath()) else {
+        continue
+      }
       guard info.pvip.vip_vi.vi_stat.vst_mode & S_IFMT != S_IFDIR else { continue }
       let path = pathString(&info.pvip.vip_path)
       if matches(path) { return (.openFile, path) }
