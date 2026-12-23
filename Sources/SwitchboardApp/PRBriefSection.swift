@@ -14,6 +14,7 @@ struct PRBriefSection: Equatable {
   }
 
   static let goalHeading = "Goal"
+  static let risksHeading = "Could break"
   static let changed = "The PR changed since the brief."
   static let diffNotRead = "The brief did not read the diff."
   static let noBrief = "There is no brief of this PR yet."
@@ -41,7 +42,7 @@ extension PRBriefSection {
 
     add(Self.goalHeading, brief?.goal ?? s.goal)
     add("Touches", brief?.touches)
-    add("Could break", brief?.breaks.map { Row.Item(text: $0.what, source: $0.source) } ?? [])
+    add(Self.risksHeading, brief?.breaks.map { Row.Item(text: $0.what, source: $0.source) } ?? [])
     add("Undo", brief?.undo)
     add("Not checked", brief?.unchecked.map { Row.Item(text: $0) } ?? [])
 
@@ -73,9 +74,16 @@ extension PRBriefSection {
 /// The goal, then the notes, then the rest of the brief. A model wrote the text from a PR that anyone can have
 /// written, so it draws as plain text without links.
 struct PRBriefSectionView: View {
-  let brief: PRBriefSection
   /// The most lines of each text, or nil for all of them.
-  var lineLimit: Int?
+  struct Lines: Hashable {
+    /// The goal, the notes and the risks.
+    var main: Int?
+    /// What the PR touches, how to undo it and what nobody checked.
+    var rest: Int?
+  }
+
+  let brief: PRBriefSection
+  var lines = Lines()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -87,14 +95,16 @@ struct PRBriefSectionView: View {
   }
 
   private func row(_ row: PRBriefSection.Row) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
+    let isMain = [PRBriefSection.goalHeading, PRBriefSection.risksHeading].contains(row.heading)
+    let limit = isMain ? lines.main : lines.rest
+    return VStack(alignment: .leading, spacing: 2) {
       Text(row.heading).secondaryCaption().accessibilityAddTraits(.isHeader)
       VStack(alignment: .leading, spacing: 6) {
         ForEach(Array(row.items.enumerated()), id: \.offset) { _, item in
           VStack(alignment: .leading, spacing: 2) {
-            text(item.text)
+            text(item.text, limit)
             if let source = item.source {
-              text(PRBriefSection.shown(source: source)).secondaryCaption()
+              text(PRBriefSection.shown(source: source), limit).secondaryCaption()
                 .accessibilityLabel(PRBriefSection.spoken(source: source))
             }
           }
@@ -103,14 +113,14 @@ struct PRBriefSectionView: View {
     }
   }
 
-  private func text(_ text: String) -> some View {
-    Text(verbatim: text).lineLimit(lineLimit).fixedSize(horizontal: false, vertical: true)
+  private func text(_ text: String, _ limit: Int?) -> some View {
+    Text(verbatim: text).lineLimit(limit).fixedSize(horizontal: false, vertical: true)
   }
 
   private func note(_ note: String) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
-      text(note)
+      text(note, lines.main)
     }
     .font(.callout)
     .padding(.horizontal, 8)
@@ -125,8 +135,10 @@ struct PRBriefSectionView: View {
 struct PRBriefPopover: View {
   /// Wider than other hover cards, so that a whole brief fits below the link.
   static let width: CGFloat = 520
-  /// The line limits of each text to try, from the whole text down. The card uses the first that fits its room.
-  private static let lineLimits: [Int?] = [nil] + (1...8).reversed()
+  /// The line limits to try, from the whole brief down. The card uses the first that fits its room. The goal and the
+  /// risks lose lines last.
+  private static let lineLimits: [PRBriefSectionView.Lines] =
+    [.init(), .init(rest: 2), .init(rest: 1)] + (1...8).reversed().map { .init(main: $0, rest: 1) }
 
   let brief: PRBriefSection
   private let session: SessionSummary
@@ -146,13 +158,13 @@ struct PRBriefPopover: View {
     }
   }
 
-  private func card(lineLimit: Int?) -> some View {
+  private func card(lines: PRBriefSectionView.Lines) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      PRBriefSectionView(brief: brief, lineLimit: lineLimit)
+      PRBriefSectionView(brief: brief, lines: lines)
       // The card takes the place of the link's tooltip, so it shows the tooltip's text.
       if let help = SessionHeaderLine.links(for: session).first(where: { $0.kind == .pr })?.help {
         Divider()
-        Text(verbatim: help).secondaryCaption().lineLimit(lineLimit)
+        Text(verbatim: help).secondaryCaption().lineLimit(lines.rest)
           .fixedSize(horizontal: false, vertical: true)
       }
     }

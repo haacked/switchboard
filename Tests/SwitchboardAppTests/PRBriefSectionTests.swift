@@ -301,14 +301,24 @@ enum PRBriefLinkedState: CaseIterable {
   @Test func aBriefAtThePromptsLimitsShowsWhole() throws {
     let s = session(pull(), try briefAtThePromptsLimits())
     let popover = try #require(PRBriefPopover(s))
-    // The card's text is as wide as the card without its padding.
-    let section = PRBriefSectionView(brief: SidePanel(s).brief).frame(width: PRBriefPopover.width - 24)
 
     let card = height(popover, room: Self.laptopRoom)
 
-    #expect(card == height(popover, room: 10_000))
-    #expect(card > height(section, room: 10_000))
+    #expect(card == (try wholeHeight(s)))
     #expect(card <= Self.laptopRoom)
+  }
+
+  @Test func aBriefThatAlmostFitsKeepsItsGoalAndRisksWhole() throws {
+    let full = try briefAtThePromptsLimits()
+    var short = full.value
+    short.touches = "Totals."
+    short.undo = "Revert."
+    short.unchecked = ["Taxes.", "Refunds.", "Tips."]
+    let popover = try #require(PRBriefPopover(session(pull(), full)))
+    let expected = try wholeHeight(session(pull(), Box(short)))
+    try #require(expected < 600)
+
+    #expect(height(popover, room: 600) == expected)
   }
 
   /// sbd keeps up to 600 characters of each text.
@@ -326,16 +336,16 @@ enum PRBriefLinkedState: CaseIterable {
   @Test func aBriefOfLongTextsShowsWholeWhereItFits() throws {
     let s = session(pull(), try briefOfLongTexts())
     let popover = try #require(PRBriefPopover(s))
-    let section = PRBriefSectionView(brief: SidePanel(s).brief).frame(width: PRBriefPopover.width - 24)
     let whole = height(popover, room: 10_000)
 
-    #expect(whole > height(section, room: 10_000))
+    #expect(whole == (try wholeHeight(s)))
     #expect(height(popover, room: whole) == whole)
     #expect(height(popover, room: whole - 1) < whole)
   }
 
   /// The open card follows its link, and its room changes with the link's place on the screen.
-  @Test func theOpenCardUsesTheRoomBesideItsLink() throws {
+  @Test(.enabled(if: NSScreen.main != nil, "The card needs a screen"))
+  func theOpenCardUsesTheRoomBesideItsLink() throws {
     _ = NSApplication.shared
     let popover = try #require(PRBriefPopover(session(pull(), try briefOfLongTexts())))
     let screen = try #require(NSScreen.main).visibleFrame
@@ -367,6 +377,17 @@ enum PRBriefLinkedState: CaseIterable {
 
   private func height(_ view: some View, room: CGFloat) -> CGFloat {
     NSHostingView(rootView: HoverCardRoom(height: room) { view }).fittingSize.height
+  }
+
+  /// The height of the session's card with no text cut. A brief of one-word texts, which no line limit cuts, gives the
+  /// height that the card adds around its section.
+  private func wholeHeight(_ s: SessionSummary) throws -> CGFloat {
+    let short = session(pull(), try brief(["goal": "Rounding.", "touches": "Totals.", "breaks": [], "unchecked": []]))
+    func section(_ s: SessionSummary) -> CGFloat {
+      // The card's text is as wide as the card without its padding.
+      height(PRBriefSectionView(brief: SidePanel(s).brief).frame(width: PRBriefPopover.width - 24), room: 10_000)
+    }
+    return section(s) + height(try #require(PRBriefPopover(short)), room: 10_000) - section(short)
   }
 
   /// Every field at the word limit of `prompts/merge-brief.md`, with both notes. The prompt limits only the number of
