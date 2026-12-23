@@ -98,7 +98,7 @@ final class FixtureSource: WorkItemSource {
   private func read() {
     reading.withLock {
       do {
-        var fresh = try Self.parse(Self.contents(of: path))
+        var fresh = try Self.parse(BoundedFile.contents(of: path, maxBytes: Self.maxBytes, failure: Self.failure))
         fresh.polledAt = now()
         cache.withLock { [fresh] in $0 = fresh }
       } catch {
@@ -112,27 +112,6 @@ final class FixtureSource: WorkItemSource {
 
   /// An error leaves out the path, because a host's session can read it.
   private static func failure(_ why: String) -> APIError { APIError("extensions.fixture \(why)") }
-
-  /// The bytes of a regular file of at most `maxBytes`. `O_NONBLOCK` keeps a FIFO from blocking the open.
-  private static func contents(of path: String) throws -> Data {
-    // `open` reads the path only up to a NUL, so it would open another file.
-    guard !path.utf8.contains(0) else { throw failure("names a path with a NUL character") }
-    let fd = open(path, O_RDONLY | O_NONBLOCK)
-    guard fd >= 0 else { throw failure("names a file that sbd can't open: \(UnixSocket.errnoText())") }
-    defer { close(fd) }
-    var info = stat()
-    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw failure("doesn't name a file") }
-    // The file can grow after a check of its size, so the read itself is limited.
-    let data: Data?
-    do {
-      data = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: maxBytes + 1)
-    } catch {
-      throw failure("names a file that sbd can't read")
-    }
-    guard let data, !data.isEmpty else { throw failure("names an empty file") }
-    guard data.count <= maxBytes else { throw failure("names a file over 2 MB") }
-    return data
-  }
 
   private static func parse(_ data: Data) throws -> Cache {
     let file: File

@@ -63,15 +63,21 @@ func items(_ a: Args) {
 }
 
 private func sourceLine(_ s: SourceDescriptor) -> String {
-  let state =
-    switch s.state {
-    case .ready: s.count.map { "\($0) items" } ?? "ready"
+  let state = s.state.text ?? s.count.map { "\($0) items" } ?? "ready"
+  return "\(s.id)  \(s.title)  \(state)  views: \(s.views.map(\.id).joined(separator: ", "))"
+}
+
+extension SourceDescriptor.State {
+  /// What keeps the source from working, or nil for one that is ready.
+  var text: String? {
+    switch self {
+    case .ready: nil
     case .needsSignIn: "needs a sign-in"
     case .needsSettings: "needs settings"
     case .needsApproval: "needs your approval"
     case .failed(let message): message
     }
-  return "\(s.id)  \(s.title)  \(state)  views: \(s.views.map(\.id).joined(separator: ", "))"
+  }
 }
 
 private func printItems(_ list: WorkItemList) {
