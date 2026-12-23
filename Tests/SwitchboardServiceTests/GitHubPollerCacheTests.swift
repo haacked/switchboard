@@ -39,9 +39,7 @@ final class PollerHarness {
       config["operator"] = .object(["mergeRepos": .array(mergeRepos.map { .string($0) })])
     }
     if !hosts.isEmpty { config["hosts"] = .object(hosts) }
-    let configJSON = JSON.object(config)
-    try configJSON.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-    service = try Service(home: home, sbPath: "/usr/bin/true")
+    service = try makeService(home: home, config: config)
     poller = GitHubPoller(
       service: service, settings: service.config.github, depot: service.config.depot, trunk: service.config.trunk,
       gitlab: service.config.gitlab)

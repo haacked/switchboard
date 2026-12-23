@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""An MCP server over stdio for sbd's integration tests.
+
+Usage: mcp-stdio-stub <tools.json> [<mode>]
+
+It serves the tools of Fixtures/mcp-tools.json, one tool per page of
+tools/list, and exits when stdin closes. The tool "env" answers with the
+names of the environment variables. The mode changes how it answers
+tools/call:
+
+- silent: it answers nothing and ignores SIGTERM.
+- orphan: it starts a child that holds stdout and stderr open, then exits.
+- big: it answers with 3 MB of text.
+- noisy: it sends a line that is not JSON, a notification, and an answer to
+  another request before its answer.
+- deaf: it reads nothing after the handshake.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+with open(sys.argv[1]) as f:
+    rows = json.load(f)
+mode = sys.argv[2] if len(sys.argv) > 2 else ""
+
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+
+def call(name):
+    if mode == "silent":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(60)
+    if mode == "orphan":
+        print("the server left a child", file=sys.stderr, flush=True)
+        subprocess.Popen(["/bin/sleep", "20"])
+        sys.exit(1)
+    if mode == "big":
+        return {"result": {"content": [{"type": "text", "text": "x" * 3_000_000}]}}
+    if mode == "noisy":
+        print("not json")
+        send({"method": "notifications/progress", "params": {}})
+        send({"id": 999, "result": {"structuredContent": "wrong"}})
+    if name == "env":
+        return {"result": {"structuredContent": {"names": sorted(os.environ)}}}
+    for row in rows:
+        if row["tool"]["name"] == name:
+            return {"result": row["result"]}
+    return {"error": {"code": -32602, "message": f"unknown tool {name}"}}
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        if mode == "deaf":
+            time.sleep(60)
+        continue
+    method, params = request["method"], request.get("params") or {}
+    if method == "initialize":
+        answer = {"result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}}
+    elif method == "tools/list":
+        index = int(params.get("cursor") or 0)
+        page = {"tools": [row["tool"] for row in rows[index : index + 1]]}
+        if index + 1 < len(rows):
+            page["nextCursor"] = str(index + 1)
+        answer = {"result": page}
+    elif method == "tools/call":
+        answer = call(params["name"])
+    else:
+        answer = {"error": {"code": -32601, "message": "method not found"}}
+    send({"id": request["id"], **answer})

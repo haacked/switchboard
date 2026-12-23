@@ -241,7 +241,7 @@ public final class Service {
   var entries: [String: Entry] = [:]
   /// The name of each session that sbd removed, by id, as `removed_sessions` records it.
   var removedNames: [String: String] = [:]
-  /// The follow-ups that `followup start` is starting.
+  /// The follow-ups that `followup start` is starting and the sessions in `recreating`.
   var starting: Set<String> = []
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
@@ -284,6 +284,10 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
+  /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
+  /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
+  /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
+  var recreating: Set<String> = []
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
@@ -771,6 +775,9 @@ public final class Service {
           if let probe { try applySlackProbe(probe, clientGone: hookGone) }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
+    case "resume":
+      // Recreating a worktree checks out a whole repo, so it runs before the state queue block.
+      return try .success(resume(request, origin: origin))
     case "pause":
       // A Slack condition's read can take minutes, so it runs before the state queue block.
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
@@ -1039,8 +1046,6 @@ public final class Service {
       return try pauseReminderRequest(args)
     case "pause-keep-waiting":
       return try pauseKeepWaitingRequest(args)
-    case "resume":
-      return try resumeRequest(args, origin: origin)
     case "done":
       let id = try lookup(args)
       let done = args["done"]?.bool ?? true
@@ -1708,17 +1713,7 @@ public final class Service {
     // a worktree.
     try refuseReservedName(args.name ?? args.branch)
     let path = (args.path as NSString).standardizingPath
-    let codexFolder: String? = try queue.sync {
-      var probe = try probeSession(parent: args.parent, group: args.group)
-      guard case .codex(let account) = try accountForNew(named: args.account, parent: probe.parent, for: probe) else {
-        return nil
-      }
-      probe.name = args.name ?? args.branch ?? (path as NSString).lastPathComponent
-      probe.planMode = args.planMode
-      probe.item = args.item.map { Box($0) }
-      if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
-      return account.folder
-    }
+    let codexFolder = try queue.sync { try codexFolderForNew(args) }
     let codexProject = codexFolder.map { _ in (try? mainCheckout(of: path)) ?? realFolder(path) }
     if let codexFolder, let codexProject,
       let refusal = codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: nil)
@@ -1726,9 +1721,7 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
-      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
-        return refusal.description
-      }
+      if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd) }) { return refusal.description }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }
@@ -1743,6 +1736,20 @@ public final class Service {
       if let main { try? store.remember(repo: main, used: summary.created ?? nowMs()) }
       return summary
     }
+  }
+
+  /// The Codex account folder that the new session on this Mac runs under, or nil when it runs under a Claude account.
+  /// It throws when sbd refuses the group, the account, or a Codex start of the session. It runs on the state queue.
+  func codexFolderForNew(_ args: NewSession) throws -> String? {
+    var probe = try probeSession(parent: args.parent, group: args.group)
+    guard case .codex(let account) = try accountForNew(named: args.account, parent: probe.parent, for: probe) else {
+      return nil
+    }
+    probe.name = args.name ?? args.branch ?? ((args.path as NSString).standardizingPath as NSString).lastPathComponent
+    probe.planMode = args.planMode
+    probe.manualMode = args.manualMode
+    if let refusal = codexAccountRefusal(probe, folder: account.folder) { throw APIError(refusal) }
+    return account.folder
   }
 
   /// Starts a session on a remote host. The folder is absolute or starts with `~`, and the host resolves it.
@@ -1892,6 +1899,8 @@ public final class Service {
       }
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
+    // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
+    if session.host == nil, let refusal = recreatingRefusal(folder: session.cwd) { throw refusal }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
@@ -2017,6 +2026,13 @@ public final class Service {
     let text = Manager.systemPrompt(for: session.kind) ?? config.triage.systemPrompt(for: session.runningAgent)
     let parts = [text.isEmpty ? nil : text, groupPromptBlock(for: session), profile.promptBlock].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+  }
+
+  /// The claudeArgs of a launch of the session with `settings`, which are none for a session that started in manual
+  /// mode. An option there can turn the permission checks off or take `--permission-mode` as its value, and sbd can't
+  /// tell which ones do. A launch after claude reported another mode gets none either.
+  func launchClaudeArgs(_ session: Session, _ settings: LaunchSettings?) -> [String] {
+    session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start

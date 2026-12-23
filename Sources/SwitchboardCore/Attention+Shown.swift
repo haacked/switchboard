@@ -5,13 +5,27 @@ extension Attention {
   /// `evaluate`'s verdict into the shown verdict, by applying each display
   /// layer in order. sbd's own rules, such as waits, parent notices, and
   /// auto-continue, read `evaluate`'s verdict and never this one. A display
-  /// layer therefore changes nothing that sbd does. `messageStartsTurn` is true while a message waits for a start
-  /// of claude that the live cap queued, or for the turn of a start that ran from that queue.
+  /// layer therefore changes nothing that sbd does. `kind` is the session's kind, which decides the item that the
+  /// session shows. `messageStartsTurn` is true while a message waits for a start of claude that the live cap
+  /// queued, or for the turn of a start that ran from that queue.
   public static func shown(
-    _ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64, messageStartsTurn: Bool = false
+    _ verdict: Verdict, _ facts: SessionFacts, now: Int64, acknowledgedMs: Int64, kind: SessionKind = .work,
+    messageStartsTurn: Bool = false
   ) -> Verdict {
     let queued = queuedTurn(verdict, messageStartsTurn: messageStartsTurn)
-    return snoozed(acknowledged(queued, facts, now: now, acknowledgedMs: acknowledgedMs), facts, now: now)
+    let acknowledged = acknowledged(queued, facts, now: now, acknowledgedMs: acknowledgedMs, kind: kind)
+    let out = snoozed(heldAsk(acknowledged, facts), facts, now: now)
+    return closedReports(out, of: verdict, facts, kind: kind)
+  }
+
+  /// The held-ask layer of `shown`. A clarifying turn can hold decisions that showed in place of an acknowledged
+  /// rule. `evaluate` then keeps the rule's state, and the Inbox shows the state that the decisions had.
+  static func heldAsk(_ verdict: Verdict, _ facts: SessionFacts) -> Verdict {
+    guard verdict.savedAtAsk, AttentionState.inbox.contains(verdict.state), let state = facts.heldAsk?.verdict.shown
+    else { return verdict }
+    var out = verdict
+    out.state = state
+    return out
   }
 
   /// The queued-turn layer of `shown`. The queued message will start the session's next turn, and that turn

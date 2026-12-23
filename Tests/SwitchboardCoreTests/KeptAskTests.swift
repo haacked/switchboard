@@ -1317,7 +1317,7 @@ struct AcknowledgedAsk: CustomTestStringConvertible, Sendable {
     for e in later { f.apply(e) }
     let now: Int64 = 20
     let verdict = Attention.evaluate(session(), f, now: now)
-    let shown = Attention.acknowledged(verdict, f, now: now, acknowledgedMs: 1_000_000)
+    let shown = Attention.acknowledged(verdict, f, now: now, acknowledgedMs: 1_000_000, kind: .work)
     let mergeRepos = try MergeGuardTests.passing().mergeRepos
     let checked = MergeGuard.checkFacts(mergeRepos: mergeRepos, verdict: verdict, facts: f)
 

@@ -92,6 +92,7 @@ extension Service {
     if session.pause != nil {
       throw APIError("\(mention(id)) is paused. Resume it with: sb resume \(id), which restores its files first.")
     }
+    if let refusal = recreatingRefusal(id) { throw refusal }
     let skip = args["skipCommand"]?.bool == true
     switch reclaim.state {
     case .reclaiming:
@@ -488,12 +489,56 @@ extension Service {
   }
 
   /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
-  /// folder. The paths match as text, or with their symlinks resolved when both exist on this Mac.
-  static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
+  /// folder. The paths match as text, or with their symlinks resolved on this Mac. Names that are gone match in any
+  /// letter case, because sbd can't read how the volume spells them. Tests pass `resolve` to change a folder between
+  /// two lookups.
+  static func folder(
+    _ folder: String, isAtOrInside root: String,
+    resolve: (String) -> (real: String, gone: [String]) = { resolved($0) }
+  ) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
     if path(folder, isAtOrInside: root) { return true }
-    guard let folder = realPath(folder), let root = realPath(root) else { return false }
-    return path(folder, isAtOrInside: root)
+    var inner = resolve(folder)
+    var outer = resolve(root)
+    // git can make the folder between the two lookups. The answers then describe two states of the disk.
+    for _ in 0..<5 {
+      let again = resolve(folder)
+      if again == inner { break }
+      inner = again
+      outer = resolve(root)
+    }
+    // The whole paths still match when the folder appeared and went away again between the lookups.
+    let whole = { (split: (real: String, gone: [String])) in
+      split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
+    }
+    if path(whole(inner), isAtOrInside: whole(outer)) { return true }
+    guard !outer.gone.isEmpty else { return false }
+    // A folder inside one that is gone has the same deepest folder that exists.
+    return inner.real == outer.real && inner.gone.count >= outer.gone.count
+      && zip(inner.gone, outer.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+  }
+
+  /// The deepest folder of the path that exists on this Mac, with every symlink resolved, and the names below it that
+  /// are gone. A symlink whose target is gone counts as the target's path.
+  static func resolved(_ path: String) -> (real: String, gone: [String]) {
+    guard path.hasPrefix("/") else { return (path, []) }
+    var rest = path
+    var gone: [String] = []
+    var links = 0
+    while true {
+      if let real = realPath(rest) { return (real, gone) }
+      guard rest != "/" else { return (path, []) }
+      let parent = (rest as NSString).deletingLastPathComponent
+      // The kernel follows at most 32 symlinks in one path.
+      if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: rest) {
+        links += 1
+        rest = target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target)
+      } else {
+        let name = (rest as NSString).lastPathComponent
+        if name != "." { gone.insert(name, at: 0) }
+        rest = parent
+      }
+    }
   }
 
   private static func path(_ path: String, isAtOrInside root: String) -> Bool {
@@ -526,6 +571,12 @@ extension Service {
     return APIError(
       "\(mention(holder.id)) freed the disk space of \(holder.cwd), so its rebuildable files are gone. Restore them first with: sb restore \(holder.id)"
     )
+  }
+
+  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied or that `resume` is
+  /// recreating, or nil. It runs on the state queue.
+  func startRefusal(folder: String) -> APIError? {
+    reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
   }
 
   /// Starts the restore of a reclaimed session that holds a message or a recorded request to start claude. It runs
@@ -585,11 +636,13 @@ extension Service {
     startQueuedRestores()
   }
 
-  /// Starts the queued restores while fewer than `maxConcurrentRestores` run. It runs on the state queue.
+  /// Starts the queued restores while fewer than `maxConcurrentRestores` run. A restore keeps its place in the queue
+  /// while `resume` recreates its folder, because the command would run in a half-made folder. `endRecreate` calls
+  /// this again. It runs on the state queue.
   func startQueuedRestores() {
     let slots = reclaimSettings.maxConcurrentRestores
-    while restoresInFlight.count < slots, !restoreQueue.isEmpty {
-      startRestore(restoreQueue.removeFirst())
+    while restoresInFlight.count < slots, let next = restoreQueue.firstIndex(where: { recreatingRefusal($0) == nil }) {
+      startRestore(restoreQueue.remove(at: next))
     }
   }
 

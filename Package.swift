@@ -34,14 +34,17 @@ let package = Package(
       name: "SwitchboardApp",
       dependencies: ["SwitchboardCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
       swiftSettings: swift5),
+    // The private homes of SwitchboardServiceTests and IntegrationTests, which can't import each other.
+    .target(name: "TestHomes", dependencies: ["SwitchboardCore"], path: "Tests/TestHomes", swiftSettings: swift5),
     .testTarget(
       name: "SwitchboardCoreTests", dependencies: ["SwitchboardCore"], exclude: ["Fixtures"], swiftSettings: swift5),
     .testTarget(
-      name: "SwitchboardServiceTests", dependencies: ["SwitchboardService", "SwitchboardCore"], swiftSettings: swift5),
+      name: "SwitchboardServiceTests", dependencies: ["SwitchboardService", "SwitchboardCore", "TestHomes"],
+      swiftSettings: swift5),
     .testTarget(
       name: "SwitchboardAppTests", dependencies: ["SwitchboardApp", "SwitchboardCore"], swiftSettings: swift5),
     .testTarget(
-      name: "IntegrationTests", dependencies: ["SwitchboardCore", "SwitchboardService", "sbd", "sb"],
+      name: "IntegrationTests", dependencies: ["SwitchboardCore", "SwitchboardService", "TestHomes", "sbd", "sb"],
       exclude: ["Fixtures"], swiftSettings: swift5),
   ]
 )
