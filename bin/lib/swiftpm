@@ -26,6 +26,11 @@ if [ "$1" = --jobs ]; then
   exit 0
 fi
 "${0%/*}/build-slot" --check || exec "${0%/*}/build-slot" -- "$0" "$@"
+# The build mark (bin/lib/swift-testing.sh) stops describing .build when
+# anything compiles into it.
+compiles=1
+for arg in "$@"; do if [ "$arg" = --skip-build ]; then compiles=; fi; done
+if [ -n "$compiles" ]; then rm -f "${0%/*}/../../.build/built-from"; fi
 sub=$1
 shift
 if [ "$jobs" -eq 0 ]; then exec swift "$sub" "$@"; fi

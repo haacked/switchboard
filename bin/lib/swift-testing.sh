@@ -81,19 +81,26 @@ use_part_targets() {
 }
 
 # The commit's tree and the test targets that a build in .build came from.
+# bin/lib/swiftpm removes the file before it compiles.
 build_mark=.build/built-from
 build_source() { echo "$(git rev-parse 'HEAD^{tree}') ${SB_TEST_TARGETS:-all}"; }
+
+require_committed() {
+  git diff --quiet HEAD || { echo "a tracked file differs from the commit, so .build can't be matched to it" >&2; return 1; }
+}
 
 # Records what .build was built from, so another machine that gets a copy of
 # the folder can check it. Fails when a tracked file differs from the commit.
 mark_build() {
-  git diff --quiet HEAD || { echo "mark_build: a tracked file differs from the commit" >&2; return 1; }
+  require_committed || return 1
   build_source >"$build_mark"
 }
 
-# Fails unless mark_build recorded this commit and these test targets.
+# Fails unless mark_build recorded this commit and these test targets, and no
+# tracked file differs from the commit.
 require_marked_build() {
   local want have
+  require_committed || return 1
   want=$(build_source)
   have=$(cat "$build_mark" 2>/dev/null) || have=nothing
   [ "$have" = "$want" ] || { echo "bin/test: --prebuilt needs a build of $want, and .build holds $have" >&2; return 1; }

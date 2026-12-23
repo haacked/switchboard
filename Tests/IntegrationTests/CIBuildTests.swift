@@ -181,6 +181,46 @@ private final class CIBuildRig {
     #expect(try rig.calls() == accepted, "a refused build runs nothing")
   }
 
+  /// A later build leaves other products in .build, so the mark no longer describes them.
+  @Test(arguments: [
+    ("bin/build", ["--product", "sb"]), ("bin/test", ["--shards", "2", "--part", "4/4"]),
+    ("bin/lib/swiftpm", ["test", "--filter", "ATests"]),
+    ("bin/lib/swiftpm", ["test", "--filter", "A --skip-build B"]),
+  ])
+  func aLaterBuildMakesPrebuiltShardsRefuse(_ script: String, _ args: [String]) throws {
+    let rig = try CIBuildRig()
+    #expect(try rig.run("bin/lib/ci-build", ["1", "4"]).status == 0)
+
+    _ = try rig.run(script, args)
+
+    let r = try rig.run("bin/test", ["--shards", "2", "--prebuilt", "--part", "1/4"])
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("--prebuilt needs a build of"), "\(r.stderr)")
+  }
+
+  /// Each shard runs its tests through bin/lib/swiftpm and compiles nothing.
+  @Test func aRunThatSkipsTheBuildKeepsTheMark() throws {
+    let rig = try CIBuildRig()
+    #expect(try rig.run("bin/lib/ci-build", ["1", "4"]).status == 0)
+
+    #expect(try rig.run("bin/lib/swiftpm", ["test", "--skip-build", "--filter", "ATests"]).status == 0)
+
+    #expect(rig.isMarked)
+  }
+
+  @Test func prebuiltShardsRefuseAnUncommittedEdit() throws {
+    let rig = try CIBuildRig()
+    #expect(try rig.run("bin/lib/ci-build", ["1", "4"]).status == 0)
+    try rig.write(CIBuildRig.source, "let a = 2\n")
+    let calls = try rig.calls()
+
+    let r = try rig.run("bin/test", ["--shards", "2", "--prebuilt", "--part", "1/4"])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("differs from the commit"), "\(r.stderr)")
+    #expect(try rig.calls() == calls, "a refused build runs nothing")
+  }
+
   /// The tests run executables and follow the `debug` link, so the archive keeps file modes and links. A file that
   /// unpack finds in .build belongs to another build.
   @Test func anUnpackedArchiveHoldsTheProductsWithTheirModesAndLinksAndNothingElse() throws {

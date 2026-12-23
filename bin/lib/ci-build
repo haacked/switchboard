@@ -19,7 +19,6 @@ if [ $# -ne 2 ] || ! [[ "$1 $2" =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || [ "$1" -gt "
 fi
 source bin/lib/swift-testing.sh
 use_part_targets "$1" "$2"
-rm -f "$build_mark"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 build_tests 2>&1 | tee "$log"
