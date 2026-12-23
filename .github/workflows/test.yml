@@ -189,7 +189,9 @@ jobs:
       - run: sysctl -n hw.ncpu hw.memsize && uptime
       - uses: ./.github/actions/build-tests
         with:
-          targets: units
+          # A single part runs IntegrationTests too (use_part_targets in
+          # bin/lib/swift-testing.sh).
+          targets: ${{ env.SB_CI_PARTS == '1' && 'all' || 'units' }}
       - run: bin/test --shards 4 --part "${{ needs.changes.outputs.units }}/$SB_CI_PARTS" --prebuilt
       # macOS writes a crash report for each process that crashes, such as a
       # test process that dies of SIGBUS. The job log shows no backtrace of the

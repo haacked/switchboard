@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Builds the integration tests or the unit tests in CI, and fails on a warning
-# in Sources or Tests.
+# Builds the integration tests, the unit tests, or both in CI, and fails on a
+# warning in Sources or Tests.
 #
-#   bin/lib/ci-build integration|units
+#   bin/lib/ci-build integration|units|all
 #
-# The argument is the SB_TEST_TARGETS value that Package.swift reads.
+# The argument is the SB_TEST_TARGETS value that Package.swift reads, or all
+# for no value.
 #
 # It sets every tracked file's modification time from its content first
 # (bin/lib/content-mtimes), so a .build folder restored from an earlier run
@@ -22,7 +23,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 case ${1:-} in
 integration | units) export SB_TEST_TARGETS=$1 ;;
-*) echo "usage: bin/lib/ci-build integration|units" >&2; exit 2 ;;
+all) unset SB_TEST_TARGETS ;;
+*) echo "usage: bin/lib/ci-build integration|units|all" >&2; exit 2 ;;
 esac
 source bin/lib/swift-testing.sh
 rm -f "$build_mark"

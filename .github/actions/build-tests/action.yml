@@ -2,7 +2,7 @@ name: Build tests
 description: Restores main's last build, compiles what changed since, and saves the result on main.
 inputs:
   targets:
-    description: The tests to build, integration or units. Each has its own caches.
+    description: The tests to build, integration, units, or all. Each has its own caches.
     required: true
 runs:
   using: composite

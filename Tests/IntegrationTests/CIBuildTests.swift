@@ -174,20 +174,31 @@ private final class CIBuildRig {
     #expect(try rig.timeAtBuild() == built / 1_000_000_000)
   }
 
-  @Test(arguments: ["integration", "units"])
-  func aBuildHoldsTheTestTargetsItWasAskedFor(_ targets: String) throws {
+  @Test(arguments: [("integration", "integration"), ("units", "units"), ("all", "")])
+  func aBuildHoldsTheTestTargetsItWasAskedFor(_ targets: String, _ variable: String) throws {
     let rig = try CIBuildRig()
 
     #expect(try rig.run("bin/lib/ci-build", [targets]).status == 0)
 
-    #expect(try rig.builtTargets() == targets)
+    #expect(try rig.builtTargets() == variable)
   }
 
-  @Test(arguments: [[], [""], ["all"], ["1/4"]])
+  @Test(arguments: [[], [""], ["every"], ["1/4"]])
   func unknownTargetsExitTwo(_ args: [String]) throws {
     let rig = try CIBuildRig()
 
     #expect(try rig.run("bin/lib/ci-build", args).status == 2)
+  }
+
+  /// The Test workflow gives each part the build named here.
+  @Test(arguments: [("1/1", "all"), ("1/2", "integration"), ("2/2", "units"), ("3/4", "integration"), ("4/4", "units")])
+  func eachPartAcceptsOnlyTheBuildThatTheWorkflowGivesIt(_ part: String, _ given: String) throws {
+    let rig = try CIBuildRig()
+    for targets in ["integration", "units", "all"] {
+      #expect(try rig.run("bin/lib/ci-build", [targets]).status == 0)
+      let r = try rig.run("bin/test", ["--shards", "2", "--prebuilt", "--part", part])
+      #expect(r.stderr.contains("--prebuilt needs a build of") == (targets != given), "\(targets): \(r.stderr)")
+    }
   }
 
   /// The parts before the last share one build. The last part's build holds other bundles, and another commit's build
