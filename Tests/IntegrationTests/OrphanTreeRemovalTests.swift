@@ -71,12 +71,16 @@ private struct OwnTmux {
     #expect(r.stderr.contains("still run"), Comment(rawValue: r.stderr))
     #expect(names(r.stderr, pid), Comment(rawValue: "\(pid) is not in: \(r.stderr)"))
     #expect(try sbd.intact(s))
+    try expectNoSignal(sbd, running)
+    return r.stderr
+  }
+
+  private func expectNoSignal(_ sbd: Instance, _ pids: [pid_t]) throws {
     let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
-    for pid in running {
+    for pid in pids {
       #expect(Processes.exists(Int(pid)), "sbd ended \(pid)")
       #expect(!log.contains(" to leftover \(pid) "), Comment(rawValue: log))
     }
-    return r.stderr
   }
 
   // MARK: Trees that sbd stops
@@ -203,6 +207,38 @@ private struct OwnTmux {
     try expectRefused(sbd, s, naming: job, running: [job])
 
     #expect(try sbd.client.sessions().map(\.id).contains(other.id))
+  }
+
+  @Test func refusesAWorktreeThatAnotherSessionSharesAndSparesItsOrphan() throws {
+    let (sbd, s, strays) = try session()
+    defer { strays.killAll() }
+    let other = try sbd.worktreeSession("\(sbd.home.path)/repo")
+    try #require(other.cwd == s.cwd)
+    let job = try startOrphan(s, strays, nohupJob)
+
+    let r = try sbd.deleteSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("also runs in"), Comment(rawValue: r.stderr))
+    #expect(try sbd.intact(s))
+    try expectNoSignal(sbd, [job])
+  }
+
+  @Test func refusesAMainCheckoutAndSparesItsOrphan() throws {
+    let sbd = try Instance(config: Instance.shortStopWait)
+    let repo = try sbd.repoWithOrigin()
+    let s = try sbd.client.call("new", ["path": .string(repo), "prompt": "hello"], as: SessionSummary.self)
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    let strays = Strays(sbd)
+    defer { strays.killAll() }
+    let job = try startOrphan(s, strays, nohupJob)
+
+    let r = try sbd.deleteSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("didn't make a worktree"), Comment(rawValue: r.stderr))
+    #expect(try sbd.intact(s))
+    try expectNoSignal(sbd, [job])
   }
 
   // MARK: Requests that keep the worktree
