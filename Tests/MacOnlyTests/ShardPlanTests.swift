@@ -75,7 +75,8 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
     let r = try plan(
       ["2", "2"],
       weights: [
-        (90, "MacOnlyTests.FxMacATests"), (30, "IntegrationTests.FxATests"), (20, "IntegrationTests.FxBTests"), (10, "IntegrationTests.FxCTests"),
+        (90, "MacOnlyTests.FxMacATests"), (30, "IntegrationTests.FxATests"), (20, "IntegrationTests.FxBTests"),
+        (10, "IntegrationTests.FxCTests"),
       ],
       tests: tests)
 
