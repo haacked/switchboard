@@ -46,11 +46,12 @@ jobs:
   # Decides which macOS jobs the run needs (bin/lib/ci-jobs). A draft PR runs
   # none. A manual run runs all of them. So does a scheduled run, unless a
   # scheduled or manual run already passed at the same commit. A ready PR runs
-  # the swift-test parts and gui-test that its changed files can affect. A
-  # skipped job counts as passed, so a PR whose files no job reads still gets
-  # passing checks. A closed event skips this job and every job that needs
-  # it. A closed PR needs no test. Its merge ref may also be gone. The
-  # checkout reads that ref.
+  # the last swift-test part, unless only root Markdown files changed, and
+  # gui-test when its changed files can affect it. It never runs the parts
+  # before the last, so the integration suites run on main only. A skipped job counts as passed, so a PR whose
+  # files no job reads still gets passing checks. A closed event skips this job
+  # and every job that needs it. A closed PR needs no test. Its merge ref may
+  # also be gone. The checkout reads that ref.
   changes:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
@@ -104,12 +105,12 @@ jobs:
             mode=draft files='' count=0
           elif [ -n "$PR" ]; then
             mode='pr'
-            # The API lists at most 3000 files. bin/lib/ci-jobs runs every job
-            # when the list is shorter than the PR's count.
+            # The API lists at most 3000 files. bin/lib/ci-jobs runs gui-test
+            # too when the list is shorter than the PR's count.
             files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
             count=$PR_FILES
-            # bin/lib/ci-jobs runs every job when the package can't be read.
-            swift package dump-package >"$package" || echo "::warning::swift package dump-package failed, so every job runs"
+            # bin/lib/ci-jobs also runs it when the package can't be read.
+            swift package dump-package >"$package" || echo "::warning::swift package dump-package failed, so gui-test runs"
           else
             mode=full files='' count=0
           fi
