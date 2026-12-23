@@ -146,6 +146,15 @@ extension Service {
   func shownItem(_ id: String) throws -> TriageItem {
     try queue.sync { try #require(summary(id).triage) }
   }
+
+  /// Moves the time of the session's acknowledgment to `at`. The box is immutable, so a changed copy replaces it.
+  func setAckTime(_ id: String, _ at: Int64) throws {
+    try queue.sync {
+      var ack = try #require(entries[id]?.facts.acknowledgment?.value)
+      ack.at = at
+      entries[id]!.facts.acknowledgment = Box(ack)
+    }
+  }
 }
 
 /// Runs `body` on a new thread with `LargeStackThread.stackSize` of stack and waits for it. A test wraps a direct call

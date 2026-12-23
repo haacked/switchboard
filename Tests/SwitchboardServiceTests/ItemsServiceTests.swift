@@ -286,13 +286,22 @@ private let writes: [(op: String, args: [String: JSON])] = [
     ["--allowedTools", "Bash"],
     ["--model", "opus"], [],
   ])
-  func anItemsSessionLaunchesWithoutClaudeArgs(_ claudeArgs: [String]) throws {
+  func onlyASessionInManualModeLaunchesWithoutClaudeArgs(_ claudeArgs: [String]) throws {
     try withItems(config: ["claudeArgs": .array(claudeArgs.map(JSON.string))]) { service, _ in
       service.queue.sync {
         let saved = LaunchSettings(env: [:], claudeArgs: claudeArgs)
         for settings in [nil, saved] {
-          #expect(service.launchClaudeArgs(worker("w1", item: "SEC-12"), settings).isEmpty)
-          #expect(service.launchClaudeArgs(worker("w2"), settings) == claudeArgs)
+          // The user can switch a session to auto mode after it started in manual mode.
+          for autoMode in [false, true] {
+            var manual = worker("w1")
+            (manual.manualMode, manual.autoMode) = (true, autoMode)
+            #expect(service.launchClaudeArgs(manual, settings).isEmpty, "autoMode \(autoMode)")
+          }
+          for manualMode in [nil, false] as [Bool?] {
+            var other = worker("w2")
+            other.manualMode = manualMode
+            #expect(service.launchClaudeArgs(other, settings) == claudeArgs)
+          }
         }
       }
     }
@@ -849,6 +858,47 @@ enum StartLeftover: CaseIterable, Sendable {
       #expect(list.items.map(\.id) == items.prefix(WorkItems.maxItems).map(\.id))
       #expect(list.truncated == (over > 0))
       #expect(list.total == items.count)
+    }
+  }
+
+  /// Equal ranks and unranked items keep the source's order. A rank that a JSON number can't hold counts as none.
+  @Test(arguments: ["items", "items-refresh"])
+  func aLowerRankComesFirstAndAnItemWithoutOneLast(_ op: String) throws {
+    let ranks: [(id: String, rank: Int?)] = [
+      ("none-1", nil), ("min", .min), ("largest", (1 << 53) - 1), ("three-1", 3), ("one", 1), ("none-2", nil),
+      ("too-large", 1 << 53), ("three-2", 3), ("negative", -2), ("max", .max), ("zero", 0), ("none-3", nil),
+    ]
+    let items = ranks.map { row in
+      var item = listed(row.id)
+      item.rank = row.rank
+      return item
+    }
+    try withItems(CountingSource(items: items) { held($0) }) { service, _ in
+      let answer = try list(ask(service, op, ["source": "fixture"]))
+
+      #expect(
+        answer.items.map(\.id) == [
+          "negative", "zero", "one", "three-1", "three-2", "largest", "none-1", "min", "none-2", "too-large", "max",
+          "none-3",
+        ])
+    }
+  }
+
+  /// The source lists the ranked item last, one past the cap. A rank that sbd drops doesn't move it.
+  @Test(arguments: [(5, true), (.min, false)] as [(Int, Bool)])
+  func theCutKeepsTheItemsWithTheLowestRanks(_ rank: Int, _ stays: Bool) throws {
+    var items = (0..<WorkItems.maxItems).map { listed("SEC-\($0)") }
+    var last = listed("last")
+    last.rank = rank
+    items.append(last)
+    let ids = items.map(\.id)
+    try withItems(CountingSource(items: items) { held($0) }) { service, _ in
+      let answer = try list(ask(service, "items", ["source": "fixture"]))
+
+      let expected = stays ? ["last"] + ids.prefix(WorkItems.maxItems - 1) : Array(ids.prefix(WorkItems.maxItems))
+      #expect(answer.items.map(\.id) == expected)
+      #expect(answer.truncated)
+      #expect(answer.total == ids.count)
     }
   }
 

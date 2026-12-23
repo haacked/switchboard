@@ -230,6 +230,20 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
     }
   }
 
+  /// The send starts the stopped session's claude. The home's removal stops no tmux server, so a real tmux here would
+  /// outlive the test.
+  @Test func aSendThatStartsClaudeStartsNoTmuxServer() throws {
+    try withService { service, home in
+      try service.addLiveWithCard()
+
+      let response = service.choose(try service.choice("s1", 0))
+
+      #expect(response.ok, "\(response.error ?? "sent")")
+      #expect(try !stored(service, "s1", "started").isEmpty)
+      #expect(!FileManager.default.fileExists(atPath: home.tmuxSocket))
+    }
+  }
+
   @Test func thePhonePageCanReply() throws {
     try withService { service, _ in
       try service.addLiveWithCard()

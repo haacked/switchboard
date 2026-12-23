@@ -20,12 +20,13 @@ import Testing
     try withService { service, home in
       var args = who.object ?? [:]
       args["profile"] = ["name": "Mallory"]
+      let before = try #require(configText(home))
 
       let r = call(service, "profile", .object(args))
 
       #expect(!r.ok)
       #expect(r.error?.contains("only you can change your profile") == true)
-      #expect(configText(home) == nil)
+      #expect(configText(home) == before)
     }
   }
 
@@ -39,7 +40,9 @@ import Testing
   }
 
   @Test func aWriteMergesFieldsAndAnEmptyOneClears() throws {
-    try withService { service, _ in
+    try withService { service, home in
+      // The first setting that a new install saves has no config.json to read.
+      try FileManager.default.removeItem(atPath: home.config)
       #expect(call(service, "profile", ["profile": ["name": "Sam", "role": "engineer"]]).ok)
       let r = call(service, "profile", ["profile": ["role": "", "pronouns": "they/them"]])
 

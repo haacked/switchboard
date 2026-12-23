@@ -1,15 +1,19 @@
 import Foundation
 import SwitchboardCore
 
-/// `sb activity [on|off|status|report|clear] [--since 3d]`.
+/// `sb activity [on|off|status|report|metrics|clear] [--since 3d] [--weeks 8]`.
 func activity(_ a: Args) {
   switch a.positional.first ?? "status" {
   case "on": activityStatus(a, call("activity", ["enabled": true]))
   case "off": activityStatus(a, call("activity", ["enabled": false]))
   case "status": activityStatus(a, call("activity"))
-  case "clear": activityStatus(a, call("activity-clear"))
+  case "clear":
+    let result = call("activity-clear")
+    if !a.json { print("deleted the activity log, the daily counts, and the Inbox items") }
+    activityStatus(a, result)
   case "report": activityReport(a)
-  default: die("activity takes on, off, status, report, or clear")
+  case "metrics": activityMetrics(a)
+  default: die("activity takes on, off, status, report, metrics, or clear")
   }
 }
 
@@ -52,6 +56,40 @@ private func activityReport(_ a: Args) {
   }
   section("errors", report.errors) { countRow($0) }
   section("window sizes", report.windowSizes) { countRow($0) }
+}
+
+/// One row per metric and one column per week.
+private func activityMetrics(_ a: Args) {
+  var args: [String: JSON] = [:]
+  if let text = a.values["--weeks"] {
+    guard let weeks = Int(text), weeks > 0 else { die("--weeks takes a whole number of 1 or more") }
+    args["weeks"] = .number(Double(weeks))
+  }
+  guard let result = resultUnlessJSON(a, "activity-metrics", args) else { return }
+  let report = decode(result, as: ActivityMetrics.self)
+  if !report.enabled { print("the activity log is off, so these metrics don't grow") }
+  guard let last = report.weeks.last else { return print("no activity is counted yet") }
+  func row(_ name: String, _ cells: [String]) -> String {
+    name.padding(toLength: 26, withPad: " ", startingAt: 0)
+      + cells.map { String(repeating: " ", count: max(1, 16 - $0.count)) + $0 }.joined()
+  }
+  print(row("week of", report.weeks.map { $0.start + ($0.partial ? "*" : "") }))
+  for (i, metric) in last.metrics.enumerated() { print(row(metric.name, report.weeks.map { cell($0.metrics[i]) })) }
+  if report.weeks.contains(where: \.partial) { print("* part of a week") }
+}
+
+/// The value with its sample size, such as `64% (617)`.
+private func cell(_ m: MetricValue) -> String {
+  if m.tooFew { return "too few (\(m.samples))" }
+  guard let value = m.value else { return "-" }
+  switch m.unit {
+  case .share: return "\(Int((value * 100).rounded()))% (\(m.samples))"
+  case .per100, .perDay: return String(format: "%.1f (%d)", value, m.samples)
+  case .milliseconds:
+    let time = value < 60_000 ? seconds(Int64(value)) : String(format: "%.1f min", value / 60_000)
+    return "\(time) (\(m.samples))"
+  case .count: return "\(m.samples)"
+  }
 }
 
 private func section<T>(_ title: String, _ rows: [T], _ line: (T) -> String) {

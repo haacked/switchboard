@@ -9,8 +9,9 @@
 #   reap --orphans      reaps each /tmp/sbt.* home whose test process exited
 #   reap --watch <pid>  reaps the orphans, waits for the test process to
 #                       exit, then reaps the orphans again, which now include
-#                       the homes that it made. It ignores SIGINT and SIGHUP,
-#                       so a Ctrl-C that ends the tests does not end it.
+#                       the homes that it made. It ignores SIGINT, SIGHUP, and
+#                       SIGTERM, so a signal that ends the whole run does
+#                       not end it.
 # A home without owner.pid can belong to a run that is still going, so only
 # `reap` with SB_HOME reaps it.
 
@@ -38,16 +39,19 @@ reap_home() {
 
 # Reaps each home whose test process exited.
 reap_orphans() {
-  for home in /tmp/sbt.*; do
-    owner=$(cat "$home/owner.pid" 2>/dev/null)
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then reap_home "$home"; fi
+  # /tmp can hold thousands of homes without owner.pid, so this starts no
+  # process for each home.
+  for file in /tmp/sbt.*/owner.pid; do
+    owner=
+    { read -r owner <"$file"; } 2>/dev/null
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then reap_home "${file%/owner.pid}"; fi
   done
 }
 
 case ${1:-} in
 --orphans) reap_orphans ;;
 --watch)
-  trap '' INT HUP
+  trap '' INT HUP TERM
   reap_orphans
   while kill -0 "$2" 2>/dev/null; do sleep 1; done
   reap_orphans

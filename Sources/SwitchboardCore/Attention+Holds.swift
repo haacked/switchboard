@@ -87,9 +87,8 @@ extension Attention {
       let verdict = facts.pr?.state == .open && reply == .other ? Verdict(state: .waiting, reason: oneLine(line)) : nil
       out.append(Hold(kind: .dependency, verdict: verdict, line: line, holder: d.session == nil ? .machine : .session))
     }
-    if now - facts.lastActivity > staleAfterMs, !needsPRAction(facts) {
-      let v = Verdict(state: .stale, reason: "idle for \((now - facts.lastActivity) / dayMs) days")
-      out.append(Hold(kind: .stale, verdict: v))
+    if let idle = facts.longIdle(now: now), !needsPRAction(facts), !facts.openAskWaits(reply, kind: kind) {
+      out.append(Hold(kind: .stale, verdict: Verdict(state: .stale, reason: idle)))
     }
     if facts.subagentsRunning(now: now), reply == .other {
       let n = facts.subagents.count
@@ -156,30 +155,21 @@ extension Attention {
   private static func busyHold(beside rule: inout Verdict, _ facts: SessionFacts, now: Int64, requestedMs: Int64)
     -> Hold?
   {
-    guard let ended = facts.lastTurnEnd else { return nil }
-    let kind: Hold.Kind
-    let work: String
-    if facts.jobsRunning(now: now) {
-      kind = .job
-      work =
-        facts.jobs > 0
-        ? "\(facts.jobs) background job\(facts.jobs == 1 ? "" : "s") running"
-        : "claude has yet to report its background job"
-    } else if facts.subagentsRunning(now: now) {
-      kind = .subagent
-      work = "\(facts.subagents.count) subagent\(facts.subagents.count == 1 ? "" : "s") running"
-    } else {
-      return nil
-    }
+    guard let ended = facts.lastTurnEnd, let work = facts.backgroundWork(now: now) else { return nil }
     guard now < ended + requestedMs, facts.request?.covers(rule, facts) != true else {
       rule.busyHold = .ended
       return nil
     }
-    let suffix = "; \(work)"
-    var v = Verdict(state: .waiting, reason: oneLine(rule.reason, max: 200 - suffix.count) + suffix)
-    v.holdKinds = [kind, .pr]
+    var v = waiting(rule.reason, on: work.line)
+    v.holdKinds = [work.kind, .pr]
     v.busyHold = .holds
-    return Hold(kind: kind, verdict: v)
+    return Hold(kind: work.kind, verdict: v)
+  }
+
+  /// Waiting, with `reason` cut so that the line of the running work always shows.
+  static func waiting(_ reason: String, on work: String) -> Verdict {
+    let suffix = "; \(work)"
+    return Verdict(state: .waiting, reason: oneLine(reason, max: 200 - suffix.count) + suffix)
   }
 
   /// The background job hold. The Inbox shows it while a job runs or claude may still report one, unless the reply
@@ -197,6 +187,29 @@ extension Attention {
       facts.jobs > 0 ? (facts.jobs == 1 ? "a background job" : "\(facts.jobs) background jobs") : nil
     guard verdict != nil || line != nil else { return nil }
     return Hold(kind: .job, verdict: verdict, line: line, holder: .machine)
+  }
+}
+
+extension SessionFacts {
+  /// "idle for N days" once the session had no activity for more than `Attention.staleAfterMs`, else nil. `since` is
+  /// the last activity that counts, which is `lastActivity` by default.
+  func longIdle(now: Int64, since: Int64? = nil) -> String? {
+    let idle = now - (since ?? lastActivity)
+    return idle > Attention.staleAfterMs ? "idle for \(idle / Attention.dayMs) days" : nil
+  }
+
+  /// The background job that runs or that claude may still report, else the subagent that runs, with the line that
+  /// says so. Nil when neither runs.
+  func backgroundWork(now: Int64) -> (kind: Hold.Kind, line: String)? {
+    if jobsRunning(now: now) {
+      return (
+        .job,
+        jobs > 0
+          ? "\(jobs) background job\(jobs == 1 ? "" : "s") running" : "claude has yet to report its background job"
+      )
+    }
+    guard subagentsRunning(now: now) else { return nil }
+    return (.subagent, "\(subagents.count) subagent\(subagents.count == 1 ? "" : "s") running")
   }
 }
 

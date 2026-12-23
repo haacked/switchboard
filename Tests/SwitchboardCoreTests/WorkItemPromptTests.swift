@@ -206,6 +206,62 @@ private func hasOpener(_ text: String) -> Bool { text.unicodeScalars.contains("<
     #expect(try SplitPrompt(itemPrompt(itemDetail(), "In {nope}")).outside.hasSuffix("In {nope}"))
   }
 
+  // MARK: An item without a URL
+
+  /// A session has no other place to read such an item. Each text comes once: where the preset names it, or else
+  /// after the preset.
+  @Test(
+    arguments: [
+      ("/go --yolo {url}", "/go --yolo [item-title] [item-body]"),
+      ("Fix it", "Fix it [item-title] [item-body]"),
+      ("Fix {title} now", "Fix [item-title] now [item-body]"),
+      ("Read {body} now", "Read [item-body] now [item-title]"),
+      ("{body} is {title} now", "[item-body] is [item-title] now"),
+    ])
+  func withoutAURLThePromptHoldsTheTitleAndTheBodyOnce(_ template: String, _ expected: String) throws {
+    let split = try SplitPrompt(itemPrompt(itemDetail(url: nil), template))
+
+    let words = split.outside.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(words.hasSuffix(" in the repository acme/ledger. " + expected), "\(words)")
+    #expect(split.text("item-title") == "Rotate the key")
+    #expect(split.text("item-body") == "The key leaked.")
+  }
+
+  @Test(arguments: [nil, ""] as [String?])
+  func withoutAURLAnEmptyBodyIsLeftOut(_ body: String?) throws {
+    let split = try SplitPrompt(itemPrompt(itemDetail(url: nil, body: body), "Fix it"))
+
+    #expect(split.fences.map(\.tag) == ["item-id", "item-title"])
+  }
+
+  /// The hostile texts include one that holds every placeholder. An item's text doesn't count as the preset naming
+  /// one, so the fences stay the same.
+  @Test(arguments: [Part.id, .title, .body], hostileTexts)
+  func withoutAURLHostileTextStaysInsideItsFence(_ part: Part, _ text: String) throws {
+    var detail = part.detail(text)
+    detail.item.url = nil
+    for template in templates + ["{title}", "{body}"] {
+      let plain = try SplitPrompt(itemPrompt(itemDetail(url: nil), template))
+
+      let hostile = try SplitPrompt(itemPrompt(detail, template))
+
+      #expect(hostile.outside == plain.outside, "\(template)")
+      #expect(hostile.fences.map(\.tag) == plain.fences.map(\.tag), "\(template)")
+      for fence in hostile.fences { #expect(!hasOpener(fence.text), "\(template): \(fence)") }
+    }
+  }
+
+  @Test(
+    arguments: [
+      ("/go --yolo {url}", "/go --yolo [item-url]"), ("Fix it", "Fix it"), ("Fix {title}", "Fix [item-title]"),
+      ("Read {body}", "Read [item-body]"),
+    ])
+  func withAURLNothingFollowsThePreset(_ template: String, _ expected: String) throws {
+    let split = try SplitPrompt(itemPrompt(itemDetail(), template))
+
+    #expect(split.outside.hasSuffix("\n\n" + expected), "\(split.outside)")
+  }
+
   // MARK: The body's length
 
   /// The cut comes before the fence, so the closing tag and the preset's text after the body stay.

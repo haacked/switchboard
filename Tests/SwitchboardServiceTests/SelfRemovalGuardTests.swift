@@ -22,7 +22,7 @@ private func refusal(_ command: String) -> String {
 private func withPanes(claude: PaneRow, shell: PaneRow, _ body: (Service) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  let service = try Service(home: home, sbPath: "/usr/bin/true")
+  let service = try makeService(home: home)
   service.queue.sync {
     service.entries[session] = Service.Entry(
       session: Session(

@@ -158,7 +158,7 @@ extension Service {
     case .merge:
       return Request(op: "merge", args: ["session": session])
     case .dismiss:
-      return Request(op: "merge", args: ["session": session, "dismiss": true])
+      return Request(op: "merge", args: ["session": session, "dismiss": true, "ref": .string(item.ref)])
     case .requestReview:
       let reviewers = ReviewRequests.reviewers(in: args["text"]?.string ?? "")
       guard !reviewers.isEmpty else {

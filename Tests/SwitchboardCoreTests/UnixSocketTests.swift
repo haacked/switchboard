@@ -176,6 +176,19 @@ func acceptOne(_ listener: Int32, within seconds: Int32 = 10) throws -> Int32 {
     }
   }
 
+  /// The whole line arrives in one read, so the reader never waits for more of it.
+  @Test func aLineOverTheLimitThrowsEvenWhenItsNewlineArrivesWithIt() throws {
+    func firstLine(limit: Int) throws -> Data? {
+      let pipe = Pipe()
+      try pipe.fileHandleForWriting.write(contentsOf: Data("123456\nab\n".utf8))
+      var reader = UnixSocket.LineReader(fd: pipe.fileHandleForReading.fileDescriptor, maxLineBytes: limit)
+      return try withExtendedLifetime(pipe) { try reader.next() }
+    }
+
+    #expect(throws: UnixSocket.LineTooLong.self) { try firstLine(limit: 5) }
+    #expect(try firstLine(limit: 6) == Data("123456".utf8))
+  }
+
   @Test func peerTokenOfAPipeIsNil() throws {
     var fds: [Int32] = [0, 0]
     try #require(pipe(&fds) == 0)

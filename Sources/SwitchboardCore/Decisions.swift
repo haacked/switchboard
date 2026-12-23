@@ -260,10 +260,13 @@ public struct DecisionAsk: Codable, Equatable, Sendable {
   public struct SavedVerdict: Codable, Equatable, Sendable {
     var state: AttentionState
     var reason: String
+    /// The state that the Inbox shows while the ask holds the item, when it is not `state`.
+    var shown: AttentionState?
 
-    public init(state: AttentionState, reason: String) {
+    public init(state: AttentionState, reason: String, shown: AttentionState? = nil) {
       self.state = state
       self.reason = reason
+      self.shown = shown
     }
   }
 

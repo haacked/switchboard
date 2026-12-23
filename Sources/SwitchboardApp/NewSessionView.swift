@@ -175,16 +175,19 @@ struct NewSessionView: View {
       groups.first { $0.id == group }?.account
     }
 
-    /// Why Start can't send plan mode, or nil when it can. sbd runs the session under the group's account, else
-    /// the chosen one, else the parent's, else the active one, which is a Claude account. No flag starts Codex in
-    /// plan mode, so sbd refuses plan mode on a Codex account.
-    func planModeRefusal(accounts: [AccountInfo], groups: [GroupSummary], parent: SessionSummary?) -> String? {
+    /// Why Start can't send manual or plan mode, or nil when it can. sbd runs the session under the group's account,
+    /// else the chosen one, else the parent's, else the active one, which is a Claude account. sbd can't confirm that
+    /// Codex asks before it acts, and no flag starts Codex in plan mode, so it refuses both modes on a Codex account.
+    func codexModeRefusal(accounts: [AccountInfo], groups: [GroupSummary], parent: SessionSummary?) -> String? {
       let chosen = account.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard planMode, host == nil,
+      guard manualMode || planMode, host == nil,
         let folder = groupAccount(groups) ?? (chosen.isEmpty ? nil : chosen) ?? parent?.account,
         AccountInfo.agent(ofFolder: folder, in: accounts) == .codex
       else { return nil }
-      return "Codex has no plan mode, so a session on \(Account.name(ofFolder: folder)) can't start in it."
+      let name = Account.name(ofFolder: folder)
+      return manualMode
+        ? "\(name) is a Codex account, and Switchboard can't confirm that Codex asks before it acts. Pick a Claude account, or a project that runs under one."
+        : "Codex has no plan mode, so a session on \(name) can't start in it."
     }
 
     /// What Start sends, or nil before a repository is chosen or while `hostRefusal` refuses. The branch goes with a
@@ -263,7 +266,7 @@ struct NewSessionView: View {
   var body: some View {
     let parentSession = form.parent.flatMap(model.summary)
     let hosts = Form.usable(model.hosts)
-    let planModeRefusal = form.planModeRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
+    let codexModeRefusal = form.codexModeRefusal(accounts: model.accounts, groups: model.groups, parent: parentSession)
     VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text("New Session").font(.title2.bold())
@@ -317,8 +320,8 @@ struct NewSessionView: View {
         Toggle("Start in plan mode", isOn: $form.planMode)
           .help("Claude writes a plan and waits for your approval before it edits a file")
           .clickAnchor("new-session-plan-mode")
-        if let planModeRefusal {
-          Text(planModeRefusal).secondaryCaption()
+        if let codexModeRefusal {
+          Text(codexModeRefusal).secondaryCaption()
         }
         if let hostRefusal = form.hostRefusal(hosts, accounts: model.accounts, groups: model.groups) {
           Text(hostRefusal).secondaryCaption()
@@ -357,7 +360,7 @@ struct NewSessionView: View {
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(request == nil || planModeRefusal != nil || form.starting)
+        .disabled(request == nil || codexModeRefusal != nil || form.starting)
         .clickAnchor("new-session-start")
       }
     }
@@ -396,6 +399,10 @@ struct NewSessionView: View {
     return "Same as \(parent.name) (\(Account.name(ofFolder: account)))"
   }
 }
+
+/// Asks for the folder of a session whose report or item names no repository, or returns nil when the user cancels.
+@MainActor
+func chooseCheckout() -> String? { chooseFolder(message: "Choose the folder to start the session in") }
 
 /// Asks for a folder, or returns nil when the user cancels.
 @MainActor
