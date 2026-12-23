@@ -16,7 +16,7 @@ private func withNamingService(config extra: [String: JSON] = [:], _ body: (Serv
 }
 
 private let namingReply = HeadlessReply(
-  output: "{}", usage: HeadlessUsage(input: 100, output: 20, cacheRead: 300, cacheWrite: 40), model: "claude-haiku-5-5")
+  output: "{}", usage: TokenCounts(input: 100, output: 20, cacheRead: 300, cacheWrite: 40), model: "claude-haiku-5-5")
 
 extension Service {
   /// Adds a live session named `name` whose naming call is pending, as `create` leaves it.

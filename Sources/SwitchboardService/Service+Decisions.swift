@@ -155,7 +155,7 @@ extension Service {
   /// the list would otherwise come from. `decision_asked` saves the verdict and the item from before the
   /// send, so the clarifying turn changes neither.
   private func askDecision(_ args: JSON) -> Response {
-    sendDecisions(by: .sbd) {
+    sendDecisions(by: .sbd, extra: [MessageAuthor.userWroteKey: true]) {
       let id = try lookup(args)
       return (id, try askable(id, args).message)
     } body: { id, _, send in
@@ -240,9 +240,9 @@ extension Service {
   /// it gets to send the message as `deliver` does, and records what goes with the send, before or after it. No other
   /// request comes between those events, and the log keeps all of them or none. A stopped claude starts without
   /// the message as its prompt, so nothing reaches claude before the transaction commits. The response is what
-  /// `body` returns.
+  /// `body` returns. `extra` adds fields to the `sent` event.
   private func sendDecisions(
-    by: MessageAuthor, _ check: () throws -> (id: String, message: String),
+    by: MessageAuthor, extra: [String: JSON] = [:], _ check: () throws -> (id: String, message: String),
     body: (_ id: String, _ message: String, _ send: () throws -> Delivery) throws -> JSON
   ) -> Response {
     let id: String
@@ -264,7 +264,7 @@ extension Service {
           do {
             let result = try store.transaction {
               try body(id, message) {
-                try deliver(id, message, by: by, launchesWithPrompt: false, trigger: .decision).delivery
+                try deliver(id, message, by: by, launchesWithPrompt: false, trigger: .decision, extra: extra).delivery
               }
             }
             sendingAboutDecisions.remove(id)
