@@ -136,10 +136,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift --version
       - run: brew install tmux
-      # RemoteShellProtocolBootScriptTests needs a newer bash than Apple's 3.2.
-      # It stays out of PATH, so the bin/ scripts still run on Apple's bash.
-      - if: matrix.part == env.SB_CI_PARTS
-        run: brew install bash && brew unlink bash
       - run: tmux -V
       - run: sysctl -n hw.ncpu hw.memsize && uptime
       # Runs bin/test's build command. bin/test then finds the build up to date.
