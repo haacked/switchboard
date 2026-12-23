@@ -212,6 +212,13 @@ private let checks = TriageOption(label: "Fix the checks", action: .send)
     #expect(AcknowledgeButton.detail(undo: false).hasPrefix("Sends nothing."))
   }
 
+  @Test func aRuleThatHidesAQuestionSaysThatTheQuestionComesNext() {
+    let text = AcknowledgeButton.detail(undo: false, askBehind: true)
+
+    #expect(text.hasPrefix("Sends nothing."))
+    #expect(text.contains("question takes the item's place"))
+  }
+
   @Test func undoSaysThatItPutsTheItemBack() {
     #expect(AcknowledgeButton.detail(undo: true).contains("back in the Inbox"))
   }

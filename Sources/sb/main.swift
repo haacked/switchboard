@@ -439,8 +439,10 @@ let usage = """
                                   or @copilot with gh. --dismiss acknowledges the card, as ack
                                   does. sbd takes it only from the Switchboard app
     ack <session> [--undo]        acknowledge the session's Inbox item: it moves to Waiting until its
-                                  reason or its PR's head commit changes or a new turn starts. Nothing
-                                  else about the session changes. --undo puts it back in the Inbox.
+                                  reason or its PR's head commit changes or a new turn starts. A
+                                  question behind a PR problem or another rule takes the item's
+                                  place, and a second ack covers it. Nothing else about the session
+                                  changes. --undo puts it back in the Inbox.
                                   On a background follow-through question it closes the question
                                   instead, and --undo refuses. Refuses the session that runs it
     snooze <session> [--until WHEN | --for DURATION]
@@ -772,7 +774,10 @@ let usage = """
                                   each message you send, in a local log that sbd
                                   keeps \(ActivityLog.retentionMs / Attention.dayMs) days. Off by default
     activity report [--since 3d]  summarize the activity log
-    activity clear                delete the activity log
+    activity metrics [--weeks 8]  show weekly metrics, such as the share of Inbox
+                                  items you resolved without opening the session
+    activity clear                delete the activity log, its daily counts, and
+                                  the Inbox items
     profile                       print what you told Switchboard about yourself,
                                   which every session's prompt ends with
     stats [--refresh]             sessions started, PRs merged, and PRs reviewed
@@ -827,7 +832,8 @@ let usage = """
   operator.mergeRepos in config.json. review, bot-review, and queue take --since WHEN, a past time
   after which a review or a change in Trunk's queue counts, instead of the
   time the wait was set. A wait still open past its recheck time
-  (recheckSeconds in config.json) moves the session to Needs you.
+  (recheckSeconds in config.json) moves the session to Needs you, once no
+  background job or subagent of the session runs.
   """
 
 struct Args {
@@ -847,7 +853,7 @@ struct Args {
   init(_ argv: ArraySlice<String>, literalAfter: Int = .max) {
     let valued = Set([
       "--branch", "--base", "--name", "--prompt", "--model", "--account", "--until", "--timeout", "--session",
-      "--since", "--host", "--every",
+      "--since", "--weeks", "--host", "--every",
       "--id", "--resolve", "--rm", "--card",
       "--title", "--repo", "--on", "--after", "--link", "--parent", "--path", "--file",
       "--to", "--note", "--accept", "--decline", "--undecline", "--existing", "--send", "--pending",

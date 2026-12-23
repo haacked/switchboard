@@ -11,8 +11,6 @@ private func lowercased(_ headers: [String: String]) -> [String: String] {
   Dictionary(headers.map { ($0.key.lowercased(), $0.value) }) { first, _ in first }
 }
 
-private func data(_ text: String) -> Data { Data(text.utf8) }
-
 private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
   do {
     try body()
@@ -47,48 +45,28 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
     "inbox-report-actions-list", "inbox-report-actions-run-x",
   ])
   func theHeadersOfAReadToolSayReadOnly(_ tool: String) {
-    for session in [nil, "s1"] as [String?] {
-      let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: tool, session: session))
+    let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: tool))
 
-      #expect(headers["x-posthog-read-only"] == "true", "\(tool), session \(session ?? "none")")
-    }
+    #expect(headers["x-posthog-read-only"] == "true", "\(tool)")
   }
 
   @Test func theHeadersOfTheRunToolLeaveOutTheReadOnlyHeader() {
-    for session in [nil, "s1"] as [String?] {
-      let headers = lowercased(
-        PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-report-actions-run", session: session))
+    let headers = lowercased(
+      PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-report-actions-run"))
 
-      #expect(headers["x-posthog-read-only"] == nil, "session \(session ?? "none")")
-    }
+    #expect(headers["x-posthog-read-only"] == nil)
   }
 }
 
 // MARK: - Headers
 
 @Suite struct PostHogMCPHeaderTests {
-  @Test func everyRequestCarriesTheKeyTheProjectTheModeAndTheContentTypes() {
-    let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-reports-list", session: nil))
+  @Test func everyRequestCarriesTheKeyTheProjectAndTheMode() {
+    let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 31, tool: "inbox-reports-list"))
 
     #expect(headers["authorization"] == "Bearer phx_k")
-    #expect(headers["x-posthog-project-id"] == "2")
-    #expect(headers["x-posthog-mcp-mode"] == "cli")
-    #expect(headers["accept"] == "application/json, text/event-stream")
-    #expect(headers["content-type"] == "application/json")
-  }
-
-  @Test func theFirstRequestHasNoSessionHeader() {
-    let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-reports-list", session: nil))
-
-    #expect(headers["mcp-session-id"] == nil)
-  }
-
-  @Test func aLaterRequestCarriesTheSession() {
-    let headers = lowercased(
-      PostHogMCP.headers(key: "phx_k", projectId: 31, tool: "inbox-report-actions-run", session: "sess-9"))
-
-    #expect(headers["mcp-session-id"] == "sess-9")
     #expect(headers["x-posthog-project-id"] == "31")
+    #expect(headers["x-posthog-mcp-mode"] == "cli")
   }
 }
 
@@ -128,75 +106,22 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
 
 // MARK: - Replies
 
+/// The errors that a failed answer of PostHog's MCP endpoint becomes.
 @Suite struct PostHogMCPReplyTests {
-  static let toolResult = #"{"content":[{"type":"text","text":"{\"results\":[]}"}]}"#
-
-  @Test(arguments: ["application/json", "application/json; charset=utf-8"])
-  func aJSONBodyGivesItsResult(_ contentType: String) throws {
-    let body = #"{"jsonrpc":"2.0","id":3,"result":\#(Self.toolResult)}"#
-
-    let result = try PostHogMCP.reply(body: data(body), contentType: contentType, id: 3)
-
-    #expect(result == JSON.parse(Self.toolResult))
-  }
-
-  @Test func anSSEBodyGivesTheResultOfTheEventWithTheRequestsId() throws {
-    let body = """
-      : keep-alive
-
-      event: message
-      data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}
-
-      event: message
-      data: {"jsonrpc":"2.0","id":3,"result":\(Self.toolResult)}
-
-
-      """
-
-    let result = try PostHogMCP.reply(body: data(body), contentType: "text/event-stream", id: 3)
-
-    #expect(result == JSON.parse(Self.toolResult))
-  }
-
-  @Test func anSSEEventWithAnotherIdIsSkipped() throws {
-    let body = """
-      event: message
-      data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"wrong"}]}}
-
-      event: message
-      data: {"jsonrpc":"2.0","id":3,"result":\(Self.toolResult)}
-
-
-      """
-
-    let result = try PostHogMCP.reply(body: data(body), contentType: "text/event-stream; charset=utf-8", id: 3)
-
-    #expect(result == JSON.parse(Self.toolResult))
-  }
-
-  @Test func anSSEBodyWithCRLFLineEndsParses() throws {
-    let body =
-      ": ping\r\n\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n"
-      + "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":\(Self.toolResult)}\r\n\r\n"
-
-    let result = try PostHogMCP.reply(body: data(body), contentType: "text/event-stream", id: 3)
-
-    #expect(result == JSON.parse(Self.toolResult))
-  }
-
-  @Test func anSSEBodyWithoutTheRequestsIdIsAnError() {
-    let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n"
-
-    #expect(throws: (any Error).self) {
-      try PostHogMCP.reply(body: data(body), contentType: "text/event-stream", id: 3)
+  /// Reads the body as `MCPConnection` does and maps the error as `PostHogClient` does.
+  static func reply(_ body: String) throws {
+    do {
+      let result = try MCPClient.reply(body: body, contentType: "application/json", id: 3, method: "tools/call")
+      _ = try MCPClient.checked(result, tool: "exec")
+    } catch let error as MCPError {
+      throw PostHogMCP.error(error)
     }
   }
 
   @Test func aJSONRPCErrorIsAnErrorWithTheServersText() throws {
     let body = #"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error: upstream timed out"}}"#
 
-    let error = try #require(
-      selfDrivingError { _ = try PostHogMCP.reply(body: data(body), contentType: "application/json", id: 3) })
+    let error = try #require(selfDrivingError { try Self.reply(body) })
 
     #expect(error.code == .other)
     #expect(error.message.contains("upstream timed out"))
@@ -205,8 +130,7 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
   @Test func aJSONRPCErrorWithTheScopeTextIsAScopeError() throws {
     let body: JSON = ["jsonrpc": "2.0", "id": 3, "error": ["code": -32600, "message": .string(missingScopeText)]]
 
-    let error = try #require(
-      selfDrivingError { _ = try PostHogMCP.reply(body: data(body.text), contentType: "application/json", id: 3) })
+    let error = try #require(selfDrivingError { try Self.reply(body.text) })
 
     #expect(error.code == .scope)
     #expect(error.scopes == ["inbox:write", "task:write"])
@@ -216,8 +140,7 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
     let body =
       #"{"jsonrpc":"2.0","id":3,"result":{"isError":true,"content":[{"type":"text","text":"409 report_action_run_active: a run already works on the pull request"}]}}"#
 
-    let error = try #require(
-      selfDrivingError { _ = try PostHogMCP.reply(body: data(body), contentType: "application/json", id: 3) })
+    let error = try #require(selfDrivingError { try Self.reply(body) })
 
     #expect(error.code == .other)
     #expect(error.message.contains("report_action_run_active"))
@@ -227,18 +150,33 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
     let result: JSON = ["isError": true, "content": [["type": "text", "text": .string(missingScopeText)]]]
     let body: JSON = ["jsonrpc": "2.0", "id": 3, "result": result]
 
-    let error = try #require(
-      selfDrivingError { _ = try PostHogMCP.reply(body: data(body.text), contentType: "application/json", id: 3) })
+    let error = try #require(selfDrivingError { try Self.reply(body.text) })
 
     #expect(error.code == .scope)
     #expect(error.scopes == ["inbox:write", "task:write"])
   }
 
-  @Test(arguments: ["", "not json", "<html>Bad gateway</html>"])
-  func aBodyThatIsNotJSONIsAnError(_ body: String) {
-    #expect(throws: (any Error).self) {
-      try PostHogMCP.reply(body: data(body), contentType: "application/json", id: 3)
-    }
+  @Test(arguments: ["", "not json", "<html>Bad gateway</html>", "5"])
+  func aBodyThatIsNotJSONRPCSaysSo(_ body: String) throws {
+    let error = try #require(selfDrivingError { try Self.reply(body) })
+
+    #expect(error == SelfDrivingError(code: .other, message: "PostHog's answer is not JSON-RPC: \(body)"))
+  }
+
+  /// `PostHogClientTests` covers the errors that carry PostHog's own text.
+  @Test(arguments: [
+    (MCPError.timedOut(30), "PostHog did not answer within 30 s"),
+    (.transport("offline"), "the request to PostHog failed: offline"),
+    (.noResult, "PostHog's answer has no result"),
+    (
+      .notJSON(tool: "inbox-reports-list", text: "a\nb"),
+      "PostHog's inbox-reports-list answered text that isn't JSON: a b"
+    ),
+    (.redirected(to: "https://b:443"), "PostHog redirected the request to another server, https://b:443"),
+    (.tooLarge(limit: 2_000_000), "PostHog's answer is over 2 MB"),
+  ])
+  func anotherFailureIsOther(_ error: MCPError, _ message: String) {
+    #expect(PostHogMCP.error(error) == SelfDrivingError(code: .other, message: message))
   }
 }
 
@@ -314,27 +252,27 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
   static let key = "phx_FAKEKEY_9f3c2e"
 
   @Test func theKeyInsideAMessageIsReplaced() {
-    #expect(PostHogMCP.redact("bad header Bearer \(Self.key) sent", key: Self.key) == "bad header Bearer [key] sent")
+    #expect("bad header Bearer \(Self.key) sent".redacting(Self.key) == "bad header Bearer [key] sent")
   }
 
   @Test func everyCopyOfTheKeyIsReplaced() {
-    #expect(PostHogMCP.redact("\(Self.key) and \(Self.key)", key: Self.key) == "[key] and [key]")
+    #expect("\(Self.key) and \(Self.key)".redacting(Self.key) == "[key] and [key]")
   }
 
   @Test func theKeyAtEitherEndIsReplaced() {
-    #expect(PostHogMCP.redact("\(Self.key) middle \(Self.key)", key: Self.key) == "[key] middle [key]")
+    #expect("\(Self.key) middle \(Self.key)".redacting(Self.key) == "[key] middle [key]")
   }
 
   @Test func theKeyRunTogetherWithItselfIsReplaced() {
-    #expect(!PostHogMCP.redact("\(Self.key)\(Self.key)", key: Self.key).contains(Self.key))
+    #expect(!"\(Self.key)\(Self.key)".redacting(Self.key).contains(Self.key))
   }
 
   @Test func aMessageWithoutTheKeyIsUnchanged() {
-    #expect(PostHogMCP.redact("nothing secret here", key: Self.key) == "nothing secret here")
+    #expect("nothing secret here".redacting(Self.key) == "nothing secret here")
   }
 
   @Test func anEmptyKeyChangesNothing() {
-    #expect(PostHogMCP.redact("nothing secret here", key: "") == "nothing secret here")
+    #expect("nothing secret here".redacting("") == "nothing secret here")
   }
 }
 
@@ -366,21 +304,17 @@ private func selfDrivingError(_ body: () throws -> Void) -> SelfDrivingError? {
   }
 
   @Test func theHeadersOfTheClaimToolLeaveOutTheReadOnlyHeader() {
-    for session in [nil, "s1"] as [String?] {
-      let headers = lowercased(
-        PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-reports-claim", session: session))
+    let headers = lowercased(
+      PostHogMCP.headers(key: "phx_k", projectId: 2, tool: "inbox-reports-claim"))
 
-      #expect(headers["x-posthog-read-only"] == nil, "session \(session ?? "none")")
-    }
+    #expect(headers["x-posthog-read-only"] == nil)
   }
 
   /// sbd never sends a task id, which PostHog would read as a task's claim.
   @Test(arguments: ["inbox-reports-claim", "inbox-report-actions-run", "inbox-reports-retrieve"])
   func noRequestCarriesATaskId(_ tool: String) {
-    for session in [nil, "s1"] as [String?] {
-      let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: tool, session: session))
+    let headers = lowercased(PostHogMCP.headers(key: "phx_k", projectId: 2, tool: tool))
 
-      #expect(headers["x-posthog-task-id"] == nil, "\(tool), session \(session ?? "none")")
-    }
+    #expect(headers["x-posthog-task-id"] == nil, "\(tool)")
   }
 }

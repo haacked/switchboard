@@ -239,6 +239,83 @@ private func mouseEvent(_ type: NSEvent.EventType) -> NSEvent? {
     #expect(events(model, "nav").map(\.session) == ["b"])
   }
 
+  @Test func aClickWhileAPlaceSettlesChangesOnlyHowTheUserCame() throws {
+    let model = activityModel()
+    model.selection = "a"
+    try settlePending(model)
+    model.show(.inbox)
+    model.activity.pendingNav?.t -= 500
+    let entry = try #require(model.activity.pendingNav)
+
+    model.withNavVia("key") { model.inboxFocus = "b" }
+
+    let click = try #require(model.activity.pendingNav)
+    #expect(click.token == entry.token)
+    #expect(click.t == entry.t)
+    model.settleNavigation(entry.token)
+    #expect(events(model, "nav").last?.t == entry.t)
+    #expect(events(model, "nav").last?.data == ["from": "session", "to": "inbox", "via": "key"])
+    #expect(events(model, "nav").count == 2)
+  }
+
+  struct Stay: Sendable, CustomTestStringConvertible {
+    var testDescription: String
+    /// When the user clicks an item in the Inbox, and when the user leaves for the Board, in milliseconds after the
+    /// user entered the Inbox.
+    var click: Int64?
+    var leave: Int64
+    /// Whether the timer of the entry runs before the user leaves. It can run late.
+    var timerRuns = false
+    var places: [JSON]
+  }
+
+  nonisolated static let stays: [Stay] = [
+    Stay(
+      testDescription: "a click at 0.8 s, and the user leaves at 1.2 s", click: 800, leave: 1200, timerRuns: true,
+      places: ["session", "inbox", "board"]),
+    Stay(
+      testDescription: "a click at 0.9 s, and the user leaves at 1.5 s", click: 900, leave: 1500, timerRuns: true,
+      places: ["session", "inbox", "board"]),
+    Stay(
+      testDescription: "a click at 0.9 s, and the user leaves at 1.5 s before the timer runs", click: 900,
+      leave: 1500, places: ["session", "inbox", "board"]),
+    Stay(
+      testDescription: "the user leaves at 1.5 s", leave: 1500, timerRuns: true,
+      places: ["session", "inbox", "board"]),
+    Stay(
+      testDescription: "the user leaves at 1 s before the timer runs", leave: 1000,
+      places: ["session", "inbox", "board"]),
+    Stay(testDescription: "the user leaves at 0.5 s", leave: 500, places: ["session", "board"]),
+    Stay(
+      testDescription: "a click at 0.3 s, and the user leaves at 0.9 s", click: 300, leave: 900,
+      places: ["session", "board"]),
+  ]
+
+  /// The user enters the Inbox from a session. A place counts once the user has been there for a second, and a
+  /// click there does not start the second again.
+  @Test(arguments: stays)
+  func aPlaceCountsOnceTheUserHasBeenThereForASecond(_ row: Stay) throws {
+    let model = activityModel()
+    model.selection = "a"
+    try settlePending(model)
+    model.show(.inbox)
+    let entry = try #require(model.activity.pendingNav)
+    if let click = row.click {
+      model.activity.pendingNav?.t -= click
+      model.inboxFocus = "b"
+    }
+    if row.timerRuns { model.settleNavigation(entry.token) }
+    model.activity.pendingNav?.t -= row.leave - (row.click ?? 0)
+
+    model.show(.board)
+    model.settleNavigation(entry.token)
+    try settlePending(model)
+
+    #expect(events(model, "nav").map { $0.data["to"] } == row.places)
+    let shifted = row.timerRuns ? row.click ?? 0 : row.leave
+    if row.places.count == 3 { #expect(events(model, "nav")[1].t == entry.t - shifted) }
+  }
+
   @Test func theSecondNavRecordsWhereTheUserCameFrom() throws {
     let model = activityModel()
     model.selection = "a"
@@ -639,13 +716,19 @@ private func mouseEvent(_ type: NSEvent.EventType) -> NSEvent? {
   }
 
   /// A session that sbd just made isn't listed yet, so it reads as `session` until the refresh shows it is the
-  /// Manager.
-  @Test func aNewManagerRecordsItsNavOnceListed() throws {
+  /// Manager. The timer of the entry can also run after the user left.
+  @Test(arguments: [false, true])
+  func aNewManagerRecordsItsNavOnceListed(_ timerIsLate: Bool) throws {
     let model = activityModel()
     model.selectUnlisted("smgr23")
     model.apply(.success(model.allSessions + [needsItem("smgr23", manager: true)]), followups: nil)
 
-    try settlePending(model)
+    if timerIsLate {
+      model.activity.pendingNav?.t -= BoardModel.settleMs
+      model.show(.board)
+    } else {
+      try settlePending(model)
+    }
 
     #expect(events(model, "nav").first?.data["to"] == "manager")
     #expect(events(model, "nav").first?.session == "smgr23")
