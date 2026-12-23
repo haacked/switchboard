@@ -219,6 +219,40 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
   }
 }
 
+/// How far the browser sign-in of a source is. It holds no secret and no URL of the sign-in page.
+public struct SignInProgress: Codable, Equatable, Sendable {
+  public var signedIn: Bool
+  /// Whether a sign-in has begun and not ended.
+  public var waiting: Bool
+  /// Why the last sign-in failed or ended.
+  public var error: String?
+
+  public init(signedIn: Bool, waiting: Bool, error: String? = nil) {
+    self.signedIn = signedIn
+    self.waiting = waiting
+    self.error = error
+  }
+}
+
+/// A browser sign-in that began.
+public struct SignInStart: Codable, Equatable, Sendable {
+  public var attempt: String
+  /// The page that the user signs in on. It holds the sign-in's `state`.
+  public var url: String
+  public var timeoutSeconds: Int
+  /// Whether the open command ran without an error.
+  public var opened: Bool
+  public var openError: String?
+
+  public init(attempt: String, url: String, timeoutSeconds: Int, opened: Bool, openError: String? = nil) {
+    self.attempt = attempt
+    self.url = url
+    self.timeoutSeconds = timeoutSeconds
+    self.opened = opened
+    self.openError = openError
+  }
+}
+
 extension SourceDescriptor.State: Codable {
   private enum CodingKeys: String, CodingKey { case kind, message }
   private enum Kind: String, Codable { case ready, needsSignIn, needsSettings, needsApproval, failed }

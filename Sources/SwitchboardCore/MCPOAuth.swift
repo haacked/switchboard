@@ -5,8 +5,10 @@ import Foundation
 public enum MCPOAuth {
   /// A URL that sbd fetches, posts to, or opens: `https`, or `http` on 127.0.0.1 when `allowLoopback` is set.
   public static func url(_ text: String, allowLoopback: Bool, at place: String) throws -> URL {
+    guard text.utf8.count <= OAuth.Limit.url else { throw APIError("\(place) is over \(OAuth.Limit.url) bytes") }
     let parts = text.utf8.allSatisfy { (0x21...0x7E).contains($0) } ? URLComponents(string: text) : nil
-    guard let parts, let url = parts.url, let host = url.host, host.wholeMatch(of: #/[a-z0-9.-]+/#) != nil,
+    guard let parts, let url = parts.url, let host = parts.percentEncodedHost,
+      host.wholeMatch(of: #/[a-z0-9.-]+/#) != nil,
       parts.user == nil, parts.password == nil, parts.fragment == nil
     else {
       throw APIError(
@@ -123,7 +125,7 @@ public enum MCPOAuth {
     if source == .wellKnownRoot { allowed.append(origin(server)) }
     guard allowed.contains(where: { isSame(withPath($0, of: server), withPath(resource, of: server)) }) else {
       throw APIError(
-        "the server's sign-in metadata is for the resource \(OAuthCallback.clean(resource)), not \(server.absoluteString)"
+        "the server's sign-in metadata is for the resource \(OAuthCallback.clean(resource)), not \(OAuthCallback.clean(server.absoluteString))"
       )
     }
     let place = "authorization_servers"
@@ -194,7 +196,9 @@ public enum MCPOAuth {
   public static func serverMetadata(_ json: JSON, issuer: String, allowLoopback: Bool) throws -> ServerMetadata {
     guard let named = json["issuer"]?.string else { throw APIError("the sign-in server's metadata names no issuer") }
     guard isSame(named, issuer) else {
-      throw APIError("the sign-in server's metadata is for the issuer \(OAuthCallback.clean(named)), not \(issuer)")
+      throw APIError(
+        "the sign-in server's metadata is for the issuer \(OAuthCallback.clean(named)), not \(OAuthCallback.clean(issuer))"
+      )
     }
     let challenges = json["code_challenge_methods_supported"]?.array ?? []
     guard challenges.contains("S256") else {
@@ -217,13 +221,15 @@ public enum MCPOAuth {
   }
 
   /// The scope to ask for, or nil to send none. `offline_access` goes with another scope when the authorization server
-  /// has it, because some servers give no refresh token without it.
+  /// has it, because some servers give no refresh token without it. A scope over the limit counts as none, so the
+  /// server then uses its default.
   public static func scope(challenge: String?, resource: ResourceMetadata, server: ServerMetadata) -> String? {
     let tokens = challenge?.split(separator: " ").map(String.init) ?? resource.scopesSupported
     if tokens.isEmpty { return nil }
     let offline = "offline_access"
     let adds = server.scopesSupported.contains(offline) && !tokens.contains(offline)
-    return (tokens + (adds ? [offline] : [])).joined(separator: " ")
+    let scope = (tokens + (adds ? [offline] : [])).joined(separator: " ")
+    return scope.utf8.count <= OAuth.Limit.scope ? scope : nil
   }
 
   // MARK: The client
@@ -265,6 +271,9 @@ public enum MCPOAuth {
     func text(_ key: String) throws -> String? {
       guard let value = json[key], value != .null else { return nil }
       guard let text = value.string else { throw APIError("the registration's answer has a \(key) that isn't text") }
+      guard text.utf8.count <= OAuth.Limit.credential else {
+        throw APIError("the registration's answer has a \(key) over \(OAuth.Limit.credential) bytes")
+      }
       return text.isEmpty ? nil : text
     }
     guard let id = try text("client_id") else { throw APIError("the registration's answer has no client_id") }
@@ -345,13 +354,16 @@ public enum MCPOAuth {
 
   /// The tokens of the token endpoint's answer. No error repeats a value of it.
   public static func tokens(_ json: JSON, nowMs: Int64) throws -> Tokens {
-    guard let token = json["access_token"]?.string, (8...16_384).contains(token.utf8.count),
+    guard let token = json["access_token"]?.string, (8...OAuth.Limit.credential).contains(token.utf8.count),
       token.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
     else { throw APIError("the sign-in server's answer has no usable access_token") }
     guard json["token_type"]?.string?.lowercased() == "bearer" else {
       throw APIError("the sign-in server's answer has a token_type that isn't Bearer")
     }
     let refresh = json["refresh_token"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+    guard (refresh?.utf8.count ?? 0) <= OAuth.Limit.credential else {
+      throw APIError("the sign-in server's answer has a refresh_token over \(OAuth.Limit.credential) bytes")
+    }
     guard let lifetime = OAuth.milliseconds(json["expires_in"]?.double), lifetime > 0,
       case (let expiresAtMs, false) = nowMs.addingReportingOverflow(lifetime)
     else { return Tokens(accessToken: token, refreshToken: refresh, expiresAtMs: nil, renewAtMs: nil) }
@@ -361,9 +373,9 @@ public enum MCPOAuth {
   }
 
   /// Why the sign-in server refused a request: the status and the OAuth `error` and `error_description`, never the rest
-  /// of the body.
-  public static func failure(status: Int, body: Data) -> String {
-    OAuth.failure(of: "the sign-in server", status: status, body: body)
+  /// of the body. It holds none of the secrets.
+  public static func failure(status: Int, body: Data, secrets: [String] = []) -> String {
+    OAuth.failure(of: "the sign-in server", status: status, body: body, secrets: secrets)
   }
 
   // MARK: The stored record

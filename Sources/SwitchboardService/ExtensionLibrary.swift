@@ -232,19 +232,26 @@ enum ExtensionKey {
 
   /// The key, or nil when the Keychain has none for the origin. No error holds the key.
   static func read(id: String, origin: String, security: String) throws -> String? {
-    let (read, timedOut) = Keychain.genericPassword(service: service(id), account: origin, security: security)
+    guard let stored = try stored(id: id, account: origin, security: security, what: "key") else { return nil }
+    // `security -i` takes only some characters, so the item holds the key in base64.
+    let text = stored.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let key = Data(base64Encoded: text).map({ String(decoding: $0, as: UTF8.self) }),
+      (try? check(key)) != nil
+    else { throw APIError("the Keychain item \(service(id)) doesn't hold a key that sbd saved. Set it again") }
+    return key
+  }
+
+  /// The text of the extension's item for the account, or nil when the Keychain has none. An error calls it `what`
+  /// and doesn't hold it.
+  static func stored(id: String, account: String, security: String, what: String) throws -> String? {
+    let (read, timedOut) = Keychain.genericPassword(service: service(id), account: account, security: security)
     if timedOut { throw APIError("\(security) did not answer within 10 s") }
     switch read {
     case .notFound: return nil
     case .cannotRun(let error): throw APIError("can't run \(security): \(error.localizedDescription)")
-    case .failed(let why, _): throw APIError("can't read the key of \(id) from the Keychain: \(oneLine(why, max: 300))")
-    case .found(let stored):
-      // `security -i` takes only some characters, so the item holds the key in base64.
-      let text = stored.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard let key = Data(base64Encoded: text).map({ String(decoding: $0, as: UTF8.self) }),
-        (try? check(key)) != nil
-      else { throw APIError("the Keychain item \(service(id)) doesn't hold a key that sbd saved. Set it again") }
-      return key
+    case .failed(let why, _):
+      throw APIError("can't read the \(what) of \(id) from the Keychain: \(oneLine(why, max: 300))")
+    case .found(let text): return text
     }
   }
 

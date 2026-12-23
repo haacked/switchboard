@@ -450,6 +450,13 @@ extension MCPOAuthTests {
       expectRefused(naming: ["issuer"]) { _ = try metadata(serverJSON.with("issuer", named.value)) }
     }
 
+    @Test func aLongExpectedIssuerIsCutInTheError() {
+      let issuer = "https://auth.example.com/" + String(repeating: "a", count: 2_000)
+      let error = #expect(throws: APIError.self) { try metadata(.object(serverJSON), issuer: issuer) }
+
+      #expect((error?.description.count ?? 0) < 600)
+    }
+
     /// Only `resource` treats an empty path and a slash as equal.
     @Test(arguments: [
       ("https://auth.example.com", "https://auth.example.com/"),
@@ -571,6 +578,17 @@ extension MCPOAuthTests {
     func anHTTPSURLIsAccepted(_ kind: OAuthURLKind, _ url: String) throws {
       #expect(try kind.read(url, allowLoopback: false) == url)
     }
+
+    @Test(arguments: OAuthURLKind.allCases) func aURLOverTheLimitIsRefusedWithAShortError(_ kind: OAuthURLKind) throws {
+      let start = "https://auth.example.com/"
+      let longest = start + String(repeating: "x", count: (kind == .server ? 2_000 : 2_048) - start.count)
+      #expect(try kind.read(longest, allowLoopback: false) == longest)
+
+      let error = #expect(throws: APIError.self) { _ = try kind.read(longest + "x", allowLoopback: false) }
+
+      #expect(error?.description.contains(kind.place) == true || kind == .server)
+      #expect((error?.description.count ?? 0) < 500)
+    }
   }
 }
 
@@ -612,6 +630,15 @@ extension MCPOAuthTests {
     /// The authorization server's other scopes can grant more than the MCP server asks for.
     @Test func noOtherScopeOfTheAuthorizationServerIsAdded() throws {
       #expect(try scope(challenge: "read", resource: ["write"], server: ["admin"]) == "read")
+    }
+
+    @Test func aScopeOverTheLimitIsLeftOut() throws {
+      let longest = String(repeating: "s", count: 4_096)
+      #expect(try scope(challenge: longest, resource: nil, server: nil) == longest)
+
+      #expect(try scope(challenge: longest + "s", resource: ["read"], server: nil) == nil)
+      let many = (0..<2_000).map { JSON.string("scope-\($0)") }
+      #expect(try scope(challenge: nil, resource: .array(many), server: nil) == nil)
     }
   }
 }
@@ -688,6 +715,19 @@ extension MCPOAuthTests {
       ] as [Named<JSON>])
     func anAnswerThatGivesNoUsableClientIsRefused(_ answer: Named<JSON>) {
       #expect(throws: APIError.self) { try MCPOAuth.client(registered: answer.value) }
+    }
+
+    @Test(arguments: ["client_id", "client_secret"])
+    func aClientOverTheLimitIsRefusedWithoutItsText(_ key: String) throws {
+      let answer: [String: JSON] = ["client_id": "c-1", "client_secret": "s-1"]
+      _ = try MCPOAuth.client(registered: answer.with(key, .string(String(repeating: "c", count: 16_384))))
+
+      let error = #expect(throws: APIError.self) {
+        try MCPOAuth.client(registered: answer.with(key, .string(String(repeating: "c", count: 16_385))))
+      }
+
+      let text = error?.description ?? ""
+      #expect(text.contains(key) && !text.contains("cccc"), "\(text.prefix(200))")
     }
   }
 }
@@ -885,6 +925,18 @@ extension MCPOAuthTests {
       #expect(try tokens(Self.good.with("refresh_token", refresh)).refreshToken == nil)
     }
 
+    @Test func aRefreshTokenOverTheLimitIsRefusedWithoutItsText() throws {
+      let longest = String(repeating: "r", count: 16_384)
+      #expect(try tokens(Self.good.with("refresh_token", .string(longest))).refreshToken == longest)
+
+      let error = #expect(throws: APIError.self) {
+        try tokens(Self.good.with("refresh_token", .string(longest + "r")))
+      }
+
+      let text = error?.description ?? ""
+      #expect(text.contains("refresh_token") && !text.contains("rrrr"), "\(text.prefix(200))")
+    }
+
     @Test(arguments: [.null, [], "sbtest-access", [:]] as [JSON])
     func anAnswerThatIsNoTokenAnswerIsRefused(
       _ json: JSON
@@ -923,6 +975,94 @@ extension MCPOAuthTests {
 
       #expect(!text.contains("\u{1B}") && !text.contains("\n"))
       #expect(text.count < 1_000)
+    }
+
+    private static let secret = #"Ab+c/d=e~f"g\h é"#
+    static let echoes = [
+      Named("as it is", secret),
+      Named("percent-encoded", "Ab%2Bc%2Fd%3De~f%22g%5Ch%20%C3%A9"),
+      Named("in lowercase hex", "Ab%2bc%2fd%3de%7ef%22g%5ch%20%c3%a9"),
+      Named("partly percent-encoded", "Ab+c/d%3De~f%22g%5Ch+%C3%A9"),
+      Named("percent-encoded twice", "Ab%252Bc%252Fd%253De~f%2522g%255Ch%2520%25C3%25A9"),
+      Named("as JSON", #"Ab+c\/d=e~f\"g\\h é"#),
+      Named("as JSON in ASCII", #"Ab\u002bc\/d\u003De~f\u0022g\\h \u00e9"#),
+      Named("split by a terminal code", "Ab+c\u{1B}[0m" + #"/d=e~f"g\h é"#),
+    ]
+
+    /// The padding puts the cut at 200 characters inside the echo.
+    @Test(arguments: echoes, [0, 192]) func itHoldsNoFormOfASecret(_ echo: Named<String>, _ padding: Int) {
+      let detail = String(repeating: "z", count: padding) + echo.value + "."
+      let json: JSON = ["error": .string(echo.value), "error_description": .string(detail)]
+
+      let text = MCPOAuth.failure(status: 400, body: Data(json.text.utf8), secrets: ["", Self.secret])
+
+      #expect(text.hasPrefix("the sign-in server answered 400: [key] ("), "\(text)")
+      #expect(!text.contains("Ab"), "\(text)")
+    }
+
+    @Test func aSecretInsideAnotherLeavesNoRestOfIt() {
+      #expect(OAuth.redacting("sbtest-secret-long sbtest", ["sbtest", "sbtest-secret-long"]) == "[key] [key]")
+    }
+
+    @Test func aLongTokenIsRedactedInEveryForm() {
+      let token = String(repeating: "aB3+", count: 150)
+      let percent = token.utf8.map { String(format: "%%%02x", $0) }.joined()
+      let escaped = token.utf8.map { String(format: #"\u%04x"#, $0) }.joined()
+      for form in [token, percent, escaped] { #expect(OAuth.redacting("no \(form).", [token]) == "no [key].") }
+    }
+
+    /// A search that tries every split of these texts takes minutes.
+    static let slow: [Named<[String]>] = [
+      Named("a token over the limit", [String(repeating: "a", count: 16_384), String(repeating: "a", count: 16_384)]),
+      Named("backslashes", [String(repeating: #"\"#, count: 131_000), "sbtest-secret"]),
+      Named("backslashes at the limit", [String(repeating: #"\"#, count: 4_096), "sbtest-secret"]),
+      Named(
+        "backslashes in the secret", [String(repeating: #"\"#, count: 64), String(repeating: #"\"#, count: 30) + "x"]),
+      Named("nearly the secret", [String(repeating: "a", count: 4_096), String(repeating: "a", count: 2_000) + "b"]),
+      Named(
+        "percent signs",
+        ["%" + String(repeating: "25", count: 2_000), "%" + String(repeating: "25", count: 1_000) + "x"]),
+      Named("a secret far over the text", ["no", String(repeating: "a", count: 250_000)]),
+      Named("a backslash and a letter", [String(repeating: #"\"#, count: 4_096), #"\a"#]),
+      Named("spread backslashes", [String(repeating: #"\"#, count: 4_096), String(repeating: #"\a"#, count: 20)]),
+      Named("backslashes and another letter", [String(repeating: #"\"#, count: 4_095) + "b", #"\a\a"#]),
+      Named("as long as the text", [String(repeating: "a", count: 4_096), String(repeating: "a", count: 4_095) + "b"]),
+    ]
+
+    @Test(.timeLimit(.minutes(1)), arguments: slow) func aHostileTextEndsSoon(_ input: Named<[String]>) {
+      let (text, secret) = (input.value[0], input.value[1])
+      let start = ContinuousClock.now
+
+      #expect(!OAuth.redacting(text, [secret]).contains(secret))
+
+      #expect(ContinuousClock.now - start < .seconds(20))
+    }
+
+    /// The Kelvin sign has three bytes and matches a k.
+    @Test(arguments: [("sbtest-secret", "sbtest-secret"), ("sbtest-token", "sbtest-to\u{212A}en")])
+    func aSecretAsLongAsTheTextIsRedacted(_ text: String, _ secret: String) {
+      #expect(OAuth.redacting(text, [secret]) == "[key]")
+    }
+
+    /// One character can hold any number of combining marks.
+    @Test func combiningMarksMakeNoLongError() {
+      let long = "e" + String(repeating: "\u{301}", count: 100_000)
+      let json: JSON = ["error": .string(long), "error_description": .string(long)]
+
+      let text = MCPOAuth.failure(status: 400, body: Data(json.text.utf8))
+
+      #expect(text.unicodeScalars.count < 3_000)
+    }
+
+    @Test func aCallbacksErrorNamesTheSignInServerAndHoldsNoSecret() {
+      let result = OAuthCallback.parse(
+        target: "/callback?state=s1&code=sbtest-code&error=sbtest-code&error_description=no%20sbtest-secret",
+        expectedState: "s1", server: "the sign-in server", secrets: ["sbtest-secret"])
+
+      #expect(result == .idpError("the sign-in server refused the login: [key]: no [key]"))
+      #expect(
+        OAuthCallback.parse(target: "/callback?state=s1", expectedState: "s1", server: "the sign-in server")
+          == .idpError("the sign-in server's answer has no code"))
     }
   }
 }

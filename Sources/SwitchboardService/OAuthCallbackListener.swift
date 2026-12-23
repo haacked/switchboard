@@ -11,6 +11,10 @@ final class OAuthCallbackListener: @unchecked Sendable {
     /// Whether a callback with a wrong state ends the login. Otherwise the listener refuses it and goes on waiting.
     var endsOnWrongState: Bool
     var issuer: OAuthCallback.IssuerRule?
+    /// What an error calls the sign-in server.
+    var server = "the IdP"
+    /// What no error may repeat. The listener asks for it at each callback.
+    var secrets: @Sendable () -> [String] = { [] }
     /// The page after a login that got its code.
     var donePage: String
     /// The page after a login that failed.
@@ -117,7 +121,8 @@ final class OAuthCallbackListener: @unchecked Sendable {
     guard parts.count >= 2 else { return reply(client, 400, "Switchboard couldn't read that request.") }
     guard parts[0] == "GET" else { return reply(client, 405, "Switchboard's login takes only GET.") }
     switch OAuthCallback.parse(
-      target: String(parts[1]), expectedState: expectedState, path: rules.path, issuer: rules.issuer)
+      target: String(parts[1]), expectedState: expectedState, path: rules.path, issuer: rules.issuer,
+      server: rules.server, secrets: rules.secrets())
     {
     case .notCallback:
       reply(client, 404, "Not found.")
