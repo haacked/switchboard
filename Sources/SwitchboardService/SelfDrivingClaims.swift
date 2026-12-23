@@ -70,6 +70,14 @@ final class SelfDrivingClaims: @unchecked Sendable {
     queue.sync {}
   }
 
+  /// `selfdriving-wait`: waits for `queue` when sbd still has a claim of one of `sessions`. A session's deletion puts
+  /// its release on `queue` before any client can see the session gone, so the wait covers that release. It doesn't
+  /// wait for the retry of a release that failed. It runs off the state queue.
+  func waitForReleases(of sessions: [String]) throws {
+    let claims = try service.queue.sync { try service.store.selfDrivingClaims() }
+    if claims.contains(where: { $0.session.map(sessions.contains) == true }) { waitForQueue() }
+  }
+
   // MARK: Start
 
   /// `selfdriving-start`: claims the report and starts a session on it in manual mode. It answers `heldBy` when
@@ -127,6 +135,11 @@ final class SelfDrivingClaims: @unchecked Sendable {
     }
     let branch = SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix)
     let repo = try service.worktreeCheckout(of: detail.report.validRepoSlug, path: path, branch: branch)
+    let request = NewSession(
+      path: repo, branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
+      prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
+    // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
+    _ = try service.queue.sync { try service.codexFolderForNew(request) }
     var record = SelfDrivingClaim(
       reportId: id, projectId: s.projectId, url: s.url, state: .claiming, createdMs: nowMs())
     try service.queue.sync {
@@ -176,11 +189,7 @@ final class SelfDrivingClaims: @unchecked Sendable {
     let ref = SelfDrivingReportRef(reportId: id, url: detail.report.posthogURL)
     let session: SessionSummary
     do {
-      session = try service.newSession(
-        NewSession(
-          path: repo, branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
-          prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
-      ) {
+      session = try service.newSession(request) {
         $0.selfDrivingReport = ref
         _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
       }

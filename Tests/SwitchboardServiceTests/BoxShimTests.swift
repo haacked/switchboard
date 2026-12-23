@@ -150,15 +150,17 @@ private final class ShimBench {
 
   /// Starts `sb-shim cli <argv…>` in `work`. A nil `input` leaves stdin open, so a shim that reads it waits.
   /// A nil `sbHome` sets SB_HOME to the bench's folder, and `.some(nil)` leaves it out.
-  func cli(_ argv: [String], env more: [String: String] = [:], input: Data? = nil, sbHome: String?? = nil) throws
-    -> ShimRun
-  {
+  /// `python` runs the shim in place of the bench's python3.
+  func cli(
+    _ argv: [String], env more: [String: String] = [:], input: Data? = nil, sbHome: String?? = nil,
+    python: String? = nil
+  ) throws -> ShimRun {
     try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
     var env = ["PATH": "/usr/bin:/bin", "HOME": home]
     if let folder = sbHome ?? .some(home) { env["SB_HOME"] = folder }
     env.merge(more) { $1 }
     let run = try ShimRun(
-      python: python, shim: shim, arguments: ["cli"] + argv, environment: env, input: input, cwd: work)
+      python: python ?? self.python, shim: shim, arguments: ["cli"] + argv, environment: env, input: input, cwd: work)
     runs.append(run)
     return run
   }
@@ -192,6 +194,21 @@ private final class ShimBench {
     let line = try #require(try reader.next(), "the shim closed the connection before it sent a request")
     return try #require(JSON.parse(String(decoding: line, as: UTF8.self)), "the request is not JSON")
   }
+}
+
+/// The count of the carriers of `place` that run below `launched` at any depth, and of all its carriers. The shim
+/// is the launched process or one below it, because a python3 from a version manager can run the interpreter as
+/// its child.
+private func carriers(of place: String, below launched: Process) -> (below: Int, all: Int) {
+  let table = ProcessTable.readLocal()
+  let found = HostPlacement.carriers(of: place, in: table)
+  let below = found.filter { carrier in
+    var seen: Set<Int> = []
+    var pid = carrier.ppid
+    while pid != Int(launched.processIdentifier), seen.insert(pid).inserted, let row = table.row(pid) { pid = row.ppid }
+    return pid == Int(launched.processIdentifier)
+  }
+  return (below.count, found.count)
 }
 
 private func withBench(_ socket: ShimBench.Socket = .listening, _ body: (ShimBench) throws -> Void) throws {
@@ -599,7 +616,7 @@ private let noStdin: [[String]] = [
       #expect(Set(request.object?.keys.map { $0 } ?? []) == ["op", "args"])
       #expect(request["op"] == "cli")
       let keys = Set(request["args"]?.object?.keys.map { $0 } ?? [])
-      #expect(keys.isSubset(of: ["argv", "cwd", "session", "claudecode", "stdin"]), "\(keys)")
+      #expect(keys.isSubset(of: ["argv", "cwd", "session", "claudecode", "stdin", "place"]), "\(keys)")
       #expect(request["args"]?["argv"] == .array(argv.map(JSON.string)))
       #expect(request["args"]?["cwd"]?.string.map(real) == real(b.work))
       #expect(request["args"]?["session"] == "s1a2b3")
@@ -621,6 +638,91 @@ private let noStdin: [[String]] = [
 
       #expect(request["args"]?["session"] == nil)
       #expect(request["args"]?["claudecode"] == nil)
+    }
+  }
+
+  /// Until sbd answers, a child of the shim carries the mark of the request's place in its argv, which is how sbd
+  /// finds the shim's session on the host. The child ends with the shim.
+  @Test(.timeLimit(.minutes(1)))
+  func untilTheAnswerAChildOfTheShimCarriesTheMarkOfTheRequestsPlace() throws {
+    try withBench { b in
+      let run = try b.cli(["ls"], env: ["SB_SESSION_ID": "s1"])
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let request = try b.request(fd)
+      let place = try #require(request["args"]?["place"]?.string)
+
+      let held = carriers(of: place, below: run.process)
+      try b.answer(fd, cliAnswer(status: 0))
+      _ = try #require(run.wait(5))
+
+      #expect(HostPlacement.isPlace(place), "\(place)")
+      #expect(held == (1, 1), "\(held)")
+      #expect(carriers(of: place, below: run.process).all == 0)
+    }
+  }
+
+  /// The shim's environment can tell a shell to end `read` early or to run other code first. The child is a shell,
+  /// and it runs until the answer whatever the shim's environment holds. `TMOUT=1` ends the `read` of a shell that
+  /// takes it after 1 s, so each row looks for the child 1.5 s after the request.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "nothing more", "TMOUT=1", "an exported function named read", "ENV names a script that exits",
+      "python3 is a launcher that runs Python as its child",
+    ])
+  func theChildRunsUntilTheAnswerWhateverTheShimsEnvironmentHolds(environment: String) throws {
+    try withBench { b in
+      let exits = "\(b.home)/exits.sh"
+      try Data("exit 0\n".utf8).write(to: URL(fileURLWithPath: exits))
+      let more: [String: String] =
+        switch environment {
+        case "TMOUT=1": ["TMOUT": "1"]
+        case "an exported function named read": ["BASH_FUNC_read%%": "() { exit 0; }"]
+        case "ENV names a script that exits": ["ENV": exits]
+        default: [:]
+        }
+      // A version manager's python3 can run the interpreter as its child, so the shim is not the launched process.
+      let launcher = "\(b.home)/python3"
+      // The interpreter's path goes in a variable, so the shell never parses it.
+      try Data("#!/bin/sh\n\"$SB_TEST_PYTHON\" \"$@\"\nexit $?\n".utf8).write(to: URL(fileURLWithPath: launcher))
+      chmod(launcher, 0o755)
+      let launched = environment.hasPrefix("python3 is a launcher")
+      let run = try b.cli(
+        ["ls"], env: launched ? ["SB_TEST_PYTHON": b.python] : more, python: launched ? launcher : nil)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let place = try #require(try b.request(fd)["args"]?["place"]?.string)
+
+      usleep(1_500_000)
+      let held = carriers(of: place, below: run.process)
+      try b.answer(fd, cliAnswer(status: 0))
+      _ = try #require(run.wait(5))
+
+      #expect(held == (1, 1), "\(held)")
+    }
+  }
+
+  /// The user's process limit keeps the shim from starting the child. Without the child sbd would run the command
+  /// as no session's, so the shim sends nothing.
+  @Test(.timeLimit(.minutes(1)))
+  func aShimThatCantStartItsChildExits1AndSendsNothing() throws {
+    try withBench { b in
+      // The limit is set inside Python, because a python3 that a version manager wraps forks before it runs Python.
+      let limited = """
+        import resource, runpy, sys
+        resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))
+        sys.argv = sys.argv[1:]
+        runpy.run_path(sys.argv[0], run_name="__main__")
+        """
+      let run = try b.start(b.python, ["-c", limited, b.shim, "cli", "send", "s2", "hi"])
+
+      let result = try #require(run.waitForBytes(10), "the shim still runs")
+
+      #expect(result.status == 1)
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(stderr.hasPrefix("sb: can't start the process that shows Switchboard which session runs sb"), "\(stderr)")
+      #expect(b.accept(0.2) == nil, "the shim sent the command")
     }
   }
 

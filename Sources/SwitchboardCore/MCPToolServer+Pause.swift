@@ -32,7 +32,8 @@ extension MCPToolServer {
   }
 
   func resume(_ args: JSON, _ scoped: Scoped?) throws -> JSON {
-    try client.call("resume", pauseTarget(args, scoped).merging(pick(args, ["message"])) { $1 })
+    // A resume can check out a whole repo when the session's worktree is gone.
+    try client.call("resume", pauseTarget(args, scoped).merging(pick(args, ["message"])) { $1 }, timeout: 300)
   }
 
   /// The request's target, exactly one of `session` and `group`, and who asks. A scoped server also sends its

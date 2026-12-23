@@ -168,6 +168,35 @@ private func failedRestore(_ github: FakeGitHub) throws -> (Instance, SessionSum
   return (sbd, s)
 }
 
+/// Resumes the session as an MCP server scoped to its project does, and moves the session out of that project while
+/// git's `post-checkout` hook holds the checkout. sbd checks the scope again once the folder is back, so it refuses
+/// the resume after a good checkout. It returns the resume's error.
+private func resumeRefusedAfterTheCheckout(_ sbd: Instance, _ s: SessionSummary) throws -> String {
+  let flags = try decode(GroupSummary.self, sbd.sb("group", "add", "--json", "Flags", s.id))
+  try FileManager.default.removeItem(atPath: s.cwd)
+  let repos = try Repos()
+  let hold = try repos.holdCheckouts(in: sbd.widgets)
+  let resumed = Outcome.detached {
+    do {
+      _ = try Client(home: sbd.home).call("resume", ["session": .string(s.id), "scope": .string(flags.id)])
+      return "no error"
+    } catch {
+      return "\(error)"
+    }
+  }
+  try sbd.waitFor("git to reach the post-checkout hook", timeout: 60) {
+    if let early = resumed.result { throw TestError(description: "the resume ended before the checkout: \(early)") }
+    return FileManager.default.fileExists(atPath: hold + ".held")
+  }
+  try sbd.sb("group", "move", s.id, "--ungrouped")
+  try FileManager.default.removeItem(atPath: hold)
+  try #require(resumed.done.wait(timeout: .now() + 30 * Instance.timeoutScale) == .success)
+  let error = try #require(try resumed.result?.get())
+  try #require(error.contains("is not in project"), Comment(rawValue: error))
+  withExtendedLifetime(repos) {}
+  return error
+}
+
 /// Runs `sb reclaim` and expects a refusal whose message holds one of `words`, with nothing reclaimed.
 /// An unknown command prints the whole usage, which holds most words, so the refusal must not be that.
 private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [String]) throws {
@@ -748,6 +777,264 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(sbd.restoreRuns().count == 1)
     #expect(try sbd.reclaimField(s.id) == nil)
     #expect(try sbd.pauseField(s.id) == nil)
+  }
+
+  /// The restore runs in the session's folder, so the resume first recreates a folder that is gone.
+  @Test(arguments: [false, true])
+  func resumingAReclaimedSessionWhoseWorktreeIsGoneRecreatesItThenRestores(paused: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, stopped: !paused)
+    if paused {
+      try sbd.pauseJSON(s.id)
+      try sbd.waitForPausedExit(s.id)
+    }
+    try sbd.reclaimed(s)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("resume", s.id)
+
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns() == [real(s.cwd)])
+    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+    #expect(try sbd.reclaimField(s.id) == nil)
+    #expect(try sbd.pauseField(s.id) == nil)
+  }
+
+  /// `sb restore` refuses a failed restore's session whose folder is gone, so the resume starts the restore again.
+  @Test func resumingASessionWhoseRestoreFailedAndWhoseWorktreeIsGoneRestoresAgain() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try failedRestore(github)
+    try sbd.failRestores(with: 0)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let mark = try sbd.lastEventId(s.id)
+
+    try sbd.sb("resume", s.id)
+
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns().count == 2)
+    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+    #expect(try sbd.reclaimField(s.id) == nil)
+  }
+
+  /// A restore that waits for a slot has started no command, so the resume recreates its folder and queues it again.
+  @Test func resumingASessionWhoseRestoreWaitsForASlotAndWhoseWorktreeIsGoneRecreatesItThenRestores() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    try #require(try sbd.reclaimField(second.id)?["restoreSince"]?.int == nil)
+    try FileManager.default.removeItem(atPath: second.cwd)
+    let mark = try sbd.lastEventId(second.id)
+
+    try sbd.sb("resume", second.id)
+
+    #expect(try sbd.git(second.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/second")
+    #expect(sbd.restoreRuns() == [real(first.cwd)])
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(second.id, after: mark).isEmpty }
+    #expect(Set(sbd.restoreRuns()) == [real(first.cwd), real(second.cwd)])
+    #expect(try sbd.reclaimField(second.id) == nil)
+  }
+
+  /// The restore fails in the missing folder when its slot opens, so the session says why nothing starts.
+  @Test func aRefusedResumeKeepsTheRestoreThatWaitsForASlot() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    try FileManager.default.removeItem(atPath: second.cwd)
+    try sbd.git(first.cwd, "worktree", "prune")
+    try sbd.git(first.cwd, "update-ref", "-d", "refs/heads/haacked/second")
+
+    #expect(try sbd.run("resume", second.id).status != 0)
+
+    #expect(try sbd.reclaimField(second.id)?["state"]?.string == "restoring")
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("the second restore to fail", timeout: 60) {
+      try sbd.reclaimField(second.id)?["state"]?.string == "failed"
+    }
+  }
+
+  /// The restore keeps its place in the queue through the resume, so a resume that sbd refuses can't lose it.
+  @Test func aResumeRefusedAfterTheCheckoutKeepsTheRestoreThatWaitsForASlot() throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    try sbd.reclaimed(first)
+    try sbd.reclaimed(second)
+    let folders = [first, second].map { real($0.cwd) }
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    let mark = try sbd.lastEventId(second.id)
+
+    _ = try resumeRefusedAfterTheCheckout(sbd, second)
+
+    #expect(try sbd.git(second.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/second")
+    let waiting = try #require(try sbd.reclaimField(second.id))
+    try #require(waiting["state"] == "restoring", Comment(rawValue: waiting.text))
+    #expect(waiting["restoreSince"]?.int == nil, Comment(rawValue: waiting.text))
+    #expect(sbd.restoreRuns() == [folders[0]])
+    #expect(try sbd.launchEvents(second.id, after: mark).isEmpty)
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(second.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns() == folders)
+    #expect(try sbd.reclaimField(second.id) == nil)
+    #expect(try sbd.launchEvents(second.id, after: mark).count == 1)
+  }
+
+  /// A failed restore waits for `sb restore`, and a resume that sbd refuses is no such request. Each row is the
+  /// reclaim's state before the resume, which the refused resume leaves.
+  @Test(arguments: ["failed", "reclaimed"])
+  func aResumeRefusedAfterTheCheckoutLeavesTheReclaimAsItWas(_ state: String) throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try state == "failed" ? failedRestore(github) : reclaimable(github)
+    if state == "failed" { try sbd.failRestores(with: 0) } else { try sbd.reclaimed(s) }
+    let runs = sbd.restoreRuns()
+    let mark = try sbd.lastEventId(s.id)
+
+    _ = try resumeRefusedAfterTheCheckout(sbd, s)
+    try sbd.tickThrice()
+
+    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+    let reclaim = try #require(try sbd.reclaimField(s.id))
+    #expect(reclaim["state"]?.string == state, Comment(rawValue: reclaim.text))
+    #expect((reclaim["failure"]?.string != nil) == (state == "failed"), Comment(rawValue: reclaim.text))
+    #expect(sbd.restoreRuns() == runs)
+    #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+  }
+
+  /// With one slot, the second restore waits behind the first, and the third behind the second. Each row is whether
+  /// the slot opens while git checks the second session's folder out. No restore runs in a folder that git still
+  /// fills, so the third restore then goes ahead of the second.
+  @Test(arguments: [true, false])
+  func aRestoreKeepsItsPlaceInTheQueueWhileGitChecksItsFolderOut(slotOpensDuringTheCheckout: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, first) = try reclaimable(github, reclaim: ["maxConcurrentRestores": 1])
+    let second = try reclaimableSession(sbd, branch: "haacked/second")
+    let third = try reclaimableSession(sbd, branch: "haacked/third")
+    for s in [first, second, third] { try sbd.reclaimed(s) }
+    let folders = [first, second, third].map { real($0.cwd) }
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("send", first.id, message)
+    try sbd.waitFor("the first restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try sbd.sb("restore", second.id)
+    try sbd.sb("restore", third.id)
+    try FileManager.default.removeItem(atPath: second.cwd)
+    let repos = try Repos()
+    let hold = try repos.holdCheckouts(in: sbd.widgets)
+    let mark = try sbd.lastEventId(second.id)
+    let resumed = Outcome.detached { try sbd.run("resume", second.id, "--message", message) }
+    try sbd.waitFor("git to reach the post-checkout hook", timeout: 60) {
+      FileManager.default.fileExists(atPath: hold + ".held")
+    }
+
+    if slotOpensDuringTheCheckout {
+      try FileManager.default.removeItem(atPath: sbd.restoreHold)
+      try sbd.waitFor("the third restore to end", timeout: 60) { try sbd.reclaimField(third.id) == nil }
+      try sbd.tickThrice()
+    }
+
+    let waiting = try #require(try sbd.reclaimField(second.id))
+    #expect(waiting["state"] == "restoring", Comment(rawValue: waiting.text))
+    #expect(waiting["restoreSince"]?.int == nil, Comment(rawValue: waiting.text))
+    #expect(sbd.restoreRuns() == (slotOpensDuringTheCheckout ? [folders[0], folders[2]] : [folders[0]]))
+    try FileManager.default.removeItem(atPath: hold)
+    #expect(resumed.done.wait(timeout: .now() + 30 * Instance.timeoutScale) == .success)
+    #expect(try resumed.result?.get().status == 0)
+    if !slotOpensDuringTheCheckout { #expect(try sbd.launchEvents(second.id, after: mark).isEmpty) }
+    try? FileManager.default.removeItem(atPath: sbd.restoreHold)
+    #expect(try sbd.waitForPrompts(second.id, after: mark, count: 1, timeout: 60) == [message])
+    #expect(try sbd.launchEvents(second.id, after: mark).count == 1)
+    try sbd.waitFor("the third restore to end", timeout: 60) { try sbd.reclaimField(third.id) == nil }
+    #expect(
+      sbd.restoreRuns() == (slotOpensDuringTheCheckout ? [folders[0], folders[2], folders[1]] : folders))
+    withExtendedLifetime(repos) {}
+  }
+
+  /// sbd can't stop the command of a restore that it already started, and the command runs in a folder inside the
+  /// one that the resume would recreate. A restore outlives its removed session by up to 5 seconds.
+  @Test(arguments: [false, true])
+  func aRestoreThatRunsInAFolderInsideTheGoneWorktreeRefusesTheResume(sessionRemoved: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, outer) = try reclaimable(github)
+    let nested = try Repos.create("\(outer.cwd)/nested", origin: "https://github.com/\(repository).git")
+    try excludes.write(toFile: "\(nested)/.git/info/exclude", atomically: true, encoding: .utf8)
+    let created = try sbd.client.call("new", ["path": .string(nested), "prompt": "hello"], as: SessionSummary.self)
+    let inner = try sbd.waitFor(created.id, "the first reply") { $0.lastReply == "Done: hello" }
+    try #require(inner.cwd == nested)
+    _ = try sbd.client.terminals(inner.id)
+    try write("\(nested)/node_modules/left-pad/index.js", "module.exports = pad")
+    try sbd.stop(inner.id)
+    try sbd.reclaimed(inner)
+    if sessionRemoved {
+      let stub = try String(contentsOfFile: sbd.restoreStub, encoding: .utf8)
+      try stub.replacingOccurrences(of: "#!/bin/sh\n", with: "#!/bin/sh\ntrap '' TERM\n")
+        .write(toFile: sbd.restoreStub, atomically: true, encoding: .utf8)
+    }
+    FileManager.default.createFile(atPath: sbd.restoreHold, contents: nil)
+    defer { try? FileManager.default.removeItem(atPath: sbd.restoreHold) }
+    try sbd.sb("restore", inner.id)
+    try sbd.waitFor("the inner session's restore to start", timeout: 30) { !sbd.restoreRuns().isEmpty }
+    try FileManager.default.removeItem(atPath: outer.cwd)
+    let mark = try sbd.lastEventId(outer.id)
+    if sessionRemoved { try sbd.sb("rm", inner.id) }
+
+    let refused = try sbd.run("resume", outer.id)
+
+    #expect(refused.status != 0)
+    #expect(refused.stderr.contains("the restore of"), Comment(rawValue: refused.stderr))
+    #expect(!FileManager.default.fileExists(atPath: outer.cwd))
+    #expect(try sbd.launchEvents(outer.id, after: mark).isEmpty)
+    try FileManager.default.removeItem(atPath: sbd.restoreHold)
+    try sbd.waitFor("the resume after the restore ended", timeout: 60) {
+      try sbd.run("resume", outer.id).status == 0
+    }
+    #expect(try sbd.git(outer.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+  }
+
+  /// The restore command would run in a folder that git still fills.
+  @Test func noRestoreStartsWhileGitChecksTheReclaimedSessionsFolderOut() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    try sbd.reclaimed(s)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let repos = try Repos()
+    let hold = try repos.holdCheckouts(in: sbd.widgets)
+    let mark = try sbd.lastEventId(s.id)
+    let first = Outcome.detached { try sbd.run("resume", s.id) }
+    try sbd.waitFor("git to reach the post-checkout hook", timeout: 60) {
+      FileManager.default.fileExists(atPath: hold + ".held")
+    }
+
+    let restore = try sbd.run("restore", s.id)
+    try sbd.sb("send", s.id, message)
+    try sbd.tickThrice()
+
+    #expect(restore.status != 0)
+    #expect(restore.stderr.contains("is recreating the worktree"), Comment(rawValue: restore.stderr))
+    #expect(sbd.restoreRuns().isEmpty)
+    try FileManager.default.removeItem(atPath: hold)
+    #expect(first.done.wait(timeout: .now() + 30 * Instance.timeoutScale) == .success)
+    try sbd.waitFor("claude's launch", timeout: 60) { try !sbd.launchEvents(s.id, after: mark).isEmpty }
+    #expect(sbd.restoreRuns() == [real(s.cwd)])
+    withExtendedLifetime(repos) {}
   }
 
   /// The pause would keep claude from starting at the restore's end, so `sb restore` sends the user to `sb resume`.

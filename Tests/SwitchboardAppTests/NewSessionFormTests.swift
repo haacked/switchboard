@@ -260,7 +260,42 @@ import Testing
     AccountShape(label: "a Codex parent in a group on Claude", group: claudeWork, parent: .codex, refused: false),
     AccountShape(label: "the active account", refused: false),
     AccountShape(label: "Claude picked", picked: claudeWork, refused: false),
+    AccountShape(label: "a group on an unlisted Codex folder", group: "/Users/me/.codex-other", refused: true),
+    AccountShape(label: "a group on an unlisted .Codex-work", group: "/Users/me/.Codex-work", refused: true),
+    AccountShape(label: "an unlisted .Codex-work picked", picked: "/Users/me/.Codex-work", refused: true),
+    AccountShape(label: "a group on an unlisted .CODEX", group: "/Users/me/.CODEX", refused: true),
+    AccountShape(label: "a group on an unlisted .Codexwork", group: "/Users/me/.Codexwork", refused: false),
+    AccountShape(label: "a group on an unlisted Claude folder", group: "/Users/me/.Claude-other", refused: false),
   ]
+
+  /// A folder and the agent that the app gives it with `accounts` listed.
+  struct FolderAgent: Sendable, CustomTestStringConvertible {
+    var folder: String
+    var agent: Agent
+    var testDescription: String { folder }
+  }
+
+  /// sbd counts a folder that no list names as a Codex account when its name is a Codex folder name in any case
+  /// (`CodexAccount.whyCodex`), and the app has to agree, or the sheet offers a start that sbd refuses.
+  @Test(arguments: [
+    FolderAgent(folder: codexWork, agent: .codex),
+    FolderAgent(folder: claudeWork, agent: .claude),
+    FolderAgent(folder: "/Users/me/.codex", agent: .codex),
+    FolderAgent(folder: "/Users/me/.codex-other", agent: .codex),
+    FolderAgent(folder: "/Users/me/.Codex-work", agent: .codex),
+    FolderAgent(folder: "/Users/me/.CODEX", agent: .codex),
+    FolderAgent(folder: "/Users/me/.CODEX-Other/", agent: .codex),
+    FolderAgent(folder: "/Users/me/.codex-", agent: .claude),
+    FolderAgent(folder: "/Users/me/.Codex-", agent: .claude),
+    FolderAgent(folder: "/Users/me/.codexwork", agent: .claude),
+    FolderAgent(folder: "/Users/me/.Codexwork", agent: .claude),
+    FolderAgent(folder: "/Users/me/codex-work", agent: .claude),
+    FolderAgent(folder: "/Users/me/.claude-other", agent: .claude),
+    FolderAgent(folder: "/Users/me/.Claude-other", agent: .claude),
+  ])
+  func theAgentOfAFolderFollowsItsListingThenItsNameInAnyCase(_ row: FolderAgent) {
+    #expect(AccountInfo.agent(ofFolder: row.folder, in: Self.accounts) == row.agent)
+  }
 
   /// A session on the account of `agent` that starts the new session.
   static func parent(_ agent: Agent) -> SessionSummary {
@@ -270,51 +305,60 @@ import Testing
     return s
   }
 
-  /// A form with a repository, plan mode on, and the shape's choices, with the groups and the parent it needs.
-  static func planModeForm(_ shape: AccountShape) -> (NewSessionView.Form, [GroupSummary], SessionSummary?) {
-    let form = NewSessionView.Form(group: shape.group == nil ? nil : "g1", parent: shape.parent == nil ? nil : "p")
+  /// A mode that sbd refuses on a Codex account.
+  enum ClaudeOnlyMode: CaseIterable, Sendable { case plan, manual }
+
+  /// A form with a repository, the mode, and the shape's choices, with the groups and the parent it needs.
+  static func modeForm(_ mode: ClaudeOnlyMode?, _ shape: AccountShape) -> (
+    NewSessionView.Form, [GroupSummary], SessionSummary?
+  ) {
+    let form = NewSessionView.Form(
+      request: NewSessionRequest(
+        group: shape.group == nil ? nil : "g1", manualMode: mode == .manual, parent: shape.parent == nil ? nil : "p"))
     form.pick(alpha)
     form.account = shape.picked
-    form.planMode = true
+    form.planMode = mode == .plan
     let groups = shape.group.map { [group("g1", account: $0)] } ?? []
     return (form, groups, shape.parent.map(parent))
   }
 
-  /// No flag starts Codex in plan mode, so sbd refuses it (H11), and the sheet turns Start off first.
-  @Test(arguments: accountShapes)
-  func newSessionPlanModeStartsOnlyOnAClaudeAccount(_ shape: AccountShape) {
-    let (form, groups, parent) = Self.planModeForm(shape)
+  /// No flag starts Codex in plan mode (H11), and sbd can't confirm that Codex asks before it acts in manual mode. sbd
+  /// refuses both, and the sheet turns Start off first.
+  @Test(arguments: accountShapes, ClaudeOnlyMode.allCases)
+  func newSessionPlanOrManualModeStartsOnlyOnAClaudeAccount(_ shape: AccountShape, _ mode: ClaudeOnlyMode) {
+    let (form, groups, parent) = Self.modeForm(mode, shape)
 
-    let refusal = form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent)
+    let refusal = form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent)
 
     #expect((refusal != nil) == shape.refused)
   }
 
-  @Test func newSessionPlanModeRefusalSaysCodexHasNoPlanMode() throws {
-    let (form, groups, parent) = Self.planModeForm(
-      AccountShape(label: "Codex picked", picked: Self.codexWork, refused: true))
+  @Test(arguments: ClaudeOnlyMode.allCases)
+  func newSessionModeRefusalNamesCodexAndTheReason(_ mode: ClaudeOnlyMode) throws {
+    let (form, groups, parent) = Self.modeForm(
+      mode, AccountShape(label: "Codex picked", picked: Self.codexWork, refused: true))
 
-    let refusal = try #require(form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent))
+    let refusal = try #require(form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent))
 
     #expect(refusal.contains("Codex"))
-    #expect(refusal.localizedCaseInsensitiveContains("plan mode"))
+    #expect(refusal.contains("plan mode") == (mode == .plan))
+    #expect(refusal.contains("asks before it acts") == (mode == .manual))
   }
 
-  /// A session on a host runs Claude under the host's login, so a Codex account doesn't refuse plan mode there.
-  @Test(arguments: accountShapes)
-  func newSessionPlanModeOnAHostStartsOnEveryAccount(_ shape: AccountShape) {
-    let (form, groups, parent) = Self.planModeForm(shape)
+  /// A session on a host runs Claude under the host's login, so a Codex account refuses neither mode there.
+  @Test(arguments: accountShapes, ClaudeOnlyMode.allCases)
+  func newSessionPlanOrManualModeOnAHostStartsOnEveryAccount(_ shape: AccountShape, _ mode: ClaudeOnlyMode) {
+    let (form, groups, parent) = Self.modeForm(mode, shape)
     form.host = "devbox"
 
-    #expect(form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
+    #expect(form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
   }
 
   @Test(arguments: accountShapes)
-  func newSessionWithoutPlanModeStartsOnEveryAccount(_ shape: AccountShape) {
-    let (form, groups, parent) = Self.planModeForm(shape)
-    form.planMode = false
+  func newSessionWithoutPlanOrManualModeStartsOnEveryAccount(_ shape: AccountShape) {
+    let (form, groups, parent) = Self.modeForm(nil, shape)
 
-    #expect(form.planModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
+    #expect(form.codexModeRefusal(accounts: Self.accounts, groups: groups, parent: parent) == nil)
   }
 
   /// A Codex account is a choice like any other, so Start sends it.

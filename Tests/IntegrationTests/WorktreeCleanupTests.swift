@@ -241,7 +241,7 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     #expect(try !tmuxHas(terminals, terminals.shell))
   }
 
-  /// A folder that the user deleted by hand gets the same refusal as a cleaned-up one.
+  /// Only a resume recreates a worktree that the user deleted by hand. `RecreateWorktreeTests` covers it.
   @Test func sessionWhoseFolderIsGoneStartsNoPane() throws {
     let sbd = try Instance()
     let repo = try sbd.repoWithOrigin()
@@ -250,7 +250,7 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     try sbd.waitFor(s.id, "claude to stop") { !$0.live }
     try FileManager.default.removeItem(atPath: s.cwd)
 
-    for op in ["resume", "terminals"] {
+    for op in ["open", "terminals"] {
       let message = failure(sbd, op, ["session": .string(s.id)])
       #expect(message.contains("is gone"), "\(op)")
       #expect(message.contains("so \(s.name) (\(s.id)) can't start there"), "\(op): \(message)")

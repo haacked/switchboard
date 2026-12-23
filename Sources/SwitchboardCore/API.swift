@@ -86,7 +86,7 @@ public struct NewSession: Codable, Sendable {
   /// Whether claude starts in plan mode. It wins over `autoMode` until the plan is approved.
   public var planMode: Bool?
   /// Whether claude starts in manual mode, whatever `autoMode`, `claudeArgs`, and Claude's settings say. It holds
-  /// until claude reports another mode.
+  /// until claude reports another mode. sbd refuses it under a Codex account.
   public var manualMode: Bool?
   /// The remote host to run on, by its name in config.json, or `local` for this Mac. With a remote host, `path` is
   /// a folder on that host, absolute or starting with `~`, which the host resolves. A request from this Mac with

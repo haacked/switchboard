@@ -49,7 +49,7 @@ enum PlannedScope {
     "events": Row(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"],
       refLists: ["sessions"]),
-    "send": Row(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    "send": Row(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
     "items-sources": Row(keys: []),
     "items": Row(keys: ["source", "view"]),
     "item": Row(keys: ["source", "id"]),
@@ -122,6 +122,7 @@ enum PlannedScope {
     "issues-settings", "issues-dismiss", "link-open", "wait-check",
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+    "selfdriving-wait",
     "items-refresh", "items-start", "items-do", "items-release",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
     "profile", "stats", "session-tokens",

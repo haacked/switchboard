@@ -98,7 +98,7 @@ final class GitStalls: Sendable {
     return (gitDir, machine.text("\(gitDir)/commondir").map { resolve($0, from: gitDir) } ?? gitDir)
   }
 
-  private static func resolve(_ path: String, from folder: String) -> String {
+  static func resolve(_ path: String, from folder: String) -> String {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     let full = trimmed.hasPrefix("/") ? trimmed : (folder as NSString).appendingPathComponent(trimmed)
     return (full as NSString).standardizingPath

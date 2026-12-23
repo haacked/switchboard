@@ -1,0 +1,18 @@
+[
+  {
+    "tool": { "name": "structured", "description": "Answers with structuredContent", "inputSchema": { "type": "object" } },
+    "result": { "content": [{ "type": "text", "text": "One item" }], "structuredContent": { "items": [{ "id": "A-1" }] } }
+  },
+  {
+    "tool": { "name": "text", "description": "Answers with JSON text", "inputSchema": { "type": "object" } },
+    "result": { "content": [{ "type": "text", "text": "{\"items\":[{\"id\":\"A-2\"}]}" }] }
+  },
+  {
+    "tool": { "name": "prose", "description": "Answers with prose", "inputSchema": { "type": "object" } },
+    "result": { "content": [{ "type": "text", "text": "There are no items today." }] }
+  },
+  {
+    "tool": { "name": "broken", "description": "Always fails", "inputSchema": { "type": "object" } },
+    "result": { "content": [{ "type": "text", "text": "no such item" }], "isError": true }
+  }
+]
