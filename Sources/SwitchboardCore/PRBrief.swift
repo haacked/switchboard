@@ -1,13 +1,14 @@
 import Foundation
 
-/// The model's summary of what a PR does, for the merge card. sbd asks for
-/// one once per head commit of a PR at a merge decision.
-public struct MergeBrief: Codable, Equatable, Sendable, HeadlessPrompt {
+/// The model's summary of what a PR does. sbd asks for one once per head
+/// commit of a PR.
+public struct PRBrief: Codable, Equatable, Sendable, HeadlessPrompt {
   public var pr: Int
   public var head: String
   public var text: String
 
   /// The kind of the event that records a brief, a failure, or a skip.
+  /// Stored events use this name, so it can't change.
   public static let event = "mergeBrief"
   static let maxText = 600
 
@@ -46,7 +47,7 @@ extension SessionFacts {
   /// PR and head match. A call that was not skipped counts toward
   /// `triage.perHour`, as a turn summary does.
   mutating func applyMergeBrief(_ event: Event) {
-    if let brief = brief(MergeBrief.self, from: event, kind: MergeBrief.event) { mergeBrief = Box(brief) }
+    if let brief = brief(PRBrief.self, from: event, kind: PRBrief.event) { mergeBrief = Box(brief) }
   }
 
   /// The brief that an event of `kind` carries, or nil for another kind, a failed call, or a skip. A call that was
@@ -59,7 +60,7 @@ extension SessionFacts {
   }
 
   /// The brief of the PR's current head commit.
-  public var currentMergeBrief: MergeBrief? {
+  public var currentMergeBrief: PRBrief? {
     guard let brief = mergeBrief?.value, let pr, brief.pr == pr.number, brief.head == pr.headSha else { return nil }
     return brief
   }

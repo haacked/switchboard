@@ -393,28 +393,34 @@ extension Service {
     }
   }
 
-  /// Starts the model's brief of the session's PR when `verdict` asks the
-  /// user to merge or enqueue it, the poller read the PR's details at its
-  /// head, and no brief exists for that head. The result is a `mergeBrief`
-  /// event. A head gets one call per run of sbd. A head whose call the budget
-  /// skipped gets its call on the first tick after the budget returns. A
-  /// session that wrote its own card gets none, because its card shows no
-  /// rule's summary.
+  /// Starts the brief of the session's PR when `verdict` asks the user to
+  /// merge or enqueue it. A session that wrote its own card gets none,
+  /// because its card shows no rule's summary.
   func summarizeMerge(_ id: String, _ verdict: Verdict) {
-    guard config.triage.enabled, verdict.summarizesPR, let e = entries[id], e.facts.sessionSummary == nil,
-      let pr = e.facts.pr, let details = pr.mergeDetails, e.facts.currentMergeBrief == nil
+    guard verdict.summarizesPR, let e = entries[id], e.facts.sessionSummary == nil else { return }
+    startPRBrief(id)
+  }
+
+  /// Starts the model's brief of the session's PR when the poller read the
+  /// PR's details at its head and no brief exists for that head. The result
+  /// is a `mergeBrief` event. A head gets one call per run of sbd. A head
+  /// whose call the budget skipped gets its call on the first call of this
+  /// function after the budget returns.
+  private func startPRBrief(_ id: String) {
+    guard config.triage.enabled, let e = entries[id], let pr = e.facts.pr, let details = pr.mergeDetails,
+      e.facts.currentMergeBrief == nil
     else { return }
     let key: [String: JSON] = ["pr": .number(Double(pr.number)), "head": .string(pr.headSha)]
     guard
       let triage = claimBrief(
-        id, \.mergeBrief, attempt: "#\(pr.number)@\(pr.headSha)", event: MergeBrief.event, key: key)
+        id, \.mergeBrief, attempt: "#\(pr.number)@\(pr.headSha)", event: PRBrief.event, key: key)
     else { return }
     let title = pr.title
     runBrief(
-      id, .mergeBrief, event: MergeBrief.event, key: key, input: MergeBrief.input(pr, description: details.description),
-      arguments: MergeBrief.arguments(model: config.triage.model), account: triage.account,
+      id, .mergeBrief, event: PRBrief.event, key: key, input: PRBrief.input(pr, description: details.description),
+      arguments: PRBrief.arguments(model: config.triage.model), account: triage.account,
       what: "#\(pr.number) of \(id)"
-    ) { try MergeBrief.parse($0, title: title) }
+    ) { ["text": .string(try PRBrief.parse($0, title: title))] }
   }
 
   /// Starts the model's TL;DR of the plan that the session's first plan card asks the user to approve, when the
@@ -432,7 +438,8 @@ extension Service {
     runBrief(
       id, .planBrief, event: PlanBrief.event, key: key, input: PlanBrief.input(plan),
       arguments: PlanBrief.arguments(model: config.triage.model), account: triage.account,
-      what: "the plan of \(id)", parse: PlanBrief.parse)
+      what: "the plan of \(id)"
+    ) { ["text": .string(try PlanBrief.parse($0))] }
   }
 
   /// Returns the account for a brief's call when `attempt` has not had its call in this run of sbd. When the budget
@@ -456,11 +463,11 @@ extension Service {
     return triage
   }
 
-  /// Runs a brief's model call on `triageJobs` and records its text or its error as an `event` with `key`'s fields.
-  /// `what` names the brief in sbd's log.
+  /// Runs a brief's model call on `triageJobs` and records an `event` with `key`'s fields and either the fields that
+  /// `parse` returns or the error. `what` names the brief in sbd's log.
   private func runBrief(
     _ id: String, _ kind: HeadlessKind, event: String, key: [String: JSON], input: String, arguments: [String],
-    account: ClaudeAccount?, what: String, parse: @escaping (String) throws -> String
+    account: ClaudeAccount?, what: String, parse: @escaping (String) throws -> [String: JSON]
   ) {
     let env = headlessEnv(session: id, account: account)
     triageJobs.addOperation { [self] in
@@ -471,7 +478,7 @@ extension Service {
         guard self.entries[id] != nil else { return }
         var data = key.merging(call.reply?.eventFields ?? [:]) { $1 }
         switch call.result {
-        case .success(let text): data["text"] = .string(text)
+        case .success(let fields): data.merge(fields) { $1 }
         case .failure(let error):
           logLine("can't summarize \(what): \(error)")
           data["error"] = .string("\(error)")

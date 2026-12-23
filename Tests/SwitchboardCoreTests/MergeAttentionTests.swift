@@ -416,7 +416,7 @@ private func briefEvent(
   if let text { fields["text"] = .string(text) }
   if let error { fields["error"] = .string(error) }
   if let skipped { fields["skipped"] = .string(skipped) }
-  return event(MergeBrief.event, t, fields)
+  return event(PRBrief.event, t, fields)
 }
 
 /// A ready, approved PR #42 with `details` and then `then`.
@@ -537,7 +537,7 @@ extension MergeAttentionTests {
     @Test func mergeBriefEventWithTextSetsTheBrief() throws {
       let f = try summaryFacts(then: [briefEvent(4, text: briefText)])
 
-      #expect(f.mergeBrief?.value == MergeBrief(pr: 42, head: samplePRHead, text: briefText))
+      #expect(f.mergeBrief?.value == PRBrief(pr: 42, head: samplePRHead, text: briefText))
     }
 
     @Test func mergeBriefErrorKeepsTheLastBrief() throws {
@@ -666,6 +666,19 @@ extension MergeAttentionTests {
       let v = verdict(try summaryFacts(then: [briefEvent(4, text: briefText)]))
 
       #expect(shownSummary(v) == "\(briefText)\n\n\(approvedFacts)")
+    }
+
+    /// The event's kind and fields are literals, because databases hold rows in this shape.
+    @Test func storedMergeBriefEventStillShowsOnTheCard() throws {
+      let row = """
+        {"pr":42,"head":"\(samplePRHead)","text":"\(briefText)","model":"haiku",
+         "usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0}}
+        """
+      let data = try JSONDecoder().decode(JSON.self, from: Data(row.utf8))
+      let f = try summaryFacts(then: [Event(id: 4, session: "s1", t: 4, kind: "mergeBrief", data: data)])
+
+      #expect(f.mergeBrief?.value == PRBrief(pr: 42, head: samplePRHead, text: briefText))
+      #expect(shownSummary(verdict(f)) == "\(briefText)\n\n\(approvedFacts)")
     }
 
     @Test func briefAtAnOlderHeadIsIgnored() throws {

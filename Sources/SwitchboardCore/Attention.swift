@@ -204,7 +204,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var sessionSummaryStopped = false
   /// The model's summary of the PR for the merge card, from the last
   /// `mergeBrief` event that has one. The box keeps `SessionFacts` small enough for the server threads' stacks.
-  public var mergeBrief: Box<MergeBrief>?
+  public var mergeBrief: Box<PRBrief>?
   /// The model's TL;DR of a card's plan, from the last `planBrief` event that has one. The box keeps
   /// `SessionFacts` small enough for the server threads' stacks.
   public var planBrief: Box<PlanBrief>?

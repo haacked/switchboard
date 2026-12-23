@@ -27,7 +27,7 @@ private func data(_ input: String) throws -> Substring {
 private func input(title: String = "Flush the cache", description: String = "The cache drops writes.") -> String {
   let pr = PullRequest(
     id: "PR_42", number: 42, url: "https://github.com/acme/widgets/pull/42", repo: "acme/widgets", title: title)
-  return MergeBrief.input(pr, description: description)
+  return PRBrief.input(pr, description: description)
 }
 
 /// The suites nest under one name, so `--filter MergeBriefTests` runs them all.
@@ -98,20 +98,20 @@ extension MergeBriefTests {
 extension MergeBriefTests {
   @Suite struct Prompt {
     @Test func systemPromptTreatsTheBodyAsData() {
-      #expect(MergeBrief.system.contains("data"))
-      #expect(MergeBrief.system.contains("instruction"))
+      #expect(PRBrief.system.contains("data"))
+      #expect(PRBrief.system.contains("instruction"))
     }
 
     @Test func schemaAsksForOneRequiredSummaryString() {
-      #expect(MergeBrief.schema["properties"]?.object?.keys.sorted() == ["summary"])
-      #expect(MergeBrief.schema["properties"]?["summary"]?["type"] == "string")
-      #expect(MergeBrief.schema["required"] == ["summary"])
+      #expect(PRBrief.schema["properties"]?.object?.keys.sorted() == ["summary"])
+      #expect(PRBrief.schema["properties"]?["summary"]?["type"] == "string")
+      #expect(PRBrief.schema["required"] == ["summary"])
     }
 
     @Test func argumentsRunTheModelWithNoTools() {
-      let arguments = MergeBrief.arguments(model: "haiku")
+      let arguments = PRBrief.arguments(model: "haiku")
 
-      #expect(arguments == Headless.arguments(model: "haiku", schema: MergeBrief.schema, system: MergeBrief.system))
+      #expect(arguments == Headless.arguments(model: "haiku", schema: PRBrief.schema, system: PRBrief.system))
     }
   }
 }
@@ -121,7 +121,7 @@ extension MergeBriefTests {
 extension MergeBriefTests {
   @Suite struct Parse {
     @Test func readsTheSummary() throws {
-      let text = try MergeBrief.parse(answer("It fixes cohort order. It changes the evaluator."), title: "Fix it")
+      let text = try PRBrief.parse(answer("It fixes cohort order. It changes the evaluator."), title: "Fix it")
 
       #expect(text == "It fixes cohort order. It changes the evaluator.")
     }
@@ -129,28 +129,28 @@ extension MergeBriefTests {
     @Test func readsTheResultTextWhenThereIsNoStructuredOutput() throws {
       let output = JSON.object(["result": .string(#"{"summary":"It fixes cohort order."}"#)]).text
 
-      #expect(try MergeBrief.parse(output, title: "Fix it") == "It fixes cohort order.")
+      #expect(try PRBrief.parse(output, title: "Fix it") == "It fixes cohort order.")
     }
 
     @Test func flattensTheTextToOneLine() throws {
-      let text = try MergeBrief.parse(answer("It fixes cohort order.\n\nIt changes\nthe evaluator."), title: "Fix it")
+      let text = try PRBrief.parse(answer("It fixes cohort order.\n\nIt changes\nthe evaluator."), title: "Fix it")
 
       #expect(text == "It fixes cohort order. It changes the evaluator.")
     }
 
     @Test func trimsTheText() throws {
-      #expect(try MergeBrief.parse(answer("  It fixes cohort order.  \n"), title: "Fix it") == "It fixes cohort order.")
+      #expect(try PRBrief.parse(answer("  It fixes cohort order.  \n"), title: "Fix it") == "It fixes cohort order.")
     }
 
     @Test func flattensMarkdownToPlainText() throws {
-      let text = try MergeBrief.parse(
+      let text = try PRBrief.parse(
         answer("It fixes **cohort** order in [the evaluator](file:///etc/passwd) and `rust`."), title: "Fix it")
 
       #expect(text == "It fixes cohort order in the evaluator and rust.")
     }
 
     @Test func dropsAnImage() throws {
-      let text = try MergeBrief.parse(answer("It fixes cohort order. ![i](https://x/y.png)"), title: "Fix it")
+      let text = try PRBrief.parse(answer("It fixes cohort order. ![i](https://x/y.png)"), title: "Fix it")
 
       #expect(!text.contains("https://x/y.png"))
     }
@@ -158,33 +158,33 @@ extension MergeBriefTests {
     @Test func capsTheText() throws {
       let long = String(repeating: "It fixes cohort order. ", count: 40)
 
-      let text = try MergeBrief.parse(answer(long), title: "Fix it")
+      let text = try PRBrief.parse(answer(long), title: "Fix it")
 
-      #expect(text.count == MergeBrief.maxText)
+      #expect(text.count == PRBrief.maxText)
     }
 
     @Test(arguments: ["", "   ", "\n\n", "![](https://x.example/y.png)"])
     func throwsOnEmptyText(_ summary: String) {
-      #expect(throws: (any Error).self) { try MergeBrief.parse(answer(summary), title: "Fix it") }
+      #expect(throws: (any Error).self) { try PRBrief.parse(answer(summary), title: "Fix it") }
     }
 
     @Test(arguments: ["Flush the cache", "flush the CACHE", "  Flush the cache  ", "\nFlush the cache\n"])
     func throwsOnTextThatEqualsTheTitle(_ summary: String) {
-      #expect(throws: (any Error).self) { try MergeBrief.parse(answer(summary), title: "Flush the cache") }
+      #expect(throws: (any Error).self) { try PRBrief.parse(answer(summary), title: "Flush the cache") }
     }
 
     @Test func throwsOnTextThatEqualsATitleWithSurroundingSpace() {
-      #expect(throws: (any Error).self) { try MergeBrief.parse(answer("Flush the cache"), title: " Flush the cache ") }
+      #expect(throws: (any Error).self) { try PRBrief.parse(answer("Flush the cache"), title: " Flush the cache ") }
     }
 
     @Test func throwsOnTextWhosePlainTextEqualsTheTitle() {
       #expect(throws: (any Error).self) {
-        try MergeBrief.parse(answer("**Flush the cache**"), title: "Flush the cache")
+        try PRBrief.parse(answer("**Flush the cache**"), title: "Flush the cache")
       }
     }
 
     @Test func keepsTextThatOnlyStartsWithTheTitle() throws {
-      let text = try MergeBrief.parse(answer("Flush the cache before close."), title: "Flush the cache")
+      let text = try PRBrief.parse(answer("Flush the cache before close."), title: "Flush the cache")
 
       #expect(text == "Flush the cache before close.")
     }
@@ -195,12 +195,12 @@ extension MergeBriefTests {
       #"{"is_error":false,"result":"no object here"}"#,
     ])
     func throwsOnAMalformedEnvelope(_ output: String) {
-      #expect(throws: (any Error).self) { try MergeBrief.parse(output, title: "Fix it") }
+      #expect(throws: (any Error).self) { try PRBrief.parse(output, title: "Fix it") }
     }
 
     @Test(arguments: [JSON.object([:]), ["summary": 3], ["summary": .null], ["text": "It fixes cohort order."]])
     func throwsOnAnAnswerWithoutASummaryString(_ payload: JSON) {
-      #expect(throws: (any Error).self) { try MergeBrief.parse(briefEnvelope(payload), title: "Fix it") }
+      #expect(throws: (any Error).self) { try PRBrief.parse(briefEnvelope(payload), title: "Fix it") }
     }
   }
 }

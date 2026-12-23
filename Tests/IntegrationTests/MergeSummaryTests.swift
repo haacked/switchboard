@@ -99,7 +99,7 @@ extension Instance {
     }
 
     #expect(plain(text).hasPrefix("It makes cohort results independent of child order.\n4 files"))
-    let event = try #require(try sbd.events(s.id).last { $0.kind == MergeBrief.event })
+    let event = try #require(try sbd.events(s.id).last { $0.kind == PRBrief.event })
     #expect(headlessUsage(event.data["usage"]) == stubUsage)
     #expect(event.data["model"]?.string == "haiku")
     let row = try sbd.waitForHeadlessUsageRow("mergeBrief", calls: 1)
@@ -142,7 +142,7 @@ extension Instance {
     try sbd.poll()
     try sbd.advanceClock(1_000)
 
-    let briefs = try sbd.events(s.id).filter { $0.kind == MergeBrief.event }
+    let briefs = try sbd.events(s.id).filter { $0.kind == PRBrief.event }
     #expect(briefs.count == 1)
     #expect(briefs.first?.data["skipped"]?.string?.isEmpty == false)
     #expect(sbd.briefCalls().isEmpty)
@@ -155,6 +155,21 @@ extension Instance {
     }
     #expect(plain(text).hasPrefix("It changes the code.\n4 files"))
     #expect(sbd.briefCalls().count == 1)
+  }
+
+  /// The turn's summary uses the hour's one call, so an attempted brief would record a skip at once.
+  @Test func sessionThatWroteItsOwnCardGetsNoBrief() throws {
+    let github = try github()
+    let sbd = try Instance.withMergeStub(github)
+    try sbd.restart(setting: "triage", to: ["systemPrompt": "", "perHour": 1])
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    _ = try sbd.waitForTriageEvents(s.id, count: 1)
+    try sbd.setSummary(s.id, #"{"summary":"It is ready.","options":[{"label":"Ship it","action":"merge"}]}"#)
+
+    try sbd.poll()
+
+    #expect(try sbd.get(s.id).state == .readyToMerge)
+    #expect(try sbd.events(s.id).allSatisfy { $0.kind != PRBrief.event })
   }
 
   @Test func newHeadReadsTheDetailsAndTheBriefAgain() throws {
@@ -232,7 +247,7 @@ extension Instance {
     let sbd = try Instance.withMergeStub(github)
     let s = try MergeTests().readySession(sbd)
 
-    try sbd.waitFor("the failed brief") { try sbd.events(s.id).contains { $0.kind == MergeBrief.event } }
+    try sbd.waitFor("the failed brief") { try sbd.events(s.id).contains { $0.kind == PRBrief.event } }
     try sbd.poll()
 
     #expect(sbd.briefCalls().count == 1)

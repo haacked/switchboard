@@ -254,7 +254,7 @@ extension Service {
   /// The event kinds whose data comes from this Mac's GitHub login, or from a model call whose input held it. The
   /// data of `decision_asked` holds a copy of the session's verdict and Inbox item, which can come from either.
   static let gitHubEventKinds: Set<String> = [
-    "pr", "dependencies", "merge", "cleanup", "worktree", "triage", "digest", "decision_asked", MergeBrief.event,
+    "pr", "dependencies", "merge", "cleanup", "worktree", "triage", "digest", "decision_asked", PRBrief.event,
     ReviewRequestAttempt.event, AutoContinue.eventKind, DraftReplies.targetEvent, DraftReplies.postingEvent,
     DraftReplies.postedEvent, DraftReplies.failedEvent, DraftReplies.unknownEvent,
   ]
