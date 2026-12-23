@@ -7,6 +7,16 @@ let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 // variable for a part.
 let testTargets = Context.environment["SB_TEST_TARGETS"] ?? ""
 
+// The tests of SwitchboardCore, split because Swift writes a target's whole module file after each edit to one of its
+// files. SwitchboardCoreTests holds the tests that fit none of these. No name here holds a suite's name, or `--filter`
+// with that suite would match the whole target.
+let coreTestTargets: [Target] = [
+  "SwitchboardAgentTests", "SwitchboardDataTests", "SwitchboardForgeTests", "SwitchboardInboxTests",
+  "SwitchboardNeedsYouTests", "SwitchboardWaitsTests",
+].map {
+  .testTarget(name: $0, dependencies: ["SwitchboardCore", "SwitchboardTestSupport"], swiftSettings: swift5)
+}
+
 let package = Package(
   name: "Switchboard",
   platforms: [.macOS(.v14)],
@@ -43,6 +53,7 @@ let package = Package(
     .testTarget(
       name: "SwitchboardCoreTests", dependencies: ["SwitchboardCore", "SwitchboardTestSupport"], exclude: ["Fixtures"],
       swiftSettings: swift5),
+  ] + coreTestTargets + [
     .testTarget(
       name: "SwitchboardServiceTests", dependencies: ["SwitchboardService", "SwitchboardCore", "TestHomes"],
       swiftSettings: swift5),

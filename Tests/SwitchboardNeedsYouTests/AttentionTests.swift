@@ -1508,8 +1508,8 @@ extension TriageOperatorTests {
 
       var waits: [Wait] {
         switch self {
-        case .openWait: [SwitchboardCoreTests.openWait]
-        case .overdueWait: [SwitchboardCoreTests.overdueWait]
+        case .openWait: [SwitchboardNeedsYouTests.openWait]
+        case .overdueWait: [SwitchboardNeedsYouTests.overdueWait]
         default: []
         }
       }
@@ -1808,7 +1808,7 @@ struct SendCardShape: CustomTestStringConvertible, Sendable {
 
   /// The facts of a send card, then the shape's events, with a routed ask or a held ask when the shape has one.
   func facts() -> SessionFacts {
-    var f = SwitchboardCoreTests.facts([TriageConversations.earlySend] + events())
+    var f = SwitchboardTestSupport.facts([TriageConversations.earlySend] + events())
     if ask { f.operatorItems = OperatorItems(asks: [opReport(20, "Merge it?")].compactMap(OperatorReport.init)) }
     if heldAsk {
       f.heldAsk = Box(

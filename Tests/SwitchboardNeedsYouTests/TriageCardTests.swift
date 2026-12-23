@@ -25,13 +25,6 @@ func card(options: [JSON] = [], callouts: [JSON] = [], summary: String = "It did
   ["summary": .string(summary), "options": .array(options), "callouts": .array(callouts)]
 }
 
-/// `item(_:)` under a name that a local `item` doesn't shadow inside `#require`.
-func itemOf(_ f: SessionFacts) -> TriageItem? { item(f) }
-
-func cleaned(_ raw: JSON, now: Int64 = 1_000) throws -> TriageCard.Cleaned {
-  try TriageCard.clean(raw, now: now)
-}
-
 // MARK: Cleaning
 
 @Suite struct TriageCardCleaning {

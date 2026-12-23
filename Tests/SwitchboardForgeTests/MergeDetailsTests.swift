@@ -7,8 +7,7 @@ import Testing
 /// PostHog/posthog#133856 on 2026-11-11, from
 /// `gh pr view 133856 -R PostHog/posthog --json body -q .body`.
 private func prBody(_ name: String) throws -> String {
-  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .appendingPathComponent("Fixtures/prs/\(name)")
+  let url = coreFixtures.appendingPathComponent("prs/\(name)")
   return try String(contentsOf: url, encoding: .utf8)
 }
 

@@ -3,29 +3,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// The one place that builds a `Pause`, so that the tests follow its initializer.
-func pauseOf(
-  by: Author = .you, from: Pause.Pauser? = nil, reason: String? = nil, since: Int64 = 1_000, until: Wait? = nil,
-  message: String? = nil, remindAt: Int64? = nil, remindAfter: Int64? = nil
-) -> Pause {
-  Pause(
-    by: by, from: from, reason: reason, since: since, until: until, message: message, remindAt: remindAt,
-    remindAfter: remindAfter)
-}
-
-let managerPauser = Pause.Pauser(id: "m1", name: "Manager", kind: .manager)
-/// A chat's pauser names its group.
-let flagsChatPauser = Pause.Pauser(id: "c1", name: "Flags", kind: .chat)
-let workPauser = Pause.Pauser(id: "k3x9p", name: "flag-cache", kind: .work)
-
-/// `session()` with the pause.
-func pausedSession(_ pause: Pause = pauseOf(), done: Bool = false, waits: [Wait]? = nil) -> Session {
-  var s = session(done: done)
-  s.waits = waits
-  s.pause = pause
-  return s
-}
-
 private let mergeCondition = Wait(id: "w9", kind: .merge, pr: Wait.PullRequest(number: 123), created: 0)
 private let sessionCondition = Wait(
   id: "w9", kind: .session, session: Wait.SessionTarget(id: "k3x9p", name: "flag-cache"), state: .done, created: 0)
@@ -371,10 +348,6 @@ extension PauseCoreTests {
     }
   }
 }
-
-/// The time that the reminder tests set their reminders for.
-let reminderAt = epochMs(2026, 12, 6, 9, 0, zone: .current)
-let reminderDayMs: Int64 = 24 * 3_600_000
 
 extension PauseCoreTests {
   /// `Pause.due(now:)` is the one rule for "the pause needs you", which the verdict and the Board card share.

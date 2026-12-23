@@ -9,8 +9,7 @@ import Testing
 /// goes by line order. probe-repo/dot-claude holds the files that
 /// probe-listing.jsonl was made from. Tests copy it to a temporary folder as
 /// `.claude`.
-private let skillListingFolder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-  .appendingPathComponent("Fixtures/SkillListing")
+private let skillListingFolder = coreFixtures.appendingPathComponent("SkillListing")
 
 private func listingFixture(_ name: String) -> String {
   skillListingFolder.appendingPathComponent(name).path
