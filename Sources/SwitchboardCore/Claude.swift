@@ -401,6 +401,30 @@ public enum Transcript {
     return true
   }
 
+  /// Calls `body` with each non-empty line, first line first, in reads of 4 MB. It throws when a read of the machine
+  /// failed, and when `cancelled` returns true, which it checks before each read.
+  static func eachLine(
+    _ path: String, on machine: any Machine, cancelled: () -> Bool, _ body: (Data) throws -> Void
+  ) throws {
+    func unreadable() -> APIError { APIError("can't read the transcript \(path)") }
+    let newline = UInt8(ascii: "\n")
+    guard let size = machine.size(path) else { throw unreadable() }
+    var offset: UInt64 = 0
+    // The start of a line whose end the reads have not reached.
+    var rest = Data()
+    while offset < size {
+      if cancelled() { throw APIError("cancelled") }
+      guard let chunk = machine.read(path, from: offset, count: Int(min(1 << 22, size - offset))), !chunk.isEmpty
+      else { throw unreadable() }
+      offset += UInt64(chunk.count)
+      rest.append(chunk)
+      guard offset >= size || chunk.contains(newline) else { continue }
+      var lines = rest.split(separator: newline, omittingEmptySubsequences: false)
+      rest = offset < size ? Data(lines.removeLast()) : Data()
+      for line in lines where !line.isEmpty { try body(Data(line)) }
+    }
+  }
+
   /// Folds one line into the tail, and returns true at the last reply. The
   /// main conversation's replies are the assistant lines that are not
   /// sidechains, which hold subagents. An api-request-blob line also carries
@@ -494,6 +518,21 @@ public struct ClaudeTranscript: Conversation {
 
   public func contextTokens() -> Int? { Transcript.contextTokens(path, on: machine) }
 
+  public static func entries(_ line: Data) -> [TranscriptText.Entry] {
+    // A message's line holds its role in quotes. Decoding is slow, and other lines can hold most of a transcript.
+    guard [#""user""#, #""assistant""#].contains(where: { line.range(of: Data($0.utf8)) != nil }),
+      let line = TranscriptLine(line), !line.isSidechain, let role = line.type.flatMap(ChatMessage.Role.init(rawValue:))
+    else { return [] }
+    return line.blocks.map { block in
+      switch block {
+      case .text(let text):
+        role == .user && !line.isMainConversation ? .addedByClaudeCode(text) : .message(role, text)
+      case .toolUse(_, let name, let input): .toolCall(name, input: input.text)
+      case .toolResult(let text): .toolResult(text)
+      }
+    }
+  }
+
   public func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool {
     SkillListing.read(path, from: offset, into: &state, on: machine)
   }
@@ -511,6 +550,13 @@ struct TranscriptLine {
   enum Block: Equatable {
     case text(String)
     case toolUse(id: String?, name: String, input: JSON)
+    case toolResult(String)
+
+    /// The text of a tool result, which is a string or a list of blocks. A block without text, such as an image, adds
+    /// nothing.
+    static func resultText(_ content: JSON) -> String {
+      content.string ?? (content.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n")
+    }
   }
 
   let type: String?
@@ -522,8 +568,9 @@ struct TranscriptLine {
   /// user line that only its transcript view shows.
   let isMainConversation: Bool
   private let rawTimestamp: String?
-  /// The message's text and tool_use blocks in order. A string content is
-  /// one text block. Other block types, such as thinking, are left out.
+  /// The message's text, tool_use, and tool_result blocks in order. A string
+  /// content is one text block. Other block types, such as thinking, are left
+  /// out.
   let blocks: [Block]
   let model: String?
   /// The input tokens of the API call that wrote the line, or nil when the line has no usage. The nested
@@ -555,6 +602,7 @@ struct TranscriptLine {
         case "text": block["text"]?.string.map(Block.text)
         case "tool_use":
           block["name"]?.string.map { .toolUse(id: block["id"]?.string, name: $0, input: block["input"] ?? .null) }
+        case "tool_result": block["content"].map { .toolResult(Block.resultText($0)) }
         default: nil
         }
       }

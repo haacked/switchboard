@@ -11,6 +11,7 @@ public enum Prompt: String, CaseIterable, Sendable {
   case mergeBrief = "merge-brief"
   case planBrief = "plan-brief"
   case quickAsk = "quick-ask"
+  case explain
   case triageSummarizer = "triage-summarizer"
   case topupPick = "topup-pick"
   case operatorReplyGate = "operator-reply-gate"
@@ -39,7 +40,7 @@ public enum Prompt: String, CaseIterable, Sendable {
       return ["childQuestionsGuidance": ChildQuestions.guidance, "sessionLinkGuidance": SessionLink.guidance]
     case .operatorChat:
       return ["managerOperatorName": Manager.operatorName]
-    case .skillClassifier, .mergeBrief, .planBrief, .quickAsk, .topupPick, .operatorReplyGate, .sessionNamer:
+    case .skillClassifier, .mergeBrief, .planBrief, .quickAsk, .explain, .topupPick, .operatorReplyGate, .sessionNamer:
       return [:]
     case .triageSummarizer:
       return Self.triageLimits.merging(["triageSummarizerMaxDrafts": String(TriageSummarizer.maxDrafts)]) { $1 }

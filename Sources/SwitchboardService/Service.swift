@@ -547,6 +547,7 @@ public final class Service {
   /// running claude's queued messages on the state queue.
   public func load() throws {
     loading = true
+    try? FileManager.default.removeItem(atPath: home.explain)
     loadChosenAccount()
     for refusal in Account.survey(claudeConfigDirs: config.claudeConfigDirs, codexHomes: config.codexHomes).refusals {
       logLine("not listing an account: \(refusal)")
@@ -907,6 +908,9 @@ public final class Service {
     case "quick-ask":
       // A quick ask can run claude for minutes. It runs off the state queue.
       return .success(try quickAsk(request.args, clientGone: hookGone))
+    case "explain":
+      // An explanation reads the transcript and can run claude for minutes. It runs off the state queue.
+      return .success(try explain(request.args, clientGone: hookGone))
     case "operator-judge":
       // A judgment can run claude for a minute. It runs off the state queue.
       return .success(try operatorJudge(request.args, clientGone: hookGone))

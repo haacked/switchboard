@@ -89,7 +89,7 @@ public enum ActivityCommand: String, CaseIterable, Sendable {
   case showInbox, showBoard, showIssues, showLoops, showSelfDriving, showSource, filterSessions
   case back, forward, recentPlaces, nextNeedingYou, nextSession, previousSession, nextInboxItem, previousInboxItem,
     openOperator, openManager, searchSessions, askSwitchboard, focusList, focusTerminal
-  case stop, resume, toggleShell, toggleDone, acknowledge
+  case stop, resume, toggleShell, toggleDone, acknowledge, explainReply
 
   /// How a navigation that the command starts is named. A command that doesn't navigate never reads it.
   public var navVia: String {
