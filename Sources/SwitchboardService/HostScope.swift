@@ -286,7 +286,8 @@ extension Service {
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
   /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
-  /// or its failed call wrote. It runs on the state queue.
+  /// or its failed call wrote. A `session-name` loses its goal unless `showsGitHub` holds, and
+  /// its error, which can quote the model's answer. It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
     let event = event.withoutJudgeNote
     let fromGitHub =
@@ -297,6 +298,11 @@ extension Service {
     if event.kind == Triage.sessionEvent, !showsGitHub(event.session, to: .remote(key)) {
       var shown = event
       shown.data = .object((event.data.object ?? [:]).filter { $0.key != "seen" })
+      return shown
+    }
+    if event.kind == SessionNamer.event, !showsGitHub(event.session, to: .remote(key)) {
+      var shown = event
+      shown.data = .object((event.data.object ?? [:]).filter { $0.key != "goal" && $0.key != "error" })
       return shown
     }
     guard fromGitHub else { return event }
@@ -360,7 +366,8 @@ extension SessionFacts {
   /// and the last ask's summary go too, because their model calls read the session's summary with its PR. The
   /// last ask's reply stays, so the host's item of a kept ask falls back to that reply. The hold of a question about a
   /// decision goes too, because its saved verdict and item can come from the PR. The host then sees the verdict and
-  /// the item of the clarifying turn.
+  /// the item of the clarifying turn. The session's goal goes too, because a host reads it only where it may read the
+  /// PR's brief.
   var withoutGitHub: SessionFacts {
     var f = self
     f.pr = nil
@@ -368,6 +375,7 @@ extension SessionFacts {
     f.prComments = []
     f.readySince = nil
     f.dependencies = []
+    f.goal = nil
     f.mergeBrief = nil
     f.briefAttempts = nil
     f.merge = nil

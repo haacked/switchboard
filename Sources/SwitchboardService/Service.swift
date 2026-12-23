@@ -381,8 +381,8 @@ public final class Service {
   var skillUnchecked: Set<String> = []
   /// Runs the skill classifier, one run at a time, because a first scan can queue dozens.
   let skillJobs = jobQueue("sbd.skills", width: 1)
-  /// Runs the calls that name new sessions, apart from `triageJobs`, so names and turn summaries don't wait on each
-  /// other.
+  /// Runs the calls that write new sessions' names and goals, apart from `triageJobs`, so names and turn summaries
+  /// don't wait on each other.
   let nameJobs = jobQueue("sbd.session-names", width: 2)
   /// Runs the scans of the accounts' skill folders, one at a time.
   let skillScanQueue = DispatchQueue(label: "sbd.skill-scan")
@@ -1680,12 +1680,10 @@ public final class Service {
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     // Before either path sets an auto branch, which would read as a branch that the caller chose.
-    let namingPrompt =
-      args.name == nil && (args.branch ?? "").isEmpty
-        && !(args.prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? args.prompt : nil
+    let named = args.name != nil || !(args.branch ?? "").isEmpty
     if let host = args.host {
       return try startSession(
-        args, onHost: host, origin: origin, promptBy: promptBy, namingPrompt: namingPrompt, configure: configure)
+        args, onHost: host, origin: origin, promptBy: promptBy, named: named, configure: configure)
     }
     var args = args
     args.branch = try branch(of: args, repo: (args.path as NSString).standardizingPath, at: mac)
@@ -1724,7 +1722,7 @@ public final class Service {
       // The launch reads the cached checkout, so git doesn't run on the state queue.
       if let main { memoryCheckouts[folder.cwd] = main }
       let summary = try create(args, folder, origin: origin, promptBy: promptBy, configure: configure)
-      queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
+      queueSessionName(summary.id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       // The session's creation time keeps the repo in its place in the list after the session is removed.
       if let main { try? store.remember(repo: main, used: summary.created ?? nowMs()) }
       return summary
@@ -1735,7 +1733,7 @@ public final class Service {
   /// It waits for the host, makes the folder and worktree there off the state queue, and reads the host's
   /// panes and processes before it creates the session.
   private func startSession(
-    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, namingPrompt: String?,
+    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, named: Bool,
     configure: (inout Session) -> Void
   ) throws -> SessionSummary {
     let key = SiteKey.host(host)
@@ -1777,7 +1775,7 @@ public final class Service {
         install(read, onSite: key)
       }
       let summary = try create(args, folder, origin: origin, box: box, promptBy: promptBy, configure: configure)
-      queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
+      queueSessionName(summary.id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       return summary
     }
   }
@@ -3684,6 +3682,7 @@ public final class Service {
       openPrompt: facts.openPermission != nil || facts.openQuestion != nil, pr: facts.pr.map(PRSummary.init),
       markedDone: s.done)
     out.url = SessionLink.url(for: id).absoluteString
+    out.goal = facts.goal?.value
     out.prBrief = PRBriefSummary(facts).map(Box.init)
     if let pr = facts.pr, let github {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))

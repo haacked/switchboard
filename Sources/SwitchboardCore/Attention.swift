@@ -202,6 +202,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var sessionSummaryId: Int64 = 0
   /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card.
   public var sessionSummaryStopped = false
+  /// What the session is for, which a model wrote from the session's first prompt. It is nil when the prompt didn't
+  /// say, or when no model read the prompt. Later prompts, a `/clear`, and a `conversation-reset` keep it.
+  /// The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var goal: Box<String>?
   /// The model's brief of the PR, from the last `mergeBrief` event that has one. The box keeps `SessionFacts` small
   /// enough for the server threads' stacks.
   public var mergeBrief: Box<PRBrief>?
@@ -407,6 +411,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if let from = d["from"]?.string { pastConversations.append(from) }
     case "docket":
       docket.apply(d)
+    case SessionNamer.event:
+      goal = goal ?? d["goal"]?.string.map(Box.init)
     case "started", "resumed":
       lastLaunch = event.t
       hooksMissing = false

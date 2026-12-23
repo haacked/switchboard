@@ -1022,6 +1022,8 @@ func printSession(_ s: SessionSummary) {
   if let mode = s.permissionMode { print("  mode:    \(PermissionMode.title(mode))".printable) }
   if let b = s.branch { print("  branch:  \(b)") }
   if let note = s.branchSwitchNote { print("  warning: \(note)".printable) }
+  // printPRBrief prints the PR's goal.
+  if let goal = s.goal, s.prBrief?.value.goal == nil { print("  goal:    \(goal)".printable) }
   if let pr = s.pr { print("  pr:      \(pr.line)\(pr.sourceSuffix)  \(pr.url)") }
   if let brief = s.prBrief { printPRBrief(brief.value) }
   if let earlier = s.earlierPRs { print("  earlier PRs: " + earlier.map { "#\($0)" }.joined(separator: ", ")) }
