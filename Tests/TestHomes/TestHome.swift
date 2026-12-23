@@ -35,11 +35,12 @@ public enum TestHome {
   }
 
   /// Reaps the homes of test processes that exited.
-  @discardableResult
   public static func reapOrphans() throws -> CommandResult { try runCommand(script, ["--orphans"]) }
 
   /// Starts a process that reaps the homes of test processes that exited, both now and after `pid` exits.
-  public static func watch(_ pid: pid_t) throws {
+  /// Returns the pid of that process.
+  @discardableResult
+  public static func watch(_ pid: pid_t) throws -> pid_t {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: script)
     p.arguments = ["--watch", String(pid)]
@@ -47,5 +48,6 @@ public enum TestHome {
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     try p.run()
+    return p.processIdentifier
   }
 }

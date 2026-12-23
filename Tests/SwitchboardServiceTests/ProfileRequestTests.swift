@@ -20,12 +20,13 @@ import Testing
     try withService { service, home in
       var args = who.object ?? [:]
       args["profile"] = ["name": "Mallory"]
+      let before = try #require(configText(home))
 
       let r = call(service, "profile", .object(args))
 
       #expect(!r.ok)
       #expect(r.error?.contains("only you can change your profile") == true)
-      #expect(configText(home) == nil)
+      #expect(configText(home) == before)
     }
   }
 

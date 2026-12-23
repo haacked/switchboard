@@ -57,12 +57,14 @@ func reaped(_ home: String) -> Bool {
     owner.arguments = ["60"]
     try owner.run()
     try TestHome.setOwner(owner.processIdentifier, of: sbd.home.path)
-    try TestHome.watch(owner.processIdentifier)
+    let watcher = try TestHome.watch(owner.processIdentifier)
     // The pause lets the watcher finish its first sweep. The reap below then
     // comes from its sweep after the owner exits.
     usleep(500_000)
     #expect(!processes(of: sbd.home.path).isEmpty)
     #expect(FileManager.default.fileExists(atPath: sbd.home.path))
+    // A signal to the whole run, such as a Ctrl-C, reaches the watcher too.
+    for signal in [SIGINT, SIGHUP, SIGTERM] { kill(watcher, signal) }
     kill(owner.processIdentifier, SIGKILL)
     try sbd.waitFor("the reap") { reaped(sbd.home.path) }
   }
