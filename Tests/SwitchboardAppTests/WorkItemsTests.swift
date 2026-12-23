@@ -18,11 +18,11 @@ private func list(_ items: [WorkItem], error: String? = nil, polledAt: Int64? = 
 private func source(
   _ id: String = "fixture", title: String = "Fixture", symbol: String = "shippingbox",
   views: [String] = ["open", "mine"],
-  state: SourceDescriptor.State = .ready
+  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil
 ) -> SourceDescriptor {
   SourceDescriptor(
     id: id, title: title, symbol: symbol, kind: .extension, views: views.map { .init(id: $0, title: $0.capitalized) },
-    state: state)
+    state: state, ownPrompt: ownPrompt)
 }
 
 private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
@@ -77,9 +77,16 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
 
   @Test func eachStateThatHidesTheListHasANotice() throws {
     for content in [.needsSignIn, .needsSettings, .needsApproval, .failed("why")] as [WorkItemsContent] {
-      #expect(try #require(WorkItemsNotice(content, source: "Fixture")).title.contains("Fixture"))
+      #expect(try #require(WorkItemsNotice(content, source: "Fixture", id: "fixture")).title.contains("Fixture"))
     }
-    #expect(WorkItemsNotice(.empty, source: "Fixture") == nil)
+    #expect(WorkItemsNotice(.empty, source: "Fixture", id: "fixture") == nil)
+  }
+
+  @Test(
+    arguments: [(.needsSettings, "sb ext set acme.tickets"), (.needsApproval, "sb ext approve acme.tickets")]
+      as [(WorkItemsContent, String)])
+  func aNoticeNamesTheCommandThatHelps(_ content: WorkItemsContent, _ command: String) throws {
+    #expect(try #require(WorkItemsNotice(content, source: "Tickets", id: "acme.tickets")).text.contains(command))
   }
 }
 
@@ -221,6 +228,21 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
   }
 
+  /// The source's own prompt wins over the remembered preset, and a preset that the user picks wins over both.
+  @Test func startOnASourceWithItsOwnPromptSendsOnlyAPickedPreset() async {
+    let model = itemsModel([item("A")])
+    model.apply(itemSources: [source(ownPrompt: true)])
+
+    #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
+
+    let picked = itemsModel([item("A")])
+    picked.apply(itemSources: [source(ownPrompt: true)])
+    let plain = IssuePreset(name: "plain", prompt: "{url}")
+    #expect(
+      await startArgs(of: picked) { $0.startItem(item("A"), preset: plain) }
+        == ["source": "fixture", "id": "A", "preset": "plain"])
+  }
+
   /// A pick of no project is a pick, so the default doesn't come back.
   @Test func startUsesThePickedProjectElseTheOneOfTheRepositorysSessions() {
     let model = itemsModel([item("A"), item("B")], on: appliedModel([orgSession("s1", "acme/ledger", group: "g1")]))
@@ -257,6 +279,28 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
 
     #expect(sent.value.filter { $0.op == "issues-clone" }.map(\.args) == [["repo": "acme/ledger"]])
     #expect(sent.value.filter { $0.op == "items-start" }.map { $0.args["path"] } == ["/dev/acme/ledger"])
+  }
+
+  /// A retry after a refusal sends the preset that the user picked, and a plain Start forgets the pick.
+  @Test(arguments: [true, false]) func cloneSendsThePresetOfTheRefusedStart(_ picked: Bool) async {
+    let (recording, sent) = recordingModel(refuse: { op, args in
+      op == "items-start" ? "can't find a checkout" : nil
+    })
+    let model = itemsModel([item("A")], on: recording)
+    model.apply(itemSources: [source(ownPrompt: true)])
+    let plain = IssuePreset(name: "plain", prompt: "{url}")
+    model.startItem(item("A"), preset: plain)
+    await settle { !model.itemState(item("A")).starting }
+    if !picked {
+      model.startItem(item("A"))
+      await settle { !model.itemState(item("A")).starting }
+    }
+
+    model.cloneAndStartItem(item("A"))
+    await settle { !model.itemState(item("A")).starting }
+
+    #expect(sent.ops.contains("issues-clone"))
+    #expect(sent.value.last { $0.op == "items-start" }?.args["preset"] == (picked ? "plain" : nil))
   }
 
   @Test func aFailedCloneSendsNoStartAndShowsTheRefusal() async {
@@ -698,7 +742,7 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
 
     let content = model.itemsContent(of: descriptor)
     #expect(content == .failed("offline"))
-    #expect(try #require(WorkItemsNotice(content, source: "Fixture")).offersViews)
+    #expect(try #require(WorkItemsNotice(content, source: "Fixture", id: "fixture")).offersViews)
     model.showItems("open", of: "fixture")
     #expect(model.itemsContent(of: descriptor) == rows("A"))
     #expect(model.itemsWarning(of: descriptor) == nil)
@@ -709,7 +753,7 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
     (WorkItemsContent.failed("why"), true), (.needsSignIn, false), (.needsSettings, false), (.needsApproval, false),
   ])
   func onlyAFailedReadsNoticeOffersTheOtherViews(_ content: WorkItemsContent, _ offers: Bool) throws {
-    #expect(try #require(WorkItemsNotice(content, source: "Fixture")).offersViews == offers)
+    #expect(try #require(WorkItemsNotice(content, source: "Fixture", id: "fixture")).offersViews == offers)
   }
 
   /// Whether the session list holds the row's session when Open Session runs, whether the next list holds it, and the

@@ -5,6 +5,7 @@ import SwitchboardCore
 /// run appends its arguments to a log. With `-i` it reads one line from stdin, takes
 /// `add-generic-password -U -s S -a A -w V`, and keeps V in a file named for S and A.
 /// `find-generic-password -s S -a A -w` prints V, or exits 44 when there is none, as `security` does.
+/// `delete-generic-password -s S` deletes one item of S, or exits 44 when there is none.
 ///
 /// A line that `security -i` would split fails as the real one does: the stub prints the overflow to stderr as an
 /// unknown command and exits 1. So a test that searches every output for a token finds a guard that lets a long line
@@ -66,6 +67,16 @@ struct FakeKeychain {
         cat "$dir/item-$s-$a"
         printf '\n'
         exit 0
+        ;;
+      delete-generic-password)
+        [ "$2" = -s ] || exit 1
+        set +f
+        for item in "$dir/item-$3-"*; do
+          [ -f "$item" ] || exit 44
+          rm "$item"
+          exit 0
+        done
+        exit 44
         ;;
       esac
       exit 1

@@ -141,6 +141,8 @@ enum HostScope {
       "selfdriving-wait",
       // The source runs on this Mac with this Mac's login, and a start makes a session here.
       "items-refresh", "items-start", "items-do", "items-release",
+      // An extension's server and its API key are this Mac's.
+      "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     ] {
       refused[op] = actsHere
     }

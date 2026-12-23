@@ -12,7 +12,8 @@ protocol WorkItemSource: AnyObject, Sendable {
   /// descriptor's views and actions.
   func refresh(olderThan ms: Int64)
   func detail(id: String) throws -> WorkItemDetail
-  /// Where a session on the item starts. A source never writes the session's prompt, which has to fence the item.
+  /// Where a session on the item starts. A source gives at most a template of the session's prompt. `Service+Items`
+  /// expands it, because it has to fence the item.
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
@@ -21,12 +22,22 @@ protocol WorkItemSource: AnyObject, Sendable {
   func linkStep(_ step: LinkStep, _ item: WorkItemRef) throws -> LinkOutcome
 }
 
+/// Whether a read that ended at `polledAt` is less than `ms` old. A time in the future means that the clock went back,
+/// so the read's age is unknown.
+func isFresh(_ polledAt: Int64?, within ms: Int64, now: Int64) -> Bool {
+  polledAt.map { (0..<ms).contains(now - $0) } ?? false
+}
+
 /// Where a session on an item works, and what it is called.
 struct StartPlan: Equatable {
   /// `owner/name`, or nil when the request has to name the folder.
   var repo: String?
   var branch: String
   var name: String
+  /// The source's own prompt, which a start that names no preset uses.
+  var preset: IssuePreset?
+  /// The values of the placeholders that only this source has, such as `setting.team`. The user wrote them.
+  var promptValues: [String: String] = [:]
 }
 
 enum LinkStep: Equatable {

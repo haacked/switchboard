@@ -6,6 +6,8 @@ protocol MCPTransport: AnyObject {
   /// Sends the message once and returns the `result` of the answer whose id is `id`. A notification has no `id`, and
   /// its result is null.
   func send(_ message: JSON, id: Int?) throws -> JSON
+  /// The value without the transport's secret in any string or key.
+  func redacting(_ value: JSON) -> JSON
 }
 
 /// One session with an MCP server: the handshake, then any number of requests. The transport's deadline covers all of
@@ -44,7 +46,13 @@ final class MCPConnection {
 
   /// Calls the tool and returns its answer, which `MCPClient.answer(of:tool:)` reads from the result.
   func answer(_ name: String, _ arguments: JSON) throws -> JSON {
-    try MCPClient.answer(of: try callTool(name, arguments), tool: name)
+    transport.redacting(try MCPClient.answer(of: try callTool(name, arguments), tool: name))
+  }
+
+  /// The text blocks of a result of `callTool`, parsed as JSON. The transport redacts the result before this parses
+  /// its text, and an escape in that text can still spell the secret, so the parsed answer is redacted too.
+  func textAnswer(of result: JSON, tool: String) throws -> JSON {
+    transport.redacting(try MCPClient.textAnswer(of: result, tool: tool))
   }
 
   private func request(_ method: String, _ params: JSON) throws -> JSON {

@@ -679,6 +679,19 @@ let usage = """
                                   run one of the source's actions on the item
     items release <session>       release the session's claim on its item
 
+  Extensions, each a JSON manifest that maps an MCP server to a source of work
+  items. sbd refuses every command but the list from inside a session:
+    ext                           list the installed extensions and their
+                                  settings
+    ext add <file> [--yes]        install a manifest, or replace the one with
+                                  its id. It prints what the extension can do
+                                  and asks for your approval
+    ext approve <id> [--yes]      ask for the approval again
+    ext rm <id>                   remove it and its API key
+    ext on|off <id>               show or hide its source
+    ext set <id> <key>=<value>    set one setting. <key>= clears it
+    ext set <id> <key>            set the API key, which it reads from stdin
+
   Self-driving, PostHog's self-driving inbox reports for your reviewers:
     self-driving                  list the cached reports by priority, then age
     self-driving show <id>        read one report from PostHog: its state and
@@ -1614,6 +1627,8 @@ case "self-driving":
   selfDriving(a)
 case "items":
   items(a)
+case "ext":
+  ext(a)
 case "argocd":
   argoCD(a)
 case "ref":
