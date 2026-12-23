@@ -316,12 +316,13 @@ extension Service {
   /// session's facts have not read its reply, as `SessionFacts.hasRead` says. The tail ends no turn, because
   /// claude also writes text in the middle of a turn. Only `claude agents` ends a turn whose Stop never reached
   /// sbd. The tail's time is the host's clock, moved to this Mac's clock and held at now. Newer activity alone
-  /// counts only when it is more than `quietMs` newer. It runs on the state queue.
+  /// counts only when it is more than `quietMs` newer. An `ack` and an `unack` write nothing to the transcript, so
+  /// the tail's time is compared with the session's last activity besides them. It runs on the state queue.
   func applyTail(_ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0) {
     guard let e = entries[id] else { return }
     let before = e.facts.lastActivity
     let activity = tail.lastActivity.map { min($0 &+ offset, nowMs()) } ?? 0
-    let newer = activity - before > quietMs
+    let newer = activity - e.facts.lastActivityBesidesAck > quietMs
     let differs = tail.lastReply.map { !e.facts.hasRead($0) } ?? false
     guard newer || (differs && !e.facts.turnRunning) else { return }
     record(
@@ -329,6 +330,7 @@ extension Service {
       [
         "lastReply": (tail.lastReply ?? e.facts.lastReply).map(JSON.string) ?? .null,
         "lastActivity": .number(Double(max(before, activity))),
+        "transcriptActivity": .number(Double(activity)),
       ])
   }
 

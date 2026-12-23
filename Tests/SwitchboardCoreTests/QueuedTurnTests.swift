@@ -33,6 +33,13 @@ import Testing
     #expect(v.queuedTurn)
   }
 
+  @Test func aMergedPRWithUncommittedChangesWaits() throws {
+    let v = shown(try LeadingRule.uncommittedChanges.endedTurn("Done."))
+
+    #expect(v.state == .waiting)
+    #expect(v.queuedTurn)
+  }
+
   @Test func withoutAQueuedMessageTheVerdictStays() {
     let f = facts(turn("Should I push?"))
 
