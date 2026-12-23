@@ -8,7 +8,7 @@ public enum TestHome {
     .appendingPathComponent("IntegrationTests/Fixtures/reap").path
 
   /// Runs once per test process, before the first home.
-  private static let watcher: Void = { try? watch(getpid()) }()
+  private static let watcher: Void = { _ = try? watch(getpid()) }()
 
   /// A new folder that this process owns. The caller ends it with `reap`. It is under /tmp, because a Unix socket
   /// path can't exceed 103 bytes.
