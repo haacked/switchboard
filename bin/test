@@ -202,7 +202,8 @@ build_bundles() {
 
 # Builds the bundles of the tests it selects and sets `run` to the swift test
 # arguments that filter them to the selection. It never selects all of a
-# ci-only target (bin/lib/test-selection.sh), which CI runs. Exits when no test can read a changed file.
+# ci-only target (bin/lib/test-selection.sh), which CI runs.
+# Exits when no test can read a changed file.
 # A bundle that it does not build keeps its last build, which can predate the
 # change, so every --filter must name a target whose bundle it built. The
 # selection names every test target that depends on a changed target.

@@ -12,12 +12,11 @@
 # the last part only. With more than one part, the last part runs no suite of
 # IntegrationTests and never builds it, and its slot 0 runs MacOnlyTests. With
 # one part, MacOnlyTests shares the slots of IntegrationTests. Slot <shards>+1
-# runs MacOnlyTests' MeasureTests in the last part. The list can hold only one part's test
-# targets (use_part_targets in bin/lib/swift-testing.sh). Its tests get the
-# same lines as in the whole list. A part before the last
-# gets no line when the suites fill fewer shards than those parts hold. With
-# one part, every process runs in part 1. bin/lib/ci-jobs relies on this
-# layout when it leaves the parts before the last out of every PR run.
+# runs MacOnlyTests' MeasureTests in the last part. The list can hold only
+# one part's test targets (use_part_targets in bin/lib/swift-testing.sh). Its
+# tests get the same lines as in the whole list. A part before the last gets no
+# line when the suites fill fewer shards than those parts hold. With one part,
+# every process runs in part 1. bin/lib/ci-jobs relies on this layout when it leaves the parts before the last out of every PR run.
 #
 # Each suite of IntegrationTests, slowest first, goes to the shard with the
 # least time so far, among the shards of every part that runs them. The
@@ -25,10 +24,10 @@
 # bin/shard-weights rebuilds it from a CI log. A suite the file doesn't list
 # gets its test count times the mean seconds per test of the suites with a
 # weight above 0. A suite with weight 0 holds no slot in CI. Without the file,
-# that splits the suites by test count. The unit test targets run in
-# their own process. Their time limits then never wait behind the tests of
-# IntegrationTests and MacOnlyTests, which block threads. MeasureTests skips its timing check while the load average is
-# above the CPU count, so bin/test runs it last, once the load drops.
+# that splits the suites by test count. The unit test targets run in their
+# own process. Their time limits then never wait behind the tests of
+# IntegrationTests and MacOnlyTests, which block threads. MeasureTests skips
+# its timing check while the load average is above the CPU count, so bin/test runs it last, once the load drops.
 #
 # Exits 1 when the list is empty, when it has MacOnlyTests suites but no
 # MeasureTests suite, or when a test matches no filter or more than one, and 2

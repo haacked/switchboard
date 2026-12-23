@@ -182,8 +182,9 @@ select_tests() {
 
   # add_ci_only_file <target> <target-dir> <file>
   # Selects for a ci-only test file that test_file_selection cannot narrow, or
-  # for a file of a library that only tests use: the file's own suites, and the suites of the target's other test files that name one of
-  # its non-private top-level names. A deleted file, a file with a top-level
+  # for a file of a library that only tests use: the file's own suites, and the
+  # suites of the target's other test files that name one of its non-private
+  # top-level names. A deleted file, a file with a top-level
   # line that the parse cannot read, a file with a non-private extension, and a
   # file without tests whose names no other test file uses add the smoke
   # suites.

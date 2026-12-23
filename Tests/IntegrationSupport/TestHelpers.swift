@@ -62,3 +62,11 @@ func write(_ text: String, to path: String) throws {
     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
   try text.write(toFile: path, atomically: true, encoding: .utf8)
 }
+
+/// Writes an executable bash script with `body` at `path`, and creates its folder.
+func writeScript(_ path: String, _ body: String) throws {
+  try FileManager.default.createDirectory(
+    atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+  try "#!/bin/bash\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+}

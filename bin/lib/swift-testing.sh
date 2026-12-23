@@ -68,9 +68,8 @@ build_tests() {
 # <part> of bin/test --shards runs, as bin/lib/shard-plan splits them. The last
 # part gets every test target but IntegrationTests, so it gets MacOnlyTests. The
 # parts before it get IntegrationTests. With one part, it gets every target.
-# Package.swift reads
-# SB_TEST_TARGETS. CI's prebuild and bin/test both call this, so they share one
-# build.
+# Package.swift reads SB_TEST_TARGETS. CI's prebuild and bin/test both call
+# this, so they share one build.
 use_part_targets() {
   if [ "$2" -eq 1 ]; then
     unset SB_TEST_TARGETS

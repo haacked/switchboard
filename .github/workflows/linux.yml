@@ -1,7 +1,7 @@
 name: Linux
 
-# Builds sbd, sb, and IntegrationTests on Linux, so a change that only macOS can compile fails
-# here. The runner is free and takes none of the account's 5 macOS slots, so a
+# Builds sbd, sb, and IntegrationTests on Linux, so a change that only macOS
+# can compile fails here. The runner is free and takes none of the account's 5 macOS slots, so a
 # draft PR runs the build too. A merge to main runs it as well, because two PRs
 # that each pass can fail together.
 on:
