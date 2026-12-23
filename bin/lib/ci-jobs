@@ -24,10 +24,14 @@
 #   folder that its target excludes, or when it is not a Swift file.
 # - The IntegrationTests parts run for a path of IntegrationTests or of a
 #   target that IntegrationTests depends on, directly or through other
-#   targets. They run for a path of any other non-test target when an
-#   IntegrationTests file reads Sources at run time, or names a product built
-#   from that target as the last part of a path, as \(Instance.bin)/sbd does.
-#   They also run for a path that a file in the IntegrationTests folder names.
+#   targets. They run for a path under Sources when an IntegrationTests file
+#   reads Sources at run time. They run for a path of a non-test target that
+#   IntegrationTests does not depend on when an IntegrationTests file names a
+#   product built from that target as the last part of a path, as
+#   \(Instance.bin)/sbd does. They also run for a path that a file in the
+#   IntegrationTests folder names.
+# - The rules treat a library that no product and no non-test target uses as a
+#   test target.
 # - gui-test runs for a path of a non-test target, and for a path that
 #   bin/test-gui or a file in bin/lib names. It runs for every path when
 #   bin/test-gui builds the tests.
@@ -97,6 +101,9 @@ fi
 integration_deps=$(awk -F'\t' '$2 != "test" { print $1 }' <<<"$graph" | while read -r name; do
   if dependent_tests "$graph" "$name" | grep -qxF "$integration"; then echo "$name"; fi
 done)
+# The targets that a product or a non-test target uses.
+shipped=$(awk -F'\t' '$2 != "test" { print $5 }' <<<"$graph" | tr , '\n'
+  jq -r '.products[]?.targets[]' <<<"$json")
 sources_reader=$(folder_readers Sources "$integration_dir" | head -1)
 # One "<target> <file>" line for each non-test target that IntegrationTests
 # does not depend on, when an IntegrationTests file names a product built from
@@ -119,7 +126,7 @@ integration_reason() {
     echo "it is in $integration"
   elif grep -qxF "$2" <<<"$integration_deps"; then
     echo "$integration depends on $2"
-  elif [ "$3" != test ] && [ -n "$sources_reader" ]; then
+  elif [[ $1 == Sources/* ]] && [ -n "$sources_reader" ]; then
     echo "$sources_reader reads Sources at run time"
   elif [ "$3" != test ] && [ -n "$user" ]; then
     echo "$user runs a product built from $2"
@@ -147,6 +154,7 @@ while IFS= read -r path; do
   line=$(path_target "$graph" "$path")
   [ -n "$line" ] || everything "$path is outside every target"
   IFS=$'\t' read -r name type dir excludes _ <<<"$line"
+  if [ "$type" = regular ] && ! grep -qxF "$name" <<<"$shipped"; then type=test; fi
   if excluded_path "$path" "$dir" "$excludes"; then
     everything "$path is in a folder that $name excludes, which tests can read at run time"
   fi

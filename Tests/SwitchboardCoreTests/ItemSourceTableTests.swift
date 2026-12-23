@@ -62,14 +62,6 @@ let itemSourceTable: [SourceRow] = [
   SourceRow(kind: .operatorChat, source: .report, unblocked: true, blocked: true),
 ]
 
-/// Every session kind. The switch has no default, so a new kind stops this file from compiling until it is listed.
-let everyKind: [SessionKind] = [SessionKind.work, .manager, .chat, .operator, .operatorChat].map {
-  (kind: SessionKind) -> SessionKind in
-  switch kind {
-  case .work, .manager, .chat, .operator, .operatorChat: kind
-  }
-}
-
 /// Every item source and nil. The switch has no default, so a new source stops this file from compiling until it
 /// is listed.
 let everySource: [TriageSource?] =

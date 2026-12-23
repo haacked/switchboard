@@ -25,16 +25,6 @@ func adding(_ entry: JSON, _ key: String, _ value: JSON) -> JSON {
   return .object(fields)
 }
 
-/// A held card for the write-restart.json request with other suggestions, or
-/// with none when `suggestions` is nil. Its id is 3.
-func suggestionCard(_ suggestions: JSON?, mode: String = "default") throws -> Card {
-  var data = try #require(try eventFixture("write-restart").object)
-  data["permission_suggestions"] = suggestions
-  data["permission_mode"] = .string(mode)
-  let request = Event(id: 3, session: "s1", t: 2, kind: "PermissionRequest", data: .object(data))
-  return try #require(SessionReplay.replaying([request], session: session()).facts.cards.first)
-}
-
 /// The words that `AlwaysAllow.describe` uses for each destination.
 let destinationWords: [(String, String)] = [
   ("session", "for this session"),

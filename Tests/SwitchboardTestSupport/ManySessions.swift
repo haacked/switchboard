@@ -1,13 +1,13 @@
 @testable import SwitchboardCore
 
 /// Inputs for timing a scan for many session ids.
-enum ManySessions {
-  static let prefixes = ["s", SessionID.prefix]
+public enum ManySessions {
+  public static let prefixes = ["s", SessionID.prefix]
   /// The number of ids in the large input of `expectLinearGrowth`.
-  static let largeIdCount = prefixes.count * LinearGrowth.largeCount
+  public static let largeIdCount = prefixes.count * LinearGrowth.largeCount
 
   /// `count` distinct ids of each form in the session id alphabet.
-  static func ids(_ count: Int) -> [String] {
+  public static func ids(_ count: Int) -> [String] {
     prefixes.flatMap { prefix in
       let alphabet = Array(ShortId.alphabet)
       return (0..<count).map { i in
@@ -22,7 +22,7 @@ enum ManySessions {
     }
   }
 
-  static func names(_ ids: [String]) -> SessionNames {
+  public static func names(_ ids: [String]) -> SessionNames {
     SessionNames(live: Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, "session-\($0)") }), removed: [:])
   }
 }

@@ -11,12 +11,6 @@ func trunkFixture(_ name: String) throws -> String {
   return try String(contentsOf: dir.appendingPathComponent("\(name).txt"), encoding: .utf8)
 }
 
-func ms(_ iso: String) -> Int64 {
-  let f = ISO8601DateFormatter()
-  f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-  return Int64((f.date(from: iso)!.timeIntervalSince1970 * 1000).rounded())
-}
-
 func found(_ output: String, now: String) throws -> TrunkTimeline {
   let result = TrunkTimeline.parse(output, now: ms(now))
   guard case .found(let t) = result else {
