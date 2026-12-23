@@ -106,10 +106,7 @@ func reaped(_ home: String) -> Bool {
     let folder = try AppFolder("/tmp/sb-sbapp.XXXXXX", owner: getpid())
     let stray = try startSleep(folder.sleep)
     // Its arguments name the folder, as a claude's prompt can, but it does not run from the folder.
-    let bystander = Process()
-    bystander.executableURL = URL(fileURLWithPath: "/bin/sh")
-    bystander.arguments = ["-c", "while :; do sleep 0.1; done", folder.sleep]
-    try bystander.run()
+    let bystander = try startLoop(naming: folder.sleep)
     defer { for p in [stray, bystander] where p.isRunning { kill(p.processIdentifier, SIGKILL) } }
     // Another run's sweep can reap the folder from here on, so the checks poll.
     try TestHome.setOwner(try runProcess("/usr/bin/true"), of: folder.path)
@@ -146,11 +143,7 @@ func reaped(_ home: String) -> Bool {
   @Test(arguments: ["/tmp/sbt.", "/var/sbt.abcdef", "/tmp/sbt.ab-def", "/tmp/sbt.ab/def", "/tmp/sbt.abcdefg"])
   func refusesAHomeThatMkdtempDidNotMake(_ path: String) throws {
     // The decoy's arguments name the path, so a reap of the path would end it.
-    // A loop keeps sh from exec'ing a lone command, which would drop the path.
-    let decoy = Process()
-    decoy.executableURL = URL(fileURLWithPath: "/bin/sh")
-    decoy.arguments = ["-c", "while :; do sleep 0.1; done", "\(path)/decoy"]
-    try decoy.run()
+    let decoy = try startLoop(naming: "\(path)/decoy")
     defer { decoy.terminate() }
     #expect(try TestHome.reap(path).status != 0)
     #expect(processes(of: path).contains(String(decoy.processIdentifier)))
@@ -159,16 +152,14 @@ func reaped(_ home: String) -> Bool {
 
 /// Runs the program to its end, and returns its pid.
 private func runProcess(_ path: String) throws -> pid_t {
-  let p = Process()
-  p.executableURL = URL(fileURLWithPath: path)
-  try p.run()
+  let p = try start(path)
   p.waitUntilExit()
   return p.processIdentifier
 }
 
-/// Whether the condition holds within 20 s.
+/// Whether the condition holds within 20 s, or longer on CI.
 private func poll(_ done: () -> Bool) -> Bool {
-  let deadline = Date().addingTimeInterval(20)
+  let deadline = Date().addingTimeInterval(20 * Instance.timeoutScale)
   while !done() {
     guard Date() < deadline else { return false }
     usleep(50_000)
@@ -176,10 +167,18 @@ private func poll(_ done: () -> Bool) -> Bool {
   return true
 }
 
-private func startSleep(_ path: String) throws -> Process {
+private func startSleep(_ path: String) throws -> Process { try start(path, ["60"]) }
+
+/// Starts a process that names the path only in a later argument.
+/// A loop keeps sh from exec'ing a lone command, which would drop the path.
+private func startLoop(naming path: String) throws -> Process {
+  try start("/bin/sh", ["-c", "while :; do sleep 0.1; done", path])
+}
+
+private func start(_ path: String, _ arguments: [String] = []) throws -> Process {
   let p = Process()
   p.executableURL = URL(fileURLWithPath: path)
-  p.arguments = ["60"]
+  p.arguments = arguments
   try p.run()
   return p
 }
@@ -191,11 +190,13 @@ private final class AppFolder {
   var exists: Bool { FileManager.default.fileExists(atPath: path) }
 
   init(_ template: String, owner: pid_t?) throws {
-    var template = Array(template.utf8CString)
-    guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
-    path = String(cString: dir)
+    path = try TestHome.makeFolder(template)
     try FileManager.default.createSymbolicLink(atPath: sleep, withDestinationPath: "/bin/sleep")
-    if let owner { try TestHome.setOwner(owner, of: path) }
+    if let owner {
+      try TestHome.setOwner(owner, of: path)
+    } else {
+      try FileManager.default.removeItem(atPath: "\(path)/owner.pid")
+    }
   }
 
   deinit { try? FileManager.default.removeItem(atPath: path) }
