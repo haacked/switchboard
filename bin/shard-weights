@@ -4,8 +4,8 @@
 # long it held its slot (Tests/IntegrationSupport/Blocking.swift). The script
 # sums those lines by suite and writes one "<seconds> <suite>" line for each
 # suite, the slowest first. A suite of IntegrationTests or MacOnlyTests that
-# prints no lines, because it skips in CI or has no .blocking trait, gets weight 0. The script builds
-# the tests and lists their suites to find those.
+# prints no lines, because it skips in CI or has no .blocking trait, gets
+# weight 0. The script builds the tests and lists their suites to find those.
 #
 #   gh run view <run-id> --log | bin/shard-weights
 #   bin/shard-weights part-1.log part-2.log
