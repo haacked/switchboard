@@ -13,8 +13,7 @@ private func reading(_ home: String) throws -> (limits: [UsageLimit], checked: I
 /// shapes in codex-0.161-research.md section 3 and section 9, not a real
 /// rollout. The tests assume that the envelope's `timestamp` is ISO 8601 in
 /// UTC with milliseconds.
-private let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-  .appendingPathComponent("Fixtures/codex/rollout-token-count.jsonl").path
+private let recorded = coreFixtures.appendingPathComponent("codex/rollout-token-count.jsonl").path
 
 /// 2025-01-02T03:04:05.678Z, the `timestamp` of the recorded rollout's last
 /// `token_count`. It is long past, so a reader that stamps the time it read

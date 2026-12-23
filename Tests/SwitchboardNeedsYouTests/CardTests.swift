@@ -3,12 +3,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// A turn whose call opens a prompt for a tool whose dialog sbd can't tell apart.
-func fetchTurn() -> [Event] {
-  let fetch = ["url": JSON.string("https://example.com")]
-  return promptTurn(tool("WebFetch", fetch, id: "f1"), tool("WebFetch", fetch))
-}
-
 let editInput: [String: JSON] = ["file_path": "/w/notes.txt", "old_string": "beta", "new_string": "BETA"]
 
 /// A turn whose Edit call opens a prompt from the folder /w.
@@ -319,23 +313,6 @@ let turnEnds = [
     #expect(Decision.deny(message: "Use make.").hookOutput == output(["behavior": "deny", "message": "Use make."]))
     #expect(Decision.deny(message: nil).hookOutput == output(["behavior": "deny", "interrupt": true]))
   }
-}
-
-/// The data of a `send_pending` event for a message to alpha and bravo in Flags.
-func sendPendingData(text: String = "Rebase on main.") -> [String: JSON] {
-  [
-    "group": "gabc23", "groupName": "Flags", "text": .string(text),
-    "targets": [["id": "s2", "name": "alpha"], ["id": "s3", "name": "bravo"]], "expires": 3_600_010,
-  ]
-}
-
-/// A `send_pending` event 7, so its card's id is 7.
-func sendPending(text: String = "Rebase on main.") -> Event {
-  Event(id: 7, session: "s1", t: 10, kind: "send_pending", data: .object(sendPendingData(text: text)))
-}
-
-func sendDecided(_ card: Int64, _ decision: String, t: Int64 = 20) -> Event {
-  event("send_decided", t, ["card": .number(Double(card)), "decision": .string(decision)])
 }
 
 @Suite struct SendCards {

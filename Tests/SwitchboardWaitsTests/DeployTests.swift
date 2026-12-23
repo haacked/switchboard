@@ -10,8 +10,7 @@ import Testing
 /// `build_new_comment` template in PostHog/charts
 /// scripts/notify-pr-deployed.sh, run for prod-us.
 func deployFixture(_ name: String) throws -> String {
-  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .appendingPathComponent("Fixtures/Deploys/\(name)")
+  let url = coreFixtures.appendingPathComponent("Deploys/\(name)")
   return try String(contentsOf: url, encoding: .utf8)
 }
 

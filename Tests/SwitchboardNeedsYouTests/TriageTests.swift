@@ -229,7 +229,7 @@ import Testing
 
 /// A reply that a session wrote, kept as it came.
 func replyFixture(_ name: String) throws -> String {
-  let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/replies")
+  let dir = coreFixtures.appendingPathComponent("replies")
   return try String(contentsOf: dir.appendingPathComponent("\(name).md"), encoding: .utf8)
 }
 

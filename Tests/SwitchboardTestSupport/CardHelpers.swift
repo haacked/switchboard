@@ -33,3 +33,9 @@ public func promptTurn(_ call: [String: JSON], _ request: [String: JSON]) -> [Ev
 public func permissionTurn() -> [Event] { promptTurn(touchCall, touch) }
 
 public func questionTurn() -> [Event] { promptTurn(ask(), ask(id: nil)) }
+
+/// A turn whose call opens a prompt for a tool whose dialog sbd can't tell apart.
+public func fetchTurn() -> [Event] {
+  let fetch = ["url": JSON.string("https://example.com")]
+  return promptTurn(tool("WebFetch", fetch, id: "f1"), tool("WebFetch", fetch))
+}

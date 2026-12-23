@@ -52,7 +52,7 @@ enum NoPRExclusion: String, CaseIterable, Sendable, CustomTestStringConvertible 
   static let offer = "Want me to push?"
 
   var session: Session {
-    var s = SwitchboardCoreTests.session()
+    var s = SwitchboardTestSupport.session()
     switch self {
     case .manager: s.manager = true
     case .chat: s.chat = "g"

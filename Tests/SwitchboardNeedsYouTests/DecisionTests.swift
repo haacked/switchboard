@@ -54,7 +54,7 @@ private func decisionsEnvelope(_ payload: JSON) -> String {
 
 /// The recorded Haiku-shaped answer for the reply in `decisions.md`.
 private func recordedDecisionsAnswer() throws -> JSON {
-  let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/replies")
+  let dir = coreFixtures.appendingPathComponent("replies")
   let text = try String(contentsOf: dir.appendingPathComponent("decisions.summary.json"), encoding: .utf8)
   return try #require(JSON.parse(text))
 }
