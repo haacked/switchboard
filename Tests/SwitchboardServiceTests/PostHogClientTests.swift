@@ -821,3 +821,25 @@ private func claimTransport() throws -> RecordingTransport {
     #expect(MCPClient.initializeParams["clientInfo"]?["name"] == "sbd")
   }
 }
+
+@Suite struct PostHogAnswerTests {
+  /// The tool's output is JSON inside a text block, so an escape in it still spells the key after the transport
+  /// redacted the block.
+  @Test func anOutputThatSpellsTheKeyWithAnEscapeIsRedacted() throws {
+    let transport = try RecordingTransport()
+    let first = try #require(fakeKey.unicodeScalars.first)
+    let spelled = #"\u"# + String(format: "%04x", first.value) + fakeKey.dropFirst()
+    transport.outputs["probe"] = #"{"k":"\#(spelled)"}"#
+
+    #expect(try client(transport).operation(tool: "probe", args: [:]) == ["k": "[key]"])
+  }
+
+  @Test func noRequestCarriesTheProtocolVersion() throws {
+    let transport = try RecordingTransport()
+
+    _ = try client(transport).report(id: "r-1")
+
+    #expect(transport.sent.count == 3)
+    #expect(transport.sent.allSatisfy { $0.header("MCP-Protocol-Version") == nil })
+  }
+}
