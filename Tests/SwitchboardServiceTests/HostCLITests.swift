@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 @testable import SwitchboardService
@@ -89,6 +90,10 @@ private func refusedShape(_ name: String) -> JSON {
   case "stdin that is not base64": return cliArgs(["stdin": "not base64!"])
   case "stdin that is a number": return cliArgs(["stdin": 1])
   case "stdin of 16 MiB and 1 byte": return cliArgs(["stdin": base64(Data(count: 16 * mib + 1))])
+  case "a place of 31 hex digits": return cliArgs(["place": .string(String(repeating: "a", count: 31))])
+  case "a place in uppercase": return cliArgs(["place": .string(String(repeating: "A", count: 32))])
+  case "a place with a space": return cliArgs(["place": .string(String(repeating: "a", count: 31) + " ")])
+  case "a place that is a number": return cliArgs(["place": 1])
   default: fatalError("no shape \(name)")
   }
 }
@@ -105,7 +110,8 @@ private let refusedShapes = [
   "a session that is a number", "a claudecode with a newline", "a claudecode of 17 bytes",
   "a claudecode of 18 bytes in nine characters", "a claudecode with an escape", "a claudecode with a tab",
   "a claudecode with DEL", "a claudecode with a NUL", "a claudecode that is a number", "stdin that is not base64",
-  "stdin that is a number", "stdin of 16 MiB and 1 byte",
+  "stdin that is a number", "stdin of 16 MiB and 1 byte", "a place of 31 hex digits", "a place in uppercase",
+  "a place with a space", "a place that is a number",
 ]
 
 /// Each shape at a limit that `HostCLIRequest.parse` takes, by name.
@@ -134,14 +140,17 @@ private let takenShapes = [
   @Test func aRequestWithEveryFieldParsesToThoseFields() throws {
     let stdin = Data([0xFF, 0x00, 0x7B, 0x0A])
 
+    let place = "0123456789abcdef0123456789abcdef"
+
     let request = try HostCLIRequest.parse(
-      cliArgs(["session": "s1a2b3", "claudecode": "1", "stdin": base64(stdin)]))
+      cliArgs(["session": "s1a2b3", "claudecode": "1", "stdin": base64(stdin), "place": .string(place)]))
 
     #expect(request.argv == ["ls", "--json"])
     #expect(request.cwd == "/home/u/worktrees/x")
     #expect(request.session == "s1a2b3")
     #expect(request.claudecode == "1")
     #expect(request.stdin == stdin)
+    #expect(request.place == place)
   }
 
   /// A box's shim forwards a set `CLAUDECODE` even when it is empty, and an empty one stays set.
@@ -157,6 +166,7 @@ private let takenShapes = [
     #expect(request.session == nil)
     #expect(request.claudecode == nil)
     #expect(request.stdin.isEmpty)
+    #expect(request.place == nil)
   }
 
   /// argv reaches `execve` as words, so a word that a shell would read stays one word, as sent.
@@ -432,6 +442,10 @@ private let standInScript = #"""
   hold) : >"$1"; while [ ! -e "$2" ]; do /bin/sleep 0.05; done; printf held ;;
   quick) printf ok ;;
   flood) trap '' PIPE; /usr/bin/head -c "$1" /dev/zero; exec /bin/sleep 30 ;;
+  orphan)
+    (i=0; while [ ! -e "$3" ] && [ "$i" -lt 100 ]; do /bin/sleep 0.05; i=$((i + 1)); done) &
+    printf '%s' "$$" >"$1.tmp"; mv "$1.tmp" "$1"
+    i=0; while [ ! -e "$2" ] && [ "$i" -lt 1200 ]; do /bin/sleep 0.05; i=$((i + 1)); done ;;
   esac
   """#
 
@@ -454,7 +468,8 @@ extension HostCLIRunner {
     cancelled: @escaping () -> Bool = { false }
   ) throws -> HostCLIOutput {
     try run(
-      host: host, profile: allowAll, argv: [mode] + args, environment: ["PATH": "/usr/bin:/bin"], cwd: cwd,
+      host: host, client: HostCLIClient(site: .host(host), place: nil), profile: allowAll, argv: [mode] + args,
+      environment: ["PATH": "/usr/bin:/bin"], cwd: cwd,
       stdin: stdin, cancelled: cancelled
     ) { $0 }
   }
@@ -497,7 +512,8 @@ extension HostCLIRunner {
     let given = ["SB_HOME": "/Users/u/.sb/hosts/mini", "SB_CLI_HOST": "mini", "PATH": "/usr/bin:/bin", "A": "x y"]
 
     let output = try HostCLIRunner(program: "/usr/bin/env").run(
-      host: "mini", profile: allowAll, argv: [], environment: given, cwd: "/", stdin: Data(), cancelled: { false }
+      host: "mini", client: HostCLIClient(site: .host("mini"), place: nil), profile: allowAll, argv: [],
+      environment: given, cwd: "/", stdin: Data(), cancelled: { false }
     ) { $0 }
 
     let lines = text(output.stdout).split(separator: "\n").map(String.init)
@@ -604,6 +620,98 @@ extension HostCLIRunner {
     }
   }
 
+  // MARK: The run's client
+
+  /// The program holds until the test makes its gate, so the first lookup happens while it runs. Its child keeps
+  /// stdout open until the second gate, so the run goes on after the program exits and still calls `cancelled`. The
+  /// OS can give the program's pid to another process then, so the pid names no client.
+  @Test(.timeLimit(.minutes(1)))
+  func aProgramThatExitedHasNoClientWhileItsRunGoesOn() throws {
+    try withStandIn { folder, program in
+      let runner = HostCLIRunner(program: program)
+      let client = HostCLIClient(site: .host("mini"), place: nil)
+      let files = (pid: "\(folder)/pid", exit: "\(folder)/exit", done: "\(folder)/done")
+      var whileHeld: HostCLIClient??
+      var hadNoClientAfterExit = false
+      var madeGates = true
+
+      _ = try runner.run(
+        host: "mini", client: client, profile: allowAll, argv: ["orphan", files.pid, files.exit, files.done],
+        environment: ["PATH": "/usr/bin:/bin"], cwd: "/", stdin: Data(),
+        cancelled: {
+          guard let pid = (try? String(contentsOfFile: files.pid, encoding: .utf8)).flatMap({ Int($0) }) else {
+            return false
+          }
+          if whileHeld == nil {
+            whileHeld = .some(runner.client(pid: pid))
+            madeGates = FileManager.default.createFile(atPath: files.exit, contents: nil)
+          } else if !hadNoClientAfterExit, runner.client(pid: pid) == nil {
+            hadNoClientAfterExit = true
+            madeGates = FileManager.default.createFile(atPath: files.done, contents: nil)
+          }
+          // A stand-in whose gate is missing would wait, so the run ends here.
+          return !madeGates
+        }
+      ) { $0 }
+
+      #expect(madeGates, "the test couldn't make a gate file")
+      #expect(try #require(whileHeld, "the run ended before the program wrote its pid") === client)
+      #expect(hadNoClientAfterExit, "the pid named a client for as long as the run went on")
+    }
+  }
+
+  @Test func aPidNamesItsClientOnlyWhileTheProgramRuns() {
+    let runner = HostCLIRunner(program: "/usr/bin/true")
+    let client = HostCLIClient(site: .host("mini"), place: nil)
+    var running = true
+    _ = runner.register(client, isRunning: { running }) { 4242 }
+
+    #expect(runner.client(pid: 4242) === client)
+    running = false
+    #expect(runner.client(pid: 4242) == nil)
+  }
+
+  /// The program can send its first request before `start` returns its pid. The lookup for that request waits for
+  /// the pid, so it finds the client.
+  @Test(.timeLimit(.minutes(1)))
+  func aLookupWhileTheProgramStartsWaitsForItsClient() {
+    let runner = HostCLIRunner(program: "/usr/bin/true")
+    let client = HostCLIClient(site: .host("mini"), place: nil)
+    let found = OSAllocatedUnfairLock<HostCLIClient?>(initialState: nil)
+    let (looking, looked) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+
+    _ = runner.register(client, isRunning: { true }) {
+      Thread.detachNewThread {
+        looking.signal()
+        let seen = runner.client(pid: 4242)
+        found.withLock { $0 = seen }
+        looked.signal()
+      }
+      looking.wait()
+      // A lookup that doesn't wait ends in this time, before the pid has a client.
+      usleep(200_000)
+      return 4242
+    }
+
+    #expect(looked.wait(timeout: .now() + 5) == .success)
+    #expect(found.withLock { $0 } === client)
+  }
+
+  /// The OS gave the pid of a run that ended to a later run before the first run let go of it.
+  @Test func aRunThatEndsLeavesItsPidToALaterRunWithTheSamePid() {
+    let runner = HostCLIRunner(program: "/usr/bin/true")
+    let earlier = HostCLIClient(site: .host("mini"), place: nil)
+    let later = HostCLIClient(site: .host("mini"), place: nil)
+    _ = runner.register(earlier, isRunning: { false }) { 4242 }
+    _ = runner.register(later, isRunning: { true }) { 4242 }
+
+    runner.unregister(earlier, pid: 4242)
+
+    #expect(runner.client(pid: 4242) === later)
+    runner.unregister(later, pid: 4242)
+    #expect(runner.client(pid: 4242) == nil)
+  }
+
   // MARK: The slots
 
   /// Eight runs hold mini's slots until the gate file appears. Each test makes its own runner, so no other test
@@ -688,7 +796,8 @@ extension HostCLIRunner {
     defer { close(held) }
 
     let output = try HostCLIRunner(program: "/bin/ls").run(
-      host: "mini", profile: allowAll, argv: ["-l", "/dev/fd/"], environment: [:], cwd: "/", stdin: Data(),
+      host: "mini", client: HostCLIClient(site: .host("mini"), place: nil), profile: allowAll,
+      argv: ["-l", "/dev/fd/"], environment: [:], cwd: "/", stdin: Data(),
       cancelled: { false }
     ) { $0 }
 
@@ -782,7 +891,8 @@ extension HostCLIRunner {
     try withStandIn { _, program in
       #expect {
         try HostCLIRunner(program: program).run(
-          host: "mini", profile: profile.value, argv: ["quick"], environment: [:], cwd: "/",
+          host: "mini", client: HostCLIClient(site: .host("mini"), place: nil), profile: profile.value, argv: ["quick"],
+          environment: [:], cwd: "/",
           stdin: Data(), cancelled: { false }
         ) { $0 }
       } throws: { error in

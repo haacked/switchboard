@@ -21,7 +21,9 @@ func targetCommand(_ op: String, _ a: Args, flags: [String: String]) {
   } else {
     args["session"] = .string(a.session(op))
   }
-  guard let result = resultUnlessJSON(a, op, args, timeout: SlackPoll.setTimeout(op: op, args: args)) else { return }
+  // A resume can check out a whole repo when the session's worktree is gone.
+  let timeout = op == "resume" ? 300 : SlackPoll.setTimeout(op: op, args: args)
+  guard let result = resultUnlessJSON(a, op, args, timeout: timeout) else { return }
   guard result["sessions"] != nil else { return printSession(summary(result)) }
   for row in decode(result, as: PauseReport.self).sessions {
     let what = row.result.rawValue.replacingOccurrences(of: "_", with: " ")

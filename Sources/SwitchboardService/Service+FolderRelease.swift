@@ -320,8 +320,7 @@ extension Service {
     var found: Set<Int> = [Int(getpid())]
     for pane in mac.snapshot.panes.values {
       found.insert(pane.server)
-      var pid = pane.pid
-      while Processes.isValidPid(pid), found.insert(pid).inserted, let row = table.row(pid) { pid = row.ppid }
+      table.insertAncestry(of: pane.pid, into: &found)
     }
     return found
   }

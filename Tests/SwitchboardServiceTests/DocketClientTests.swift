@@ -91,3 +91,20 @@ private func facts(_ events: [Event]) -> SessionFacts {
     #expect(f.docket.review == r)
   }
 }
+
+@Suite struct DocketFailureTests {
+  @Test(arguments: [
+    (MCPError.timedOut(5), "docket exited"),
+    (.exited, "docket exited"),
+    (.launch("can't run docket: no such file"), "can't run docket: no such file"),
+    (.rpc(method: "initialize", error: ["message": "bad params"]), "bad params"),
+    (.rpc(method: "initialize", error: [:]), "docket answered initialize with an error"),
+    (.tool(name: "list_reviews", text: "gh: not found"), "gh: not found"),
+    (.tool(name: "list_reviews", text: ""), "docket's list_reviews failed"),
+    (.notJSON(tool: "list_reviews", text: "x"), "docket's list_reviews returned no JSON"),
+    (.tooLarge(limit: 2_000_000), "docket's answer is over 2 MB"),
+  ])
+  func anMCPErrorBecomesDocketsText(_ error: MCPError, _ message: String) {
+    #expect(DocketClient.Failure(error).description == message)
+  }
+}

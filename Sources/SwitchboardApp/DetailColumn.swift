@@ -11,8 +11,8 @@ enum DetailColumn {
   /// True for a main view that shows a list beside the current item's detail.
   var isListDetail: Bool {
     switch self {
-    case .main(.inbox), .main(.issues), .main(.loops), .main(.selfDriving): true
-    case .main(.board), .main(.source), .multiSelection, .followup, .docket, .session: false
+    case .main(.inbox), .main(.issues), .main(.loops), .main(.selfDriving), .main(.source): true
+    case .main(.board), .multiSelection, .followup, .docket, .session: false
     }
   }
 }

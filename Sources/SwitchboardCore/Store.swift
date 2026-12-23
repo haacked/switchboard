@@ -41,6 +41,7 @@ public final class Store {
     for sql in Store.pragmas { try exec(sql) }
     try migrateGroupsTable()
     for sql in Store.tables { try exec(sql) }
+    try addBuildColumn()
   }
 
   // The busy timeout comes first, so that a second connection waits for the lock that the WAL switch needs.
@@ -61,6 +62,11 @@ public final class Store {
     // `delete(session:)` leaves a session's activity rows, so the log outlives the session.
     "CREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, kind TEXT NOT NULL, session TEXT, data TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS activity_t ON activity (t)",
+    // The daily counts and the Inbox items outlive the activity rows and the sessions. `build` is '' for no build,
+    // because SQLite never matches two NULLs in a primary key.
+    "CREATE TABLE IF NOT EXISTS activity_daily (day TEXT NOT NULL, build TEXT NOT NULL, metric TEXT NOT NULL, key TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, build, metric, key)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS activity_counted (id INTEGER PRIMARY KEY CHECK (id = 1), through INTEGER NOT NULL, screen TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS inbox_items (id TEXT PRIMARY KEY, session TEXT NOT NULL, ref TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL, entered INTEGER NOT NULL, shown INTEGER, resolved INTEGER, outcome TEXT, place TEXT, opened INTEGER NOT NULL, already_there INTEGER, build TEXT)",
     // `delete(session:)` leaves a session's headless calls, so the counts outlive the session.
     "CREATE TABLE IF NOT EXISTS headless_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, kind TEXT NOT NULL, session TEXT, model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, error TEXT)",
     "CREATE INDEX IF NOT EXISTS headless_calls_t ON headless_calls (t)",
@@ -101,6 +107,19 @@ public final class Store {
       let backup = "groups_backup_\(nowMs())"
       try exec("ALTER TABLE groups RENAME TO \(backup)")
       logLine("projects lacks the groups rows of \(missing.joined(separator: ", ")) as they were; \(backup) keeps them")
+    }
+  }
+
+  /// Adds `activity.build` to a database from before sbd recorded the build.
+  private func addBuildColumn() throws {
+    func missing() throws -> Bool {
+      try query("SELECT 1 FROM pragma_table_info('activity') WHERE name = 'build'", []) { _ in true }.isEmpty
+    }
+    // The check before the transaction spares every later open a write lock.
+    guard try missing() else { return }
+    try transaction {
+      // A second Store may have added the column while this one waited for the lock.
+      if try missing() { try exec("ALTER TABLE activity ADD COLUMN build TEXT") }
     }
   }
 
@@ -551,8 +570,8 @@ public final class Store {
   @discardableResult
   public func append(activity: ActivityEvent) throws -> ActivityEvent {
     try run(
-      "INSERT INTO activity (t, kind, session, data) VALUES (?, ?, ?, ?)",
-      [activity.t, activity.kind, activity.session as Any, activity.data.text])
+      "INSERT INTO activity (t, kind, session, data, build) VALUES (?, ?, ?, ?, ?)",
+      [activity.t, activity.kind, activity.session as Any, activity.data.text, activity.build as Any])
     var stored = activity
     stored.id = sqlite3_last_insert_rowid(db)
     return stored
@@ -560,10 +579,10 @@ public final class Store {
 
   /// The activity rows at or after `since`, oldest first.
   public func activity(since: Int64 = 0) throws -> [ActivityEvent] {
-    try query("SELECT id, t, kind, session, data FROM activity WHERE t >= ? ORDER BY id", [since]) { row in
+    try query("SELECT id, t, kind, session, data, build FROM activity WHERE t >= ? ORDER BY id", [since]) { row in
       ActivityEvent(
         id: row.int(0), t: row.int(1), kind: row.text(2), session: row.optionalText(3),
-        data: JSON.parse(row.text(4)) ?? .null)
+        data: JSON.parse(row.text(4)) ?? .null, build: row.optionalText(5))
     }
   }
 
@@ -573,12 +592,87 @@ public final class Store {
       .first ?? (0, nil)
   }
 
-  public func pruneActivity(before t: Int64) throws {
-    try run("DELETE FROM activity WHERE t < ?", [t])
+  /// Where the log starts: sbd deleted every event before `through`, and `screen` is what those events left on the
+  /// app's screen. nil while sbd has deleted none.
+  func activityCounted() throws -> (through: Int64, screen: Screen)? {
+    try query("SELECT through, screen FROM activity_counted", []) { row in
+      (row.int(0), (try? JSONCoding.convert(JSON.parse(row.text(1)) ?? .null, to: Screen.self)) ?? Screen())
+    }.first
   }
 
+  /// Adds `counts`, which count the events before `through`, and deletes those events. `screen` is what they left
+  /// on the app's screen. The caller runs it in the transaction that read the events, so an event is in the log or
+  /// in the counts, and never in both or in neither.
+  func moveToDaily(_ counts: [DailyCount], before through: Int64, screen: Screen) throws {
+    for c in counts {
+      // Two counts share a day when the time zone changed between them.
+      try run(
+        "INSERT INTO activity_daily (day, build, metric, key, count) VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, build, metric, key) DO UPDATE SET count = count + excluded.count",
+        [c.day, c.build ?? "", c.metric, c.key, c.count])
+    }
+    try run(
+      "INSERT OR REPLACE INTO activity_counted (id, through, screen) VALUES (1, ?, ?)",
+      [through, try JSON(encoding: screen).text])
+    try run("DELETE FROM activity WHERE t < ?", [through])
+  }
+
+  /// Saves what `InboxItem.join` found for each item.
+  func save(joined items: [InboxItem]) throws {
+    for i in items {
+      try run(
+        "UPDATE inbox_items SET shown = ?, place = ?, opened = ?, already_there = ? WHERE id = ?",
+        [
+          i.shown as Any, i.place?.rawValue as Any, i.opened ? 1 : 0, i.alreadyThere.map { $0 ? 1 : 0 } as Any, i.id,
+        ])
+    }
+  }
+
+  public func activityDaily() throws -> [DailyCount] {
+    try query("SELECT day, build, metric, key, count FROM activity_daily ORDER BY day, build, metric, key", []) { row in
+      DailyCount(
+        day: row.text(0), build: row.text(1).isEmpty ? nil : row.text(1), metric: row.text(2), key: row.text(3),
+        count: Int(row.int(4)))
+    }
+  }
+
+  /// Saves the fields that `InboxTracker` sets. It leaves `shown`, `opened`, and `already_there`, which only
+  /// `save(joined:)` writes.
+  public func save(inboxItem i: InboxItem) throws {
+    try run(
+      "INSERT INTO inbox_items (id, session, ref, kind, source, state, entered, resolved, outcome, place, build, opened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT (id) DO UPDATE SET ref = excluded.ref, kind = excluded.kind, source = excluded.source, state = excluded.state, resolved = excluded.resolved, outcome = excluded.outcome, place = excluded.place, build = excluded.build",
+      [
+        i.id, i.session, i.ref, i.kind, i.source, i.state, i.entered, i.resolved as Any, i.outcome?.rawValue as Any,
+        i.place?.rawValue as Any, i.build as Any,
+      ])
+  }
+
+  /// The open Inbox items and those that ended at or after `since`, in the order in which sbd made them. The clock
+  /// can step back, so `entered` does not give that order. A session's open item is its newest.
+  public func inboxItems(since: Int64 = 0) throws -> [InboxItem] {
+    try query(
+      "SELECT id, session, ref, kind, source, state, entered, shown, resolved, outcome, place, opened, already_there, build FROM inbox_items WHERE resolved IS NULL OR resolved >= ? ORDER BY rowid",
+      [since]
+    ) { row in
+      var i = InboxItem(
+        id: row.text(0), session: row.text(1), ref: row.text(2), kind: row.text(3), source: row.text(4),
+        state: row.text(5), entered: row.int(6), build: row.optionalText(13))
+      i.shown = row.optionalInt(7).map(Int64.init)
+      i.resolved = row.optionalInt(8).map(Int64.init)
+      i.outcome = row.optionalText(9).flatMap(InboxOutcome.init)
+      i.place = row.optionalText(10).flatMap(ActionPlace.init)
+      i.opened = row.int(11) != 0
+      i.alreadyThere = row.optionalInt(12).map { $0 != 0 }
+      return i
+    }
+  }
+
+  /// Deletes the activity rows, the daily counts, and the Inbox items.
   public func clearActivity() throws {
-    try run("DELETE FROM activity", [])
+    try transaction {
+      for table in ["activity", "activity_daily", "activity_counted", "inbox_items"] {
+        try run("DELETE FROM \(table)", [])
+      }
+    }
   }
 
   // MARK: Session starts

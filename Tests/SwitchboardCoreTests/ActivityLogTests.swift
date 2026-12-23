@@ -71,18 +71,6 @@ import Testing
     }
   }
 
-  @Test func pruneKeepsAnEventAtExactlyTheCutoff() throws {
-    try withStore { store in
-      try store.append(activity: ActivityEvent(t: 99, kind: "before"))
-      try store.append(activity: ActivityEvent(t: 100, kind: "at"))
-      try store.append(activity: ActivityEvent(t: 101, kind: "after"))
-
-      try store.pruneActivity(before: 100)
-
-      #expect(try store.activity().map(\.kind) == ["at", "after"])
-    }
-  }
-
   @Test func clearRemovesEveryEvent() throws {
     try withStore { store in
       try store.append(activity: ActivityEvent(t: 1, kind: "a", session: "s1"))

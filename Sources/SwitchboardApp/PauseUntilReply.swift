@@ -46,17 +46,16 @@ extension BoardModel {
     pauseUntilReplyCancel = cancel
     pausingUntilReply?.phase = .checking
     let send = sendCancellable
+    let args = addingPlace("pause", ["session": .string(state.session), "until": .string(link)], nil)
     slowWork.async {
-      let result = Result {
-        try send("pause", ["session": .string(state.session), "until": .string(link)], cancel)
-      }
+      let result = Result { try send("pause", args, cancel) }
       Task { @MainActor in
         if self.pauseUntilReplyCancel === cancel {
           self.pauseUntilReplyCancel = nil
           switch result {
           case .success: self.pausingUntilReply = nil
           case .failure(let error):
-            self.recordError("pause", error)
+            self.recordError("pause", error, session: state.session)
             self.pausingUntilReply?.phase = .refused("\(error)")
           }
         }
