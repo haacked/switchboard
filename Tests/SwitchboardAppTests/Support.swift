@@ -564,5 +564,7 @@ extension TabDescriptor {
 extension AppShortcut {
   var title: String { title(in: TabDescriptor.builtIn) }
   var menuTitles: [String] { menuTitles(in: TabDescriptor.builtIn) }
-  static func entry(menuTitle: String) -> AppShortcut? { entry(menuTitle: menuTitle, in: TabDescriptor.builtIn) }
+  static func entry(menuTitle: String, in tabs: [TabDescriptor] = TabDescriptor.builtIn) -> AppShortcut? {
+    entries(menuTitle: menuTitle, in: tabs).first
+  }
 }
