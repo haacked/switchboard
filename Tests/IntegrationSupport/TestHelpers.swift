@@ -39,23 +39,6 @@ func addGroup(_ sbd: Instance, _ name: String, _ sessions: String...) throws -> 
   try decode(GroupSummary.self, sbd.sb(["group", "add", "--json", name] + sessions))
 }
 
-func ls(_ sbd: Instance) throws -> [SessionSummary] { try decode([SessionSummary].self, sbd.sb("ls", "--json")) }
-
-/// The strings of a JSON list.
-func strings(_ value: JSON?) -> [String] { value?.array?.compactMap(\.string) ?? [] }
-
-func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
-
-func suiteFile(_ type: String, _ tests: String...) -> String {
-  "import Testing\n\nstruct \(type) {\n" + tests.map { "  @Test func \($0)() {}\n" }.joined() + "}\n"
-}
-
-/// The JSON that the command printed.
-func parse(_ r: CommandResult, sourceLocation: SourceLocation = #_sourceLocation) throws -> JSON {
-  try #require(
-    JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"), sourceLocation: sourceLocation)
-}
-
 /// Writes the file. It makes the folder first.
 func write(_ text: String, to path: String) throws {
   try FileManager.default.createDirectory(

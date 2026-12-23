@@ -24,8 +24,7 @@ import Testing
   /// Claude Code does not attach a HEIC, so sbd keeps a PNG copy.
   @Test(.enabled(if: HEICAttachmentTests.heic != nil)) func savesAHEICAsAPNGCopy() throws {
     let sbd = try Instance()
-    let s = try sbd.new(prompt: "hello")
-    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
+    let s = try sbd.idleSession()
     let original = "\(sbd.home.path)/photo.heic"
     try #require(Self.heic).write(to: URL(fileURLWithPath: original))
 

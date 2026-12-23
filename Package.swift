@@ -76,7 +76,7 @@ let package = Package(
     // They stay out of IntegrationTests, which also compiles on Linux.
     .testTarget(
       name: "MacOnlyTests",
-      dependencies: ["IntegrationSupport", "SwitchboardCore", "SwitchboardService", "TestHomes", "sbd", "sb"],
+      dependencies: ["IntegrationSupport", "SwitchboardCore", "SwitchboardService", "sbd", "sb"],
       swiftSettings: importsIntegrationSupport),
   ]
 )

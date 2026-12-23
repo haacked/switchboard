@@ -182,3 +182,16 @@ func mergedPRThatOnlyTheTranscriptNames(
   try sbd.waitFor(s.id, "the PR that the box's transcript names") { $0.pr?.number == 122953 }
   return (sbd, s, origin)
 }
+
+func ls(_ sbd: Instance) throws -> [SessionSummary] { try decode([SessionSummary].self, sbd.sb("ls", "--json")) }
+
+/// The strings of a JSON list.
+func strings(_ value: JSON?) -> [String] { value?.array?.compactMap(\.string) ?? [] }
+
+func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+
+/// The JSON that the command printed.
+func parse(_ r: CommandResult, sourceLocation: SourceLocation = #_sourceLocation) throws -> JSON {
+  try #require(
+    JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"), sourceLocation: sourceLocation)
+}
