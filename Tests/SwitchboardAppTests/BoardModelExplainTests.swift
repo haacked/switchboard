@@ -248,7 +248,7 @@ private func workSession(_ id: String) -> SessionSummary {
     await settle { model.explain?.ask.phase == .answered("The rollout waits.") }
 
     #expect(stub.requests.count == 1)
-    #expect((stub.requests.first?["question"]?.string ?? "").isEmpty)
+    #expect(stub.requests.first?["question"] == "")
     #expect(model.explain?.ask.phase == .answered("The rollout waits."))
   }
 
