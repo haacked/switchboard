@@ -168,20 +168,22 @@ private final class CIJobsRepo {
   }
 }
 
+/// Checks the jobs that a run picked. A PR run that falls back prints the same jobs as an app change, so `fallback`
+/// says whether the run fell back.
 private func expectJobs(
-  _ run: CIJobs, parts: [Int], gui: Bool, sourceLocation: SourceLocation = #_sourceLocation
+  _ run: CIJobs, parts: [Int], gui: Bool, fallback: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
 ) {
   #expect(run.result.status == 0, "\(run.result.stderr)", sourceLocation: sourceLocation)
   #expect(run.parts == parts, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
   #expect(run.gui == gui, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
+  #expect(
+    run.result.stderr.contains("so the last part and gui-test run") == fallback, "\(run.result.stderr)",
+    sourceLocation: sourceLocation)
 }
 
 /// Checks that a PR run whose changes the rules cannot map runs the last part and gui-test.
 private func expectFallback(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
-  expectJobs(run, parts: [4], gui: true, sourceLocation: sourceLocation)
-  #expect(
-    run.result.stderr.contains("so the last part and gui-test run"), "\(run.result.stderr)",
-    sourceLocation: sourceLocation)
+  expectJobs(run, parts: [4], gui: true, fallback: true, sourceLocation: sourceLocation)
 }
 
 private func expectNoJob(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
@@ -229,17 +231,17 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   }
 
   @Test(arguments: [
-    ([appFile, unitTestFile], true),
-    ([unitTestFile, integrationFile], false),
-    ([appFile, integrationFile], true),
-    ([appFile, readme], true),
-    ([unitTestFile, "docs/x.md"], true),
-    ([appFile, "Tests/IntegrationTests/Fixtures/reap"], true),
+    ([appFile, unitTestFile], true, false),
+    ([unitTestFile, integrationFile], false, false),
+    ([appFile, integrationFile], true, false),
+    ([appFile, readme], true, false),
+    ([unitTestFile, "docs/x.md"], true, true),
+    ([appFile, "Tests/IntegrationTests/Fixtures/reap"], true, true),
   ])
-  func aChangeRunsTheUnionOfWhatItsPathsRun(_ paths: [String], _ gui: Bool) throws {
+  func aChangeRunsTheUnionOfWhatItsPathsRun(_ paths: [String], _ gui: Bool, _ fallback: Bool) throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run(paths), parts: [4], gui: gui)
+    expectJobs(try repo.run(paths), parts: [4], gui: gui, fallback: fallback)
   }
 
   // MARK: Paths that no rule shows irrelevant
@@ -457,7 +459,9 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   func aPRRunsOnlyTheLastOfAnyPartCount(_ count: Int, _ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run([path], parts: "\(count)"), parts: [count], gui: path != integrationFile)
+    expectJobs(
+      try repo.run([path], parts: "\(count)"), parts: [count], gui: path != integrationFile,
+      fallback: path == "bin/test")
   }
 
   @Test(arguments: [1, 2, 6])
