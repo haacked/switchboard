@@ -13,9 +13,7 @@ func httpRequest(_ request: URLRequest, limit: TimeInterval? = nil) throws -> (I
     if let error {
       result.withLock { $0 = .failure(error) }
     } else if let http = response as? HTTPURLResponse {
-      var headers: [String: String] = [:]
-      for (k, v) in http.allHeaderFields { headers["\(k)".lowercased()] = "\(v)" }
-      let answer = (http.statusCode, headers, data ?? Data())
+      let answer = (http.statusCode, http.lowercasedHeaders, data ?? Data())
       result.withLock { $0 = .success(answer) }
     }
     done.signal()
@@ -30,6 +28,15 @@ func httpRequest(_ request: URLRequest, limit: TimeInterval? = nil) throws -> (I
     done.wait()
   }
   return try result.withLock { $0 }.get()
+}
+
+extension HTTPURLResponse {
+  /// The headers, by lowercased name.
+  var lowercasedHeaders: [String: String] {
+    var headers: [String: String] = [:]
+    for (k, v) in allHeaderFields { headers["\(k)".lowercased()] = "\(v)" }
+    return headers
+  }
 }
 
 /// Sends one POST of `body` as JSON and waits for the answer.

@@ -241,7 +241,7 @@ public final class Service {
   var entries: [String: Entry] = [:]
   /// The name of each session that sbd removed, by id, as `removed_sessions` records it.
   var removedNames: [String: String] = [:]
-  /// The follow-ups that `followup start` is starting.
+  /// The follow-ups that `followup start` is starting and the sessions in `recreating`.
   var starting: Set<String> = []
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
@@ -284,6 +284,10 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
+  /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
+  /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
+  /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
+  var recreating: Set<String> = []
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
@@ -659,20 +663,22 @@ public final class Service {
           reply($0)
         }
       }
-      reply(try route(request, origin: .mac, caller: caller, hookGone: hookGone))
+      // `sender` takes a snapshot, so it runs before `route`'s state queue block.
+      let sender = try sender(of: request.op, origin: .mac, caller: caller)
+      reply(try route(request, from: sender, origin: .mac, caller: caller, hookGone: hookGone))
     } catch {
       if !replied { reply(.failure("\(error)")) }
     }
   }
 
-  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned. In the state queue
-  /// block that runs the op, each session that a host's request names is checked again to be on that host: by
-  /// `requireOnHost`, or for the parent of `new` and `spawn`, by `create`.
-  func route(_ request: Request, origin: RequestOrigin, caller: Caller, hookGone: @escaping @Sendable () -> Bool) throws
-    -> Response
-  {
-    // `sender` takes a snapshot, so it runs before the state queue block.
-    let sender = try sender(of: request.op, origin: origin, caller: caller)
+  /// Runs a request from this Mac, or a request from a host that `HostScope.authorize` returned, as the request of
+  /// `sender`, which `sender(of:origin:caller:)` found for it. In the state queue block that runs the op, each
+  /// session that a host's request names is checked again to be on that host: by `requireOnHost`, or for the parent
+  /// of `new` and `spawn`, by `create`.
+  func route(
+    _ request: Request, from sender: Sender, origin: RequestOrigin, caller: Caller,
+    hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     let request = try attributed(request, by: sender)
     return try notingInboxAct(request, sender: sender, caller: caller) {
       try perform(request, origin: origin, caller: caller, sender: sender, hookGone: hookGone)
@@ -770,6 +776,9 @@ public final class Service {
           if let probe { try applySlackProbe(probe, clientGone: hookGone) }
           return try waitRequest(request.op, request.args, origin: origin, caller: caller, probed: probe?.ref)
         })
+    case "resume":
+      // Recreating a worktree checks out a whole repo, so it runs before the state queue block.
+      return try .success(resume(request, origin: origin))
     case "pause":
       // A Slack condition's read can take minutes, so it runs before the state queue block.
       let probe = try probeSlackThread(for: request, clientGone: hookGone)
@@ -843,7 +852,7 @@ public final class Service {
     case "issues-refresh", "issues-start", "issues-clone":
       return .success(try issueWorkRequest(request.op, request.args))
     case "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-setup", "selfdriving-key",
-      "selfdriving-start", "selfdriving-release":
+      "selfdriving-start", "selfdriving-release", "selfdriving-wait":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
     case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
@@ -1041,8 +1050,6 @@ public final class Service {
       return try pauseReminderRequest(args)
     case "pause-keep-waiting":
       return try pauseKeepWaitingRequest(args)
-    case "resume":
-      return try resumeRequest(args, origin: origin)
     case "done":
       let id = try lookup(args)
       let done = args["done"]?.bool ?? true
@@ -1728,9 +1735,7 @@ public final class Service {
       throw APIError(refusal)
     }
     let folder = try prepareFolder(args, at: mac) { cwd in
-      if let refusal = self.queue.sync(execute: { self.reclaimedFolderRefusal(folder: cwd, site: nil) }) {
-        return refusal.description
-      }
+      if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd) }) { return refusal.description }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }
@@ -1894,6 +1899,8 @@ public final class Service {
       }
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
+    // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
+    if session.host == nil, let refusal = recreatingRefusal(folder: session.cwd) { throw refusal }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
@@ -1950,7 +1957,9 @@ public final class Service {
     return sessionMention(name: name, id: id)
   }
 
-  func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
+  func paneName(_ id: String, _ pane: Pane) -> String { Self.paneName(id, pane) }
+
+  static func paneName(_ id: String, _ pane: Pane) -> String { "\(id)-\(pane.rawValue)" }
 
   /// The environment of a pane that sbd is about to start. A pane on a host gets the session's id and `SB_HOME`
   /// set to the host's `~/.sb`, and nothing of this Mac. It throws `HostUnread` while the host's site is not ready.

@@ -57,8 +57,9 @@ enum HostScope {
     "events": Rule(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"], refLists: ["sessions"]
     ),
-    // No `images`, so the path that reads image files never runs.
-    "send": Rule(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    // No `images`, so the path that reads image files never runs. `sb` inside Claude sends `insideClaude`, which
+    // `attributed` sets on every host's request anyway.
+    "send": Rule(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
     "items-sources": Rule(keys: []),
     "items": Rule(keys: ["source", "view"]),
     "item": Rule(keys: ["source", "id"]),
@@ -137,6 +138,7 @@ enum HostScope {
       // this Mac.
       "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
       "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+      "selfdriving-wait",
       // The source runs on this Mac with this Mac's login, and a start makes a session here.
       "items-refresh", "items-start", "items-do", "items-release",
     ] {

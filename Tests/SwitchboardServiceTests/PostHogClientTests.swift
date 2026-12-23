@@ -96,7 +96,10 @@ final class RecordingTransport: @unchecked Sendable {
       return (202, [:], Data())
     case "tools/call":
       let text = sent.call.flatMap { outputs[$0.tool] } ?? "{}"
-      let result: JSON = ["content": [["type": "text", "text": .string(text)]]]
+      // The client must read the text and not this `structuredContent`.
+      let result: JSON = [
+        "content": [["type": "text", "text": .string(text)]], "structuredContent": ["wrong": true],
+      ]
       return answer(["jsonrpc": "2.0", "id": id, "result": result])
     default:
       return (400, ["content-type": "application/json"], Data(#"{"error":"unexpected"}"#.utf8))

@@ -681,11 +681,12 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   // MARK: Panes and processes
 
   /// Prints tmux's exit status, its output with its error text, ps's exit status, and ps's output, with a NUL
-  /// after each. `$1` to `$4` are the tmux program, its socket, its config file, and the pane format.
+  /// after each. `-ww` keeps ps from cutting a command at the terminal's width or at `COLUMNS`, so the mark of
+  /// `HostPlacement` stays whole. `$1` to `$4` are the tmux program, its socket, its config file, and the pane format.
   private static let readScript = #"""
     out=$("$1" -S "$2" -f "$3" list-panes -a -F "$4" 2>&1)
     printf '%s\0%s\0' "$?" "$out"
-    out=$(ps -A -o pid=,ppid=,pgid=,args=)
+    out=$(ps -ww -A -o pid=,ppid=,pgid=,args=)
     printf '%s\0%s\0' "$?" "$out"
     """#
 
