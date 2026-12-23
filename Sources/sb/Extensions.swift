@@ -30,11 +30,7 @@ func ext(_ a: Args) {
     show(approved(result, a))
   case "approve":
     takes(1, switches: ["--yes"])
-    let all = call("extensions")
-    guard let result = all.array?.first(where: { $0["id"]?.string == words[0] }) else {
-      die("no extension \(words[0]). sb ext lists the installed ones")
-    }
-    show(approved(result, a))
+    show(approved(installed(words[0]), a))
   case "rm":
     takes(1)
     let result = call("extension-rm", ["id": .string(words[0])], timeout: 60)
@@ -53,10 +49,22 @@ func ext(_ a: Args) {
   }
 }
 
+/// The installed extension with the id. It ends `sb` when there is none.
+private func installed(_ id: String) -> JSON {
+  guard let found = call("extensions").array?.first(where: { $0["id"]?.string == id }) else {
+    die("no extension \(id). sb ext lists the installed ones")
+  }
+  return found
+}
+
 /// The `values` of `extension-settings` for `key=value`, or for a secret's bare `key`. `key=` clears the setting.
 private func setting(_ id: String, _ parts: [String]) -> JSON {
-  let all = decode(call("extensions"), as: [ExtensionInfo].self)
-  let secret = all.first { $0.id == id }?.settings.first { $0.key == parts[0] }?.secret ?? false
+  let info = decode(installed(id), as: ExtensionInfo.self)
+  if info.permissions == nil { die(info.state.text ?? "sbd can't read the manifest of \(id)") }
+  // The value of a misspelled setting can be an API key, so no message may ask for it on the command line.
+  guard let secret = info.settings.first(where: { $0.key == parts[0] })?.secret else {
+    die("\(id) has no setting \(parts[0]). sb ext lists its settings")
+  }
   guard parts.count == 2 else {
     guard secret else { die("set \(parts[0]) with \(parts[0])=<value>") }
     return [parts[0]: .string(readSecret("\(parts[0]): ", missing: "no key: type it, or pipe it to sb ext set"))]

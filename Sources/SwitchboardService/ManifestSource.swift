@@ -161,13 +161,20 @@ final class ManifestSource: WorkItemSource {
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's
-  /// `pollSeconds`, so sbd polls a source only while something asks for its items.
+  /// `pollSeconds`, so sbd polls a source only while something asks for its items. A failed read of the API key keeps
+  /// the cached items, and the next due read tries the key again.
   func list(view: String) -> WorkItemList {
-    if let refusal {
+    var keyError: String?
+    if case .failed(let why)? = blocked {
+      keyError = why
+    } else if let refusal {
       return WorkItemList(source: manifest.id, view: view, items: [], error: refusal.description)
     }
     pollWhenDue()
-    return state.withLock { $0.cache.views[view] } ?? WorkItemList(source: manifest.id, view: view, items: [])
+    var list =
+      state.withLock { $0.cache.views[view] } ?? WorkItemList(source: manifest.id, view: view, items: [])
+    if let keyError { list.error = keyError }
+    return list
   }
 
   private func pollWhenDue() {
@@ -193,18 +200,25 @@ final class ManifestSource: WorkItemSource {
   }
 
   func refresh(olderThan ms: Int64) {
+    let asked = state.withLock { $0.reads }
+    if hasFreshViews(within: ms) { return }
+    read(after: asked, unlessWithin: ms)
+  }
+
+  /// Whether the last successful read of every view is less than `ms` old.
+  private func hasFreshViews(within ms: Int64) -> Bool {
     let now = now()
-    let (lists, asked) = state.withLock { ($0.cache.views, $0.reads) }
-    // A last read in the future means that the clock went back, so its age is unknown.
-    let fresh = views.allSatisfy { lists[$0.id]?.polledAt.map { (0..<ms).contains(now - $0) } ?? false }
-    if fresh && !views.isEmpty { return }
-    read(after: asked)
+    let lists = state.withLock { $0.cache.views }
+    return !views.isEmpty && views.allSatisfy { isFresh(lists[$0.id]?.polledAt, within: ms, now: now) }
   }
 
   /// Reads every view, each in a session of its own and all at once, so the slowest one sets the time. A view that
-  /// fails keeps its last items. It does nothing when a read has begun since `asked` reads had.
-  private func read(after asked: Int) {
+  /// fails keeps its last items. It does nothing when a read has begun since `asked` reads had, or when every view is
+  /// less than `ms` old.
+  private func read(after asked: Int, unlessWithin ms: Int64 = 0) {
     reading.withLock {
+      // The read that held the lock can have begun before the caller counted the reads.
+      if hasFreshViews(within: ms) { return }
       let began = now()
       let isFirst = state.withLock { state -> Bool in
         guard state.reads == asked else { return false }
@@ -285,7 +299,10 @@ final class ManifestSource: WorkItemSource {
           more = rows.count > room || total.map { $0 > count } ?? (list.paging != nil)
           break
         }
-        if list.paging == nil || rows.isEmpty || total.map({ count >= $0 }) ?? (rows.count < size) { break }
+        if list.paging == nil || rows.isEmpty || total.map({ count >= $0 }) ?? (rows.count < size) {
+          more = total.map { $0 > count } ?? false
+          break
+        }
       }
       guard count == 0 || !items.isEmpty else {
         throw APIError("no row of \(manifest.name)'s answer to \(list.tool) has an id where item.id says")

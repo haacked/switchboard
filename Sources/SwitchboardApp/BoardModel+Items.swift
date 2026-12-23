@@ -31,6 +31,8 @@ struct WorkItemState {
   var starting = false
   /// sbd's refusal of the last Start.
   var startError: String?
+  /// The preset that the last Start sent, which a retry after a refusal sends again. nil when it sent none.
+  var startPreset: IssuePreset?
   /// Who holds the item, as a Start answered. A newer read of the detail replaces it.
   var heldBy: WorkItemHolder?
   /// The project that the user picked for Start. nil inside picks no project.
@@ -462,10 +464,11 @@ extension BoardModel {
     sendStart(item, preset, path: path)
   }
 
-  /// Clones the item's repository into the first repo root, then starts the item there.
+  /// Clones the item's repository into the first repo root, then starts the item there with the preset of the Start
+  /// that sbd refused.
   func cloneAndStartItem(_ item: WorkItem) {
     guard canStart(item), let repo = item.repo else { return }
-    let preset = startPreset(for: item)
+    let preset = itemState(item).startPreset ?? startPreset(for: item)
     beginStart(item, preset)
     perform(
       "issues-clone", ["repo": .string(repo)], on: itemWork,
@@ -479,6 +482,7 @@ extension BoardModel {
     work.focus[item.source] = item.id
     work.items[item.key, default: WorkItemState()].starting = true
     work.items[item.key]?.startError = nil
+    work.items[item.key]?.startPreset = preset
   }
 
   private func endStart(_ item: WorkItem, error: String?) {

@@ -259,6 +259,20 @@ private func expectRefused(
     .init("two actions with one id", ["actions", 1, "id"], "close", names: ["close"]),
   ]
 
+  static let hiddenNames: [ManifestChange] = [
+    .init("list", ["list", "args", "dry_run\u{200B}"], true, names: ["list.args"]),
+    .init("a view", ["list", "views", 0, "args", "dry_run\u{200B}"], true, names: ["list.views[0].args"]),
+    .init("detail", ["detail", "args", "dry_run\u{200B}"], true, names: ["detail.args"]),
+    .init("an action", ["actions", 0, "args", "dry_run\u{200B}"], true, names: ["actions[0].args"]),
+    .init("paging", ["list", "paging", "offset"], "skip\u{FE0F}", names: ["list.paging.offset"]),
+    .init("a tool", ["list", "tool"], "list_tickets\u{3164}", names: ["list.tool"]),
+  ]
+
+  @Test(arguments: hiddenNames)
+  func aNameWithACharacterThatNobodySeesIsRefused(_ change: ManifestChange) throws {
+    expectRefused(try change.manifest(), naming: change.named)
+  }
+
   @Test(arguments: brokenRules)
   func aManifestThatBreaksARuleIsRefusedByName(_ change: ManifestChange) throws {
     expectRefused(try change.manifest(), naming: change.named)
@@ -529,10 +543,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(path.value.isEmpty || message.contains(path.value), "\(message)")
   }
 
-  @Test func anIndexThatNoIntHoldsFindsNothing() {
-    let path = try? JSONPath("$.parts[99999999999999999999]")
-
-    #expect(path?.value(in: json) == nil)
+  @Test func anIndexThatNoIntHoldsIsRefused() {
+    #expect(throws: APIError.self) { try JSONPath("$.parts[99999999999999999999]") }
   }
 
   @Test(
@@ -544,8 +556,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try JSONPath("$.value").text(in: ["value": value]) == text)
   }
 
-  @Test(arguments: [.null, [], ["a"], [:], ["a": "b"]] as [JSON])
-  func nullAnArrayAndAnObjectHaveNoText(_ value: JSON) throws {
+  @Test(arguments: [.null, [], ["a"], [:], ["a": "b"], 9_007_199_254_740_992, -9_007_199_254_740_992] as [JSON])
+  func nullAnArrayAnObjectAndAnInexactNumberHaveNoText(_ value: JSON) throws {
     #expect(try JSONPath("$.value").text(in: ["value": value]) == nil)
   }
 }
@@ -681,6 +693,28 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(detail.body == "It sticks.")
   }
 
+  @Test(arguments: [nil, .null] as [JSON?])
+  func anAnswerWithoutAnIdStillChangesTheItem(_ id: JSON?) throws {
+    let manifest = try decode(fullManifest)
+    var bare = try cached(manifest)
+    bare.repo = nil
+    let answer: JSON = ["summary": "Fix the gate", "project": ["repo": "acme/gates"]]
+
+    let detail = try manifest.detail(
+      id: "T-12", answer: answer.replacing(["key"], with: id), cached: bare)
+
+    var expected = bare
+    expected.title = "Fix the gate"
+    expected.repo = "acme/gates"
+    #expect(detail.item == expected)
+  }
+
+  @Test func anAnswerWithoutAnIdOrARowIsRefused() throws {
+    let manifest = try decode(fullManifest)
+
+    #expect(throws: APIError.self) { try manifest.detail(id: "T-12", answer: ["text": "It sticks."], cached: nil) }
+  }
+
   @Test(arguments: [true, false])
   func anAnswerThatNamesAnotherItemIsRefused(_ hasCachedRow: Bool) throws {
     let manifest = try decode(fullManifest)
@@ -755,6 +789,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("a list argument", ["list", "args", "sort"], "size"),
     .init("a new list argument", ["list", "args", "extra"], true),
     .init("no list arguments", ["list", "args"], nil),
+    .init("the paging offset's argument", ["list", "paging", "offset"], "start"),
     .init("a view's argument", ["list", "views", 0, "args", "state"], "closed"),
     .init("a value deep in a view's arguments", ["list", "views", 1, "args", "regions", 0], "north"),
     .init(
@@ -826,5 +861,32 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     let lines = try decode(fullManifest).permissions.lines
 
     #expect(lines.contains { $0.contains(text) }, "\(lines)")
+  }
+
+  @Test func theLinesShowEachCallsArgumentsAndThePrompt() throws {
+    let lines = try decode(fullManifest).permissions.lines
+    let writes = try #require(lines.firstIndex(of: "tools that write:"))
+
+    #expect(lines[..<writes].contains(#"  get_ticket {"key":"{item.id}"}, when sbd shows an item"#), "\(lines)")
+    #expect(
+      lines[writes...].contains(#"  close_ticket {"key":"{item.id}"}, when you choose Close and confirm it"#),
+      "\(lines)")
+    #expect(lines.contains("  Fix {title} at {url}."), "\(lines)")
+    #expect(lines.contains("  {body}"), "\(lines)")
+  }
+}
+
+@Suite struct WorkItemListTests {
+  @Test(
+    arguments: [
+      (false, 9, nil), (true, 9, "Showing the first 1 of 9 items."),
+      (true, 1, "Showing the first 1 items. There may be more."),
+      (true, nil, "Showing the first 1 items. There may be more."),
+    ] as [(Bool, Int?, String?)])
+  func aCutListSaysHowMuchItShows(_ truncated: Bool, _ total: Int?, _ notice: String?) {
+    let item = WorkItem(source: "acme.tickets", id: "T-1", title: "Fix the door")
+    let list = WorkItemList(source: "acme.tickets", view: "all", items: [item], total: total, truncated: truncated)
+
+    #expect(list.cutNotice == notice)
   }
 }

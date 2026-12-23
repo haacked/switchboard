@@ -87,7 +87,7 @@ private func printItems(_ list: WorkItemList) {
     print(([item.id, item.title] + facts).joined(separator: "  ").printable)
   }
   if list.items.isEmpty && list.error == nil { print("No items.") }
-  if list.truncated { warn("the list shows the first \(list.items.count) of \(list.total ?? list.items.count) items") }
+  if let notice = list.cutNotice { warn(notice) }
 }
 
 private func printItem(_ d: WorkItemDetail) {

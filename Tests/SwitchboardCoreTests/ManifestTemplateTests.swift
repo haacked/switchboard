@@ -51,6 +51,15 @@ private func item(_ id: String, _ title: String = "Rotate the key", url: String?
     #expect(throws: APIError.self) { try manifest(prompt: prompt) }
   }
 
+  /// The approval shows an argument's name, and a server can ignore a name that it doesn't know.
+  @Test(arguments: ["dry_run\u{200B}", "dry_run\u{202E}", "dry_run\u{FE0F}", "dry_run\u{034F}", "dry_run\u{3164}"])
+  func anArgumentWithACharacterThatNobodySeesIsRefused(_ hidden: String) {
+    let known: Set<String> = []
+    for args in [[hidden: true], ["deep": [[hidden: true]]], ["text": .string(hidden)]] as [JSON] {
+      #expect(throws: APIError.self) { try ManifestTemplate.check(args, known: known, at: "args") }
+    }
+  }
+
   // MARK: The branch
 
   @Test(arguments: [

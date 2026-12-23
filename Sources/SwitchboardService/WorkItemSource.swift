@@ -22,6 +22,12 @@ protocol WorkItemSource: AnyObject, Sendable {
   func linkStep(_ step: LinkStep, _ item: WorkItemRef) throws -> LinkOutcome
 }
 
+/// Whether a read that ended at `polledAt` is less than `ms` old. A time in the future means that the clock went back,
+/// so the read's age is unknown.
+func isFresh(_ polledAt: Int64?, within ms: Int64, now: Int64) -> Bool {
+  polledAt.map { (0..<ms).contains(now - $0) } ?? false
+}
+
 /// Where a session on an item works, and what it is called.
 struct StartPlan: Equatable {
   /// `owner/name`, or nil when the request has to name the folder.

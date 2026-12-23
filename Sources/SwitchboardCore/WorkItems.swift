@@ -127,8 +127,18 @@ public struct WorkItemList: Codable, Equatable, Sendable {
   public var error: String?
   /// How many items the view has in the tracker. For a source that leaves it nil, sbd counts the items it listed.
   public var total: Int?
-  /// Whether `items` leaves out items over `WorkItems.maxItems`.
+  /// Whether `items` leaves out items of the view, such as the ones over `WorkItems.maxItems`.
   public var truncated: Bool
+
+  /// What tells the user that the list leaves items out, or nil for a whole list. sbd fills in a `total` that the
+  /// tracker doesn't give, so one that isn't above the listed items says nothing about the rest.
+  public var cutNotice: String? {
+    guard truncated else { return nil }
+    guard let total, total > items.count else {
+      return "Showing the first \(items.count) items. There may be more."
+    }
+    return "Showing the first \(items.count) of \(total) items."
+  }
 
   public init(
     source: String, view: String, items: [WorkItem], polledAt: Int64? = nil, error: String? = nil, total: Int? = nil,

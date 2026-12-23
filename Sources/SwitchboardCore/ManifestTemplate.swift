@@ -8,7 +8,7 @@ enum ManifestTemplate {
   /// Throws when a placeholder isn't one of `known`, and when the text holds a character that a person who approves
   /// the manifest can't see.
   static func check(_ text: String, known: Set<String>, at place: String) throws {
-    if AlwaysAllow.misleads(text.filter { $0 != "\n" && $0 != "\t" }) {
+    if ManifestReader.hidesCharacters(text.filter { $0 != "\n" && $0 != "\t" }) {
       throw APIError("\(place) holds a control character or an invisible one")
     }
     if let name = text.matches(of: placeholder).map({ String($0.1) }).first(where: { !known.contains($0) }) {
@@ -16,13 +16,16 @@ enum ManifestTemplate {
     }
   }
 
-  /// Checks every string in a tool's arguments, inside arrays and objects too.
+  /// Checks every string and every name in a tool's arguments, inside arrays and objects too.
   static func check(_ args: JSON, known: Set<String>, at place: String) throws {
     switch args {
     case .string(let text): try check(text, known: known, at: place)
     case .array(let values): for value in values { try check(value, known: known, at: place) }
     case .object(let object):
       for (key, value) in object.sorted(by: { $0.key < $1.key }) {
+        guard !ManifestReader.hidesCharacters(key) else {
+          throw APIError("\(place) has an argument whose name holds a control character or an invisible one")
+        }
         try check(value, known: known, at: "\(place).\(key)")
       }
     case .null, .bool, .number: break

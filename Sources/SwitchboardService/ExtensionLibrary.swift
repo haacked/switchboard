@@ -42,7 +42,8 @@ final class ExtensionLibrary: Sendable {
       }
       put(id, entry)
     }
-    let sources = Array(sources.values)
+    // `sb ext` also says whether an extension that is off has its key.
+    let sources = entries.withLock { $0.values.compactMap { try? $0.source.get() } }
     DispatchQueue.global(qos: .utility).async { for source in sources { source.loadKey() } }
   }
 
@@ -120,7 +121,7 @@ final class ExtensionLibrary: Sendable {
   /// approval, its switch, and the settings that the new manifest still has. The approval counts only while the new
   /// manifest asks for the same permissions.
   func add(path: String, save: Save) throws -> ExtensionInfo {
-    let manifest = try readManifest(path, "extension-add's path")
+    let manifest = try readManifest(path, "the path \(path)")
     return try changing.withLock {
       let id = manifest.id
       let old = entries.withLock { $0[id]?.installed }
@@ -186,7 +187,8 @@ final class ExtensionLibrary: Sendable {
         } else {
           try ExtensionKey.delete(id: id, security: security)
         }
-        // Another key can belong to another person, whose items differ.
+        // Another key can belong to another person, whose items differ. A read in flight would write the file again.
+        try? entry.source.get().retire()
         try? FileManager.default.removeItem(atPath: ManifestSource.cacheFile(folder(id)))
       }
       return try update(id, installed, save)

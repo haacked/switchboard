@@ -416,6 +416,10 @@ extension ExtensionManifest {
   /// without a title gets its id as the title.
   public func item(from row: JSON) -> WorkItem? {
     guard let id = item.id.text(in: row) else { return nil }
+    return item(from: row, id: id)
+  }
+
+  private func item(from row: JSON, id: String) -> WorkItem? {
     let rank = item.rank.flatMap { rank in rank.value.text(in: row).flatMap(rank.order.firstIndex) }
     let section = item.section.flatMap { section in
       section.value.text(in: row).map { section.titles[$0] ?? $0 }
@@ -434,11 +438,14 @@ extension ExtensionManifest {
   /// The detail in the detail tool's answer. `cached` is the item's row, which fills what the answer doesn't say. It
   /// throws when the answer has the id of another item, and when neither names the item.
   public func detail(id: String, answer: JSON, cached: WorkItem?) throws -> WorkItemDetail {
-    let found = item(from: answer)
-    if item.id.value(in: answer) != nil, found?.id != id {
+    let named = self.item.id.text(in: answer)
+    if self.item.id.value(in: answer) ?? .null != .null, named != id {
       throw APIError("\(self.id) answered another item for \(id)")
     }
-    guard var item = found ?? cached else { throw APIError("\(self.id)'s answer for \(id) doesn't name the item") }
+    // Without an id in the answer, only the row shows that the item exists.
+    guard named != nil || cached != nil, var item = self.item(from: answer, id: named ?? id) else {
+      throw APIError("\(self.id)'s answer for \(id) doesn't name the item")
+    }
     if let cached {
       if self.item.title.text(in: answer) == nil { item.title = cached.title }
       item.url = item.url ?? cached.url
@@ -513,14 +520,13 @@ extension ExtensionManifest {
         args[paging.offset] = "(offset)"
         args[paging.limit] = "(page size)"
       }
-      return ExtensionPermissions.Call(when: "sbd lists \(view.id)", tool: list.tool, args: .object(args))
+      return ExtensionPermissions.Call(use: .list(view: view.id), tool: list.tool, args: .object(args))
     }
-    if let detail { reads.append(.init(when: "sbd shows an item", tool: detail.tool, args: detail.args)) }
+    if let detail { reads.append(.init(use: .detail, tool: detail.tool, args: detail.args)) }
     return ExtensionPermissions(
-      server: server.url.absoluteString,
-      signIn: server.apiKey.map { "an API key in the header \($0.header)" } ?? "none", reads: reads,
+      server: server.url.absoluteString, keyHeader: server.apiKey?.header, reads: reads,
       writes: actions.map {
-        .init(when: "you choose \($0.title)\($0.confirm == nil ? "" : " and confirm it")", tool: $0.tool, args: $0.args)
+        .init(use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args)
       },
       prompt: prompt)
   }
@@ -529,9 +535,23 @@ extension ExtensionManifest {
 /// What an extension can do. The user approves this set, and sbd calls the extension's server only while its manifest
 /// gives the same one.
 public struct ExtensionPermissions: Codable, Equatable, Sendable {
+  /// When sbd calls a tool.
+  public enum Use: Codable, Equatable, Sendable {
+    case list(view: String)
+    case detail
+    case action(title: String, confirmed: Bool)
+
+    var text: String {
+      switch self {
+      case .list(let view): "sbd lists \(view)"
+      case .detail: "sbd shows an item"
+      case .action(let title, let confirmed): "you choose \(title)\(confirmed ? " and confirm it" : "")"
+      }
+    }
+  }
+
   public struct Call: Codable, Equatable, Sendable {
-    /// When sbd calls the tool, such as `sbd lists open`.
-    public var when: String
+    public var use: Use
     public var tool: String
     /// The arguments as the manifest writes them. One tool can take a command as an argument, so its name alone
     /// doesn't say what it does.
@@ -539,13 +559,15 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   }
 
   public var server: String
-  public var signIn: String
+  /// The header that holds the API key, or nil for a server without a sign-in.
+  public var keyHeader: String?
   public var reads: [Call]
   public var writes: [Call]
   /// The first message of a session that starts from the extension.
   public var prompt: String?
 
-  /// The SHA-256 of the set, as 64 hex digits.
+  /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
+  /// words would ask every user for the approval again.
   public var hash: String {
     // `JSONCoding.encoder` sorts keys, so one set always gives one hash.
     sha256Hex((try? JSONCoding.encoder.encode(self)) ?? Data())
@@ -553,8 +575,11 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
 
   /// The set as lines of text for a person.
   public var lines: [String] {
-    func call(_ c: Call) -> String { "  \(c.tool) \(c.args.text), when \(c.when)" }
-    var lines = ["server: \(server)", "sign-in: \(signIn)", "tools that read:"]
+    func call(_ c: Call) -> String { "  \(c.tool) \(c.args.text), when \(c.use.text)" }
+    var lines = [
+      "server: \(server)", "sign-in: \(keyHeader.map { "an API key in the header \($0)" } ?? "none")",
+      "tools that read:",
+    ]
     lines += reads.map(call)
     lines += writes.isEmpty ? ["tools that write: none"] : ["tools that write:"]
     lines += writes.map(call)

@@ -24,7 +24,7 @@ private struct WorkItemsPane: View {
   let content: WorkItemsContent
 
   var body: some View {
-    if let notice = WorkItemsNotice(content, source: source.title) {
+    if let notice = WorkItemsNotice(content, source: source.title, id: source.id) {
       VStack(alignment: .leading, spacing: 0) {
         if notice.offersViews, source.views.count > 1 {
           WorkItemViewPicker(source: source)
@@ -84,7 +84,8 @@ struct WorkItemsNotice: Equatable {
   /// Whether the notice is about one view of the source, so the tab still offers the other views.
   var offersViews = false
 
-  init?(_ content: WorkItemsContent, source: String) {
+  /// `id` is the source's id, which the `sb ext` commands take.
+  init?(_ content: WorkItemsContent, source: String, id: String) {
     switch content {
     case .needsSignIn:
       title = "\(source) needs a sign-in"
@@ -93,11 +94,13 @@ struct WorkItemsNotice: Equatable {
     case .needsSettings:
       title = "\(source) needs settings"
       symbol = "gearshape"
-      text = "Switchboard can't read its items until its settings are filled in."
+      text =
+        "Switchboard can't read its items until its settings are filled in. In a terminal, sb ext lists them, and sb ext set \(id) sets one."
     case .needsApproval:
       title = "\(source) needs your approval"
       symbol = "checkmark.shield"
-      text = "Its permissions changed since you approved them, so Switchboard doesn't read its items."
+      text =
+        "You haven't approved the permissions that it asks for now, so Switchboard doesn't read its items. Run sb ext approve \(id) in a terminal."
     case .failed(let why):
       title = "Couldn't read \(source)"
       symbol = "exclamationmark.triangle"
@@ -157,9 +160,7 @@ private struct WorkItemsHeader: View {
         text: Binding(get: { query }, set: { model.work.queries[source.id] = $0 })
       )
       .textFieldStyle(.roundedBorder)
-      if let list, list.truncated {
-        Text("Showing the first \(list.items.count) of \(list.total ?? list.items.count) items.").secondaryCaption()
-      }
+      if let notice = list?.cutNotice { Text(verbatim: notice).secondaryCaption() }
     }
     .padding(.horizontal, Design.listInset)
     .padding(.vertical, Spacing.small)
@@ -473,7 +474,7 @@ private struct WorkItemStart: View {
         StartRefusal(error: error, repo: item.repo) {
           model.cloneAndStartItem(item)
         } start: { path in
-          model.startItem(item, path: path)
+          model.startItem(item, preset: state.startPreset, path: path)
         }
       }
     }

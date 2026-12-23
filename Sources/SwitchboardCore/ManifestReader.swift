@@ -33,10 +33,16 @@ struct ManifestReader {
 
   static func text(_ value: JSON, at place: String, max: Int) throws -> String {
     guard let text = value.string else { throw APIError("\(place) isn't text") }
-    guard (1...max).contains(text.unicodeScalars.count),
-      !AlwaysAllow.misleads(text)
-    else { throw APIError("\(place) needs 1 to \(max) characters of plain text on one line") }
+    guard (1...max).contains(text.unicodeScalars.count), !hidesCharacters(text) else {
+      throw APIError("\(place) needs 1 to \(max) characters of plain text on one line")
+    }
     return text
+  }
+
+  /// Whether the text holds a character that a person who approves the manifest can't see. `misleads` knows no
+  /// variation selector and no filler letter, because Unicode counts them as marks and letters.
+  static func hidesCharacters(_ text: String) -> Bool {
+    AlwaysAllow.misleads(text) || text.unicodeScalars.contains { $0.properties.isDefaultIgnorableCodePoint }
   }
 
   mutating func bool(_ key: String, default value: Bool) throws -> Bool {

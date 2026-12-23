@@ -75,8 +75,7 @@ final class FixtureSource: WorkItemSource {
 
   func refresh(olderThan ms: Int64) {
     let polledAt = cache.withLock { $0.polledAt }
-    // A last read in the future means that the clock went back, so its age is unknown.
-    if polledAt.map({ !(0..<ms).contains(now() - $0) }) ?? true { read() }
+    if !isFresh(polledAt, within: ms, now: now()) { read() }
   }
 
   func detail(id: String) throws -> WorkItemDetail {
