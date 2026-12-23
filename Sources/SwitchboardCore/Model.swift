@@ -413,8 +413,11 @@ public struct Event: Codable, Equatable, Sendable {
   /// Whether the main session's turn, or its claude, ended. As in `SessionFacts`, an Interrupt with an agent_id ends
   /// the main turn too.
   public var endsTurn: Bool {
-    kind == "Interrupt"
-      || ["Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent
+    switch kind {
+    case "Interrupt": true
+    case "Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited": !fromSubagent
+    default: false
+    }
   }
 }
 
