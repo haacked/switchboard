@@ -209,8 +209,24 @@
 # sleep 30. Otherwise it prints $SB_HOME/topup-answer.json, a fixture that the
 # test writes, or {"picks":[],"skips":[]} when the file is missing, in the
 # same envelope.
+# A `claude -p` prompt that holds <explain-question> is the explain call. It is
+# checked before every other kind, because the reply that it explains can hold
+# any other tag. It writes each argument with a NUL after it to
+# $SB_HOME/explain-args, replacing that file, $CLAUDE_CONFIG_DIR to
+# $SB_HOME/explain-account, and its physical working folder to
+# $SB_HOME/explain-cwd. It appends one line per call to
+# $SB_HOME/explain-calls.log, keeps the last prompt in
+# $SB_HOME/explain-input.txt, and copies the transcript.txt of its working
+# folder to $SB_HOME/explain-transcript.txt, or removes that copy when the
+# folder holds none. It writes its pid to $SB_HOME/explain.pid last, so a test
+# that sees the pid can read the other files. A prompt that holds FAIL-EXPLAIN
+# makes it exit 1, and SLOW-EXPLAIN makes it exec sleep 30, which keeps the
+# pid. Otherwise it prints $SB_HOME/explain-answer.json, a fixture that the
+# test writes, or {"answered":true,"answer":"It means the tests passed.",
+# "basis":["The reply says so."]} when the file is missing, in the same
+# envelope.
 # A `claude -p` prompt that starts with <slack-self> or <slack-threads> is the
-# Slack profile call or the Slack thread poll. The stub checks them first. They
+# Slack profile call or the Slack thread poll. The stub checks them next. They
 # print stream-json as claude does with --output-format stream-json --verbose:
 # an init message, the tool call and tool result of each read, and the
 # envelope. See slack_init, slack_self, and slack_threads. Each run appends its
@@ -472,7 +488,25 @@ if [ "${1-}" = -p ]; then
   fi
   input=$(cat)
   printf '%s\0' "${CLAUDE_CONFIG_DIR-}" >>"$SB_HOME/headless-accounts.log"
-  # The Slack inputs start with their tags and hold only JSON, so they come first.
+  # The reply that an explain call carries can hold any of the tags below, so this check comes first.
+  if [[ $input == *"<explain-question>"* ]]; then
+    printf '%s\0' "$@" >"$SB_HOME/explain-args"
+    printf '%s' "${CLAUDE_CONFIG_DIR-}" >"$SB_HOME/explain-account"
+    pwd -P >"$SB_HOME/explain-cwd"
+    echo "$$" >>"$SB_HOME/explain-calls.log"
+    printf '%s' "$input" >"$SB_HOME/explain-input.txt"
+    cp transcript.txt "$SB_HOME/explain-transcript.txt" 2>/dev/null || rm -f "$SB_HOME/explain-transcript.txt"
+    echo "$$" >"$SB_HOME/explain.pid"
+    case $input in
+    *FAIL-EXPLAIN*) echo "explain failed" >&2 && exit 1 ;;
+    *SLOW-EXPLAIN*) exec sleep 30 ;;
+    esac
+    out=$(cat "$SB_HOME/explain-answer.json" 2>/dev/null) ||
+      out='{"answered":true,"answer":"It means the tests passed.","basis":["The reply says so."]}'
+    envelope "$out"
+    exit 0
+  fi
+  # The Slack inputs start with their tags and hold only JSON, so they come next.
   if [[ $input == "<slack-self>"* ]]; then
     printf '%s\0' "$@" >>"$SB_HOME/slack-self-calls.log"
     [ -e "$SB_HOME/slack-fail" ] && echo "slack poll failed" >&2 && exit 1

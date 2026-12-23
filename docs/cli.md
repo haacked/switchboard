@@ -98,6 +98,7 @@ sb decide <session> --submit # send every answer as one message
 sb decide <session> --resend # send them again when sbd can't tell whether they arrived
 sb decide <session> --ask 2 "why not B?"  # ask the session about decision 2 and print its reply
 sb reply <session>           # the session's last reply, as Markdown
+sb explain <session> [question]  # what the last reply means, from a separate claude that only reads
 sb context <session>         # Claude's steps up to the session's Inbox item (--steps N)
 sb summary set < card.json   # inside a session: write its Inbox card for this turn
 sb summary help              # the card's format

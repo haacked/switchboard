@@ -530,6 +530,12 @@ let usage = """
                                   answers in a turn that keeps its Inbox item. --no-wait
                                   prints the question's id
     reply <session>               the session's last reply, as Markdown
+    explain <session> [question]  answer a question about the session's last
+                                  reply, or explain it in plain words. The
+                                  answer comes from a separate claude that can
+                                  only read the transcript and the worktree, so
+                                  nothing enters the session. Ctrl-C ends it.
+                                  --json goes before the question
     context <session> [--steps N] Claude's last steps up to the session's Inbox item, with
                                   N steps before it (5 by default)
     summary set [<session>]       record the session's Inbox card for this turn, as JSON
@@ -1333,12 +1339,14 @@ if ["new", "spawn"].contains(command), argv.contains("--plan") {
   die("use --plan-mode to start in plan mode. --plan names a plan document")
 }
 // The text of these commands is everything after the session. All but
-// `send` and `rename` read flags instead when the word after the session is
-// one. `send` reads its leading --image pairs itself, in Send.swift.
+// `send`, `rename`, and `explain` read flags instead when the word after the
+// session is one. `send` reads its leading --image pairs itself, in Send.swift,
+// and `explain` its leading --json, in Ask.swift.
 let flagsAfterSession = ["wait", "note", "deny", "answer", "schedule"]
 // `group` and `groups` are the old words. A running session's system prompt still tells Claude to run sb group show.
 let projectCommands = ["project", "projects", "group", "groups"]
-var a = Args(argv, literalAfter: (["send", "rename", "choose"] + flagsAfterSession).contains(command) ? 1 : .max)
+var a = Args(
+  argv, literalAfter: (["send", "rename", "choose", "explain"] + flagsAfterSession).contains(command) ? 1 : .max)
 // The text of `sb project note` and `sb project describe` is everything after the
 // project. `describe` reads flags instead when the word after the project is
 // `--clear` or `--json`.
@@ -1588,6 +1596,8 @@ case "decide":
   decide(a)
 case "reply":
   replyCommand(a)
+case "explain":
+  explainCommand(a)
 case "context":
   contextCommand(a)
 case "slash":

@@ -14,17 +14,22 @@ extension HeadlessPrompt {
   }
 }
 
-/// A one-shot `claude -p` turn that can only answer: no tools, no MCP
-/// servers, no settings, and no saved session. Its answer is JSON that a
-/// schema shapes.
+/// A one-shot `claude -p` turn that can only answer: no MCP servers, no
+/// settings, no saved session, and no tools, or only tools that read named
+/// folders. Its answer is JSON that a schema shapes.
 public enum Headless {
-  /// The arguments of the `claude` command, after the program.
-  public static func arguments(model: String, schema: JSON, system: String) -> [String] {
+  /// The arguments of the `claude` command, after the program. With `folders`, the turn can also read: Read, Grep, and
+  /// Glob work in its working folder and in `folders`. `--restricted` makes claude refuse a path that resolves outside
+  /// them. A claude that doesn't know the flag exits with an error, so no turn reads without the limit.
+  public static func arguments(
+    model: String, schema: JSON, system: String, reading folders: [String]? = nil
+  ) -> [String] {
     [
-      "-p", "--model", model, "--output-format", "json", "--json-schema", schema.text, "--tools", "",
+      "-p", "--model", model, "--output-format", "json", "--json-schema", schema.text, "--tools",
+      folders == nil ? "" : "Read,Grep,Glob",
       "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--disable-slash-commands",
       "--system-prompt", system,
-    ]
+    ] + (folders.map { ["--restricted", "--permission-mode", "dontAsk"] + $0.flatMap { ["--add-dir", $0] } } ?? [])
   }
 
   /// Runs `claude` with the arguments and the input on stdin, in the folder,
