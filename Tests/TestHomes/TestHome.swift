@@ -39,7 +39,9 @@ public enum TestHome {
   }
 
   /// Reaps the homes and folders of test processes that exited.
-  public static func reapOrphans() throws -> CommandResult { try runCommand(script, ["--orphans"]) }
+  public static func reapOrphans(env: [String: String]? = nil) throws -> CommandResult {
+    try runCommand(script, ["--orphans"], env: env)
+  }
 
   /// Starts a process that reaps the homes and folders of test processes that exited, both now and after `pid` exits.
   /// Returns the pid of that process.

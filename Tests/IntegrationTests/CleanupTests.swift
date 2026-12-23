@@ -59,13 +59,11 @@ func reaped(_ home: String) -> Bool {
     let sbd = try Instance()
     _ = try sbd.newInADialog()
     let owner = try startSleep("/bin/sleep")
+    defer { owner.terminate() }
     try TestHome.setOwner(owner.processIdentifier, of: sbd.home.path)
     let watcher = try TestHome.watch(owner.processIdentifier)
-    // The watcher polls its owner only after its first sweep. The reap below
-    // then comes from its sweep after the owner exits.
-    try sbd.waitFor("the watcher's first sweep") {
-      try runCommand("/usr/bin/pgrep", ["-P", String(watcher), "-f", "^sleep "]).status == 0
-    }
+    // The reap below then comes from the watcher's sweep after the owner exits.
+    try sbd.waitFor("the watcher's first sweep") { try finishedFirstSweep(watcher) }
     #expect(!processes(of: sbd.home.path).isEmpty)
     #expect(FileManager.default.fileExists(atPath: sbd.home.path))
     // A signal to the whole run, such as a Ctrl-C, reaches the watcher too.
@@ -95,8 +93,8 @@ func reaped(_ home: String) -> Bool {
     let owner = try startSleep("/bin/sleep")
     defer { owner.terminate() }
     let folder = try AppFolder(template, owner: owner.processIdentifier)
-    _ = try TestHome.watch(owner.processIdentifier)
-    usleep(500_000)
+    let watcher = try TestHome.watch(owner.processIdentifier)
+    #expect(poll { (try? finishedFirstSweep(watcher)) == true })
     #expect(folder.exists)
     kill(owner.processIdentifier, SIGKILL)
     #expect(poll { !folder.exists })
@@ -125,6 +123,31 @@ func reaped(_ home: String) -> Bool {
     #expect(live.exists)
     #expect(unowned.exists)
     #expect(user.isRunning)
+  }
+
+  /// pgrep exits 0 when a program still runs from the folder, and 3 when pgrep itself fails.
+  @Test(arguments: [0, 3]) func keepsAnAppFolderUnlessPgrepFindsNoProgram(_ status: Int) throws {
+    let bin = try TestHome.make()
+    defer { _ = try? TestHome.reap(bin) }
+    // The sweep runs these stubs, so it ends no process and removes no folder.
+    for (name, status) in [("pkill", 1), ("pgrep", status), ("rm", 0)] {
+      let stub = "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'\(bin)/\(name).log'\nexit \(status)\n"
+      try stub.write(toFile: "\(bin)/\(name)", atomically: true, encoding: .utf8)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(bin)/\(name)")
+    }
+    func log(_ name: String) -> String { (try? String(contentsOfFile: "\(bin)/\(name).log", encoding: .utf8)) ?? "" }
+    var path = ""
+    // Another run's sweep can reap the folder before this sweep reaches it, so each try makes a new folder.
+    let reached = poll {
+      guard let owner = try? runProcess("/usr/bin/true"),
+        let folder = try? AppFolder("/tmp/sb-sbapp.XXXXXX", owner: owner),
+        (try? TestHome.reapOrphans(env: ["PATH": "\(bin):/usr/bin:/bin"])) != nil
+      else { return false }
+      path = folder.path
+      return log("pgrep").contains(folder.path.suffix(6))
+    }
+    #expect(reached)
+    #expect(!log("rm").contains(path))
   }
 
   @Test func keepsAFolderThatOnlyResemblesAnAppFolder() throws {
@@ -167,7 +190,14 @@ private func poll(_ done: () -> Bool) -> Bool {
   return true
 }
 
-private func startSleep(_ path: String) throws -> Process { try start(path, ["60"]) }
+/// Whether the watcher finished its first sweep. It runs `sleep 1` only while it polls its owner, after that sweep.
+/// A sweep can run `sleep 0.1`.
+private func finishedFirstSweep(_ watcher: pid_t) throws -> Bool {
+  try runCommand("/usr/bin/pgrep", ["-P", String(watcher), "-f", "^sleep 1$"]).status == 0
+}
+
+/// The sleep outlasts `poll`, so a process that ends during a poll did not end by itself.
+private func startSleep(_ path: String) throws -> Process { try start(path, ["600"]) }
 
 /// Starts a process that names the path only in a later argument.
 /// A loop keeps sh from exec'ing a lone command, which would drop the path.
