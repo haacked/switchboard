@@ -1093,6 +1093,7 @@ func printSession(_ s: SessionSummary) {
   }
   if let r = s.lastReply { print("  last reply: \(oneLine(r, max: 200))".printable) }
   printPause(s)
+  printAtTurnEnd(s)
   printQueue(s)
   printWaitsAndNotes(s)
   printSchedules(s)
@@ -1523,6 +1524,8 @@ case "rm":
   let result = call("rm", args, timeout: max(180, t.coderSeconds + t.slackSeconds))
   if a.json {
     printJSON(result)
+  } else if result["removes_at_turn_end"] != nil {
+    print((result["note"]?.string ?? "").printable)
   } else {
     print("removed \(result["removed"]?.string ?? "")")
     if let box = result["box"]?.string { print(box) }

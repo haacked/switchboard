@@ -143,6 +143,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var removal: Removal?
   /// Set from the moment a reclaim deletes the session's rebuildable files until a restore puts them back.
   public var reclaim: Box<Reclaim>?
+  /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
+  public var atTurnEnd: Box<TurnEndAction>?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?
@@ -409,6 +411,16 @@ public struct Event: Codable, Equatable, Sendable {
 
   /// Hooks fire for a subagent's tool calls too, with its agent_id.
   public var fromSubagent: Bool { data["agent_id"]?.string != nil }
+
+  /// Whether the main session's turn, or its claude, ended. As in `SessionFacts`, an Interrupt with an agent_id ends
+  /// the main turn too.
+  public var endsTurn: Bool {
+    switch kind {
+    case "Interrupt": true
+    case "Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited": !fromSubagent
+    default: false
+    }
+  }
 }
 
 /// What `sb ls` and the GUI show for a session.
@@ -618,6 +630,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var removal: Removal?
   /// The session's reclaim, or nil when its rebuildable files are in place.
   public var reclaim: Box<Reclaim>?
+  /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
+  public var atTurnEnd: Box<TurnEndAction>?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?

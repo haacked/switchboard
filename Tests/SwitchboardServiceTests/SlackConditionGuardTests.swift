@@ -10,14 +10,6 @@ private let slackRoot = "https://example.slack.com/archives/C0EXAMPLE01/p1794965
 private let otherThread = SlackThreadRef(
   target: LinkTarget.parse("https://example.slack.com/archives/C0EXAMPLE02/p1794965000000100")!)!
 
-/// A `Service` in a temporary home with the Slack poll on. config.json runs claude as /usr/bin/false, so a Slack call
-/// that a guard lets through fails rather than reading a thread. The service never loads, so it starts no tmux server.
-private func withSlackService(_ body: (Service) throws -> Void) throws {
-  let home = Home(path: try makeShortTempFolder())
-  defer { try? FileManager.default.removeItem(atPath: home.path) }
-  try body(try makeService(home: home, config: ["slack": ["pollSeconds": 1200]]))
-}
-
 extension Service {
   /// Adds a started session to the service and to the store, with the pause when one is given.
   fileprivate func addStarted(_ id: String, pause: Pause? = nil) throws {
@@ -47,7 +39,7 @@ private func refusal(_ body: () throws -> Void) -> String {
 @Suite(.timeLimit(.minutes(1))) struct SlackConditionGuardTests {
   /// `armSessionWait` and `Service+Merge.swift` call `waitRequest` in-process with no probed thread.
   @Test func aReplyWaitWithoutAProbedThreadIsRefused() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1")
       let args: JSON = ["session": "s1", "kind": "reply", "target": .string(slackRoot), "by": "you"]
 
@@ -61,7 +53,7 @@ private func refusal(_ body: () throws -> Void) -> String {
   }
 
   @Test func aSlackPauseConditionWithoutAProbedThreadIsRefused() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1")
       let args: JSON = ["session": "s1", "until": .string(slackRoot), "reason": "waiting on Slack", "by": "you"]
 
@@ -76,7 +68,7 @@ private func refusal(_ body: () throws -> Void) -> String {
 
   /// The probe of another thread doesn't let a reply wait or a Slack condition through.
   @Test func aProbeOfAnotherThreadIsRefused() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1")
       let wait: JSON = ["session": "s1", "kind": "reply", "target": .string(slackRoot), "by": "you"]
       let pause: JSON = ["session": "s1", "until": .string(slackRoot), "reason": "waiting on Slack", "by": "you"]
@@ -95,7 +87,7 @@ private func refusal(_ body: () throws -> Void) -> String {
 
   /// D8 of the plan: an account with no usage left refuses the probe before any Slack call.
   @Test func theProbeRefusesAnAccountWithNoUsageLeft() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1")
       service.queue.sync { service.quota = NoBudget(loginWorks: true) }
       let request = Request(
@@ -110,7 +102,7 @@ private func refusal(_ body: () throws -> Void) -> String {
   /// The refusal comes before the Slack call, which would fail with another error here.
   @Test(arguments: [true, false])
   func theProbeRefusesASlackPauseOnlyOnADoneSession(_ done: Bool) throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1")
       service.queue.sync { service.entries["s1"]?.session.done = done }
       let request = Request(op: "pause", args: ["session": "s1", "until": .string(slackRoot), "by": "you"])
@@ -124,7 +116,7 @@ private func refusal(_ body: () throws -> Void) -> String {
 
   /// A time condition resumes nothing on a done session and needs no Slack read, so `sb pause` still takes it.
   @Test func aTimedPauseOfADoneSessionStillWorks() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1")
       service.queue.sync { service.entries["s1"]?.session.done = true }
 
@@ -139,7 +131,7 @@ private func refusal(_ body: () throws -> Void) -> String {
   /// Risk 2 of the plan: `resumeOnCondition` refuses a Slack condition, so a path that the plan missed fails closed
   /// and leaves the session paused.
   @Test func resumeOnConditionRefusesASlackCondition() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       let pause = Self.pausedOnSlack()
       let condition = try #require(pause.until)
       try service.addStarted("s1", pause: pause)
@@ -169,7 +161,7 @@ private func refusal(_ body: () throws -> Void) -> String {
 
   /// A judge that started before the user paused again on the same thread must not answer the new pause.
   @Test func aJudgmentForAnEarlierConditionSetsNoAnswer() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1", pause: Self.pausedOnSlack())
       let judgment = SlackJudge.Judgment(answer: Self.header, newest: Self.header.ts, reason: "It answers.")
 
@@ -186,7 +178,7 @@ private func refusal(_ body: () throws -> Void) -> String {
   /// A judgment that memory forgot would start another judge on the same reply.
   @Test(arguments: [true, false])
   func aJudgmentThatTheStoreRefusesStaysInMemory(_ answers: Bool) throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       try service.addStarted("s1", pause: Self.pausedOnSlack())
       try refuseSessionSaves(service.home)
       let judgment = SlackJudge.Judgment(
@@ -204,7 +196,7 @@ private func refusal(_ body: () throws -> Void) -> String {
 
   /// A judge that finishes after the pause has an answer must not replace the answer that the user sees.
   @Test func aJudgmentAfterAnAnswerKeepsTheStoredAnswer() throws {
-    try withSlackService { service in
+    try withService(config: slackPollConfig) { service, _ in
       var pause = Self.pausedOnSlack()
       let kept = Pause.Answer(
         ts: "1794965100.000100", user: "U0OTHER", name: "Other", link: "https://example.slack.com/x", judged: true)

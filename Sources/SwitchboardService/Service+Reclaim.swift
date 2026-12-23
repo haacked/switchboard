@@ -51,9 +51,10 @@ extension Service {
     }
   }
 
-  /// The text of a Claude pane that a pause or a reclaim keeps from starting claude, or nil when nothing holds it.
+  /// The text of a Claude pane that a pause, a pause at the turn's end, or a reclaim keeps from starting claude, or
+  /// nil when nothing holds it.
   static func heldPaneMessage(_ session: Session) -> String? {
-    if let pause = session.pause { return pausedPaneMessage(pause) }
+    if let pause = session.pause ?? session.pendingPause { return pausedPaneMessage(pause) }
     return session.reclaim == nil ? nil : reclaimedPaneMessage
   }
 
@@ -91,6 +92,9 @@ extension Service {
     // The pause would refuse the launch at the restore's end, so claude would stay stopped.
     if session.pause != nil {
       throw APIError("\(mention(id)) is paused. Resume it with: sb resume \(id), which restores its files first.")
+    }
+    if session.pendingPause != nil {
+      throw APIError("\(mention(id)) pauses itself when its turn ends. Cancel that with: sb resume \(id)")
     }
     if let refusal = recreatingRefusal(id) { throw refusal }
     let skip = args["skipCommand"]?.bool == true
@@ -616,11 +620,12 @@ extension Service {
   /// Queues the restore of a reclaimed session and starts it when a slot is free. It changes nothing while the
   /// reclaim still moves its files, because the move's end starts the restore. A restore that runs stays as it is. A
   /// failed restore waits for `sb restore`. A paused session's restore waits for the resume, because the pause would
-  /// refuse the launch at the restore's end. It runs on the state queue.
+  /// refuse the launch at the restore's end. So does the restore of a session that pauses when its turn ends. It runs
+  /// on the state queue.
   func beginRestore(_ id: String) {
-    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil else {
-      return
-    }
+    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil,
+      session.pendingPause == nil
+    else { return }
     guard
       logFailure(
         "can't record the restore of \(id)",
@@ -653,7 +658,7 @@ extension Service {
       return
     }
     // The pause would refuse the launch at the restore's end. The record keeps the request, so the resume restores.
-    if session.pause != nil {
+    if session.pause != nil || session.pendingPause != nil {
       logFailure("can't put the restore of paused \(id) off") {
         try updateReclaim(id, keepUnsaved: true) { $0?.state = .reclaimed }
       }

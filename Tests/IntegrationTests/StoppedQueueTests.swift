@@ -55,18 +55,13 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
     return (r.status, result)
   }
 
-  /// Waits for the session's claude to run, and returns its pid.
-  func waitForClaudePid(_ sbd: Instance, _ id: String) throws -> Int {
-    try #require(try sbd.waitFor(id, "claude to run") { $0.claudePid != nil }.claudePid)
-  }
-
   /// Launches the stopped session's claude with `sb open` behind the exit's gate. Returns once sbd has recorded
   /// `running` for that claude, which has sent no SessionStart, and returns that claude's pid.
   @discardableResult
   func launchUnreported(_ sbd: Instance, _ s: SessionSummary, _ exit: EarlyExit, after mark: Int64) throws -> Int {
     sbd.hold(exit.gate)
     try sbd.sb("open", s.id)
-    let pid = try waitForClaudePid(sbd, s.id)
+    let pid = try sbd.waitForClaudePid(s.id)
     if exit == .exitAtTrustDialog {
       try sbd.waitFor("the trust dialog") { try sbd.screen(s.id).contains("Accessing workspace:") }
     }
@@ -113,7 +108,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
       let s = try AccountTests().stoppedSession(sbd)
       sbd.hold("hold-start")
       try #require(try delivery(sbd.sb("send", "--json", s.id, "launch prompt")) == "resumed")
-      _ = try waitForClaudePid(sbd, s.id)
+      _ = try sbd.waitForClaudePid(s.id)
       return s
     case .queuedBeforeSessionStart:
       let s = try AccountTests().stoppedSession(sbd)
@@ -260,7 +255,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
   ) throws {
     let sbd = try instance()
     let s = try runningWithAWaitingMessage(sbd, waiting)
-    let pid = try waitForClaudePid(sbd, s.id)
+    let pid = try sbd.waitForClaudePid(s.id)
 
     let stopPlan = try move(sbd, ["--stop", "--dry-run", "--session", s.id])
     #expect(stopPlan.status != 0, "\(stopPlan.result)")
@@ -296,10 +291,10 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
     held.hold(sbd)
     try #require(try delivery(sbd.sb("send", "--json", s.id, "launch prompt")) == "resumed")
     try held.waitForTheHold(sbd, s.id, after: mark)
-    let pid = try waitForClaudePid(sbd, s.id)
+    let pid = try sbd.waitForClaudePid(s.id)
     sbd.killSbd()
     try sbd.startSbd()
-    _ = try waitForClaudePid(sbd, s.id)
+    _ = try sbd.waitForClaudePid(s.id)
 
     let plan = try move(sbd, ["--stop", "--dry-run", "--session", s.id])
     let r = try move(sbd, ["--stop", "--session", s.id])
@@ -374,7 +369,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
     sbd.hold("hold-paste")
     try sbd.sb("send", s.id, "the held paste")
     usleep(500_000)
-    let pid = try waitForClaudePid(sbd, s.id)
+    let pid = try sbd.waitForClaudePid(s.id)
     kill(pid_t(pid), SIGKILL)
     try sbd.waitFor(s.id, "claude to exit") { $0.claudePid == nil }
 

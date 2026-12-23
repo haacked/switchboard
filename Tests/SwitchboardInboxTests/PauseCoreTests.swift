@@ -225,6 +225,56 @@ extension PauseCoreTests {
   }
 }
 
+extension PauseCoreTests {
+  /// A pause that the session asked for. A pause doesn't know its own session, so `itself` says so.
+  @Suite struct Itself {
+    static func ownPause(reason: String? = nil, until: Wait? = nil, message: String? = nil) -> Pause {
+      var pause = pauseOf(by: .claude, from: workPauser, reason: reason, until: until, message: message)
+      pause.itself = true
+      return pause
+    }
+
+    @Test func theTextsNameItselfAndNotTheSession() {
+      let pause = Self.ownPause(reason: "wait for the fix", until: mergeCondition)
+
+      #expect(pause.byText == "itself")
+      #expect(pause.line == "Paused by itself: wait for the fix; resumes when #123 merges")
+      #expect(Pause.blocker(pausedSession(pause)) == "paused by itself")
+    }
+
+    @Test func theDefaultResumeTextSaysYouPausedYourself() {
+      let bare = Self.ownPause().resumeText(outcome: nil, override: nil)
+      let full = Self.ownPause(reason: "wait for the fix", until: mergeCondition)
+        .resumeText(outcome: "#123 merged", override: nil)
+
+      #expect(bare == "Switchboard: You paused yourself. Continue where you left off.")
+      #expect(
+        full
+          == "Switchboard: You paused yourself (wait for the fix). You resume because #123 merged. "
+          + "Continue where you left off.")
+    }
+
+    @Test func itsOwnMessageAndTheOverrideStillWin() {
+      let pause = Self.ownPause(message: "Rebase on main.")
+
+      #expect(pause.resumeText(outcome: "#123 merged", override: nil) == "Rebase on main.")
+      #expect(pause.resumeText(outcome: "#123 merged", override: "go on") == "go on")
+    }
+
+    @Test func aSessionWithItsOwnPauseRoundTrips() throws {
+      let s = pausedSession(Self.ownPause(reason: "wait for the fix", until: mergeCondition))
+
+      #expect(try JSONCoding.decode(Session.self, from: try JSONCoding.encode(s)) == s)
+    }
+
+    @Test func aPauseBySomeoneElseHasNoItself() throws {
+      #expect(try JSON(encoding: pauseOf(by: .claude, from: workPauser))["itself"] == nil)
+      let stored: JSON = ["by": "claude", "since": 42]
+      #expect(try JSONCoding.convert(stored, to: Pause.self).itself == nil)
+    }
+  }
+}
+
 /// The time that the `parseUntil` tests read their conditions at.
 private let parseNow = epochMs(2026, 11, 14, 12, 0, zone: .current)
 private let hourMs: Int64 = 3_600_000

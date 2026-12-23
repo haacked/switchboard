@@ -44,6 +44,14 @@ import Testing
     try Repos.git(repo, Repos.identity + ["commit-tree", "\(tip)^{tree}", "-p", tip, "-m", "moved"])
   }
 
+  /// Hides a file's object, so that a checkout that needs it fails. The returned closure puts it back.
+  private func hideBlob(_ sbd: Instance, _ repo: String, _ file: String) throws -> () throws -> Void {
+    let blob = try sbd.git(repo, "rev-parse", file)
+    let object = "\(repo)/.git/objects/\(blob.prefix(2))/\(blob.dropFirst(2))"
+    try FileManager.default.moveItem(atPath: object, toPath: object + ".away")
+    return { try FileManager.default.moveItem(atPath: object + ".away", toPath: object) }
+  }
+
   /// Checks that the folder is back on `branch` at `tip`, and that claude resumed the same conversation once and
   /// answered "go on".
   private func expectResumed(
@@ -705,16 +713,14 @@ import Testing
       try sbd.git(s.cwd, "add", "b.txt")
       try Repos.commit(s.cwd, "b")
     }
-    let blob = try sbd.git(repo, "rev-parse", "\(tip):b.txt")
-    let object = "\(repo)/.git/objects/\(blob.prefix(2))/\(blob.dropFirst(2))"
-    try FileManager.default.moveItem(atPath: object, toPath: object + ".away")
+    let restore = try hideBlob(sbd, repo, "\(tip):b.txt")
     let refs = try sbd.git(repo, "for-each-ref")
 
     let error = try refusal(sbd, s)
 
     #expect(error.contains("git worktree add"), "\(error)")
     #expect(try sbd.git(repo, "for-each-ref") == refs)
-    try FileManager.default.moveItem(atPath: object + ".away", toPath: object)
+    try restore()
     let mark = try sbd.lastEventId(s.id)
     try resume(sbd, s)
     try expectResumed(sbd, s, after: mark, on: "haacked/other", at: tip)
@@ -764,6 +770,307 @@ import Testing
     #expect(!exists(s.cwd))
     #expect(try repoState(sbd, repo) == before)
     #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+  }
+
+  // MARK: The last commit, when git has no record of the worktree
+
+  /// Gives sbd a chance to read the folders. A plain poll is the one that sbd's timer runs. It skips a folder in which
+  /// it sees no change.
+  private func letSbdRead(_ sbd: Instance) throws {
+    try sbd.poll()
+    try sbd.tickThrice()
+  }
+
+  /// A gone session whose branch is on the remote without the folder's last commit. sbd read the folder before and
+  /// after that commit. `alsoPushTo` is a second remote branch, which gets the last commit.
+  private func goneSessionWithAnUnpushedCommit(
+    _ sbd: Instance, _ repo: String, alsoPushTo other: String? = nil
+  ) throws -> (s: SessionSummary, tip: String) {
+    try goneSession(sbd, repo) { s in
+      try sbd.git(s.cwd, "push", "-q", "origin", branch)
+      try letSbdRead(sbd)
+      try sbd.commit(s.cwd, "b.txt")
+      if let other { try sbd.git(s.cwd, "push", "-q", "origin", "HEAD:refs/heads/\(other)") }
+      try letSbdRead(sbd)
+    }
+  }
+
+  /// Deletes the checkout and clones its origin to the same path. The clone's local branch has the remote's commit.
+  private func cloneAgain(_ sbd: Instance, _ repo: String, _ options: String...) throws {
+    try FileManager.default.removeItem(atPath: repo)
+    try Repos.git(
+      sbd.home.path, ["clone", "-q", "-b", "main"] + options + ["file://\(sbd.home.path)/origin.git", repo])
+    try sbd.git(repo, "branch", "-q", branch, "origin/\(branch)")
+  }
+
+  /// Removes the stored commits, as in a session from an sbd that stored none.
+  private func forgetCommits(_ sbd: Instance, _ s: SessionSummary) throws {
+    sbd.stopSbd()
+    let r = try sbd.sqlite("DELETE FROM events WHERE session = '\(s.id)' AND kind = 'worktree-head'; SELECT changes()")
+    try #require(r.status == 0 && Int(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 > 0, "\(r)")
+    try sbd.startSbd()
+  }
+
+  /// In the shallow clone, the branch is ahead of the last commit, but the clone doesn't have the history that shows
+  /// it. git prefers a tag to a branch of the same name.
+  @Test(arguments: [
+    "the clone lacks the commit", "another branch has the commit", "a tag with the branch's name has the commit",
+    "the clone is shallow",
+  ])
+  func aNewCloneWhoseBranchDoesNotShowTheLastCommitIsRefused(_ row: String) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.repoWithOrigin()
+    let elsewhere = row.contains("has the commit") ? "haacked/elsewhere" : nil
+    let (s, tip) = try goneSessionWithAnUnpushedCommit(sbd, repo, alsoPushTo: elsewhere)
+    if row.contains("shallow") {
+      try sbd.git(repo, "push", "-q", "origin", "\(try childCommit(repo, of: tip)):refs/heads/\(branch)")
+      try cloneAgain(sbd, repo, "--depth", "1", "--no-single-branch")
+    } else {
+      try cloneAgain(sbd, repo)
+    }
+    if row.contains("tag") { try sbd.git(repo, "tag", branch, tip) }
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains(tip.prefix(7)), "\(error)")
+    #expect(error.contains(branch), "\(error)")
+    #expect(error.contains("worktree add"), "\(error)")
+  }
+
+  /// Neither a poll of the gone folder, a restart, nor a refused resume makes sbd forget the commit.
+  @Test func aNewCloneIsRefusedUntilItsBranchHasTheLastCommit() throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.repoWithOrigin()
+    let (s, tip) = try goneSessionWithAnUnpushedCommit(sbd, repo, alsoPushTo: "haacked/elsewhere")
+    try cloneAgain(sbd, repo)
+    try sbd.poll(all: true)
+    sbd.stopSbd()
+    try sbd.startSbd()
+    try sbd.poll(all: true)
+
+    for _ in 1...2 {
+      let error = try refusal(sbd, s, repo: repo)
+      #expect(error.contains(tip.prefix(7)), "\(error)")
+    }
+
+    try sbd.git(repo, "update-ref", "refs/heads/\(branch)", tip)
+    let mark = try sbd.lastEventId(s.id)
+    try resume(sbd, s)
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  @Test(arguments: [false, true])
+  func aNewCloneWhoseBranchHasTheLastCommitComesBack(ahead: Bool) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.repoWithOrigin()
+    let (s, tip) = try goneSessionWithAnUnpushedCommit(sbd, repo)
+    let pushed = ahead ? try childCommit(repo, of: tip) : tip
+    try sbd.git(repo, "push", "-q", "origin", "\(pushed):refs/heads/\(branch)")
+    try cloneAgain(sbd, repo)
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: pushed)
+  }
+
+  /// No poll runs after the commit. The clone's branch has the commit that sbd read before it.
+  /// In the first row, claude stops only after the folder is gone, so only the read at the end of the turn finds it.
+  @Test(arguments: ["a turn ends", "claude stops", "the session is paused"])
+  func aCommitThatTheSessionMadeAfterTheLastPollIsTheLastCommit(_ row: String) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.repoWithOrigin()
+    let s = try sbd.worktreeSession(repo, branch: branch)
+    try sbd.git(s.cwd, "push", "-q", "origin", branch)
+    try letSbdRead(sbd)
+    try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }
+    try sbd.commit(s.cwd, "a.txt")
+    let tip = try sbd.git(s.cwd, "rev-parse", "HEAD")
+    switch row {
+    case "a turn ends":
+      try sbd.sb("send", s.id, "go on")
+    case "claude stops":
+      try sbd.stop(s.id)
+    default:
+      try sbd.pauseJSON(s.id)
+      try sbd.waitForPausedExit(s.id)
+    }
+    try sbd.waitFor("the read of the last commit") {
+      try sbd.events(s.id).contains { $0.kind == WorktreeHead.event && $0.data["commit"]?.string == tip }
+    }
+    try FileManager.default.removeItem(atPath: s.cwd)
+    if row == "a turn ends" { try sbd.stop(s.id) }
+    try cloneAgain(sbd, repo)
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains(tip.prefix(7)), "\(error)")
+  }
+
+  /// Each row moves the branch off a commit that sbd already read, without a change to the folder's HEAD file.
+  @Test(arguments: ["amend", "amend, then pack the refs", "rebase", "reset"])
+  func aPrunedFolderWhoseBranchWasRewrittenBeforeItWentComesBack(_ rewrite: String) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.makeRepo()
+    var old = ""
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      try letSbdRead(sbd)
+      old = try sbd.git(s.cwd, "rev-parse", "HEAD")
+      switch rewrite {
+      case "rebase":
+        try Repos.commit(repo, "second")
+        try Repos.git(s.cwd, Repos.identity + ["rebase", "-q", "main"])
+      case "reset":
+        try sbd.git(s.cwd, "reset", "-q", "--hard", "HEAD~1")
+      default:
+        try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "--amend", "-m", "amended"])
+        if rewrite.contains("pack") { try sbd.git(repo, "pack-refs", "--all") }
+      }
+      try letSbdRead(sbd)
+    }
+    try #require(tip != old)
+    try sbd.git(repo, "worktree", "prune")
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// The repository still has the last commit in each row, but the branch doesn't contain it.
+  @Test(arguments: ["behind", "a sibling"])
+  func aPrunedFolderWhoseBranchLostTheLastCommitIsRefused(_ row: String) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo) { _ in try letSbdRead(sbd) }
+    try sbd.git(repo, "worktree", "prune")
+    let parent = try sbd.git(repo, "rev-parse", "\(tip)~1")
+    let moved = row == "behind" ? parent : try childCommit(repo, of: parent)
+    try sbd.git(repo, "update-ref", "refs/heads/\(branch)", moved)
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains(tip.prefix(7)), "\(error)")
+    #expect(error.contains(branch), "\(error)")
+  }
+
+  /// sbd can't tell an amend that it didn't see from lost work, so the error has a command that accepts the branch.
+  @Test func theCommandInTheErrorAcceptsAnAmendThatSbdDidNotSee() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "--amend", "-m", "amended"])
+    }
+    try sbd.git(repo, "worktree", "prune")
+
+    let r = try sbd.run("resume", s.id)
+
+    #expect(r.status != 0)
+    let command = try #require(r.stderr.split(separator: "`").first { $0.hasPrefix("git -C ") }, "\(r.stderr)")
+    let added = try runCommand("/bin/sh", ["-c", String(command)])
+    try #require(added.status == 0, "\(added.stderr)")
+    let mark = try sbd.lastEventId(s.id)
+    try resume(sbd, s)
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// sbd still knows the branch that the folder had before. In one row that branch contains the detached commit.
+  @Test(arguments: [false, true])
+  func aPrunedFolderWhoseLastCommitWasOnADetachedHeadIsRefused(onTheBranch: Bool) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      try letSbdRead(sbd)
+      try sbd.git(s.cwd, "checkout", "-q", "--detach")
+      if !onTheBranch { try sbd.commit(s.cwd, "b.txt") }
+      try letSbdRead(sbd)
+    }
+    try sbd.git(repo, "worktree", "prune")
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains(tip.prefix(7)), "\(error)")
+    #expect(error.contains("--detach"), "\(error)")
+  }
+
+  /// A session from an sbd that stored no commit.
+  @Test func aPrunedFolderWithoutAStoredCommitIsRefused() throws {
+    let sbd = try Instance()
+    let repo = try sbd.makeRepo()
+    let (s, _) = try goneSession(sbd, repo)
+    try sbd.git(repo, "worktree", "prune")
+    try forgetCommits(sbd, s)
+
+    let error = try refusal(sbd, s, repo: repo)
+
+    #expect(error.contains("commit"), "\(error)")
+    #expect(error.contains(branch), "\(error)")
+    #expect(error.contains("worktree add"), "\(error)")
+  }
+
+  /// No poll runs in either row, as with a `github.pollSeconds` of 0.
+  @Test(arguments: ["sbd stored no commit", "the branch was amended while sbd was down"])
+  func aPrunedFolderThatWasThereWhenSbdStartedComesBack(_ row: String) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo) { s in
+      if row.contains("amended") {
+        try #require(try sbd.events(s.id).contains { $0.kind == WorktreeHead.event })
+        sbd.stopSbd()
+        try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "--amend", "-m", "amended"])
+        try sbd.startSbd()
+      } else {
+        try forgetCommits(sbd, s)
+      }
+      let head = try sbd.git(s.cwd, "rev-parse", "HEAD")
+      try sbd.waitFor("the read at startup") {
+        try sbd.events(s.id).contains { $0.kind == WorktreeHead.event && $0.data["commit"]?.string == head }
+      }
+    }
+    try sbd.git(repo, "worktree", "prune")
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  @Test func aFolderInGitsRecordComesBackWithoutAStoredCommit() throws {
+    let sbd = try Instance()
+    let (s, tip) = try goneSession(sbd, try sbd.makeRepo())
+    try forgetCommits(sbd, s)
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// git's record names the branch, so the branch may lack the commit that sbd read. A checkout that fails drops the
+  /// record, and the next resume has to accept the same branch.
+  @Test(arguments: [false, true])
+  func aBranchInGitsRecordThatWasRewrittenWhileTheFolderWasGoneComesBack(firstCheckoutFails: Bool) throws {
+    let sbd = try Instance.withGitHub(try FakeGitHub())
+    let repo = try sbd.makeRepo()
+    let (s, tip) = try goneSession(sbd, repo) { _ in try letSbdRead(sbd) }
+    // The main checkout makes the new commit, so that git's record of the gone folder stays.
+    try sbd.git(repo, "checkout", "-q", "--detach", "\(tip)~1")
+    try "only here\n".write(toFile: "\(repo)/c.txt", atomically: true, encoding: .utf8)
+    try sbd.git(repo, "add", "c.txt")
+    let moved = try Repos.commit(repo, "rewritten")
+    try sbd.git(repo, "checkout", "-q", "main")
+    try sbd.git(repo, "update-ref", "refs/heads/\(branch)", moved)
+    if firstCheckoutFails {
+      let restore = try hideBlob(sbd, repo, "\(moved):c.txt")
+      let error = try refusal(sbd, s)
+      #expect(error.contains("git worktree add"), "\(error)")
+      try restore()
+    }
+    let mark = try sbd.lastEventId(s.id)
+
+    try resume(sbd, s)
+
+    try expectResumed(sbd, s, after: mark, at: moved)
   }
 
   // MARK: Paused sessions

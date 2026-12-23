@@ -328,11 +328,6 @@ extension Service {
     record(id, "skill_unchecked", .object(data))
   }
 
-  /// Whether an event ends the turn of a run-here message, whose Skill calls the bypass lets through until then.
-  static func endsSkillBypass(_ event: Event) -> Bool {
-    ["Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited"].contains(event.kind) && !event.fromSubagent
-  }
-
   // MARK: Run here
 
   /// Arms the bypass for the command that starts the text, when claude gets the text. A text without a command

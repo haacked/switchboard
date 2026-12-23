@@ -108,6 +108,12 @@ extension Service {
     if caller.isWeb, card.kind != .question {
       throw APIError("card \(card.id) can't be answered from the phone page. Answer it on your Mac")
     }
+    // An answer to a prompt goes to the session. A project message goes to its targets, and `deliver` checks each.
+    if card.kind == .permission || card.kind == .question {
+      try requireReachable(card.session, because: "the user answered its card")
+    } else if let refusal = removalRefusal(card.session) {
+      throw refusal
+    }
     let extras = AllowExtra.allCases.filter { args[$0.argument]?.bool == true }
     if extras.count > 1 { throw APIError("card \(card.id): pick one of \(englishList(extras.map(\.argument)))") }
     let extra = extras.first

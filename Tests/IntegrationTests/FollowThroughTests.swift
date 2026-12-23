@@ -1201,48 +1201,12 @@ extension FollowThroughTests {
     try sbd.waitFor("the removal", timeout: 60) { try !sessionIds(sbd).contains(s.id) }
   }
 
-  /// Restarts sbd with a `git` script ahead of the real one on `PATH`. Only `rm`'s checks run
-  /// `status --porcelain -z` without `--ignored=matching`. For that call, the script creates the file `started` and
-  /// then blocks on a FIFO until `release` runs. The poller's cleanup checks pass `--ignored=matching`, so they never
-  /// block. `release` deletes the FIFO, so later calls run at once.
-  func holdRemovalChecks(_ sbd: Instance) throws -> (started: String, release: () -> Void) {
-    let dir = "\(sbd.home.path)/git-gate"
-    let gate = "\(dir)/gate"
-    let started = "\(dir)/started"
-    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    guard mkfifo(gate, 0o600) == 0 else { throw TestError(description: "mkfifo failed") }
-    let script = """
-      #!/bin/sh
-      case " $* " in
-        *" --ignored=matching "*) ;;
-        *" status --porcelain -z "*) if [ -p '\(gate)' ]; then : > '\(started)'; cat '\(gate)' > /dev/null; fi;;
-      esac
-      exec /usr/bin/git "$@"
-      """
-    try script.write(toFile: "\(dir)/git", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(dir)/git")
-    sbd.stopSbd()
-    sbd.sbdEnvironment["PATH"] = "\(dir):" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
-    try sbd.startSbd()
-    return (
-      started,
-      {
-        let writer = open(gate, O_WRONLY | O_NONBLOCK)
-        if writer >= 0 {
-          _ = "go\n".withCString { write(writer, $0, 3) }
-          close(writer)
-        }
-        unlink(gate)
-      }
-    )
-  }
-
   /// A turn starts while `remove` runs its checks, after the guard found the session idle. sbd holds the removal
   /// instead of stopping the new turn.
   @Test func rmWorktreeHoldsForATurnThatStartsDuringTheRemovalChecks() throws {
     let github = try FakeGitHub()
     let sbd = try instance(github)
-    let gate = try holdRemovalChecks(sbd)
+    let gate = try sbd.holdRemovalChecks()
     let s = try chartsWorktreeSession(sbd)
     let wait = try arm(sbd, rmWorktreeArgs(s))
     let idle = try sbd.get(s.id)
