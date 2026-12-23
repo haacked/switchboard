@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 @testable import SwitchboardService
@@ -255,6 +256,8 @@ final class CodexScratch {
 final class CodexPane {
   let codex: String
   let home: String
+  /// The folder that `TestHome` made. `base` is its path without symlinks.
+  private let root: String
   let base: String
   let repo: String
   let nonce = "SB\(Int.random(in: 100_000...999_999))"
@@ -270,11 +273,8 @@ final class CodexPane {
     }
     self.codex = codex
     self.home = home
-    var template = Array("/tmp/sbcx.XXXXXX".utf8CString)
-    guard let made = mkdtemp(&template), let real = realPath(String(cString: made)) else {
-      throw TestError(description: "mkdtemp failed")
-    }
-    base = real
+    root = try TestHome.make()
+    base = real(root)
     repo = "\(base)/repo"
     try CodexScratch.makeRepo(repo)
     host = try TerminalHost(home: Home(path: base), config: Config(), machine: LocalMachine())
@@ -300,8 +300,7 @@ final class CodexPane {
 
   deinit {
     if let pid = try? pid() { kill(pid, SIGTERM) }
-    host.kill("codex")
-    try? FileManager.default.removeItem(atPath: base)
+    _ = try? TestHome.reap(root)
   }
 
   /// sbd's hooks with hook.sh in place of `sb hook`.

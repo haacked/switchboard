@@ -15,9 +15,7 @@ private let loginMessage = "Login reached its time limit · Please run /login"
   ) throws -> T {
     let home = Home(path: try makeShortTempFolder())
     defer { try? FileManager.default.removeItem(atPath: home.path) }
-    let config: JSON = ["claude": "/usr/bin/false"]
-    try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-    let service = try Service(home: home, sbPath: "/usr/bin/true")
+    let service = try makeService(home: home)
     var session = Session(id: "s1", name: "s1", cwd: "/tmp", claudeSessionId: "u-s1", created: 5)
     session.started = true
     session.claudeConfigDir = folder

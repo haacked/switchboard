@@ -260,7 +260,15 @@ select_tests() {
     else
       echo "bin/test: $changed: runs the test targets that depend on $name" >&2
       sources+="$name "
-      [[ $changed != Sources/* ]] || sources_changed=1
+      if [[ $changed == Sources/* ]]; then
+        sources_changed=1
+      else
+        for reached in $(dependent_tests "$graph" "$name"); do
+          is_ci_only "$reached" || continue
+          echo "bin/test: $changed: the smoke suites run too, because $reached uses $name" >&2
+          smoke=1
+        done
+      fi
     fi
   done
 

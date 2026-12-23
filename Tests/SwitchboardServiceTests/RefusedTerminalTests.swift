@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 @testable import SwitchboardService
@@ -98,7 +99,7 @@ private struct Bench {
   init(_ error: ForkError, keeper: Bool = true) throws {
     let real = try #require(findExecutable("tmux"))
     let library = try FailingFork.library.get()
-    dir = try makeShortTempFolder()
+    dir = try TestHome.make()
     // SIP drops DYLD_ variables when /bin/sh starts, so the script sets them itself.
     let script = """
       #!/bin/sh
@@ -119,9 +120,14 @@ private struct Bench {
     }
   }
 
+  /// `reap` scans every process several times, which is slow for a suite with this many servers. So it runs only when
+  /// tmux doesn't stop the server.
   func stop() {
-    _ = try? host.run(["kill-server"])
-    try? FileManager.default.removeItem(atPath: dir)
+    if (try? host.run(["kill-server"])) != nil {
+      try? FileManager.default.removeItem(atPath: dir)
+    } else {
+      _ = try? TestHome.reap(dir)
+    }
   }
 
   func refuse(_ count: Int) throws {
