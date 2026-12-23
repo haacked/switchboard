@@ -136,6 +136,7 @@
 35 IntegrationTests.SessionJSONLinkTests
 34 IntegrationTests.SnapshotTests
 33 IntegrationTests.ShellPaneTests
+32 IntegrationTests.ExplainTests
 32 IntegrationTests.QuickAskTests
 32 IntegrationTests.RefDetailsTests
 31 IntegrationTests.UsageTests
@@ -182,6 +183,7 @@
 2 IntegrationTests.ShardPlanTests
 0 IntegrationTests.BinDir
 0 IntegrationTests.ClaudeTests
+0 IntegrationTests.ExplainConfinementClaudeTests
 0 IntegrationTests.HookTests
 0 IntegrationTests.MeasureTests
 0 IntegrationTests.PlanUpdateClaudeTests

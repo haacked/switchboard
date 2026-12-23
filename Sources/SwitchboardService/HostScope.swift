@@ -152,6 +152,7 @@ enum HostScope {
     refused["answer"] = "only you can answer a card, from the Switchboard app"
     // A terminal on this Mac can't clear the chat either, so the refusal names the app.
     refused["operator-clear"] = Service.operatorClearRefusal
+    refused["explain"] = "sbd can explain only a session on this Mac"
     refused["profile"] = "only this Mac's user reads or changes the profile"
     return refused
   }()

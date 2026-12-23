@@ -170,10 +170,19 @@ public enum TerminalBlocks {
   /// The letters and digits of a quote, lowercased, with each Markdown link reduced to its text. Claude Code drops
   /// the Markdown markup and a link's URL when it draws a quote, and wraps the text anywhere.
   static func quoteKey(_ text: String) -> String {
-    let linkless = text.replacingOccurrences(
-      of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+    let linkless = text.replacingOccurrences(of: markdownLink, with: "$1", options: .regularExpression)
     return String(linkless.lowercased().filter { $0.isLetter || $0.isNumber })
   }
+
+  /// The URLs that `quoteKey` leaves out.
+  static func linkURLs(_ text: String) -> [Substring] {
+    guard let link = try? NSRegularExpression(pattern: markdownLink) else { return [] }
+    return link.matches(in: text, range: NSRange(text.startIndex..., in: text))
+      .compactMap { Range($0.range(at: 2), in: text).map { text[$0] } }
+  }
+
+  /// Group 1 is the link's text, and group 2 is its URL.
+  static let markdownLink = #"\[([^\]]*)\]\(([^)]*)\)"#
 
   /// Every transcript quote that the screen quote can show. Whole matches in any message win over parts cut by the
   /// screen's edge. Several quotes can match, because the key leaves out a quote's markup and its place in the
