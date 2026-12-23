@@ -865,6 +865,9 @@ public final class Service {
     case "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve",
       "extension-settings":
       return .success(try extensionRequest(request.op, request.args, sender: sender))
+    case "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout":
+      // They wait on the server, the browser, or the Keychain, so they run off the state queue.
+      return .success(try extensionSignInRequest(request.op, request.args, sender: sender))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))

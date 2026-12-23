@@ -48,7 +48,7 @@ private func manifest(_ url: String, oauth: JSON? = nil, allowLoopback: Bool = f
     "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]],
     "item": ["id": "$.key", "title": "$.summary"],
   ]
-  return try ExtensionManifest(text: json.text, allowLoopback: allowLoopback, allowOAuth: true)
+  return try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
 }
 
 /// Checks that the body throws an error whose text holds each of the texts.

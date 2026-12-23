@@ -67,7 +67,7 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
 
   private let id: String
   private let name: String
-  private let server: ExtensionManifest.Server
+  let server: ExtensionManifest.Server
   private let security: String
   private let open: (String) throws -> Void
   private let seconds: Int
@@ -129,6 +129,8 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
 
   var isSet: Bool { progress.signedIn }
 
+  var signIn: SignInProgress? { progress }
+
   var progress: SignInProgress {
     state.withLockUnchecked { state in
       var signedIn = false
@@ -141,12 +143,14 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
   // MARK: The sign-in
 
   /// Begins a sign-in and opens its page. It ends an earlier one that still waits. A thread then waits for the browser,
-  /// exchanges the code, and passes the tokens to `finish`.
-  func begin(finish: @escaping Finish) throws -> SignInStart {
+  /// exchanges the code, and passes the tokens to `finish`. `check` throws to refuse the sign-in. It runs once a
+  /// `cancel` can end this sign-in, so no change that cancels one falls between the two.
+  func begin(check: () throws -> Void = {}, finish: @escaping Finish) throws -> SignInStart {
     let attempt = Attempt(id: OAuth.base64URL(random(9)))
     end("a newer sign-in replaced this one", next: attempt)
     do {
       try requireCurrent(attempt)
+      try check()
       load()
       let http = OperationHTTP(transport: transport, deadline: Self.deadline)
       let found = try discover(http)

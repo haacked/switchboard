@@ -149,11 +149,6 @@ public struct ExtensionManifest: Equatable, Sendable {
   /// Reads a manifest of schema 1. Every error names the place in the file. `allowLoopback` is
   /// `extensions.allowLoopback` of config.json.
   public init(text: String, allowLoopback: Bool = false) throws {
-    try self.init(text: text, allowLoopback: allowLoopback, allowOAuth: false)
-  }
-
-  /// `allowOAuth` lets a test read the auth `oauth`, which sbd can't use yet.
-  init(text: String, allowLoopback: Bool, allowOAuth: Bool) throws {
     guard text.utf8.count <= Self.maxBytes else {
       throw APIError("the manifest is over \(Self.maxBytes / 1024) KB")
     }
@@ -173,7 +168,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     try Self.requireDistinct(settings.map(\.key), at: "settings", "key")
     self.settings = settings
     let server = try ManifestReader.read(try r.require("server"), at: "server") {
-      try Self.server(&$0, allowLoopback: allowLoopback, allowOAuth: allowOAuth)
+      try Self.server(&$0, allowLoopback: allowLoopback)
     }
     self.server = server
     let secrets = settings.filter(\.secret).map(\.key)
@@ -315,7 +310,7 @@ public struct ExtensionManifest: Equatable, Sendable {
   }
 
   private static func server(
-    _ r: inout ManifestReader, allowLoopback: Bool, allowOAuth: Bool
+    _ r: inout ManifestReader, allowLoopback: Bool
   ) throws -> Server {
     let transport = try r.text("transport")
     guard transport == "http" else {
@@ -336,10 +331,8 @@ public struct ExtensionManifest: Equatable, Sendable {
     }
     let signIn = try r.object("oauth", signIn)
     switch auth {
-    case "none", "apiKey": break
-    case "oauth" where allowOAuth: break
-    case "oauth": throw APIError("server.auth oauth isn't supported yet")
-    default: throw APIError("server.auth \(auth) isn't none or apiKey")
+    case "none", "apiKey", "oauth": break
+    default: throw APIError("server.auth \(auth) isn't none, apiKey, or oauth")
     }
     if key != nil, auth != "apiKey" { throw APIError("server.apiKey needs the auth apiKey") }
     if key == nil, auth == "apiKey" { throw APIError("server.apiKey is missing") }

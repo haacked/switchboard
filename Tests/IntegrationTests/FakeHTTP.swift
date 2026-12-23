@@ -56,7 +56,22 @@ struct HTTPMessage {
   var path: String
   /// The headers, by lowercased name.
   var headers: [String: String]
+  /// The raw body, such as a form.
+  var data: Data
+  /// The body as JSON, or nil when it isn't JSON.
   var body: JSON?
+
+  /// The path without its query.
+  var route: String { String(path.prefix { $0 != "?" }) }
+  var query: [String: String] { Self.fields(String(path.drop { $0 != "?" }.dropFirst())) }
+  /// The fields of a form body.
+  var form: [String: String] { Self.fields(String(decoding: data, as: UTF8.self)) }
+
+  /// The first value of each field, where a raw + is a space.
+  private static func fields(_ text: String) -> [String: String] {
+    let items = URLComponents(string: "?" + text.replacingOccurrences(of: "+", with: "%20"))?.queryItems ?? []
+    return Dictionary(items.map { ($0.name, $0.value ?? "") }) { first, _ in first }
+  }
 
   /// Reads one request, or returns nil when the connection ends first.
   init?(from client: Int32) {
@@ -87,6 +102,7 @@ struct HTTPMessage {
     method = parts.first ?? ""
     path = parts.count > 1 ? parts[1] : ""
     self.headers = headers
-    body = headerEnd.flatMap { JSON.parse(Data(data[$0.upperBound...])) }
+    self.data = headerEnd.map { Data(data[$0.upperBound...]) } ?? Data()
+    body = JSON.parse(self.data)
   }
 }

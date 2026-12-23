@@ -93,8 +93,9 @@ final class ManifestSource: WorkItemSource {
     case .needsApproval: APIError("\(manifest.name) needs your approval. Run sb ext approve \(manifest.id)")
     case .needsSettings:
       APIError("\(manifest.name) needs settings. sb ext lists them, and sb ext set \(manifest.id) sets one")
+    case .needsSignIn: signInNeeded
     case .failed(let why): APIError(why)
-    case .ready, .needsSignIn, nil: nil
+    case .ready, nil: nil
     }
   }
 
@@ -104,19 +105,45 @@ final class ManifestSource: WorkItemSource {
   }
 
   /// Opens a session with the server and passes it to `body`. Every call that the source makes goes through here, so
-  /// no call happens without the approval, the settings, and the key.
-  private func connected<T>(_ body: (MCPConnection) throws -> T) throws -> T {
+  /// no call happens without the approval, the settings, and the credential.
+  ///
+  /// After a 401 and a renewed sign-in, it opens the session once more. Only `rerun` lets it run a `body` again that
+  /// got the 401 itself, because the server can have run the tool.
+  private func connected<T>(rerun: Bool = false, _ body: (MCPConnection) throws -> T) throws -> T {
     try requireUsable()
-    let header = try credential?.header()
-    do {
-      return try body(
-        MCPConnection(
+    let signsIn = manifest.server.oauth != nil
+    var isRetry = false
+    while true {
+      let header = try credential?.header()
+      if signsIn, header == nil { throw signInNeeded }
+      var isOpen = false
+      do {
+        let connection = try MCPConnection(
           over: MCPHTTPTransport(
             url: manifest.server.url, headers: header.map { [$0.name: $0.value] } ?? [:], secret: header?.secret ?? "",
-            sendsVersion: true)))
-    } catch let error as MCPError {
-      throw APIError(error.message(server: manifest.name))
+            sendsVersion: true, transport: signsIn ? Self.withoutRedirects : MCPHTTPTransport.live))
+        isOpen = true
+        return try body(connection)
+      } catch let error as MCPError {
+        guard case .http(status: 401, _) = error, let credential, let header,
+          try credential.rejected(header.secret, afterRetry: isRetry), !isRetry
+        else { throw refusal ?? APIError(error.message(server: manifest.name)) }
+        guard rerun || !isOpen else {
+          throw APIError("\(manifest.name) refused the sign-in. sbd renewed the sign-in, so try again")
+        }
+        isRetry = true
+      }
     }
+  }
+
+  /// A redirect would take the access token to a URL that the user didn't sign in for. `.refused` also keeps the
+  /// cookies of one sign-in out of the next.
+  private static let withoutRedirects: OperationHTTP.Transport = {
+    try BoundedRequest.send($0, maxBytes: MCPConnection.maxAnswerBytes, redirects: .refused)
+  }
+
+  private var signInNeeded: APIError {
+    APIError("\(manifest.name) needs you to sign in. Run sb ext signin \(manifest.id)")
   }
 
   // MARK: The list
@@ -133,7 +160,7 @@ final class ManifestSource: WorkItemSource {
       views: views.map { .init(id: $0.id, title: $0.title) },
       actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
       state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
-      ownPrompt: manifest.preset != nil)
+      ownPrompt: manifest.preset != nil, signIn: credential?.signIn, sessionMcp: manifest.sessionMcp)
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's
@@ -249,7 +276,7 @@ final class ManifestSource: WorkItemSource {
       try ExtensionManifest.arguments(
         .object(view.args), ExtensionManifest.values(settings: installed.settings)
       ).object ?? [:]
-    return try connected { connection in
+    return try connected(rerun: true) { connection in
       var items: [WorkItem] = []
       var seen: Set<String> = []
       var count = 0
@@ -307,7 +334,7 @@ final class ManifestSource: WorkItemSource {
       return WorkItemDetail(item: cached)
     }
     let args = try ExtensionManifest.arguments(detail.args, values(for: id))
-    let answer = try connected { try $0.answer(detail.tool, args) }
+    let answer = try connected(rerun: true) { try $0.answer(detail.tool, args) }
     return try manifest.detail(id: id, answer: answer, cached: cached)
   }
 

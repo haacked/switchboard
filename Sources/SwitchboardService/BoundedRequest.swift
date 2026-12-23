@@ -10,9 +10,21 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
   enum Redirects {
     /// Follows a redirect on the request's origin.
     case sameOrigin
-    /// Follows no redirect.
+    /// Follows no redirect. The request also shares no cookie, cached answer, or stored credential with any other
+    /// one, because the next sign-in can be another person's.
     case refused
   }
+
+  private static let unshared: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.httpCookieAcceptPolicy = .never
+    configuration.urlCache = nil
+    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.urlCredentialStorage = nil
+    return URLSession(configuration: configuration)
+  }()
 
   private let origin: String
   private let maxBytes: Int
@@ -29,7 +41,8 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
   /// Sends the request and waits for the answer until the request's timeout.
   static func send(_ request: URLRequest, maxBytes: Int, redirects: Redirects) throws -> Answer {
     let exchange = BoundedRequest(origin: origin(request.url), maxBytes: maxBytes, redirects: redirects)
-    let task = URLSession.shared.dataTask(with: request)
+    let session = redirects == .refused ? unshared : URLSession.shared
+    let task = session.dataTask(with: request)
     task.delegate = exchange
     task.resume()
     if exchange.done.wait(timeout: .now() + request.timeoutInterval) == .timedOut {

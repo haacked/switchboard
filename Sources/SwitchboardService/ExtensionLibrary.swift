@@ -12,19 +12,27 @@ final class ExtensionLibrary: Sendable {
     var installed: InstalledExtension
     /// The source, or why sbd can't read the manifest.
     var source: Result<ManifestSource, APIError>
+    /// The browser sign-in of a manifest with the auth `oauth`. A manifest that sbd can't read keeps the earlier one,
+    /// so a removal or a new manifest still ends it.
+    var auth: MCPAuth?
   }
 
   private let root: String
   private let allowLoopback: Bool
   private let security: String
+  private let open: String
+  private let signInSeconds: Int
   private let entries = OSAllocatedUnfairLock<[String: Entry]>(initialState: [:])
-  /// Held through a change, so two changes of one extension don't mix.
+  /// Held through a change, so two changes of one extension don't mix. A sign-out or a removal can hold it for more
+  /// than 30 seconds, while a refresh ends. So nothing that only reads takes it, and neither does a cancel.
   private let changing = NSLock()
 
   init(root: String, settings: ExtensionSettings) {
     self.root = root
     allowLoopback = settings.allowLoopback
     security = settings.security.expandingTilde
+    open = settings.open.expandingTilde
+    signInSeconds = settings.signInSeconds
   }
 
   /// The sources of the extensions that are on, by id.
@@ -63,10 +71,11 @@ final class ExtensionLibrary: Sendable {
       return ExtensionInfo(id: id, name: id, enabled: entry.installed.enabled, state: .failed("\(error)"))
     }
     let manifest = source.manifest
+    let descriptor = source.descriptor
     return ExtensionInfo(
       id: id, name: manifest.name, version: manifest.version, description: manifest.description,
-      enabled: entry.installed.enabled, approved: source.isApproved, state: source.descriptor.state,
-      permissions: manifest.permissions,
+      enabled: entry.installed.enabled, approved: source.isApproved, state: descriptor.state,
+      signIn: WorkItems.cleaned(descriptor).signIn, permissions: manifest.permissions,
       settings: manifest.settings.map {
         let value = $0.secret ? nil : entry.installed.settings[$0.key]
         return .init(
@@ -86,28 +95,44 @@ final class ExtensionLibrary: Sendable {
 
   private func manifestFile(_ id: String) -> String { "\(folder(id))/manifest.json" }
 
-  /// Reads the extension's manifest and replaces its source. The old source writes no file after this.
+  /// Reads the extension's manifest and replaces its source. The old source writes no file after this. The new source
+  /// shares the old one's sign-in while the server is the same, so the two never spend one refresh token.
   private func put(_ id: String, _ installed: InstalledExtension) {
+    let old = entries.withLock { $0[id] }
+    var auth = old?.auth
     let source: Result<ManifestSource, APIError>
     do {
       let manifest = try readManifest(manifestFile(id), "\(id)'s manifest")
       guard manifest.id == id else { throw APIError("the manifest in \(folder(id)) has the id \(manifest.id)") }
+      if auth?.server != manifest.server { auth = signIn(of: manifest) }
       let origin = manifest.server.origin
       let security = security
-      let credential = manifest.server.apiKey.map {
+      let key = manifest.server.apiKey.map {
         APIKeyCredential($0) { try ExtensionKey.read(id: id, origin: origin, security: security) }
       }
-      source = .success(ManifestSource(manifest, installed, folder: folder(id), credential: credential))
+      source = .success(ManifestSource(manifest, installed, folder: folder(id), credential: auth ?? key))
     } catch {
       let why = "\(error)"
       logLine("can't load the extension \(id): \(why)")
       source = .failure(APIError(why))
     }
-    let old = entries.withLock { entries in
-      defer { entries[id] = Entry(installed: installed, source: source) }
-      return entries[id]
-    }
+    let replaced = old?.auth === auth ? nil : old?.auth
+    // `add` already deleted this sign-in, unless someone changed the manifest's file in the folder.
+    do { try replaced?.signOut() } catch { logLine("can't delete the old sign-in of \(id): \(error)") }
+    let entry = Entry(installed: installed, source: source, auth: auth)
+    entries.withLock { $0[id] = entry }
     try? old?.source.get().retire()
+    replaced?.close()
+    if let problem = Self.signInProblem(id, entry) { auth?.cancel(problem.description) }
+  }
+
+  /// nil for a manifest without a browser sign-in.
+  private func signIn(of manifest: ExtensionManifest) -> MCPAuth? {
+    guard manifest.server.oauth != nil else { return nil }
+    let open = open
+    return MCPAuth(
+      id: manifest.id, name: manifest.name, server: manifest.server, security: security,
+      open: { try Browser.open($0, with: open) }, seconds: signInSeconds, allowLoopback: allowLoopback)
   }
 
   private func readManifest(_ path: String, _ what: String) throws -> ExtensionManifest {
@@ -119,15 +144,20 @@ final class ExtensionLibrary: Sendable {
 
   /// Installs the manifest file at `path`. An installed extension with the same id gets the new manifest and keeps its
   /// approval, its switch, and the settings that the new manifest still has. The approval counts only while the new
-  /// manifest asks for the same permissions.
+  /// manifest asks for the same permissions. A sign-in goes when the server or how to sign in to it changes. When sbd
+  /// can't delete the sign-in, the old manifest stays.
   func add(path: String, save: Save) throws -> ExtensionInfo {
     let manifest = try readManifest(path, "the path \(path)")
     return try changing.withLock {
       let id = manifest.id
-      let old = entries.withLock { $0[id]?.installed }
-      var installed = old ?? InstalledExtension()
+      let old = entries.withLock { $0[id] }
+      var installed = old?.installed ?? InstalledExtension()
       let keys = Set(manifest.settings.filter { !$0.secret }.map(\.key))
       installed.settings = installed.settings.filter { keys.contains($0.key) }
+      if let auth = old?.auth, auth.server != manifest.server {
+        try auth.signOut()
+        dropItems(id)
+      }
       try FileManager.default.createDirectory(atPath: folder(id), withIntermediateDirectories: true)
       // The entry comes last, so a crash in between leaves a folder that config.json doesn't name and nothing loads.
       try manifest.text.write(toFile: manifestFile(id), atomically: true, encoding: .utf8)
@@ -187,24 +217,107 @@ final class ExtensionLibrary: Sendable {
         } else {
           try ExtensionKey.delete(id: id, security: security)
         }
-        // Another key can belong to another person, whose items differ. A read in flight would write the file again.
-        try? entry.source.get().retire()
-        try? FileManager.default.removeItem(atPath: ManifestSource.cacheFile(folder(id)))
+        dropItems(id)
       }
       return try update(id, installed, save)
     }
   }
 
-  /// Removes the extension, its API key, and its folder. Sessions that started from it keep their item's reference.
+  /// Deletes the cached items, because another key or sign-in can belong to another person, whose items differ. The
+  /// caller then loads the source again. A read in flight would write the file again, so the source retires first.
+  private func dropItems(_ id: String) {
+    try? entries.withLock { $0[id] }?.source.get().retire()
+    try? FileManager.default.removeItem(atPath: ManifestSource.cacheFile(folder(id)))
+  }
+
+  /// Removes the extension, its API key or its sign-in, and its folder. Sessions that started from it keep their
+  /// item's reference.
   func remove(_ id: String, save: Save) throws {
     try changing.withLock {
-      _ = try entry(id)
       // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
-      try ExtensionKey.delete(id: id, security: security)
+      if let auth = try entry(id).auth {
+        try auth.signOut()
+      } else {
+        try ExtensionKey.delete(id: id, security: security)
+      }
       try save(id, nil)
       let old = entries.withLock { $0.removeValue(forKey: id) }
       try? old?.source.get().retire()
+      old?.auth?.close()
       try? FileManager.default.removeItem(atPath: folder(id))
+    }
+  }
+
+  // MARK: The browser sign-in
+
+  /// Why the user can't sign in to the extension now, or nil.
+  private static func signInProblem(_ id: String, _ entry: Entry) -> APIError? {
+    switch entry.source {
+    case .failure(let error): return error
+    case .success(let source):
+      let name = source.manifest.name
+      if source.manifest.server.oauth == nil { return APIError("\(name) has no sign-in in the browser") }
+      if !entry.installed.enabled { return APIError("\(name) is off. Run sb ext on \(id)") }
+      return source.isApproved ? nil : APIError("\(name) needs your approval. Run sb ext approve \(id)")
+    }
+  }
+
+  /// Throws unless the user can sign in to the extension now, and through `auth` when it isn't nil. The caller holds
+  /// `changing`.
+  @discardableResult
+  private func requireSignIn(_ id: String, _ auth: MCPAuth? = nil) throws -> Entry {
+    let entry = try entry(id)
+    if let problem = Self.signInProblem(id, entry) { throw problem }
+    if let auth, entry.auth !== auth { throw APIError("\(id) changed, so sbd stopped this sign-in") }
+    return entry
+  }
+
+  private func signIn(_ id: String) throws -> MCPAuth {
+    guard let auth = try entry(id).auth else { throw APIError("\(id) has no sign-in in the browser") }
+    return auth
+  }
+
+  /// Opens the sign-in page. The sign-in goes on after this returns.
+  func beginSignIn(_ id: String) throws -> SignInStart {
+    let auth = try changing.withLock {
+      try requireSignIn(id)
+      return try signIn(id)
+    }
+    return try auth.begin(
+      check: { _ = try changing.withLock { try requireSignIn(id, auth) } },
+      finish: { [self] in try finishSignIn(id, auth, $0, $1) })
+  }
+
+  /// Saves the tokens of the attempt and loads the source again without the items of an earlier sign-in. An attempt
+  /// that ended changes nothing, because `store` comes first and throws.
+  private func finishSignIn(_ id: String, _ auth: MCPAuth, _ attempt: String, _ tokens: MCPOAuth.Record) throws {
+    try changing.withLock {
+      let installed = try requireSignIn(id, auth).installed
+      try auth.store(tokens, attempt)
+      dropItems(id)
+      put(id, installed)
+    }
+  }
+
+  /// Waits until the sign-in ends, and throws why it failed.
+  func waitForSignIn(_ id: String, _ attempt: String) throws -> ExtensionInfo {
+    try signIn(id).outcome(attempt)
+    return try info(id)
+  }
+
+  /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
+  func cancelSignIn(_ id: String) throws -> ExtensionInfo {
+    try signIn(id).cancel("you cancelled the sign-in")
+    return try info(id)
+  }
+
+  /// Deletes the sign-in and the cached items. It also works while the extension is off or not approved.
+  func signOut(_ id: String) throws -> ExtensionInfo {
+    try changing.withLock {
+      try signIn(id).signOut()
+      dropItems(id)
+      put(id, try entry(id).installed)
+      return try info(id)
     }
   }
 

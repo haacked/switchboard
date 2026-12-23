@@ -9,6 +9,8 @@ protocol ExtensionCredential: Sendable {
   var blocked: SourceDescriptor.State? { get }
   /// Whether the last read of the Keychain found the credential.
   var isSet: Bool { get }
+  /// How far the browser sign-in is, or nil for a credential that needs no browser.
+  var signIn: SignInProgress? { get }
   /// Reads the credential from the Keychain unless an earlier read found it.
   func load()
   /// The header that signs in a request, and the secret in its value, or nil without a credential.
@@ -39,6 +41,8 @@ final class APIKeyCredential: ExtensionCredential {
   private var found: String? { if case .found(let key) = key.withLock({ $0 }) { key } else { nil } }
 
   var isSet: Bool { found != nil }
+
+  var signIn: SignInProgress? { nil }
 
   var blocked: SourceDescriptor.State? {
     switch key.withLock({ $0 }) {

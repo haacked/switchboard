@@ -342,7 +342,7 @@ func queryFields(_ url: String) -> [String: [String]] {
 // MARK: - The Keychain
 
 /// A `security` that keeps each item by its service and its account, and logs its runs. The shared security-stub
-/// ignores the account of a read and can't delete.
+/// can't delete an item or hold a write.
 struct SignInKeychain {
   enum Command: String { case add, find, delete }
 
@@ -545,7 +545,7 @@ struct StartedSignIn {
   let state: String
 }
 
-/// One extension's MCPAuth with fakes around it. Only this type calls MCPAuth's init, `begin`, and `store`.
+/// One extension's MCPAuth with fakes around it. Only this type calls MCPAuth's init and `store`.
 /// The tests call `outcome`, `cancel`, `signOut`, `close`, and `progress` themselves.
 struct SignInBench {
   static let id = "acme.tickets"

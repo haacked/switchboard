@@ -198,6 +198,20 @@ extension MCPAuthTests {
       #expect(b.server.requests(.resourceMetadata).map(\.url) == [Fake.resourceMetadata, Fake.rootMetadata])
     }
 
+    @Test func aSignInThatTheCheckRefusesSendsNothingAndOpensNoBrowser() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      let auth = try b.auth()
+
+      let error = #expect(throws: APIError.self) {
+        try bounded { try auth.begin(check: { throw APIError("sbtest off") }, finish: { _, _ in }) }
+      }
+
+      #expect(error?.description == "sbtest off")
+      #expect(b.server.requests.isEmpty && b.browser.opened.isEmpty)
+      #expect(!auth.progress.waiting)
+    }
+
     @Test(arguments: [302, 400, 403, 404, 500]) func anotherAnswerToInitializeIsAnError(_ status: Int) throws {
       let b = try SignInBench()
       defer { b.remove() }

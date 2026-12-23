@@ -82,9 +82,9 @@ private let row: JSON = [
 ]
 
 private func decode(
-  _ json: JSON, allowLoopback: Bool = false, allowOAuth: Bool = false
+  _ json: JSON, allowLoopback: Bool = false
 ) throws -> ExtensionManifest {
-  try ExtensionManifest(text: json.text, allowLoopback: allowLoopback, allowOAuth: allowOAuth)
+  try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
 }
 
 // MARK: Changing one place
@@ -156,11 +156,11 @@ struct ManifestChange: Sendable, CustomTestStringConvertible {
 
 /// Checks that the manifest is refused with an error that holds each text.
 private func expectRefused(
-  _ json: JSON, naming texts: [String], allowLoopback: Bool = false, allowOAuth: Bool = false,
+  _ json: JSON, naming texts: [String], allowLoopback: Bool = false,
   sourceLocation: SourceLocation = #_sourceLocation
 ) {
   let error = #expect(throws: APIError.self, sourceLocation: sourceLocation) {
-    _ = try decode(json, allowLoopback: allowLoopback, allowOAuth: allowOAuth)
+    _ = try decode(json, allowLoopback: allowLoopback)
   }
   guard let message = error?.description else { return }
   for text in texts {
@@ -255,10 +255,10 @@ private func expectRefused(
     .init("a name that is a number", ["name"], 7, names: ["name"]),
 
     .init(
-      "oauth", ["server", "auth"], "oauth", names: ["oauth", "isn't supported yet"], in: smallManifest),
-    .init(
       "stdio", ["server", "transport"], "stdio", names: ["stdio", "isn't supported yet"], in: smallManifest),
-    .init("an unknown sign-in", ["server", "auth"], "basic", names: ["basic"], in: smallManifest),
+    .init(
+      "an unknown sign-in", ["server", "auth"], "basic", names: ["basic", "none", "apiKey", "oauth"],
+      in: smallManifest),
     .init("an unknown transport", ["server", "transport"], "carrier", names: ["carrier"], in: smallManifest),
     .init("no apiKey object", ["server", "apiKey"], nil, names: ["apiKey"]),
     .init("a key setting that doesn't exist", ["server", "apiKey", "setting"], "ghost", names: ["ghost"]),
@@ -432,7 +432,7 @@ private func expectRefused(
 
 @Suite struct ExtensionManifestOAuthTests {
   @Test func aManifestCanNameItsClientAndItsPort() throws {
-    let server = try decode(oauthManifest, allowOAuth: true).server
+    let server = try decode(oauthManifest).server
 
     #expect(server.oauth?.clientId == "switchboard-desktop")
     #expect(server.oauth?.callbackPort == 8765)
@@ -453,7 +453,7 @@ private func expectRefused(
 
   @Test(arguments: accepted)
   func aSignInInsideTheRulesDecodes(_ change: ManifestChange) throws {
-    #expect(try decode(change.manifest(), allowOAuth: true).id == "acme.tickets")
+    #expect(try decode(change.manifest()).id == "acme.tickets")
   }
 
   private static func clientId(_ count: Int) -> JSON { .string(String(repeating: "c", count: count)) }
@@ -506,19 +506,13 @@ private func expectRefused(
 
   @Test(arguments: refused)
   func aSignInThatBreaksARuleIsRefusedByName(_ change: ManifestChange) throws {
-    expectRefused(try change.manifest(), naming: change.named, allowOAuth: true)
+    expectRefused(try change.manifest(), naming: change.named)
   }
 
   /// The base manifests pass, so each refusal above comes from its one change.
-  @Test(arguments: [oauthManifest, bareOAuthManifest])
-  func aBrowserSignInNeedsTheInternalSwitch(_ json: JSON) throws {
-    #expect(try decode(json, allowOAuth: true).id == "acme.tickets")
-    for allowLoopback in [false, true] {
-      let error = #expect(throws: APIError.self) {
-        try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
-      }
-      #expect(error?.description.contains("oauth isn't supported yet") == true)
-    }
+  @Test(arguments: [oauthManifest, bareOAuthManifest], [false, true])
+  func aBrowserSignInIsRead(_ json: JSON, _ allowLoopback: Bool) throws {
+    #expect(try decode(json, allowLoopback: allowLoopback).server.oauth != nil)
   }
 
   // MARK: sessionMcp
@@ -527,7 +521,7 @@ private func expectRefused(
   func sessionMcpIsOffUnlessTheManifestTurnsItOn(_ value: JSON?, _ expected: Bool) throws {
     #expect(try decode(smallManifest.replacing(["sessionMcp"], with: value)).sessionMcp == expected)
     #expect(
-      try decode(oauthManifest.replacing(["sessionMcp"], with: value), allowOAuth: true).sessionMcp == expected)
+      try decode(oauthManifest.replacing(["sessionMcp"], with: value)).sessionMcp == expected)
   }
 
   @Test(arguments: ["yes", "true", 1, 0, .null, [], [:]] as [JSON])
@@ -905,7 +899,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
 @Suite struct ExtensionPermissionsTests {
   private func hash(_ json: JSON) throws -> String {
-    try decode(json, allowOAuth: true).permissions.hash
+    try decode(json).permissions.hash
   }
 
   @Test func theHashIs64HexDigits() throws {
@@ -1014,7 +1008,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   @Test func aBrowserSignInAndASessionsServerKeepTheirHashThroughJSON() throws {
     let json = oauthManifest.replacing(["sessionMcp"], with: true)
-    let permissions = try decode(json, allowOAuth: true).permissions
+    let permissions = try decode(json).permissions
 
     let read = try JSONCoding.convert(permissions, to: ExtensionPermissions.self)
 
@@ -1034,14 +1028,14 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   }
 
   @Test func theLinesNameTheBrowserSignInAndItsClient() throws {
-    let lines = try decode(oauthManifest, allowOAuth: true).permissions.lines
+    let lines = try decode(oauthManifest).permissions.lines
 
     #expect(
       lines.contains { $0.hasPrefix("sign-in: in the browser") && $0.contains("switchboard-desktop") }, "\(lines)")
   }
 
   @Test func theLinesSayBrowserForASignInWithoutAClient() throws {
-    let lines = try decode(bareOAuthManifest, allowOAuth: true).permissions.lines
+    let lines = try decode(bareOAuthManifest).permissions.lines
 
     #expect(lines.contains { $0.hasPrefix("sign-in: in the browser") }, "\(lines)")
     #expect(!lines.contains("sign-in: none"), "\(lines)")
@@ -1050,7 +1044,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   /// A changed port asks for the approval again, so the user has to see it.
   @Test func theLinesNameTheCallbackPort() throws {
-    let lines = try decode(oauthManifest, allowOAuth: true).permissions.lines
+    let lines = try decode(oauthManifest).permissions.lines
 
     #expect(lines.contains { $0.hasPrefix("sign-in: ") && $0.contains("port 8765") }, "\(lines)")
   }
