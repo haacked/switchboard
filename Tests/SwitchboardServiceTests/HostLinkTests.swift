@@ -113,7 +113,10 @@ final class LinkBench {
   /// Ends the link and every process that the stub started, then removes the home.
   func close() {
     link.disconnect()
-    for pid in runs().filter(\.isMaster).map(\.pid) + strays where !LinkBench.ended(pid) { kill(pid, SIGKILL) }
+    let masters = runs().filter(\.isMaster).map(\.pid)
+    // The remote shell removes its temporary folder when its input ends. SIGKILL would leave the folder behind.
+    _ = waitUntil(seconds: 2) { masters.allSatisfy(LinkBench.ended) }
+    for pid in masters + strays where !LinkBench.ended(pid) { kill(pid, SIGKILL) }
     try? FileManager.default.removeItem(atPath: root)
   }
 
