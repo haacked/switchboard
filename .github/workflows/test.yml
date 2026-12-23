@@ -113,15 +113,7 @@ jobs:
             mode=push files='' count=0
           fi
           echo "$files"
-          jobs=$(bin/lib/ci-jobs "$mode" "$count" "$package" <<<"$files")
-          # The last part runs the unit targets, and the parts before it run
-          # IntegrationTests (bin/lib/shard-plan).
-          parts=$(sed -n 's/^parts=//p' <<<"$jobs")
-          {
-            grep '^gui=' <<<"$jobs"
-            echo "integration=$(jq -c --argjson last "$SB_CI_PARTS" 'map(select(. < $last))' <<<"$parts")"
-            echo "units=$(jq --argjson last "$SB_CI_PARTS" '.[] | select(. == $last)' <<<"$parts")"
-          } | tee -a "$GITHUB_OUTPUT"
+          bin/lib/ci-jobs "$mode" "$count" "$package" <<<"$files" | tee -a "$GITHUB_OUTPUT"
 
   # Compiles IntegrationTests once for the integration-test jobs. Each of them
   # runs on its own runner, so the build reaches them as an artifact. A tar

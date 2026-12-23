@@ -118,8 +118,19 @@ private struct CIJobs {
     return found
   }
 
+  /// The parts that run IntegrationTests.
+  var integration: [Int]? {
+    outputs["integration"].flatMap { try? JSONDecoder().decode([Int].self, from: Data($0.utf8)) }
+  }
+
+  /// The part that runs the unit test targets, as text. It is empty when no part runs them.
+  var units: String? { outputs["units"] }
+
+  /// Every part that runs.
   var parts: [Int]? {
-    outputs["parts"].flatMap { try? JSONDecoder().decode([Int].self, from: Data($0.utf8)) }
+    guard let integration, let units else { return nil }
+    if units.isEmpty { return integration }
+    return Int(units).map { integration + [$0] }
   }
 
   var gui: Bool? {
@@ -540,7 +551,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     let run = try repo.run([appFile], parts: parts)
 
     #expect(run.result.status == 2, "\(run.result.stdout)\n\(run.result.stderr)")
-    #expect(!run.result.stdout.contains("parts="), "\(run.result.stdout)")
+    #expect(run.result.stdout.isEmpty, "\(run.result.stdout)")
   }
 
   @Test(arguments: [
@@ -554,17 +565,19 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
     #expect(run.result.status == 0, "\(run.result.stderr)")
     #expect(run.parts == parts, "\(run.result.stdout)\n\(run.result.stderr)")
+    #expect(run.integration == Array(parts.dropLast()), "\(run.result.stdout)")
+    #expect(run.units == count, "\(run.result.stdout)")
   }
 
   // MARK: Output
 
-  @Test func stdoutHoldsOnlyThePartsAndGuiLines() throws {
+  @Test func stdoutHoldsOnlyTheIntegrationUnitsAndGuiLines() throws {
     let repo = try CIJobsRepo()
 
     let run = try repo.run([appFile, unitTestFile])
 
     let keys = run.result.stdout.split(separator: "\n").map { $0.split(separator: "=", maxSplits: 1).first ?? "" }
-    #expect(keys == ["parts", "gui"], "\(run.result.stdout)")
+    #expect(keys == ["integration", "units", "gui"], "\(run.result.stdout)")
   }
 
   @Test func stderrNamesEveryChangedPath() throws {

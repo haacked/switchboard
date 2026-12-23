@@ -3,11 +3,13 @@
 #
 #   bin/lib/ci-jobs <pr|draft|push> <count> <package-json> < changed-paths
 #
-# Reads the changed paths on stdin, one per line, and prints two lines for
-# $GITHUB_OUTPUT. parts= is a JSON array of the swift-test parts to run, of
-# the SB_CI_PARTS parts. gui= is true when gui-test runs. It says on stderr
-# why. Run it from the repository root, because it reads the repository's
-# files.
+# Reads the changed paths on stdin, one per line, and prints three lines for
+# $GITHUB_OUTPUT. integration= is a JSON array of the swift-test parts to run
+# that run IntegrationTests, which are all but the last of the SB_CI_PARTS
+# parts. units= is the number of the last part, which runs the unit test
+# targets, or empty when it does not run. gui= is true when gui-test runs. It
+# says on stderr why. Run it from the repository root, because it reads the
+# repository's files.
 #
 # A job runs unless these rules show that no changed path can affect it:
 # - A Markdown file at the repository root affects no job, because no build
@@ -17,8 +19,8 @@
 # - A push runs every job.
 # - In pr mode, the last part builds every target but IntegrationTests, fails
 #   on a warning, and runs the test targets it builds, so it runs for every
-#   change. The parts before it build and run IntegrationTests
-#   (bin/lib/shard-plan).
+#   change. The parts before it run IntegrationTests (bin/lib/shard-plan),
+#   which the build-integration job compiles.
 #   gui-test builds the products and runs bin/test-gui.
 # - A path runs every job when no target's folder holds it, when it sits in a
 #   folder that its target excludes, or when it is not a Swift file.
@@ -54,8 +56,8 @@ integration=IntegrationTests
 run() {
   local list='' i
   if [ "$1" = 1 ]; then for ((i = 1; i < parts; i++)); do list+="$i,"; done; fi
-  if [ "$2" = 1 ]; then list+="$parts,"; fi
-  echo "parts=[${list%,}]"
+  echo "integration=[${list%,}]"
+  if [ "$2" = 1 ]; then echo "units=$parts"; else echo units=; fi
   if [ "$3" = 1 ]; then echo gui=true; else echo gui=false; fi
   exit 0
 }

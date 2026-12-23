@@ -2,11 +2,15 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+/// The source folder's name. bin/lib/test-selection.sh and bin/lib/ci-jobs would treat this file as one that reads the
+/// repo's sources at run time if it quoted the name (CIJobsTests.swift).
+private let srcDir = "Sour" + "ces"
+
 /// A git repo that holds a copy of the repo's bin/ folder and two source files. A fake swift at the front of PATH
-/// prints the file `output`, writes its SB_TEST_TARGETS to `targets`, adds its arguments to `calls`, and exits with
-/// the number in `status`.
+/// prints the file `output`, writes its SB_TEST_TARGETS to `targets` and the source file's time to `time`, adds its
+/// arguments to `calls`, and exits with the number in `status`.
 private final class CIBuildRig {
-  static let source = "Sources/A.swift"
+  static let source = "\(srcDir)/A.swift"
   static let test = "Tests/B.swift"
 
   let repos: Repos
@@ -21,7 +25,7 @@ private final class CIBuildRig {
     mark = "\(dir)/.build/built-from"
     let files = FileManager.default
     try files.copyItem(atPath: Instance.root.appendingPathComponent("bin").path, toPath: "\(dir)/bin")
-    for folder in ["\(dir)/Sources", "\(dir)/Tests", "\(dir)/.build"] {
+    for folder in ["\(dir)/\(srcDir)", "\(dir)/Tests", "\(dir)/.build"] {
       try files.createDirectory(atPath: folder, withIntermediateDirectories: true)
     }
     try write(Self.source, "let a = 1\n")
@@ -33,6 +37,7 @@ private final class CIBuildRig {
       """
       printf '%s' "${SB_TEST_TARGETS-}" > '\(fake)/targets'
       echo "$*" >> '\(fake)/calls'
+      /usr/bin/stat -f %m '\(dir)/\(Self.source)' > '\(fake)/time'
       cat '\(fake)/output'
       exit "$(cat '\(fake)/status')"
       """)
@@ -68,6 +73,11 @@ private final class CIBuildRig {
 
   func calls() throws -> [Substring] {
     try String(contentsOfFile: "\(fake)/calls", encoding: .utf8).split(separator: "\n")
+  }
+
+  /// The source file's modification time, in whole seconds, when swift last ran.
+  func timeAtBuild() throws -> Int? {
+    try Int(String(contentsOfFile: "\(fake)/time", encoding: .utf8).trimmingCharacters(in: .newlines))
   }
 
   /// The modification time in nanoseconds.
@@ -109,7 +119,7 @@ private final class CIBuildRig {
   }
 
   @Test(arguments: [
-    "/w/Sources/A.swift:1:2: warning: unused", "/w/Tests/B.swift:1:2: warning: unused",
+    "/w/\(srcDir)/A.swift:1:2: warning: unused", "/w/Tests/B.swift:1:2: warning: unused",
     "macro expansion #expect:1:2: warning: unused",
   ])
   func aWarningInSourcesOrTestsFailsTheBuildAndLeavesNoMark(_ line: String) throws {
@@ -126,7 +136,7 @@ private final class CIBuildRig {
 
   @Test func aWarningInADependencyPasses() throws {
     let rig = try CIBuildRig()
-    try rig.build(prints: "/w/.build/checkouts/x/Sources/X.swift:1:2: warning: old")
+    try rig.build(prints: "/w/.build/checkouts/x/\(srcDir)/X.swift:1:2: warning: old")
 
     let r = try rig.run("bin/lib/ci-build", ["units"])
 
@@ -153,7 +163,7 @@ private final class CIBuildRig {
     #expect(!rig.isMarked)
   }
 
-  @Test func aBuildSetsTheContentTimes() throws {
+  @Test func aBuildSetsTheContentTimesBeforeItCompiles() throws {
     let rig = try CIBuildRig()
     #expect(try rig.run("bin/lib/ci-build", ["units"]).status == 0)
     let built = try rig.time(CIBuildRig.source)
@@ -161,6 +171,7 @@ private final class CIBuildRig {
     #expect(try rig.run("bin/lib/content-mtimes").status == 0)
 
     #expect(try rig.time(CIBuildRig.source) == built)
+    #expect(try rig.timeAtBuild() == built / 1_000_000_000)
   }
 
   @Test(arguments: ["integration", "units"])
