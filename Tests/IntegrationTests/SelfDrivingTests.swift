@@ -1178,7 +1178,7 @@ private final class BackgroundCall: Sendable {
       "op": "selfdriving-start", "args": ["id": .string(reportId), "takeoverClaimId": .string(otherClaimId)],
     ]
     try h.sbd.writeScript(
-      "takeover", "printf '%s\\n' \(shellQuote(request.text)) | /usr/bin/nc -U \(shellQuote(h.sbd.home.socket))")
+      "takeover", "printf '%s\\n' \(shellQuote(request.text)) | \(ncCommand(to: h.sbd.home.socket))")
     switch pane {
     case .workClaude:
       return try WaitActionTests().runInPane(h.sbd, of: try h.sbd.idleSession(name: "worker"), "takeover")

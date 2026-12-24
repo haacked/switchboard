@@ -9,18 +9,18 @@ import Testing
 private let sessionId = "s1"
 
 /// A `Service` in a temporary home that never loads, so it starts no tmux server, no claude, and no poller. Its
-/// config names the host `mini`, whose link connects only when a request waits for it.
+/// config names the host `mini`, whose link connects only when a request waits for it. `config` adds settings.
 final class FailedRemovalHarness {
   let home: Home
   let service: Service
 
-  init() throws {
+  init(config extra: [String: JSON] = [:]) throws {
     home = Home(path: try makeShortTempFolder())
-    let config: JSON = [
+    let config: [String: JSON] = [
       "claude": "/usr/bin/false", "tmux": "/usr/bin/true", "ssh": .string(LinkBench.stub),
       "hosts": ["mini": ["kind": "ssh", "destination": .string(LinkBench.destination)]],
     ]
-    try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
+    try JSON.object(config.merging(extra) { $1 }).text.write(toFile: home.config, atomically: true, encoding: .utf8)
     service = try Service(home: home, sbPath: "/usr/bin/true")
   }
 

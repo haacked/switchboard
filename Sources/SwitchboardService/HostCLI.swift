@@ -239,12 +239,21 @@ final class HostCLIRunner: @unchecked Sendable {
         cancelled: cancelled))
   }
 
+  /// Whether `sandboxExec` can sandbox a program. No file at that path does on Linux.
+  private var hasSandbox: Bool {
+    #if os(Linux)
+      false
+    #else
+      FileManager.default.isExecutableFile(atPath: sandboxExec)
+    #endif
+  }
+
   private func output(
     host: String, client: HostCLIClient, profile: String, argv: [String], environment: [String: String],
     cwd: String, stdin: Data, cancelled: @escaping () -> Bool
   ) throws -> HostCLIOutput {
     let noSandbox = APIError("sbd can't run sb for \(host) without its sandbox")
-    guard FileManager.default.isExecutableFile(atPath: sandboxExec) else { throw noSandbox }
+    guard hasSandbox else { throw noSandbox }
     // The profile allows the exec of the real path only. An exec through a link reads the link, which it denies.
     let arguments = ["-p", profile, HostCLI.resolvedPath(program) ?? program] + argv
     // Process raises an Objective-C exception for a NUL, which would end sbd.
@@ -313,7 +322,7 @@ final class HostCLIRunner: @unchecked Sendable {
         try? handle.close()
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         // A write to a program that exited fails with EPIPE instead of raising SIGPIPE.
-        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        SIGPIPEGuard.set(onPipe: fd)
         return fd
       }
       if stdin.isEmpty { closeFD(2) }
@@ -391,7 +400,7 @@ final class HostCLIRunner: @unchecked Sendable {
     private mutating func read(_ index: Int) -> Bool {
       var buffer = [UInt8](repeating: 0, count: 65_536)
       while true {
-        let n = Darwin.read(fds[index], &buffer, buffer.count)
+        let n = Foundation.read(fds[index], &buffer, buffer.count)
         if n < 0 && errno == EINTR { continue }
         if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { return true }
         if n <= 0 {
@@ -411,7 +420,7 @@ final class HostCLIRunner: @unchecked Sendable {
     private mutating func writeInput() {
       while written < stdin.count {
         let n = stdin.withUnsafeBytes { raw in
-          Darwin.write(fds[2], raw.baseAddress! + written, min(raw.count - written, 65_536))
+          Foundation.write(fds[2], raw.baseAddress! + written, min(raw.count - written, 65_536))
         }
         if n < 0 && errno == EINTR { continue }
         if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { return }

@@ -91,13 +91,15 @@ extension Service {
 
   /// Records a queued `Removal` on each of `targets` that passes `rm-queue`'s checks, in one store transaction,
   /// and adds them to the job's order. `auto` marks the removals as the `removeDoneAfterDays` sweep's. A store that
-  /// refuses the transaction skips every target. The caller starts the job. It runs on the state queue.
+  /// refuses the transaction skips every target. The user's removal replaces one that the session asked for, so an
+  /// Undo keeps the session. The caller starts the job. It runs on the state queue.
   func enqueueRemovals(_ targets: [String], scope: RemovalScope, _ options: RemovalOptions, auto: Bool = false)
     -> RemovalQueued
   {
     var result = RemovalQueued(queued: [], skipped: [])
     let now = nowMs()
     var removals: [String: Removal] = [:]
+    var replaced: [String: TurnEndAction] = [:]
     var accepted: [String] = []
     for id in targets {
       switch checkedRemovalTarget(id, scope: scope, options) {
@@ -108,13 +110,20 @@ extension Service {
         removals[id] = Removal(
           requested: now, notBefore: now + removalDelayMs, worktree: t.worktree, branch: t.branch,
           remoteBranch: t.remoteBranch, resolve: t.resolve, auto: auto)
+        if !auto, let action = entries[id]?.session.atTurnEnd?.value, action.removal != nil { replaced[id] = action }
       }
     }
     do {
-      try updateOrRestore(accepted) { id, s in s.removal = removals[id] }
+      try updateOrRestore(accepted) { id, s in
+        s.removal = removals[id]
+        if replaced[id] != nil { s.atTurnEnd = nil }
+      }
     } catch {
       result.skipped += accepted.map { .init(id: $0, name: entries[$0]?.session.name ?? $0, reason: "\(error)") }
       return result
+    }
+    for (id, action) in replaced {
+      recordTurnEndCancelled(id, action, because: "a queued delete of the session replaced it")
     }
     for id in accepted { removalCallers[id] = options.caller }
     result.queued = accepted
@@ -134,13 +143,13 @@ extension Service {
       case .success(let t):
         do {
           // `checkRemoval` checks nothing for a removal that keeps the worktree.
-          let checked: ReleaseTargets =
-            t.worktree ? try removalCheck(t) : (repo: nil, branch: nil, supacode: false, pr: t.pr)
+          var checked: ReleaseTargets = (repo: nil, branch: nil, supacode: false, pr: t.pr, branchName: nil)
+          var remoteBranch = false
+          if t.worktree { (checked, remoteBranch) = try removalCheck(t) }
           return .success(
             .init(
               id: id, name: t.session.name, pr: t.pr?.number, worktree: t.worktree ? t.session.cwd : nil,
-              branch: checked.branch?.name, remoteBranch: t.remoteBranch && (checked.branch != nil || !checked.supacode)
-            ))
+              branch: checked.branch?.name, remoteBranch: remoteBranch))
         } catch {
           return .failure(Skipped(skip: .init(id: id, name: t.session.name, reason: "\(error)")))
         }
@@ -157,16 +166,21 @@ extension Service {
   }
 
   /// `rm`'s checks of the target's worktree, run at the session's site on one connection after sbd waited for a
-  /// host.
-  private func removalCheck(_ t: RemovalTarget) throws -> ReleaseTargets {
+  /// host, and whether `rm` would then delete the remote branch, as `mayDeleteRemoteBranch` says.
+  private func removalCheck(_ t: RemovalTarget) throws -> (checked: ReleaseTargets, remoteBranch: Bool) {
     let sharedWith = queue.sync { sharedSession(t.session) }
     let site = self.site(for: t.session)
     return try withSiteUse(site) {
       try awaitSite(site)
       return try site.scoped("the removal check of \(t.session.id)") { scope in
-        try checkRemoval(
-          t.session, pr: t.pr, sharedWith: sharedWith, folderGone: try folderIsGone(t.session.cwd, at: scope.site),
-          worktree: t.worktree, branch: t.branch, at: scope.site)
+        let folderGone = try folderIsGone(t.session.cwd, at: scope.site)
+        let checked = try checkRemoval(
+          t.session, pr: t.pr, sharedWith: sharedWith, folderGone: folderGone, worktree: t.worktree, branch: t.branch,
+          at: scope.site)
+        let remoteBranch =
+          try t.remoteBranch && (checked.branch != nil || !checked.supacode)
+          && mayDeleteRemoteBranch(checked, of: t.session, folderGone: folderGone, at: scope.site)
+        return (checked, remoteBranch)
       }
     }
   }
@@ -237,7 +251,9 @@ extension Service {
     guard scope.admits(summary(id)) else {
       let reason =
         switch scope {
-        case .done: "\(s.name) is no longer in Done"
+        case .done:
+          s.isPausedNotDone
+            ? "\(s.name) is paused. Resume it or mark it done first" : "\(s.name) is no longer in Done"
         case .work:
           s.kind.label.map { "\(s.name) is \($0)" }
             ?? (s.waitsToStart ? "\(s.name) is a follow-up that hasn't started" : "\(s.name) isn't a work session")

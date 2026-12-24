@@ -45,6 +45,8 @@ public struct Pause: Codable, Equatable, Sendable {
   public var by: Author
   /// The session whose Claude paused this one, or nil when the user paused it or sbd doesn't know the session.
   public var from: Pauser?
+  /// True when the session paused itself. A pause doesn't know its own session, so `from` can't tell.
+  public var itself: Bool?
   public var reason: String?
   /// When the session was first paused, in ms since the epoch. A second pause keeps it.
   public var since: Int64
@@ -103,11 +105,12 @@ public struct Pause: Codable, Equatable, Sendable {
   public static let reasonLimit = 280
 
   public init(
-    by: Author, from: Pauser? = nil, reason: String? = nil, since: Int64, until: Wait? = nil, message: String? = nil,
-    remindAt: Int64? = nil, remindAfter: Int64? = nil
+    by: Author, from: Pauser? = nil, itself: Bool? = nil, reason: String? = nil, since: Int64, until: Wait? = nil,
+    message: String? = nil, remindAt: Int64? = nil, remindAfter: Int64? = nil
   ) {
     self.by = by
     self.from = from
+    self.itself = itself
     self.reason = reason
     self.since = since
     self.until = until
@@ -116,9 +119,10 @@ public struct Pause: Codable, Equatable, Sendable {
     self.remindAfter = remindAfter
   }
 
-  /// "you", "Manager", "Follow-through", "Operator", "the <group> chat" with the chat's own name after it, a work
-  /// session's name, or "Claude" when no session is known.
+  /// "itself" for a session that paused itself, else "you", "Manager", "Follow-through", "Operator", "the <group> chat"
+  /// with the chat's own name after it, a work session's name, or "Claude" when no session is known.
   public var byText: String {
+    if itself == true { return "itself" }
     guard by == .claude else { return "you" }
     guard let from else { return "Claude" }
     switch from.kind {
@@ -211,6 +215,13 @@ public struct Pause: Codable, Equatable, Sendable {
     }
   }
 
+  /// The note that a woken session's Inbox title and reason line carry, such as "paused, woke: CI failed".
+  static func wakeNote(_ why: String) -> String { "paused, woke: \(why)" }
+
+  /// The reason of sbd's deny of a paused session's PreToolUse, which claude reads.
+  public static let toolDenial =
+    "This session is paused in Switchboard, so no tool call runs until it resumes. End your turn now without another tool call."
+
   /// Why sbd delivers nothing to the session on its own, or nil when it isn't paused. A session marked done
   /// keeps its pause, so it keeps the blocker too.
   public static func blocker(_ session: Session) -> String? {
@@ -234,7 +245,8 @@ public struct Pause: Codable, Equatable, Sendable {
   private func defaultMessage(outcome: String?) -> String {
     let why = reason.map { " (\($0))" } ?? ""
     let because = outcome.map { " You resume because \(Wait.sentence($0))" } ?? ""
-    return "Switchboard: You were paused by \(byText)\(why).\(because) Continue where you left off."
+    let what = itself == true ? "You paused yourself" : "You were paused by \(byText)"
+    return "Switchboard: \(what)\(why).\(because) Continue where you left off."
   }
 
   /// Reads the `--until` condition as the `wait` request that builds it. `session:<ref>[=<state>]` is a `session`
@@ -308,6 +320,16 @@ extension Session {
 extension SessionSummary {
   /// The items that ending the conversation drops.
   public var ownItems: [OwnItem] { OwnItem.list(waits: waits, pause: pause, schedules: allSchedules) }
+
+  /// When a paused session's agent still runs, when it stops: "stops after the current tool call", or "stops when
+  /// its turn ends" on a host or for Codex. Nil for a session that isn't paused or whose agent doesn't run.
+  public var pauseStopNote: String? {
+    guard pause != nil, claudePid != nil else { return nil }
+    switch PauseStopGate(host: host, agent: agent) {
+    case .toolBoundary: return "stops after the current tool call"
+    case .turnEnd: return "stops when its turn ends"
+    }
+  }
 }
 
 /// One of a Manager conversation's own waits, its pause condition, or one of its schedules. Ending the
@@ -337,6 +359,7 @@ public protocol GroupPauseMember {
   /// True when `sb done` or the app marked the session done. A merged PR alone doesn't mark it.
   var markedDone: Bool { get }
   var pause: Pause? { get }
+  var atTurnEnd: Box<TurnEndAction>? { get }
 }
 
 extension Session: GroupPauseMember {
@@ -346,6 +369,9 @@ extension Session: GroupPauseMember {
 extension SessionSummary: GroupPauseMember {}
 
 extension GroupPauseMember {
+  /// Whether the pause is in effect. A session marked done keeps its pause, but shows in Done.
+  public var isPausedNotDone: Bool { pause != nil && !markedDone }
+
   /// The row that a group pause gives the member without pausing it, or nil when it pauses the member. It skips a
   /// member that hasn't started or is marked done.
   /// It keeps the pause that a member already has.
@@ -354,8 +380,9 @@ extension GroupPauseMember {
     return pause == nil ? nil : .alreadyPaused
   }
 
-  /// The row that a group resume gives the member without resuming it, or nil when it resumes the member.
-  public var groupResumeSkip: PauseRow.Result? { pause == nil ? .skipped : nil }
+  /// The row that a group resume gives the member without resuming it, or nil when it resumes the member or cancels
+  /// the pause that the member asked for.
+  public var groupResumeSkip: PauseRow.Result? { pause == nil && pendingPause == nil ? .skipped : nil }
 }
 
 extension Sequence where Element: GroupPauseMember {
@@ -386,6 +413,8 @@ public struct PauseRow: Codable, Equatable, Sendable {
     case skipped
     case resumed
     case failed
+    /// The session that asked for the group pause pauses once its turn ends.
+    case atTurnEnd = "at_turn_end"
   }
 
   public var session: String

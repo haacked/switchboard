@@ -30,6 +30,8 @@ struct HostedElement {
     (object as AnyObject).accessibilityPerformIncrement?() ?? false
   }
 
+  var help: String? { object.value(forKey: "accessibilityHelp") as? String }
+
   var frame: CGRect? { (object.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue }
 }
 

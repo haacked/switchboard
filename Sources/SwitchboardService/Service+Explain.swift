@@ -28,7 +28,7 @@ extension Service {
     guard let conversation = findTranscript(), conversation.exists else {
       throw APIError("\(session.name) has no transcript, so sbd has no reply to explain")
     }
-    let reply = try Self.lastReply(of: id, conversation, hooked: facts.lastReply).text
+    let reply = try Self.lastReply(of: id, conversation, hooked: facts.lastReply)
     try requireSignedIn(["account": .string(account)])
 
     let folder = "\(home.explain)/\(UUID().uuidString)"

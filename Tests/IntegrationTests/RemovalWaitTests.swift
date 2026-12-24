@@ -2,71 +2,18 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// The head branch of the recorded PR 122953 in PostHog/posthog.
-private let mergedBranch = "haacked/cdp-dlq-breaker-counts-lookups"
-
-/// The two commands that remove a worktree after they wait for the session's processes.
-enum WorktreeRemoval: String, CaseIterable, Sendable, CustomTestStringConvertible {
-  case cleanup
-  case rm
-
-  var testDescription: String { self == .cleanup ? "sb cleanup" : "sb rm --worktree" }
-}
-
-extension Instance {
-  fileprivate func removeWorktree(_ how: WorktreeRemoval, _ id: String) throws -> CommandResult {
-    switch how {
-    case .cleanup: try run(["cleanup", id, "--json"])
-    case .rm: try deleteSession(id)
-    }
-  }
-
-  fileprivate func localBranchExists(_ repo: String, _ name: String) throws -> Bool {
-    try runCommand("/usr/bin/git", ["-C", repo, "show-ref", "--verify", "--quiet", "refs/heads/\(name)"]).status == 0
-  }
-
-  fileprivate func cleanupCount(_ id: String) throws -> Int { try events(id).filter { $0.kind == "cleanup" }.count }
-}
-
-/// Whether the text names the pid as a whole number.
-func names(_ text: String, _ pid: pid_t) -> Bool {
-  text.contains(try! Regex("\\b\(pid)\\b"))
-}
-
 /// Whether the refusal's entry for the pid holds the word, such as a parent's pid or a session's id. The entry starts
 /// at the pid and its parenthesis, and the reason follows the command and the use.
 private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool {
   text.contains(try! Regex("\\b\(pid) \\(.*\\b\(word)\\b"))
 }
 
-@Suite(.blocking(timeLimit: .seconds(120))) struct RemovalWaitTests {
-  /// A session in a worktree that sbd made on PR 122953's branch, after a commit of a.txt. GitHub reports the PR
-  /// as merged at the branch tip, so both `sb cleanup` and `sb rm --worktree` accept it.
-  private func finishedSession(_ github: FakeGitHub, config: [String: JSON] = [:]) throws
-    -> (Instance, String, SessionSummary)
-  {
-    let sbd = try Instance.withGitHub(github, config: config)
-    let repo = try Repos.create("\(sbd.home.path)/posthog", origin: "https://github.com/PostHog/posthog.git")
-    let s = try sbd.worktreeSession(repo, branch: mergedBranch)
-    try sbd.commit(s.cwd, "a.txt")
-    try setPRAtTip(github, sbd, s.cwd)
-    try sbd.poll(all: true)
-    return (sbd, repo, s)
-  }
-
+@Suite(.blocking(timeLimit: .seconds(120))) struct RemovalWaitTests: RemovesWorktrees {
   private func expectKept(_ sbd: Instance, _ repo: String, _ s: SessionSummary) throws {
     #expect(try sbd.client.sessions().map(\.id).contains(s.id))
     #expect(FileManager.default.fileExists(atPath: s.cwd))
-    #expect(try sbd.localBranchExists(repo, mergedBranch))
+    #expect(try sbd.localBranchExists(repo, Instance.mergedBranch))
     #expect(try sbd.cleanupCount(s.id) == 0)
-  }
-
-  private func expectRemoved(_ how: WorktreeRemoval, _ sbd: Instance, _ s: SessionSummary) throws {
-    #expect(!FileManager.default.fileExists(atPath: s.cwd))
-    switch how {
-    case .cleanup: #expect(try sbd.cleanupCount(s.id) == 1)
-    case .rm: #expect(try !sbd.client.sessions().map(\.id).contains(s.id))
-    }
   }
 
   /// Runs `start`, which starts processes as children of the test runner and registers them with the strays, and
@@ -109,29 +56,6 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
     #expect(retry.status == 0, Comment(rawValue: retry.stderr))
     try expectRemoved(how, sbd, s)
-  }
-
-  /// Runs `start`, which starts processes of the session and registers them with the strays, and waits until each
-  /// runs sleep. The removal must succeed, send SIGTERM to each process, and remove the worktree. launchd reaps each
-  /// process after the removal, so the test waits a short time for them to go.
-  private func expectStopAndRemoval(
-    _ how: WorktreeRemoval, _ start: (Instance, SessionSummary, Terminals, Strays) throws -> Void
-  ) throws {
-    let github = try FakeGitHub()
-    let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
-    let terminals = try sbd.client.terminals(s.id)
-    let strays = Strays(sbd)
-    defer { strays.killAll() }
-    try start(sbd, s, terminals, strays)
-    let pids = try sbd.waitFor("the started processes to run sleep", fetch: strays.pids) {
-      !$0.isEmpty && $0.allSatisfy(runsSleep)
-    }
-
-    let r = try sbd.removeWorktree(how, s.id)
-
-    #expect(r.status == 0, Comment(rawValue: r.stderr))
-    try expectRemoved(how, sbd, s)
-    try expectStopped(sbd, pids)
   }
 
   /// Runs `start`, which starts processes, registers them with the strays, and returns the check that tells when
@@ -208,37 +132,6 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
   }
 
   // MARK: Processes of the session that outlive claude
-
-  /// The job descends from claude when the stop begins, and its folder is the worktree.
-  @Test(arguments: WorktreeRemoval.allCases)
-  func stopsClaudesBackgroundJob(_ how: WorktreeRemoval) throws {
-    try expectStopAndRemoval(how) { sbd, s, _, strays in
-      strays.pidFiles = ["job.pid"]
-      try sbd.sb("send", s.id, "background 100 held")
-      try sbd.waitFor(s.id, "the turn that starts the job") { $0.lastReply == "Started a job of 100 s." }
-    }
-  }
-
-  @Test(arguments: WorktreeRemoval.allCases)
-  func stopsEachBackgroundJobThatOutlivesClaude(_ how: WorktreeRemoval) throws {
-    try expectStopAndRemoval(how) { sbd, s, _, strays in
-      strays.pidFiles = ["job.pid", "job2.pid"]
-      try sbd.sb("send", s.id, "background 100 held two")
-      try sbd.waitFor(s.id, "the turn that starts the jobs") { $0.lastReply == "Started a job of 100 s." }
-    }
-  }
-
-  /// A plain `&` job dies from the SIGHUP that closing the pane sends, so the shell starts it with nohup. The job
-  /// had the pane's terminal until the pane closed.
-  @Test(arguments: WorktreeRemoval.allCases)
-  func stopsAProcessFromTheShellPane(_ how: WorktreeRemoval) throws {
-    try expectStopAndRemoval(how) { sbd, _, terminals, strays in
-      strays.pidFiles = ["shell.pid"]
-      let sleep = "\(sbd.home.path)/job-bin/sleep"
-      try copySleep(to: sleep)
-      try sbd.typeInShell(terminals, "nohup \"\(sleep)\" 100 >/dev/null 2>&1 & echo $! > \"$SB_HOME/shell.pid\"")
-    }
-  }
 
   /// The process runs in / and opens nothing in the worktree, so only its descent from the shell pane, recorded
   /// when the stop begins, finds it. The subshell runs in the background and execs sleep, so it stays the shell's
@@ -351,72 +244,6 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
   // MARK: Leftovers that launchd adopted
 
-  /// The process works in the worktree, launchd is its parent, it started after the session, and its environment
-  /// holds the session's id, so the removal stops it and goes ahead. launchd reaps it after the removal, so the test
-  /// waits a short time for it to go.
-  @Test(arguments: WorktreeRemoval.allCases)
-  func removesAfterItStopsAnOrphanThatWorksInTheFolder(_ how: WorktreeRemoval) throws {
-    let github = try FakeGitHub()
-    let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
-    let strays = Strays(sbd)
-    defer { strays.killAll() }
-    let orphan = try startOrphan(s, strays)
-
-    let r = try sbd.removeWorktree(how, s.id)
-
-    #expect(r.status == 0, Comment(rawValue: r.stderr))
-    try expectRemoved(how, sbd, s)
-    try expectStopped(sbd, [orphan])
-  }
-
-  /// nc listens on a socket outside the worktree, which is not a file that the folder scan sees, so only its working
-  /// folder in the worktree finds it. nc ships with macOS, so this Mac hides its environment and a CI runner shows
-  /// it. sh gives it the session's id either way, and the test doesn't depend on which rule makes it the session's
-  /// own. A Unix socket path must fit in 104 bytes, and the home is under /tmp so that it does.
-  @Test(arguments: WorktreeRemoval.allCases)
-  func removesAfterItStopsAStrayListenerInTheWorktree(_ how: WorktreeRemoval) throws {
-    let github = try FakeGitHub()
-    let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
-    let strays = Strays(sbd)
-    defer { strays.killAll() }
-    let socket = "\(sbd.home.path)/probe.sock"
-    try #require(socket.utf8.count < 104, "\(socket) is too long for a Unix socket")
-    let nc = try startOrphan(
-      s, strays, arguments: [socket],
-      until: { FileManager.default.fileExists(atPath: socket) && Processes.exists(Int($0)) },
-      "/usr/bin/nc -lkU \"$3\" </dev/null >/dev/null 2>&1 & echo $! > \"$1\"")
-
-    let r = try sbd.removeWorktree(how, s.id)
-
-    #expect(r.status == 0, Comment(rawValue: r.stderr))
-    try expectRemoved(how, sbd, s)
-    try expectStopped(sbd, [nc])
-  }
-
-  /// The orphan is a subshell that waits on its child, a copy of sleep. The subshell's parent is launchd, and the
-  /// child's parent is the subshell. Both work in the worktree and both have the session's id.
-  @Test(arguments: WorktreeRemoval.allCases)
-  func removesAfterItStopsAnOrphanAndItsChild(_ how: WorktreeRemoval) throws {
-    let github = try FakeGitHub()
-    let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
-    let strays = Strays(sbd)
-    defer { strays.killAll() }
-    let sleepingChild = { (pid: pid_t) in
-      ProcessTable.readLocal().children(of: Int(pid)).map { pid_t($0.pid) }.first(where: runsSleep)
-    }
-    let orphan = try startOrphan(
-      s, strays, until: { sleepingChild($0) != nil },
-      "( \"$2\" 100 & wait ) </dev/null >/dev/null 2>&1 & echo $! > \"$1\"")
-    let child = try #require(sleepingChild(orphan), "\(orphan) has no child that runs sleep")
-    strays.others.append(child)
-
-    let r = try sbd.removeWorktree(how, s.id)
-
-    #expect(r.status == 0, Comment(rawValue: r.stderr))
-    try expectRemoved(how, sbd, s)
-    try expectStopped(sbd, [orphan, child])
-  }
-
   /// The check for uncommitted files runs before the pane stop, so a dirty worktree refuses before sbd signals any
   /// process, even one that is the session's own.
   @Test(arguments: WorktreeRemoval.allCases)
@@ -434,32 +261,6 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
     #expect(r.stderr.contains("uncommitted"), Comment(rawValue: r.stderr))
     #expect(runsSleep(orphan), "sbd ended \(orphan)")
     try expectKept(sbd, repo, s)
-  }
-
-  /// The subshell ignores SIGTERM before it execs sleep, and sleep keeps that disposition. Only the SIGKILL after
-  /// the stop wait can end it. The test sends its own SIGTERM first to show that the fixture ignores it.
-  @Test func rmStopsAnOrphanThatIgnoresSIGTERM() throws {
-    let github = try FakeGitHub()
-    let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
-    let strays = Strays(sbd)
-    defer { strays.killAll() }
-    let orphan = try startOrphan(
-      s, strays, "(trap '' TERM; exec \"$2\" 100) </dev/null >/dev/null 2>&1 & echo $! > \"$1\"")
-    kill(orphan, SIGTERM)
-    Thread.sleep(forTimeInterval: 0.3)
-    try #require(runsSleep(orphan), "\(orphan) ended on SIGTERM")
-
-    let r = try sbd.removeWorktree(.rm, s.id)
-
-    #expect(r.status == 0, Comment(rawValue: r.stderr))
-    try expectRemoved(.rm, sbd, s)
-    try sbd.waitFor("sbd to end \(orphan)", timeout: 3) { !Processes.exists(Int(orphan)) }
-    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
-    let sentTerm = try #require(
-      log.range(of: "sending signal \(SIGTERM) to leftover \(orphan) "), Comment(rawValue: log))
-    let sentKill = try #require(
-      log.range(of: "sending signal \(SIGKILL) to leftover \(orphan) "), Comment(rawValue: log))
-    #expect(sentTerm.lowerBound < sentKill.lowerBound, Comment(rawValue: log))
   }
 
   /// The child of the test runner has a live parent, so it is not a leftover. sbd stops leftovers only when every
@@ -575,7 +376,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
         "Removed the worktree and the local branch of \(s.name) (\(s.id)) and kept the session, because it has an open to-do"
       ),
       Comment(rawValue: r.stderr))
-    #expect(try !sbd.localBranchExists(repo, mergedBranch))
+    #expect(try !sbd.localBranchExists(repo, Instance.mergedBranch))
     #expect(try sbd.client.sessions().map(\.id).contains(s.id))
     #expect(try sbd.isOpenTodo(s.id, todo.id))
   }
@@ -600,37 +401,21 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
   // MARK: removal from inside the session
 
-  /// Runs the script that `writeScript` wrote from the pane. In the Claude pane, sb is a grandchild of the stub
-  /// through the tool call's `sh`. In the shell pane, sb is a grandchild of the pane's shell through `sh`.
-  private func runFrom(_ pane: Pane, _ sbd: Instance, _ id: String, _ t: Terminals, _ name: String) throws
-    -> CommandResult
-  {
-    switch pane {
-    case .claude: try sbd.sb("send", id, "run \(name)")
-    case .shell: try sbd.typeInShell(t, "sh \"$SB_HOME/\(name).sh\"")
-    }
-    return try sbd.scriptResult(name)
-  }
-
   /// A stop would close the shell pane and send SIGTERM to claude, then wait for the sb that sent the request,
-  /// which waits for sbd. The refusal must come before anything stops. claude can run `sb cleanup` as a background
-  /// command after its turn ends, so the turn check does not cover it. The shell pane runs it with no turn
-  /// running, which leaves the guard as the only refusal.
-  @Test(arguments: [
-    (Pane.claude, "sb rm --worktree"), (.shell, "sb rm --worktree"), (.shell, "sb cleanup"),
-  ])
-  func refusesAStopFromInsideTheSession(_ pane: Pane, _ command: String) throws {
+  /// which waits for sbd. The refusal must come before anything stops. The shell pane runs `sb cleanup` with no turn
+  /// running, which leaves the guard as the only refusal. `SelfRemovalTests` covers `sb rm --worktree`.
+  @Test func refusesAStopFromInsideTheSession() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s) = try finishedSession(github)
     let terminals = try sbd.client.terminals(s.id)
     let claude = try #require(try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }.claudePid)
-    let args = command == "sb cleanup" ? ["cleanup", s.id, "--json"] : ["rm", s.id, "--worktree", "--json"]
-    try sbd.writeSbScript("self-stop", args)
+    try sbd.writeSbScript("self-stop", ["cleanup", s.id, "--json"])
 
-    let r = try runFrom(pane, sbd, s.id, terminals, "self-stop")
+    try sbd.typeInShell(terminals, "sh \"$SB_HOME/self-stop.sh\"")
+    let r = try sbd.scriptResult("self-stop")
 
     #expect(r.status != 0, Comment(rawValue: r.stdout))
-    #expect(r.stderr.contains(insideRefusal(command, s)), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains(insideRefusal("sb cleanup", s)), Comment(rawValue: r.stderr))
     #expect(try paneExists(terminals, terminals.claude))
     #expect(try paneExists(terminals, terminals.shell))
     #expect(Processes.exists(claude), "sbd ended claude")
@@ -652,6 +437,6 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
     #expect(r.status == 0, Comment(rawValue: r.stderr))
     #expect(try !sbd.client.sessions().map(\.id).contains(s.id))
     #expect(FileManager.default.fileExists(atPath: s.cwd))
-    #expect(try sbd.localBranchExists(repo, mergedBranch))
+    #expect(try sbd.localBranchExists(repo, Instance.mergedBranch))
   }
 }

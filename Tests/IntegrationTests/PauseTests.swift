@@ -31,17 +31,6 @@ extension Instance {
     try id(of: try #require(JSON.parse(try sb("chat", group, "--json"))))
   }
 
-  /// Waits until the claude that the pause stopped has exited.
-  @discardableResult
-  func waitForPausedExit(_ id: String) throws -> SessionSummary {
-    try waitFor(id, "claude to exit after the pause") { !$0.live && $0.claudePid == nil }
-  }
-
-  /// The session's `started` and `resumed` events after the mark.
-  func launchEvents(_ id: String, after mark: Int64) throws -> [Event] {
-    try events(id, after: mark).filter { ["started", "resumed"].contains($0.kind) }
-  }
-
   func unpausedEvents(_ id: String, after mark: Int64) throws -> [Event] {
     try events(id, after: mark).filter { $0.kind == "unpaused" }
   }
@@ -72,18 +61,6 @@ extension Instance {
   /// The session's `stopped` events with the reason after the mark.
   fileprivate func stopEvents(_ id: String, reason: String, after mark: Int64 = 0) throws -> [Event] {
     try events(id, after: mark).filter { $0.kind == "stopped" && $0.data["reason"]?.string == reason }
-  }
-
-  /// Advances the clock by three ticks of 6 s each. Each tick passes the 5 s limit between stops of a paused claude.
-  func tickThrice() throws {
-    for _ in 0..<3 { try advanceClock(6_000) }
-    usleep(500_000)
-  }
-
-  /// Runs `sb pause <id> --json` with the extra arguments and returns what it printed.
-  @discardableResult
-  func pauseJSON(_ id: String, _ more: [String] = [], env: [String: String] = [:]) throws -> JSON {
-    try #require(JSON.parse(try sb(["pause", id, "--json"] + more, env: env)))
   }
 
   /// A session whose first turn ended, with its claude still running and its pid known.
@@ -254,7 +231,7 @@ extension Instance {
   // MARK: Refusals
 
   enum Refusal: String, CaseIterable, Sendable {
-    case itself, claudePausesTheManager, claudePausesAGroupChat, claudeWithNoSessionPausesTheManager
+    case claudePausesTheManager, claudePausesAGroupChat, claudeWithNoSessionPausesTheManager
     case unstartedFollowup
   }
 
@@ -265,10 +242,6 @@ extension Instance {
     var env: [String: String] = [:]
     var says: String?
     switch refusal {
-    case .itself:
-      target = try sbd.liveIdle().id
-      env = sbd.inside(target)
-      says = "sb wait"
     case .claudePausesTheManager:
       target = try sbd.id(of: try #require(JSON.parse(try sbd.sb("manager", "--json"))))
       env = try sbd.inside(sbd.new(name: "w").id)
@@ -367,12 +340,13 @@ extension Instance {
   /// The resume message goes in front of both.
   @Test func aMessageQueuedBeforeThePauseFollowsTheResumeMessageAheadOfTheHeldOnes() throws {
     let sbd = try Instance()
-    let s = try busy(sbd, "t")
+    let s = try sbd.inSlowCall()
     let queued = try #require(JSON.parse(try sbd.sb("send", "--json", s.id, "queued before")))
     #expect(queued["delivery"] == "queued")
     #expect(queued["held"] == nil)
 
     try sbd.pauseJSON(s.id)
+    sbd.finishSlowCall()
     try sbd.waitForPausedExit(s.id)
     try sbd.sb("send", s.id, "held while paused")
     let mark = try sbd.lastEventId(s.id)
@@ -448,7 +422,8 @@ extension Instance {
 
   /// The paste waits at `hold-paste` until after the pause, so it reaches sbd's last check while the session is
   /// paused.
-  @Test func aPasteThatStartsAfterThePauseWaitsForTheResume() throws {
+  @Test(arguments: [false, true])
+  func aPasteThatStartsAfterThePauseWaitsForTheResume(byItself: Bool) throws {
     let sbd = try Instance()
     let s = try sbd.liveIdle()
     // sbd pastes only `pasteSettleSeconds` after SessionStart. A paste that `send` starts reaches the gate at once.
@@ -457,15 +432,17 @@ extension Instance {
     let reply = try #require(JSON.parse(try sbd.sb("send", "--json", s.id, "late note")))
     try #require(reply["delivery"] == "pasted", "\(reply.text)")
 
-    try sbd.pauseJSON(s.id)
-    try sbd.waitFor(s.id, "the stop") { !$0.live && $0.claudePid == nil }
+    try sbd.pauseJSON(s.id, env: byItself ? sbd.inside(s.id) : [:])
+    if !byItself { try sbd.waitFor(s.id, "the stop") { !$0.live && $0.claudePid == nil } }
     try sbd.release("hold-paste")
+    if byItself { try sbd.waitForPausedExit(s.id) }
 
     try sbd.waitFor("the message to wait for the resume") { try sbd.heldCount(s.id) == 1 }
     #expect(try !sbd.events(s.id).contains { $0.kind == "pasting" && $0.data["text"] == "late note" })
     let mark = try sbd.lastEventId(s.id)
     try sbd.sb("resume", s.id)
-    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [defaultResume, "late note"])
+    let resumeText = byItself ? "Switchboard: You paused yourself. Continue where you left off." : defaultResume
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [resumeText, "late note"])
   }
 
   /// tmux reads the dead message as a format, and a format runs the command in `#(…)`.
@@ -653,13 +630,15 @@ extension Instance {
     return try sbd.waitFor(s.id, "\(name)'s slow tool") { $0.state == .working && $0.claudePid != nil }
   }
 
+  /// The pause stops a's claude once its call finishes, and the stop frees the slot.
   @Test func pausingALiveSessionFreesItsSlotForAQueuedStart() throws {
     let sbd = try Instance(config: ["liveCap": 1])
-    let a = try busy(sbd, "a")
+    let a = try sbd.inSlowCall("a")
     let b = try sbd.new(prompt: "hello", name: "b")
     try sbd.waitFor(b.id, "b's queued start") { $0.reason.hasPrefix("queued") }
 
     try sbd.pauseJSON(a.id)
+    sbd.finishSlowCall()
 
     try sbd.waitFor(b.id, "b's start", timeout: 30) { $0.lastReply == "Done: hello" }
     #expect(try !sbd.idsInLiveStatus().contains(a.id))

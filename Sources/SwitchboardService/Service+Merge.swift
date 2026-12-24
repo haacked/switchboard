@@ -20,6 +20,10 @@ extension Service {
     let (id, pr, method): (String, PullRequest?, MergeMethod) = try queue.sync {
       let id = try sessionByPR(args)
       let name = entries[id]!.session.name
+      if args["dismiss"]?.bool == true {
+        try dismissMerge(id, args)
+        return (id, nil, .unknown)
+      }
       let (e, verdict): (Entry, Verdict)
       switch mergeAdmission(id) {
       case .busy(let refusal): throw refusal
@@ -28,10 +32,6 @@ extension Service {
       }
       guard let pr = e.facts.pr else { throw APIError("\(name) isn't ready to merge: \(verdict.reason)") }
       let method = e.facts.mergeMethod
-      if args["dismiss"]?.bool == true {
-        try dismiss(id, verdict, args)
-        return (id, nil, method)
-      }
       guard method != .unknown else {
         throw APIError("can't tell how \(pr.repo) merges, so \(pr.mergeElsewhere)")
       }
@@ -49,6 +49,27 @@ extension Service {
     return try queue.sync { try JSON(encoding: summary(id)) }
   }
 
+  /// Acknowledges the session's Ready to merge item. It takes the item of a paused session that woke too, which can't
+  /// merge. It runs on the state queue.
+  private func dismissMerge(_ id: String, _ args: JSON) throws {
+    if let refusal = mergeBusyRefusal(id) { throw refusal }
+    let e = entries[id]!
+    let verdict = itemVerdict(e, now: nowMs())
+    guard verdict.state == .readyToMerge, e.facts.pr != nil else {
+      throw APIError("\(e.session.name) isn't ready to merge: \(verdict.reason)")
+    }
+    try dismiss(id, verdict, args)
+  }
+
+  /// The refusal for a merge or a dismiss of a session that is gone, being deleted, or already merging, or nil. It
+  /// runs on the state queue.
+  private func mergeBusyRefusal(_ id: String) -> APIError? {
+    guard let e = entries[id] else { return APIError("\(id) was removed") }
+    if let refusal = beingDeletedRefusal(id) { return refusal }
+    return merging.contains(id)
+      ? APIError("\(e.facts.pr.map { "#\($0.number)" } ?? e.session.name) is already merging") : nil
+  }
+
   /// Whether the session may start a merge.
   enum MergeAdmission {
     case busy(APIError)
@@ -59,11 +80,8 @@ extension Service {
   /// Checks in this order: the session is gone, being deleted, or already merging; it is not Ready to merge; it is
   /// ready. The caller inserts a ready session in `merging`. It runs on the state queue.
   func mergeAdmission(_ id: String) -> MergeAdmission {
-    guard let e = entries[id] else { return .busy(APIError("\(id) was removed")) }
-    if let refusal = beingDeletedRefusal(id) { return .busy(refusal) }
-    if merging.contains(id) {
-      return .busy(APIError("\(e.facts.pr.map { "#\($0.number)" } ?? e.session.name) is already merging"))
-    }
+    if let refusal = mergeBusyRefusal(id) { return .busy(refusal) }
+    let e = entries[id]!
     let verdict = evaluate(e.session, e.facts, now: nowMs())
     return verdict.state == .readyToMerge ? .ready(e, verdict) : .notReady(verdict)
   }

@@ -139,24 +139,44 @@ final class BlockingWait {
 /// Queues signals until the caller asks for the next one. A signal then can't end sb after it reads the event that
 /// ends the wait and before it prints that event.
 private struct SignalQueue {
-  private let queue = kqueue()
+  #if os(Linux)
+    private var signals = sigset_t()
 
-  init(_ signals: [Int32]) {
-    for sig in signals {
-      var change = kevent(
-        ident: UInt(sig), filter: Int16(EVFILT_SIGNAL), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil)
-      guard kevent(queue, &change, 1, nil, 0, nil) == 0 else { die("can't watch signals: \(UnixSocket.errnoText())") }
-      // kqueue also reports a signal that the process ignores.
-      signal(sig, SIG_IGN)
+    init(_ signals: [Int32]) {
+      sigemptyset(&self.signals)
+      for sig in signals { sigaddset(&self.signals, sig) }
+      // The kernel queues a blocked signal even when the process ignores it.
+      let status = pthread_sigmask(SIG_BLOCK, &self.signals, nil)
+      guard status == 0 else { die("can't watch signals: \(UnixSocket.errnoText(status))") }
     }
-  }
 
-  /// The exit code for the next signal, or nil when none arrives within the seconds.
-  func exitCode(within seconds: TimeInterval) -> Int32? {
-    var timeout = timespec(tv_sec: Int(seconds), tv_nsec: Int(seconds.truncatingRemainder(dividingBy: 1) * 1e9))
-    var event = kevent()
-    return kevent(queue, nil, 0, &event, 1, &timeout) == 1 ? 128 + Int32(event.ident) : nil
-  }
+    /// The exit code for the next signal, or nil when none arrives within the seconds.
+    func exitCode(within seconds: TimeInterval) -> Int32? {
+      var signals = signals
+      var timeout = timespec(tv_sec: Int(seconds), tv_nsec: Int(seconds.truncatingRemainder(dividingBy: 1) * 1e9))
+      let sig = sigtimedwait(&signals, nil, &timeout)
+      return sig > 0 ? 128 + sig : nil
+    }
+  #else
+    private let queue = kqueue()
+
+    init(_ signals: [Int32]) {
+      for sig in signals {
+        var change = kevent(
+          ident: UInt(sig), filter: Int16(EVFILT_SIGNAL), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil)
+        guard kevent(queue, &change, 1, nil, 0, nil) == 0 else { die("can't watch signals: \(UnixSocket.errnoText())") }
+        // kqueue also reports a signal that the process ignores.
+        signal(sig, SIG_IGN)
+      }
+    }
+
+    /// The exit code for the next signal, or nil when none arrives within the seconds.
+    func exitCode(within seconds: TimeInterval) -> Int32? {
+      var timeout = timespec(tv_sec: Int(seconds), tv_nsec: Int(seconds.truncatingRemainder(dividingBy: 1) * 1e9))
+      var event = kevent()
+      return kevent(queue, nil, 0, &event, 1, &timeout) == 1 ? 128 + Int32(event.ident) : nil
+    }
+  #endif
 }
 
 /// Keeps sb trying while sbd can't be reached, for up to `BlockingWait.unreachableSeconds` after sbd's last

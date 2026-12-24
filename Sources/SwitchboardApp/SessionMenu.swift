@@ -4,7 +4,6 @@ import SwitchboardCore
 /// An action of a session row's context menu. `divider` separates the destructive actions that follow it.
 enum SessionMenuAction: Hashable {
   case highlight
-  case snooze
   case copyLink
   case notes
   case rename
@@ -46,7 +45,6 @@ enum SessionMenu {
     if s.kind.isPermanent { return [.copyLink] }
     var safe: [SessionMenuAction] = []
     if HighlightMenuItem.title(for: s) != nil { safe.append(.highlight) }
-    if s.canSnooze { safe.append(.snooze) }
     safe.append(.copyLink)
     safe.append(.notes)
     if s.kind.isUserConversation { safe.append(.rename) }
@@ -56,7 +54,7 @@ enum SessionMenu {
       safe.append(.pause)
     }
     if s.queued == true { safe.append(.startNow) }
-    if s.live && s.pause == nil { safe.append(.stop) }
+    if s.live { safe.append(.stop) }
     if movesAccount { safe.append(.moveToAccount) }
     if let parentName { safe.append(.unlinkParent("Unlink from \(parentName)")) }
     if s.selfDrivingReport != nil { safe.append(.releaseReport) }
@@ -117,8 +115,6 @@ struct SessionMenuItems<Extra: View>: View {
     switch action {
     case .highlight:
       HighlightMenuItem(session: session)
-    case .snooze:
-      SnoozeMenuItems(session: session)
     case .copyLink:
       CopyLinkMenuItem(session: session)
     case .notes:
@@ -128,13 +124,14 @@ struct SessionMenuItems<Extra: View>: View {
     case .pause:
       PauseMenuItems(id: id)
     case .resume:
-      Button("Resume") { model.resume(id) }.help(PauseBanner.resumeHelp)
+      Button("Resume") { model.resume(id) }.help(PauseBanner.resumeHelp(session))
     case .startNow:
       Button("Start Now") { model.startNow(id) }
         .disabled(model.startingNow.contains(id))
         .help(BoardModel.startNowHelp)
     case .stop:
-      Button(session.stopTitle) { model.stop(id) }.help(BoardModel.stopHelp)
+      Button(session.stopTitle) { model.stop(id) }
+        .help(session.pause == nil ? BoardModel.stopHelp : PauseBanner.stopNowHelp)
     case .moveToAccount:
       Menu("Move to Account") { MoveToAccountMenuItems(session: session) }
     case .unlinkParent(let title):

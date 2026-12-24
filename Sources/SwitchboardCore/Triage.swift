@@ -88,6 +88,17 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
     }
   }
 
+  /// Whether sbd refuses the action while the session is paused. The switch has no default, so a new action must state
+  /// whether it waits for the resume.
+  public var waitsForResume: Bool {
+    switch self {
+    case .merge, .requestReview: true
+    case .send, .reply, .dismiss, .wait, .pause, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+      .addressThreads:
+      false
+    }
+  }
+
   /// The actions that a card from a session or the model may name. sbd adds
   /// the others to the cards that it builds from a held prompt or a PR.
   public static let writable: [TriageAction] = [.send, .reply, .merge, .wait, .pause, .done]
@@ -937,9 +948,14 @@ public enum Triage {
   /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
   /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    mayNeedSummary(facts) && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict)
+      && !verdict.savedAtAsk && !verdict.fromOperator && verdict.pauseDue == nil
+  }
+
+  /// The part of `needsSummary` that reads no verdict. A caller that must evaluate the session first can check it
+  /// before that cost.
+  public static func mayNeedSummary(_ facts: SessionFacts) -> Bool {
     facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
-      && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict) && !verdict.savedAtAsk
-      && !verdict.fromOperator && verdict.pauseDue == nil
   }
 
   /// `brief` is the model's TL;DR of the card's plan, from `SessionFacts.planBrief(for:)`.

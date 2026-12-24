@@ -39,7 +39,7 @@ private func isDeleteSelection(_ a: SessionMenuAction) -> Bool {
 private func isDestructive(_ a: SessionMenuAction) -> Bool {
   switch a {
   case .reclaim, .cleanUp, .delete, .deleteSelection: true
-  case .highlight, .snooze, .copyLink, .notes, .rename, .pause, .resume, .startNow, .stop, .moveToAccount,
+  case .highlight, .copyLink, .notes, .rename, .pause, .resume, .startNow, .stop, .moveToAccount,
     .unlinkParent, .releaseReport, .releaseItem, .restore, .startWithoutRestore, .divider:
     false
   }
@@ -60,8 +60,16 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
     #expect(!SessionMenu.actions(for: stoppedWork(), selectionCount: nil).contains(.stop))
   }
 
-  @Test func offersNoStopForAPausedSession() {
+  /// A pause waits for the current tool call, so Stop is how the user stops claude at once.
+  @Test func offersStopForAPausingSessionWhoseClaudeStillRuns() {
     var s = liveWork()
+    s.pause = paused
+
+    #expect(SessionMenu.actions(for: s, selectionCount: nil).contains(.stop))
+  }
+
+  @Test func offersNoStopForAPausedSessionWhoseClaudeStopped() {
+    var s = stoppedWork()
     s.pause = paused
 
     #expect(!SessionMenu.actions(for: s, selectionCount: nil).contains(.stop))
@@ -119,7 +127,7 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     #expect(
       SessionMenu.actions(for: s, selectionCount: nil, movesAccount: true, parentName: "planner") == [
-        .highlight, .snooze, .copyLink, .notes, .pause, .stop, .moveToAccount, .unlinkParent("Unlink from planner"),
+        .highlight, .copyLink, .notes, .pause, .stop, .moveToAccount, .unlinkParent("Unlink from planner"),
         .divider,
         expectedDelete(s),
       ])
@@ -470,7 +478,7 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     #expect(
       SessionMenu.actions(for: s, selectionCount: nil)
-        == [.snooze, .copyLink, .notes, .pause, .startNow, .stop, .divider, .cleanUp, expectedDelete(s)])
+        == [.copyLink, .notes, .pause, .startNow, .stop, .divider, .cleanUp, expectedDelete(s)])
   }
 
   @Test func separatesStopFromDeleteWithADivider() {
@@ -478,11 +486,11 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     #expect(
       SessionMenu.actions(for: s, selectionCount: nil) == [
-        .highlight, .snooze, .copyLink, .notes, .pause, .stop, .divider, expectedDelete(s),
+        .highlight, .copyLink, .notes, .pause, .stop, .divider, expectedDelete(s),
       ])
   }
 
-  @Test func showsPauseStopAndDeleteTheConversationButNoSnoozeForALiveChat() {
+  @Test func showsPauseStopAndDeleteTheConversationForALiveChat() {
     #expect(
       SessionMenu.actions(for: chatItem("c1", group: "g1"), selectionCount: nil).filter { $0 != .rename } == [
         .copyLink, .notes, .pause, .stop, .divider, .delete("Delete the conversation…"),
@@ -496,16 +504,16 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
       ])
   }
 
-  @Test func separatesCleanUpAndDeleteFromSnoozeAndPauseWithADivider() {
+  @Test func separatesCleanUpAndDeleteFromPauseWithADivider() {
     let s = cleanupSession(CleanupStatus(state: .ready))
 
     #expect(
       SessionMenu.actions(for: s, selectionCount: nil) == [
-        .snooze, .copyLink, .notes, .pause, .divider, .cleanUp, expectedDelete(s),
+        .copyLink, .notes, .pause, .divider, .cleanUp, expectedDelete(s),
       ])
   }
 
-  /// A session marked Done whose worktree the cleanup removed shows no Snooze and no Pause, so only Copy Link
+  /// A session marked Done whose worktree the cleanup removed shows no Pause, so only Copy Link
   /// precedes the divider.
   @Test func keepsTheDividerAfterCopyLinkWhenNoOtherItemPrecedesTheDelete() {
     var s = cleanupSession(CleanupStatus(state: .removed))
@@ -520,7 +528,7 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     #expect(
       SessionMenu.actions(for: s, selectionCount: nil) == [
-        .highlight, .snooze, .copyLink, .notes, .resume, .divider, expectedDelete(s),
+        .highlight, .copyLink, .notes, .resume, .stop, .divider, expectedDelete(s),
       ])
   }
 
@@ -538,13 +546,6 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
   @Test func offersNoHighlightForADoneSessionOrAChat() {
     #expect(!SessionMenu.actions(for: stoppedWork(.done), selectionCount: nil).contains(.highlight))
     #expect(!SessionMenu.actions(for: chatItem("c1", group: "g1"), selectionCount: nil).contains(.highlight))
-  }
-
-  @Test func offersNoSnoozeForASessionMarkedDone() {
-    var s = stoppedWork()
-    s.markedDone = true
-
-    #expect(!SessionMenu.actions(for: s, selectionCount: nil).contains(.snooze))
   }
 
   @Test func offersNoPauseWithoutTerminals() {

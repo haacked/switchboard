@@ -89,7 +89,7 @@ struct CodexTests {
   @Test func keepsTheUsersTrustForOtherProjects() throws {
     let s = try CodexScratch()
     let other = "\(s.base)/other"
-    try CodexScratch.makeRepo(other)
+    try makeCodexRepo(other)
     try s.write(
       #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/bin/echo other"}]}]}}"#,
       to: "\(other)/.codex/hooks.json")
@@ -112,7 +112,9 @@ struct CodexHomeGuardTests {
     #expect(CodexTier.isWithin(folder, folder))
     #expect(CodexTier.isWithin("\(folder)/inside", folder))
     #expect(CodexTier.isWithin("\(s.base)/link", folder))
-    #expect(CodexTier.isWithin("/System/Volumes/Data\(folder)", folder))
+    #if !os(Linux)
+      #expect(CodexTier.isWithin("/System/Volumes/Data\(folder)", folder))
+    #endif
     #expect(!CodexTier.isWithin("\(folder)-sibling", folder))
     #expect(!CodexTier.isWithin(s.base, folder))
     #expect(!CodexTier.isWithin(folder, "\(s.base)/missing"))

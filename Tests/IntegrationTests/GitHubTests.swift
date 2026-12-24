@@ -3,31 +3,8 @@ import SwitchboardCore
 import Testing
 
 extension Instance {
-  /// A private sbd whose poller asks `github`, with the stub gh. Polls run
-  /// only when a test asks, unless `pollSeconds` starts the poller's timer.
-  /// `events` is the Event Streams mode. In the default shadow mode, sbd
-  /// asks `github` for event subscriptions, which it refuses with 403 unless
-  /// the test sets `eventsEnabled`. `extra` adds other config keys.
-  static func withGitHub(
-    _ github: FakeGitHub, pollSeconds: Double = 0, events: String = "shadow", config extra: [String: JSON] = [:],
-    besideApp: Bool = false
-  ) throws -> Instance {
-    let config: [String: JSON] = [
-      "github": [
-        "gh": .string("\(FakeGitHub.fixtures)/gh-stub"), "url": .string(github.url),
-        "pollSeconds": .number(pollSeconds), "events": ["mode": .string(events)],
-      ]
-    ]
-    return try Instance(config: config.merging(extra) { $1 }, besideApp: besideApp)
-  }
-
   /// The sessions' Claude config folder, which sbd inherits.
   var claudeConfig: String { inheritedAccount! }
-
-  @discardableResult
-  func poll(all: Bool = false) throws -> JSON {
-    try client.call("poll", ["all": .bool(all)])
-  }
 
   /// A git repo on `branch` whose origin is the GitHub repo `repo`, and a
   /// session in it that has answered its first prompt. A `folder` lets two

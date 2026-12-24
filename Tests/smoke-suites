@@ -1,7 +1,8 @@
 # The IntegrationTests suites that a local bin/test runs when it cannot tell
-# which integration tests a change affects. CI runs every suite that a change
-# can affect once its PR is ready for review.
-# Keep the list short: each suite here adds to every such local run.
+# which integration tests a change affects. CI runs every suite on each ready
+# PR that can affect them. Keep the list short: each suite here adds to every
+# such local run. MacOnlyTests has none, because CI runs all of it on each
+# ready PR.
 IntegrationTests.StubTests
 IntegrationTests.StartupTests
 IntegrationTests.EntryPointTests

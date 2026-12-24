@@ -14,6 +14,7 @@ sb new ~/dev/myrepo --worktree --name "Rework the cache" --plan-mode   # plans f
 sb ls
 sb ls --brief                # one line per session: id, name, state, reason, PR, open waits, and url
 sb get <session> --brief --json  # the same fields as JSON, in a few hundred bytes
+sb brief <session>           # the model's brief of the session's PR: what it is for, what could break, and how to undo it
 sb send <session> "Yes, push it."
 sb send <session> --image ~/Desktop/shot.png "What is wrong on this page?"
 sb attach <session>          # this terminal shows the Claude pane; --shell for the shell
@@ -50,10 +51,12 @@ sb pause <session> --reason "waiting on the deploy" --remind-after 5d   # moves 
 sb pause <session> --remind-again 1d   # moves a paused session's reminder; --clear-reminder clears it
 sb pause <session> --reason "waiting on Slack" --until <slack thread link> --remind-after 5d   # moves it to Needs you with the link when someone else answers in the thread, or after 5 days; it never resumes on its own
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
-sb resume <session>          # starts it again with the pause's message, then the messages that waited
+sb pause $SB_SESSION_ID --until "#1190"   # inside a session: pauses it when its turn ends; sb resume cancels that until then
+sb resume <session>          # starts it again with the pause's message, then the messages that waited; a claude that never stopped gets the default message only after the pause denied a tool call or after it paused itself
 sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
 sb rm <session> --worktree   # also deletes its worktree, and stops every detached process left in it, whoever started it
+sb rm $SB_SESSION_ID --worktree   # inside a session: checks the worktree now and removes the session when its turn ends; a new prompt, a message, or sb resume cancels that
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest
@@ -113,7 +116,13 @@ A session is an id, a unique id prefix, or a unique name. A session id looks lik
 
 ## Brief output
 
-`sb get --brief` and `sb ls --brief` show only what a caller needs to decide whether to act on a session, for a few hundred bytes per session where the full form takes 2 to 13 KB. The text form is one line per session. With `--json`, each session is an object with `id`, `name`, `url`, `state`, and `reason`, plus `acknowledged` and `snoozedUntil` when set, `pr` with the PR's `number`, `repo`, `state`, `status`, and `checks` when the session has a PR, and `waitLine` when it has open waits. `reason` is the reason on one line, cut at 200 characters. `waitLine` names what each open wait waits on, joined with `; `, and stops at 200 characters with a count of the waits left out. The MCP `list_sessions` and `get_session` tools return this form unless they are called with `full: true`. Plain `sb get` and `sb ls` don't change.
+`sb get --brief` and `sb ls --brief` show only what a caller needs to decide whether to act on a session, for a few hundred bytes per session where the full form takes 2 to 13 KB. The text form is one line per session. With `--json`, each session is an object with `id`, `name`, `url`, `state`, and `reason`, plus `acknowledged` when set, `paused` (always `true`) while the session is paused, `pr` with the PR's `number`, `repo`, `state`, `status`, and `checks` when the session has a PR, and `waitLine` when it has open waits. `reason` is the reason on one line, cut at 200 characters. `waitLine` names what each open wait waits on, joined with `; `, and stops at 200 characters with a count of the waits left out. The MCP `list_sessions` and `get_session` tools return this form unless they are called with `full: true`. Plain `sb get` and `sb ls` don't change.
+
+## PR briefs
+
+`sb brief <session>` prints the PR and the last [brief](sessions.md#the-pr-brief) of it, with a line for each part that the brief has: `goal:`, `touches:`, `could break:` with the source in parentheses, `undo:`, and `not checked:`. The lines "The PR changed since the brief." and "The brief did not read the diff." follow when they apply. For a PR without a brief it prints "no brief yet", or "no brief: only a work session's open GitHub PR gets one" when sbd won't write one. It says so when the session has no PR. From a terminal or a session it only prints, and never starts a new brief. sbd [starts briefs](sessions.md#the-pr-brief) by itself when no turn runs, and when you look at the session in the app. It is not the `--brief` option, which shortens `sb get` and `sb ls`.
+
+`sb get` prints the same lines under the PR. When the brief has no goal, or there is no brief, `sb get` prints a `goal:` line above the PR instead, with the goal that a model wrote from the session's first prompt. `sb brief --json`, `sb get --json`, and `sb ls --json` have the brief as `prBrief`, with `goal`, `touches`, `breaks` (each with `what` and `source`), `undo`, `unchecked`, `diffRead`, and `outOfDate`, and the session's own goal as `goal`.
 
 ## Script schedules
 

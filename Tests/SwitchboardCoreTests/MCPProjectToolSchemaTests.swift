@@ -17,7 +17,7 @@ import Testing
   /// The tools whose schema takes a project.
   static let takesProject = [
     "send_to_project", "remove_project", "move_to_project", "add_project_note", "add_project_artifact",
-    "remove_project_artifact", "pause", "resume",
+    "remove_project_artifact", "pause", "resume", "project_history",
   ]
   static let names = MCPToolServer.allTools.map(\.name)
 

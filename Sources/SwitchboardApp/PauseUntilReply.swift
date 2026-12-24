@@ -32,7 +32,8 @@ extension BoardModel {
   }
 
   /// Pauses the sheet's session until an answer in the linked thread. The sheet closes once sbd accepts, and shows a
-  /// refusal otherwise. Closing the sheet first cancels the request, and its answer then changes no later sheet.
+  /// refusal otherwise. The Inbox then moves its focus from the paused item to the next one. Closing the sheet first
+  /// cancels the request, and its answer then changes no later sheet.
   func submitPauseUntilReply(_ text: String) {
     guard let state = pausingUntilReply, state.phase != .checking, !text.isBlank else { return }
     let link: String
@@ -53,7 +54,9 @@ extension BoardModel {
         if self.pauseUntilReplyCancel === cancel {
           self.pauseUntilReplyCancel = nil
           switch result {
-          case .success: self.pausingUntilReply = nil
+          case .success:
+            self.pausingUntilReply = nil
+            self.stepInboxPast(state.session)
           case .failure(let error):
             self.recordError("pause", error, session: state.session)
             self.pausingUntilReply?.phase = .refused("\(error)")

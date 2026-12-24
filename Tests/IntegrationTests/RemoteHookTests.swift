@@ -28,18 +28,6 @@ private func makeStaleSocket(_ path: String) throws {
   close(try UnixSocket.listen(path: path))
 }
 
-/// Waits for a connection to the listener and returns it.
-private func acceptOne(_ listener: Int32, seconds: Int32 = 5) throws -> Int32 {
-  var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-  guard poll(&waiting, 1, seconds * 1000) == 1 else {
-    throw TestError(description: "no connection reached the listener in \(seconds) s")
-  }
-  let fd = accept(listener, nil, nil)
-  guard fd >= 0 else { throw TestError(description: "accept: \(UnixSocket.errnoText())") }
-  UnixSocket.configure(fd, timeout: 5)
-  return fd
-}
-
 /// What one run of the box's shim did.
 private struct ShimRun {
   var status: Int32

@@ -40,7 +40,7 @@ enum MainView: Hashable, CaseIterable {
     switch self {
     case .inbox: "Inbox"
     case .board: "Board"
-    case .issues: "Issues"
+    case .issues: Issues.sourceTitle
     case .loops: "Loops"
     case .selfDriving: "Self-driving"
     case .source(let id): id
@@ -51,7 +51,7 @@ enum MainView: Hashable, CaseIterable {
     switch self {
     case .inbox: "tray"
     case .board: "square.grid.3x3"
-    case .issues: "smallcircle.filled.circle"
+    case .issues: Issues.sourceSymbol
     case .loops: "clock.arrow.circlepath"
     case .selfDriving: "sparkles"
     case .source: "puzzlepiece.extension"
@@ -103,6 +103,8 @@ final class BoardModel: ObservableObject {
   @Published var showingFilter = false
   /// Decides when a session tile's hover card shows. Tests replace it.
   var hoverCard: HoverCard<String>?
+  /// Decides when the brief of a session's PR shows below the PR link in the session's header.
+  var briefCard: HoverCard<String>?
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
@@ -184,7 +186,7 @@ final class BoardModel: ObservableObject {
   var presentingSheet: Bool {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || explain != nil
-      || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
+      || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
       || pausingUntilReply != nil || loopEditor != nil
       || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
@@ -279,10 +281,8 @@ final class BoardModel: ObservableObject {
   @Published var merging: Set<String> = []
   /// Sessions whose acknowledgment or its undo is on its way to sbd.
   @Published var acknowledging: Set<String> = []
-  /// Sessions whose snooze or unsnooze is on its way to sbd.
-  @Published var snoozing: Set<String> = []
-  /// The session whose snooze end the Pick a Time… sheet asks for.
-  @Published var pickingSnoozeTime: String?
+  /// Sessions whose pause is on its way to sbd.
+  @Published var pausing: Set<String> = []
   /// The session whose pause end the Pick a Time… sheet of the Pause menu asks for.
   @Published var pickingPauseTime: String?
   /// The open Until a Slack Reply… sheet of the Pause menu. Closing it cancels its request.
@@ -349,7 +349,7 @@ final class BoardModel: ObservableObject {
   @Published var shownChatArchives: Set<String> = []
   /// The sidebar sections that the user collapsed. Follow-ups that haven't
   /// started can number in the hundreds, so their section starts collapsed.
-  @Published var collapsed: Set<AttentionState> = [.notStarted]
+  @Published var collapsed: Set<SidebarGroup.Key> = [.state(.notStarted)]
   /// Follow-ups that wait to start, from `followup-ls`. `ls` also lists the
   /// ones whose trigger fired. They change only through actions and
   /// triggers, so the app reads them every 5 s.
@@ -593,6 +593,8 @@ final class BoardModel: ObservableObject {
   var showsMainWindow: () -> Bool = { NSApp?.switchboardWindow != nil }
   /// The last `chat-read` sent, so each refresh doesn't send it again.
   var lastChatRead: (session: String, replies: Int)?
+  /// The session that the user looks at now. Only `BoardModel+Brief` changes it.
+  var look: SessionLook?
   /// Each session as the last refresh listed it.
   private var lastSeen: [String: SessionSummary] = [:]
   /// The session that `create` or `openManager` selected before a refresh
@@ -669,6 +671,7 @@ final class BoardModel: ObservableObject {
       }
     }
     hoverCard?.sessionsChanged(shown: listed)
+    briefCard?.sessionsChanged(shown: listed)
     if NSApp != nil { NSApp.dockTile.badgeLabel = needsUser.isEmpty ? nil : "\(needsUser.count)" }
   }
 
@@ -828,11 +831,32 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// A state's sessions in the sidebar, each one followed by its children.
+  /// A section of sessions in the sidebar, each one followed by its children.
   struct SidebarGroup: Identifiable {
-    var state: AttentionState
+    enum Key: Hashable {
+      case state(AttentionState)
+      /// The paused sessions that show no state of their own, as `SessionSummary.inPausedGroup` says.
+      case paused
+
+      var title: String {
+        switch self {
+        case .state(let state): state.title
+        case .paused: "Paused"
+        }
+      }
+
+      /// The section that lists the work session.
+      init(_ session: SessionSummary) { self = session.inPausedGroup ? .paused : .state(session.state) }
+
+      /// Every section in the sidebar's order: the states, with Paused before Done.
+      static let ordered: [Key] = AttentionState.allCases.flatMap { state -> [Key] in
+        state == .done ? [.paused, .state(state)] : [.state(state)]
+      }
+    }
+
+    var key: Key
     var rows: [SessionTree.Row]
-    var id: AttentionState { state }
+    var id: Key { key }
   }
 
   /// The board without the Manager and the group chats, which belong to no
@@ -873,17 +897,17 @@ final class BoardModel: ObservableObject {
   /// How the Inbox, the menu bar, and a notification name the session.
   func inboxName(_ s: SessionSummary) -> String { Triage.inboxName(s, groupName: groupName(of: s)) }
 
-  /// The sidebar's groups, in state order, without empty ones. The Manager has
+  /// The sidebar's groups, in the order of `SidebarGroup.Key.ordered`, without empty ones. The Manager has
   /// its own row above the groups, so a session it started is top level, like
   /// one with no parent. A session whose parent is another session nests under
   /// that parent while both are in the same group. It lists only the work sessions that `sidebarQuery` matches.
   var sidebarGroups: [SidebarGroup] { Self.sidebarGroups(sidebarSessions) }
 
-  /// `listed` grouped by state, as the sidebar groups its rows.
+  /// `listed` grouped as the sidebar groups its rows.
   static func sidebarGroups(_ listed: [SessionSummary]) -> [SidebarGroup] {
-    AttentionState.allCases.compactMap { state in
-      let group = listed.filter { $0.state == state }
-      return group.isEmpty ? nil : SidebarGroup(state: state, rows: SessionTree.rows(group))
+    let groups = Dictionary(grouping: listed, by: SidebarGroup.Key.init)
+    return SidebarGroup.Key.ordered.compactMap { key in
+      groups[key].map { SidebarGroup(key: key, rows: SessionTree.rows($0)) }
     }
   }
 
@@ -963,6 +987,7 @@ final class BoardModel: ObservableObject {
   func start() {
     guard timer == nil else { return }
     hoverCard?.closeOnEvents()
+    briefCard?.closeOnEvents()
     referenceCard?.closeOnEvents()
     if Bundle.main.bundleIdentifier != nil {
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -1195,11 +1220,12 @@ final class BoardModel: ObservableObject {
 
   /// Runs a request off the main thread, then refreshes. `finally` runs
   /// whether the request succeeds or fails. `failed` takes sbd's refusal in
-  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts.
+  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts. A request that
+  /// changes nothing the app lists passes false for `refreshes`.
   func perform(
     _ op: String, _ args: [String: JSON], on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil,
     failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil, advance: InboxAdvance? = nil,
-    place: ActionPlace? = nil
+    place: ActionPlace? = nil, refreshes: Bool = true
   ) {
     let send = send
     let args = addingPlace(op, args, place)
@@ -1217,7 +1243,7 @@ final class BoardModel: ObservableObject {
           if let failed { failed(error) } else { self.actionError = "\(op): \(error)" }
         }
         finally?()
-        self.refresh(followups: true)
+        if refreshes { self.refresh(followups: true) }
       }
     }
   }
@@ -1373,10 +1399,13 @@ final class BoardModel: ObservableObject {
     perform("shell", ["session": .string(id), "open": .bool(open)])
   }
   func stop(_ id: String) { perform("stop", ["session": .string(id)]) }
-  /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't.
+  /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't. The end of
+  /// a pause can put the session's item back in the Inbox at once, so sbd's reply counts as seen.
   func resume(_ id: String) {
     let due = sessions.first { $0.id == id }?.pauseDue != nil
-    perform("resume", ["session": .string(id)], advance: inboxAdvance(for: id, finishes: due))
+    perform(
+      "resume", ["session": .string(id)], then: { self.storeLastSeen(id, reply: $0) },
+      advance: inboxAdvance(for: id, finishes: due))
   }
   /// Starts claude in a stopped session after a key or a click in its terminal. It sends `open`, not `resume`.
   /// sbd launches on `open` only while claude is stopped, so the keys that arrive before the summary shows

@@ -223,7 +223,8 @@ enum KeptFolder: String, CaseIterable, Sendable, CustomTestStringConvertible {
       s, strays, arguments: [tmux, "\(sbd.home.path)/own-tmux.sock"], until: { _ in true },
       "\"$3\" -f /dev/null -S \"$4\" new-session -d -c / 'exec /bin/sleep 100' && \"$3\" -S \"$4\" display-message -p '#{pid}' > \"$1\""
     )
-    let folder = try runCommand("/usr/sbin/lsof", ["-a", "-p", String(server), "-d", "cwd", "-Fn"]).stdout
+    let lsof = try #require(["/usr/sbin/lsof", "/usr/bin/lsof"].first(where: FileManager.default.isExecutableFile))
+    let folder = try runCommand(lsof, ["-a", "-p", String(server), "-d", "cwd", "-Fn"]).stdout
     try #require(folder.contains(try #require(realPath(s.cwd))), Comment(rawValue: folder))
     try FileManager.default.removeItem(atPath: s.cwd)
 

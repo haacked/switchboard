@@ -14,6 +14,8 @@ public struct SessionRemoval: Equatable, Sendable {
   public var group: SessionGroup?
   /// The link of the session's work item to save in the same transaction, marked as ending.
   public var link: ItemLink?
+  /// The closing record to save in the same transaction, or nil for a session that is not a work session.
+  public var record: SessionRecord?
   /// What the session's token totals and interventions keep about it.
   public var tokens: TokenSession?
   /// Whether sbd reads the session's transcripts, so the delete records those that its events name.
@@ -21,7 +23,7 @@ public struct SessionRemoval: Equatable, Sendable {
 
   public init(
     id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil,
-    link: ItemLink? = nil, tokens: TokenSession? = nil, readsTranscripts: Bool = true
+    link: ItemLink? = nil, record: SessionRecord? = nil, tokens: TokenSession? = nil, readsTranscripts: Bool = true
   ) {
     self.id = id
     self.name = name
@@ -29,6 +31,7 @@ public struct SessionRemoval: Equatable, Sendable {
     self.host = host
     self.group = group
     self.link = link
+    self.record = record
     self.tokens = tokens
     self.readsTranscripts = readsTranscripts
   }
@@ -93,6 +96,8 @@ public final class Store {
     // The links of Self-driving, under the names that an older sbd reads. `item_links` holds every other source's.
     "CREATE TABLE IF NOT EXISTS selfdriving_claims (report TEXT PRIMARY KEY, json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS item_links (source TEXT NOT NULL, item TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (source, item))",
+    // A row with a null json is a record that the user deleted. Its project_name is null too.
+    "CREATE TABLE IF NOT EXISTS session_records (id TEXT PRIMARY KEY, project TEXT, project_name TEXT, removed INTEGER NOT NULL, json TEXT)",
     // `delete(session:)` leaves a session's start, so the You panel's counts outlive the session.
     "CREATE TABLE IF NOT EXISTS session_starts (id TEXT PRIMARY KEY, t INTEGER NOT NULL, kind TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS session_starts_t ON session_starts (t)",
@@ -159,8 +164,9 @@ public final class Store {
   /// `removed_sessions`, in one transaction. A failure leaves all of it as it
   /// was. For a session on `host`, the same transaction records it in
   /// `removed_host_sessions`. The same transaction saves `group` when the
-  /// removal has one. It refuses, and changes nothing, when the stored session
-  /// has an open to-do that `removal.todos` does not resolve.
+  /// removal has one, and saves `record` when it has one. It refuses, and
+  /// changes nothing, when the stored session has an open to-do that
+  /// `removal.todos` does not resolve.
   public func delete(session removal: SessionRemoval) throws {
     try transaction { try deleteRows(removal) }
   }
@@ -179,6 +185,7 @@ public final class Store {
     try refuseUnresolvedTodos(removal)
     if let group = removal.group { try save(group: group) }
     if let link = removal.link { try save(link: link) }
+    if let record = removal.record { try save(record: record) }
     for todo in removal.todos { try insert(todo) }
     if let tokens = removal.tokens {
       // The event log names the transcripts, so this runs before the delete of the events.
@@ -218,6 +225,82 @@ public final class Store {
     }
   }
 
+  /// Saves the record under its session's id. It replaces the row that the id has.
+  private func save(record: SessionRecord) throws { try insert(record, "INSERT OR REPLACE") }
+
+  private func insert(_ record: SessionRecord, _ verb: String) throws {
+    let row = try SessionRecordRow(record)
+    try run(
+      "\(verb) INTO session_records (id, project, project_name, removed, json) VALUES (?, ?, ?, ?, ?)",
+      [row.id, row.project as Any, row.projectName as Any, row.removed, row.json])
+  }
+
+  /// The rows of the closing records of `project`, or of no project for nil, newest first. It leaves out the records
+  /// that the user deleted.
+  public func recordRows(project: String?) throws -> [SessionRecordRow] {
+    try recordRows("project IS ? ORDER BY removed DESC, rowid DESC", project as Any)
+  }
+
+  /// The row of the session's closing record, or nil without one and for one that the user deleted.
+  public func recordRow(session id: String) throws -> SessionRecordRow? {
+    try recordRows("id = ?", id).first
+  }
+
+  private func recordRows(_ condition: String, _ value: Any) throws -> [SessionRecordRow] {
+    try query(
+      "SELECT id, project, project_name, removed, json FROM session_records WHERE json IS NOT NULL AND \(condition)",
+      [value]
+    ) {
+      SessionRecordRow(
+        id: $0.text(0), project: $0.optionalText(1), projectName: $0.optionalText(2), removed: $0.int(3),
+        json: $0.text(4))
+    }
+  }
+
+  /// Deletes the text of the session's closing record and keeps its row, so `add(backfilled:)` never restores it and
+  /// `recordedProjects` still counts its project. It returns false when the session has no record to delete.
+  public func forgetRecord(session id: String) throws -> Bool {
+    try run(
+      "UPDATE session_records SET json = NULL, project_name = NULL WHERE id = ? AND json IS NOT NULL", [id])
+    return sqlite3_changes(db) > 0
+  }
+
+  /// Adds each record whose session has no row, in one transaction, and returns how many it added.
+  public func add(backfilled records: [SessionRecord]) throws -> Int {
+    try transaction {
+      try records.reduce(0) { added, record in
+        try insert(record, "INSERT OR IGNORE")
+        return added + Int(sqlite3_changes(db))
+      }
+    }
+  }
+
+  /// The sessions that have a row in `session_records`, the ones whose record the user deleted included.
+  public func recordedSessions() throws -> Set<String> {
+    Set(try query("SELECT id FROM session_records", []) { $0.text(0) })
+  }
+
+  /// The id of each project that has a closing record, with each name that its records carry.
+  public func recordedProjectNames() throws -> [(id: String, name: String)] {
+    try query(
+      "SELECT DISTINCT project, project_name FROM session_records WHERE project IS NOT NULL AND project_name IS NOT NULL ORDER BY project",
+      []
+    ) { ($0.text(0), $0.text(1)) }
+  }
+
+  /// The ids of the projects that have a closing record, and of the ones whose records the user deleted.
+  public func recordedProjects() throws -> Set<String> {
+    Set(
+      try query("SELECT DISTINCT project FROM session_records WHERE project IS NOT NULL", []) { $0.text(0) })
+  }
+
+  /// Moves the closing records of the project `old` to `group`. A record that the user deleted gets no name.
+  public func moveRecords(from old: String, to group: SessionGroup) throws {
+    try run(
+      "UPDATE session_records SET project = ?, project_name = CASE WHEN json IS NULL THEN NULL ELSE ? END WHERE project = ?",
+      [group.id, group.name, old])
+  }
+
   /// Saves the session and records the resolved to-do, in one transaction.
   public func save(_ session: Session, resolving todo: ResolvedTodo) throws {
     try transaction {
@@ -237,9 +320,18 @@ public final class Store {
 
   /// The resolved to-dos, newest first.
   public func resolvedTodos(limit: Int) throws -> [ResolvedTodo] {
+    try resolvedTodos("ORDER BY id DESC LIMIT ?", limit)
+  }
+
+  /// The resolved to-dos of the session, newest first.
+  public func resolvedTodos(session id: String) throws -> [ResolvedTodo] {
+    try resolvedTodos("WHERE session = ? ORDER BY id DESC", id)
+  }
+
+  private func resolvedTodos(_ rows: String, _ value: Any) throws -> [ResolvedTodo] {
     try query(
-      "SELECT id, session, name, repo, branch, pr, note, text, by, added, resolved, how FROM resolved_todos ORDER BY id DESC LIMIT ?",
-      [limit]
+      "SELECT id, session, name, repo, branch, pr, note, text, by, added, resolved, how FROM resolved_todos \(rows)",
+      [value]
     ) { row in
       ResolvedTodo(
         id: row.int(0), session: row.text(1), name: row.text(2), repo: row.optionalText(3),

@@ -25,12 +25,6 @@ extension Instance {
     try waitFor(what, timeout: timeout, fetch: { try mcpServers().first { $0.name == name } }, until: match)
   }
 
-  /// Runs tmux on this instance's tmux server.
-  @discardableResult
-  func tmux(_ args: String...) throws -> CommandResult {
-    try runCommand(try #require(findExecutable("tmux")), ["-S", home.tmuxSocket] + args)
-  }
-
   /// Stops the session's claude and waits for tmux to show its pane dead,
   /// which comes a moment after the session stops being live.
   func stopClaude(_ id: String) throws {
@@ -259,7 +253,8 @@ extension Instance {
     }
     #expect(second.restarts == 1)
     #expect(second.url == first.url)
-    #expect(second.lastExit == "signal kill")
+    // tmux on Linux gives a signal's number.
+    #expect(["signal kill", "signal 9"].contains(second.lastExit))
     let s = try sbd.new(prompt: "mcp grafana")
     try sbd.waitFor(s.id, "the call to the restarted server") { $0.lastReply == "MCP grafana: grafana \(second.pid!)" }
   }

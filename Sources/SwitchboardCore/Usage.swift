@@ -100,7 +100,7 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   public var limits: [UsageLimit]
   /// The account's usage credits, or nil when they are off or the reading predates them.
   public var credits: UsageCredits?
-  /// When sbd last read the limits, or for a `rollout` reading when Codex reported them, in ms since the epoch.
+  /// When sbd read the limits, or for a `rollout` reading when Codex reported them, in ms since the epoch.
   public var checked: Int64?
   /// Why the last read failed. `limits` then holds the reading before it.
   public var error: String?
@@ -110,20 +110,19 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   /// The agent that the account's sessions run. An sbd that reads only Claude accounts leaves it out.
   public var agent: Agent
 
-  /// "rollout" for a Codex reading, whose limits come from the newest Codex
-  /// rollout. `checked` is then the time Codex reported them. nil for a
-  /// Claude reading, whose limits come from the usage endpoint at `checked`.
-  /// `--json` writes it. A decode ignores it.
-  private var source: String? {
-    switch agent {
-    case .claude: nil
-    case .codex: "rollout"
-    }
+  /// `rollout` for a Codex reading whose limits come from the newest Codex rollout. `checked` is then the time
+  /// Codex reported them. nil for a reading that sbd fetched at `checked`: a Claude reading from the usage endpoint,
+  /// or a Codex reading from `codex app-server`.
+  public var source: Source?
+
+  /// Where a reading's limits come from, when they did not come from a read at `checked`.
+  public enum Source: String, Codable, Sendable {
+    case rollout
   }
 
   public init(
     name: String, folder: String, email: String? = nil, limits: [UsageLimit] = [], credits: UsageCredits? = nil,
-    checked: Int64? = nil, error: String? = nil, signedOut: Bool? = nil, agent: Agent = .claude
+    checked: Int64? = nil, error: String? = nil, signedOut: Bool? = nil, agent: Agent = .claude, source: Source? = nil
   ) {
     self.name = name
     self.folder = folder
@@ -134,6 +133,7 @@ public struct AccountUsage: Codable, Equatable, Sendable {
     self.error = error
     self.signedOut = signedOut
     self.agent = agent
+    self.source = source
   }
 
   enum CodingKeys: String, CodingKey {
@@ -151,20 +151,8 @@ public struct AccountUsage: Codable, Equatable, Sendable {
     error = try c.decodeIfPresent(String.self, forKey: .error)
     signedOut = try c.decodeIfPresent(Bool.self, forKey: .signedOut)
     agent = try c.decodeIfPresent(Agent.self, forKey: .agent) ?? .claude
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var c = encoder.container(keyedBy: CodingKeys.self)
-    try c.encode(name, forKey: .name)
-    try c.encode(folder, forKey: .folder)
-    try c.encodeIfPresent(email, forKey: .email)
-    try c.encode(limits, forKey: .limits)
-    try c.encodeIfPresent(credits, forKey: .credits)
-    try c.encodeIfPresent(checked, forKey: .checked)
-    try c.encodeIfPresent(error, forKey: .error)
-    try c.encodeIfPresent(signedOut, forKey: .signedOut)
-    try c.encode(agent, forKey: .agent)
-    try c.encodeIfPresent(source, forKey: .source)
+    // A source that a newer sbd writes decodes as nil, so one row can't fail the whole usage list.
+    source = try? c.decodeIfPresent(Source.self, forKey: .source)
   }
 
   /// The percent of the `session` limit, or nil when the reading has none.
@@ -176,11 +164,16 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   /// Whether the last read failed and no earlier reading has limits to show.
   public var failedWithoutLimits: Bool { limits.isEmpty && error != nil }
 
-  /// When Codex reported the limits of a `rollout` reading, such as "reported 3h ago", or nil for a reading
-  /// that sbd fetched. A rollout reading is as old as the account's last Codex turn.
+  /// The age at which a live Codex reading shows when sbd read it: two polls at the default interval.
+  private static let liveAgeShownMs: Int64 = 10 * 60_000
+
+  /// How old a Codex reading's limits are, or nil for a Claude reading and for a live Codex reading that sbd read
+  /// recently. It is "reported 3h ago" for a `rollout` reading, which is as old as the account's last Codex turn.
+  /// It is "read 3h ago" for an older live reading. sbd keeps one after live reads fail, and records no error.
   public func reported(now: Int64 = nowMs()) -> String? {
     guard agent == .codex, let checked, !limits.isEmpty else { return nil }
-    return "reported \(ago(checked, now: now)) ago"
+    if source == .rollout { return "reported \(ago(checked, now: now)) ago" }
+    return now - checked > Self.liveAgeShownMs ? "read \(ago(checked, now: now)) ago" : nil
   }
 
   /// What a reader shows in place of limits when a read that did not fail found none, or nil.

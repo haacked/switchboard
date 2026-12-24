@@ -111,6 +111,8 @@ extension GitHubPoller {
   ///   queues. Two reads that both show a failure agree. One read is enough
   ///   when `Settled.mayResolveOnOneRead` holds and an Actions read of the
   ///   head commit shows a finished run (`ActionsRead.showsFinishedRun`).
+  /// - a failed rollup, for a `ci` wait, while the approval check may be its
+  ///   only failure (`mayFailOnlyOnApproval`).
   /// - a GitHub merge queue removal that only one read showed, since a read
   ///   while GitHub merges the PR can show it outside the queue before it
   ///   shows it merged.
@@ -120,6 +122,7 @@ extension GitHubPoller {
     let settled = interest.waits.compactMap { session, wait -> Settled? in
       guard let id = prId(of: wait, session: session), let read = prs[id], read.polled >= wait.created,
         !((wait.kind == .review || wait.kind == .botReview) && gitlabNotesUnread.contains(id)),
+        !(wait.kind == .ci && mayFailOnlyOnApproval(read)),
         case let comments = keptComments(read.comments), let pr = shown(id, last: nil),
         let settlement =
           (wait.kind == .deploy

@@ -200,19 +200,25 @@ extension Service {
     _ name: String, description: String? = nil, by: Author? = nil, approved: Bool? = nil, notes: [Note] = []
   ) throws -> SessionGroup {
     if groups.values.contains(where: { $0.name == name }) { throw APIError("a project named \(name) exists") }
-    // A removed group's chat keeps the group's id, so a new group never takes that id.
-    let taken = Set(groups.keys).union(entries.values.compactMap(\.session.chat))
+    var generator = SystemRandomNumberGenerator()
     let group = SessionGroup(
-      id: shortId("g", taken: taken), name: name, description: description, descriptionBy: by,
+      id: try newGroupID(using: &generator), name: name, description: description, descriptionBy: by,
       descriptionApproved: approved, notes: notes, created: nowMs())
     try saveGroup(group)
     return group
   }
 
+  /// A group id that no live group has. A removed group's chat and closing records keep the group's id, so a new
+  /// group never takes that id. It throws when the store can't read the records.
+  func newGroupID(using generator: inout some RandomNumberGenerator) throws -> String {
+    let taken = Set(groups.keys).union(entries.values.compactMap(\.session.chat)).union(try store.recordedProjects())
+    return shortId("g", taken: taken, using: &generator)
+  }
+
   /// A change to the description that `GroupContext.userDescription` returns also rewrites the group chat's guide
   /// and tells the chat. A change to a description that it doesn't trust tells the chat nothing. A change of author
   /// alone can change what it returns. A failure there is logged, because the group is already saved and a merge
-  /// still has to move its plans and delete the absorbed group.
+  /// still has to move its plans and closing records and delete the absorbed group.
   private func saveGroup(_ group: SessionGroup) throws {
     let described =
       groups[group.id].map { GroupContext.userDescription($0) != GroupContext.userDescription(group) } ?? false
@@ -430,6 +436,7 @@ extension Service {
       let chats = entries.values.filter { $0.session.chat == merged }.sorted { $0.session.id < $1.session.id }
       try saveGroup(keepingArtifacts(of: chats, in: groups[id]!.absorbing(groups[merged]!, now: nowMs())))
       try movePlans(from: merged, to: id)
+      try store.moveRecords(from: merged, to: groups[id]!)
       try deleteGroup(merged)
     }
     return id

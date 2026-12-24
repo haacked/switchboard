@@ -19,6 +19,16 @@ private let twoTodos = [todoFixture("n3", "tell Alex in #flags"), todoFixture("n
     #expect(DeleteConfirmation(s).message == TodoDeletion(s).message(before: BoardModel.deletePlan(s).message))
   }
 
+  @Test func theMessageOfAPausedSessionSaysThatItsHeldMessagesAreLost() {
+    var s = notedSession([], state: .waiting)
+    s.pause = Pause(by: .you, since: 0)
+    s.heldMessages = 2
+
+    #expect(
+      DeleteConfirmation(s).message
+        == "Paused, and 2 messages that wait for the resume are lost.\n\n\(BoardModel.deletePlan(s).message)")
+  }
+
   @Test func confirmingADoneSessionQueuesItWithTheDoneScope() async {
     let sent = await firstRequest { DeleteConfirmation(notedSession([], state: .done)).confirm($0) }
 

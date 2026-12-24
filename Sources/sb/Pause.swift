@@ -24,7 +24,11 @@ func targetCommand(_ op: String, _ a: Args, flags: [String: String]) {
   // A resume can check out a whole repo when the session's worktree is gone.
   let timeout = op == "resume" ? 300 : SlackPoll.setTimeout(op: op, args: args)
   guard let result = resultUnlessJSON(a, op, args, timeout: timeout) else { return }
-  guard result["sessions"] != nil else { return printSession(summary(result)) }
+  guard result["sessions"] != nil else {
+    printSession(summary(result))
+    if let note = result["note"]?.string { print(note.printable) }
+    return
+  }
   for row in decode(result, as: PauseReport.self).sessions {
     let what = row.result.rawValue.replacingOccurrences(of: "_", with: " ")
     print("\(what)  \(row.session)  \(row.name)\(row.error.map { ": \($0)" } ?? "")".printable)
@@ -61,12 +65,22 @@ private func refuseOtherPauseFlags(_ a: Args, mode: String, changes part: String
   }
 }
 
-/// The `paused:` line of `sb get`, such as `paused:  by Manager 5m ago: free CPU; 2 messages held`.
+/// The `paused:` line of `sb get`, such as `paused:  by Manager 5m ago: free CPU; 2 messages held`. While claude
+/// still runs, the line says when it stops, such as `; stops after the current tool call`. Once the session woke, the
+/// line ends with why, such as `; woke: CI failed`.
 func printPause(_ s: SessionSummary) {
   guard let pause = s.pause else { return }
   let count = s.heldMessages ?? 0
+  let stops = s.pauseStopNote.map { "; \($0)" } ?? ""
   let held = count == 0 ? "" : "; \(count) message\(count == 1 ? "" : "s") held"
-  print("  paused:  by \(pause.byText) \(ago(pause.since)) ago\(pause.detail)\(held)".printable)
+  let woke = s.pauseWake.map { "; woke: \($0)" } ?? ""
+  print("  paused:  by \(pause.byText) \(ago(pause.since)) ago\(pause.detail)\(stops)\(held)\(woke)".printable)
+}
+
+/// The `at turn end:` line of `sb get`, which says what the session asked sbd to do once its turn ends.
+func printAtTurnEnd(_ s: SessionSummary) {
+  guard let action = s.atTurnEnd?.value, !action.isEmpty else { return }
+  print("  at turn end:  \(action.line)".printable)
 }
 
 /// The `queued:` line of `sb get` for a session that is not paused and has messages in sbd's queue. A paused
@@ -75,8 +89,14 @@ func printQueue(_ s: SessionSummary) {
   guard s.pause == nil, let count = s.heldMessages, count > 0 else { return }
   let waits = count == 1 ? "1 message waits" : "\(count) messages wait"
   let wait =
-    s.live
-    ? "for the turn to end"
-    : s.claudePid != nil ? "for claude to start" : "for claude's next start. sb open \(s.id) starts it"
+    if s.pendingPause != nil {
+      "for the resume, because the session pauses when its turn ends"
+    } else if s.live {
+      "for the turn to end"
+    } else if s.claudePid != nil {
+      "for claude to start"
+    } else {
+      "for claude's next start. sb open \(s.id) starts it"
+    }
   print("  queued:  \(waits) \(wait)")
 }

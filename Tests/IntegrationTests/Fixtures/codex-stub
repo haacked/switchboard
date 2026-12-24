@@ -9,6 +9,28 @@
 #                        When $CODEX_HOME/stub-slow exists, it sleeps 30 s
 #                        first, as a codex that never answers.
 #   codex --version      prints "codex-cli 0.161.0".
+#   codex app-server     reads line-delimited JSON-RPC on stdin until stdin
+#                        closes, as the real app-server does, and then exits 0.
+#                        It skips a message without an id, such as the
+#                        `initialized` notification. It answers `initialize`
+#                        with a result object. It answers
+#                        `account/rateLimits/read` only while stdin is still
+#                        open, and exits 0 without an answer once the client
+#                        closed it, as the real app-server does. It answers
+#                        with the contents of
+#                        $CODEX_HOME/stub-rate-limits.json as the result when
+#                        that file exists, else with an error. Before an
+#                        `initialize` it answers that method with the error
+#                        "Not initialized", as codex 0.172 does. It answers
+#                        any other method with an error. When
+#                        $CODEX_HOME/stub-slow-app-server exists, it ignores
+#                        SIGTERM, writes its pid to stub-app-server.pid, and
+#                        on `account/rateLimits/read` sleeps 60 s without
+#                        answering or reading stdin, so only SIGKILL ends it
+#                        sooner. It also starts `sleep 40` in a process group
+#                        of its own, which keeps stdout and stderr open after
+#                        the stub and its group end, and writes that
+#                        pid to stub-app-server-child.pid.
 #   Any other subcommand, such as the interactive `codex login`, prints a
 #   message and exits 2.
 #
@@ -133,7 +155,51 @@ case "$*" in
   ;;
 esac
 case "${1-}" in
-login | logout | exec | e | app-server | mcp | mcp-server | apply | a | sandbox | debug | completion | cloud | \
+app-server)
+  limits="$CODEX_HOME/stub-rate-limits.json"
+  slow="$CODEX_HOME/stub-slow-app-server"
+  if [ -e "$slow" ]; then
+    trap '' TERM
+    echo $$ >"$CODEX_HOME/stub-app-server.pid"
+    # Job control gives the child a process group of its own, so a signal to the stub's group misses it.
+    set -m
+    sleep 40 &
+    set +m
+    echo $! >"$CODEX_HOME/stub-app-server-child.pid"
+  fi
+  initialized=
+  while IFS= read -r line || [ -n "$line" ]; do
+    jq -e 'type == "object" and has("id")' <<<"$line" >/dev/null 2>&1 || continue
+    id=$(jq -c '.id' <<<"$line")
+    method=$(jq -r '.method // ""' <<<"$line")
+    case "$method" in
+    initialize)
+      initialized=1
+      jq -cn --argjson id "$id" '{id: $id, result: {userAgent: "codex-stub"}}'
+      ;;
+    account/rateLimits/read)
+      # A read of no bytes means that the client closed stdin. No client sends another request before the answer.
+      if perl -e 'vec($r = "", 0, 1) = 1; exit(select($r, undef, undef, 0) && !sysread(STDIN, $b, 1) ? 0 : 1)'; then
+        exit 0
+      fi
+      if [ -z "$initialized" ]; then
+        jq -cn --argjson id "$id" '{id: $id, error: {code: -32600, message: "Not initialized"}}'
+      elif [ -e "$slow" ]; then
+        exec sleep 60
+      elif [ -e "$limits" ]; then
+        jq -cn --argjson id "$id" --slurpfile r "$limits" '{id: $id, result: $r[0]}'
+      else
+        jq -cn --argjson id "$id" '{id: $id, error: {code: -32603, message: "codex-stub: no stub-rate-limits.json"}}'
+      fi
+      ;;
+    *)
+      jq -cn --argjson id "$id" --arg m "$method" '{id: $id, error: {code: -32601, message: ("codex-stub: unknown method " + $m)}}'
+      ;;
+    esac
+  done
+  exit 0
+  ;;
+login | logout | exec | e | mcp | mcp-server | apply | a | sandbox | debug | completion | cloud | \
   features | agents | queue | fork | help)
   echo "codex-stub: unsupported: $*" >&2
   exit 2
@@ -367,13 +433,15 @@ start_thread() {
 
 # model_shell <command>: runs the command as the model's shell does, and prints its output.
 model_shell() {
-  local profile='(version 1)(allow default)' real
+  local profile='(version 1)(allow default)' real run=(sh -c "$1")
   if ! socket_allowed && [ -n "${SB_HOME-}" ]; then
     real=$(cd "$SB_HOME" && pwd -P)
     profile+="(deny network-outbound (remote unix-socket (path-literal \"$SB_HOME/sbd.sock\")) (remote unix-socket (path-literal \"$real/sbd.sock\")))"
   fi
+  # Linux has no sandbox-exec, so the command there reaches sbd's socket whatever the flags say.
+  if [ "$(uname)" != Linux ]; then run=(sandbox-exec -p "$profile" "${run[@]}"); fi
   CODEX_THREAD_ID=$thread CODEX_SESSION_ID=$thread CODEX_SANDBOX=seatbelt CODEX_CI=1 \
-    sandbox-exec -p "$profile" sh -c "$1" 2>&1
+    "${run[@]}" 2>&1
 }
 
 # tool <command>: a shell command that needs no approval. It sets tool_out.

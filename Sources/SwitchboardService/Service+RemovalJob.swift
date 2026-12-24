@@ -8,7 +8,12 @@ extension Service {
   /// The refusal for a request that would start or reach a session that the
   /// removal job holds, or nil. It runs on the state queue.
   func removalRefusal(_ id: String) -> APIError? {
-    entries[id]?.session.removal?.holdsSession == true ? APIError("\(id) is being deleted") : nil
+    guard let e = entries[id], e.session.removal?.holdsSession == true else { return nil }
+    // The job reads the reason before it stops the session and before it moves or deletes the folder.
+    if selfRemoval(id) != nil, e.selfRemovalDropped != nil {
+      return APIError("\(id) was being deleted, and sbd cancelled that. Try again in a moment")
+    }
+    return APIError("\(id) is being deleted")
   }
 
   /// The refusal for a request that would change a session whose files `rm` or `cleanup` is removing, or nil.
@@ -78,22 +83,27 @@ extension Service {
   /// removal, and the session goes back to the state its events give it. A
   /// folder that can't move back keeps the removal, and so does one whose
   /// worktree record git already dropped.
+  /// Both drop a removal that the session asked for and that hasn't stopped the session, before any refusal.
   /// Both refuse a session with no failed removal. `removal-notices` lists the notices,
   /// oldest first. `removal-notice-dismiss` deletes the notice `id`.
   func removalRequest(_ op: String, _ args: JSON) throws -> JSON {
     switch op {
     case "rm-retry":
+      dropSelfRemoval(try lookup(args), because: "the user retried the delete")
       let id = try failedRemoval(args)
       if let refusal = removingRefusal(id) ?? busyRefusal(id) { throw refusal }
       try update(id) {
         $0.removal?.state = .queued
         $0.removal?.notBefore = nowMs()
         $0.removal?.error = nil
+        // The user asks for this delete, so a prompt since the session's own request doesn't drop it.
+        $0.removal?.prompts = nil
       }
       removalOrder.append(id)
       runRemovals()
       return try JSON(encoding: summary(id))
     case "rm-keep":
+      dropSelfRemoval(try lookup(args), because: "the user kept the session")
       let id = try failedRemoval(args)
       try restoreFromTrash(id)
       try clearRemoval(id)
@@ -112,7 +122,7 @@ extension Service {
   }
 
   /// Clears the session's removal, so its state comes from its events again. It runs on the state queue.
-  private func clearRemoval(_ id: String) throws {
+  func clearRemoval(_ id: String) throws {
     try update(id) { $0.removal = nil }
   }
 
@@ -288,7 +298,8 @@ extension Service {
   /// that stayed becomes a removal notice, stored as the session is forgotten.
   /// A turn that runs when the job would stop a removal that the
   /// `removeDoneAfterDays` sweep queued drops the removal instead, unless an
-  /// earlier run moved the folder to the trash.
+  /// earlier run moved the folder to the trash. A removal that the session asked for goes to `settleSelfRemoval` then.
+  /// When such a removal fails after something cancelled it, and its folder is in place, the job drops it instead.
   /// It runs on `removalQueue`.
   private func runRemoval(_ id: String, _ removal: Removal) {
     do {
@@ -297,11 +308,24 @@ extension Service {
       _ = try removeAtSite(
         id, worktree: removal.worktree, branch: removal.branch, remoteBranch: removal.remoteBranch,
         resolving: Set(removal.resolve), caller: queue.sync { removalCallers[id] },
-        whileIdle: removal.auto && inTrash == nil, by: .job
+        stopRefusal: inTrash == nil && !removal.released ? stopRefusal(for: removal) : nil, by: .job
       ) { check, checked, site in
         trash = try releaseThroughTrash(check, checked, removal, inTrash: inTrash)
-        if trash == nil, let repo = checked.repo {
-          try releaseWorktree(check.session, repo: repo, folderGone: check.folderGone, at: site)
+        if trash == nil {
+          waitAtGate("hold-removal-delete")
+          try queue.sync {
+            // The checks ran before the stop, and nothing checked a folder that came back since.
+            if checked.repo != nil, check.folderGone, site.hostName == nil, site.machine.exists(check.session.cwd) {
+              throw APIError("\(check.session.cwd) came back during the removal, so sbd kept it. Try again")
+            }
+            try requireStillRemovable(check.session, withFolder: checked.repo != nil && !check.folderGone)
+            deletingInPlace = id
+          }
+          if let repo = checked.repo {
+            try releaseWorktree(
+              check.session, repo: repo, branchName: checked.branchName, tracked: check.tracked,
+              folderGone: check.folderGone, at: site)
+          }
         }
         return releaseBranches(
           check.session, repo: checked.repo, branch: checked.branch, supacode: checked.supacode, pr: checked.pr,
@@ -309,11 +333,14 @@ extension Service {
       }
       if let trash { purge(trash) }
       queue.sync { removalCallers[id] = nil }
-    } catch let error as TurnRunsError where removal.auto {
+    } catch let error as NotIdleError where removal.auto {
       queue.sync { dropAutoRemoval(id, because: error.description) }
+    } catch is NotIdleError where removal.selfRequest != nil {
+      queue.sync { settleSelfRemoval(id, removal) }
     } catch {
-      queue.sync { failRemoval(id, error) }
+      queue.sync { if !dropCancelledSelfRemoval(id) { failRemoval(id, error) } }
     }
+    queue.sync { deletingInPlace = nil }
   }
 
   /// Clears a removal that the `removeDoneAfterDays` sweep queued and that the job has not started, when the session
@@ -321,27 +348,50 @@ extension Service {
   /// state queue.
   func dropUnstartedAutoRemoval(_ id: String) {
     guard let e = entries[id], let removal = e.session.removal, removal.auto, removal.state == .queued,
-      !removal.released, trashedFolder(id) == nil
+      folderInPlace(id, removal)
     else { return }
-    removalOrder.removeAll { $0 == id }
     dropAutoRemoval(id, because: "\(e.session.name) is no longer in Done")
   }
 
   /// Clears a removal that the `removeDoneAfterDays` sweep queued, so the session stays where it was, and pastes the
   /// messages that waited while the job held it. It runs on the state queue.
   private func dropAutoRemoval(_ id: String, because reason: String) {
+    dropRemoval(id) { logLine("auto-remove dropped \(id): \(reason)") }
+  }
+
+  /// Clears a removal that stopped nothing, runs `log`, and pastes the messages that waited while the job held the
+  /// session. When the store can't save the change, the removal fails instead. It runs on the state queue.
+  func dropRemoval(_ id: String, log: () -> Void) {
     do {
       try clearRemoval(id)
     } catch {
       return failRemoval(id, error)
     }
+    removalOrder.removeAll { $0 == id }
+    log()
     deliverPending(id, after: 0)
-    logLine("auto-remove dropped \(id): \(reason)")
+  }
+
+  /// Whether no run of the job moved the session's folder.
+  func folderInPlace(_ id: String, _ removal: Removal) -> Bool {
+    !removal.released && trashedFolder(id) == nil
+  }
+
+  /// The check that refuses a removal that the user didn't queue when its stop would begin. The user's own removal
+  /// gives nil, because it stops a turn that runs.
+  private func stopRefusal(for removal: Removal) -> ((Entry) -> NotIdleError?)? {
+    if let prompts = removal.prompts {
+      return { e in
+        self.selfRemovalMayStop(e, prompts: prompts)
+          ? nil : NotIdleError(description: "\(e.session.name) isn't idle")
+      }
+    }
+    return removal.auto ? notIdle : nil
   }
 
   /// Records the removal as failed, and pastes the messages that waited
   /// while the job held the session. It runs on the state queue.
-  private func failRemoval(_ id: String, _ error: any Error) {
+  func failRemoval(_ id: String, _ error: any Error) {
     guard entries[id]?.session.removal != nil else {
       logLine("the removal of \(id) failed after the session went: \(error)")
       return

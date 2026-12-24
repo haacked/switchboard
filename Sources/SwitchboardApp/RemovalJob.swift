@@ -160,7 +160,7 @@ private struct RemovalStatusPopover: View {
   }
 }
 
-/// Retry and Keep for a session whose removal failed. The header above it shows the failure as the session's reason.
+/// Retry and Keep for a session whose removal failed. The view above it shows the failure as the session's reason.
 struct FailedRemovalActions: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary

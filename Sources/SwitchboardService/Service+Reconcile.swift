@@ -357,6 +357,8 @@ extension Service {
         record(id, "link_up", ["host": .string(host)])
       }
       install(read, onSite: key)
+      // A migrated session holds its queued messages, so its pause comes before the deliveries.
+      migrateSnoozes(pendingSnoozes, now: nowMs())
       for id in ids {
         if case .running = claudeState(id) { deliverPending(id, after: 0) }
       }

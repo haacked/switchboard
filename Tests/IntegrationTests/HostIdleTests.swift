@@ -60,7 +60,9 @@ private let closedLine = "host \(host): closed the idle link"
       sessions.first(where: { $0 == "\(id)-shell" }) ?? sessions.first, "no tmux session on the box: \(sessions)")
     let client = Process()
     client.executableURL = URL(fileURLWithPath: "/usr/bin/script")
-    client.arguments = ["-q", "/dev/null", tmux, "-S", "\(sbd.boxSB)/tmux.sock", "attach-session", "-t", "=\(target)"]
+    client.arguments = scriptArguments([
+      tmux, "-S", "\(sbd.boxSB)/tmux.sock", "attach-session", "-t", "=\(target)",
+    ])
     var env = ProcessInfo.processInfo.environment
     env["TERM"] = "xterm-256color"
     env["TMUX"] = nil

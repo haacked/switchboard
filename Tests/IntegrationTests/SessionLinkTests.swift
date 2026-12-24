@@ -71,9 +71,6 @@ extension Instance {
       try events(id).last { $0.kind == "UserPromptSubmit" && $0.data["prompt"]?.string == prompt })
     return event.t
   }
-
-  /// The `links` of `sb get --json`, or nil when the key is missing.
-  func sessionLinks(_ id: String) throws -> [JSON]? { try summaryJSON(id)["links"]?.array }
 }
 
 /// sbd finds the Slack, Linear, Notion, Google, and Grafana links in a session's prompts and the link of each
