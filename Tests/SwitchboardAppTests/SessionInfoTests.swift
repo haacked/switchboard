@@ -58,10 +58,13 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     #expect(item(.repo, of: s)?.text == RepoLabels.label(for: s))
   }
 
-  @Test func explainsTheRepoInItsHelp() throws {
-    let s = try linkedWork()
+  /// The label of a long name is cut, so the help is the only place that has all of it.
+  @Test(arguments: [posthog, "PostHog/posthog-cloud-infrastructure"])
+  func namesTheWholeRepoInItsHelp(_ repo: String) throws {
+    var s = try linkedWork()
+    s.repository = repo
 
-    #expect(item(.repo, of: s)?.help == "Repo: \(posthog)")
+    #expect(item(.repo, of: s)?.help == "Repo: \(repo)")
   }
 
   @Test func listsNoRepoForASessionWithNoRepo() {
@@ -362,6 +365,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   private func row(url: String = "https://github.com/o/r/pull/1") throws -> SessionSummary {
     var s = docketRow(url: url)
     s.pr?.head = "haacked/x"
+    s.branch = "haacked/x-v2"
     s.stack = try prStack(5, stackChain(4...5, repo: "o/r"))
     return s
   }
@@ -413,9 +417,16 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     #expect(fact.help == "The PR's branch is haacked/x. This folder is on the branch haacked/x-v2.")
   }
 
-  @Test(arguments: ["haacked/x", ""])
-  func namesNoHeadThatIsTheFoldersBranchOrMissing(_ head: String) {
-    #expect(item(.head, of: session(branch: "haacked/x", head: head)) == nil)
+  @Test func namesTheHeadWhenTheFolderHasNoBranch() throws {
+    let fact = try #require(item(.head, of: session(branch: nil, head: "haacked/x")))
+
+    #expect(fact.text == "from haacked/x")
+    #expect(fact.help == "The PR's branch is haacked/x.")
+  }
+
+  @Test(arguments: [("haacked/x", "haacked/x"), ("haacked/x", ""), (nil, "")])
+  func namesNoHeadThatIsTheFoldersBranchOrMissing(_ branch: String?, _ head: String) {
+    #expect(item(.head, of: session(branch: branch, head: head)) == nil)
   }
 
   @Test func theCodeOwnersFollowThePR() {

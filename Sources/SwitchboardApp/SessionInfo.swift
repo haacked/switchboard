@@ -41,8 +41,8 @@ struct SessionInfo {
   /// such as a docket row, shows none.
   var facts: [Fact] {
     var facts: [Fact] = []
-    if let repo = RepoLabels.label(for: session) {
-      facts.append(Fact(kind: .repo, text: repo, help: "Repo: \(repo)"))
+    if let repo = RepoLabels.fullLabel(for: session) {
+      facts.append(Fact(kind: .repo, text: RepoLabels.capped(repo), help: "Repo: \(repo)"))
     }
     facts += pullRequest
     if let issues = session.issues, !issues.isEmpty {
@@ -65,7 +65,7 @@ struct SessionInfo {
     return facts
   }
 
-  /// The PR, its branch when the folder is on another one, its place in its stack, and its code owners. A PR whose url
+  /// The PR, its branch when the folder is not on it, its place in its stack, and its code owners. A PR whose url
   /// is not https has no link, so it is left out. A docket row has the PR that docket reviews and ignores its `pr`, so
   /// one PR never shows beside another PR's stack or code owners.
   private var pullRequest: [Fact] {
@@ -85,10 +85,9 @@ struct SessionInfo {
         ? "\nsbd learns of this PR's changes from GitHub Event Streams." : "\nsbd polls GitHub for this PR's changes."
     }
     var facts = [fact]
-    if let head = pr.otherBranch(than: session.branch) {
-      let folder = session.branch.map { "the branch \($0)" } ?? "another branch"
-      facts.append(
-        Fact(kind: .head, text: "from \(head)", help: "The PR's branch is \(head). This folder is on \(folder)."))
+    if let head = pr.head, head != session.branch {
+      let folder = session.branch.map { " This folder is on the branch \($0)." } ?? ""
+      facts.append(Fact(kind: .head, text: "from \(head)", help: "The PR's branch is \(head).\(folder)"))
     }
     if let stack = session.stack {
       facts.append(Fact(kind: .stack, text: StackChip.text(for: stack), help: StackChip.help(for: stack)))
