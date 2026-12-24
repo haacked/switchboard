@@ -4,7 +4,8 @@
 
   extension Processes {
     /// The process's working folder, program, or open file path that matches, checked in that order. An open folder
-    /// counts only with `countingFolders`. `unlisted` runs when the kernel doesn't list the open files.
+    /// counts only with `countingFolders`. `unlisted` runs when the kernel doesn't list the open files, and when it
+    /// hides what one of the process's links names.
     static func firstUse(
       of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {}, where matches: (String) -> Bool
     ) -> (use: FolderUse, path: String)? {
@@ -13,18 +14,33 @@
         return (.workingFolder, cwd)
       }
       if let program, matches(program) { return (.program, program) }
+      if isHidden("/proc/\(pid)/cwd") { unlisted() }
       let files = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd")
       if files == nil { unlisted() }
       for fd in files ?? [] {
         let link = "/proc/\(pid)/fd/\(fd)"
-        guard let path = procLink(link), matches(path) else { continue }
+        guard let path = procLink(link) else {
+          if isHidden(link) { unlisted() }
+          continue
+        }
+        guard matches(path) else { continue }
         var info = stat()
-        guard stat(link, &info) == 0 else { continue }
+        guard stat(link, &info) == 0 else {
+          if errno != ENOENT { unlisted() }
+          continue
+        }
         let isFolder = info.st_mode & S_IFMT == S_IFDIR
         guard countingFolders || !isFolder else { continue }
         return (isFolder ? .openFolder : .openFile, path)
       }
       return nil
+    }
+
+    /// Whether a link in /proc exists and the kernel refuses to say what it names. It refuses for a process of this
+    /// user that has a capability that sbd lacks, and it still lists the open files of that process.
+    static func isHidden(_ link: String) -> Bool {
+      var byte: CChar = 0
+      return readlink(link, &byte, 1) < 0 && errno != ENOENT
     }
 
     /// Whether the process is this user's and hasn't exited. A zombie has no arguments.
