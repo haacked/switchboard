@@ -153,7 +153,7 @@ extension Service {
   /// Whether sbd holds a message for the session: one in its queue, one whose paste has not ended, or one that
   /// starts a turn and that claude has not confirmed. The job would drop it with the session. A built-in command such
   /// as `/compact` starts no turn, and a launch with one is never confirmed, so it counts only while its paste runs.
-  private func messageWaits(_ e: Entry) -> Bool {
+  func messageWaits(_ e: Entry) -> Bool {
     !e.pending.isEmpty || e.pastesOpen > 0 || e.inFlight?.startsTurn == true
   }
 

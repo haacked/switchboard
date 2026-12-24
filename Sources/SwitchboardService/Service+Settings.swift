@@ -86,7 +86,7 @@ extension Service {
     }
     // A symlinked config.json stays a symlink, because the write replaces its target.
     try (JSON.object(settings).prettyText + "\n")
-      .write(toFile: realPath(home.config) ?? home.config, atomically: true, encoding: .utf8)
+      .write(toFile: try mac.realPath(home.config) ?? home.config, atomically: true, encoding: .utf8)
     configSeen.withLock { $0 = true }
   }
 
@@ -97,7 +97,7 @@ extension Service {
       return nil
     }
     if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: home.config),
-      realPath(home.config) == nil
+      try mac.realPath(home.config) == nil
     {
       throw APIError(
         "\(home.config) links to \(target), which sbd can't find, so it can't save settings there. Put that file back, or replace the link with a file, then try again"

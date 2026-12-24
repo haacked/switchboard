@@ -13,6 +13,35 @@ struct PaneStop {
   var spared: Set<Int> = []
   /// The process that sent the request and each of its parents. A stop of leftovers never signals them.
   var caller: Set<Int> = []
+  /// The pids in `processes` that ran at or below the Claude pane.
+  var inClaudePane: Set<Int> = []
+
+  /// The pids in `table` that belong to the session: each process in `processes` that still runs, and every process
+  /// below one that ran in the Claude pane. claude starts processes all the time, so `table` lists some that started
+  /// after the record. Such a process below the shell pane is left out, because the user may have started it.
+  func ownPids(in table: ProcessTable) -> Set<Int> {
+    let running = Self.running(processes, in: table)
+    return running.union(table.descendants(of: Array(running.intersection(inClaudePane))))
+  }
+
+  /// The holders of the folder that still run and that are neither the session's own nor spared. `sorted` holds the
+  /// own processes that `SessionProcesses.classify` found, some of which run below no pane. `table` is one that sbd
+  /// read after `holders`, so a holder that it doesn't list has exited. A failed read gives an empty table, and then
+  /// every holder is foreign.
+  func foreign(_ holders: [FolderUser], sorted: [Int: Int64], in table: ProcessTable) -> [FolderUser] {
+    guard !table.all.isEmpty else { return holders }
+    let own = table.descendants(of: Array(Self.running(sorted, in: table)))
+    let known = spared.union(ownPids(in: table)).union(own)
+    return holders.filter { holder in
+      guard let row = table.row(holder.pid), !row.isZombie else { return false }
+      return !known.contains(holder.pid)
+    }
+  }
+
+  /// The pids that still name the process with the start time given. A start time of 0 matches nothing.
+  private static func running(_ starts: [Int: Int64], in table: ProcessTable) -> Set<Int> {
+    Set(starts.filter { $0.value != 0 && table.row($0.key)?.startTime == $0.value }.keys)
+  }
 }
 
 /// Who sent a request.
@@ -99,16 +128,18 @@ extension Service {
 
   /// Stops the session's panes before its worktree goes: runs `beginStop` with `beginPaneStop`, then
   /// `finishPaneStop`. `beginPaneStop` refuses a caller inside the session. With `cancelRunsFirst`, that refused
-  /// request has already cancelled the session's runs, and without it the runs go on. It runs off the state queue.
+  /// request has already cancelled the session's runs, and without it the runs go on. `onStop` runs once
+  /// `beginPaneStop` has told a running claude to exit. It runs off the state queue.
   func stopPanes(
     of session: Session, in scope: SiteScope, ancestry: Set<Int>?, queuedBy: Set<Int> = [], command: String,
     again: String, stoppingOrphans: Bool = true, cancelRunsFirst: Bool, beforeInstall: () throws -> Void,
-    afterInstall: () throws -> Void = {}
+    afterInstall: () throws -> Void = {}, onStop: () -> Void = {}
   ) throws {
     let stop = try beginStop(of: session, in: scope, beforeInstall: beforeInstall, afterInstall: afterInstall) {
       // A run sbd started is below no pane, so no pane stop reaches it.
       if cancelRunsFirst { cancelRuns(of: session.id) }
       let stop = try beginPaneStop(session.id, ancestry: ancestry, queuedBy: queuedBy, command: command)
+      if stop.claudePid != nil { onStop() }
       if !cancelRunsFirst { cancelRuns(of: session.id) }
       return stop
     }
@@ -157,7 +188,9 @@ extension Service {
     let table = processes(of: id)
     let processes = Dictionary(
       uniqueKeysWithValues: table.descendants(of: livePanePids(id)).map { ($0, table.row($0)?.startTime ?? 0) })
-    return PaneStop(claudePid: nil, processes: processes, spared: paneAncestry(), caller: caller)
+    return PaneStop(
+      claudePid: nil, processes: processes, spared: paneAncestry(), caller: caller,
+      inClaudePane: table.descendants(of: livePanePids(id, panes: [.claude])))
   }
 
   /// Returns once claude has exited, the Claude pane is closed, every process
@@ -166,8 +199,10 @@ extension Service {
   /// that has not exited `stopWaitSeconds` after SIGTERM throws, and its pane stays open, so
   /// that a later call finds it. For a session on this Mac, it sorts the processes that still run as
   /// `SessionProcesses.classify` describes. With `stoppingOrphans`, it counts the orphan trees that `OrphanTrees` finds
-  /// stoppable as the session's own. Once none of them is foreign, sbd stops the session's own as `stopLeftovers`
-  /// describes. A foreign process that still runs `stopWaitSeconds` after the pane closes throws a refusal that names it and its reason.
+  /// stoppable as the session's own. Without it, a process that nothing attributes to the session is foreign, as
+  /// `attributedOnly` of `sessionProcesses` describes. Once none of them is foreign, sbd stops the session's own as
+  /// `stopLeftovers` describes. A foreign process that still runs `stopWaitSeconds` after the pane closes throws a
+  /// refusal that names it and its reason.
   /// sbd then signals none of the processes, because the user may want to keep them. A process that still runs after
   /// the stop throws. A session on a host keeps every process, as `finishRemotePaneStop` describes.
   /// `again` is the clause, in lower case, that tells the user how to try again.
@@ -182,7 +217,8 @@ extension Service {
     // `checkRemoval` refuses a folder that another session runs in only while the folder exists.
     let countsUsers = try !site.folderGone(session.cwd) || folderIsTheSessionsAlone(session, at: site)
     let found = try settledProcesses(
-      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans, at: site
+      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans,
+      attributedOnly: !stoppingOrphans, at: site
     ) { !$0.foreign.isEmpty }
     guard found.sorted.foreign.isEmpty else {
       throw APIError(
@@ -192,7 +228,8 @@ extension Service {
     guard !found.sorted.own.isEmpty else { return }
     try stopLeftovers(found.sorted.own, of: session, at: site)
     let after = try sessionProcesses(
-      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans, at: site)
+      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans,
+      attributedOnly: !stoppingOrphans, at: site)
     guard !after.sorted.isEmpty else { return }
     throw APIError(after.sorted.failedStop(in: after.table, mention: session.mention, again: again))
   }
@@ -202,9 +239,11 @@ extension Service {
   /// second table lists each user that still runs. Once the folder is gone, a process is foreign only when `stop`
   /// recorded it, because no file is left for another process to lose. Without `countingUsers`, only the processes
   /// that `stop` recorded count. With `stoppingOrphans`, the trees that `OrphanTrees` finds stoppable count as the
-  /// session's own while `orphanRule` allows it.
+  /// session's own while `orphanRule` allows it. With `attributedOnly`, a process whose environment the kernel hides
+  /// is foreign unless `stop` recorded it, because nothing shows that the session started it.
   private func sessionProcesses(
-    _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false, at site: any SessionSite
+    _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false,
+    attributedOnly: Bool = false, at site: any SessionSite
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
     let rule = stoppingOrphans ? try orphanRule(for: session, at: site) : nil
     let before = countingUsers ? try site.processes() : nil
@@ -212,7 +251,12 @@ extension Service {
     let table = try site.processes()
     var sorted = SessionProcesses.classify(
       users: users, before: before, table: table, recorded: stop.processes, sessionId: session.id,
-      startedSince: session.created, sparing: stop.spared, caller: stop.caller, orphans: rule)
+      startedSince: session.created, sparing: stop.spared, caller: stop.caller, orphans: rule,
+      environment: { pid in
+        let environment = ProcessTable.environment(of: pid_t(pid))
+        if attributedOnly, case .hidden = environment { return .unreadable }
+        return environment
+      })
     if try site.folderGone(session.cwd) {
       sorted.foreign.removeAll { stop.processes[$0.pid] == nil }
     }
@@ -220,17 +264,19 @@ extension Service {
   }
 
   /// `sessionProcesses`, read again every 0.25 s for up to `stopWaitSeconds` while `waits` holds for the result.
-  private func settledProcesses(
+  func settledProcesses(
     _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false,
-    at site: any SessionSite, while waits: (SessionProcesses) -> Bool
+    attributedOnly: Bool = false, at site: any SessionSite, while waits: (SessionProcesses) -> Bool
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
     let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
     var found = try sessionProcesses(
-      session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans, at: site)
+      session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans,
+      attributedOnly: attributedOnly, at: site)
     while waits(found.sorted), Date() < deadline {
       Thread.sleep(forTimeInterval: 0.25)
       found = try sessionProcesses(
-        session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans, at: site)
+        session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans,
+        attributedOnly: attributedOnly, at: site)
     }
     return found
   }

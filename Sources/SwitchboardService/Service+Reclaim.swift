@@ -228,33 +228,18 @@ extension Service {
   /// a path. It runs off the state queue.
   func pathsHoldingWork(_ paths: [String], in cwd: String) throws -> Set<String> {
     var held: Set<String> = []
-    // One `find` takes many paths, and the batches keep its arguments under the kernel's limit.
-    for start in stride(from: 0, to: paths.count, by: 200) {
-      let batch = paths[start..<min(start + 200, paths.count)].map {
-        (path: $0, folder: ReclaimPlan.absolute($0, in: cwd))
+    for path in paths {
+      let folder = ReclaimPlan.absolute(path, in: cwd)
+      let found = try FolderSearch(folder)
+      if let unreadable = found.unreadable {
+        let entry = unreadable.path.isEmpty ? path : "\(path)/\(unreadable.path)"
+        throw APIError("sbd can't read \(entry) in \(cwd): \(unreadable.problem)")
       }
-      let found = try mac.machine.run(
-        "/usr/bin/find",
-        ["-P"] + batch.map(\.folder) + [
-          "(", "-name", ".git", "-print0", "-prune", ")", "-o", "-name", "HEAD", "-print0",
-        ],
-        env: nil, input: nil, timeout: 300)
-      guard found.status == 0, !found.timedOut else {
-        throw APIError(
-          "can't search for git checkouts: \(found.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
-      }
-      for entry in found.stdout.split(separator: "\0").map(String.init) {
-        let checkout = (entry as NSString).deletingLastPathComponent
-        if (entry as NSString).lastPathComponent == "HEAD" {
-          // A bare repository has no `.git` entry. Nothing here shows that a remote has its commits, so it stays.
-          guard mac.machine.isFolder("\(checkout)/objects"), mac.machine.isFolder("\(checkout)/refs") else { continue }
-        } else if !checkoutHoldsWork(checkout) {
-          continue
-        }
-        for item in batch where checkout == item.folder || checkout.hasPrefix(item.folder + "/") {
-          held.insert(item.path)
-        }
-      }
+      // Nothing here shows that a remote has the commits of a bare repository, so it stays.
+      let holds =
+        !found.bareRepositories.isEmpty
+        || found.gitEntries.contains { checkoutHoldsWork(("\(folder)/\($0)" as NSString).deletingLastPathComponent) }
+      if holds { held.insert(path) }
     }
     return held
   }
@@ -263,12 +248,12 @@ extension Service {
   /// changes `git status` skips, or commits that none of its remotes or tags has. An ignored file counts because no
   /// rule of the session's repository sorts a path inside another checkout. A folder that git can't read as a
   /// checkout of its own counts, because nothing shows that it holds no work.
-  private func checkoutHoldsWork(_ folder: String) -> Bool {
+  func checkoutHoldsWork(_ folder: String) -> Bool {
     do {
       let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: mac)
       guard try mac.samePath(top, folder) else { return true }
-      try requireNoHiddenChanges(folder, naming: folder, at: mac)
-      let changed = try gitOutput(
+      try requireNoHiddenChanges(folder, naming: folder, strict: true, at: mac)
+      let changed = try strictGitOutput(
         folder,
         ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], at: mac)
       let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: mac)
@@ -315,22 +300,26 @@ extension Service {
   /// The refusal that names the processes that use the session's folder, or nil when none does. The session's own
   /// shell pane counts as no use while it runs no command. It runs off the state queue.
   func folderUseRefusal(_ session: Session) throws -> APIError? {
-    let shells = Self.loginShellNames(
-      listed: (try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? "", configured: mac.terminals().shell)
-    let (table, idleShell) = queue.sync { () -> (ProcessTable, Int?) in
-      let table = processes(of: session.id)
-      guard let row = paneRow(session.id, .shell), !row.dead else { return (table, nil) }
-      let idle = Self.isIdleShell(
-        command: table.command(of: row.pid), liveChildren: table.children(of: row.pid).filter { !$0.isZombie }.count,
-        shells: shells)
-      return (table, idle ? row.pid : nil)
-    }
+    let (table, idleShell) = queue.sync { (processes(of: session.id), idleShell(session.id)) }
     let users = try mac.folderUsers(session.cwd).filter { $0.pid != idleShell }
     guard !users.isEmpty else { return nil }
     let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
     return APIError(
       "Processes use \(session.cwd): \(named.joined(separator: ", ")). Stop them, then reclaim \(session.mention) again."
     )
+  }
+
+  /// The pid of the session's shell pane while it runs no command, as `isIdleShell` decides, or nil. It runs on the
+  /// state queue, after `install` of a fresh snapshot.
+  func idleShell(_ id: String) -> Int? {
+    guard let row = paneRow(id, .shell), !row.dead else { return nil }
+    let shells = Self.loginShellNames(
+      listed: (try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? "", configured: mac.terminals().shell)
+    let table = processes(of: id)
+    let idle = Self.isIdleShell(
+      command: table.command(of: row.pid), liveChildren: table.children(of: row.pid).filter { !$0.isZombie }.count,
+      shells: shells)
+    return idle ? row.pid : nil
   }
 
   /// Whether a shell pane's process is the login shell that tmux started, with no command running. tmux starts the
@@ -577,10 +566,11 @@ extension Service {
     )
   }
 
-  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied or that `resume` is
-  /// recreating, or nil. It runs on the state queue.
+  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied, that `resume` is
+  /// recreating, or that sbd set aside, or nil. It runs on the state queue.
   func startRefusal(folder: String) -> APIError? {
     reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
+      ?? doneWorktreeRefusal(folder: folder)
   }
 
   /// Starts the restore of a reclaimed session that holds a message or a recorded request to start claude. It runs

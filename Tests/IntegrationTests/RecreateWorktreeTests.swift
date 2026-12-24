@@ -54,7 +54,7 @@ import Testing
 
   /// Checks that the folder is back on `branch` at `tip`, and that claude resumed the same conversation once and
   /// answered "go on".
-  private func expectResumed(
+  func expectResumed(
     _ sbd: Instance, _ s: SessionSummary, after mark: Int64, on branch: String = branch, at tip: String,
     sourceLocation: SourceLocation = #_sourceLocation
   ) throws {

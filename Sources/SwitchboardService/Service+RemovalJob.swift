@@ -16,10 +16,11 @@ extension Service {
     return APIError("\(id) is being deleted")
   }
 
-  /// The refusal for a request that would change a session whose files `rm` or `cleanup` is removing, or nil.
+  /// The refusal for a request that would change a session whose files `rm`, `cleanup`, or `done` is removing, or nil.
   /// It runs on the state queue.
   func removingRefusal(_ id: String) -> APIError? {
-    removing.contains(id) ? APIError("\(id) is being deleted") : nil
+    if let refusal = doneWorktreeRefusal(id) { return refusal }
+    return removing.contains(id) ? APIError("\(id) is being deleted") : nil
   }
 
   /// The refusal for a request that would start or change a session that the removal job holds or that `rm` or

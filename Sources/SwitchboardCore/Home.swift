@@ -64,6 +64,9 @@ public struct Home: Sendable {
   /// Where the removal job moves a worktree's folder before it deletes it in
   /// the background. Each folder is named after its session's id.
   public var trash: String { "\(path)/trash" }
+  /// Where sbd sets a Done session's worktree aside before it deletes it. It is not in the trash, because sbd deletes
+  /// each trash entry that no removal names.
+  public func doneWorktreeFolder(_ id: String) -> String { "\(path)/done-worktrees/\(id)/worktree" }
   /// Where a running explanation keeps its text copy of a transcript. sbd empties it at start, because a crash can
   /// leave a copy behind.
   public var explain: String { "\(path)/explain" }

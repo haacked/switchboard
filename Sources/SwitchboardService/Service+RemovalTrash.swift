@@ -220,10 +220,15 @@ extension Service {
   }
 
   /// The refusal for a request that would forget a session whose worktree
-  /// folder is in the trash and has not passed the check there, or nil. The
+  /// folder is set aside, or is in the trash and has not passed the check there, or nil. The
   /// purge deletes a trash folder that no session's removal names. It runs
   /// on the state queue.
   func trashRefusal(_ id: String) -> APIError? {
+    if let aside = doneWorktreeAside(id), entries[id]?.session.doneWorktree?.value.isFinished != true {
+      return APIError(
+        "sbd set the worktree of \(id) aside at \(aside) and hasn't shown that it is safe to delete. Move that folder away first."
+      )
+    }
     guard let trash = trashedFolder(id), entries[id]?.session.removal?.released != true else { return nil }
     return APIError(
       "The worktree of \(id) is in the trash at \(trash), and sbd hasn't shown that it is safe to delete. Retry the delete, or keep the session to move the folder back."

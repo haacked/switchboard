@@ -145,6 +145,9 @@ public struct Session: Codable, Equatable, Sendable {
   public var reclaim: Box<Reclaim>?
   /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
   public var atTurnEnd: Box<TurnEndAction>?
+  /// What sbd did with the worktree since the session was marked Done. Nil when sbd has nothing to say about it, and
+  /// in a session that an older sbd stored.
+  public var doneWorktree: Box<DoneWorktree>?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?
@@ -623,6 +626,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var reclaim: Box<Reclaim>?
   /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
   public var atTurnEnd: Box<TurnEndAction>?
+  /// What sbd did with the worktree since the session was marked Done, or nil when it has nothing to say about it.
+  public var doneWorktree: Box<DoneWorktree>?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?

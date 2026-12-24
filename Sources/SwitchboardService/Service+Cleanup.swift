@@ -24,7 +24,8 @@ extension Service {
       let e = entries[id]!
       if e.facts.cleanedUp != nil { throw APIError("\(mention(id)) is already cleaned up") }
       try requireNoTurn(e)
-      guard removing.insert(id).inserted else { throw APIError("\(id) is being deleted") }
+      if let refusal = removingRefusal(id) { throw refusal }
+      removing.insert(id)
       return (e.session, e.facts.pr, sharedSession(e.session))
     }
     defer { queue.sync { _ = removing.remove(session.id) } }
@@ -139,10 +140,10 @@ extension Service {
   /// folder. For a session on a host, it throws `HostUnread` unless the host answered the check, so a folder
   /// is reported gone only when the host said so. It throws `FolderGone` only when the site confirms that the
   /// folder does not exist. A folder that the site can't read throws an error that a later retry can pass, and so does
-  /// a folder whose worktree `resume` is recreating.
+  /// a folder whose worktree `resume` is recreating or sbd is removing because the session was marked Done.
   func requireFolder(_ session: Session) throws {
     try refuseNotStarted(session)
-    if let refusal = recreatingRefusal(session.id) { throw refusal }
+    if let refusal = recreatingRefusal(session.id) ?? doneWorktreeRefusal(session.id) { throw refusal }
     let site = site(for: session)
     let exists = try site.confirmed("the folder of \(session.id)") { $0.exists(session.cwd) }
     guard !exists else { return }

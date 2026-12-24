@@ -258,6 +258,16 @@ extension CodexRollout {
     return complete ? (newest.reversed(), false, more) : ([], false, false)
   }
 
+  public func hasPrompt(since: Int64) throws -> Bool {
+    try Transcript.anyLine(path, on: machine) { data in
+      guard Self.holds(data, any: Self.messageMarkers) else { return false }
+      guard let line = Self.line(data) else { throw APIError("can't read a line of the transcript \(path)") }
+      let isPrompt =
+        line.payload["type"]?.string == "user_message" || line.payload["item"]?["type"]?.string == "UserMessage"
+      return line.type == "event_msg" && isPrompt && (line.t ?? .max) >= since
+    }
+  }
+
   /// Codex's context size is unread, because only chats show it and chats run on Claude.
   public func contextTokens() -> Int? { nil }
 

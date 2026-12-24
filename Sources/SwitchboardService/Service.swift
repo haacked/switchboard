@@ -316,6 +316,14 @@ public final class Service {
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
+  /// The sessions in `removing` whose worktree sbd removes because they were marked Done.
+  var doneWorktreeHeld: Set<String> = []
+  /// Removes the worktrees of the sessions that were marked Done, one at a time, off the state queue.
+  let doneWorktreeQueue = DispatchQueue(label: "sbd.done-worktree")
+  /// Whether a pass over the due records is queued or runs. Only the state queue reads and writes it.
+  var doneWorktreesRun = false
+  /// Starts a pass at the earliest `notBefore` of a waiting record.
+  var doneWorktreeWake: DispatchWorkItem?
   /// The session that the removal job removes now without a move of its folder to the trash. Nothing can cancel
   /// that removal any more.
   var deletingInPlace: String?
@@ -595,6 +603,7 @@ public final class Service {
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.events = replay.events
       entries[session.id] = e
+      holdUnfinishedDoneWorktree(session)
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
     try store.backfillSessionStarts(entries.values.map(\.session))
@@ -650,6 +659,7 @@ public final class Service {
       recoverReclaims()
       dropSelfRemovalsAfterRestart()
       resumeRemovals()
+      resumeDoneWorktrees()
       loadSbdMerges()
       resumeActions()
       refreshManagerSkills()
@@ -1139,8 +1149,12 @@ public final class Service {
           "the operator can't be marked done, because its waits would stop without a message. "
             + "To remove it, run: sb rm \(Manager.operatorName)")
       }
-      try update(id) { $0.done = done }
+      try update(id) {
+        if done { $0.doneWorktree = doneWorktreeRecord(for: $0) }
+        $0.done = done
+      }
       record(id, done ? "done" : "undone")
+      if done { runDoneWorktrees() }
       return try JSON(encoding: summary(id, for: origin))
     case "ack":
       return try acknowledgeRequest(args)
@@ -1541,6 +1555,7 @@ public final class Service {
       // background job outlasts the turn or a PR rule stops applying.
       afterTrack(id, verdict)
       dropStaleFailedRemoval(id, event: event)
+      followDoneWorktree(id, event)
       readWorktreeHead(after: event)
       if let reason = selfRemovalDropReason(id, event) { dropSelfRemoval(id, because: reason) }
       // `recordReport` syncs after it routes the report, so the ask never shows on a fallback owner first.
@@ -1616,6 +1631,8 @@ public final class Service {
       if let reason = refusal(dir) { throw APIError(reason) }
       return (dir, branch, repo)
     }
+    // A folder that sbd set aside is missing here, and a new one would take its place.
+    if let reason = refusal(dir) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
     try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
@@ -2017,7 +2034,11 @@ public final class Service {
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
-    if session.host == nil, let refusal = recreatingRefusal(folder: session.cwd) { throw refusal }
+    if session.host == nil,
+      let refusal = recreatingRefusal(folder: session.cwd) ?? doneWorktreeRefusal(folder: session.cwd)
+    {
+      throw refusal
+    }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
@@ -2855,7 +2876,8 @@ public final class Service {
         let id = try lookup(args)
         if entries[id]?.session.kind.isUserConversation == true { try requireUser(args, Self.conversationEndRefusal) }
         if let refusal = removalRefusal(id) ?? trashRefusal(id) { throw refusal }
-        guard removing.insert(id).inserted else { throw APIError("\(id) is being deleted") }
+        if let refusal = removingRefusal(id) { throw refusal }
+        removing.insert(id)
         return (id, beginRemovalRequest(id))
       }
       defer { queue.sync { _ = removing.remove(id) } }
@@ -3491,23 +3513,27 @@ public final class Service {
   }
 
   /// Throws when `folder` has an uncommitted file or a file whose change git status skips. Returns the ignored paths
-  /// that `readStatus` lists, which are none without `listingIgnored`. The errors name `cwd`.
+  /// that `readStatus` lists, which are none without `listingIgnored`. The errors name `cwd`. `strict` is as in
+  /// `readStatus`.
   func requireNoChangedFiles(
-    _ folder: String, naming cwd: String, listingIgnored: Bool, at site: any SessionSite
+    _ folder: String, naming cwd: String, listingIgnored: Bool, strict: Bool = false, at site: any SessionSite
   ) throws -> [String] {
-    let status = try readStatus(folder, listingIgnored: listingIgnored, at: site)
+    let status = try readStatus(folder, listingIgnored: listingIgnored, strict: strict, at: site)
     guard status.changed == 0 else {
       throw APIError("\(cwd) has uncommitted files (\(status.changed)). Commit or discard them first.")
     }
-    try requireNoHiddenChanges(folder, naming: cwd, at: site)
+    try requireNoHiddenChanges(folder, naming: cwd, strict: strict, at: site)
     return status.ignored
   }
 
   /// Throws when a tracked file in `folder` has git's assume-unchanged or
   /// skip-worktree flag, because `git status` doesn't list a change to such a
   /// file. The error names `cwd`.
-  func requireNoHiddenChanges(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
-    let listed = try gitOutput(folder, ["ls-files", "-v", "-z"], at: site)
+  func requireNoHiddenChanges(
+    _ folder: String, naming cwd: String, strict: Bool = false, at site: any SessionSite
+  ) throws {
+    let args = ["ls-files", "-v", "-z"]
+    let listed = strict ? try strictGitOutput(folder, args, at: site) : try gitOutput(folder, args, at: site)
     let hidden = listed.split(separator: "\0").filter { $0.first.map { $0.isLowercase || $0 == "S" } ?? false }
       .map { String($0.dropFirst(2)) }
     guard hidden.isEmpty else {
@@ -3517,14 +3543,31 @@ public final class Service {
     }
   }
 
+  /// The settings under which git compares every file with its index and starts no file watcher. A user's setting can
+  /// make git skip a change of a file's mode, or one that keeps the file's size and modification time.
+  private static let strictGit = [
+    "core.fsmonitor=false", "core.untrackedCache=false", "core.fileMode=true", "core.trustctime=true",
+    "core.checkStat=default",
+  ].flatMap { ["-c", $0] }
+
+  /// `gitOutput` for a command that reads the files of a folder before sbd deletes it. It throws when git prints a
+  /// warning, because git then exits 0 for a folder that it couldn't read.
+  func strictGitOutput(_ folder: String, _ args: [String], at site: any SessionSite) throws -> String {
+    let r = try runGit(folder, Self.strictGit + args, at: site)
+    let warning = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard r.status == 0 else { throw APIError("git can't read \(folder): \(r.problem)") }
+    guard warning.isEmpty else { throw APIError("git can't read all of \(folder): \(oneLine(warning, max: 200))") }
+    return r.stdout
+  }
+
   /// The number of changed paths, and with `listingIgnored` the ignored
   /// paths, from one walk of the folder. Listing the ignored paths takes
   /// about three times as long in posthog/posthog. `matching` lists each
   /// ignored path without what is inside it, and `-z` leaves names unquoted.
   /// A rename or copy entry is followed by its source path, which has no
-  /// status of its own.
+  /// status of its own. With `strict`, git runs as `strictGitOutput` runs it.
   func readStatus(
-    _ cwd: String, listingIgnored: Bool, at site: any SessionSite
+    _ cwd: String, listingIgnored: Bool, strict: Bool = false, at site: any SessionSite
   ) throws -> (changed: Int, ignored: [String]) {
     // The flag keeps status from taking the index lock while claude commits.
     // The user's `status.showUntrackedFiles` can be `no`, which hides untracked files and makes git refuse
@@ -3532,7 +3575,8 @@ public final class Service {
     let args =
       ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"]
       + (listingIgnored ? ["--ignored=matching"] : [])
-    var fields = try gitOutput(cwd, args, at: site).split(separator: "\0").makeIterator()
+    let listed = strict ? try strictGitOutput(cwd, args, at: site) : try gitOutput(cwd, args, at: site)
+    var fields = listed.split(separator: "\0").makeIterator()
     var changed = 0
     var ignored: [String] = []
     while let field = fields.next() {
@@ -3559,7 +3603,7 @@ public final class Service {
   }
 
   /// The first five paths, and an ellipsis when there are more.
-  private func preview(_ paths: [String]) -> String {
+  func preview(_ paths: [String]) -> String {
     paths.prefix(5).joined(separator: ", ") + (paths.count > 5 ? ", …" : "")
   }
 
@@ -3767,6 +3811,7 @@ public final class Service {
       compactSnapshots()
       pruneHostEvents(now: now)
       sweepDoneIfDue(now: now)
+      runDoneWorktrees()
       auditIfDue(now: now)
     }
     endIdleTurns()
@@ -3995,6 +4040,7 @@ public final class Service {
     out.removal = s.removal
     out.reclaim = s.reclaim
     out.atTurnEnd = s.atTurnEnd
+    out.doneWorktree = s.doneWorktree
     // A follow-up has been Not started since it was added, which for an
     // imported one is the date of its line.
     if verdict.state == .notStarted { out.since = s.created }

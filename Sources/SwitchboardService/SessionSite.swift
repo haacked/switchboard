@@ -198,6 +198,12 @@ final class MacSite: SessionSite {
     return Processes.using(folder)
   }
 
+  /// `folderUsers`, and the processes that hold a folder there open. It throws when it can't list a process's files.
+  func folderHolders(_ folder: String) throws -> [FolderUser] {
+    log?.append("folderHolders", ["folder": .string(folder)])
+    return try Processes.holding(folder)
+  }
+
   func samePath(_ a: String, _ b: String) throws -> Bool {
     log?.append("samePath", ["a": .string(a), "b": .string(b)])
     // A gone worktree may have lost its parent folders too, so the deepest folder that exists is resolved.

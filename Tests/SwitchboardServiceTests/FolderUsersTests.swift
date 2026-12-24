@@ -255,4 +255,32 @@ import Testing
   @Test func aFolderThatIsGoneHasNoUsers() {
     #expect(Processes.using("\(NSTemporaryDirectory())sb-folder-users-gone-\(UUID().uuidString)").isEmpty)
   }
+
+  /// openat(2) makes files through an open folder.
+  @Test func holdingFindsAProcessThatOnlyHasAFolderOpen() throws {
+    let (folder, sibling) = try folders()
+    defer { try? FileManager.default.removeItem(atPath: (folder as NSString).deletingLastPathComponent) }
+    let inside = try start(["exec 3<\"$0\"; exec sleep 30", "\(folder)/sub"], cwd: "/")
+    let outside = try start(["exec 3<\"$0\"; exec sleep 30", sibling], cwd: "/")
+    defer { [inside, outside].forEach { $0.terminate() } }
+    try waitForSleep(inside)
+    try waitForSleep(outside)
+
+    let holders = try Processes.holding(folder)
+
+    #expect(holders.map(\.pid) == [Int(inside.processIdentifier)])
+    #expect(holders.first?.use == .openFolder)
+    #expect(holders.first?.path.hasSuffix("/w/sub") == true)
+    #expect(Processes.using(folder).isEmpty)
+  }
+
+  /// macOS lists no open files of root's processes, and `holding` leaves those out.
+  @Test func onlyARunningProcessOfThisUserCanHideItsFiles() throws {
+    #expect(Processes.isRunningAsThisUser(getpid()))
+    #expect(!Processes.isRunningAsThisUser(1))
+    var listed = true
+    #expect(Processes.firstUse(of: 1, countingFolders: true, unlisted: { listed = false }) { _ in false } == nil)
+    #expect(!listed)
+    #expect(throws: APIError.self) { try Processes.holding("relative") }
+  }
 }

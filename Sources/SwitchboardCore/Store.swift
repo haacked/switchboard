@@ -962,6 +962,25 @@ public final class Store {
     }
   }
 
+  /// Runs `body` so that each of its writes is on the disk before any later write of this Mac. By default SQLite
+  /// syncs the log only at a checkpoint, so a power loss can lose a row and keep a rename that came after it. `body`
+  /// can't run in a transaction, because SQLite doesn't change `synchronous` in one.
+  public func durably<T>(_ body: () throws -> T) throws -> T {
+    let old = try ["fullfsync", "synchronous"].map { ($0, try setting($0)) }
+    defer { for (name, value) in old { try? exec("PRAGMA \(name) = \(value)") } }
+    try exec("PRAGMA fullfsync = 1")
+    try exec("PRAGMA synchronous = FULL")
+    return try body()
+  }
+
+  /// The value of a pragma of this connection that holds a number.
+  func setting(_ name: String) throws -> Int64 {
+    guard let value = try query("PRAGMA \(name)", [], { $0.int(0) }).first else {
+      throw APIError("SQLite has no value for \(name)")
+    }
+    return value
+  }
+
   private func exec(_ sql: String) throws {
     guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw error(sql) }
   }

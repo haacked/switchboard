@@ -3,21 +3,34 @@
   import SwitchboardCore
 
   extension Processes {
-    /// The process's working folder, program, or open file path that matches, checked in that order.
-    static func firstUse(of pid: pid_t, where matches: (String) -> Bool) -> (use: FolderUse, path: String)? {
+    /// The process's working folder, program, or open file path that matches, checked in that order. An open folder
+    /// counts only with `countingFolders`. `unlisted` runs when the kernel doesn't list the open files.
+    static func firstUse(
+      of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {}, where matches: (String) -> Bool
+    ) -> (use: FolderUse, path: String)? {
       let program = ProcessTable.programPath(of: pid)
       if let cwd = procLink("/proc/\(pid)/cwd"), matches(cwd), !isSSHMultiplexer(pid, program: program) {
         return (.workingFolder, cwd)
       }
       if let program, matches(program) { return (.program, program) }
-      for fd in (try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd")) ?? [] {
+      let files = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd")
+      if files == nil { unlisted() }
+      for fd in files ?? [] {
         let link = "/proc/\(pid)/fd/\(fd)"
         guard let path = procLink(link), matches(path) else { continue }
         var info = stat()
-        guard stat(link, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { continue }
-        return (.openFile, path)
+        guard stat(link, &info) == 0 else { continue }
+        let isFolder = info.st_mode & S_IFMT == S_IFDIR
+        guard countingFolders || !isFolder else { continue }
+        return (isFolder ? .openFolder : .openFile, path)
       }
       return nil
+    }
+
+    /// Whether the process is this user's and hasn't exited. A zombie has no arguments.
+    static func isRunningAsThisUser(_ pid: pid_t) -> Bool {
+      var info = stat()
+      return stat("/proc/\(pid)", &info) == 0 && info.st_uid == getuid() && !ProcessTable.argv(of: pid).isEmpty
     }
   }
 #endif

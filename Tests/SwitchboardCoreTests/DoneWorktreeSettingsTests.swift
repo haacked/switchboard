@@ -182,6 +182,8 @@ import Testing
   @Test(arguments: [
     "doneworktrees", "DoneWorktrees", "DONEWORKTREES", "doneWorktree", "Doneworktree", " doneWorktrees",
     "doneWorktrees ", "doneWorktrees\n", "\tdoneworktree ",
+    "done-worktrees", "done_worktrees", "done worktrees", "Done-Worktree", "DONE_WORKTREES", "doneWorktreess",
+    "-doneWorktrees_",
   ])
   func aMisspelledSectionNameKeepsEveryWorktree(_ key: String) throws {
     for config: JSON in [
@@ -200,7 +202,9 @@ import Testing
   @Test func otherTopLevelNamesAreNotMisspellings() {
     var settings = DoneWorktreeSettings()
 
-    settings.skipMisspelledSections(of: ["doneWorktrees": [:], "worktreeRoot": "/tmp", "done": 1, "doneWorktreesX": 1])
+    settings.skipMisspelledSections(of: [
+      "doneWorktrees": [:], "worktreeRoot": "/tmp", "done": 1, "doneWorktreesX": 1, "done-work": 1, "worktrees": 1,
+    ])
 
     #expect(settings.unread.isEmpty)
   }

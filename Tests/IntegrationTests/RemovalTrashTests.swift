@@ -82,7 +82,7 @@ extension Instance {
 
   /// Whether `git worktree list` in the repo lists the session's folder. git lists the path with the symlinks
   /// resolved, so this compares the part from the worktree root on.
-  fileprivate func listsWorktree(_ repo: String, _ s: SessionSummary) throws -> Bool {
+  func listsWorktree(_ repo: String, _ s: SessionSummary) throws -> Bool {
     let tail = "/worktrees/" + (s.cwd.components(separatedBy: "/worktrees/").last ?? s.cwd)
     return try git(repo, "worktree", "list", "--porcelain").split(separator: "\n").contains {
       $0.hasPrefix("worktree ") && $0.hasSuffix(tail)

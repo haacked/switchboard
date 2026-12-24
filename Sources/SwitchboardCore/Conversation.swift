@@ -25,6 +25,10 @@ public protocol Conversation: Sendable {
   /// Whether a user message that holds `text` starts at byte `offset` or later. A Codex rollout's message must equal
   /// `text`.
   func hasUserMessage(holding text: String, from offset: UInt64) -> Bool
+  /// Whether the file holds a prompt or a message to the main conversation from `since` on, in ms since the epoch. One
+  /// without a time counts. A command that only ends the agent and an interrupt are no prompts. It throws when it
+  /// can't read the whole file.
+  func hasPrompt(since: Int64) throws -> Bool
   func context(anchor: TranscriptAnchor, steps: Int) -> (steps: [TranscriptStep], anchored: Bool, more: Bool)
   func contextTokens() -> Int?
   /// What one line of the file adds to a `TranscriptText` copy, or nothing for a line that the copy leaves out.
