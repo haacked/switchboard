@@ -23,11 +23,44 @@ extension Service {
   /// since. The folder can then be open to more users than before. sbd can stop in the middle of a resume, and the user
   /// can add the worktree. It runs on the state queue.
   func resumeIsUnfinished(_ session: Session) -> Bool {
-    guard let record = session.doneWorktree?.value, record.state == .removed || record.resuming == true,
+    guard session.doneWorktree?.state == .removed || session.worktreeResuming == true,
       // Only a resume that could recreate the folder finishes.
       let e = entries[session.id], canRecreateWorktree(e)
     else { return false }
     return linkStatus(session.cwd) != nil
+  }
+
+  /// Why sbd removes no worktree whose resume is unfinished. A removal would take the mode that git gave the folder for
+  /// the user's own.
+  func unfinishedResumeReason(_ session: Session) -> String {
+    "sbd keeps \(session.cwd), because the last resume of \(session.mention) didn't finish with it. Finish it with: sb resume \(session.id). Then mark the session Done again."
+  }
+
+  /// Throws while the last resume of the session is unfinished.
+  func requireFinishedResume(_ session: Session) throws {
+    try queue.sync {
+      guard let current = entries[session.id]?.session, resumeIsUnfinished(current) else { return }
+      throw APIError(unfinishedResumeReason(current))
+    }
+  }
+
+  /// The refusal to start another session than `id` in a folder on this Mac, or in a folder inside it, while the folder
+  /// waits for a resume, or nil. While a stop of sbd broke off that resume, it covers every start. A folder that was
+  /// there before a new session also waits for the resume that puts the saved files back, and for the first resume after
+  /// the removal. sbd makes a new worktree for a new session without waiting. It runs on the state queue.
+  func unfinishedResumeRefusal(folder: String, except id: String? = nil, existing: Bool = false) -> APIError? {
+    let owner = entries.values.first { e in
+      guard e.session.id != id, e.session.host == nil, Self.folder(folder, isAtOrInside: e.session.cwd) else {
+        return false
+      }
+      if e.session.worktreeResuming == true, canRecreateWorktree(e) { return true }
+      return existing && (savedFilesWait(e.session) || resumeIsUnfinished(e.session))
+    }?.session
+    return owner.map {
+      APIError(
+        "\($0.cwd) is the worktree of \($0.mention), and no resume has finished with it since sbd removed it. Finish it with: sb resume \($0.id). Or remove that session with: sb rm \($0.id)"
+      )
+    }
   }
 
   /// The refusal to start claude in a folder that a resume must finish first, or nil. It runs on the state queue.
@@ -187,13 +220,15 @@ extension Service {
   /// put-back ended. An entry whose place is taken stays saved, and no later resume tries it again. It returns what it
   /// did, or nil when sbd had removed no worktree. It throws, and claude must not start, when `cwd` is not the
   /// session's own worktree and files wait, when a move fails, and when it can't limit who may open `cwd`. The next
-  /// resume then continues. The caller holds the session. It runs off the state queue.
-  func putBackDoneFiles(_ session: Session) throws -> ReturnedFiles? {
+  /// resume then continues. `isNew` says that this resume just made the worktree. The caller holds the session. It runs
+  /// off the state queue.
+  func putBackDoneFiles(_ session: Session, isNew: Bool) throws -> ReturnedFiles? {
     let id = session.id
-    let (record, hasFiles, removal, last) = try queue.sync {
+    let (record, isResuming, hasFiles, removal, last) = try queue.sync {
       (
-        entries[id]?.session.doneWorktree?.value, entries[id].map { savedFilesWait($0.session) } == true,
-        try store.events(session: id, kinds: ["worktree-removed"], limit: 1, newest: true).last?.data,
+        entries[id]?.session.doneWorktree?.value, entries[id]?.session.worktreeResuming == true,
+        entries[id].map { savedFilesWait($0.session) } == true,
+        try lastRemoval(id),
         entries[id]?.facts.worktreeHead?.branch
       )
     }
@@ -201,9 +236,7 @@ extension Service {
     // The files of a removal that sbd broke off can wait too. The event is then from an earlier removal, or missing.
     if record?.isFinished != false { report.deleted = removal?["deleted"]?.strings ?? [] }
     // Without any record of the folders, each one that sbd made stays private, and so does each one that it joins.
-    let access =
-      record?.folderAccess
-      ?? removal?["folderAccess"].flatMap { try? JSONCoding.convert($0, to: [String: FolderAccess].self) }
+    let access = Self.folderAccess(record, removal)
     let gitAccess =
       record?.gitFolderAccess
       ?? removal?["gitFolderAccess"].flatMap { try? JSONCoding.convert($0, to: FolderAccess.self) }
@@ -218,17 +251,24 @@ extension Service {
         )
       }
     } else {
-      try narrowWorktree(session, to: access ?? [:])
+      // A resume records the branch before it makes the worktree, and the user can have switched it since the removal.
+      let branch = isResuming ? last : record?.branch ?? removal?["branch"]?.string ?? last
+      if isNew || !isOtherFolder(session, on: branch, isResuming: isResuming) {
+        try narrowWorktree(session, to: access ?? [:])
+      }
     }
-    let isFirst = record?.state == .removed
-    guard hasFiles || isFirst || record?.resuming == true else { return nil }
+    guard hasFiles || record?.state == .removed || isResuming else { return nil }
     try queue.sync {
       if !report.isEmpty { try recordStored(id, "files-returned", try JSON(encoding: report)) }
       try update(id) {
         if !report.kept.isEmpty { $0.savedFilesSettled = true }
-        if var record = $0.doneWorktree?.value, record.state == .removed || record.resuming == true {
+        $0.worktreeResuming = nil
+        // A folder that is set aside can hold the user's files, and `returned` would let sbd delete it.
+        if var record = $0.doneWorktree?.value,
+          record.isFinished || (isResuming && record.state == .kept && doneWorktreeAside(id) == nil)
+        {
           record.state = .returned
-          record.resuming = nil
+          record.reason = nil
           $0.doneWorktree = Box(record)
         }
       }
@@ -237,10 +277,9 @@ extension Service {
   }
 
   /// Gives the folder at `cwd`, and each folder in it that `access` lists, no more permissions than `access`. The user
-  /// can have moved the saved files away, and the folders above them would stay open. A folder that is certainly not
-  /// the session's own worktree keeps its mode, because the user put it there.
+  /// can have moved the saved files away, and the folders above them would stay open.
   private func narrowWorktree(_ session: Session, to access: [String: FolderAccess]) throws {
-    guard !access.isEmpty, let repo = session.repo, !isOtherFolder(session.cwd, than: repo) else { return }
+    guard !access.isEmpty else { return }
     do {
       try OpenFolder(session.cwd).narrowFolders(to: access)
     } catch {
@@ -250,16 +289,58 @@ extension Service {
     }
   }
 
-  /// Whether something else than a worktree of the repository is at `folder`: a symlink, a file, a folder without a
-  /// `.git` entry, or a checkout of another repository. It is false when git can't tell, as when the repository moved.
-  private func isOtherFolder(_ folder: String, than repo: String) -> Bool {
+  /// The data of the session's last `worktree-removed` event, or nil.
+  private func lastRemoval(_ id: String) throws -> JSON? {
+    try store.events(session: id, kinds: ["worktree-removed"], limit: 1, newest: true).last?.data
+  }
+
+  /// Who could open the worktree's folders before the removal: from the record, or from the `worktree-removed` event
+  /// once `done` or `undone` replaced the record.
+  private static func folderAccess(_ record: DoneWorktree?, _ removal: JSON?) -> [String: FolderAccess]? {
+    record?.folderAccess
+      ?? removal?["folderAccess"].flatMap { try? JSONCoding.convert($0, to: [String: FolderAccess].self) }
+  }
+
+  /// Stores that a resume starts to recreate the worktree, when sbd knows who could open it before a removal. It runs
+  /// on the state queue.
+  func markWorktreeResuming(_ session: Session) throws {
+    guard Self.folderAccess(session.doneWorktree?.value, try lastRemoval(session.id)) != nil else { return }
+    try store.durably { try update(session.id) { $0.worktreeResuming = true } }
+  }
+
+  /// Drops that mark after a resume that left nothing at the session's path. The user can still put the folder back
+  /// there as it was.
+  func unmarkWorktreeResuming(_ id: String) throws {
+    guard let session = entries[id]?.session, session.worktreeResuming == true, linkStatus(session.cwd) == nil else {
+      return
+    }
+    try update(id) { $0.worktreeResuming = nil }
+  }
+
+  /// Whether the user put something else than the session's worktree at its path, whose mode is then the user's choice:
+  /// a symlink, a file, a folder without a `.git` entry, a checkout of another repository, or one that isn't on
+  /// `branch`. Once the session's repository is gone, a checkout that git can read is another one, because git can't
+  /// read a worktree without its repository. `isResuming` says that sbd was making the worktree, so git's record of it
+  /// can be in a repository that the session doesn't name. The answer is false when git can't tell.
+  private func isOtherFolder(_ session: Session, on branch: String?, isResuming: Bool) -> Bool {
+    let folder = session.cwd
+    guard let repo = session.repo else { return false }
     guard let status = linkStatus(folder), status.st_mode & S_IFMT == S_IFDIR, linkStatus("\(folder)/.git") != nil
     else { return true }
     let common = { [self] in
       try gitOutput($0, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
     }
-    guard let own = try? common(repo), let its = try? common(folder) else { return false }
-    return (try? mac.samePath(own, its)) == false
+    guard let its = try? common(folder) else { return false }
+    if let own = try? common(repo) {
+      if (try? mac.samePath(own, its)) == false { return true }
+    } else if !isResuming, linkStatus("\(repo)/.git") == nil {
+      return true
+    }
+    // git exits with status 1 and prints nothing when HEAD is detached.
+    guard let branch, let head = try? runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac), head.status <= 1 else {
+      return false
+    }
+    return head.stdout.trimmingCharacters(in: .whitespacesAndNewlines) != "refs/heads/\(branch)"
   }
 
   /// The moves of `putBackDoneFiles`. `branch` is the one that the worktree had when sbd saved the files.

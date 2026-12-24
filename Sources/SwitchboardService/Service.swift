@@ -1602,16 +1602,16 @@ public final class Service {
   /// which this creates unless it exists. An existing one must have the
   /// branch checked out. The repo is the main checkout, or the passed path when that
   /// is the main checkout. It is nil without a branch.
-  /// The folders and the repo are at `site`. `refusal` gets the folder and says why no session may start there. A
-  /// refusal removes the worktree and the branch that this call made.
+  /// The folders and the repo are at `site`. `refusal` gets the folder and whether it was there before this call, and
+  /// says why no session may start there. A refusal removes the worktree and the branch that this call made.
   func prepareFolder(
-    _ args: NewSession, at site: any SessionSite, refusal: (String) -> String? = { _ in nil }
+    _ args: NewSession, at site: any SessionSite, refusal: (String, Bool) -> String? = { _, _ in nil }
   ) throws -> (cwd: String, branch: String?, repo: String?) {
     // `standardizingPath` reads this Mac's folders. A path on a host stays as `newSession` resolved it there.
     let path = site.hostName == nil ? (args.path as NSString).standardizingPath : args.path
     guard site.machine.isFolder(path) else { throw APIError("no folder \(path)") }
     guard let branch = args.branch, !branch.isEmpty else {
-      if let reason = refusal(path) { throw APIError(reason) }
+      if let reason = refusal(path, true) { throw APIError(reason) }
       let current = try? gitOutput(path, ["branch", "--show-current"], at: site)
       return (path, current?.isEmpty == false ? current : nil, nil)
     }
@@ -1629,18 +1629,18 @@ public final class Service {
       guard current == branch else {
         throw APIError("\(dir) has \(current.isEmpty ? "no branch" : current) checked out, not \(branch)")
       }
-      if let reason = refusal(dir) { throw APIError(reason) }
+      if let reason = refusal(dir, true) { throw APIError(reason) }
       return (dir, branch, repo)
     }
     // A folder that sbd set aside is missing here, and a new one would take its place.
-    if let reason = refusal(dir) { throw APIError(reason) }
+    if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
     try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
     _ = try gitOutput(
       path, exists ? ["worktree", "add", dir, branch] : ["worktree", "add", "-b", branch, dir, args.base ?? "HEAD"],
       at: site, limit: .unlimited)
-    if let reason = refusal(dir) {
+    if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
       if !exists { _ = try? gitOutput(path, ["branch", "-D", branch], at: site, limit: .unlimited) }
       throw APIError(reason)
@@ -1855,8 +1855,10 @@ public final class Service {
     {
       throw APIError(refusal)
     }
-    let folder = try prepareFolder(args, at: mac) { cwd in
-      if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd) }) { return refusal.description }
+    let folder = try prepareFolder(args, at: mac) { cwd, existing in
+      if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd, existing: existing) }) {
+        return refusal.description
+      }
       guard let codexFolder, let codexProject else { return nil }
       return self.codexConfigRefusal(folder: codexFolder, project: codexProject, cwd: cwd)
     }

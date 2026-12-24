@@ -342,10 +342,9 @@ extension Service {
 
   /// Throws when the folder holds something that `git status` leaves out: an entry that can't be read, a `.git` entry
   /// outside the ignored paths, a repository in a path that sbd deletes that may hold work of its own, and a git
-  /// repository, a socket, a pipe, or a device in a path that sbd saves. sbd can't check a repository of Mercurial,
-  /// Subversion, or Jujutsu, so each one may hold work. A move breaks the links between a git repository and its
-  /// worktrees. git shows the files of a bare repository outside the ignored paths, because it takes them for ordinary
-  /// files.
+  /// repository, a socket, a pipe, or a device in a path that sbd saves. sbd can't check a repository of another
+  /// tool, so each one may hold work. A move breaks the links between a git repository and its worktrees. git shows
+  /// the files of a bare repository outside the ignored paths, because it takes them for ordinary files.
   private func requireNothingHidden(
     deleting deleted: [String], saving saved: [String], in folder: String, naming cwd: String
   ) throws {

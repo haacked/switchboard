@@ -23,9 +23,11 @@ extension Service {
         let gone = try recreateWorktree(
           $0.session, last: $0.last, lastBranch: $0.lastBranch, refusal: $0.refusal)
       {
+        let id = $0.session.id
+        try queue.sync { try unmarkWorktreeResuming(id) }
         return gone
       }
-      files = try putBackDoneFiles($0.session)
+      files = try putBackDoneFiles($0.session, isNew: $0.folderGone)
       return nil
     }
     let answer = try prepared(request, origin: origin) {
@@ -156,7 +158,7 @@ extension Service {
     if !folderGone {
       if filesWait, let other = sessionInFolder(of: e.session) {
         throw APIError(
-          "\(mention(other.id)) also has the folder \(other.cwd), so sbd doesn't put the files of \(mention(id)) there. They are in \(home.savedWorktree(id))."
+          "\(mention(other.id)) also has the folder \(other.cwd), so sbd doesn't put the files of \(mention(id)) there. They are in \(home.savedWorktree(id)). To start claude without them, move \(home.savedWorktree(id)) to another place."
         )
       }
       if let refusal = launchCheck(id).refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
@@ -164,15 +166,7 @@ extension Service {
     let refusal =
       claudeState(id) == .stopped
       ? launchCheck(id).refusal : "claude still runs there. Stop it with: sb stop \(id), and resume again."
-    if folderGone, e.session.doneWorktree?.value.state == .returned {
-      try store.durably {
-        try update(id) {
-          guard var record = $0.doneWorktree?.value else { return }
-          record.resuming = true
-          $0.doneWorktree = Box(record)
-        }
-      }
-    }
+    if folderGone, refusal == nil { try markWorktreeResuming(e.session) }
     recreating.insert(id)
     starting.insert(id)
     let last = e.facts.worktreeHead?.value

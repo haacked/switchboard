@@ -47,10 +47,17 @@ import Testing
   }
 
   @Test func itFindsEachRepositoryOfAnotherToolOutsideAGitFolder() throws {
-    let root = try folder(["a/.hg/store/x", "b/.SVN/x", "c/.jj/repo/x", "d/.git/.hg/x", "e/.hg", "f/.hgignore"])
+    let root = try folder([
+      "a/.hg/store/x", "b/.SVN/x", "c/.jj/repo/x", "d/.git/.hg/x", "e/.hg", "f/.hgignore", "g/.sl/x", "h/.bzr/x",
+      "i/_darcs/x",
+      "j/.pijul/x", "k/.fslckout", "l/_FOSSIL_", "m/.fslckout/x", "n/.git/.fslckout",
+    ])
     defer { try? FileManager.default.removeItem(atPath: root) }
 
-    #expect(try FolderSearch(root).otherRepositories.sorted() == ["a/.hg", "b/.SVN", "c/.jj"])
+    #expect(
+      try FolderSearch(root).otherRepositories.sorted() == [
+        "a/.hg", "b/.SVN", "c/.jj", "g/.sl", "h/.bzr", "i/_darcs", "j/.pijul", "k/.fslckout", "l/_FOSSIL_",
+      ])
   }
 
   @Test func itFindsABareRepositoryButNotTheOneInAGitFolder() throws {

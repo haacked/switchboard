@@ -345,6 +345,161 @@ import Testing
     try expectOnlyAResumeStarts(b)
   }
 
+  /// `returned` for a session with a private root, whose claude is stopped and whose folder is gone.
+  private func returnedPrivateWithoutFolder() throws -> Bench {
+    let b = try removedPrivate()
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    try b.sbd.closePanes(b.s.id)
+    try FileManager.default.removeItem(atPath: b.s.cwd)
+    return b
+  }
+
+  /// `done` drops the record of a worktree whose folder is gone, and only the `worktree-removed` event has the mode.
+  @Test(arguments: ["no record", "kept"])
+  func aStopWhileGitRecreatesAWorktreeWithANewerRecordLeavesNoOpenRoot(_ record: String) throws {
+    let b = try returnedPrivateWithoutFolder()
+    try b.sbd.sb("done", b.s.id)
+    try #require(try b.sbd.doneWorktreeState(b.s.id) == nil)
+    if record == "kept" {
+      try b.sbd.editStoredSession(b.s.id) {
+        var kept = DoneWorktree(marked: 1, notBefore: 1)
+        kept.state = .kept
+        kept.reason = "a reason"
+        $0.doneWorktree = Box(kept)
+      }
+    }
+    try stopDuringTheCheckout(b)
+
+    for command in ["open", "resume"] {
+      let mark = try b.sbd.lastEventId(b.s.id)
+      let r = try b.sbd.run(command, b.s.id)
+      #expect((r.status == 0) == (command == "resume"), Comment(rawValue: r.stderr))
+      if command == "open" {
+        #expect(r.stderr.contains("sb resume \(b.s.id)"), Comment(rawValue: r.stderr))
+        #expect(try b.sbd.launchEvents(b.s.id, after: mark).isEmpty)
+      }
+    }
+    #expect(mode(b.s.cwd) == 0o700)
+    #expect(try b.sbd.doneWorktreeState(b.s.id) == (record == "kept" ? "returned" : nil))
+  }
+
+  /// The record of the removal names the old branch. The folder is the session's own worktree in both cases.
+  @Test(arguments: ["a stop during the resume", "no stop"])
+  func aWorktreeOnABranchFromAfterTheRemovalGetsTheModeOfTheRoot(_ kind: String) throws {
+    let b = try removedPrivate()
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    try b.sbd.closePanes(b.s.id)
+    try b.sbd.git(b.s.cwd, "switch", "-q", "-c", "haacked/later")
+    try FileManager.default.removeItem(atPath: b.s.cwd)
+    if kind != "no stop" { try stopDuringTheCheckout(b) }
+
+    try b.sbd.sb("resume", b.s.id)
+
+    #expect(try b.sbd.git(b.s.cwd, "branch", "--show-current") == "haacked/later")
+    #expect(mode(b.s.cwd) == 0o700)
+  }
+
+  /// `done` can't remove the worktree then, and its record says why. After the resume it can.
+  @Test(arguments: ["no record", "returned", "removed"])
+  func doneSaysThatTheResumeIsUnfinished(_ record: String) throws {
+    let b = record == "removed" ? try removedPrivate() : try returnedPrivateWithoutFolder()
+    if record == "no record" { try b.sbd.sb("done", b.s.id) }
+    try stopDuringTheCheckout(b)
+
+    let r = try b.sbd.run("done", b.s.id, "--json")
+
+    let reason = try JSONCoding.decoder.decode(JSON.self, from: Data(r.stdout.utf8))["doneWorktree"]?["reason"]?.string
+    #expect(reason?.contains("sb resume \(b.s.id)") == true, Comment(rawValue: r.stdout))
+    #expect(itemExists(at: b.s.cwd))
+    // An earlier resume can have sent the message of `expectResumeWorks`, and its old reply would end the wait early.
+    try b.sbd.sb("resume", b.s.id, "--message", "finish it")
+    #expect(try b.sbd.doneWorktree(b.s.id)?["reason"]?.string == nil)
+    try b.sbd.waitFor(b.s.id, "the turn to end", timeout: 30) {
+      $0.state == .done && $0.lastReply?.hasSuffix("finish it") == true
+    }
+    try b.sbd.sb("done", b.s.id)
+    try b.sbd.expectDoneRemoved(b.repo, b.s, at: b.tip)
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    #expect(mode(b.s.cwd) == 0o700)
+  }
+
+  /// A removal that waits when the folder goes away must not store the mode of the folder that git made.
+  @Test func aRemovalThatWaitedKeepsAWorktreeWhoseResumeIsUnfinished() throws {
+    let b = try returnedPrivateWithoutFolder()
+    try stopDuringTheCheckout(b)
+    try b.sbd.editStoredSession(b.s.id) {
+      $0.done = true
+      $0.doneWorktree = Box(DoneWorktree(marked: nowMs(), notBefore: 1))
+    }
+
+    let kept = try b.sbd.waitForDoneWorktree(b.s.id, "kept")
+
+    #expect(kept["reason"]?.string?.contains("sb resume \(b.s.id)") == true, Comment(rawValue: kept.text))
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    #expect(mode(b.s.cwd) == 0o700)
+  }
+
+  @Test(arguments: ["claude runs", "another worktree has the branch"])
+  func aRefusedResumeLeavesTheSessionReadyForDone(_ kind: String) throws {
+    let b = try removedPrivate()
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    try b.sbd.waitFor(b.s.id, "the turn to end") { $0.state == .done }
+    let (away, side) = ("\(b.sbd.home.path)/away", "\(b.sbd.home.path)/side")
+    if kind != "claude runs" { try b.sbd.closePanes(b.s.id) }
+    try FileManager.default.moveItem(atPath: b.s.cwd, toPath: away)
+    if kind != "claude runs" { try b.sbd.git(b.repo, "worktree", "add", "-q", "-f", side, Self.branch) }
+    let r = try b.sbd.run("resume", b.s.id)
+    try #require(r.status != 0)
+    if kind != "claude runs" { try b.sbd.git(b.repo, "worktree", "remove", "--force", side) }
+    try FileManager.default.moveItem(atPath: away, toPath: b.s.cwd)
+
+    try b.sbd.sb("done", b.s.id)
+
+    try b.sbd.expectDoneRemoved(b.repo, b.s, at: b.tip)
+  }
+
+  /// Another session would start claude while the root is open, or without the saved files.
+  @Test(arguments: ["a stop during the resume", "a worktree that the user added", "saved files"])
+  func aNewSessionInAFolderWaitsForItsResume(_ kind: String) throws {
+    let b = try kind == "saved files" ? removed() : removedPrivate()
+    if kind == "a stop during the resume" {
+      try stopDuringTheCheckout(b)
+    } else {
+      try b.sbd.git(b.repo, "worktree", "add", "-q", b.s.cwd, Self.branch)
+    }
+    for args in [["new", b.s.cwd], ["new", b.repo, "--branch", Self.branch]] {
+      let r = try b.sbd.run(args)
+      #expect(r.status != 0)
+      #expect(r.stderr.contains("sb resume \(b.s.id)"), Comment(rawValue: r.stderr))
+    }
+    #expect(try b.sbd.listedIds() == [b.s.id])
+    #expect(itemExists(at: b.s.cwd))
+
+    try b.sbd.sb("rm", b.s.id)
+
+    try b.sbd.sb("new", b.s.cwd)
+  }
+
+  /// Both sessions had the folder before it went away.
+  @Test func anOldSessionInTheFolderWaitsForTheResumeOfTheOther() throws {
+    let b = try removedPrivate()
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    let other = try b.sbd.worktreeSession(b.repo, branch: Self.branch)
+    try #require(other.cwd == b.s.cwd)
+    try b.sbd.closePanes(other.id)
+    try b.sbd.closePanes(b.s.id)
+    try FileManager.default.removeItem(atPath: b.s.cwd)
+    try stopDuringTheCheckout(b)
+
+    let early = try b.sbd.run("open", other.id)
+
+    #expect(early.status != 0)
+    #expect(early.stderr.contains("sb resume \(b.s.id)"), Comment(rawValue: early.stderr))
+    try b.sbd.sb("resume", b.s.id)
+    #expect(mode(b.s.cwd) == 0o700)
+    try b.sbd.sb("open", other.id)
+  }
+
   /// A new removal would take the mode that git gave the folder for the user's own.
   @Test func doneBeforeTheResumeFinishedKeepsTheModeOfTheRoot() throws {
     let b = try removedPrivate()
@@ -367,7 +522,10 @@ import Testing
 
   /// The user put the folder there, so its mode is the user's own choice. sbd looks at it only in a resume, so an open
   /// waits for one.
-  @Test(arguments: ["another repository", "a plain folder", "a symlink"])
+  @Test(arguments: [
+    "another repository", "a plain folder", "a symlink", "another branch", "no branch",
+    "a clone without the repository",
+  ])
   func aFolderThatIsNotTheSessionsWorktreeKeepsItsMode(_ kind: String) throws {
     let b = try removedPrivate()
     var folder = b.s.cwd
@@ -378,6 +536,12 @@ import Testing
       folder = "\(b.sbd.home.path)/elsewhere"
       try b.sbd.git(b.repo, "worktree", "add", "-q", folder, Self.branch)
       try FileManager.default.createSymbolicLink(atPath: b.s.cwd, withDestinationPath: folder)
+    case "another branch": try b.sbd.git(b.repo, "worktree", "add", "-q", "-b", "haacked/elsewhere", folder, "main")
+    case "no branch": try b.sbd.git(b.repo, "worktree", "add", "-q", "--detach", folder, Self.branch)
+    case "a clone without the repository":
+      // It has the session's branch, so only the missing repository shows that it is another one.
+      try b.sbd.git(b.sbd.home.path, "clone", "-q", "-b", Self.branch, "\(b.sbd.home.path)/origin.git", folder)
+      try FileManager.default.removeItem(atPath: b.repo)
     default: try write("theirs", to: "\(folder)/theirs.txt")
     }
     let early = try b.sbd.run("open", b.s.id)
@@ -877,7 +1041,7 @@ import Testing
   }
 
   /// sbd can't tell whether such a repository holds work that no remote has.
-  @Test(arguments: [".hg", ".svn", ".jj"])
+  @Test(arguments: [".hg", ".svn", ".jj", ".sl", ".bzr", "_darcs", ".pijul"])
   func aRepositoryOfAnotherToolInARebuildableFolderKeepsTheWorktree(_ name: String) throws {
     let b = try removable()
     let nested = "\(b.s.cwd)/node_modules/library/\(name)"
@@ -885,6 +1049,18 @@ import Testing
 
     try b.sbd.expectDoneKeeps(b.repo, b.s, because: ["node_modules/library"]) {
       try FileManager.default.removeItem(atPath: nested)
+    }
+  }
+
+  /// Fossil keeps the state of a checkout in a file.
+  @Test(arguments: [".fslckout", "_FOSSIL_"])
+  func aFossilCheckoutInARebuildableFolderKeepsTheWorktree(_ name: String) throws {
+    let b = try removable()
+    let file = "\(b.s.cwd)/node_modules/library/\(name)"
+    try write("mine", to: file)
+
+    try b.sbd.expectDoneKeeps(b.repo, b.s, because: ["node_modules/library"]) {
+      try FileManager.default.removeItem(atPath: file)
     }
   }
 
@@ -1147,6 +1323,7 @@ import Testing
 
     #expect(r.status != 0)
     #expect(r.stderr.contains(other.id), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("move \(b.sbd.savedFolder(b.s.id)) to another place"), Comment(rawValue: r.stderr))
     b.sbd.expectFilesSaved(b.files, b.s)
     try b.sbd.sb("rm", other.id)
     try b.sbd.expectResumeWorks(b.s, at: b.tip)

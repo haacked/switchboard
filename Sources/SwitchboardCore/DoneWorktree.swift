@@ -185,9 +185,6 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
   public var folderAccess: [String: FolderAccess]?
   /// The same for git's folder of the worktree. sbd stores it with `savedGitFiles`.
   public var gitFolderAccess: FolderAccess?
-  /// True from when a resume starts to recreate the folder of a `returned` worktree until it finished. `removed` says
-  /// the same for the first resume.
-  public var resuming: Bool?
   /// Why the user still wants the session, when a prompt or a message came while the folder was set aside.
   public var cancelled: String?
   /// True once the removal told the session's claude to exit. Every later reason to keep the worktree says so.

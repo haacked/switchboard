@@ -7,7 +7,8 @@ struct FolderSearch {
   var gitEntries: [String] = []
   /// Each folder that git takes for a bare repository, because it holds `HEAD`, `objects`, and `refs`.
   var bareRepositories: [String] = []
-  /// Each folder where Mercurial, Subversion, or Jujutsu keeps a repository, outside `.git` folders.
+  /// Each folder where a tool other than git keeps a repository, and each file that marks a checkout of Fossil, outside
+  /// `.git` folders.
   var otherRepositories: [String] = []
   /// Each socket, pipe, and device outside `.git` folders. git lists none of them.
   var specialFiles: [String] = []
@@ -16,7 +17,8 @@ struct FolderSearch {
 
   private static let bareNames = ["HEAD", "objects", "refs"]
 
-  private static let otherNames = [".hg", ".svn", ".jj"]
+  private static let otherNames = [".hg", ".svn", ".jj", ".sl", ".bzr", "_darcs", ".pijul"]
+  private static let otherFiles = [".fslckout", "_FOSSIL_"]
 
   private struct Folder {
     var path: [CChar]
@@ -91,10 +93,11 @@ struct FolderSearch {
           default: break
           }
         }
+        let others = type == Int32(DT_DIR) ? Self.otherNames : type == Int32(DT_REG) ? Self.otherFiles : []
+        if !insideGit, others.contains(where: { strcasecmp(name, $0) == 0 }) {
+          otherRepositories.append(relative(path))
+        }
         if type == Int32(DT_DIR) {
-          if !insideGit, Self.otherNames.contains(where: { strcasecmp(name, $0) == 0 }) {
-            otherRepositories.append(relative(path))
-          }
           folders.append(Folder(path: path, insideGit: insideGit))
         } else if type == Int32(DT_REG), access(path, R_OK) != 0, errno != ENOENT {
           unreadable = (relative(path), UnixSocket.errnoText(errno))

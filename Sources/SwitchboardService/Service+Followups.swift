@@ -157,8 +157,8 @@ extension Service {
       }
     }
     let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac) {
-      cwd in
-      self.queue.sync { self.startRefusal(folder: cwd) }?.description
+      cwd, existing in
+      self.queue.sync { self.startRefusal(folder: cwd, existing: existing) }?.description
         ?? codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }
     }
     rememberRepo(folder.cwd, used: nowMs())

@@ -78,18 +78,24 @@ extension Service {
 
   /// The record that a session gets when a `done` request marks it, or its record as it is when the request starts
   /// nothing. A session that was Done before starts again only after sbd kept or returned its worktree. A record
-  /// whose folder may be set aside stays, because it holds the only path to that folder. It runs on the state queue.
+  /// whose folder may be set aside stays, because it holds the only path to that folder. A worktree whose resume is
+  /// unfinished stays too, and the record says why. It runs on the state queue.
   func doneWorktreeRecord(for session: Session) -> Box<DoneWorktree>? {
     let old = session.doneWorktree
     guard session.kind == .work, session.host == nil, session.repo != nil else { return old }
     let folder = linkStatus(session.cwd)
     switch old?.state {
-    case nil where session.done: return nil
     case .waiting, .movingAside, .releasing: return old
     case .removed where folder == nil: return old
-    // The folder doesn't have the access again that a new record would store.
-    case .removed where resumeIsUnfinished(session), .returned where resumeIsUnfinished(session): return old
     case .kept where doneWorktreeAside(session.id) != nil: return old
+    case _ where resumeIsUnfinished(session):
+      guard doneWorktreeSettings()?.decision(repository: nil) != .off else { return old }
+      var record = old?.value ?? DoneWorktree(marked: nowMs(), notBefore: nowMs())
+      // A finished state also says that a folder that is still set aside is safe to delete.
+      if !record.isFinished { record.state = .kept }
+      record.reason = unfinishedResumeReason(session)
+      return Box(record)
+    case nil where session.done: return nil
     default: break
     }
     guard folder != nil, doneWorktreeSettings()?.decision(repository: nil) != .off else { return nil }
@@ -323,6 +329,7 @@ extension Service {
       try requireDoneWorktreeSetting(session)
       try requireNoUnseenTurn(session, marked: marked)
       try requireNoSavedFiles(session)
+      try requireFinishedResume(session)
       _ = try checkDoneWorktree(session, in: session.cwd)
       try requireOnlyOwnProcesses(session)
       try stopDoneSession(session, marked: marked)
