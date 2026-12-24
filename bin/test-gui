@@ -2091,7 +2091,8 @@ check_operatorchat() {
   app select "$conv" >/dev/null
   wait_for 30 shows "$conv" || fail "the app did not show the conversation $conv: $(app where)"
   pinned
-  above operator-chat-row "$conv" ||
+  # The sidebar can draw the new conversation's row after the app selects it.
+  wait_for 10 above operator-chat-row "$conv" ||
     fail "the Operator row is not above the conversations: $(app rect operator-chat-row) and $(app rect "$conv")"
   result=$(app select-row operator-chat-row)
   [[ $result == "selected row "* ]] || fail "the app could not select the Operator row: $result"
