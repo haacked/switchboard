@@ -21,6 +21,16 @@ enum DoneGate {
   static let recovery = "hold-done-worktree-recovery"
   /// Holds nothing. While it exists, each look at the processes before the stop takes 0.6 s longer.
   static let slowLook = "slow-done-worktree-look"
+
+  /// The gates between the moves of a user's files. Each one is after the nth move, and `n` counts the file in git's
+  /// folder too. The folder is set aside during `save` and `rollback`.
+  ///
+  /// `save` moves a file out of the worktree. The record is `movingAside`.
+  static func save(_ n: Int) -> String { "hold-done-worktree-save-\(n)" }
+  /// `rollback` moves a saved file back into the folder that is set aside, after an error or a restart of sbd.
+  static func rollback(_ n: Int) -> String { "hold-done-worktree-rollback-\(n)" }
+  /// `putBack` moves a saved file into the worktree that a resume made again, before claude starts.
+  static func putBack(_ n: Int) -> String { "hold-done-worktree-put-back-\(n)" }
 }
 
 /// The config.json key that makes sbd remove the worktree of a session that is marked Done.
@@ -40,9 +50,50 @@ func holdFolder(_ strays: Strays, _ folder: String) throws -> pid_t {
   return pid
 }
 
+/// What a move must keep of a file, a folder, or a symlink.
+struct FileCopy: Equatable {
+  var type: FileAttributeType
+  var mode: Int
+  var bytes: Data?
+  var target: String?
+
+  /// Nil when nothing is at the path. It reads only regular files, because a read of a pipe never ends.
+  init?(at path: String) {
+    let fm = FileManager.default
+    guard let attributes = try? fm.attributesOfItem(atPath: path), let type = attributes[.type] as? FileAttributeType,
+      let mode = attributes[.posixPermissions] as? Int
+    else { return nil }
+    self.type = type
+    self.mode = mode
+    bytes = type == .typeRegular ? fm.contents(atPath: path) : nil
+    target = type == .typeSymbolicLink ? try? fm.destinationOfSymbolicLink(atPath: path) : nil
+  }
+}
+
+/// The user's own files in a worktree, as they were before the removal: ignored files that no tool makes again, and
+/// one file of a tool in git's folder of the worktree.
+struct UserFiles {
+  static let oddName = "two words\nand a line.local"
+  /// The paths that git lists as ignored. sbd moves each one as a whole.
+  static let listed = [
+    ".env", ".notes", ".claude/settings.local.json", "config/app.local", "run.local", oddName, "outside",
+  ]
+  static let toolFile = "hogli-preflight-fetched"
+  /// How many moves take every file out of the worktree, or back.
+  static let moves = listed.count + 1
+
+  /// Each listed path and each entry below it, by its path in the worktree.
+  let copies: [String: FileCopy]
+  let tool: FileCopy
+  /// git's folder of the worktree before the removal.
+  let gitFolder: String
+  /// The folder outside the worktree that the symlink names.
+  let outside: String
+}
+
 /// What a removal could change: every file of the worktree, git's records of the worktrees, and every ref.
 struct WorktreeState: Equatable {
-  var files: [String: Data]
+  var files: [String: FileCopy]
   var worktrees: String
   var refs: String
   var head: String
@@ -131,11 +182,16 @@ extension Instance {
 
   func doneWorktreeState(_ id: String) throws -> String? { try doneWorktree(id)?["state"]?.string }
 
+  /// A wait for `removed` fails as soon as sbd keeps the worktree, and the error has the reason.
   @discardableResult
   func waitForDoneWorktree(_ id: String, _ state: String, timeout: Double = 60) throws -> JSON {
-    try waitFor("\(id)'s worktree to be \(state)", timeout: timeout, fetch: { try doneWorktree(id) }) {
-      $0["state"]?.string == state
+    let record = try waitFor("\(id)'s worktree to be \(state)", timeout: timeout, fetch: { try doneWorktree(id) }) {
+      $0["state"]?.string == state || (state == "removed" && $0["state"] == "kept")
     }
+    guard record["state"]?.string == state else {
+      throw TestError(description: "sbd kept the worktree of \(id): \(record["reason"]?.string ?? record.text)")
+    }
+    return record
   }
 
   /// Waits until the record says why sbd holds or kept the worktree, and the reason has one of the words.
@@ -163,15 +219,121 @@ extension Instance {
     }
   }
 
+  // MARK: The user's files
+
+  /// The folder that holds everything sbd keeps for the session's worktree.
+  func savedFolder(_ id: String) -> String { "\(home.path)/done-worktrees/\(id)" }
+
+  /// Where the ignored files are while the worktree is gone, by their paths in the worktree.
+  func savedFiles(_ id: String) -> String { "\(savedFolder(id))/files" }
+
+  /// Where the tools' files from git's folder of the worktree are while the worktree is gone.
+  func savedGitFiles(_ id: String) -> String { "\(savedFolder(id))/admin" }
+
+  /// Puts every kind of file that the removal must save in the worktree. It pushes a commit first, so that `config`
+  /// holds a tracked file too.
+  func addUserFiles(_ repo: String, _ s: SessionSummary) throws -> UserFiles {
+    try ignore(".env", ".notes", ".claude/settings.local.json", "*.local", "outside", "node_modules", in: repo)
+    try FileManager.default.createDirectory(atPath: "\(s.cwd)/config", withIntermediateDirectories: false)
+    try commit(s.cwd, "config/tracked.txt")
+    try push(s)
+    let outside = "\(home.path)/outside"
+    try write("not in the worktree", to: "\(outside)/theirs.txt")
+    let files: [(path: String, mode: Int)] = [
+      (".env", 0o600), (".notes/plan.md", 0o644), (".notes/private/key", 0o400),
+      (".claude/settings.local.json", 0o640), ("config/app.local", 0o644), ("run.local", 0o755),
+      (UserFiles.oddName, 0o644),
+    ]
+    for (path, mode) in files {
+      try write("mine: \(path)", to: "\(s.cwd)/\(path)")
+      try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: "\(s.cwd)/\(path)")
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: "\(s.cwd)/.notes/private")
+    try FileManager.default.createSymbolicLink(atPath: "\(s.cwd)/outside", withDestinationPath: outside)
+    let gitFolder = try gitFolder(s)
+    try write("mine: the tool", to: "\(gitFolder)/\(UserFiles.toolFile)")
+    var copies: [String: FileCopy] = [:]
+    for path in UserFiles.listed + [".notes/plan.md", ".notes/private", ".notes/private/key"] {
+      let copy = try #require(FileCopy(at: "\(s.cwd)/\(path)"))
+      copies[path] = copy
+    }
+    return UserFiles(
+      copies: copies, tool: try #require(FileCopy(at: "\(gitFolder)/\(UserFiles.toolFile)")), gitFolder: gitFolder,
+      outside: outside)
+  }
+
+  /// The paths of `UserFiles.listed`, and the tool's file, that are saved now.
+  func savedPaths(_ id: String) -> [String] {
+    UserFiles.listed.filter { itemExists(at: "\(savedFiles(id))/\($0)") }
+      + [UserFiles.toolFile].filter { itemExists(at: "\(savedGitFiles(id))/\($0)") }
+  }
+
+  /// Every saved entry besides folders, by its path in the session's saved folder. It leaves out the worktree that is
+  /// set aside, which sbd deletes only after the record says `removed`.
+  func leftInSavedFolder(_ id: String) -> [String] {
+    let folder = savedFolder(id)
+    let paths = (try? FileManager.default.subpathsOfDirectory(atPath: folder)) ?? []
+    return paths.filter { !$0.hasPrefix("worktree") && FileCopy(at: "\(folder)/\($0)")?.type != .typeDirectory }
+      .sorted()
+  }
+
+  /// Waits until exactly `count` paths are saved. The gate after a move keeps the count.
+  func waitForSavedPaths(_ id: String, _ count: Int) throws {
+    try waitFor("\(count) saved paths of \(id)", timeout: 60) {
+      if try doneWorktreeState(id) == "kept" {
+        throw TestError(description: "sbd kept the worktree of \(id): \(try doneWorktree(id)?.text ?? "")")
+      }
+      return savedPaths(id).count == count
+    }
+  }
+
+  /// Expects each file at exactly one of its possible places, with the bytes, the mode, and the target that it had.
+  func expectEachFileOnce(
+    _ files: UserFiles, _ s: SessionSummary, sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    func expect(_ name: String, _ copy: FileCopy, at places: [String]) {
+      let found = places.filter(itemExists)
+      #expect(found.count == 1, "\(name) is at \(found)", sourceLocation: sourceLocation)
+      for place in found { #expect(FileCopy(at: place) == copy, "\(place)", sourceLocation: sourceLocation) }
+    }
+    for (path, copy) in files.copies.sorted(by: { $0.key < $1.key }) {
+      expect(path, copy, at: [s.cwd, asideFolder(s.id), savedFiles(s.id)].map { "\($0)/\(path)" })
+    }
+    expect(
+      UserFiles.toolFile, files.tool, at: [files.gitFolder, savedGitFiles(s.id)].map { "\($0)/\(UserFiles.toolFile)" })
+    #expect(
+      FileCopy(at: "\(files.outside)/theirs.txt")?.bytes == Data("not in the worktree".utf8),
+      sourceLocation: sourceLocation)
+  }
+
+  /// Expects every file at its place in the worktree at `cwd`, and nothing saved.
+  func expectFilesInPlace(
+    _ files: UserFiles, _ s: SessionSummary, sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    for (path, copy) in files.copies.sorted(by: { $0.key < $1.key }) {
+      #expect(FileCopy(at: "\(s.cwd)/\(path)") == copy, "\(path)", sourceLocation: sourceLocation)
+    }
+    let gitFolder = (try? gitFolder(s)) ?? ""
+    #expect(
+      FileCopy(at: "\(gitFolder)/\(UserFiles.toolFile)") == files.tool, "\(gitFolder)", sourceLocation: sourceLocation)
+    #expect(leftInSavedFolder(s.id).isEmpty, sourceLocation: sourceLocation)
+  }
+
+  /// Expects every file in the saved folder.
+  func expectFilesSaved(
+    _ files: UserFiles, _ s: SessionSummary, sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    expectEachFileOnce(files, s, sourceLocation: sourceLocation)
+    #expect(savedPaths(s.id).count == UserFiles.moves, "\(savedPaths(s.id))", sourceLocation: sourceLocation)
+  }
+
   // MARK: What stays and what goes
 
   func worktreeState(_ repo: String, _ s: SessionSummary) throws -> WorktreeState {
     let fm = FileManager.default
     let folder = real(s.cwd)
-    var files: [String: Data] = [:]
-    for path in try fm.subpathsOfDirectory(atPath: folder) {
-      files[path] = fm.contents(atPath: "\(folder)/\(path)") ?? Data()
-    }
+    var files: [String: FileCopy] = [:]
+    for path in try fm.subpathsOfDirectory(atPath: folder) { files[path] = FileCopy(at: "\(folder)/\(path)") }
     return WorktreeState(
       files: files, worktrees: try git(repo, "worktree", "list", "--porcelain"), refs: try git(repo, "for-each-ref"),
       head: try git(s.cwd, "rev-parse", "HEAD"))
@@ -218,6 +380,8 @@ extension Instance {
     _ repo: String, _ s: SessionSummary, at tip: String, sourceLocation: SourceLocation = #_sourceLocation
   ) throws -> JSON {
     let record = try waitForDoneWorktree(s.id, "removed")
+    // sbd stores `removed` before it deletes the folder and lets the session start again.
+    try waitFor("sbd to delete the folder of \(s.id)", timeout: 60) { !itemExists(at: asideFolder(s.id)) }
     let branch = try #require(s.branch, sourceLocation: sourceLocation)
     #expect(!itemExists(at: s.cwd), sourceLocation: sourceLocation)
     #expect(try !listsWorktree(repo, s), sourceLocation: sourceLocation)
@@ -254,18 +418,33 @@ struct HeldDoneWorktree {
   let tip: String
   /// The number of the worktree's folder before the removal.
   let folder: Int
+  /// The user's files in the worktree, or nil when it has none.
+  let files: UserFiles?
 
   /// Starts a removal and waits until sbd reaches `gate`, which is none of `check` and `recovery`.
   init(at gate: String, config: [String: JSON] = [:]) throws {
+    try self.init(at: gate, saving: nil, config: config)
+  }
+
+  /// Starts a removal of a worktree that holds `UserFiles`, and waits until sbd made `count` moves out of it.
+  init(afterSaving count: Int) throws { try self.init(at: DoneGate.save(count), saving: count) }
+
+  /// Starts a removal of a worktree that holds `UserFiles`, and waits until sbd saved them all and reaches `gate`.
+  init(withFilesAt gate: String) throws { try self.init(at: gate, saving: UserFiles.moves) }
+
+  private init(at gate: String, saving count: Int?, config: [String: JSON] = [:]) throws {
     sbd = try Instance.removingDoneWorktrees(config: config)
     repo = try sbd.repoWithOrigin()
     s = try sbd.pushedSession(repo)
+    files = try count == nil ? nil : sbd.addUserFiles(repo, s)
     if gate == DoneGate.rename { try Self.commitUnseen(sbd, s) }
     tip = try sbd.tip(s)
     folder = try sbd.folderNumber(s.cwd)
     sbd.hold(gate)
     try sbd.sb("done", s.id)
+    if let count { try sbd.waitForSavedPaths(s.id, count) }
     switch gate {
+    case _ where count.map(DoneGate.save) == gate: break
     case DoneGate.rename:
       // Only the removal reads this commit, and it stores the commit right before the gate.
       try sbd.waitFor("the removal to store the commit", timeout: 60) { try sbd.storedHead(s.id) == tip }

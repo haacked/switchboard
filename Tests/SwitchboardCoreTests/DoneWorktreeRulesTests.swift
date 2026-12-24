@@ -30,15 +30,53 @@ import Testing
     // git leaves these while an operation runs.
     "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "SQUASH_MSG", "BISECT_LOG",
     "BISECT_START", "index.lock", "HEAD.lock",
-    // git's own settings and state for one worktree.
-    "config.worktree", "locked", "shallow",
-    // A tool wrote these.
-    "hogli-preflight-fetched", "hogli-verify-stamp.json", "codex-thread.json", "lint-staged_unstaged.patch",
-    // A name that differs from a known one only in letter case or by a suffix.
-    "head", "INDEX", "HEAD ", "index.bak",
+    // git's own settings and state for one worktree. git can't read a split index without its shared file.
+    "config.worktree", "locked", "shallow", "sharedindex.4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    // A tool's lock, and names that git may use in a later version.
+    "tool.lock", "NEW_HEAD", "INDEX", "HEAD ", "42", "head", "Index",
+    // Names in git's source: `add -e`, `add -p`, `commit`, `stash`, `rebase`, `fast-import`, and the shallow list.
+    "ADD_EDIT.patch", "addp-hunk-edit.diff", "next-index-4711", "index.stash.4711", "rebased-patches",
+    "fast_import_crash_4711", "shallow_a1B2c3", "sharedindex_a1B2c3", "fsmonitor--daemon.ipc", "gc.pid", "gc.log",
+    // Names that git's own scripts and gitweb use.
+    "svn", "cvs-authors", "cvs-revisions", "archimport", "subtree-cache", "cloneurl", "ctags", "git-daemon-export-ok",
   ])
   func anyOtherFileIsNamed(_ name: String) {
     #expect(DoneWorktree.unknownEntry(inGitFolder: [name: .file(size: 0)]) == name)
+  }
+
+  static let toolFiles = [
+    "hogli-preflight-fetched", "hogli-verify-stamp.json", "codex-thread.json", "lint-staged_unstaged.patch",
+    "index.bak", "Notes.txt",
+  ]
+
+  @Test(arguments: toolFiles)
+  func aToolsFileIsSavedAndDoesNotKeepTheWorktree(_ name: String) {
+    let entries: [String: GitFolderEntry] = [name: .file(size: 5), "HEAD": .file(size: 41)]
+
+    #expect(DoneWorktree.toolFiles(inGitFolder: entries) == [name])
+    #expect(DoneWorktree.unknownEntry(inGitFolder: entries) == nil)
+  }
+
+  /// sbd moves only files that it can show to be a tool's own.
+  @Test(arguments: [GitFolderEntry.folder([:]), .other])
+  func anEntryWithAToolsNameThatIsNotAFileIsNamed(_ entry: GitFolderEntry) {
+    let entries = ["hogli-preflight-fetched": entry]
+
+    #expect(DoneWorktree.toolFiles(inGitFolder: entries).isEmpty)
+    #expect(DoneWorktree.unknownEntry(inGitFolder: entries) == "hogli-preflight-fetched")
+  }
+
+  /// A tool's file must not hide the state of git's operation.
+  @Test func aToolsFileBesideAnUnknownEntryStillKeepsTheWorktree() {
+    let entries: [String: GitFolderEntry] = ["MERGE_HEAD": .file(size: 41), "codex-thread.json": .file(size: 5)]
+
+    #expect(DoneWorktree.unknownEntry(inGitFolder: entries) == "MERGE_HEAD")
+  }
+
+  @Test func gitsOwnFilesAreNotSaved() {
+    let entries = Dictionary(uniqueKeysWithValues: Self.knownNames.map { ($0, GitFolderEntry.file(size: 41)) })
+
+    #expect(DoneWorktree.toolFiles(inGitFolder: entries).isEmpty)
   }
 
   @Test(arguments: ["rebase-merge", "rebase-apply", "sequencer", "modules", "info", "tool-state"])
@@ -64,6 +102,149 @@ import Testing
     let refused = try #require(DoneWorktree.unknownEntry(inGitFolder: [name: entry]))
 
     #expect(refused.hasPrefix(name), "\(refused)")
+  }
+
+  // MARK: The git folder of a checkout that a tool made
+
+  /// What SwiftPM leaves in the git folder of each checkout, and the other names that git leaves at rest.
+  static let toolsGitFolder: [String: GitFolderEntry] = [
+    "HEAD": .file(size: 41), "config": .file(size: 300), "description": .file(size: 73), "index": .file(size: 900),
+    "packed-refs": .file(size: 900), "ORIG_HEAD": .file(size: 41), "FETCH_HEAD": .file(size: 90),
+    "branches": .folder([:]),
+    "hooks": .folder(["pre-commit.sample": .file(size: 1600), "update.sample": .file(size: 3600)]),
+    "info": .folder(["exclude": .file(size: 240)]),
+    "logs": .folder(["HEAD": .file(size: 200), "refs": .folder([:])]),
+    "objects": .folder(["info": .folder([:]), "pack": .folder([:]), "4b": .folder([:])]),
+    "refs": .folder(["heads": .folder([:]), "tags": .folder([:]), "stash": .file(size: 41)]),
+    "modules": .folder(["sub": .folder([:])]),
+  ]
+
+  @Test func aToolsCheckoutAtRestIsAllowed() {
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: Self.toolsGitFolder) == nil)
+  }
+
+  @Test(arguments: [
+    "MERGE_HEAD", "MERGE_MSG", "MERGE_RR", "AUTO_MERGE", "REBASE_HEAD", "BISECT_LOG", "index.lock", "HEAD.lock",
+    "shallow", "gc.pid", "config.worktree", "commondir", "gitdir", "lint-staged_unstaged.patch", "head", "NEW_NAME",
+    "COMMIT_EDITMSG",
+    "sharedindex.4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  ])
+  func anyOtherFileInAToolsCheckoutIsNamed(_ name: String) {
+    let entries = Self.toolsGitFolder.merging([name: .file(size: 0)]) { $1 }
+
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: entries) == name)
+  }
+
+  @Test(arguments: ["rebase-merge", "rebase-apply", "sequencer", "worktrees", "rr-cache", "lfs", "reftable", "HEAD"])
+  func anyOtherFolderInAToolsCheckoutIsNamed(_ name: String) {
+    let entries = Self.toolsGitFolder.merging([name: .folder([:])]) { $1 }
+
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: entries) == name)
+  }
+
+  @Test(
+    arguments: [
+      ("hooks", "pre-commit", .file(size: 9)), ("hooks", "my.sample", .folder([:])),
+      ("info", "attributes", .file(size: 9)), ("info", "sparse-checkout", .file(size: 9)),
+      ("info", "grafts", .file(size: 9)), ("info", "exclude", .other), ("logs", "notes.txt", .file(size: 9)),
+      ("logs", "HEAD", .folder([:])), ("logs", "HEAD.lock", .file(size: 0)), ("branches", "ann", .file(size: 9)),
+      ("objects", "maintenance.lock", .file(size: 0)), ("objects", "pack", .other), ("info", "refs", .file(size: 9)),
+      ("objects", "notes", .folder([:])), ("objects", "4B", .folder([:])), ("objects", "4bc", .folder([:])),
+    ] as [(String, String, GitFolderEntry)])
+  func anUnknownEntryInAFolderOfAToolsCheckoutIsNamed(_ folder: String, _ name: String, _ entry: GitFolderEntry) {
+    var entries = Self.toolsGitFolder
+    guard case .folder(let inside)? = entries[folder] else {
+      Issue.record("no folder \(folder)")
+      return
+    }
+    entries[folder] = .folder(inside.merging([name: entry]) { $1 })
+
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: entries) == "\(folder)/\(name)")
+  }
+
+  @Test(arguments: ["hooks", "info", "logs", "objects", "refs", "modules"], [GitFolderEntry.file(size: 9), .other])
+  func aFolderOfAToolsCheckoutThatIsNoneIsNamed(_ name: String, _ entry: GitFolderEntry) {
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: Self.toolsGitFolder.merging([name: entry]) { $1 }) == name)
+  }
+
+  @Test func aMirrorHasAListOfItsRefsAndNoIndex() {
+    var entries = Self.toolsGitFolder
+    entries["info"] = .folder(["exclude": .file(size: 240), "refs": .file(size: 90)])
+
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: entries, isMirror: true) == "index")
+    entries["index"] = nil
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: entries, isMirror: true) == nil)
+  }
+
+  private static let id = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+  @Test(arguments: [
+    "4b/\(id.dropFirst(2))", "info/alternates", "info/packs", "info/commit-graph",
+    "info/commit-graphs/commit-graph-chain", "info/commit-graphs/graph-\(id).graph", "pack/pack-\(id).pack",
+    "pack/pack-\(id).idx", "pack/pack-\(id).rev", "pack/multi-pack-index",
+  ])
+  func aFileThatGitWritesForItsObjectsIsAllowed(_ path: String) {
+    #expect(DoneWorktree.isObjectFile(path))
+  }
+
+  @Test(arguments: [
+    "", "plan.txt", "4b/plan.txt", "4b/\(id)", "4b/x/\(id.dropFirst(2))", "4b/tmp_obj_a1B2c3", "4B/\(id.dropFirst(2))",
+    "info/plan.txt", "info/commit-graphs/plan.txt", "info/x/commit-graph-chain", "pack/plan.txt",
+    "pack/pack-\(id).keep", "pack/pack-\(id).txt", "pack/pack-\(id)", "pack/pack-mine.pack", "pack/tmp_pack_a1B2c3",
+    "pack/x/pack-\(id).pack", "notes/\(id.dropFirst(2))", "pack/pack-\(id).pack.txt",
+  ])
+  func anyOtherFileAmongTheObjectsIsNot(_ path: String) {
+    #expect(!DoneWorktree.isObjectFile(path))
+  }
+
+  @Test func theSettingsOfACloneAreAllowed() {
+    let names = [
+      "core.bare", "core.longpaths", "remote.origin.url", "remote.origin.fetch", "branch.main.remote",
+      "branch.fix/a.b.merge", "submodule.Externals/Nimble.url", "submodule.active",
+    ]
+
+    #expect(ToolsGitText.unknownSetting(names) == nil)
+    #expect(ToolsGitText.unknownSetting(["core.worktree"], isModule: true) == nil)
+    #expect(ToolsGitText.unknownSetting(["core.worktree"]) == "core.worktree")
+  }
+
+  /// The part between the dots can hold a URL with a token.
+  @Test(arguments: [
+    ("branch.main.description", "branch.*.description"),
+    ("url.https://ann:s3cret@github.com/.insteadof", "url.*.insteadof"),
+    ("user.name", "user.name"), ("include.path", "include.path"), ("remote.fork.url", "remote.*.url"),
+    ("remote.origin.pushurl", "remote.*.pushurl"), ("core.x.bare", "core.*.bare"), ("mine", "without a section"),
+  ])
+  func anyOtherSettingIsNamedWithoutItsMiddlePart(_ name: String, _ expected: String) {
+    #expect(ToolsGitText.unknownSetting(["core.bare", name]) == expected)
+  }
+
+  @Test(arguments: [
+    ("[core]\n\tbare = true\n", false), ("[branch \"fix#1;a\"]\n\tmerge = \"refs/heads/fix#1\"\n", false),
+    ("[core]\n\turl = \"a\\\"#b\"\n", false), ("# mine\n", true), ("[core]\n\tbare = true ; mine\n", true),
+    ("[core] # mine\n", true), ("[core]\n\turl = \"a\" # mine\n", true), ("[core]\n\turl = \"a\n# mine\n", true),
+    ("[core]\r\n# mine\r\n", true),
+  ])
+  func aCommentInTheConfigIsFound(_ text: String, _ isFound: Bool) {
+    #expect(ToolsGitText.holdsComment(config: text) == isFound)
+  }
+
+  @Test(arguments: [
+    ("", true), ("\(id)\trefs/heads/main\n\(id)\trefs/tags/v1^{}\n", true), ("\(id)\trefs/heads/main\nmine\n", false),
+    ("\(id) refs/heads/main\n", false), ("\(id)\trefs/heads/main mine\n", false), ("\(id)\tmine\n", false),
+    ("4b82\trefs/heads/main\n", false),
+  ])
+  func onlyAListOfRefsIsOne(_ text: String, _ isList: Bool) {
+    #expect(ToolsGitText.isRefList(text) == isList)
+  }
+
+  @Test(arguments: [
+    (0o644, 0o666, 0o022, false), (0o600, 0o666, 0o022, true), (0o640, 0o666, 0o022, true),
+    (0o666, 0o666, 0o022, false), (0o744, 0o777, 0o022, true), (0o600, 0o666, 0o077, false),
+    (0o644, 0o666, 0o002, true), (0o700, 0o777, 0o077, false), (0o055, 0o777, 0o022, false),
+  ])
+  func anEntryIsMorePrivateWhenOthersLackWhatGitGives(_ mode: Int, _ made: Int, _ umask: Int, _ expected: Bool) {
+    #expect(FolderAccess(mode: mode, group: 20).isMorePrivate(thanMadeWith: made, umask: umask) == expected)
   }
 
   // MARK: What holds and what cancels a removal

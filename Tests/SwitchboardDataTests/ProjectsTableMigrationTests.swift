@@ -70,6 +70,25 @@ import os
     #expect(try groupTables(path) == ["projects"])
   }
 
+  /// The user can still have notices that an older sbd stored.
+  @Test func anOlderNoticesTableKeepsItsRowsAndTakesNoticesOfSavedFiles() throws {
+    let path = try databasePath()
+    defer { removeFolder(path) }
+    try sqlite(
+      path,
+      """
+      CREATE TABLE removal_notices (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL);
+      INSERT INTO removal_notices (session, name, message) VALUES ('a', 'old', 'the branch stayed');
+      """)
+
+    let store = try Store(path: path)
+    try store.addRemovalNotice(session: "b", name: "new", message: "files", savedFiles: true)
+
+    let notices = try store.removalNotices()
+    #expect(notices.map(\.session) == ["a", "b"])
+    #expect(notices.map(\.savedFiles) == [nil, true])
+  }
+
   @Test func aPopulatedGroupsTableBecomesTheProjectsTable() throws {
     let path = try databasePath()
     defer { removeFolder(path) }

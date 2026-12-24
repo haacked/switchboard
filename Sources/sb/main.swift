@@ -1558,6 +1558,7 @@ case "rm":
   } else {
     print("removed \(result["removed"]?.string ?? "")")
     if let box = result["box"]?.string { print(box) }
+    if let saved = result["saved_files"]?.string { print(saved.printable) }
   }
 case "merge":
   merge(a)

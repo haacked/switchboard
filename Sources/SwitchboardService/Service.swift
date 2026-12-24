@@ -656,6 +656,7 @@ public final class Service {
       }
       superviseSites(now: nowMs())
       purgeUnnamedTrash()
+      tellAboutUnnamedSavedFiles()
       recoverReclaims()
       dropSelfRemovalsAfterRestart()
       resumeRemovals()
@@ -2904,6 +2905,7 @@ public final class Service {
         "branch_removed": .bool(released.branch), "remote_branch_removed": .bool(released.remoteBranch),
       ]
       if let box = released.box { answer["box"] = .string(box) }
+      if let saved = savedFilesNote(id) { answer["saved_files"] = .string(saved) }
       return .object(answer)
     } catch var error as OpenTodoError {
       error.flags = flags
@@ -2963,7 +2965,8 @@ public final class Service {
         $0
       }
       let notice = runner == .job && !stayed.isEmpty ? stayed.joined(separator: " ") : nil
-      try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
+      try forgetRemoved(
+        entry.session, released, resolving: resolving, for: runner, withWorktree: worktree, notice: notice, at: site)
       if let kept { sweepLeftovers(of: entry.session, kept) }
       // The removal answers after PostHog answers the release of the session's claim.
       if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
@@ -3181,7 +3184,7 @@ public final class Service {
   /// forgets the session, so a client that sees the session gone can read it.
   func forgetRemoved(
     _ session: Session, _ released: ReleasedFiles, resolving: Set<String>, for runner: RemovalRunner,
-    notice: String?, at site: any SessionSite
+    withWorktree: Bool, notice: String?, at site: any SessionSite
   ) throws {
     try queue.sync {
       // A follow-up can start between the two steps.
@@ -3206,7 +3209,8 @@ public final class Service {
       }
       let terminals = session.host == nil ? try site.terminals() : nil
       do {
-        try forgetSession(session.id, resolving: removalResolving(session.id, resolving, for: runner))
+        try forgetSession(
+          session.id, resolving: removalResolving(session.id, resolving, for: runner), withWorktree: withWorktree)
       } catch var error as OpenTodoError {
         error.kept = kept
         error.stayed = stayed

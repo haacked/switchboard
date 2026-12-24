@@ -118,15 +118,17 @@ extension Service {
   /// Runs git in `cwd` at the site. With a limit, it throws `GitUnanswered` when git runs past it, whatever git's
   /// status, because the output may be cut off. It then records a stall for the repo, and throws `GitUnanswered`
   /// without running git while that stall lasts. A command without a limit runs whatever the stalls are.
-  func runGit(_ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read) throws
-    -> CommandResult
-  {
-    guard case .read = limit else { return try site.machine.run(site.git(), ["-C", cwd] + args) }
+  func runGit(
+    _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
+  ) throws -> CommandResult {
+    guard case .read = limit else {
+      return try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: nil)
+    }
     let timeout = min(config.gitTimeoutSeconds, site.gitSeconds ?? .infinity)
     if let stall = gitStalls.stall(of: cwd, at: site, seconds: timeout, now: nowMs()) {
       throw GitUnanswered(description: stall.line(now: nowMs()))
     }
-    let r = try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: nil, timeout: timeout)
+    let r = try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: timeout)
     guard r.timedOut else { return r }
     let command = args.joined(separator: " ")
     let repo = gitStalls.repo(of: cwd, at: site)
@@ -138,8 +140,10 @@ extension Service {
 
   /// The trimmed output of git in `cwd` at the site, or throws what git printed when it fails. `limit` is as
   /// `runGit` takes it.
-  func gitOutput(_ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read) throws -> String {
-    let r = try runGit(cwd, args, at: site, limit: limit)
+  func gitOutput(
+    _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
+  ) throws -> String {
+    let r = try runGit(cwd, args, at: site, limit: limit, input: input)
     guard r.status == 0 else {
       throw APIError("git \(args.joined(separator: " ")): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
     }

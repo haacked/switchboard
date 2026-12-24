@@ -36,6 +36,23 @@ import Testing
     #expect(try FolderSearch(root).gitEntries.count == 4)
   }
 
+  @Test func itFindsEachPipeOutsideAGitFolder() throws {
+    let root = try folder(["a/file", "a/.git/HEAD"])
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    try FileManager.default.createSymbolicLink(atPath: "\(root)/link", withDestinationPath: "/nowhere")
+    try #require(mkfifo("\(root)/a/pipe", 0o600) == 0)
+    try #require(mkfifo("\(root)/a/.git/pipe", 0o600) == 0)
+
+    #expect(try FolderSearch(root).specialFiles == ["a/pipe"])
+  }
+
+  @Test func itFindsEachRepositoryOfAnotherToolOutsideAGitFolder() throws {
+    let root = try folder(["a/.hg/store/x", "b/.SVN/x", "c/.jj/repo/x", "d/.git/.hg/x", "e/.hg", "f/.hgignore"])
+    defer { try? FileManager.default.removeItem(atPath: root) }
+
+    #expect(try FolderSearch(root).otherRepositories.sorted() == ["a/.hg", "b/.SVN", "c/.jj"])
+  }
+
   @Test func itFindsABareRepositoryButNotTheOneInAGitFolder() throws {
     let root = try folder([
       "bare/HEAD", "bare/objects/x", "bare/refs/x", "part/HEAD", "part/refs/x", "repo/.git/HEAD", "repo/.git/objects/x",

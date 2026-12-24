@@ -125,6 +125,46 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try sbd.expectDoneKeeps(repo, s, because: ["a.nb"])
   }
 
+  /// git ignores the text between `$Id:` and `$`.
+  @Test func anEditThatTheIdentAttributeHidesKeepsTheWorktree() throws {
+    let (sbd, repo, s) = try removable()
+    try write("*.id ident\n", to: "\(s.cwd)/.gitattributes")
+    try write("$Id$\n", to: "\(s.cwd)/a.id")
+    try sbd.git(s.cwd, "add", ".")
+    try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "-m", "ident"])
+    try sbd.push(s)
+    try write("$Id: mine $\n", to: "\(s.cwd)/a.id")
+    try sbd.git(s.cwd, "add", "a.id")
+    try #require(try sbd.git(s.cwd, "status", "--porcelain") == "")
+
+    try sbd.expectDoneKeeps(repo, s, because: ["a.id"])
+  }
+
+  /// A resume would give the entry the mode of a new checkout, and more users could read it then.
+  @Test(arguments: [
+    ("tool/run.sh", 0o700), ("tool/run.sh", 0o744), ("tool/run.sh", 0o640), ("tool", 0o711), ("tool", 0o750),
+  ])
+  func aTrackedEntryThatIsMorePrivateThanGitMakesItKeepsTheWorktree(_ path: String, _ mode: Int) throws {
+    let (sbd, repo, s) = try removable()
+    let setMode = { (mode: Int, path: String) in
+      try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: "\(s.cwd)/\(path)")
+    }
+    let isExecutable = mode != 0o640
+    try write("#!/bin/sh\n", to: "\(s.cwd)/tool/run.sh")
+    try setMode(isExecutable ? 0o755 : 0o644, "tool/run.sh")
+    try sbd.git(s.cwd, "add", ".")
+    try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "-m", "tool"])
+    try sbd.push(s)
+    // The group and others lack nothing that git gives, so this one keeps nothing.
+    try setMode(0o664, workFile)
+    try setMode(mode, path)
+    try #require(try sbd.git(s.cwd, "status", "--porcelain") == "")
+
+    try sbd.expectDoneKeeps(repo, s, because: ["\(path) "]) {
+      try setMode(path == "tool" || isExecutable ? 0o755 : 0o644, path)
+    }
+  }
+
   /// Each setting makes git status miss a change that the file has.
   @Test(arguments: ["core.fileMode", "core.trustctime"])
   func aGitSettingThatHidesAChangeKeepsTheWorktree(_ setting: String) throws {
@@ -331,14 +371,6 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     }
   }
 
-  /// PostHog's hogli leaves this file. Stage 4 of the plan saves such a file and replaces this test.
-  @Test func aToolsFileInTheGitFolderKeepsTheWorktree() throws {
-    let (sbd, repo, s) = try removable()
-    try write("", to: "\(try sbd.gitFolder(s))/hogli-preflight-fetched")
-
-    try sbd.expectDoneKeeps(repo, s, because: ["hogli-preflight-fetched"])
-  }
-
   /// git keeps these refs in the worktree's own folder, so they go with it.
   @Test(arguments: ["worktree", "bisect", "rewritten"])
   func aRefOfTheWorktreesOwnKeepsTheWorktree(_ space: String) throws {
@@ -433,30 +465,6 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
 
   // MARK: Ignored files
 
-  /// `cleanupDeletes` names files that `sb cleanup` deletes, and `BuildOutput` counts `.notes`. Neither shows that a
-  /// tool makes the file again. Stage 4 of the plan saves these files and replaces this test.
-  @Test(arguments: [".env", ".notes/plan.md", "scratch.bin"])
-  func anIgnoredFileThatNoToolMakesAgainKeepsTheWorktree(_ path: String) throws {
-    let (sbd, repo, s) = try removable(config: ["cleanupDeletes": [".notes", ".env"]])
-    let top = try #require(path.split(separator: "/").first.map(String.init))
-    try sbd.ignore(top, in: repo)
-    try write("mine", to: "\(s.cwd)/\(path)")
-
-    try sbd.expectDoneKeeps(repo, s, because: [top]) {
-      try FileManager.default.removeItem(atPath: "\(s.cwd)/\(top)")
-    }
-  }
-
-  @Test func aRebuildableNameThatAKeepGlobMatchesKeepsTheWorktree() throws {
-    let (sbd, repo, s) = try removable(config: ["reclaim": ["keep": ["node_modules"]]])
-    try sbd.ignore("node_modules", in: repo)
-    try write("mine", to: "\(s.cwd)/node_modules/patched/index.js")
-
-    try sbd.expectDoneKeeps(repo, s, because: ["node_modules"]) {
-      try FileManager.default.removeItem(atPath: "\(s.cwd)/node_modules")
-    }
-  }
-
   /// The keep rule may be the part of the section that sbd can't read.
   @Test func aReclaimSectionThatCannotBeReadKeepsTheWorktree() throws {
     let (sbd, repo, s) = try removable(config: ["reclaim": ["keep": "node_modules"]])
@@ -464,6 +472,22 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try write("mine", to: "\(s.cwd)/node_modules/patched/index.js")
 
     try sbd.expectDoneKeeps(repo, s, because: [sbd.home.config])
+  }
+
+  /// sbd would miss the file, or git gave its name in another form.
+  @Test func anIgnoredPathThatIsNotThereKeepsTheWorktree() throws {
+    let (sbd, repo, s) = try removable()
+    sbd.stopSbd()
+    try sbd.putBeforeGit(
+      """
+      case "$*" in *--ignored=matching*)
+        [ -e '\(sbd.gate("list-extra"))' ] && { /usr/bin/git "$@" && printf '!! gone.local\\0'; exit; };;
+      esac
+      """)
+    try sbd.startSbd()
+    sbd.hold("list-extra")
+
+    try sbd.expectDoneKeeps(repo, s, because: ["gone.local"]) { try sbd.release("list-extra") }
   }
 
   // MARK: Other sessions

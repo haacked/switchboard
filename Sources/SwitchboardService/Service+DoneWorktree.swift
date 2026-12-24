@@ -87,6 +87,8 @@ extension Service {
     case nil where session.done: return nil
     case .waiting, .movingAside, .releasing: return old
     case .removed where folder == nil: return old
+    // The folder doesn't have the access again that a new record would store.
+    case .removed where resumeIsUnfinished(session), .returned where resumeIsUnfinished(session): return old
     case .kept where doneWorktreeAside(session.id) != nil: return old
     default: break
     }
@@ -160,9 +162,9 @@ extension Service {
     try update(id, keepUnsaved: keepUnsaved) { $0.doneWorktree = record.map(Box.init) }
   }
 
-  /// Applies an event that shows that the user wants the session, or that its worktree is back. Once the folder may be
-  /// set aside, only the removal changes the state, so this stores a prompt in `cancelled` for it. `fold` calls it for
-  /// each new event, and a replay at the start of sbd does not. It runs on the state queue.
+  /// Applies an event that shows that the user wants the session. Once the folder may be set aside, only the removal
+  /// changes the state, so this stores a prompt in `cancelled` for it. `fold` calls it for each new event, and a replay
+  /// at the start of sbd does not. It runs on the state queue.
   func followDoneWorktree(_ id: String, _ event: Event) {
     guard let record = entries[id]?.session.doneWorktree?.value else { return }
     let change: ((inout DoneWorktree?) -> Void)? =
@@ -175,7 +177,6 @@ extension Service {
         { $0.keep(DoneWorktree.promptReason, now: nowMs()) }
       case ("UserPromptSubmit", .movingAside) where !event.fromSubagent, ("sent", .movingAside):
         { $0?.cancelled = DoneWorktree.promptReason }
-      case ("worktree", .removed) where event.data["recreated"] != nil: { $0?.state = .returned }
       default: nil
       }
     guard let change else { return }
@@ -306,8 +307,9 @@ extension Service {
 extension Service {
   /// Removes the worktree of one due session. It checks everything while claude runs, stops the session, checks again,
   /// renames the folder to a private path, and checks a third time there, where no program that knows the old path
-  /// writes. Then git drops its record of the worktree. The branch stays. An error before that puts the folder back.
-  /// It runs on `doneWorktreeQueue`.
+  /// writes. It moves the files that no tool makes again to the saved folder. Then git drops its record of the
+  /// worktree. The branch stays. An error before that puts the files and the folder back. It runs on
+  /// `doneWorktreeQueue`.
   private func removeDoneWorktree(_ id: String) {
     waitAtGate("hold-done-worktree")
     guard let marked = queue.sync(execute: { entries[id]?.session.doneWorktree?.value.marked }) else { return }
@@ -320,6 +322,7 @@ extension Service {
       }
       try requireDoneWorktreeSetting(session)
       try requireNoUnseenTurn(session, marked: marked)
+      try requireNoSavedFiles(session)
       _ = try checkDoneWorktree(session, in: session.cwd)
       try requireOnlyOwnProcesses(session)
       try stopDoneSession(session, marked: marked)
@@ -334,7 +337,7 @@ extension Service {
       // A process that still has a file or a folder open there could write after the check. One that read the old path
       // before the rename can open the folder during it.
       try requireNoFolderUsers(of: session, in: aside)
-      let last = try checkDoneWorktree(session, in: aside, last: checked.head)
+      let last = try saveDoneFiles(session, checkDoneWorktree(session, in: aside, last: checked.head))
       try requireNoFolderUsers(of: session, in: aside)
       try requireDoneBranch(session, last)
       try queue.sync {
@@ -539,9 +542,7 @@ extension Service {
   private func setDoneWorktreeAside(_ session: Session, marked: Int64, _ checked: DoneWorktreeCheck) throws {
     let id = session.id
     let aside = home.doneWorktreeFolder(id)
-    try FileManager.default.createDirectory(
-      atPath: (aside as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700])
+    _ = try openSavedWorktree(id)
     try queue.sync {
       try requireDoneWorktree(id, marked: marked, .waiting, stopped: true)
       try requireAlone(session)
@@ -613,6 +614,8 @@ extension Service {
         [
           "commit": record.commit.map(JSON.string) ?? .null, "branch": record.branch.map(JSON.string) ?? .null,
           "deleted": .array((record.deleted ?? []).map(JSON.string)),
+          "folderAccess": try JSON(encoding: record.folderAccess),
+          "gitFolderAccess": try JSON(encoding: record.gitFolderAccess),
         ])
       try updateDoneWorktree(id) {
         $0?.state = .removed
@@ -639,8 +642,7 @@ extension Service {
     guard failure == 0 else {
       return logLine("can't move \(aside) to the trash: \(UnixSocket.errnoText(failure))")
     }
-    // It fails, and that is fine, when the folder is not empty.
-    rmdir((aside as NSString).deletingLastPathComponent)
+    removeEmptySavedFolders(id)
     purge(trash)
   }
 }
@@ -651,10 +653,13 @@ extension Service {
   /// Ends a removal whose folder may be set aside, after `error` or after a restart of sbd. The disk and git decide,
   /// and not the state alone. sbd can stop between a stored state and its rename, and a power loss can lose the state:
   ///
-  /// - The folder is at `cwd` only: it stays there.
-  /// - It is set aside only, and git still lists the worktree or the state is `movingAside`: it goes back to `cwd`.
+  /// - The folder is at `cwd` only: it stays there, and the tools' files go back into git's folder.
+  /// - It is set aside only, and git still lists the worktree or the state is `movingAside`: the ignored files go back
+  ///   into it, then it goes back to `cwd`, and then the tools' files go back into git's folder. When an ignored file
+  ///   can't go back, the folder stays set aside.
   /// - It is set aside only, git dropped the worktree, the state is `releasing` or finished, and the branch has the
-  ///   commit: the removal finishes once no process uses the folder.
+  ///   commit: the removal finishes once no process uses the folder, unless a file that sbd saved is back in it. The
+  ///   other saved files stay saved.
   /// - Something is at both paths, or nothing shows that the branch has the commit: nothing moves, and the reason
   ///   names both paths.
   ///
@@ -667,9 +672,17 @@ extension Service {
       return queue.sync { releaseDoneWorktree(id) }
     }
     let keep = { [self] (reason: String) in
-      let paths = " The folder's place is \(session.cwd), and sbd set it aside at \(aside)."
+      let files = hasSavedFiles(id) ? " Files that sbd moved out of it are in \(home.savedWorktree(id))." : ""
+      let isAside = linkStatus(aside) != nil
+      let paths =
+        (isAside ? " The folder's place is \(session.cwd), and sbd set it aside at \(aside)." : "") + files
       queue.sync { settle(id) { $0.keep(reason.sentence + paths, now: nowMs()) } }
     }
+    let keepSaved = { (failure: any Error) in
+      let first = error.flatMap { $0 is DoneWorktreeStop ? nil : "\($0)".sentence + " " } ?? ""
+      keep("\(first)sbd couldn't move every saved file back: \(failure)")
+    }
+    var left: String?
     do {
       switch (linkStatus(session.cwd) != nil, linkStatus(aside) != nil) {
       case (true, true):
@@ -687,7 +700,15 @@ extension Service {
           guard try branchHoldsDoneCommit(session, record) else {
             return keep("the branch \(record.branch ?? "") no longer has the commit \(record.commit ?? "")")
           }
+          if let path = record.saved?.first(where: { linkStatus("\(aside)/\($0)") != nil }) {
+            return keep("git no longer lists the worktree, and \(path) is in the folder")
+          }
           return try finishUnusedDoneWorktree(session, record, aside)
+        }
+        do {
+          try returnFilesToAside(session)
+        } catch let failure {
+          return keepSaved(failure)
         }
         try FileManager.default.createDirectory(
           atPath: (session.cwd as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -695,13 +716,22 @@ extension Service {
         guard failure == 0 else {
           return keep("sbd couldn't move the folder back: \(UnixSocket.errnoText(failure))")
         }
-        rmdir((aside as NSString).deletingLastPathComponent)
       case (false, false):
         guard let record, record.state == .releasing, try !gitListsDoneWorktree(session),
           try branchHoldsDoneCommit(session, record)
         else { return keep("sbd finds the worktree's folder at neither of its two paths") }
         return try finishDoneWorktree(id)
       }
+      do {
+        left = try returnGitFiles(session)
+      } catch let unanswered as GitUnanswered {
+        throw unanswered
+      } catch let failure {
+        return keepSaved(failure)
+      }
+      removeEmptySavedFolders(id)
+      // The user can move the folder back while sbd is down.
+      if left == nil, hasSavedFiles(id) { return keep("the folder is at its place without every saved file") }
     } catch let unanswered as GitUnanswered {
       guard let record, record.state != .kept else { return keep("\(unanswered)") }
       queue.sync { retryDoneWorktree(id, "\(unanswered)", state: record.isFinished ? .releasing : nil) }
@@ -710,6 +740,10 @@ extension Service {
       return keep("sbd can't tell whether the folder is safe to delete: \(error)")
     }
     queue.sync {
+      if let left {
+        let first = error.flatMap { $0 is DoneWorktreeStop ? nil : "\($0)" } ?? "sbd put the worktree's folder back"
+        return settle(id) { $0.keep("\(first.sentence) \(left)", now: nowMs()) }
+      }
       guard let record, !record.isOpen else {
         return settleInPlace(id, marked: record?.marked, error)
       }
@@ -733,7 +767,7 @@ extension Service {
   }
 
   /// Whether git still lists the session's worktree. It throws when git can't say.
-  private func gitListsDoneWorktree(_ session: Session) throws -> Bool {
+  func gitListsDoneWorktree(_ session: Session) throws -> Bool {
     guard let repo = session.repo else { throw APIError("sbd doesn't know the repository of \(session.cwd).") }
     return try worktreeEntry(repo, holding: session.cwd, at: mac) != nil
   }
@@ -769,6 +803,10 @@ extension Service {
       $0?.commit = nil
       $0?.branch = nil
       $0?.deleted = nil
+      $0?.saved = nil
+      $0?.savedGitFiles = nil
+      $0?.folderAccess = nil
+      $0?.gitFolderAccess = nil
       if let cancelled = record.cancelled {
         $0.keep(cancelled, now: nowMs())
         return
@@ -807,5 +845,5 @@ extension DoneWorktree? {
 }
 
 extension String {
-  fileprivate var sentence: String { hasSuffix(".") ? self : self + "." }
+  var sentence: String { hasSuffix(".") ? self : self + "." }
 }

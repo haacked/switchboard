@@ -55,7 +55,11 @@ func removeDone(_ a: Args) {
   }
   // sbd stores a notice in the step that forgets its session, so a notice for a gone id comes from this run.
   let notices = removalNotices().filter { gone.contains($0.session) }
-  result.partial = notices.map { .init(id: $0.session, name: $0.name, reason: $0.message) }
+  let skip = { (notice: RemovalNotice) in
+    RemovalPlan.Skip(id: notice.session, name: notice.name, reason: notice.message)
+  }
+  result.partial = notices.filter { $0.savedFiles != true }.map(skip)
+  result.savedFiles = notices.filter { $0.savedFiles == true }.map(skip)
   printResult(result, json: a.json)
   for notice in notices { dismiss(notice) }
 }
@@ -157,7 +161,7 @@ private func removalNotices() -> [RemovalNotice] {
 private func printResult(_ result: RemovalResult, json: Bool) {
   if json { return printJSON(encoded(result)) }
   print("removed \(result.removed.count), skipped \(result.skipped.count)")
-  for s in result.partial { print("  \(s.id)  \(s.name): \(s.reason)".printable) }
+  for s in result.partial + result.savedFiles { print("  \(s.id)  \(s.name): \(s.reason)".printable) }
   for s in result.skipped { print("  skipped \(s.id)  \(s.name): \(s.reason)".printable) }
 }
 

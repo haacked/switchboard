@@ -26,7 +26,7 @@ func targetCommand(_ op: String, _ a: Args, flags: [String: String]) {
   guard let result = resultUnlessJSON(a, op, args, timeout: timeout) else { return }
   guard result["sessions"] != nil else {
     printSession(summary(result))
-    if let note = result["note"]?.string { print(note.printable) }
+    if let note = result["note"]?.string { print(note.printableLines) }
     return
   }
   for row in decode(result, as: PauseReport.self).sessions {

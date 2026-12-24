@@ -57,11 +57,17 @@ public struct RemovalResult: Codable, Equatable, Sendable {
   /// Sessions that were removed while their branch or remote branch stayed,
   /// with the reason. Their ids are in `removed` too.
   public var partial: [RemovalPlan.Skip]
+  /// Sessions that were removed while sbd still has files of their worktree, with the message that names the folders.
+  /// Their ids are in `removed` too.
+  public var savedFiles: [RemovalPlan.Skip]
 
-  public init(removed: [String], skipped: [RemovalPlan.Skip], partial: [RemovalPlan.Skip]) {
+  public init(
+    removed: [String], skipped: [RemovalPlan.Skip], partial: [RemovalPlan.Skip], savedFiles: [RemovalPlan.Skip] = []
+  ) {
     self.removed = removed
     self.skipped = skipped
     self.partial = partial
+    self.savedFiles = savedFiles
   }
 }
 
@@ -205,13 +211,16 @@ public struct Removal: Codable, Equatable, Sendable {
   public func startsAfter(_ now: Int64) -> Bool { state == .queued && now < notBefore }
 }
 
-/// A branch or remote branch that a removal kept after it forgot the session,
-/// so no session is left to show the error.
+/// A branch or remote branch that a removal kept after it forgot the session, or files that sbd saved from its
+/// worktree. No session is left to show either.
 public struct RemovalNotice: Codable, Equatable, Sendable {
   public var id: Int64
   public var session: String
   public var name: String
   public var message: String
+  /// True when the message names files that sbd saved from the worktree and that the removal was meant to leave. No
+  /// part of the removal failed then. A failed delete of such files is a failed part, so it is not true for one.
+  public var savedFiles: Bool?
 }
 
 /// What `rm-queue` returns: the sessions it queued, and those it skipped with the reason.

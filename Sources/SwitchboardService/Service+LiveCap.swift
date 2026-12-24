@@ -56,8 +56,9 @@ extension Service {
   }
 
   /// The session, when its folder exists, its claude is stopped, it isn't paused or reclaimed, it doesn't pause when
-  /// its turn ends, no `rm` is removing it, the removal job doesn't hold it, and the account that its pane would set
-  /// is no Codex folder. Every start of claude calls it, so a start that misses the pause check of its own still refuses.
+  /// its turn ends, no `rm` is removing it, the removal job doesn't hold it, no resume of it is unfinished, and the
+  /// account that its pane would set is no Codex folder. Every start of claude calls it, so a start that misses the
+  /// pause check of its own still refuses.
   /// It also returns the `codexProject` of a local Codex session.
   func requireStartable(_ id: String) throws -> (session: Session, codexProject: String?) {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
@@ -76,6 +77,7 @@ extension Service {
     try requireRead(id)
     try requireFolder(session)
     guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
+    if let refusal = unfinishedResumeRefusal(session) { throw refusal }
     let check = launchCheck(id)
     if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
     return (session, check.codexProject)

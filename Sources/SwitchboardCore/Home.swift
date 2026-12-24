@@ -66,7 +66,14 @@ public struct Home: Sendable {
   public var trash: String { "\(path)/trash" }
   /// Where sbd sets a Done session's worktree aside before it deletes it. It is not in the trash, because sbd deletes
   /// each trash entry that no removal names.
-  public func doneWorktreeFolder(_ id: String) -> String { "\(path)/done-worktrees/\(id)/worktree" }
+  public func doneWorktreeFolder(_ id: String) -> String { "\(savedWorktree(id))/worktree" }
+  /// Holds everything that sbd keeps of a Done session's worktree. Only the user can open it, because the saved files
+  /// can hold secrets.
+  public func savedWorktree(_ id: String) -> String { "\(path)/done-worktrees/\(id)" }
+  /// Where the worktree's ignored files are while it is gone, by their paths in it.
+  public func savedFiles(_ id: String) -> String { "\(savedWorktree(id))/files" }
+  /// Where the tools' files from git's folder of the worktree are while the worktree is gone.
+  public func savedGitFiles(_ id: String) -> String { "\(savedWorktree(id))/admin" }
   /// Where a running explanation keeps its text copy of a transcript. sbd empties it at start, because a crash can
   /// leave a copy behind.
   public var explain: String { "\(path)/explain" }

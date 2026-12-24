@@ -148,6 +148,9 @@ public struct Session: Codable, Equatable, Sendable {
   /// What sbd did with the worktree since the session was marked Done. Nil when sbd has nothing to say about it, and
   /// in a session that an older sbd stored.
   public var doneWorktree: Box<DoneWorktree>?
+  /// True once sbd put back every saved file of the worktree that it could, while some stay saved. Without it, saved
+  /// files keep claude from starting. `doneWorktree` can't hold it, because `done` and `undone` replace that record.
+  public var savedFilesSettled: Bool?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?

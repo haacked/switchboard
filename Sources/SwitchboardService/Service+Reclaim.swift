@@ -247,16 +247,18 @@ extension Service {
   /// Whether the folder, which holds a `.git` entry, has changed, untracked, or ignored files, a tracked file whose
   /// changes `git status` skips, or commits that none of its remotes or tags has. An ignored file counts because no
   /// rule of the session's repository sorts a path inside another checkout. A folder that git can't read as a
-  /// checkout of its own counts, because nothing shows that it holds no work.
-  func checkoutHoldsWork(_ folder: String) -> Bool {
+  /// checkout of its own counts, because nothing shows that it holds no work. git runs at `site`, which is this Mac when
+  /// it is nil.
+  func checkoutHoldsWork(_ folder: String, at site: (any SessionSite)? = nil) -> Bool {
     do {
-      let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: mac)
+      let site = site ?? mac
+      let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: site)
       guard try mac.samePath(top, folder) else { return true }
-      try requireNoHiddenChanges(folder, naming: folder, strict: true, at: mac)
+      try requireNoHiddenChanges(folder, naming: folder, strict: true, at: site)
       let changed = try strictGitOutput(
         folder,
-        ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], at: mac)
-      let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: mac)
+        ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], at: site)
+      let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: site)
       return !changed.isEmpty || !unpushed.isEmpty
     } catch {
       return true

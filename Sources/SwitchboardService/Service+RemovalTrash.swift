@@ -273,11 +273,14 @@ func linkStatus(_ path: String) -> stat? {
 
 private func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
 
-/// Renames `from` to `to`, and refuses when `to` exists. Returns 0, or the errno of the failure.
-func rename(_ from: String, to: String) -> Int32 {
+/// Renames `from` to `to`, and refuses when `to` exists. Each path is relative to the folder that is open as the
+/// descriptor before it. Returns 0, or the errno of the failure.
+func rename(
+  at source: Int32 = AT_FDCWD, _ from: UnsafePointer<CChar>, at target: Int32 = AT_FDCWD, to: UnsafePointer<CChar>
+) -> Int32 {
   #if os(Linux)
-    return linux_rename_exclusive(from, to) == 0 ? 0 : errno
+    return linux_rename_exclusive(source, from, target, to) == 0 ? 0 : errno
   #else
-    return renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    return renameatx_np(source, from, target, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
   #endif
 }

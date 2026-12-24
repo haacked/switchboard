@@ -7,10 +7,16 @@ struct FolderSearch {
   var gitEntries: [String] = []
   /// Each folder that git takes for a bare repository, because it holds `HEAD`, `objects`, and `refs`.
   var bareRepositories: [String] = []
+  /// Each folder where Mercurial, Subversion, or Jujutsu keeps a repository, outside `.git` folders.
+  var otherRepositories: [String] = []
+  /// Each socket, pipe, and device outside `.git` folders. git lists none of them.
+  var specialFiles: [String] = []
   /// The first folder that can't be listed or file that can't be read, and why.
   var unreadable: (path: String, problem: String)?
 
   private static let bareNames = ["HEAD", "objects", "refs"]
+
+  private static let otherNames = [".hg", ".svn", ".jj"]
 
   private struct Folder {
     var path: [CChar]
@@ -81,14 +87,20 @@ struct FolderSearch {
           switch status.st_mode & S_IFMT {
           case S_IFDIR: type = Int32(DT_DIR)
           case S_IFREG: type = Int32(DT_REG)
+          case S_IFLNK: type = Int32(DT_LNK)
           default: break
           }
         }
         if type == Int32(DT_DIR) {
+          if !insideGit, Self.otherNames.contains(where: { strcasecmp(name, $0) == 0 }) {
+            otherRepositories.append(relative(path))
+          }
           folders.append(Folder(path: path, insideGit: insideGit))
         } else if type == Int32(DT_REG), access(path, R_OK) != 0, errno != ENOENT {
           unreadable = (relative(path), UnixSocket.errnoText(errno))
           return
+        } else if type != Int32(DT_REG), type != Int32(DT_LNK), !insideGit {
+          specialFiles.append(relative(path))
         }
       }
       if bareParts.count == Self.bareNames.count { bareRepositories.append(relative(folder.path)) }

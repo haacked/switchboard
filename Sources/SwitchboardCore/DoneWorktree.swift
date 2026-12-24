@@ -160,7 +160,7 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
     case removed
     /// sbd kept the worktree. `reason` says why.
     case kept
-    /// A resume recreated the worktree that sbd had removed.
+    /// A resume brought the worktree back, and sbd put back each saved file whose place was free.
     case returned
   }
 
@@ -176,6 +176,18 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
   /// The ignored paths that sbd deleted with the worktree because a tool makes them again, as git listed them. They
   /// are set from `releasing` on.
   public var deleted: [String]?
+  /// The ignored paths that sbd moves to its saved folder, and the tools' files that it moves there from git's folder
+  /// of the worktree. sbd stores both before the first move, and only while it has any.
+  public var saved: [String]?
+  public var savedGitFiles: [String]?
+  /// Who could open the worktree's folder, under the empty path, and each folder above a saved path. A resume gives a
+  /// folder no more than that. sbd stores it once the folder passed the check at the path where it is set aside.
+  public var folderAccess: [String: FolderAccess]?
+  /// The same for git's folder of the worktree. sbd stores it with `savedGitFiles`.
+  public var gitFolderAccess: FolderAccess?
+  /// True from when a resume starts to recreate the folder of a `returned` worktree until it finished. `removed` says
+  /// the same for the first resume.
+  public var resuming: Bool?
   /// Why the user still wants the session, when a prompt or a message came while the folder was set aside.
   public var cancelled: String?
   /// True once the removal told the session's claude to exit. Every later reason to keep the worktree says so.
@@ -245,12 +257,41 @@ extension DoneWorktree {
   public static let promptReason = "a prompt or a message came after the session was marked Done"
 }
 
+/// The mode bits and the group of a file or a folder.
+public struct FolderAccess: Codable, Equatable, Sendable {
+  public var mode: Int
+  public var group: Int
+
+  public init(mode: Int, group: Int) {
+    self.mode = mode
+    self.group = group
+  }
+
+  /// Whether the group or others lack a permission that they get on an entry that a program with `umask` makes with
+  /// `mode`.
+  public func isMorePrivate(thanMadeWith mode: Int, umask: Int) -> Bool { mode & ~umask & 0o077 & ~self.mode != 0 }
+
+  /// The bits for the group and for others that a folder of the group `other` may have, so that it lets in nobody whom
+  /// this folder kept out. A member of another group can be in either class here, so both classes then get only the
+  /// bits that both have.
+  public func openBits(forGroup other: Int) -> Int {
+    guard other != group else { return mode & 0o077 }
+    let both = (mode >> 3) & mode & 0o007
+    return both << 3 | both
+  }
+}
+
 /// An entry of the folder that git keeps for one linked worktree.
 public enum GitFolderEntry: Equatable, Sendable {
   case file(size: Int)
   case folder([String: GitFolderEntry])
   /// A symlink, or anything else that is neither a file nor a folder.
   case other
+
+  /// The names in the folder, or nil when the entry is no folder.
+  public var names: Set<String>? {
+    if case .folder(let inside) = self { Set(inside.keys) } else { nil }
+  }
 }
 
 extension DoneWorktree {
@@ -260,12 +301,45 @@ extension DoneWorktree {
     "HEAD", "index", "gitdir", "commondir", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "AUTO_MERGE", "REBASE_HEAD",
   ]
 
-  /// The first entry, by name, that sbd can't show to be safe to delete with the worktree, or nil. `entries` holds
-  /// what is in the worktree's git folder.
+  /// Names that git and its scripts use in a git folder besides `gitFiles`, in lower case, from git 2.54's source. The
+  /// volume can ignore letter case.
+  private static let otherGitNames = Set(
+    [
+      "config.worktree", "locked", "shallow", "config", "description", "packed-refs", "gc.pid", "gc.log",
+      "logs", "refs", "info", "hooks", "objects", "modules", "worktrees", "branches", "remotes", "reftable",
+      "rebase-merge", "rebase-apply", "sequencer", "add_edit.patch", "addp-hunk-edit.diff", "rebased-patches", "common",
+      "lost-found", "rr-cache", "svn", "cvs-authors", "cvs-revisions", "archimport", "subtree-cache", "cloneurl",
+      "ctags", "gitweb", "git-daemon-export-ok",
+    ]
+      + gitFiles.map { $0.lowercased() })
+
+  /// How the names of git's temporary and numbered files start, in lower case.
+  private static let gitPrefixes = [
+    "sharedindex", "fsmonitor--daemon", "next-index-", "index.stash.", "fast_import_crash_", "shallow_",
+  ]
+
+  /// Whether another tool wrote the file. A name that could be git's gives false: git's own names, a lock, and a name
+  /// without a lower-case letter, because git names its state files so.
+  private static func isToolFile(_ name: String) -> Bool {
+    let lower = name.lowercased()
+    return name != name.uppercased() && !otherGitNames.contains(lower) && !lower.hasSuffix(".lock")
+      && !gitPrefixes.contains(where: lower.hasPrefix)
+  }
+
+  /// The files in the worktree's git folder that a tool left there, sorted. sbd saves them. `entries` is as
+  /// `unknownEntry` takes it.
+  public static func toolFiles(inGitFolder entries: [String: GitFolderEntry]) -> [String] {
+    entries.compactMap { name, entry in
+      if case .file = entry, isToolFile(name) { name } else { nil }
+    }.sorted()
+  }
+
+  /// The first entry, by name, that sbd can't show to be safe to delete with the worktree or to be a tool's
+  /// file, or nil. `entries` holds what is in the worktree's git folder.
   public static func unknownEntry(inGitFolder entries: [String: GitFolderEntry]) -> String? {
     for (name, entry) in entries.sorted(by: { $0.key < $1.key }) {
       switch (name, entry) {
-      case (_, .file) where gitFiles.contains(name): continue
+      case (_, .file) where gitFiles.contains(name) || isToolFile(name): continue
       case ("MERGE_RR", .file(size: 0)): continue
       case ("logs", .folder(let logs)):
         let other = logs.sorted { $0.key < $1.key }.first { log in
@@ -278,5 +352,174 @@ extension DoneWorktree {
       }
     }
     return nil
+  }
+
+  /// The first entry, by name, that git doesn't leave in the git folder of a clone while no operation runs, or nil.
+  /// `entries` holds what is in the git folder of a repository that a tool made, or of one of its submodules. sbd
+  /// deletes such a folder, so a hook, a file of attributes, the text of a commit message, and a tool's file are named
+  /// too. A mirror has no index, and git can list its refs in `info/refs` for a web server. The caller checks what is
+  /// below `objects`, `refs`, `logs/refs`, and `modules`, and the text of the files.
+  public static func unknownEntry(
+    inToolsGitFolder entries: [String: GitFolderEntry], isMirror: Bool = false
+  ) -> String? {
+    let files = Set(
+      ["HEAD", "config", "description", "packed-refs", "ORIG_HEAD", "FETCH_HEAD"] + (isMirror ? [] : ["index"]))
+    func isExpected(_ name: String, _ entry: GitFolderEntry, in folder: String) -> Bool {
+      switch (folder, entry) {
+      case ("hooks", .file): name.hasSuffix(".sample")
+      case ("info", .file): name == "exclude" || (isMirror && name == "refs")
+      case ("logs", .file): name == "HEAD"
+      case ("logs", .folder): name == "refs"
+      case ("objects", .folder): ["info", "pack"].contains(name) || isHex(name, [2])
+      case ("refs", _), ("modules", _): true
+      default: false
+      }
+    }
+    for (name, entry) in entries.sorted(by: { $0.key < $1.key }) {
+      switch entry {
+      case .file where files.contains(name): continue
+      case .folder(let inside)
+      where ["hooks", "info", "logs", "objects", "refs", "branches", "modules"].contains(name):
+        let other = inside.sorted { $0.key < $1.key }.first { !isExpected($0.key, $0.value, in: name) }
+        if let other { return "\(name)/\(other.key)" }
+      default: return name
+      }
+    }
+    return nil
+  }
+
+  private static func isHex(_ text: some StringProtocol, _ lengths: Set<Int>) -> Bool {
+    lengths.contains(text.utf8.count) && text.allSatisfy { "0123456789abcdef".contains($0) }
+  }
+
+  /// Whether git names a file so in the `objects` folder. `path` is relative to that folder. The temporary file of a
+  /// write that failed gives false, and so does the `.keep` file of a pack, which can hold a user's text.
+  public static func isObjectFile(_ path: String) -> Bool {
+    let ids: Set = [40, 64]
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    guard let folder = parts.first, let name = parts.last else { return false }
+    let words = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+    let (stem, suffix) = (words[0], words.count > 1 ? String(words[1]) : "")
+    switch (folder, parts.count) {
+    case ("info", 2): return ["alternates", "packs", "commit-graph"].contains(name)
+    case ("info", 3) where parts[1] == "commit-graphs":
+      return name == "commit-graph-chain"
+        || (stem.hasPrefix("graph-") && isHex(stem.dropFirst(6), ids) && suffix == "graph")
+    case ("pack", 2):
+      return name == "multi-pack-index"
+        || (stem.hasPrefix("pack-") && isHex(stem.dropFirst(5), ids)
+          && ["pack", "idx", "rev", "bitmap", "mtimes", "promisor"].contains(suffix))
+    default: return parts.count == 2 && isHex(folder, [2]) && isHex(name, [38, 62])
+    }
+  }
+}
+
+/// The text files in the git folder of a repository that a tool cloned.
+public enum ToolsGitText {
+  /// What git writes in `description`.
+  public static let description = "Unnamed repository; edit this file 'description' to name the repository.\n"
+
+  /// The settings that git writes on a clone, a fetch, and a checkout, and those that SwiftPM adds. A `*` stands for
+  /// the part between the first and the last dot.
+  private static let settings: Set<String> = [
+    "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
+    "core.precomposeunicode", "core.symlinks", "core.fsmonitor", "core.longpaths",
+    "extensions.objectformat", "extensions.partialclone", "remote.origin.url", "remote.origin.fetch",
+    "remote.origin.mirror", "remote.origin.tagopt", "remote.origin.promisor", "remote.origin.partialclonefilter",
+    "branch.*.remote", "branch.*.merge", "branch.*.rebase", "submodule.active", "submodule.*.url",
+    "submodule.*.active",
+  ]
+
+  /// The first name that no clone gets by itself, or nil. The part between the dots can hold a token, as in
+  /// `url.<url>.insteadOf`, so the answer has a `*` there. git names the folder of a submodule in `core.worktree`. In
+  /// another repository, that setting makes `git status` compare another folder.
+  public static func unknownSetting(_ names: [String], isModule: Bool = false) -> String? {
+    for name in names {
+      let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+      guard let section = parts.first, let key = parts.last, parts.count > 1 else { return "without a section" }
+      let short = parts.count == 2 ? name : "\(section).*.\(key)"
+      if isModule, name == "core.worktree" { continue }
+      if !settings.contains(name), !settings.contains(short) { return short }
+    }
+    return nil
+  }
+
+  /// Whether the text of a config file holds a comment, which `git config` doesn't list. git puts a value or a name
+  /// with a `#` or a `;` in quotes.
+  public static func holdsComment(config text: String) -> Bool {
+    var (isQuoted, isEscaped) = (false, false)
+    for character in text.unicodeScalars {
+      if isEscaped {
+        isEscaped = false
+        continue
+      }
+      switch character {
+      case "\\": isEscaped = true
+      case "\"": isQuoted.toggle()
+      case "\n": isQuoted = false
+      case "#" where !isQuoted, ";" where !isQuoted: return true
+      default: break
+      }
+    }
+    return false
+  }
+
+  /// Whether each line of the text of `info/exclude` is empty or a comment, as in the file that git writes.
+  public static func isExcludeWithoutPatterns(_ text: String) -> Bool {
+    text.split(whereSeparator: \.isNewline).allSatisfy { $0.hasPrefix("#") }
+  }
+
+  /// Whether each line of the text of `info/refs` is an id, a tab, and the name of a ref.
+  public static func isRefList(_ text: String) -> Bool {
+    text.split(separator: "\n").allSatisfy { line in
+      let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+      return fields.count == 2 && [40, 64].contains(fields[0].utf8.count) && fields[0].allSatisfy(\.isHexDigit)
+        && fields[1].hasPrefix("refs/") && !fields[1].contains(" ")
+    }
+  }
+}
+
+/// What a resume did with the files of a worktree that sbd had removed. The answer of `resume` has it as
+/// `returned_files`, and the `files-returned` event holds it.
+public struct ReturnedFiles: Codable, Equatable, Sendable {
+  /// A saved entry that stays in sbd's saved folder.
+  public struct Kept: Codable, Equatable, Sendable {
+    /// Its place in the worktree.
+    public var path: String
+    public var saved: String
+    public var reason: String
+
+    public init(path: String, saved: String, reason: String) {
+      self.path = path
+      self.saved = saved
+      self.reason = reason
+    }
+  }
+
+  /// The paths that are back, relative to the worktree. A tool's file in git's folder has its full path.
+  public var returned: [String] = []
+  public var kept: [Kept] = []
+  /// The ignored paths that sbd deleted with the worktree because a tool makes them again.
+  public var deleted: [String] = []
+
+  public init() {}
+
+  public var isEmpty: Bool { returned.isEmpty && kept.isEmpty && deleted.isEmpty }
+
+  /// The lines that `sb resume` prints. A path can hold a line break, so each path is `printable`.
+  public var note: String {
+    func list(_ paths: [String]) -> String {
+      paths.prefix(20).map(\.printable).joined(separator: ", ")
+        + (paths.count > 20 ? ", and \(paths.count - 20) more" : "")
+    }
+    var lines: [String] = []
+    if !returned.isEmpty { lines.append("sbd put back \(list(returned)).") }
+    lines += kept.map {
+      "sbd left \($0.saved.printable) where it saved it, because \($0.reason.printable)."
+    }
+    if !deleted.isEmpty {
+      lines.append("sbd deleted these with the worktree, because a tool makes them again: \(list(deleted)).")
+    }
+    return lines.joined(separator: "\n")
   }
 }
