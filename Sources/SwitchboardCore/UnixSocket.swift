@@ -52,11 +52,12 @@ public enum UnixSocket {
     #endif
   }
 
-  /// The audit token of the process that connected the socket, as the kernel recorded it at connect.
-  /// It is nil on Linux, which has none, so sbd verifies no client there.
+  /// The audit token of the process that connected the socket, as the kernel recorded it at connect. On Linux the
+  /// kernel records only the pid, so a process that took over the pid before this call passes for the client.
   public static func peerToken(_ fd: Int32) -> audit_token_t? {
     #if os(Linux)
-      return nil
+      guard let pid = peerPid(fd), let startTime = Processes.startTime(of: pid) else { return nil }
+      return audit_token_t(pid: Int32(pid), startTime: startTime)
     #else
       var token = audit_token_t()
       var length = socklen_t(MemoryLayout<audit_token_t>.size)

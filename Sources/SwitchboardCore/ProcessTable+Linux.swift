@@ -49,6 +49,10 @@
     }()
     private static let ticksPerSecond = Int64(sysconf(Int32(_SC_CLK_TCK)))
 
+    /// The process's row, or nil when no process has the pid. A process that exited keeps its row, as a zombie, until
+    /// its parent reaps it.
+    public static func row(of pid: pid_t) -> ProcessRow? { entry(of: pid)?.row }
+
     /// The process's row and the kernel's name for its program, or nil when no process has the pid.
     static func entry(of pid: pid_t) -> (row: ProcessRow, name: String)? {
       guard let bootTime, let bytes = readProcFile("/proc/\(pid)/stat") else { return nil }

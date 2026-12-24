@@ -115,7 +115,7 @@ import Testing
     let s = try worker(b)
     let requests = Self.writes(s.id)
     let sends = requests.map {
-      "printf '%s\\n' \(shellQuote(Instance.requestLine($0.op, $0.args))) | /usr/bin/nc -U \(shellQuote(b.sbd.home.socket))"
+      "printf '%s\\n' \(shellQuote(Instance.requestLine($0.op, $0.args))) | \(ncCommand(to: b.sbd.home.socket))"
     }.joined(separator: "; ")
     // The subshell exits at once, so launchd adopts the backgrounded commands before they connect. The script waits
     // for them, because a loaded Mac can take seconds to answer.

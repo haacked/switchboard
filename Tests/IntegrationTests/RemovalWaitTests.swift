@@ -210,7 +210,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
   // MARK: Processes of the session that outlive claude
 
   /// The job descends from claude when the stop begins, and its folder is the worktree.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func stopsClaudesBackgroundJob(_ how: WorktreeRemoval) throws {
     try expectStopAndRemoval(how) { sbd, s, _, strays in
       strays.pidFiles = ["job.pid"]
@@ -219,7 +219,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
     }
   }
 
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func stopsEachBackgroundJobThatOutlivesClaude(_ how: WorktreeRemoval) throws {
     try expectStopAndRemoval(how) { sbd, s, _, strays in
       strays.pidFiles = ["job.pid", "job2.pid"]
@@ -230,7 +230,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
   /// A plain `&` job dies from the SIGHUP that closing the pane sends, so the shell starts it with nohup. The job
   /// had the pane's terminal until the pane closed.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func stopsAProcessFromTheShellPane(_ how: WorktreeRemoval) throws {
     try expectStopAndRemoval(how) { sbd, _, terminals, strays in
       strays.pidFiles = ["shell.pid"]
@@ -354,7 +354,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
   /// The process works in the worktree, launchd is its parent, it started after the session, and its environment
   /// holds the session's id, so the removal stops it and goes ahead. launchd reaps it after the removal, so the test
   /// waits a short time for it to go.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func removesAfterItStopsAnOrphanThatWorksInTheFolder(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
@@ -373,7 +373,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
   /// folder in the worktree finds it. nc ships with macOS, so this Mac hides its environment and a CI runner shows
   /// it. sh gives it the session's id either way, and the test doesn't depend on which rule makes it the session's
   /// own. A Unix socket path must fit in 104 bytes, and the home is under /tmp so that it does.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func removesAfterItStopsAStrayListenerInTheWorktree(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
@@ -395,7 +395,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
   /// The orphan is a subshell that waits on its child, a copy of sleep. The subshell's parent is launchd, and the
   /// child's parent is the subshell. Both work in the worktree and both have the session's id.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func removesAfterItStopsAnOrphanAndItsChild(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
@@ -438,7 +438,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 
   /// The subshell ignores SIGTERM before it execs sleep, and sleep keeps that disposition. Only the SIGKILL after
   /// the stop wait can end it. The test sends its own SIGTERM first to show that the fixture ignores it.
-  @Test func rmStopsAnOrphanThatIgnoresSIGTERM() throws {
+  @Test(.stopsOrphans) func rmStopsAnOrphanThatIgnoresSIGTERM() throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
     let strays = Strays(sbd)

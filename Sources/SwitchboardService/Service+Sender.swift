@@ -45,11 +45,11 @@ extension Service {
     "send", "send-group", "chat", "manager", "operator", "operator-chat", "pause", "resume",
   ]
 
-  /// Who sent the request. A client on this Mac is `.app` only when sbd read its pid and audit token at connect,
-  /// the token still names a live process whose executable resolves to the same file as `appCode.appPath`, and its
-  /// parents reach launchd outside every session pane, tracked run, and sbd's tmux server. A client that connects
-  /// and then execs the app fails, because the token from its connect names the program that connected. A client
-  /// below exactly one session is that session while its token names a live process. A request of an op in
+  /// Who sent the request. A client on this Mac is `.app` only when sbd read its pid and audit token at connect, the
+  /// token still names a live process whose executable resolves to the same file as `appCode.appPath`, and its parents
+  /// reach launchd outside every session pane, tracked run, and sbd's tmux server. On macOS, a client that connects and
+  /// then execs the app fails, because the token from its connect names the program that connected. On Linux it passes.
+  /// A client below exactly one session is that session while its token names a live process. A request of an op in
   /// `unplacedOps` is `.unverified`. It throws when the client runs the app but sbd can't read its parents up to
   /// launchd or tmux's panes, so a request from the app never runs as Claude's. `hostSender` decides the sender of a
   /// request on a host's socket. `ancestors` reads a pid's parents. It runs off the state queue, because it takes a

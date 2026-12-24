@@ -118,14 +118,16 @@ shards() {
   # A running swift test writes temporary files into its build folder. cp fails
   # when one of them disappears during the copy. So every clone exists before
   # the first shard starts.
-  local scratch=()
+  local scratch=() clone=(cp -c -R)
+  # ext4 can't clone, so the copies on Linux share the files as hard links.
+  if [ "$(uname)" = Linux ]; then clone=(cp -a -l); fi
   for i in "${!patterns[@]}"; do
     [ "$i" -le "$n" ] || continue
     if [ "${#scratch[@]}" -eq 0 ]; then
       scratch[i]=.build
     else
       scratch[i]=$clones/$i
-      cp -c -R .build "${scratch[i]}"
+      "${clone[@]}" .build "${scratch[i]}"
     fi
   done
   local pids=()
