@@ -15,8 +15,7 @@ on:
       - "Tests/TestHomes/**"
       - "Package.swift"
       - "Package.resolved"
-      - "bin/lib/swift-testing.sh"
-      - "bin/lib/swiftpm"
+      - "bin/lib/**"
       - ".github/workflows/linux.yml"
   workflow_dispatch:
 
