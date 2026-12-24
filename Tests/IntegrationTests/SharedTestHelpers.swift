@@ -2,6 +2,10 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+func decode(_ text: String) throws -> SessionSummary { try JSONCoding.decode(SessionSummary.self, from: text) }
+
+func url(_ repo: String, _ number: Int) -> String { "https://github.com/\(repo)/pull/\(number)" }
+
 /// A sbd with accounts A and B and A active, so new sessions run under A.
 func instance(_ extra: [String: JSON] = [:]) throws -> Instance {
   let sbd = try Instance(accounts: ["A", "B"], inheriting: .unset, config: extra)

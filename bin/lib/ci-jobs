@@ -26,8 +26,8 @@
 #   names. It runs for every path when bin/test-gui builds the tests.
 # - gui-test also runs for a path that no target's folder holds, that sits in a
 #   folder that its target excludes, or that is not a Swift file.
-# - The rules treat a library that no product and no non-test target uses as a
-#   test target.
+# - The rules treat a library that no product and no executable uses, directly
+#   or through other targets, as a test target.
 #
 # <count> is the number of changed files that GitHub reports. When the list
 # has a different number of lines, or <count> is 0, both jobs run. A rename
@@ -90,9 +90,19 @@ fi
 if grep -qE -- '--build-tests|build_tests|(swift|swiftpm) test' bin/test-gui; then
   fallback "bin/test-gui builds the tests"
 fi
-# The targets that a product or a non-test target uses.
-shipped=$(awk -F'\t' '$2 != "test" { print $5 }' <<<"$graph" | tr , '\n'
-  jq -r '.products[]?.targets[]' <<<"$json")
+# The targets of the products, the targets that are neither a library nor a
+# test target, and every target that those use, directly or through others.
+products=$(jq -r '[.products[]?.targets[]] | join(",")' <<<"$json")
+shipped=$(awk -F'\t' -v queued="$products" '
+  { uses[$1] = $5
+    if ($2 != "test" && $2 != "regular") queued = queued "," $1 }
+  END { n = split(queued, queue, ",")
+    for (i = 1; i <= n; i++) {
+      if (queue[i] == "" || seen[queue[i]]++) continue
+      print queue[i]
+      m = split(uses[queue[i]], used, ",")
+      for (j = 1; j <= m; j++) queue[++n] = used[j]
+    } }' <<<"$graph")
 
 # gui_reason <path> <target> <type>
 # Prints why gui-test runs for the path. It fails when it need not run.

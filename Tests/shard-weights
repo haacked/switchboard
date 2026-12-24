@@ -162,7 +162,7 @@
 17 IntegrationTests.MCPProtocolTests
 17 IntegrationTests.StubTests
 16 IntegrationTests.ManagerSkillRemoteHookTests
-16 IntegrationTests.MeasureRunningTests
+16 MacOnlyTests.MeasureRunningTests
 16 IntegrationTests.ScheduleHistoryTests
 14 IntegrationTests.ScheduleFireRemoteTests
 11 IntegrationTests.RemoteSpawnTests
@@ -179,7 +179,7 @@
 4 MacOnlyTests.PRTitleTests
 4 MacOnlyTests.SwiftTestingArgsTests
 2 IntegrationTests.BlockingTests
-2 IntegrationTests.PrerequisiteTests
+2 MacOnlyTests.PrerequisiteTests
 2 MacOnlyTests.ShardPlanTests
 0 IntegrationTests.BinDir
 0 IntegrationTests.ClaudeTests

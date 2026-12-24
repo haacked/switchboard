@@ -10,10 +10,10 @@
 # of a matrix, and runs its processes at once. Slots 0 to <shards>-1 run the
 # suites of IntegrationTests. Slot <shards> runs the unit test targets, in the
 # last part only. With more than one part, the last part runs no suite of
-# IntegrationTests and never builds it, and its slot 0 runs all of
-# MacOnlyTests. One process leaves CPU time for the unit tests beside it. With
-# one part, MacOnlyTests shares the slots of IntegrationTests. Slot <shards>+1
-# runs MacOnlyTests' MeasureTests in the last part. The list can hold only one
+# IntegrationTests and never builds it, and its slot 0 runs MacOnlyTests
+# except MeasureTests. One process leaves CPU time for the unit tests beside
+# it. With one part, MacOnlyTests shares the slots of IntegrationTests. Slot
+# <shards>+1 runs MeasureTests in the last part. The list can hold only one
 # part's test targets (use_part_targets in bin/lib/swift-testing.sh). Its
 # tests get the same lines as in the whole list. A part before the last gets
 # no line when the suites fill fewer shards than those parts hold. With one

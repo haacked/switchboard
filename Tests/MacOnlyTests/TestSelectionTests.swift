@@ -37,7 +37,9 @@ private func packageJSON() throws -> Data {
     target(
       "IntegrationTests", "test", exclude: ["Fixtures"],
       [byName("SwitchboardCore"), byName("FxHomes"), byName("sbd"), byName("sb")]),
-    target("MacOnlyTests", "test", [byName("SwitchboardCore"), byName("sbd"), byName("sb")]),
+    target(
+      "MacOnlyTests", "test",
+      [byName("SwitchboardCore"), byName("FxHomes"), byName("sbd"), byName("sb")]),
   ]
   let package: [String: Any] = ["name": "Switchboard", "targets": targets]
   return try JSONSerialization.data(withJSONObject: package, options: [.prettyPrinted, .sortedKeys])
@@ -557,13 +559,19 @@ private let sourceCases: [SelectionCase] = [
     name: "helper target under Tests", change: { try $0.edit("Tests/FxHomes/FxHome.swift") },
     filters: [wholeTarget("SwitchboardServiceTests"), smoke]),
   SelectionCase(
-    name: "helper target under Tests whose name an integration suite uses",
+    name: "helper target under Tests whose name a suite of each CI-only target uses",
     files: [
       "Tests/IntegrationTests/FxHomeTests.swift":
-        "import Testing\n\nstruct FxHomeTests {\n  @Test func makes() { #expect(fxHome() != \"\") }\n}\n"
+        "import Testing\n\nstruct FxHomeTests {\n  @Test func makes() { #expect(fxHome() != \"\") }\n}\n",
+      "Tests/MacOnlyTests/FxMacHomeTests.swift":
+        "import Testing\n\nstruct FxMacHomeTests {\n  @Test func makes() { #expect(fxHome() != \"\") }\n}\n",
     ],
-    listing: ["IntegrationTests.FxHomeTests/makes()"], change: { try $0.edit("Tests/FxHomes/FxHome.swift") },
-    filters: [wholeTarget("SwitchboardServiceTests"), smoke, suiteFilter("IntegrationTests", "FxHomeTests")]),
+    listing: ["IntegrationTests.FxHomeTests/makes()", "MacOnlyTests.FxMacHomeTests/makes()"],
+    change: { try $0.edit("Tests/FxHomes/FxHome.swift") },
+    filters: [
+      wholeTarget("SwitchboardServiceTests"), smoke, suiteFilter("IntegrationTests", "FxHomeTests"),
+      suiteFilter("MacOnlyTests", "FxMacHomeTests"),
+    ]),
   SelectionCase(
     name: "script that a MacOnlyTests suite names", change: { try $0.edit("bin/fx-script") },
     filters: unitsAndSmoke.union([suiteFilter("MacOnlyTests", "FxScriptTests")])),
@@ -984,7 +992,7 @@ private struct PassthroughCase: Sendable, CustomTestStringConvertible {
   var testDescription: String { args.joined(separator: " ") }
 }
 
-private let testTargets = Set(unitTargetNames + ["IntegrationTests"])
+private let testTargets = Set(unitTargetNames + ["IntegrationTests", "MacOnlyTests"])
 
 /// A bin/test run with --filter arguments and the test bundles it should build.
 private struct FilterCase: Sendable, CustomTestStringConvertible {
@@ -1142,7 +1150,7 @@ private func selectionLines(_ output: String) -> Set<String> {
   }
 
   @Test(arguments: ["exit 1", "echo not-json; exit 0"])
-  func anUnreadablePackageRunsEveryTestOutsideIntegrationTests(_ dump: String) throws {
+  func anUnreadablePackageRunsEveryTestOutsideTheCIOnlyTargets(_ dump: String) throws {
     let repo = try SelectionRepo()
     try repo.edit("Tests/SwitchboardServiceTests/FxServiceTests.swift")
     repo.dumpPackage = dump
@@ -1150,7 +1158,9 @@ private func selectionLines(_ output: String) -> Set<String> {
     let run = try repo.run()
 
     #expect(run.result.status == 0, "\(run.result.stderr)")
-    #expect(run.testRuns == [["test", "--skip", wholeTarget("IntegrationTests")]], "\(run.invocations)")
+    #expect(
+      run.testRuns == [["test", "--skip", wholeTarget("IntegrationTests"), "--skip", wholeTarget("MacOnlyTests")]],
+      "\(run.invocations)")
     #expect(run.result.stderr.contains("could not read the package's targets"), "\(run.result.stderr)")
   }
 
