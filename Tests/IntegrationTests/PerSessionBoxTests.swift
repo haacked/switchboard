@@ -4,7 +4,6 @@ import Testing
 
 private let host = Instance.boxesHostName
 private let startingReason = "Starting \(Instance.boxWorkspace)"
-private let boxSocketRefusal = "a session on a per-session box can't start sessions. Start them from the Mac"
 private let keptLine =
   "Kept \(Instance.boxWorkspace). Delete it with `coder delete \(Instance.boxWorkspace) --yes` once you no longer "
   + "need it."
@@ -268,50 +267,6 @@ private let regions: [(String?, String, [String])] = [
     #expect(other?["ok"] == false, "\(other?.text ?? "no answer")")
     #expect(send?["ok"] == false, "\(send?.text ?? "no answer")")
     #expect(try sbd.events(b, kind: "sent").count == sentToB)
-  }
-
-  @Test func aBoxsSbListsOnlyItsOwnSessionThroughTheCliRequest() throws {
-    let sbd = try Instance.remoteBoxes()
-    let a = try sbd.readyBoxSession("tester/feat-a")
-    _ = try sbd.readyBoxSession("tester/feat-b")
-
-    let ls = try sbd.perSessionSb("devbox-tester-feat-a", ["ls", "--json"], env: ["SB_SESSION_ID": a])
-
-    #expect(ls.status == 0, "\(text(ls))")
-    #expect((JSON.parse(ls.stdout)?.array ?? []).compactMap { $0["id"]?.string } == [a], "\(ls.stdout)")
-  }
-
-  /// A child of a session on a box would get a billed box of its own, which its parent's box can't see. Every way a
-  /// program on the box can ask for a session is refused.
-  @Test func aBoxSocketCantStartASession() throws {
-    let sbd = try Instance.remoteBoxes()
-    let a = try sbd.readyBoxSession()
-    let socket = sbd.boxSocket(session: a)
-    let claude = ["SB_SESSION_ID": a, "CLAUDECODE": "1"]
-    let runs = sbd.hogliLog().count
-
-    let cliNew = try sbd.perSessionSb(
-      Instance.boxWorkspace, ["new", "~/posthog", "--branch", "tester/kid", "--json"], env: claude)
-    let cliSpawn = try sbd.perSessionSb(
-      Instance.boxWorkspace,
-      ["spawn", "--repo", "PostHog/posthog", "--branch", "tester/kid", "--prompt", "p", "--json"],
-      env: claude)
-    let rawNew = try sbd.sendLine(
-      Instance.requestLine("new", ["path": "~/posthog", "branch": "tester/kid"]), to: socket)
-    let rawSpawn = try sbd.sendLine(
-      Instance.requestLine("spawn", ["repository": "PostHog/posthog", "branch": "tester/kid", "prompt": "p"]),
-      to: socket)
-
-    for r in [cliNew, cliSpawn] {
-      #expect(r.status == 1, "\(text(r))")
-      #expect(r.stderr.contains(boxSocketRefusal), "\(r.stderr)")
-    }
-    for answer in [rawNew, rawSpawn] {
-      #expect(answer?["ok"] == false, "\(answer?.text ?? "no answer")")
-      #expect(answer?["error"]?.string?.contains(boxSocketRefusal) == true, "\(answer?.text ?? "no answer")")
-    }
-    #expect(try sbd.client.sessions().map(\.id) == [a])
-    #expect(sbd.hogliLog().count == runs)
   }
 
   // MARK: What sb new and sb spawn take

@@ -256,6 +256,28 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
     self.closesIssues = closesIssues
   }
 
+  /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure.
+  public var approvalGap: ApprovalGap? {
+    guard ChecksRollup(checks) == .failed, depotFailure == nil else { return nil }
+    return failedChecks?.value.approval
+  }
+
+  /// The state of the head commit's checks that the rules read: the rollup without the approval checks in
+  /// `approvalGap`, which are pending while that read is old. `checks` keeps GitHub's own state.
+  public var ciChecks: String? {
+    guard let gap = approvalGap else { return checks }
+    return gap.isOld == true ? "PENDING" : gap.others
+  }
+
+  /// The review decision that the rules read. While an open PR has an `approvalGap`, an owner's review is missing,
+  /// whatever GitHub decided. `reviewDecision` keeps GitHub's own decision.
+  public var effectiveReviewDecision: ReviewDecision? {
+    guard state == .open, approvalGap != nil else { return reviewDecision }
+    let changesRequested =
+      reviewDecision == .changesRequested || (reviewDecision == nil && !changesRequestedBy.isEmpty)
+    return changesRequested ? .changesRequested : .reviewRequired
+  }
+
   /// The PR's `git pr` words. The review decision picks them, or the
   /// reviewers' verdicts do when the base branch requires no review.
   public var status: PRStatus {
@@ -265,7 +287,7 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
     case .open: break
     }
     if draft { return .draft }
-    switch reviewDecision {
+    switch effectiveReviewDecision {
     case .approved: return .approved
     case .changesRequested: return .changesRequested
     case .reviewRequired: return .reviewRequired
@@ -275,12 +297,11 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
     }
   }
 
-  /// Whether the base branch's rules ask for a review that GitHub does not
-  /// count as given: true for REVIEW_REQUIRED and CHANGES_REQUESTED, false
-  /// for APPROVED and for a branch that requires no review. nil when the
-  /// poll did not read the decision.
+  /// Whether the PR still needs a review, from `effectiveReviewDecision`: true for REVIEW_REQUIRED and
+  /// CHANGES_REQUESTED, and while an open PR has an `approvalGap`, whatever GitHub decided. Otherwise false for APPROVED and for a
+  /// branch that requires no review, and nil when the poll did not read the decision.
   public var needsReview: Bool? {
-    switch reviewDecision {
+    switch effectiveReviewDecision {
     case .reviewRequired, .changesRequested: true
     case .approved: false
     case nil: reviewDecisionRead == true ? false : nil
@@ -288,10 +309,10 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
   }
 
   /// Whether the head commit's checks ended in failure or error for a reason besides cancelled runs.
-  public var checksFailed: Bool { ChecksRollup.failed(checks, failedChecks?.value) }
+  public var checksFailed: Bool { ChecksRollup.failed(ciChecks, failedChecks?.value) }
   /// Whether the rollup failed only because check runs were cancelled.
-  public var checksCancelled: Bool { ChecksRollup(checks) == .failed && !checksFailed }
-  public var checksPassed: Bool { ChecksRollup(checks) == .passed }
+  public var checksCancelled: Bool { ChecksRollup(ciChecks) == .failed && !checksFailed }
+  public var checksPassed: Bool { ChecksRollup(ciChecks) == .passed }
 
   /// Whether the PR is open, not a draft, and approved.
   public var isApproved: Bool { status == .approved }
@@ -449,7 +470,7 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
   public func pollsAtPendingRate(needed: Bool) -> Bool { needed || isPending || awaitsReview }
 
   /// Whether the head commit's checks have not finished.
-  public var checksRunning: Bool { ChecksRollup(checks) == .running }
+  public var checksRunning: Bool { ChecksRollup(ciChecks) == .running }
 
   /// The GitLab host of a merge request page, lowercased, or nil for a GitHub pull request.
   public var gitlabHost: String? { GitLab.ref(id)?.host.lowercased() }
@@ -485,9 +506,16 @@ public enum ChecksRollup: Equatable, Sendable {
       if let state = c["state"]?.string?.uppercased() { return ChecksRollup(state) ?? .failed }
       if c["status"]?.string?.uppercased() != "COMPLETED" { return .running }
       let conclusion = c["conclusion"]?.string?.uppercased() ?? ""
-      return ["SUCCESS", "NEUTRAL", "SKIPPED"].contains(conclusion) ? .passed : .failed
+      return GitHub.passingConclusions.contains(conclusion) ? .passed : .failed
     }
     self = states.contains(.failed) ? .failed : states.contains(.running) ? .running : .passed
+  }
+
+  /// "checks success" for the rollup state `checks`, or nil when the commit has no checks. A `gap` adds "except" and
+  /// the approval checks that `checks` leaves out.
+  static func text(_ checks: String?, except gap: ApprovalGap? = nil) -> String? {
+    let text = checks.map { "checks \($0.lowercased())" }
+    return gap.map { "\(text ?? "no checks") except \($0.names)" } ?? text
   }
 
   /// Whether the rollup `checks` failed for a reason besides cancelled runs, as `read` shows them.
@@ -521,6 +549,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
   public var base: String?
   /// The PR's own branch. nil in a summary from before sbd recorded it.
   public var head: String?
+  /// `PullRequest.ciChecks`: the rollup state without a failed approval check, which `failedChecks` names.
   public var checks: String?
   /// The head commit's checks that did not pass, when sbd read them.
   public var failedChecks: FailedChecks?
@@ -574,8 +603,9 @@ public struct PRSummary: Codable, Equatable, Sendable {
     status = pr.status
     base = pr.base
     head = pr.head.isEmpty ? nil : pr.head
-    checks = pr.checks
+    checks = pr.ciChecks
     failedChecks = pr.failedChecks?.value
+    failedChecks?.approval = pr.approvalGap
     mergeable = pr.mergeable
     queue = pr.queue
     depot = pr.headDepot
@@ -620,7 +650,8 @@ public struct PRSummary: Codable, Equatable, Sendable {
   /// The PR in one line, such as "#18303 Approved, checks success, Trunk
   /// testing".
   public var line: String {
-    var line = "#\(number) \(status.rawValue)\(checks.map { ", checks \($0.lowercased())" } ?? "")"
+    var line =
+      "#\(number) \(status.rawValue)\(ChecksRollup.text(checks, except: failedChecks?.approval).map { ", \($0)" } ?? "")"
     if let queuePhrase { line += ", \(queuePhrase)" }
     if trunkLoginNeeded == true { line += "; trunk login needed" }
     return line

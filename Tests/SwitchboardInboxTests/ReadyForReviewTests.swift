@@ -448,3 +448,129 @@ extension ReadyForReviewTests {
     }
   }
 }
+
+/// A PR that stamphog approved and that asks team-widgets for a review, whose approval `checks` alone fail.
+private func approvalGapPR(
+  others: String? = "SUCCESS", checks: [String] = [signOff], reviewDecision: ReviewDecision? = .approved,
+  reviewRequests: [String]? = ["team-widgets"]
+) -> PullRequest {
+  var pr = withApprovalGap(
+    reviewPR(
+      reviewDecision: reviewDecision, verdicts: [sampleVerdict("stamphog", "APPROVED", bot: true)],
+      reviewRequests: reviewRequests),
+    others: others, checks: checks)
+  pr.reviews = pr.verdicts
+  return pr
+}
+
+extension ReadyForReviewTests {
+  /// A PR whose only failure is an approval check waits on a review, not on its author.
+  @Suite struct ApprovalCheck {
+    @Test(
+      arguments: [
+        ("SUCCESS", "checks success"), ("PENDING", "checks pending"), (nil, "no other checks"),
+      ] as [(String?, String)])
+    func reasonNamesTheApprovalCheckAndTheOtherChecks(_ others: String?, _ checks: String) throws {
+      let f = try prFacts(approvalGapPR(others: others))
+
+      #expect(
+        verdict(f)
+          == Verdict(
+            state: .readyForReview,
+            reason: "#42 Fix; review required by Team sign-off; approved by stamphog; "
+              + "review requested from team-widgets, \(checks)"))
+    }
+
+    @Test func reasonNamesEachApprovalCheck() throws {
+      let f = try prFacts(approvalGapPR(checks: ["Security sign-off", signOff]))
+
+      #expect(verdict(f).reason.contains("; review required by Security sign-off and Team sign-off; "))
+    }
+
+    /// The reason is cut at 200 characters.
+    @Test func aCutReasonStillNamesTheApprovalCheck() throws {
+      var pr = approvalGapPR(reviewRequests: ["team-widgets", "team-gadgets"])
+      pr.title = String(repeating: "a", count: 75)
+
+      let v = verdict(try prFacts(pr))
+
+      #expect(v.state == .readyForReview)
+      #expect(v.reason.count <= 200)
+      #expect(v.reason.contains("; review required by Team sign-off; "))
+    }
+
+    /// The change request is on an older commit, so the PR waits on bob's second review.
+    @Test func reasonNamesTheApprovalCheckBesideAChangeRequest() throws {
+      var pr = approvalGapPR(reviewDecision: .changesRequested, reviewRequests: ["bob"])
+      pr.verdicts = [sampleVerdict("bob", "CHANGES_REQUESTED", on: "older")]
+
+      let v = verdict(try prFacts(pr))
+
+      #expect(v.state == .readyForReview)
+      #expect(
+        v.reason.hasPrefix(
+          "#42 Fix; review required by Team sign-off; changes requested by bob; review requested from bob"))
+    }
+
+    @Test(arguments: ["SUCCESS", "PENDING", nil] as [String?])
+    func noOptionAsksToFixTheChecks(_ others: String?) throws {
+      let v = verdict(try prFacts(approvalGapPR(others: others)))
+
+      #expect(!v.options.contains { $0.label == "Fix the checks" })
+    }
+
+    /// Trunk's rule asks to fix a failed required check of a submitted PR.
+    @Test func aPRSubmittedToTrunkWaitsOnTheReviewAndNotOnTheCheck() throws {
+      var pr = approvalGapPR()
+      pr.queue = .submitted
+
+      let v = verdict(try prFacts(pr))
+      let withoutGap = verdict(try prFacts(withoutApprovalGap(pr)))
+
+      #expect(v.state == .readyForReview)
+      #expect(!v.options.contains { $0.label == "Fix the checks" })
+      #expect(withoutGap.state == .needsYou)
+      #expect(withoutGap.options.map(\.label) == ["Fix the checks"])
+    }
+
+    @Test func theSamePRWithoutTheGapAsksToFixTheChecks() throws {
+      let v = verdict(try prFacts(withoutApprovalGap(approvalGapPR())))
+
+      #expect(v == Verdict(state: .needsYou, reason: "fix the checks on #42; approved by stamphog"))
+      #expect(v.options.map(\.label) == ["Fix the checks"])
+    }
+
+    @Test(
+      arguments: [
+        ("SUCCESS", "Checks success except Team sign-off."), ("PENDING", "Checks pending except Team sign-off."),
+        (nil, "No checks except Team sign-off."),
+      ] as [(String?, String)])
+    func aPRThatNobodyReviewedOrWasAskedToReviewShowsTheReviewCard(_ others: String?, _ checks: String) throws {
+      let v = verdict(
+        try prFacts(withApprovalGap(reviewPR(reviewDecision: nil, reviewRequests: []), others: others)))
+
+      #expect(v == Verdict(state: .needsYou, reason: "#42 is ready for review"))
+      #expect(v.options.map(\.label) == ["Request review"])
+      #expect(v.summary?.contains(checks) == true)
+    }
+
+    /// With a review and no request, the last reply's item shows, as for any PR that needs a review.
+    @Test func aBotApprovalWithNobodyAskedGivesTheLastRepliesItem() throws {
+      var needsReview = reviewPR(verdicts: [sampleVerdict("stamphog", "APPROVED", bot: true)], reviewRequests: [])
+      needsReview.reviews = needsReview.verdicts
+      let expected = verdict(try prFacts(needsReview))
+
+      let v = verdict(try prFacts(approvalGapPR(reviewRequests: [])))
+
+      #expect(v.state == .needsYou)
+      #expect(v == expected)
+      #expect(v.options == expected.options)
+    }
+
+    @Test func aLastReplyThatAsksAQuestionNeedsYou() throws {
+      let f = try prFacts(approvalGapPR(), reply: "Which base should it target?")
+
+      #expect(verdict(f) == Verdict(state: .needsYou, reason: "answer: Which base should it target?"))
+    }
+  }
+}

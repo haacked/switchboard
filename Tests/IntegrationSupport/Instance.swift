@@ -1489,8 +1489,8 @@ final class HeldLine: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     if fd >= 0 {
-      Darwin.shutdown(fd, SHUT_RDWR)
-      Darwin.close(fd)
+      Foundation.shutdown(fd, SHUT_RDWR)
+      Foundation.close(fd)
       fd = -1
     }
   }
@@ -1684,6 +1684,17 @@ extension Instance {
 
   /// The session's events of the kind, oldest first.
   func events(_ id: String, kind: String) throws -> [Event] { try events(id).filter { $0.kind == kind } }
+
+  /// The session's newest event.
+  func lastEvent(_ id: String) throws -> Event? {
+    try client.call("events", ["session": .string(id), "limit": 1, "full": true], as: [Event].self).last
+  }
+
+  /// The id of the newest event, which marks where a step starts.
+  func lastEventId(_ id: String) throws -> Int64 { try lastEvent(id)?.id ?? 0 }
+
+  /// The `links` of `sb get --json`, or nil when the key is missing.
+  func sessionLinks(_ id: String) throws -> [JSON]? { try summaryJSON(id)["links"]?.array }
 }
 
 /// Removal on a host: a box repo whose pushes reach a bare repo on the box, a box git that a test can hold or end,

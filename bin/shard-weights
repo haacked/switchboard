@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Rebuilds Tests/shard-weights, which bin/test --shards reads, from the output
 # of a test run. Each integration test prints a "slot-seconds" line with how
-# long it held its slot (Tests/IntegrationTests/Blocking.swift). The script
+# long it held its slot (Tests/IntegrationSupport/Blocking.swift). The script
 # sums those lines by suite and writes one "<seconds> <suite>" line for each
-# suite, the slowest first. An integration suite that prints no lines, because
-# it skips in CI or has no .blocking trait, gets weight 0. The script builds
-# the tests and lists their suites to find those.
+# suite, the slowest first. A suite of IntegrationTests or MacOnlyTests that
+# prints no lines, because it skips in CI or has no .blocking trait, gets
+# weight 0. The script builds the tests and lists their suites to find those.
 #
 #   gh run view <run-id> --log | bin/shard-weights
 #   bin/shard-weights part-1.log part-2.log
@@ -26,7 +26,7 @@ fi
 weights=$( { printf '%s\n' "$sums"
   (cd "$root" && source bin/lib/swift-testing.sh &&
     build_tests >&2 &&
-    list_tests | awk -F/ '/^IntegrationTests\./ { print "0 " $1 }'); } |
+    list_tests | awk -F/ '/^(IntegrationTests|MacOnlyTests)\./ { print "0 " $1 }'); } |
   awk '{ sum[$2] += $1 } END { for (s in sum) printf "%d %s\n", sum[s] + 0.5, s }' |
   sort -k1,1rn -k2,2)
 printf '%s\n' "$weights" >"$out"

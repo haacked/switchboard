@@ -13,6 +13,15 @@ private func prFacts(_ pr: PullRequest, then: [Event] = []) throws -> SessionFac
 
 private let readTheReply = Verdict(state: .needsYou, reason: "read its last reply and decide what's next")
 
+/// An approved PR with a failed Depot job and a failed approval check, and the same PR in a repo that names no approval
+/// check.
+private func depotFailureBesideAnApprovalCheck() -> (named: PullRequest, unnamed: PullRequest) {
+  let named = withDepot(
+    withApprovalGap(samplePR(reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED")])),
+    sampleDepot(["a"]))
+  return (named, withoutApprovalGap(named))
+}
+
 /// The queue states of a PR that Trunk added to its merge queue.
 private let heldByTrunk: [TrunkQueueState] = [.pending, .testing, .passed, .failing, .queued]
 
@@ -245,6 +254,13 @@ private let heldByTrunk: [TrunkQueueState] = [.pending, .testing, .passed, .fail
         == #"Depot CI failed: workflow ci-backend.yml: unknown key "runs_on" (run r1)"#)
   }
 
+  @Test func depotFailureBesideAFailedApprovalCheckIsTheOutcome() {
+    let pr = depotFailureBesideAnApprovalCheck()
+
+    #expect(ci(pr.named) == "Depot CI failed: a (run r1)")
+    #expect(ci(pr.unnamed) == ci(pr.named))
+  }
+
   @Test func passedRollupStaysTheChecksPassed() {
     #expect(ci(withDepot(samplePR(checks: "SUCCESS"), sampleDepot(["a"]))) == "the checks passed")
   }
@@ -440,6 +456,15 @@ private let heldByTrunk: [TrunkQueueState] = [.pending, .testing, .passed, .fail
     )
   }
 
+  @Test func depotFailureWinsOverAFailedApprovalCheck() throws {
+    let pr = depotFailureBesideAnApprovalCheck()
+    let (named, unnamed) = (try verdict(pr.named), try verdict(pr.unnamed))
+
+    #expect(named == Verdict(state: .needsYou, reason: "fix Depot CI on #42: a"))
+    #expect(named == unnamed)
+    #expect(named.options == unnamed.options)
+  }
+
   @Test func depotFailureWinsOverTheReviewWait() throws {
     let pr = withDepot(samplePR(checks: "PENDING", reviewRequests: ["alex"]), Self.failing)
 
@@ -507,6 +532,12 @@ private let heldByTrunk: [TrunkQueueState] = [.pending, .testing, .passed, .fail
     let summary = PRSummary(withDepot(samplePR(), try parsedRun(headSha: "older")))
 
     #expect(summary.depot == nil)
+  }
+
+  @Test func summaryOfAFailedRunHidesTheFailedApprovalCheck() {
+    let pr = depotFailureBesideAnApprovalCheck()
+
+    #expect(PRSummary(pr.named) == PRSummary(pr.unnamed))
   }
 
   @Test func failedRunLineCountsTheFailedJobsAndNamesTheRun() throws {

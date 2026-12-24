@@ -239,6 +239,34 @@ extension PauseWakeTests {
       #expect(f.pauseWatch?.woke == ciFailed)
     }
 
+    @Test func aFailedApprovalCheckDoesNotWakeIt() throws {
+      let f = try prFacts(readyPR(), then: [pausedEvent(3), try prEvent(4, withApprovalGap(readyPR()))])
+
+      expectNoWake(f)
+    }
+
+    @Test(arguments: [(PRState.closed, nil), (.merged, prMerged)] as [(PRState, String?)])
+    func thePRsEndWithAFailedApprovalCheckIsNoCIFailure(_ state: PRState, _ reason: String?) throws {
+      let open = withApprovalGap(readyPR())
+      var ended = open
+      ended.state = state
+
+      let f = try prFacts(open, then: [pausedEvent(3), try prEvent(4, ended)])
+
+      try #require(f.pauseWatch != nil)
+      #expect(f.pauseWatch?.woke == reason)
+    }
+
+    @Test func anotherFailureAfterTheApprovalChecksWakesIt() throws {
+      let failing = withoutApprovalGap(withApprovalGap(readyPR(), checks: [signOff, "Lint"]))
+
+      let f = try prFacts(
+        readyPR(),
+        then: [pausedEvent(3), try prEvent(4, withApprovalGap(readyPR())), try prEvent(5, failing)])
+
+      #expect(f.pauseWatch?.woke == ciFailed)
+    }
+
     @Test func depotFailureOnTheHeadWithoutARollupFailureWakesIt() throws {
       var failing = readyPR(checks: "PENDING")
       failing.depot = failedDepotRun()

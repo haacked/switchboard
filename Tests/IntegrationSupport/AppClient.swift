@@ -192,6 +192,11 @@ extension Instance {
     try appCall("group-link-approve", Self.approveArgs(group, link), as: GroupSummary.self)
   }
 
+  /// The group's entry in `sb group ls --json`, or nil when the list does not have it.
+  func groupEntry(_ id: String) throws -> JSON? {
+    try #require(JSON.parse(try sb("group", "ls", "--json")))["groups"]?.array?.first { $0["id"]?.string == id }
+  }
+
   /// The project's `descriptionApproved` in `sb project ls --json`, or nil when the key is missing.
   func descriptionApproved(_ group: String) throws -> Bool? {
     try #require(try groupEntry(group), "no project \(group)")["descriptionApproved"]?.bool

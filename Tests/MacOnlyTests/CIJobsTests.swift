@@ -396,6 +396,28 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectJobs(try repo.run(["\(folder)/FxTestSupport/Helpers.swift"]), parts: [4], gui: false)
   }
 
+  /// Both libraries are regular targets, and only tests use the outer one.
+  @Test func aLibraryThatOnlyATestLibraryUsesRunsTheLastPartOnly() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(extra: [
+        target("FxOuterSupport", "regular", path: "Tests/FxOuterSupport", [byName("FxTestSupport")]),
+        target("FxOuterTests", "test", [byName("FxOuterSupport")]),
+      ]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: false)
+  }
+
+  /// The tool reaches the library only through another library.
+  @Test func aLibraryThatAnExecutableReachesThroughAnotherRunsGuiTest() throws {
+    let repo = try CIJobsRepo(
+      targets: Self.helperTargets(extra: [
+        target("FxOuterSupport", "regular", path: "Tests/FxOuterSupport", [byName("FxTestSupport")]),
+        target("FxTool", "executable", [byName("FxOuterSupport")]),
+      ]))
+
+    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+  }
+
   /// The library is in the Tests folder, but gui-test builds it into a tool.
   @Test(arguments: ["byName", "target"])
   func aLibraryThatANonTestTargetUsesRunsGuiTest(_ form: String) throws {

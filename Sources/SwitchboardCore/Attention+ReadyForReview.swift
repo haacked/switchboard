@@ -30,7 +30,7 @@ extension Attention {
   /// review: a ready PR that needs a review. Nil for any other PR.
   static func readyPRLine(_ facts: SessionFacts) -> String? {
     guard let pr = readyPR(facts), pr.needsReview == true else { return nil }
-    let checks = pr.checks.map { "checks \($0.lowercased())" } ?? "no checks"
+    let checks = ChecksRollup.text(pr.ciChecks) ?? (pr.approvalGap == nil ? "no checks" : "no other checks")
     let title = pr.title.isEmpty ? "" : " \(pr.title)"
     return "#\(pr.number)\(title); \(reviewState(pr, requested: facts.requestedReviewers)), \(checks)"
   }
@@ -39,7 +39,11 @@ extension Attention {
   /// changes, and whose review is asked for, which `requested` names.
   static func reviewState(_ pr: PullRequest, requested: [String]?) -> String {
     var parts: [String] = []
-    if pr.reviewDecision == .reviewRequired { parts.append("review required") }
+    if let gap = pr.approvalGap {
+      parts.append("review required by \(gap.names)")
+    } else if pr.reviewDecision == .reviewRequired {
+      parts.append("review required")
+    }
     if let approval = approvalLine(pr) { parts.append(approval) }
     if let changes = pr.changesRequestedText(by: pr.changesRequestedBy) { parts.append(changes) }
     if let requested, !requested.isEmpty {

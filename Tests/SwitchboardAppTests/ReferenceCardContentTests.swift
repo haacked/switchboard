@@ -199,6 +199,23 @@ private func session(_ id: String, pr: (repo: String, number: Int)? = nil, issue
       #expect(loaded(d).prLines == [line])
     }
 
+    @Test(
+      arguments: [
+        ("SUCCESS", ["Checks passing", "Review required", "No conflicts"]),
+        ("PENDING", ["Checks running", "Review required", "No conflicts"]), (nil, ["Review required", "No conflicts"]),
+      ] as [(String?, [String])])
+    func anApprovedPRWhoseApprovalCheckFailedNeedsAReview(_ others: String?, _ lines: [String]) {
+      var pr = PullRequest(
+        id: "PR_283", number: 283, url: "https://github.com/acme/widgets/pull/283", repo: "acme/widgets",
+        reviewDecision: .approved, checks: "FAILURE")
+      pr.failedChecks = Box(
+        FailedChecks(
+          failed: [FailedCheck(name: "Team sign-off", conclusion: "FAILURE", required: true)], onlyCancelled: false,
+          approval: ApprovalGap(checks: ["Team sign-off"], others: others)))
+
+      #expect(loaded(ReferenceDetails(pr: pr)).prLines == lines)
+    }
+
     @Test func anOpenPRWithNoneOfTheFactsHasNoLines() throws {
       #expect(loaded(try pull(["checks": nil, "reviewDecision": nil, "mergeable": nil])).prLines.isEmpty)
     }
