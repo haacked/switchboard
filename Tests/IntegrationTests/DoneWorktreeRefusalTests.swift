@@ -743,7 +743,8 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
 
   // MARK: After the stop
 
-  /// Only the check after the stop can find the file, so claude stays stopped and the reason says so.
+  /// Only the check after the stop can find the file, so the reason says that sbd stopped claude. That stays true after a
+  /// resume.
   @Test func aFileThatClaudeWritesAsItStopsKeepsTheWorktree() throws {
     let (sbd, _, s) = try removable()
     try sbd.sb("send", s.id, "onterm late.txt")
@@ -759,6 +760,11 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     #expect(try sbd.git(s.cwd, "log", "-1", "--format=%s") == workFile)
     #expect(!itemExists(at: sbd.asideFolder(s.id)))
     #expect(try !sbd.get(s.id).live)
+    try sbd.sb("resume", s.id)
+    try sbd.waitForClaudePid(s.id)
+    let text = try sbd.sb("get", s.id)
+    #expect(text.contains("uncommitted"), Comment(rawValue: text))
+    #expect(!text.contains("stays stopped"), Comment(rawValue: text))
   }
 
   /// claude overwrites the transcript as it exits, so only the read after the stop finds it.

@@ -19,14 +19,20 @@ public struct RemovalPlan: Codable, Equatable, Sendable {
     /// The local branch, or nil when the branch stays.
     public var branch: String?
     public var remoteBranch: Bool
+    /// The folder with the files that sbd saved from the worktree, or nil when there are none or they stay.
+    public var savedFiles: String?
 
-    public init(id: String, name: String, pr: Int?, worktree: String?, branch: String?, remoteBranch: Bool) {
+    public init(
+      id: String, name: String, pr: Int?, worktree: String?, branch: String?, remoteBranch: Bool,
+      savedFiles: String? = nil
+    ) {
       self.id = id
       self.name = name
       self.pr = pr
       self.worktree = worktree
       self.branch = branch
       self.remoteBranch = remoteBranch
+      self.savedFiles = savedFiles
     }
   }
 

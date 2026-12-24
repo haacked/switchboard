@@ -77,6 +77,23 @@ extension Service {
     )
   }
 
+  /// Whether `unfinishedResumeRefusal` refuses the session for more than an ordinary removal, after which the folder is
+  /// gone and the state says so, or whether the folder of a worktree that sbd kept is gone, which a resume makes again.
+  /// It is false while sbd removes the worktree and while the folder is set aside, because sbd refuses a resume too
+  /// then. It runs on the state queue.
+  func waitsToFinishResume(_ session: Session) -> Bool {
+    if session.doneWorktree?.holdsFolder == true || worktreeSetAside(session) != nil { return false }
+    if linkStatus(session.cwd) == nil {
+      if session.doneWorktree?.state == .removed { return false }
+      if session.doneWorktree?.state == .kept, session.removal == nil, let e = entries[session.id],
+        canRecreateWorktree(e)
+      {
+        return true
+      }
+    }
+    return unfinishedResumeRefusal(session) != nil
+  }
+
   /// Throws while files of an earlier removal are still saved, because a new move would mix two versions of them.
   func requireNoSavedFiles(_ session: Session) throws {
     guard hasSavedFiles(session.id) else { return }
@@ -84,8 +101,12 @@ extension Service {
       queue.sync { entries[session.id].map { savedFilesWait($0.session) } } == true
       ? "Stop the session and put them back with: sb resume \(session.id). Or move them to another place."
       : "Move or delete them."
-    throw APIError(
-      "sbd still has files of \(session.cwd) from an earlier removal in \(home.savedWorktree(session.id)). \(fix)")
+    throw APIError("\(stillSavedSentence(session)) \(fix)")
+  }
+
+  /// How the reason starts when sbd keeps a worktree because files of an earlier removal are still saved.
+  func stillSavedSentence(_ session: Session) -> String {
+    "sbd still has files of \(session.cwd) from an earlier removal in \(home.savedWorktree(session.id))."
   }
 
   // MARK: Out of the worktree
@@ -257,7 +278,7 @@ extension Service {
         try narrowWorktree(session, to: access ?? [:])
       }
     }
-    guard hasFiles || record?.state == .removed || isResuming else { return nil }
+    guard hasFiles || record?.state == .removed || isResuming || (isNew && record?.state == .kept) else { return nil }
     try queue.sync {
       if !report.isEmpty { try recordStored(id, "files-returned", try JSON(encoding: report)) }
       try update(id) {
@@ -265,8 +286,10 @@ extension Service {
         $0.worktreeResuming = nil
         // A folder that is set aside can hold the user's files, and `returned` would let sbd delete it.
         if var record = $0.doneWorktree?.value,
-          record.isFinished || (isResuming && record.state == .kept && doneWorktreeAside(id) == nil)
+          record.isFinished || (record.state == .kept && doneWorktreeAside(id) == nil)
         {
+          // `releasing` stored the paths, and sbd then kept the folder with everything in it.
+          if record.state == .kept { record.deleted = nil }
           record.state = .returned
           record.reason = nil
           $0.doneWorktree = Box(record)

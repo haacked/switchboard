@@ -111,6 +111,57 @@ private func usage(_ limits: [(String, Double)]) -> AccountUsage {
     #expect(!summary(cwd: "").hasTerminals)
   }
 
+  // MARK: A worktree that sbd removed when the session was marked Done
+
+  private func done(_ state: DoneWorktree.State?, resumeUnfinished: Bool? = nil) -> SessionSummary {
+    var s = summary(state: .done, markedDone: true)
+    s.doneWorktree = state.map {
+      var record = DoneWorktree(marked: 1, notBefore: 1)
+      record.state = $0
+      return Box(record)
+    }
+    s.resumeUnfinished = resumeUnfinished
+    return s
+  }
+
+  @Test(arguments: [nil, DoneWorktree.State.waiting, .kept, .returned])
+  func aSessionWhoseWorktreeIsThereHasTerminalsAndNeedsNoResume(_ state: DoneWorktree.State?) {
+    #expect(done(state).hasTerminals)
+    #expect(!done(state).needsWorktreeResume)
+  }
+
+  @Test func aSessionWhoseWorktreeSbdRemovedHasNoTerminalsAndNeedsAResume() {
+    #expect(!done(.removed).hasTerminals)
+    #expect(done(.removed).needsWorktreeResume)
+  }
+
+  /// The folder is set aside or about to be, so sbd refuses an open.
+  @Test(arguments: [DoneWorktree.State.movingAside, .releasing])
+  func aSessionWhoseWorktreeSbdIsRemovingHasNoTerminals(_ state: DoneWorktree.State) {
+    #expect(!done(state).hasTerminals)
+  }
+
+  /// `done` and `undone` can replace the record of a worktree whose resume broke off.
+  @Test(arguments: [nil, DoneWorktree.State.waiting, .kept, .returned, .removed])
+  func aSessionWhoseResumeIsUnfinishedHasNoTerminalsInAnyState(_ state: DoneWorktree.State?) {
+    #expect(!done(state, resumeUnfinished: true).hasTerminals)
+    #expect(done(state, resumeUnfinished: true).needsWorktreeResume)
+  }
+
+  /// The user's work is in the folder that sbd set aside, and sbd refuses an open and a resume.
+  @Test func aSessionWhoseWorktreeIsSetAsideHasNoTerminalsAndOffersNoResume() {
+    var s = done(.kept)
+    s.worktreeSetAside = "/home/.sb/done-worktrees/s1/worktree"
+
+    #expect(!s.hasTerminals)
+    #expect(!s.needsWorktreeResume)
+  }
+
+  /// A resume can't recreate a worktree that `sb cleanup` removed with its branch.
+  @Test func aSessionWhoseWorktreeCleanupRemovedNeedsNoResume() {
+    #expect(!summary(cleanup: .removed).needsWorktreeResume)
+  }
+
   // MARK: AccountUsage percents
 
   @Test func percentsAreMissingOrZeroWithoutLimits() {

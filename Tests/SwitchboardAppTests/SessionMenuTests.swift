@@ -339,6 +339,37 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 @Suite struct SessionMenuTests {
   private static let conversationDelete = SessionMenuAction.delete("Delete the conversation…")
 
+  // MARK: Resume of a worktree that sbd removed
+
+  @Test(arguments: [doneSession(.removed), unfinishedResume()])
+  func offersResumeOnceBeforeTheDividerForAWorktreeThatWaitsForAResume(_ s: SessionSummary) throws {
+    let actions = SessionMenu.actions(for: s, selectionCount: nil)
+
+    #expect(actions.filter { $0 == .resume }.count == 1, "\(actions)")
+    let (resume, divider) = (actions.firstIndex(of: .resume), actions.firstIndex(of: .divider))
+    #expect(try #require(resume) < #require(divider), "\(actions)")
+    #expect(!actions.contains(.pause), "\(actions)")
+  }
+
+  @Test func offersResumeOnceForAPausedSessionWhoseWorktreeIsGone() {
+    var s = doneSession(.removed)
+    s.pause = paused
+
+    #expect(SessionMenu.actions(for: s, selectionCount: nil).filter { $0 == .resume }.count == 1)
+  }
+
+  @Test(arguments: [DoneWorktree.State.waiting, .kept, .returned])
+  func offersNoResumeForAWorktreeThatIsThere(_ state: DoneWorktree.State) {
+    #expect(!SessionMenu.actions(for: doneSession(state), selectionCount: nil).contains(.resume))
+  }
+
+  /// A resume can't recreate a worktree that `sb cleanup` removed with its branch.
+  @Test func offersNoResumeForAWorktreeThatCleanupRemoved() {
+    let s = cleanupSession(CleanupStatus(state: .removed))
+
+    #expect(!SessionMenu.actions(for: s, selectionCount: nil).contains(.resume))
+  }
+
   @Test(arguments: [true, false])
   func offersDeleteTheConversationLastAfterTheDividerForAChat(_ live: Bool) {
     var chat = chatItem("c1", group: "g1")

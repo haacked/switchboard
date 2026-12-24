@@ -150,8 +150,9 @@ extension Service {
           return .success(
             .init(
               id: id, name: t.session.name, pr: t.pr?.number, worktree: t.worktree ? t.session.cwd : nil,
-              branch: checked.branch?.name, remoteBranch: t.remoteBranch && (checked.branch != nil || !checked.supacode)
-            ))
+              branch: checked.branch?.name,
+              remoteBranch: t.remoteBranch && (checked.branch != nil || !checked.supacode),
+              savedFiles: t.worktree && t.session.host == nil && hasSavedFiles(id) ? home.savedWorktree(id) : nil))
         } catch {
           return .failure(Skipped(skip: .init(id: id, name: t.session.name, reason: "\(error)")))
         }

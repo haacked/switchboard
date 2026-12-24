@@ -43,7 +43,7 @@ sb link add <session> https://example.com/rfc --title "Flag RFC"   # any http or
 sb link rm <session> <id>    # a session deletes a link that Claude added on itself; only the app removes a link you added or hides one that sbd found
 sb issue <session> 174       # sets the issue that the tile shows; also owner/name#174 or an issue URL
 sb issue <session> --clear
-sb done <session>            # also stops the detached processes that the session left in its worktree; claude and its jobs keep running. A session on a host keeps its processes
+sb done <session>            # also stops the detached processes that the session left in its worktree. sbd then stops claude and its jobs once the turn ends, and removes the worktree; sb resume makes it again, and sb get says what kept it. A session on a host, and one whose repository has doneWorktrees off, keeps its worktree and claude
 sb pause <session> --reason "free CPU" --until "#1190"   # stops claude and holds its messages until #1190 merges or you resume it. A merge request URL names a GitLab merge request the same way, and in a GitLab session on this Mac a bare #12 is the session's own project's !12.
 sb pause <project> --until 2h  # pauses each session in the project; --project <project> when a session has the same name
 sb pause <session> --reason "waiting on the deploy" --remind-after 5d   # moves it to Needs you in 5 days; it stays paused and its messages stay held
@@ -51,15 +51,16 @@ sb pause <session> --remind-again 1d   # moves a paused session's reminder; --cl
 sb pause <session> --reason "waiting on Slack" --until <slack thread link> --remind-after 5d   # moves it to Needs you with the link when someone else answers in the thread, or after 5 days; it never resumes on its own
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
 sb pause $SB_SESSION_ID --until "#1190"   # inside a session: pauses it when its turn ends; sb resume cancels that until then
-sb resume <session>          # starts it again with the pause's message, then the messages that waited; a claude that never stopped gets the default message only after the pause denied a tool call or after it paused itself
+sb resume <session>          # starts it again with the pause's message, then the messages that waited; a claude that never stopped gets the default message only after the pause denied a tool call or after it paused itself. When the session's worktree is gone, this makes it again and puts back the files that sbd saved from it
 sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
-sb rm <session> --worktree   # also deletes its worktree, and stops every detached process left in it, whoever started it
+sb rm <session> --worktree   # also deletes its worktree and the files that sbd saved from it, and stops every detached process left in it, whoever started it
 sb rm $SB_SESSION_ID --worktree   # inside a session: checks the worktree now and removes the session when its turn ends; a new prompt, a message, or sb resume cancels that
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest
 sb auto-remove 7             # sbd deletes each session Done for 7 days, as rm --done --worktree does; off turns it off
+sb done-worktree             # whether sbd removes the worktree of a session marked done, and each repository with its own setting; Settings in the app changes it
 sb rm --keep <session>       # cancels the session's failed delete and keeps the session, as Keep does
 sb cleanup <session>         # removes a merged PR's worktree and local branch; the session stays in Done
 sb reclaim <session> --dry-run  # runs every check without deleting, prints each check's verdict, and lists the ignored files a reclaim would delete, keep, and leave

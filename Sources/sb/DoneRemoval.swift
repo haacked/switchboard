@@ -182,6 +182,7 @@ private func describe(_ plan: RemovalPlan) -> String {
   for item in plan.remove {
     var parts = ["session"]
     if let worktree = item.worktree { parts.append("worktree \(worktree)") }
+    if let files = item.savedFiles { parts.append("saved files \(files)") }
     if let branch = item.branch { parts.append("branch \(branch)") }
     if item.remoteBranch { parts.append("remote branch") }
     let pr = item.pr.map { " #\($0)" } ?? ""

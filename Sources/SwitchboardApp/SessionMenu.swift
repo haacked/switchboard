@@ -45,7 +45,7 @@ enum SessionMenu {
     safe.append(.copyLink)
     safe.append(.notes)
     if s.kind.isUserConversation { safe.append(.rename) }
-    if s.pause != nil {
+    if s.pause != nil || s.needsWorktreeResume {
       safe.append(.resume)
     } else if s.canPause {
       safe.append(.pause)

@@ -470,7 +470,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
 
     /// Sessions that have no Claude terminal.
     enum NoTerminals: CaseIterable {
-      case unstartedFollowup, unstartedFollowupWithFolder, docketRow, cleanedUp
+      case unstartedFollowup, unstartedFollowupWithFolder, docketRow, cleanedUp, doneWorktreeRemoved, resumeUnfinished
 
       func session(_ id: String) -> SessionSummary {
         switch self {
@@ -490,6 +490,10 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
           var s = needsItem(id, state: .done)
           s.cleanup = CleanupStatus(state: .removed)
           return s
+        case .doneWorktreeRemoved:
+          return doneSession(.removed, id: id)
+        case .resumeUnfinished:
+          return unfinishedResume(id: id)
         }
       }
     }

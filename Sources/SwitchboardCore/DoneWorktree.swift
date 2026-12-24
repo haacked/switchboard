@@ -248,8 +248,11 @@ extension DoneWorktree {
       (facts.messageWaits, "a message is on its way"), (facts.scheduleRunning, "a schedule's run is in flight"),
       (facts.restoring, "a restore is in flight"), (facts.busy != nil, facts.busy ?? ""),
     ]
-    return holds.first(where: \.0).map { .hold("sbd waits to remove the worktree: \($0.1)") } ?? .go
+    return holds.first(where: \.0).map { .hold("\(holdPrefix)\($0.1)") } ?? .go
   }
+
+  /// How the reason of a removal that waits starts.
+  public static let holdPrefix = "sbd waits to remove the worktree: "
 
   public static let promptReason = "a prompt or a message came after the session was marked Done"
 }
@@ -505,18 +508,66 @@ public struct ReturnedFiles: Codable, Equatable, Sendable {
 
   /// The lines that `sb resume` prints. A path can hold a line break, so each path is `printable`.
   public var note: String {
-    func list(_ paths: [String]) -> String {
-      paths.prefix(20).map(\.printable).joined(separator: ", ")
-        + (paths.count > 20 ? ", and \(paths.count - 20) more" : "")
-    }
     var lines: [String] = []
-    if !returned.isEmpty { lines.append("sbd put back \(list(returned)).") }
+    if !returned.isEmpty { lines.append("sbd put back \(Self.list(returned)).") }
     lines += kept.map {
       "sbd left \($0.saved.printable) where it saved it, because \($0.reason.printable)."
     }
     if !deleted.isEmpty {
-      lines.append("sbd deleted these with the worktree, because a tool makes them again: \(list(deleted)).")
+      lines.append("sbd deleted these with the worktree, because a tool makes them again: \(Self.list(deleted)).")
     }
     return lines.joined(separator: "\n")
+  }
+
+  /// The first 20 paths on one line, each `printable`, and how many more there are.
+  static func list(_ paths: [String]) -> String {
+    paths.prefix(20).map(\.printable).joined(separator: ", ")
+      + (paths.count > 20 ? ", and \(paths.count - 20) more" : "")
+  }
+}
+
+extension SessionSummary {
+  /// What happened to the worktree since the session was marked Done, and why, such as "waiting to be removed: a turn
+  /// runs". It is nil when sbd has nothing to say about the worktree. `sb get` and the app print it after the word "worktree".
+  public var doneWorktreeOutcome: String? {
+    // `sb cleanup` can remove a worktree that sbd kept or brought back, and the record stays as it was.
+    guard cleanup?.state != .removed else { return nil }
+    let record = doneWorktree?.value
+    let outcome: String
+    switch record?.state {
+    // A finished removal has a reason only when `done` came while a resume was unfinished.
+    case _ where resumeUnfinished == true || (record?.isFinished == true && record?.reason != nil):
+      outcome = "waiting for a resume to finish"
+    case nil: return nil
+    case .waiting: outcome = "waiting to be removed"
+    case .movingAside, .releasing: outcome = "being removed"
+    case .removed: outcome = "removed"
+    case .kept: outcome = "kept"
+    case .returned: outcome = "back after a resume"
+    }
+    if let worktreeSetAside {
+      let place = "The folder is at \(worktreeSetAside)."
+      let known = record?.reason?.contains(worktreeSetAside) == true
+      return "\(outcome): "
+        + [
+          record?.reason.map(Wait.sentence), known ? nil : place,
+          "Move that folder to another place, because it can hold the only copy of your work, and then resume the session.",
+        ].compactMap(\.self).joined(separator: " ")
+    }
+    guard var reason = record?.reason else { return outcome }
+    if reason.hasPrefix(DoneWorktree.holdPrefix) { reason.removeFirst(DoneWorktree.holdPrefix.count) }
+    return "\(outcome): \(reason)"
+  }
+
+  /// The lines that `sb get` and `sb done` print about the worktree. Each one is `printable`.
+  public var doneWorktreeLines: [String] {
+    guard var text = doneWorktreeOutcome else { return [] }
+    let resume = "sb resume \(id)"
+    if needsWorktreeResume, !text.contains(resume) { text = Wait.sentence(text) + " Bring it back with: \(resume)" }
+    var lines = ["worktree: \(text)".printable]
+    if let record = doneWorktree?.value, record.isFinished, let deleted = record.deleted, !deleted.isEmpty {
+      lines.append("deleted with the worktree, because a tool makes them again: \(ReturnedFiles.list(deleted))")
+    }
+    return lines
   }
 }

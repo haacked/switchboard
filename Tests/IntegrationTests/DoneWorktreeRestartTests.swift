@@ -199,12 +199,46 @@ import Testing
 
     try held.restart(from: DoneGate.dropped) {
       try sbd.git(held.repo, "update-ref", "refs/heads/haacked/feature", "main")
+      let store = try Store(path: sbd.home.database)
+      var session = try #require(try store.sessions().first { $0.id == s.id })
+      var record = try #require(session.doneWorktree?.value)
+      record.deleted = ["node_modules/"]
+      session.doneWorktree = Box(record)
+      try store.save(session)
     }
 
     let reason = try sbd.waitForDoneWorktree(s.id, "kept")["reason"]?.string ?? ""
     #expect(reason.contains(sbd.asideFolder(s.id)), Comment(rawValue: reason))
     #expect(try sbd.folderNumber(sbd.asideFolder(s.id)) == held.folder)
     #expect(itemExists(at: "\(sbd.asideFolder(s.id))/\(workFile)"))
+
+    let summary = try decode(SessionSummary.self, sbd.sb("get", s.id, "--json"))
+    #expect(summary.worktreeSetAside == sbd.asideFolder(s.id))
+    #expect(!summary.hasTerminals && !summary.needsWorktreeResume)
+    for command in ["open", "resume"] {
+      let refused = try sbd.run(command, s.id)
+      #expect(refused.status != 0)
+      #expect(refused.stderr.contains(sbd.asideFolder(s.id)), Comment(rawValue: "\(command): \(refused.stderr)"))
+      #expect(!refused.stderr.contains("sb resume"), Comment(rawValue: "\(command): \(refused.stderr)"))
+    }
+    for flags in [[s.id], [s.id, "--worktree"], ["--done", "--worktree", "--yes"]] {
+      let r = try sbd.run(["rm"] + flags, timeout: 120)
+      // `rm --done` lists the session as skipped, which is no failure.
+      #expect((r.status == 0) == flags.contains("--done"), "\(flags): \(r)")
+      #expect((r.stdout + r.stderr).contains(sbd.asideFolder(s.id)), "\(flags): \(r)")
+      #expect(itemExists(at: "\(sbd.asideFolder(s.id))/\(workFile)"), "\(flags)")
+    }
+    #expect(!itemExists(at: s.cwd))
+    try FileManager.default.moveItem(atPath: sbd.asideFolder(s.id), toPath: "\(sbd.home.path)/mine")
+    try sbd.git(held.repo, "update-ref", "refs/heads/haacked/feature", held.tip)
+    #expect(try sbd.get(s.id).needsWorktreeResume)
+    try sbd.sb("resume", s.id)
+    #expect(itemExists(at: s.cwd))
+    let record = try #require(try sbd.doneWorktree(s.id))
+    #expect(record["state"] == "returned", Comment(rawValue: record.text))
+    #expect((record["reason"] ?? .null) == .null, Comment(rawValue: record.text))
+    // sbd deleted nothing, because the user has the folder with everything in it.
+    #expect((record["deleted"] ?? .null) == .null, Comment(rawValue: record.text))
   }
 
   @Test(arguments: [DoneGate.aside, DoneGate.releasing, DoneGate.dropped])
@@ -220,6 +254,12 @@ import Testing
     #expect(try String(contentsOfFile: "\(s.cwd)/theirs.txt", encoding: .utf8) == "theirs")
     #expect(try sbd.folderNumber(sbd.asideFolder(s.id)) == held.folder)
     #expect(itemExists(at: "\(sbd.asideFolder(s.id))/\(workFile)"))
+    // The user clears the place and puts the worktree back.
+    try FileManager.default.removeItem(atPath: s.cwd)
+    #expect(try !sbd.sb("get", s.id).contains("is at both paths"))
+    try FileManager.default.moveItem(atPath: sbd.asideFolder(s.id), toPath: s.cwd)
+    let text = try sbd.sb("get", s.id)
+    #expect(!text.contains("both paths") && !text.contains(sbd.asideFolder(s.id)), Comment(rawValue: text))
   }
 
   @Test func aFolderLeftAfterTheRemovalIsDeletedAtTheNextStart() throws {

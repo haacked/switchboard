@@ -53,6 +53,7 @@ struct SessionHeader: View {
       }
       .secondaryCaption()
       CleanupNote(session: session).textSelection(.enabled)
+      DoneWorktreeNote(session: session).textSelection(.enabled)
       BranchSwitchNote(session: session).textSelection(.enabled)
     }
     .frame(maxWidth: .infinity, alignment: .leading)

@@ -88,6 +88,8 @@ import Testing
     let back = try #require(lines.first { $0.hasPrefix("sbd put back ") }, Comment(rawValue: printed))
     #expect(back.contains("two words\\u{a}and a line.local"))
     #expect(lines.contains { $0.hasPrefix("sbd deleted ") && $0.contains("node_modules") }, Comment(rawValue: printed))
+    #expect(lines.filter { $0.contains("node_modules") }.count == 1, Comment(rawValue: printed))
+    #expect(try b.sbd.sb("get", b.s.id).contains("node_modules"))
     let event = try #require(try b.sbd.events(b.s.id, kind: "files-returned").last).data.text
     for path in [".env", ".notes", "config/app.local", UserFiles.toolFile, "node_modules"] {
       #expect(printed.contains(path), Comment(rawValue: printed))
@@ -1400,6 +1402,9 @@ import Testing
     try FileManager.default.moveItem(atPath: aside, toPath: s.cwd)
     #expect(try sbd.run("open", s.id).stderr.contains("resume to put its files back"))
     try sbd.expectResumeWorks(s, at: held.tip)
+    let record = try #require(try sbd.doneWorktree(s.id))
+    #expect(record["state"] == "returned", Comment(rawValue: record.text))
+    #expect((record["reason"] ?? .null) == .null, Comment(rawValue: record.text))
     sbd.expectFilesInPlace(files, s)
     #expect(try sbd.folderNumber(s.cwd) == held.folder)
   }
@@ -1681,6 +1686,45 @@ import Testing
     try b.sbd.waitUntilGone(b.s.id)
     let said = r.stdout + r.stderr + (try b.sbd.removalNotice(for: b.s.id)?.message ?? "")
     #expect(said.contains(b.sbd.savedFiles(b.s.id)), Comment(rawValue: said))
+    b.sbd.expectFilesSaved(b.files, b.s)
+  }
+
+  /// The Remove dialog showed only the saved files, and another client resumed the session before the click.
+  @Test func rmOfOnlyTheSavedFilesRefusesAWorktreeThatIsBack() throws {
+    let b = try removed()
+    let args: [String: JSON] = [
+      "session": .string(b.s.id), "worktree": true, "branch": false, "only_saved_files": true,
+    ]
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+    let claude = try b.sbd.waitForClaudePid(b.s.id)
+
+    #expect(throws: (any Error).self) { try b.sbd.client.call("rm", args) }
+
+    #expect(try b.sbd.get(b.s.id).claudePid == claude)
+    b.sbd.expectFilesInPlace(b.files, b.s)
+  }
+
+  @Test func rmOfOnlyTheSavedFilesDeletesThemWhileTheWorktreeIsGone() throws {
+    let b = try removed()
+
+    _ = try b.sbd.client.call(
+      "rm", ["session": .string(b.s.id), "worktree": true, "branch": false, "only_saved_files": true])
+
+    #expect(!itemExists(at: b.sbd.savedFolder(b.s.id)))
+  }
+
+  /// The user confirms the plan, so it names every file that the removal deletes.
+  @Test func rmDoneNamesTheSavedFilesOnlyWhenItDeletesThem() throws {
+    let b = try removed()
+
+    let with = try b.sbd.run("rm", "--done", "--worktree")
+    let without = try b.sbd.run("rm", "--done")
+
+    let folder = b.sbd.savedFolder(b.s.id)
+    #expect((with.stdout + with.stderr).contains("saved files \(folder)"), Comment(rawValue: with.stderr))
+    #expect(!(without.stdout + without.stderr).contains(folder), Comment(rawValue: without.stderr))
+    let plan = try #require(JSON.parse(try b.sbd.sb("rm", "--done", "--worktree", "--json")))
+    #expect(plan["remove"]?.array?.first?["savedFiles"]?.string == folder, Comment(rawValue: plan.text))
     b.sbd.expectFilesSaved(b.files, b.s)
   }
 

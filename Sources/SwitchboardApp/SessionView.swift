@@ -43,19 +43,22 @@ struct AttachTries {
 }
 
 /// What the session view's terminal task runs again for: another session, the link to its host coming up or going
-/// down, sbd finishing the session's box or the reconcile of its host, or a lost ssh connection.
+/// down, sbd finishing the session's box or the reconcile of its host, a lost ssh connection, or a worktree that went or
+/// came back.
 struct TerminalOpen: Hashable {
   var session: String
   var linkUp: Bool
   /// Whether sbd still prepares the session's host, so it refuses the session's terminals.
   var preparing: Bool
   var retry: Int
+  var hasTerminals: Bool
 
   init(_ session: SessionSummary, retry: Int) {
     self.session = session.id
     linkUp = session.linkUp
     preparing = session.preparing == true
     self.retry = retry
+    hasTerminals = session.hasTerminals
   }
 }
 
@@ -161,8 +164,8 @@ struct SessionView: View {
       }
     }
     .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
-      // `open` refuses a session whose folder cleanup removed.
-      guard session.hasTerminals else { return }
+      // `open` refuses a session whose worktree is gone, set aside, or waits for a resume.
+      guard session.hasTerminals else { return connection.dropTerminals() }
       let before = connection.terminals
       await connection.connect(
         session.id, live: session.live, linkUp: session.linkUp, preparing: session.preparing == true,
@@ -191,9 +194,7 @@ struct SessionView: View {
   /// The Claude terminal and the shell, or the text that stands in for them.
   @ViewBuilder private var terminalArea: some View {
     if !session.hasTerminals {
-      Text("Cleanup removed this session's worktree, so it has no terminals.")
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      GoneWorktreeView(session: session)
     } else if let terminals = connection.terminals {
       VStack(spacing: 0) {
         if let note = Self.reconnectNote(session) {
@@ -380,7 +381,7 @@ struct SessionView: View {
               if !$0 { ui.deleteBranch = false }
             })
         ) {
-          Text("Delete the worktree \(session.cwd)" + (options.worktreeNote.map { " (\($0))" } ?? ""))
+          Text(options.worktreeLabel(session))
         }
         .disabled(!options.worktreeEnabled)
         .help(
@@ -393,6 +394,9 @@ struct SessionView: View {
           .padding(.leading, 20)
           .disabled(!options.branchEnabled || !ui.deleteWorktree)
           .help("Refuses unless the session's PR is merged and the branch has no commit after it.")
+        }
+        if let note = options.savedFilesNote(session, deleting: ui.deleteWorktree) {
+          Text(note).textSelection(.enabled)
         }
         Text(
           "A refusal removes nothing and shows the reason. If the branch fails its check again after the worktree is removed, the worktree and session are removed and the branch is kept."
@@ -407,7 +411,9 @@ struct SessionView: View {
         Button(todos.button("Remove Session"), role: .destructive) {
           ui.removal = nil
           if ui.deleteWorktree {
-            model.delete(session.id, branch: ui.deleteBranch, resolve: todos.ids)
+            model.delete(
+              session.id, branch: ui.deleteBranch, onlySavedFiles: ui.removeOptions?.onlySavedFiles == true,
+              resolve: todos.ids)
           } else {
             model.remove(session.id, resolve: todos.ids)
           }

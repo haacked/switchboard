@@ -132,7 +132,7 @@ extension Service {
 
   /// Throws unless the folder is a folder of its own that sbd can rename into its home and that git still finds there.
   private func requirePlainFolder(_ folder: String, naming cwd: String) throws {
-    guard let status = linkStatus(folder) else { throw APIError("\(cwd) is gone.") }
+    guard let status = linkStatus(folder) else { throw APIError("\(cwd) was gone.") }
     guard status.st_mode & S_IFMT == S_IFDIR else { throw APIError("\(cwd) is a symlink or a file, not a folder.") }
     guard trashShares(volumeOf: status) else {
       throw APIError("\(cwd) is on another volume than \(home.path), so sbd can't move it in one step.")

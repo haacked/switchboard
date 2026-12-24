@@ -634,6 +634,15 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var atTurnEnd: Box<TurnEndAction>?
   /// What sbd did with the worktree since the session was marked Done, or nil when it has nothing to say about it.
   public var doneWorktree: Box<DoneWorktree>?
+  /// True when sbd starts claude only after a resume, because the worktree's folder is back, or files that sbd saved
+  /// from it wait, and no resume finished with them. Nil otherwise, also while the folder of a removed worktree is gone.
+  public var resumeUnfinished: Bool?
+  /// The folder in sbd's home that holds files that sbd saved from the session's worktree, or nil when it holds none. A
+  /// removal of the session with its worktree deletes them, whether or not the worktree is back.
+  public var savedFilesFolder: String?
+  /// Where the worktree's folder is while sbd neither deleted it nor could put it back, or nil. sbd starts nothing in
+  /// the session until the user moves it away.
+  public var worktreeSetAside: String?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?

@@ -21,8 +21,8 @@ enum SettingsTab: String, CaseIterable {
 }
 
 extension BoardModel {
-  /// Reads this Mac's live cap and the auto mode, shell, and Done removal settings from sbd for Settings ▸ General. The
-  /// reads change nothing, so they skip the refresh that `perform` runs after each request.
+  /// Reads this Mac's live cap and the auto mode, shell, Done removal, and Done worktree settings from sbd for Settings
+  /// ▸ General. The reads change nothing, so they skip the refresh that `perform` runs after each request.
   func loadSettings() {
     let send = send
     worker.async {
@@ -30,11 +30,18 @@ extension BoardModel {
       let autoMode = try? send("auto-mode", [:])
       let openShell = try? send("open-shell", [:])
       let autoRemove = try? send("auto-remove", [:])
+      let doneWorktree = Result { try send("done-worktree", [:]) }
       Task { @MainActor in
         if self.pendingSettingWrites["live", default: 0] == 0 { live.map(self.applyLive) }
         if self.pendingSettingWrites["auto-mode", default: 0] == 0 { autoMode.map(self.applyAutoMode) }
         if self.pendingSettingWrites["open-shell", default: 0] == 0 { openShell.map(self.applyOpenShell) }
         if self.pendingSettingWrites["auto-remove", default: 0] == 0 { autoRemove.map(self.applyAutoRemove) }
+        if self.pendingSettingWrites["done-worktree", default: 0] == 0 {
+          switch doneWorktree {
+          case .success(let reply): self.applyDoneWorktrees(reply)
+          case .failure(let error): (self.doneWorktrees, self.doneWorktreesError) = (nil, "\(error)")
+          }
+        }
       }
     }
   }
@@ -108,6 +115,16 @@ extension BoardModel {
     changeSetting("auto-remove", ["days": .number(Double(days))], apply: applyAutoRemove)
   }
 
+  /// Whether sbd removes the worktree of a session that is marked Done, in a repository that config.json doesn't name.
+  /// It is false until sbd answers, and while sbd keeps every worktree because it can't read the setting.
+  var removesDoneWorktrees: Bool { doneWorktrees.map { $0.remove && $0.problem == nil } ?? false }
+
+  /// Sets whether sbd removes the worktree of a session that is marked Done.
+  func setRemoveDoneWorktrees(_ on: Bool) {
+    doneWorktrees?.remove = on
+    changeSetting("done-worktree", ["remove": .bool(on)], apply: applyDoneWorktrees)
+  }
+
   /// Makes new sessions run under the account. Unlike the toolbar's account menu, it never offers to move
   /// sessions, because that dialog belongs to the main window and would open behind Settings.
   func setDefaultAccount(_ folder: String) {
@@ -156,5 +173,11 @@ extension BoardModel {
 
   private func applyAutoRemove(_ reply: JSON) {
     if let status = try? JSONCoding.convert(reply, to: AutoRemoveStatus.self) { autoRemove = status }
+  }
+
+  /// Unlike the other settings, a failed read drops the last value, because sbd then keeps every worktree.
+  private func applyDoneWorktrees(_ reply: JSON) {
+    doneWorktrees = try? JSONCoding.convert(reply, to: DoneWorktreeStatus.self)
+    doneWorktreesError = nil
   }
 }

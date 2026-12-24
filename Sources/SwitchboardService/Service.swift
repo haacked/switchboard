@@ -2858,6 +2858,7 @@ public final class Service {
   /// `cleanup` is removing. With `whileIdle`, it throws `NotIdleError` instead of stopping a turn that runs, a
   /// message on its way, or a paused session when the stop would begin. A removal that keeps the worktree stops the
   /// session's own processes, as `sweepLeftovers` describes, before it returns.
+  /// With `only_saved_files`, the user saw that the worktree is gone, so it refuses once something is at its path.
   /// With `handsOff`, a work session that asks to remove itself and its worktree goes through `handOffRemoval`.
   func remove(_ args: JSON, caller: Caller, whileIdle: Bool = false, handsOff: Bool = false) throws -> JSON {
     let resolving = try resolveArgument(args)
@@ -2880,6 +2881,11 @@ public final class Service {
         if entries[id]?.session.kind.isUserConversation == true { try requireUser(args, Self.conversationEndRefusal) }
         if let refusal = removalRefusal(id) ?? trashRefusal(id) { throw refusal }
         if let refusal = removingRefusal(id) { throw refusal }
+        if args["only_saved_files"]?.bool == true, let session = entries[id]?.session, linkStatus(session.cwd) != nil {
+          throw APIError(
+            "The worktree of \(session.mention) is back at \(session.cwd), so sbd deleted nothing. Remove the session again to see what goes with it"
+          )
+        }
         removing.insert(id)
         return (id, beginRemovalRequest(id))
       }
@@ -4046,7 +4052,10 @@ public final class Service {
     out.removal = s.removal
     out.reclaim = s.reclaim
     out.atTurnEnd = s.atTurnEnd
-    out.doneWorktree = s.doneWorktree
+    out.doneWorktree = currentDoneWorktree(s)
+    if !out.live, waitsToFinishResume(s) { out.resumeUnfinished = true }
+    if s.host == nil, hasSavedFiles(id) { out.savedFilesFolder = home.savedWorktree(id) }
+    out.worktreeSetAside = worktreeSetAside(s)
     // A follow-up has been Not started since it was added, which for an
     // imported one is the date of its line.
     if verdict.state == .notStarted { out.since = s.created }

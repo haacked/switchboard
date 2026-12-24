@@ -171,7 +171,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
     let r = try sbd.deleteSession(s.id)
 
     try #require(r.status != 0, Comment(rawValue: r.stderr))
-    #expect(r.stderr.contains("has not exited"), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("not exited"), Comment(rawValue: r.stderr))
     #expect(try sbd.intact(s))
     #expect(try sbd.localBranchExists(repo, "haacked/feature"))
     #expect(Processes.exists(pid))

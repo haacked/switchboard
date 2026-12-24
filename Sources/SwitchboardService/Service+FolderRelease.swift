@@ -210,7 +210,8 @@ extension Service {
     // A process can write to the folder until it exits. `worktree remove` deletes ignored files.
     let site = self.site(for: session)
     if let pid = stop.claudePid, try !waitForExit([pid], seconds: config.stopWaitSeconds, at: site).isEmpty {
-      throw APIError("\(session.mention)'s claude has not exited. Once it has, \(again).")
+      throw APIError(
+        "\(session.mention)'s claude had not exited when sbd stopped waiting for it. Once it has, \(again).")
     }
     try closePane(session.id, .claude, at: site)
     guard site.hostName == nil else { return try finishRemotePaneStop(session, stop, again: again, at: site) }
