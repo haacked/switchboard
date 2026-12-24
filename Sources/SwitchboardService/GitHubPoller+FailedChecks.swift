@@ -76,10 +76,18 @@ extension GitHubPoller {
     return cached.isOlder(than: read)
   }
 
-  /// Keeps the reads that match a PR in `prs`, and the reads newer than the PR's last status read.
-  func pruneFailedChecks() {
+  /// Caches the failed checks that the event log holds for `pr`, which this sbd has not read yet. They are older than
+  /// any read, so an open PR's checks are read again. A PR that ended while sbd was stopped keeps them.
+  func restoreFailedChecks(_ pr: PullRequest) {
+    guard failedChecks[pr.id] == nil, let recorded = pr.failedChecks else { return }
+    failedChecks[pr.id] = CachedFailedChecks(head: pr.headSha, checks: pr.checks, read: 0, value: recorded.value)
+  }
+
+  /// Keeps the reads that match a PR in `prs`, the reads newer than the PR's last status read, and the reads of the
+  /// `named` PRs that have no status read yet.
+  func pruneFailedChecks(keeping named: Set<String>) {
     failedChecks = failedChecks.filter { id, cached in
-      prs[id].map { cached.matches($0.pr) || !cached.isOlder(than: $0) } ?? false
+      prs[id].map { cached.matches($0.pr) || !cached.isOlder(than: $0) } ?? named.contains(id)
     }
   }
 }

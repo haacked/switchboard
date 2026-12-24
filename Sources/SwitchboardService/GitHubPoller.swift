@@ -566,7 +566,7 @@ final class GitHubPoller {
     recordedDepot = recordedDepot.filter { kept.contains($0.key) }
     pruneCodeOwners()
     pruneMergeDetails()
-    pruneFailedChecks()
+    pruneFailedChecks(keeping: kept)
     let comments = Set(prs.values.flatMap { $0.comments.map(\.id) })
     bodies = bodies.filter { comments.contains($0.key) }
     feedHub(sessions, interest)
@@ -613,7 +613,10 @@ final class GitHubPoller {
   }
 
   private func refreshLocal(_ s: Watched, at site: any SessionSite, all: Bool, now: Int64, shared: inout Shared) {
-    if tracked[s.id] == nil, let pr = s.facts.pr, let run = pr.depot, prs[pr.id] == nil { recordedDepot[pr.id] = run }
+    if tracked[s.id] == nil, let pr = s.facts.pr, prs[pr.id] == nil {
+      if let run = pr.depot { recordedDepot[pr.id] = run }
+      restoreFailedChecks(pr)
+    }
     let host = s.site.hostName
     var t =
       tracked[s.id]

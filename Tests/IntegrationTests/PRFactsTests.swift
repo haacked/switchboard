@@ -177,6 +177,34 @@ import Testing
     #expect(try sbd.poll()["resolved"]?.int == 1)
   }
 
+  /// sbd reads the failed checks of open PRs only, so after a restart only the event log holds those of a closed PR.
+  @Test(arguments: [false, true], [false, true])
+  func aClosedPRKeepsItsFailedApprovalCheckThroughARestart(closesFirst: Bool, firstReadFails: Bool) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
+    requestTeamReview(github)
+    SignOff.checkRun.fail(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    try sbd.waitFor(s.id, "the missing review") { $0.state == .readyForReview }
+
+    if closesFirst {
+      github.change(MergeTests.number) { $0["state"] = "CLOSED" }
+      try sbd.poll(all: true)
+    }
+    sbd.stopSbd()
+    github.change(MergeTests.number) { $0["state"] = "CLOSED" }
+    if firstReadFails { github.fail(MergeTests.number) }
+    try sbd.startSbd()
+    try sbd.poll(all: true)
+    github.recover(MergeTests.number)
+    try sbd.poll(all: true)
+
+    let closed = try sbd.get(s.id)
+    #expect(closed.pr?.line == "#18303 Closed, checks success except Team sign-off")
+    #expect(closed.board?.back == nil)
+  }
+
   /// A review nudge quotes the PR's size, which the first poll reads for a PR in review.
   @Test(arguments: [
     ("the approval check", signOff, true, 1), ("another check", "Lint", true, 0),
