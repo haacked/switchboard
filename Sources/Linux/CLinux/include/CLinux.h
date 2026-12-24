@@ -11,4 +11,6 @@ int linux_rename_exclusive(const char *from, const char *to);
 // stdin is /dev/null, and its stdout and stderr are `output`. Every signal has its default action and none is blocked.
 // Returns the child's pid, or -1 with errno set when the folder or the program can't be used. A program that the
 // kernel then refuses to run exits with status 127.
+//
+// The kernel kills a child that is still stopped when the calling thread ends, so that thread must send the SIGCONT.
 int linux_spawn_stopped(const char *program, char *const argv[], char *const envp[], const char *folder, int output);

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -31,6 +32,7 @@ int linux_spawn_stopped(const char *program, char *const argv[], char *const env
   sigfillset(&all);
   // A signal that arrives between the fork and the reset below would run this process's handler in the child.
   pthread_sigmask(SIG_SETMASK, &all, &before);
+  pid_t parent = getpid();
   pid_t pid = fork();
   if (pid == 0) {
     for (int sig = 1; sig < NSIG; sig++) signal(sig, SIG_DFL);
@@ -42,7 +44,11 @@ int linux_spawn_stopped(const char *program, char *const argv[], char *const env
         close_range(3, ~0U, 0) != 0 || chdir(folder) != 0 || access(program, X_OK) != 0) {
       _exit(errno);
     }
+    // A stopped child has none of envp yet, so a restarted sbd couldn't find it by its marker. The kernel kills the
+    // child if sbd dies first. The second check catches an sbd that died before the prctl.
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(ESRCH);
     raise(SIGSTOP);
+    prctl(PR_SET_PDEATHSIG, 0);
     execve(program, argv, envp);
     _exit(127);
   }

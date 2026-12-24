@@ -1,10 +1,21 @@
 #if os(Linux)
+  import CLinux
   import Foundation
   import SwitchboardCore
   import TestHomes
   import Testing
+  import os
 
   @testable import SwitchboardService
+
+  /// Checks `condition` every 20 ms for up to 20 seconds. Returns whether it came true.
+  private func comesTrue(_ condition: () -> Bool) -> Bool {
+    for _ in 0..<1000 {
+      if condition() { return true }
+      usleep(20_000)
+    }
+    return condition()
+  }
 
   /// The Linux code behind sbd's caller check, `DetachedRun`, and the read of tmux's panes. The unit tests of all three
   /// run only on macOS.
@@ -51,6 +62,69 @@
         #expect(!SecAppCodeLookup().isLive(earlier))
         #expect(SecAppCodeLookup().codePath(of: earlier) == nil)
       }
+    }
+
+    /// Starts `/bin/sleep` stopped, from a thread that ends after `body` returns. The kernel sends a child's death
+    /// signal when the thread that started it ends, as it does when all of sbd dies.
+    private func startFromAThreadThatEnds(_ seconds: String, _ body: @escaping @Sendable (pid_t) -> Void) throws
+      -> pid_t
+    {
+      let started = OSAllocatedUnfairLock(initialState: pid_t(-1))
+      let done = DispatchSemaphore(value: 0)
+      let thread = Thread {
+        let argv = ["/bin/sleep", seconds].map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        let pid = linux_spawn_stopped("/bin/sleep", argv, [nil], "/", 2)
+        started.withLock { $0 = pid }
+        if pid > 0 { body(pid) }
+        done.signal()
+      }
+      thread.start()
+      done.wait()
+      let pid = started.withLock { $0 }
+      try #require(pid > 0)
+      return pid
+    }
+
+    @Test func aStoppedChildDiesWithTheThreadThatStartedIt() throws {
+      let pid = try startFromAThreadThatEnds("30") { _ in }
+      var status: Int32 = 0
+
+      let ended = comesTrue { waitpid(pid, &status, WNOHANG) == pid }
+      if !ended { kill(pid, SIGKILL) }
+
+      #expect(ended)
+      #expect(status & 0x7f == SIGKILL)
+    }
+
+    @Test func aContinuedProgramOutlivesTheThreadThatStartedIt() throws {
+      let pid = try startFromAThreadThatEnds("1") { pid in
+        kill(pid, SIGCONT)
+        _ = comesTrue { ProcessTable.argv(of: pid).first == "/bin/sleep" }
+      }
+      var status: Int32 = -1
+
+      let ended = comesTrue { waitpid(pid, &status, WNOHANG) == pid }
+      if !ended { kill(pid, SIGKILL) }
+
+      #expect(ended)
+      #expect(status == 0)
+    }
+
+    @Test func aProcessThatNobodyReapedIsNotLive() throws {
+      let pid = try startFromAThreadThatEnds("30") { pid in
+        kill(pid, SIGCONT)
+        _ = comesTrue { ProcessTable.argv(of: pid).first == "/bin/sleep" }
+      }
+      defer { waitpid(pid, nil, 0) }
+      let token = audit_token_t(pid: pid, startTime: try #require(Processes.startTime(of: Int(pid))))
+      #expect(SecAppCodeLookup().isLive(token))
+
+      kill(pid, SIGKILL)
+      #expect(comesTrue { Processes.row(of: pid)?.isZombie == true })
+
+      #expect(!SecAppCodeLookup().isLive(token))
+      #expect(SecAppCodeLookup().codePath(of: token) == nil)
     }
 
     @Test func aDetachedProgramStartsOnlyAfterOnStartReturns() throws {

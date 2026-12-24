@@ -30,7 +30,10 @@ struct SecAppCodeLookup: AppCodeLookup {
   #if os(Linux)
     // Weaker than macOS's check: a client that connects and then runs the app's program passes for the app. Only CI
     // runs sbd on Linux, so no user's sessions depend on this check.
-    func isLive(_ token: audit_token_t) -> Bool { Processes.startTime(of: Int(token.pid)) == token.startTime }
+    func isLive(_ token: audit_token_t) -> Bool {
+      guard let row = Processes.row(of: token.pid) else { return false }
+      return !row.isZombie && row.startTime == token.startTime
+    }
 
     func codePath(of token: audit_token_t) -> String? {
       let path = ProcessTable.programPath(of: token.pid)
