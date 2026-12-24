@@ -431,7 +431,8 @@ public struct Wait: Codable, Equatable, Sendable {
   ///
   /// - `ci`: the head commit's rollup is SUCCESS, or FAILURE or ERROR, or the
   ///   head commit's Depot run has a failed job. A Depot failure names the
-  ///   failed jobs. A failure from cancelled runs alone says so.
+  ///   failed jobs. A failure from cancelled runs alone says so. An approval
+  ///   check in `approvalGap` doesn't count, and the outcome names it.
   /// - `review` and `bot-review`: a review that was submitted after
   ///   `countsAfter`, by `who`, or by any app when a `bot-review` wait has no
   ///   `who`. The outcome names the newest one. A `bot-review` wait with no
@@ -470,6 +471,12 @@ public struct Wait: Codable, Equatable, Sendable {
     case .merge:
       return ended
     case .ci:
+      if let gap = pr.approvalGap, pr.checksPassed {
+        // No review can come any more.
+        if let ended { return ended }
+        let waits = gap.checks.count == 1 ? "waits" : "wait"
+        return Settlement("every check passed except \(gap.names), which \(waits) on a review", met: true)
+      }
       if pr.checksPassed { return Settlement("the checks passed", met: true) }
       if let depot = pr.depotFailure { return Settlement(depot.outcome, met: false) }
       if pr.checksCancelled { return Settlement("the checks were cancelled", met: false) }

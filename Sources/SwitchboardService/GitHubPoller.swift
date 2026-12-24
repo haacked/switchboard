@@ -541,10 +541,11 @@ final class GitHubPoller {
     let codeOwnersError = readCodeOwners(all: all, now: now, stats: &stats)
     applyCodeOwners()
     stats.trunkRuns = readTrunk(sessions, all: all, now: now)
-    let mergeDetailsError = readMergeDetails(sessions, now: now, stats: &stats)
-    applyMergeDetails()
     let failedChecksError = readFailedChecks(all: all, now: now, stats: &stats)
     applyFailedChecks()
+    // Whether a PR's details are read depends on its failed checks, so this follows their apply.
+    let mergeDetailsError = readMergeDetails(sessions, now: now, stats: &stats)
+    applyMergeDetails()
     let viewerError = readViewer(stats: &stats)
     for s in sessions { stats.changed += record(s, all: all, now: now) ? 1 : 0 }
     resolveWaits(interest, stats: &stats)
@@ -565,7 +566,7 @@ final class GitHubPoller {
     recordedDepot = recordedDepot.filter { kept.contains($0.key) }
     pruneCodeOwners()
     pruneMergeDetails()
-    pruneFailedChecks()
+    pruneFailedChecks(keeping: kept)
     let comments = Set(prs.values.flatMap { $0.comments.map(\.id) })
     bodies = bodies.filter { comments.contains($0.key) }
     feedHub(sessions, interest)
@@ -612,7 +613,10 @@ final class GitHubPoller {
   }
 
   private func refreshLocal(_ s: Watched, at site: any SessionSite, all: Bool, now: Int64, shared: inout Shared) {
-    if tracked[s.id] == nil, let pr = s.facts.pr, let run = pr.depot, prs[pr.id] == nil { recordedDepot[pr.id] = run }
+    if tracked[s.id] == nil, let pr = s.facts.pr, prs[pr.id] == nil {
+      if let run = pr.depot { recordedDepot[pr.id] = run }
+      restoreFailedChecks(pr)
+    }
     let host = s.site.hostName
     var t =
       tracked[s.id]
