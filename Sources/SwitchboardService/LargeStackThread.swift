@@ -17,7 +17,7 @@ enum LargeStackThread {
 
   /// Runs `body` on a new thread and returns its result, or nil when `body` has not returned by `deadline`. The
   /// calling thread waits only until then. A late `body` runs on, and its result is dropped.
-  static func run<T: Sendable>(until deadline: Date?, _ body: @escaping @Sendable () -> T) -> T? {
+  static func run<T: Sendable>(until deadline: DispatchTime?, _ body: @escaping @Sendable () -> T) -> T? {
     let result = OSAllocatedUnfairLock<T?>(initialState: nil)
     let done = DispatchSemaphore(value: 0)
     start {
@@ -26,7 +26,7 @@ enum LargeStackThread {
       done.signal()
     }
     if let deadline {
-      guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success else { return nil }
+      guard done.wait(timeout: deadline) == .success else { return nil }
     } else {
       done.wait()
     }

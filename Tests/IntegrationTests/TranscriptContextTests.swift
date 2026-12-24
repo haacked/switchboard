@@ -314,6 +314,7 @@ private let sessionCard =
     let reply = Result { try sbd.sb("reply", "--json", s.id) }
     let replied = Date().timeIntervalSince(started)
     let context = Result { try sbd.run(["context", s.id]) }
+    let answered = Date().timeIntervalSince(started) - replied
     kill(shell, SIGCONT)
 
     let json = try #require(JSON.parse(try reply.get()))
@@ -323,6 +324,7 @@ private let sessionCard =
     let failed = try context.get()
     #expect(failed.status != 0)
     #expect(failed.stderr.contains("did not finish within 2 s"), "\(failed.stderr)")
+    #expect(answered < 15, "sb context took \(answered) s")
     try sbd.waitFor("a read of the transcript", timeout: 60) {
       JSON.parse((try? sbd.sb("reply", "--json", s.id)) ?? "")?["source"]?.string == "transcript"
     }

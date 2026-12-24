@@ -6,11 +6,12 @@ import SwitchboardCore
 /// client. The request stops waiting at `deadline` and answers without the read.
 struct HostReadLimit: Sendable {
   let seconds: Double
-  let deadline: Date
+  /// The caller's wait and the gate both read the uptime clock, so a change of the wall clock moves neither.
+  let deadline: DispatchTime
 
   init(seconds: Double) {
     self.seconds = seconds
-    deadline = Date().addingTimeInterval(seconds)
+    deadline = .now() + seconds
   }
 
   /// `machine`, except that a call that starts after the deadline sends nothing. A read that no request waits for
@@ -33,7 +34,9 @@ struct HostReadLimit: Sendable {
     return value
   }
 
-  private var hasPassed: Bool { Date() > deadline }
+  var hasPassed: Bool { DispatchTime.now() > deadline }
 
-  private func missed(_ what: String) -> APIError { APIError("\(what) did not finish within \(Int(seconds)) s") }
+  private func missed(_ what: String) -> APIError {
+    APIError("\(what) did not finish within \(Int(exactly: seconds).map(String.init) ?? "\(seconds)") s")
+  }
 }

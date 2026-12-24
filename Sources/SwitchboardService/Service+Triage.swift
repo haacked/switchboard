@@ -238,23 +238,36 @@ extension Service {
   /// `Config.hostReadSeconds`.
   private func reply(_ request: Request, origin: RequestOrigin) throws -> JSON {
     let limit = HostReadLimit(seconds: config.hostReadSeconds)
-    let (id, findTranscript, hooked, turnRunning) = try queue.sync {
-      () -> (String, () -> (any Conversation)?, String?, Bool) in
+    let (id, findTranscript, turnRunning) = try queue.sync { () -> (String, () -> (any Conversation)?, Bool) in
       try requireOnHost(request, origin: origin)
       let id = try lookup(request.args)
-      let facts = entries[id]!.facts
-      return (id, transcriptFinder(id, within: limit), facts.lastReply, facts.turnRunning)
+      return (id, transcriptFinder(id, within: limit), entries[id]!.facts.turnRunning)
+    }
+    return try reply(of: id, turnRunning: turnRunning, within: limit, findTranscript: findTranscript)
+  }
+
+  /// The answer of `reply` for the session. A reply from the transcript goes with `turnRunning`, the state before the
+  /// read, because the turn can write more after the read. Without one, the answer takes the Stop hook's reply and
+  /// the state after the read ended or was cut off, so a Stop hook that arrives during the read counts.
+  func reply(
+    of id: String, turnRunning: Bool, within limit: HostReadLimit, findTranscript: @escaping () -> (any Conversation)?
+  ) throws -> JSON {
+    func answer(_ reply: String, source: String, turnRunning: Bool) -> JSON {
+      [
+        "session": .string(id), "reply": .string(reply), "source": .string(source), "turnRunning": .bool(turnRunning),
+      ]
     }
     let read = Result { try limit.run("the read of \(id)'s transcript") { findTranscript()?.tail().lastReply } }
-    let text = try? read.get()
-    guard let reply = text ?? hooked else {
+    if let text = try? read.get() { return answer(text, source: "transcript", turnRunning: turnRunning) }
+    let hook = try queue.sync { () -> (reply: String?, turnRunning: Bool) in
+      guard let facts = entries[id]?.facts else { throw APIError("no session \(id)") }
+      return (facts.lastReply, facts.turnRunning)
+    }
+    guard let reply = hook.reply else {
       _ = try read.get()
       throw APIError("\(id) has no reply yet")
     }
-    return [
-      "session": .string(id), "reply": .string(reply), "source": .string(text == nil ? "hook" : "transcript"),
-      "turnRunning": .bool(turnRunning),
-    ]
+    return answer(reply, source: "hook", turnRunning: hook.turnRunning)
   }
 
   /// The `item-context` request: the transcript steps that lead up to the
