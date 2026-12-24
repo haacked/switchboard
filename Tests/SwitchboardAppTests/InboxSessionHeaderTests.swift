@@ -10,10 +10,11 @@ private let reason = "Waiting for a choice of layout"
 private let agentCaption = "claude running · auto mode"
 
 /// The Inbox detail's width in a 1024 pt window, its width there after the user shows the sidebar, and its minimum.
-private enum Width {
-  static let regular: CGFloat = 743
+enum DetailWidth {
+  private typealias Split = ListDetailSplit<EmptyView, EmptyView>
+  static let regular = 1024 - Split.listIdealWidth - Split.dividerWidth
   static let compact: CGFloat = 443
-  static let minimum: CGFloat = 340
+  static let minimum = Split.detailMinWidth
   static let all = [regular, compact, minimum]
 }
 
@@ -38,13 +39,7 @@ private func factSession() throws -> SessionSummary {
       title: "Show the header", head: "haacked/pr-head"))
   s.issues = [SessionIssue(repo: repo, number: 872, via: .body, url: "https://github.com/\(repo)/issues/872")]
   s.item = Box(WorkItemRef(source: "fixture", id: "SEC-12", title: "Rotate the key", url: "https://example.com/SEC-12"))
-  let nodes = (1...4).map { n in
-    PRStack.Node(
-      repo: repo, number: 4810 + n, title: "PR \(n)", url: "https://github.com/\(repo)/pull/\(4810 + n)", state: .open,
-      draft: false, head: "b\(n)", base: n == 1 ? "main" : "b\(n - 1)", headOwner: "PostHog",
-      createdAt: "2026-12-0\(n)T00:00:00Z", endedAt: nil)
-  }
-  s.stack = PRStack.build(current: nodes[1], nodes: nodes, defaultBranch: "main")
+  s.stack = try prStack(4812, stackChain(4811...4814, repo: repo))
   return s
 }
 
@@ -96,7 +91,7 @@ private struct HostedDetail {
 @MainActor
 @Suite struct InboxSessionHeaderFacts {
   /// The branch and the PR's branch can shorten, but not below 120 pt.
-  @Test(arguments: Width.all)
+  @Test(arguments: DetailWidth.all)
   func everyFactIsReadableInsideThePane(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)
     let pane = try detail.pane(width: width)
@@ -112,7 +107,7 @@ private struct HostedDetail {
     }
   }
 
-  @Test(arguments: Width.all)
+  @Test(arguments: DetailWidth.all)
   func noTwoFactsOverlap(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)
     let frames = factTexts.compactMap { fact, text in detail.frame(showing: text).map { (fact: fact, frame: $0) } }
@@ -128,9 +123,28 @@ private struct HostedDetail {
   }
 }
 
+/// The header above the terminals adds the reason, which shares the line of the repo and the branch when it fits.
+@MainActor
+@Suite struct InboxTerminalHeaderFacts {
+  @Test(arguments: [DetailWidth.regular, 620, 619, DetailWidth.compact, DetailWidth.minimum])
+  func theReasonAndEveryFactShow(width: CGFloat) throws {
+    var session = try factSession()
+    session.reason = String(repeating: "long reason ", count: 12)
+    let hosted = HostedView(
+      SessionHeader(session: session, placement: .inboxTerminal).environmentObject(offlineModel()).frame(width: width))
+
+    let branch = try #require(session.branch)
+    for text in [repo, branch, "↑2 ↓3", session.reason] {
+      let frame = try #require(hosted.staticTexts(text).first?.frame, "\(text) does not show")
+      let readable = min(idealWidth(Text(verbatim: text).font(.caption)), 100)
+      #expect(frame.width >= readable - 1, "\(text) is \(frame.width) pt wide")
+    }
+  }
+}
+
 @MainActor
 @Suite struct InboxSessionHeaderLineOne {
-  @Test(arguments: Width.all)
+  @Test(arguments: DetailWidth.all)
   func theStateShowsAtEachWidth(width: CGFloat) throws {
     let session = try factSession()
     let detail = HostedDetail(session, width: width)
@@ -139,14 +153,14 @@ private struct HostedDetail {
   }
 
   @Test func theCaptionOpenAndTerminalShowInA1024PointWindow() throws {
-    let detail = HostedDetail(try factSession(), width: Width.regular)
+    let detail = HostedDetail(try factSession(), width: DetailWidth.regular)
 
     #expect(try !detail.onLineOne(detail.elements(showing: agentCaption)).isEmpty)
     #expect(try detail.onLineOne(detail.controls("Open")).count == 1)
     #expect(try detail.onLineOne(detail.controls("Terminal")).count == 1)
   }
 
-  @Test(arguments: [Width.compact, Width.minimum])
+  @Test(arguments: [DetailWidth.compact, DetailWidth.minimum])
   func aNarrowPaneLeavesTheCaptionOffLineOne(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)
 
@@ -154,7 +168,7 @@ private struct HostedDetail {
   }
 
   @Test func openAndTerminalAreOneMenuAtTheMinimumWidth() throws {
-    let detail = HostedDetail(try factSession(), width: Width.minimum)
+    let detail = HostedDetail(try factSession(), width: DetailWidth.minimum)
 
     #expect(detail.controls("Open").isEmpty)
     #expect(detail.controls("Terminal").isEmpty)
@@ -163,7 +177,7 @@ private struct HostedDetail {
   }
 
   /// The card states what the session waits for.
-  @Test(arguments: Width.all)
+  @Test(arguments: DetailWidth.all)
   func theReasonDoesNotShowWithTheCard(width: CGFloat) throws {
     #expect(HostedDetail(try factSession(), width: width).elements(showing: reason).isEmpty)
   }
@@ -171,7 +185,7 @@ private struct HostedDetail {
 
 @MainActor
 @Suite struct InboxSessionHeaderSpecialRows {
-  @Test(arguments: Width.all)
+  @Test(arguments: DetailWidth.all)
   func aDocketRowShowsDocketsPRAndNotItsOwn(width: CGFloat) throws {
     let row = docketRow(url: "https://github.com/o/r/pull/1")
     let own = try #require(row.pr).numberLabel
@@ -182,15 +196,13 @@ private struct HostedDetail {
   }
 
   private func unstartedFollowup() -> SessionSummary {
-    var s = named(needsItem("followup", state: .notStarted), name)
-    s.cwd = ""
+    var s = named(SwitchboardAppTests.unstartedFollowup("followup", repo), name)
     s.live = false
     s.triage = nil
-    s.followup = Followup(prompt: "Update the docs", repository: repo)
     return s
   }
 
-  @Test(arguments: Width.all)
+  @Test(arguments: DetailWidth.all)
   func anUnstartedFollowupSaysNothingAboutClaude(width: CGFloat) {
     let detail = HostedDetail(unstartedFollowup(), width: width)
 

@@ -28,6 +28,9 @@ private func kinds(_ s: SessionSummary) -> [SessionInfo.Fact.Kind] {
   SessionInfo(session: s).facts.map(\.kind)
 }
 
+/// The facts about the session's PR, issue, and work item.
+private func links(_ s: SessionSummary) -> [SessionInfo.Fact.Kind] { kinds(s).filter { !$0.isPlace } }
+
 private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> SessionInfo.Fact? {
   SessionInfo(session: s).facts.first { $0.kind == kind }
 }
@@ -355,31 +358,25 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
 
 /// A docket row shows the PR that docket reviews, and ignores the row's own `pr`.
 @Suite struct SessionInfoDocketRow {
-  private func row(url: String = "https://github.com/o/r/pull/1") -> SessionSummary {
+  private func row(url: String = "https://github.com/o/r/pull/1") throws -> SessionSummary {
     var s = docketRow(url: url)
     s.pr?.head = "haacked/x"
-    let nodes = (4...5).map { n in
-      PRStack.Node(
-        repo: "o/r", number: n, title: "PR \(n)", url: "https://github.com/o/r/pull/\(n)", state: .open, draft: false,
-        head: "b\(n)", base: n == 4 ? "main" : "b4", headOwner: "o", createdAt: "2026-12-0\(n)T00:00:00Z",
-        endedAt: nil)
-    }
-    s.stack = PRStack.build(current: nodes[1], nodes: nodes, defaultBranch: "main")
+    s.stack = try prStack(5, stackChain(4...5, repo: "o/r"))
     return s
   }
 
   @Test func showsOnlyTheReviewedPR() throws {
-    let s = row()
+    let s = try row()
 
-    #expect(SessionInfo(session: s).links.map(\.kind) == [.pr])
+    #expect(links(s) == [.pr])
     let fact = try #require(item(.pr, of: s))
     #expect(fact.text == "#1")
     #expect(fact.help == "o/r#1")
     #expect(fact.url == URL(string: "https://github.com/o/r/pull/1"))
   }
 
-  @Test func namesTheReviewsTitleInTheHelp() {
-    var s = row()
+  @Test func namesTheReviewsTitleInTheHelp() throws {
+    var s = try row()
     var review = DocketReview(pullRequest: "o/r#1", url: "https://github.com/o/r/pull/1", state: "reviewing")
     review.title = "Fix it"
     s.docket?.review = review
@@ -387,15 +384,15 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     #expect(item(.pr, of: s)?.help == "o/r#1: Fix it")
   }
 
-  @Test func keepsTheWholeDocketRefWhenItHasNoNumber() {
-    var s = row()
+  @Test func keepsTheWholeDocketRefWhenItHasNoNumber() throws {
+    var s = try row()
     s.docket?.pullRequest = "not a ref"
 
     #expect(item(.pr, of: s)?.text == "not a ref")
   }
 
-  @Test func showsNoPRWhoseURLIsNotHTTPS() {
-    #expect(SessionInfo(session: row(url: "http://github.com/o/r/pull/1")).links.isEmpty)
+  @Test func showsNoPRWhoseURLIsNotHTTPS() throws {
+    #expect(try links(row(url: "http://github.com/o/r/pull/1")).isEmpty)
   }
 }
 
@@ -424,14 +421,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     var s = needsItem("a")
     s.pr = prWithOwners()
 
-    #expect(SessionInfo(session: s).links.map(\.kind) == [.pr, .codeOwners])
-  }
-
-  @Test func thePlaceAndTheLinksSplitTheFacts() throws {
-    let info = SessionInfo(session: try linkedWork())
-
-    #expect(info.place.map(\.kind) == [.repo, .branch])
-    #expect(info.links.map(\.kind) == [.pr, .issue])
+    #expect(links(s) == [.pr, .codeOwners])
   }
 }
 

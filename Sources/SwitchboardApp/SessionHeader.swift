@@ -21,10 +21,12 @@ struct SessionHeader: View {
     case menu
   }
 
-  static let padding: CGFloat = 12
-  /// The widths of the Inbox header under which line one moves controls out.
-  static let compactWidth: CGFloat = 620
-  static let menuWidth: CGFloat = 400
+  private static let padding: CGFloat = 12
+  /// The width under which the Inbox header's line one moves its captions out, and under which the repo and the branch
+  /// leave the reason's line.
+  private static let compactWidth: CGFloat = 620
+  /// The width under which the Inbox header's Open and Terminal move into a menu.
+  private static let menuWidth: CGFloat = 400
 
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -34,29 +36,34 @@ struct SessionHeader: View {
   var conversationsMenu: String?
 
   var body: some View {
-    let info = SessionInfo(session: session)
-    let links = info.links
+    let facts = SessionInfo(session: session).facts
+    let place = facts.filter(\.kind.isPlace)
+    let links = facts.filter { !$0.kind.isPlace }
     VStack(alignment: .leading, spacing: 4) {
       if placement == .session {
         lineOne(.full)
       } else {
-        // The fixed ideal widths make the choice depend on the header's width and not on the name's length.
         ViewThatFits(in: .horizontal) {
-          lineOne(.full).frame(minWidth: 0, idealWidth: Self.compactWidth - 2 * Self.padding, maxWidth: .infinity)
-          lineOne(.compact).frame(minWidth: 0, idealWidth: Self.menuWidth - 2 * Self.padding, maxWidth: .infinity)
+          fits(from: Self.compactWidth) { lineOne(.full) }
+          fits(from: Self.menuWidth) { lineOne(.compact) }
           lineOne(.menu)
         }
       }
       if placement == .inboxCard {
-        factLine(info.place)
+        factLine(place)
       } else {
-        ReasonLine {
-          InlineText(plain: session.reason).foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .help(session.reason)
-            .textSelection(.enabled)
-          HStack(spacing: 6) { items(info.place) }.secondaryCaption()
+        // Half of a narrow line has no room for a branch, so the place then takes its own line.
+        ViewThatFits(in: .horizontal) {
+          fits(from: Self.compactWidth) {
+            ReasonLine {
+              reason
+              HStack(spacing: 6) { items(place) }.secondaryCaption()
+            }
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            reason
+            factLine(place)
+          }
         }
       }
       if !links.isEmpty { factLine(links) }
@@ -67,6 +74,19 @@ struct SessionHeader: View {
     .padding(.horizontal, Self.padding)
     .padding(.vertical, 8)
     .clickAnchor("session-header")
+  }
+
+  /// Makes `ViewThatFits` pick `content` when the header is at least `width` wide, whatever the length of its texts.
+  private func fits(from width: CGFloat, @ViewBuilder content: () -> some View) -> some View {
+    content().frame(minWidth: 0, idealWidth: width - 2 * Self.padding, maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var reason: some View {
+    InlineText(plain: session.reason).foregroundStyle(.secondary)
+      .lineLimit(1)
+      .truncationMode(.tail)
+      .help(session.reason)
+      .textSelection(.enabled)
   }
 
   private func lineOne(_ room: LineRoom) -> some View {
@@ -122,7 +142,7 @@ struct SessionHeader: View {
       HStack(spacing: 6) {
         view(fact)
         if fact.kind == .branch, let commits { view(commits) }
-        if i + 1 < shown.count && !shown[i + 1].kind.continues {
+        if i + 1 < shown.count && !shown[i + 1].kind.continuesPR {
           Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
         }
       }
@@ -228,7 +248,7 @@ private struct AgentCaption: View {
   }
 }
 
-/// The state badge of a narrow header. A click opens what line one has no room for.
+/// The state badge of a narrow header. A click opens a popover with the agent's status and the account.
 private struct StateBadgeButton: View {
   let session: SessionSummary
   @State private var showing = false

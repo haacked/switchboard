@@ -27,21 +27,15 @@ import Testing
     return s
   }
 
-  /// The detail's width in a 1024 pt window, where the sidebar hides and the list has its ideal width.
-  static let narrowWindowWidth: CGFloat = {
-    typealias Split = ListDetailSplit<EmptyView, EmptyView>
-    return 1024 - Split.listIdealWidth - Split.dividerWidth
-  }()
-
-  func host(_ session: SessionSummary, width: CGFloat? = nil) -> HostedView {
+  func host(_ session: SessionSummary, width: CGFloat = DetailWidth.minimum) -> HostedView {
     HostedView(
       TriageDetail(session: session)
         .environmentObject(offlineModel())
-        .frame(width: width ?? ListDetailSplit<EmptyView, EmptyView>.detailMinWidth))
+        .frame(width: width))
   }
 
   /// The name leaves room on its line for the state and the buttons, so a long one truncates.
-  @Test(arguments: [narrowWindowWidth, 443, 340])
+  @Test(arguments: DetailWidth.all)
   func aLongNameKeepsAReadableWidth(width: CGFloat) throws {
     let hosted = host(session(name: Self.longName), width: width)
 

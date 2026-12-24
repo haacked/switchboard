@@ -17,11 +17,11 @@ struct SessionInfo {
         }
       }
 
-      /// Whether the fact belongs to the one before it, so no dot divides the two.
-      var continues: Bool {
+      /// Whether the fact is about the PR before it, so no dot divides the two.
+      var continuesPR: Bool {
         switch self {
-        case .head, .stack, .codeOwners, .commits: true
-        case .repo, .pr, .issue, .item, .branch, .folder: false
+        case .head, .stack, .codeOwners: true
+        case .repo, .pr, .issue, .item, .branch, .folder, .commits: false
         }
       }
     }
@@ -35,12 +35,6 @@ struct SessionInfo {
     var label: Text
     var url: URL?
   }
-
-  /// The repo and the branch with its commit counts.
-  var place: [Fact] { facts.filter { $0.kind.isPlace } }
-
-  /// The PR, the issue, and the work item.
-  var links: [Fact] { facts.filter { !$0.kind.isPlace } }
 
   /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
   /// shows in place of a missing branch, and names itself in the branch's help otherwise. A session without a folder,

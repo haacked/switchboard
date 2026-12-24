@@ -622,3 +622,32 @@ extension AppShortcut {
     entries(menuTitle: menuTitle, in: tabs).first
   }
 }
+
+/// Every test builds its nodes here, so a change to Node's initializer changes only this function. A merged or closed
+/// node ends after every node's creation time, so it stays the parent of the PRs that build on it.
+func stackNode(
+  _ number: Int, head: String, base: String, state: PRState = .open, draft: Bool = false, repo: String = "acme/widgets"
+) -> PRStack.Node {
+  PRStack.Node(
+    repo: repo, number: number, title: "PR \(number)", url: "https://github.com/\(repo)/pull/\(number)",
+    state: state, draft: draft, head: head, base: base, headOwner: String(repo.prefix { $0 != "/" }),
+    createdAt: iso(number),
+    endedAt: state == .open ? nil : iso(1_000_000))
+}
+
+private func iso(_ seconds: Int) -> String {
+  ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+}
+
+/// A linear chain on `base`: PR n's head branch is "b<n>", and each PR after the first targets the head of the PR
+/// before it.
+func stackChain(_ numbers: ClosedRange<Int>, on base: String = "main", repo: String = "acme/widgets") -> [PRStack.Node]
+{
+  numbers.map { n in stackNode(n, head: "b\(n)", base: n == numbers.lowerBound ? base : "b\(n - 1)", repo: repo) }
+}
+
+/// The stack of the node numbered `current`. It fails the test when the nodes make no stack.
+func prStack(_ current: Int, _ nodes: [PRStack.Node], defaultBranch: String = "main") throws -> PRStack {
+  let node = try #require(nodes.first { $0.number == current })
+  return try #require(PRStack.build(current: node, nodes: nodes, defaultBranch: defaultBranch))
+}
