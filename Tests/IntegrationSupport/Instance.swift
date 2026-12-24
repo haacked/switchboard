@@ -263,9 +263,11 @@ final class Instance {
 
   /// The session's transcripts, which the stub writes in the projects folder of the account that claude ran in. A
   /// session that never got a prompt has none.
-  func transcriptPaths(_ s: SessionSummary) -> [String] {
-    let files = FileManager.default.enumerator(atPath: home.path)?.compactMap { $0 as? String } ?? []
-    return files.filter { $0.hasSuffix("/\(s.claudeSessionId).jsonl") }.map { "\(home.path)/\($0)" }
+  func transcriptPaths(_ s: SessionSummary) -> [String] { transcripts(of: s.claudeSessionId, in: home.path) }
+
+  private func transcripts(of claudeSessionId: String, in root: String) -> [String] {
+    let files = FileManager.default.enumerator(atPath: root)?.compactMap { $0 as? String } ?? []
+    return files.filter { $0.hasSuffix("/\(claudeSessionId).jsonl") }.map { "\(root)/\($0)" }
   }
 
   /// Whether the session's transcript holds a line with the text.
@@ -1208,10 +1210,7 @@ extension Instance {
   func boxStubArgs() -> [String] { boxStubCalls().map(\.args).filter { !$0.hasPrefix("agents") } }
 
   /// The session's transcript files under the box's home.
-  func boxTranscripts(_ claudeSessionId: String) -> [String] {
-    let files = FileManager.default.enumerator(atPath: boxSB)?.compactMap { $0 as? String } ?? []
-    return files.filter { $0.hasSuffix("/\(claudeSessionId).jsonl") }.map { "\(boxSB)/\($0)" }
-  }
+  func boxTranscripts(_ claudeSessionId: String) -> [String] { transcripts(of: claudeSessionId, in: boxSB) }
 
   /// The lines of the Mac's machine log that hold any of the texts, at any depth and inside any word.
   func macCalls(holding texts: [String]) throws -> [MachineCall] {

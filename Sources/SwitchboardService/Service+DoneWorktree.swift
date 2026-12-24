@@ -13,14 +13,14 @@ extension Service {
 
   /// The whole config.json as `doneWorktreeSettings` reads it, or nil when that returns nil.
   func doneWorktreeConfig() -> Config? {
-    let data: Data
+    let found: Data?
     do {
-      guard let found = try settingsData() else { return Config() }
-      data = found
+      found = try settingsData()
     } catch {
       logLine("can't read the doneWorktrees setting: \(error)")
       return nil
     }
+    guard let data = found else { return Config() }
     do {
       var config = try JSONCoding.decoder.decode(Config.self, from: data)
       let text = String(decoding: data, as: UTF8.self)

@@ -115,7 +115,13 @@ import Testing
     let (sbd, s) = (held.sbd, held.s)
     sbd.hold(DoneGate.check)
 
-    try held.restart(from: DoneGate.aside, storing: lost.value)
+    var stored: DoneWorktree.State?
+    try held.restart(from: DoneGate.aside) {
+      try sbd.changeStoredSession(s.id) {
+        lost.value(&$0)
+        stored = $0.doneWorktree?.value.state
+      }
+    }
 
     try sbd.waitFor("the folder to be back", timeout: 60) { itemExists(at: s.cwd) }
     #expect(try sbd.folderNumber(s.cwd) == held.folder)
@@ -126,7 +132,7 @@ import Testing
         try sbd.doneWorktreeState(s.id) == $0.rawValue
       }
     }
-    if ["removed before", "returned before", "kept before"].contains(lost.testDescription) {
+    if let stored, stored != .waiting {
       let record = try sbd.waitForDoneWorktreeReason(s.id, "set aside and put it back")
       #expect(record["state"] == "kept", Comment(rawValue: record.text))
     }

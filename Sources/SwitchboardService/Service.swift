@@ -1635,7 +1635,7 @@ public final class Service {
       let current = try? gitOutput(path, ["branch", "--show-current"], at: site)
       return (path, current?.isEmpty == false ? current : nil, nil)
     }
-    let common = try gitOutput(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
+    let common = try commonGitFolder(path, at: site)
     let (main, dir) = try worktreeLocation(path, branch, at: site)
     // The path can be a linked worktree, which goes away. The main checkout stays.
     let repo = try site.samePath(main, path) ? path : main
@@ -1643,7 +1643,7 @@ public final class Service {
     let taken = APIError("branch \(branch) or its worktree exists in \(path)")
     if site.machine.exists(dir) {
       guard args.item == nil else { throw taken }
-      let other = try? gitOutput(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
+      let other = try? commonGitFolder(dir, at: site)
       guard other == common else { throw APIError("\(dir) exists and is not a worktree of \(main)") }
       let current = (try? gitOutput(dir, ["branch", "--show-current"], at: site)) ?? ""
       guard current == branch else {

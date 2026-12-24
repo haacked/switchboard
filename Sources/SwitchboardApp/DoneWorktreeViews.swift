@@ -21,7 +21,8 @@ struct DoneWorktreeNote: View {
 
   /// `text` without the worktree's path, which would fill the two lines of a Board card before the cause.
   static func cardText(_ s: SessionSummary) -> String? {
-    guard let note = text(s), !s.cwd.isEmpty else { return text(s) }
+    guard let note = text(s) else { return nil }
+    guard !s.cwd.isEmpty else { return note }
     let cwd = "(?<![\\w/.-])" + NSRegularExpression.escapedPattern(for: s.cwd)
     return note.replacingOccurrences(of: ": \(cwd) ", with: ": ", options: .regularExpression)
       .replacingOccurrences(of: "\(cwd)/", with: "", options: .regularExpression)

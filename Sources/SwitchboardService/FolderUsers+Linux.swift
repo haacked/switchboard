@@ -2,30 +2,37 @@
   import Foundation
   import SwitchboardCore
 
+  /// What a link in /proc names, or why sbd can't say.
+  enum LinkTarget {
+    case path(String)
+    /// The process or its file is gone.
+    case gone
+    /// The kernel refuses to say, as `Processes.isHidden` tells.
+    case hidden
+  }
+
   extension Processes {
     /// The process's working folder, program, or open file path that matches, checked in that order. An open folder
     /// counts only with `countingFolders`. `unlisted` runs when the kernel doesn't list the open files, and when it
-    /// hides what one of the process's links names. `read` gives the path that a link names.
+    /// hides what one of the process's links names.
     static func firstUse(
       of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {},
-      read: (String) -> String? = Processes.procLink, hides: (String) -> Bool = Processes.isHidden,
-      where matches: (String) -> Bool
+      read: (String) -> LinkTarget = Processes.linkTarget, where matches: (String) -> Bool
     ) -> (use: FolderUse, path: String)? {
       let program = ProcessTable.programPath(of: pid)
-      if let cwd = read("/proc/\(pid)/cwd"), matches(cwd), !isSSHMultiplexer(pid, program: program) {
-        return (.workingFolder, cwd)
+      let cwd = read("/proc/\(pid)/cwd")
+      if case .path(let path) = cwd, matches(path), !isSSHMultiplexer(pid, program: program) {
+        return (.workingFolder, path)
       }
       if let program, matches(program) { return (.program, program) }
-      if hides("/proc/\(pid)/cwd") { unlisted() }
+      if case .hidden = cwd { unlisted() }
       let files = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd")
       if files == nil { unlisted() }
       for fd in files ?? [] {
         let link = "/proc/\(pid)/fd/\(fd)"
-        guard let path = read(link) else {
-          if hides(link) { unlisted() }
-          continue
-        }
-        guard matches(path) else { continue }
+        let target = read(link)
+        if case .hidden = target { unlisted() }
+        guard case .path(let path) = target, matches(path) else { continue }
         var info = stat()
         guard stat(link, &info) == 0 else {
           if errno != ENOENT { unlisted() }
@@ -36,6 +43,11 @@
         return (isFolder ? .openFolder : .openFile, path)
       }
       return nil
+    }
+
+    static func linkTarget(_ link: String) -> LinkTarget {
+      if let path = procLink(link) { return .path(path) }
+      return isHidden(link) ? .hidden : .gone
     }
 
     /// Whether a link in /proc exists and the kernel refuses to say what it names. It refuses for a process of this

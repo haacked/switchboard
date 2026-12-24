@@ -117,7 +117,7 @@ extension BoardModel {
     guard pendingSettingWrites["done-worktree", default: 0] == 0 else { return }
     switch read {
     case .success(let reply): applyDoneWorktrees(reply)
-    case .failure(let error): (doneWorktrees, doneWorktreesError) = (nil, "\(error)")
+    case .failure(let error): setDoneWorktrees(nil, error: "\(error)")
     }
   }
 
@@ -189,7 +189,12 @@ extension BoardModel {
 
   /// Unlike the other settings, a failed read drops the last value, because sbd then keeps every worktree.
   private func applyDoneWorktrees(_ reply: JSON) {
-    doneWorktrees = try? JSONCoding.convert(reply, to: DoneWorktreeStatus.self)
-    doneWorktreesError = nil
+    setDoneWorktrees(try? JSONCoding.convert(reply, to: DoneWorktreeStatus.self), error: nil)
+  }
+
+  /// Settings reads the setting every few seconds, and each assignment redraws every view that observes the model.
+  private func setDoneWorktrees(_ status: DoneWorktreeStatus?, error: String?) {
+    if doneWorktrees != status { doneWorktrees = status }
+    if doneWorktreesError != error { doneWorktreesError = error }
   }
 }
