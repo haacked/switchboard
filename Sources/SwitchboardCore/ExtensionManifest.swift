@@ -228,6 +228,14 @@ public struct ExtensionManifest: Equatable, Sendable {
     return nil
   }
 
+  /// The error on one line, without the characters that a person can't see. An error about a manifest or a marketplace
+  /// holds parts of the file as the file spells them.
+  public static func plainError(_ error: any Error) -> String {
+    var plain = WorkItems.cleanedError("\(error)")
+    plain.unicodeScalars.removeAll { ManifestReader.hidesCharacters(String($0)) }
+    return plain
+  }
+
   // MARK: Reading
 
   /// The placeholders that a template can use.

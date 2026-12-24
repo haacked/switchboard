@@ -118,7 +118,7 @@ public struct ExtensionOrigin: Codable, Equatable, Sendable {
 }
 
 /// One extension that a marketplace offers.
-public struct MarketplaceEntry: Equatable, Sendable {
+public struct MarketplaceEntry: Codable, Equatable, Sendable {
   public let id: String
   public let name: String
   public let description: String
@@ -144,7 +144,7 @@ public struct MarketplaceFile: Equatable, Sendable {
     guard values.count <= Self.maxEntries else {
       throw APIError("extensions holds more than \(Self.maxEntries) entries")
     }
-    do { try r.finish() } catch { throw APIError(Self.plain("\(error)")) }
+    do { try r.finish() } catch { throw APIError(ExtensionManifest.plainError(error)) }
 
     // The bad entries count too, so whether an id is offered doesn't depend on what else is wrong with its twin.
     let uses = Dictionary(values.compactMap { $0["id"]?.string }.map { ($0, 1) }, uniquingKeysWith: +)
@@ -157,18 +157,11 @@ public struct MarketplaceFile: Equatable, Sendable {
         entries.append(entry)
       } catch {
         let id = value["id"]?.string.flatMap { ExtensionManifest.idProblem($0) == nil ? $0 : nil }
-        problems.append(Self.plain("\(id ?? "extensions[\(index)]"): \(error)"))
+        problems.append(ExtensionManifest.plainError(APIError("\(id ?? "extensions[\(index)]"): \(error)")))
       }
     }
     self.entries = entries
     self.problems = problems
-  }
-
-  /// The error without the characters that a person can't see. An unknown key is in it as the file spells it.
-  private static func plain(_ error: String) -> String {
-    var plain = WorkItems.cleanedError(error)
-    plain.unicodeScalars.removeAll { ManifestReader.hidesCharacters(String($0)) }
-    return plain
   }
 
   private static func entry(_ r: inout ManifestReader) throws -> MarketplaceEntry {
@@ -189,6 +182,34 @@ public struct MarketplaceFile: Equatable, Sendable {
     return MarketplaceEntry(
       id: id, name: try r.text("name", max: 60), description: try r.optionalText("description", max: 500) ?? "",
       publisher: try r.text("publisher", max: 60), source: source)
+  }
+}
+
+/// What the last read of one marketplace gave.
+public struct MarketplaceListing: Codable, Equatable, Sendable {
+  public let marketplace: MarketplaceRef
+  /// nil when the read failed.
+  public let name: String?
+  public let entries: [MarketplaceEntry]
+  /// Why each skipped entry was skipped.
+  public let problems: [String]
+  /// Why the read failed, or nil.
+  public let error: String?
+
+  public init(marketplace: MarketplaceRef, file: MarketplaceFile) {
+    self.marketplace = marketplace
+    name = file.name
+    entries = file.entries
+    problems = file.problems
+    error = nil
+  }
+
+  public init(marketplace: MarketplaceRef, error: String) {
+    self.marketplace = marketplace
+    name = nil
+    entries = []
+    problems = []
+    self.error = error
   }
 }
 

@@ -146,6 +146,7 @@ enum HostScope {
       // An extension's server and its API key are this Mac's.
       "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
       "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout",
+      "extension-browse", "extension-preview", "extension-install", "extension-order",
     ] {
       refused[op] = actsHere
     }

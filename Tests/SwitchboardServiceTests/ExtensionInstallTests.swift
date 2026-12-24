@@ -1,0 +1,1117 @@
+import Foundation
+import Testing
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+private typealias Sample = SampleExtension
+
+/// Another commit than `SampleExtension.commit`.
+private let laterCommit = String(repeating: "abcdef0123", count: 4)
+
+/// A change of a manifest that leaves its permission set as it is.
+private let anotherTitle: [String: JSON] = ["item": ["id": "$.key", "title": "$.summary"]]
+
+/// A change of a manifest that asks for one more tool.
+private let anotherTool: [String: JSON] = [
+  "actions": [["id": "close", "title": "Close", "tool": "close_ticket", "args": ["key": "{item.id}"]]]
+]
+
+private func hash(_ manifest: Data) throws -> String {
+  try ExtensionManifest(text: String(decoding: manifest, as: UTF8.self), allowLoopback: false).permissions.hash
+}
+
+/// An sbd that never loads its sessions, with `FakeContents` as gh and a Keychain without items. No test makes a
+/// source read its server, so tickets.example.com gets no request.
+private final class InstallBench {
+  let home: Home
+  let keychain: KeychainStub
+  let github = FakeContents()
+  private(set) var service: Service
+  private var entries: [MarketplaceRef: [String: JSON]] = [:]
+
+  init(
+    marketplaces: [MarketplaceRef] = [Sample.marketplace], installed: [String: InstalledExtension] = [:],
+    order: [String] = []
+  ) throws {
+    home = Home(path: try makeShortTempFolder())
+    keychain = try KeychainStub()
+    // Exit 44 is how `security` says that no item exists.
+    try keychain.fail(status: 44)
+    service = try makeService(
+      home: home,
+      config: [
+        "github": ["gh": "/usr/bin/false", "pollSeconds": 0],
+        "extensions": [
+          "security": .string(keychain.path), "open": "/usr/bin/false",
+          "marketplaces": .array(marketplaces.map { .string($0.text) }),
+          "installed": try JSON(encoding: installed), "order": .array(order.map(JSON.string)),
+        ],
+      ])
+    connect()
+    for ref in [.builtIn] + marketplaces { serveFile(ref) }
+  }
+
+  deinit {
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+    for path in [home.path, keychain.dir] { try? FileManager.default.removeItem(atPath: path) }
+  }
+
+  private func connect() {
+    let github = github
+    service.marketplaces = Marketplaces(service.config.extensions.marketplaces) { try github.run($0) }
+    service.extensions.load(service.config.extensions.installed)
+  }
+
+  /// Another sbd on the same home, as after a restart.
+  func restart() throws {
+    service = try Service(home: home, sbPath: "/usr/bin/true")
+    connect()
+  }
+
+  // MARK: The marketplaces
+
+  private func serveFile(_ ref: MarketplaceRef) {
+    github.serve(ref.apiPath, Sample.file((entries[ref] ?? [:]).sorted { $0.key < $1.key }.map(\.value)))
+  }
+
+  /// Serves the manifest and lists it in the marketplace, in place of the entry with the same id.
+  @discardableResult
+  func publish(
+    _ manifest: Data = Sample.bytes(), id: String = Sample.id, repo: String = Sample.repo, path: String = Sample.path,
+    commit: String = Sample.commit, publisher: String = "Acme", in ref: MarketplaceRef = Sample.marketplace
+  ) throws -> ExtensionOrigin {
+    let pin = try Sample.pin(manifest, repo: repo, path: path, commit: commit)
+    github.serve(pin.apiPath, manifest)
+    entries[ref, default: [:]][id] = Sample.entry(pin, id: id, publisher: publisher)
+    serveFile(ref)
+    return ExtensionOrigin(marketplace: ref, publisher: publisher, pin: pin)
+  }
+
+  func withdraw(_ id: String = Sample.id, from ref: MarketplaceRef = Sample.marketplace) {
+    entries[ref]?[id] = nil
+    serveFile(ref)
+  }
+
+  // MARK: Requests
+
+  /// It has a limit on its time, so a download under a lock that `extension-enable` also needs fails the test.
+  @discardableResult
+  func call(_ op: String, _ args: [String: JSON] = [:]) throws -> JSON {
+    let service = service
+    let answer = try bounded { service.handleOnLargeStack(Request(op: op, args: .object(args))) }
+    guard answer.ok else { throw APIError(answer.error ?? "\(op) failed without an error") }
+    return answer.result ?? .null
+  }
+
+  /// The error of a request that sbd must refuse.
+  func refusal(
+    _ op: String, _ args: [String: JSON], sourceLocation: SourceLocation = #_sourceLocation
+  ) throws -> String {
+    do {
+      try call(op, args)
+    } catch let error as BenchFailure {
+      throw error
+    } catch {
+      return "\(error)"
+    }
+    Issue.record("sbd took \(op)", sourceLocation: sourceLocation)
+    return ""
+  }
+
+  func preview(_ args: [String: JSON] = ["id": .string(Sample.id)]) throws -> ExtensionOffer {
+    try JSONCoding.convert(try call("extension-preview", args), to: ExtensionOffer.self)
+  }
+
+  @discardableResult
+  func install(_ args: [String: JSON]) throws -> ExtensionInfo {
+    try JSONCoding.convert(try call("extension-install", args), to: ExtensionInfo.self)
+  }
+
+  /// Installs what the marketplace offers now, as a user who approves the preview.
+  @discardableResult
+  func installOffer() throws -> ExtensionInfo { try install(Self.approval(of: try preview())) }
+
+  /// The request that the approval of a marketplace's offer sends.
+  static func approval(of offer: ExtensionOffer) throws -> [String: JSON] {
+    [
+      "id": .string(offer.id), "source": try JSON(encoding: try #require(offer.source)),
+      "sha256": .string(offer.sha256), "permissions": .string(offer.permissionsHash),
+    ]
+  }
+
+  /// The same request, made without a preview.
+  static func approval(of manifest: Data, from source: ExtensionOrigin, id: String = Sample.id) throws -> [String: JSON]
+  {
+    [
+      "id": .string(id), "source": try JSON(encoding: source), "sha256": .string(sha256Hex(manifest)),
+      "permissions": .string(try hash(manifest)),
+    ]
+  }
+
+  /// The request that the approval of a local file sends.
+  static func approval(ofFile manifest: Data) throws -> [String: JSON] {
+    [
+      "file": .string(manifest.base64EncodedString()), "sha256": .string(sha256Hex(manifest)),
+      "permissions": .string(try hash(manifest)),
+    ]
+  }
+
+  /// What `sb ext add <file>` sends.
+  @discardableResult
+  func add(_ manifest: Data) throws -> ExtensionInfo {
+    let path = "\(home.path)/local.json"
+    try manifest.write(to: URL(fileURLWithPath: path))
+    return try JSONCoding.convert(try call("extension-add", ["path": .string(path)]), to: ExtensionInfo.self)
+  }
+
+  // MARK: What sbd has
+
+  func infos() throws -> [ExtensionInfo] {
+    try JSONCoding.convert(try call("extensions"), to: [ExtensionInfo].self)
+  }
+
+  func info() throws -> ExtensionInfo { try #require(try infos().first { $0.id == Sample.id }) }
+
+  /// The message of the state `failed`, or nil for any other state.
+  func failure() throws -> String? {
+    if case .failed(let why) = try info().state { why } else { nil }
+  }
+
+  /// config.json's entry of the extension.
+  func saved() -> InstalledExtension? { home.loadConfig().extensions.installed[Sample.id] }
+
+  var savedOrder: [String] { home.loadConfig().extensions.order }
+
+  var folder: String { "\(home.extensions)/\(Sample.id)" }
+
+  private var manifestFile: URL { URL(fileURLWithPath: "\(folder)/manifest.json") }
+
+  /// The bytes of the installed manifest, or nil without one.
+  func cached() -> Data? { try? Data(contentsOf: manifestFile) }
+
+  func overwriteCache(_ data: Data) throws { try data.write(to: manifestFile) }
+
+  func config() throws -> Data { try Data(contentsOf: URL(fileURLWithPath: home.config)) }
+
+  /// Runs `body` while sbd can't save an extension's entry in config.json.
+  func withUnsavableConfig(_ body: () throws -> Void) throws {
+    let good = try config()
+    defer { try? good.write(to: URL(fileURLWithPath: home.config)) }
+    var settings = try #require(JSON.parse(good)?.object)
+    var section = try #require(settings["extensions"]?.object)
+    section["installed"] = "broken"
+    settings["extensions"] = .object(section)
+    try JSON.object(settings).text.write(toFile: home.config, atomically: true, encoding: .utf8)
+    try body()
+  }
+}
+
+/// The four requests that preview, install, and order extensions, and the checks at each load. `FakeContents` stands
+/// for gh, and the manifests need no sign-in.
+@Suite struct ExtensionInstallTests {
+  // MARK: Preview
+
+  @Test func aPreviewOffersThePinnedManifestAndChangesNothing() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    let before = try b.config()
+
+    let offer = try b.preview()
+
+    #expect(offer.id == Sample.id)
+    #expect(offer.version == "1.0.0")
+    #expect(offer.source == source)
+    #expect(offer.sha256 == source.pin.sha256)
+    #expect(offer.permissionsHash == (try hash(Sample.bytes())))
+    #expect(offer.approvedPermissions == nil)
+    #expect(offer.needsReview)
+    #expect(try b.infos().isEmpty)
+    #expect(try b.config() == before)
+    #expect(!FileManager.default.fileExists(atPath: b.folder))
+  }
+
+  @Test func aPreviewOfAFileOffersItsManifestWithoutASource() throws {
+    let b = try InstallBench()
+    let before = try b.config()
+
+    let offer = try b.preview(["file": .string(Sample.bytes().base64EncodedString())])
+
+    #expect(offer.id == Sample.id)
+    #expect(offer.source == nil)
+    #expect(offer.sha256 == sha256Hex(Sample.bytes()))
+    #expect(offer.needsReview)
+    #expect(b.github.calls.isEmpty)
+    #expect(try b.config() == before)
+    #expect(!FileManager.default.fileExists(atPath: b.folder))
+  }
+
+  /// The old version stays in place with its approval while the user looks at the new one.
+  @Test func aPreviewOfAnUpdateKeepsTheOldVersion() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try b.publish(Sample.bytes(anotherTool.merging(["version": "2.0.0"]) { $1 }), commit: laterCommit)
+
+    let offer = try b.preview()
+
+    #expect(offer.version == "2.0.0")
+    #expect(offer.needsReview)
+    #expect(offer.approvedPermissions?.hash == (try hash(Sample.bytes())))
+    #expect(try b.info().version == "1.0.0")
+    #expect(try b.info().approved)
+    #expect(b.cached() == Sample.bytes())
+  }
+
+  @Test func anUpdateWithTheSamePermissionsNeedsNoReview() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try b.publish(Sample.bytes(["version": "2.0.0"]), commit: laterCommit)
+
+    #expect(try !b.preview().needsReview)
+  }
+
+  @Test func anIdThatNoMarketplaceHasIsRefused() throws {
+    let b = try InstallBench()
+
+    let error = try b.refusal("extension-preview", ["id": .string(Sample.id)])
+
+    #expect(error.contains(Sample.id), "\(error)")
+  }
+
+  @Test func anIdInTwoMarketplacesNeedsTheMarketplacesName() throws {
+    let b = try InstallBench(marketplaces: [Sample.marketplace, Sample.otherMarketplace])
+    try b.publish()
+    try b.publish(in: Sample.otherMarketplace)
+
+    let error = try b.refusal("extension-preview", ["id": .string(Sample.id)])
+    let offer = try b.preview(["id": .string(Sample.id), "marketplace": .string(Sample.otherMarketplace.text)])
+
+    #expect(error.contains(Sample.marketplace.text) && error.contains(Sample.otherMarketplace.text), "\(error)")
+    #expect(offer.source?.marketplace == Sample.otherMarketplace)
+  }
+
+  /// config.json names only the first marketplace. The other one serves a good entry.
+  @Test func aMarketplaceThatConfigDoesNotNameIsNeverRead() throws {
+    let b = try InstallBench()
+    let manifest = Sample.bytes()
+    let source = try b.publish(manifest, in: Sample.otherMarketplace)
+
+    _ = try b.refusal(
+      "extension-preview", ["id": .string(Sample.id), "marketplace": .string(Sample.otherMarketplace.text)])
+    _ = try b.refusal("extension-install", try InstallBench.approval(of: manifest, from: source))
+
+    #expect(!b.github.calls.contains(Sample.otherMarketplace.apiPath))
+    #expect(!b.github.calls.contains(source.pin.apiPath))
+    #expect(try b.infos().isEmpty)
+  }
+
+  /// The manifest's error names an unknown key as the file spells it.
+  @Test func theErrorOfAFetchedManifestHoldsNoHiddenCharacter() throws {
+    let b = try InstallBench()
+    try b.publish(Sample.bytes(["sb\u{202E}\u{1B}test": 1]))
+
+    let error = try b.refusal("extension-preview", ["id": .string(Sample.id)])
+
+    #expect(error.contains("unknown key"), "\(error)")
+    #expect(!error.unicodeScalars.contains("\u{202E}") && !error.unicodeScalars.contains("\u{1B}"))
+  }
+
+  // MARK: Install
+
+  @Test func anInstallWritesThePinnedBytesAndSavesTheApprovalWithTheSource() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+
+    let info = try b.installOffer()
+
+    #expect(info.approved)
+    #expect(info.source == source)
+    #expect(info.state == .ready)
+    #expect(b.cached() == Sample.bytes())
+    #expect(b.saved() == InstalledExtension(approved: try hash(Sample.bytes()), source: source))
+  }
+
+  @Test func anInstallOfAFileWritesItsBytesWithoutASource() throws {
+    let b = try InstallBench()
+
+    let info = try b.install(try InstallBench.approval(ofFile: Sample.bytes()))
+
+    #expect(info.approved)
+    #expect(info.source == nil)
+    #expect(b.cached() == Sample.bytes())
+    #expect(b.saved() == InstalledExtension(approved: try hash(Sample.bytes())))
+    #expect(b.github.calls.isEmpty)
+  }
+
+  @Test func anApprovedUpdateReplacesTheManifestTheApprovalAndTheSource() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    let update = Sample.bytes(anotherTool.merging(["version": "2.0.0"]) { $1 })
+    let source = try b.publish(update, commit: laterCommit)
+
+    let info = try b.installOffer()
+
+    #expect(info.version == "2.0.0")
+    #expect(info.approved)
+    #expect(b.cached() == update)
+    #expect(b.saved() == InstalledExtension(approved: try hash(update), source: source))
+  }
+
+  /// A request without one of its approvals says less than what the user saw, so sbd takes no part for granted.
+  @Test(arguments: ["sha256", "permissions", "source"]) func anInstallWithoutAPartOfTheApprovalIsRefused(
+    _ key: String
+  ) throws {
+    let b = try InstallBench()
+    try b.publish()
+    var args = try InstallBench.approval(of: try b.preview())
+    args[key] = nil
+
+    let error = try b.refusal("extension-install", args)
+
+    #expect(error.contains(key), "\(error)")
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  @Test(arguments: ["sha256", "permissions"]) func anInstallOfAFileWithoutAPartOfTheApprovalIsRefused(
+    _ key: String
+  ) throws {
+    let b = try InstallBench()
+    var args = try InstallBench.approval(ofFile: Sample.bytes())
+    args[key] = nil
+
+    let error = try b.refusal("extension-install", args)
+
+    #expect(error.contains(key), "\(error)")
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  /// The user approved another set than the one of the bytes, which have the right hash.
+  @Test(arguments: [true, false]) func anInstallWithAnotherPermissionHashIsRefused(_ fromFile: Bool) throws {
+    let b = try InstallBench()
+    try b.publish()
+    var args =
+      fromFile ? try InstallBench.approval(ofFile: Sample.bytes()) : try InstallBench.approval(of: try b.preview())
+    args["permissions"] = .string(try hash(Sample.bytes(anotherTool)))
+
+    let error = try b.refusal("extension-install", args)
+
+    #expect(error.contains("permissions"), "\(error)")
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  // MARK: What changes between the preview and the install
+
+  enum SourceField: String, CaseIterable, CustomTestStringConvertible {
+    case marketplace, repo, path, commit, publisher
+
+    /// Lists the same bytes with only this field changed.
+    fileprivate func change(_ b: InstallBench) throws {
+      switch self {
+      case .marketplace:
+        b.withdraw()
+        try b.publish(in: Sample.otherMarketplace)
+      case .repo: try b.publish(repo: "acme/other-extensions")
+      case .path: try b.publish(path: "other/switchboard-extension.json")
+      case .commit: try b.publish(commit: laterCommit)
+      case .publisher: try b.publish(publisher: "Umbrella")
+      }
+    }
+  }
+
+  /// The bytes and their hash stay, so only the comparison of the source refuses. The second install shows that the
+  /// changed entry is a good one.
+  @Test(arguments: SourceField.allCases) func aSourceThatChangedSinceThePreviewIsRefused(_ field: SourceField) throws {
+    let b = try InstallBench(marketplaces: [Sample.marketplace, Sample.otherMarketplace])
+    try b.publish()
+    let seen = try b.preview()
+    try field.change(b)
+
+    _ = try b.refusal("extension-install", try InstallBench.approval(of: seen))
+
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+    let now = try b.preview()
+    #expect(now.sha256 == seen.sha256 && now.source != seen.source)
+    #expect(try b.install(try InstallBench.approval(of: now)).approved)
+  }
+
+  /// An update by the same rule: the old version and its source stay.
+  @Test func anUpdateWhosePublisherChangedSinceThePreviewKeepsTheOldVersion() throws {
+    let b = try InstallBench()
+    let old = try b.publish()
+    try b.installOffer()
+    let update = Sample.bytes(["version": "2.0.0"])
+    try b.publish(update, commit: laterCommit)
+    let seen = try b.preview()
+    try b.publish(update, commit: laterCommit, publisher: "Umbrella")
+
+    _ = try b.refusal("extension-install", try InstallBench.approval(of: seen))
+
+    #expect(b.cached() == Sample.bytes())
+    #expect(b.saved()?.source == old)
+  }
+
+  /// The new version asks for the same permissions, so the permission hash alone would let it through.
+  @Test func aPinThatMovedSinceThePreviewIsRefused() throws {
+    let b = try InstallBench()
+    let moved = Sample.bytes(anotherTitle)
+    try #require(try hash(moved) == hash(Sample.bytes()))
+    try b.publish()
+    let seen = try b.preview()
+    let source = try b.publish(moved, commit: laterCommit)
+    var newSource = try InstallBench.approval(of: seen)
+    newSource["source"] = try JSON(encoding: source)
+
+    _ = try b.refusal("extension-install", try InstallBench.approval(of: seen))
+    // The source is right now, and only the hash of the bytes is the one that the user saw.
+    _ = try b.refusal("extension-install", newSource)
+
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  @Test func aFileThatChangedSinceThePreviewIsRefusedAlsoWithTheSamePermissions() throws {
+    let b = try InstallBench()
+    let changed = Sample.bytes(anotherTitle)
+    try #require(try hash(changed) == hash(Sample.bytes()))
+    var args = try InstallBench.approval(ofFile: Sample.bytes())
+    args["file"] = .string(changed.base64EncodedString())
+
+    _ = try b.refusal("extension-install", args)
+
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  // MARK: Files that sbd can't take
+
+  static let badFiles: [Named<String>] = {
+    var notUTF8 = SampleExtension.bytes()
+    notUTF8.replaceSubrange(notUTF8.range(of: Data("Open tickets.".utf8))!, with: [0x4F, 0xFF])
+    let good = SampleExtension.bytes()
+    let over = good + Data(repeating: 0x20, count: ExtensionManifest.maxBytes + 1 - good.count)
+    return [
+      Named("text that isn't base64", "{not base64}"),
+      Named("a path", "/tmp/tickets.json"),
+      Named("nothing", ""),
+      Named("bytes that aren't UTF-8", notUTF8.base64EncodedString()),
+      Named("one byte over the limit", over.base64EncodedString()),
+      Named("no manifest", Data("[]".utf8).base64EncodedString()),
+    ]
+  }()
+
+  /// The hashes in the request are right for the bytes, so only the check of the file itself refuses.
+  @Test(arguments: badFiles) func aBadFileIsRefusedByThePreviewAndTheInstall(_ file: Named<String>) throws {
+    let b = try InstallBench()
+    let bytes = Data(base64Encoded: file.value) ?? Data()
+
+    _ = try b.refusal("extension-preview", ["file": .string(file.value)])
+    _ = try b.refusal(
+      "extension-install",
+      [
+        "file": .string(file.value), "sha256": .string(sha256Hex(bytes)),
+        "permissions": .string(try hash(Sample.bytes())),
+      ])
+
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  @Test func aFileAtTheLimitIsTaken() throws {
+    let b = try InstallBench()
+    let good = Sample.bytes()
+    let full = good + Data(repeating: 0x20, count: ExtensionManifest.maxBytes - good.count)
+
+    #expect(try b.install(try InstallBench.approval(ofFile: full)).approved)
+
+    #expect(b.cached() == full)
+  }
+
+  /// A request can't approve one thing and install another.
+  @Test(arguments: ["id", "source"]) func aRequestWithAFileAndAnEntryIsRefused(_ key: String) throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    let entry = try InstallBench.approval(of: Sample.bytes(), from: source)
+    for file in [JSON.string(Sample.bytes().base64EncodedString()), .null] {
+      var args = try InstallBench.approval(ofFile: Sample.bytes())
+      args["file"] = file
+      args[key] = entry[key]
+
+      _ = try b.refusal("extension-preview", args)
+      _ = try b.refusal("extension-install", args)
+    }
+
+    #expect(b.github.calls.isEmpty)
+    #expect(try b.infos().isEmpty)
+  }
+
+  /// The text with a replacement character is a good manifest.
+  @Test func aFileThatIsNotUTF8IsRefusedByAddAndAtTheLoad() throws {
+    let b = try InstallBench()
+    var data = Sample.bytes()
+    data.replaceSubrange(try #require(data.range(of: Data("Open tickets.".utf8))), with: [0x4F, 0xFF])
+
+    let error = #expect(throws: APIError.self) { try b.add(data) }
+    #expect(error?.description.contains("UTF-8") == true, "\(error?.description ?? "no error")")
+    #expect(try b.infos().isEmpty)
+
+    try b.install(try InstallBench.approval(ofFile: Sample.bytes()))
+    try b.overwriteCache(data)
+    try b.restart()
+    #expect(try b.failure()?.contains("UTF-8") == true)
+  }
+
+  // MARK: Whose extension it is
+
+  @Test func thePreviewOfAnInstalledExtensionReadsOnlyItsOwnMarketplace() throws {
+    let b = try InstallBench(marketplaces: [Sample.marketplace, Sample.otherMarketplace])
+    let source = try b.publish()
+    try b.installOffer()
+    try b.publish(in: Sample.otherMarketplace)
+    let calls = b.github.calls.count
+
+    #expect(try b.preview().source == source)
+    #expect(b.github.calls.dropFirst(calls) == [Sample.marketplace.apiPath, source.pin.apiPath])
+    let error = try b.refusal(
+      "extension-preview", ["id": .string(Sample.id), "marketplace": .string(Sample.otherMarketplace.text)])
+    #expect(error.contains("sb ext rm \(Sample.id)"), "\(error)")
+  }
+
+  @Test func aManifestWithAnotherIdThanItsEntryIsRefused() throws {
+    let b = try InstallBench()
+    let manifest = Sample.bytes(["id": "acme.other"])
+    let source = try b.publish(manifest)
+
+    let previewed = try b.refusal("extension-preview", ["id": .string(Sample.id)])
+    let installed = try b.refusal("extension-install", try InstallBench.approval(of: manifest, from: source))
+
+    #expect(previewed.contains("acme.other"), "\(previewed)")
+    #expect(installed.contains("acme.other"), "\(installed)")
+    #expect(try b.infos().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: "\(b.home.extensions)/acme.other"))
+  }
+
+  /// The other marketplace offers the same id, repository, and publisher.
+  @Test func anotherMarketplaceCanNotReplaceAnInstalledExtension() throws {
+    let b = try InstallBench(marketplaces: [Sample.marketplace, Sample.otherMarketplace])
+    let old = try b.publish()
+    try b.installOffer()
+    b.withdraw()
+    let update = Sample.bytes(["version": "2.0.0"])
+    let source = try b.publish(update, commit: laterCommit, in: Sample.otherMarketplace)
+
+    _ = try b.refusal("extension-install", try InstallBench.approval(of: update, from: source))
+
+    #expect(b.cached() == Sample.bytes())
+    #expect(b.saved() == InstalledExtension(approved: try hash(Sample.bytes()), source: old))
+    #expect(try b.info().state == .ready)
+  }
+
+  @Test func aMarketplaceCanNotReplaceALocalExtension() throws {
+    let b = try InstallBench()
+    try b.install(try InstallBench.approval(ofFile: Sample.bytes()))
+    let update = Sample.bytes(["version": "2.0.0"])
+    let source = try b.publish(update)
+
+    _ = try b.refusal("extension-install", try InstallBench.approval(of: update, from: source))
+
+    #expect(b.cached() == Sample.bytes())
+    #expect(b.saved() == InstalledExtension(approved: try hash(Sample.bytes())))
+  }
+
+  /// An entry that kept its source would fail the hash check at the next load, and an update would replace the file.
+  @Test(arguments: ["extension-install", "extension-add"]) func aFileOverAMarketplaceInstallClearsItsSource(
+    _ op: String
+  ) throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    let file = Sample.bytes(anotherTitle)
+
+    let info = op == "extension-add" ? try b.add(file) : try b.install(try InstallBench.approval(ofFile: file))
+
+    #expect(info.source == nil)
+    #expect(info.approved, "the permissions are the ones that the user approved")
+    #expect(b.saved() == InstalledExtension(approved: try hash(file)))
+    try b.restart()
+    #expect(try b.info().state == .ready)
+  }
+
+  @Test func aLocalFileOverALocalInstallReplacesIt() throws {
+    let b = try InstallBench()
+    try b.install(try InstallBench.approval(ofFile: Sample.bytes()))
+    let file = Sample.bytes(anotherTool)
+
+    #expect(try b.install(try InstallBench.approval(ofFile: file)).approved)
+
+    #expect(b.cached() == file)
+    #expect(b.saved() == InstalledExtension(approved: try hash(file)))
+  }
+
+  // MARK: Changes during the download
+
+  /// Each change runs while gh reads the new manifest. It also shows that sbd holds neither the lock of the changes
+  /// nor the state queue meanwhile, because the change itself needs both.
+  @Test func anExtensionTurnedOffDuringTheDownloadStaysAsItIs() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    let source = try b.publish(Sample.bytes(["version": "2.0.0"]), commit: laterCommit)
+    let args = try InstallBench.approval(of: try b.preview())
+    b.github.beforeNext(source.pin.apiPath) {
+      try b.call("extension-enable", ["id": .string(Sample.id), "enabled": false])
+    }
+
+    _ = try b.refusal("extension-install", args)
+
+    #expect(try b.info().version == "1.0.0")
+    #expect(try !b.info().enabled)
+    #expect(b.saved()?.enabled == false)
+    #expect(b.cached() == Sample.bytes())
+  }
+
+  @Test func anExtensionRemovedDuringTheDownloadStaysRemoved() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    let source = try b.publish(Sample.bytes(["version": "2.0.0"]), commit: laterCommit)
+    let args = try InstallBench.approval(of: try b.preview())
+    b.github.beforeNext(source.pin.apiPath) { try b.call("extension-rm", ["id": .string(Sample.id)]) }
+
+    _ = try b.refusal("extension-install", args)
+
+    #expect(try b.infos().isEmpty)
+    #expect(b.saved() == nil)
+    #expect(!FileManager.default.fileExists(atPath: b.folder))
+  }
+
+  @Test func aLocalInstallDuringTheDownloadStays() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    let args = try InstallBench.approval(of: try b.preview())
+    let local = Sample.bytes(["version": "0.1.0"])
+    b.github.beforeNext(source.pin.apiPath) { try b.add(local) }
+
+    _ = try b.refusal("extension-install", args)
+
+    #expect(try b.info().version == "0.1.0")
+    #expect(try !b.info().approved)
+    #expect(b.saved() == InstalledExtension())
+  }
+
+  /// A request, and which of its reads of GitHub the change runs in.
+  enum Download: String, CaseIterable, CustomTestStringConvertible {
+    case browseList, previewList, previewManifest, installList, installManifest
+  }
+
+  /// A change of another extension needs the lock of the changes and the state queue. If sbd held one of them while gh
+  /// ran, the two requests would wait for each other until the limit of `call`.
+  @Test(arguments: Download.allCases) func anotherExtensionCanChangeDuringEachDownload(_ download: Download) throws {
+    let b = try InstallBench()
+    let other = "acme.other"
+    try b.install(try InstallBench.approval(ofFile: Sample.bytes(["id": .string(other)])))
+    let source = try b.publish()
+    let isManifest = download == .previewManifest || download == .installManifest
+    b.github.beforeNext(isManifest ? source.pin.apiPath : Sample.marketplace.apiPath) {
+      try b.call("extension-enable", ["id": .string(other), "enabled": false])
+    }
+
+    switch download {
+    case .browseList: try b.call("extension-browse")
+    case .previewList, .previewManifest: _ = try b.preview()
+    case .installList, .installManifest:
+      try b.install(try InstallBench.approval(of: Sample.bytes(), from: source))
+    }
+
+    #expect(try b.infos().first { $0.id == other }?.enabled == false)
+  }
+
+  // MARK: A save that fails
+
+  @Test(arguments: [true, false]) func anUpdateThatCanNotBeSavedKeepsTheOldVersion(_ fromFile: Bool) throws {
+    let b = try InstallBench()
+    let old = try b.publish()
+    try b.installOffer()
+    let update = Sample.bytes(anotherTool.merging(["version": "2.0.0"]) { $1 })
+    try b.publish(update, commit: laterCommit)
+    let args = fromFile ? try InstallBench.approval(ofFile: update) : try InstallBench.approval(of: try b.preview())
+
+    try b.withUnsavableConfig { _ = try b.refusal("extension-install", args) }
+
+    for _ in 0..<2 {
+      let info = try b.info()
+      #expect(info.version == "1.0.0" && info.approved)
+      #expect(info.state == .ready)
+      #expect(info.source == old)
+      #expect(b.cached() == Sample.bytes())
+      try b.restart()
+    }
+  }
+
+  @Test func aFirstInstallThatCanNotBeSavedInstallsNothing() throws {
+    let b = try InstallBench()
+    try b.publish()
+    let args = try InstallBench.approval(of: try b.preview())
+
+    try b.withUnsavableConfig { _ = try b.refusal("extension-install", args) }
+
+    #expect(try b.infos().isEmpty)
+    #expect(b.saved() == nil)
+    #expect(try b.installOffer().approved)
+  }
+
+  // MARK: The hash at each load
+
+  /// Bytes in the cached manifest that the entry's pin doesn't name. Each is a manifest that sbd could load, and only
+  /// the last one asks for other permissions.
+  static let changedCaches: [Named<Data>] = [
+    Named("one more line break", SampleExtension.bytes() + Data("\n".utf8)),
+    Named("another path for the title", SampleExtension.bytes(anotherTitle)),
+    // sbd stopped after it wrote the manifest of an update and before it saved the entry.
+    Named("the next version", SampleExtension.bytes(anotherTool.merging(["version": "2.0.0"]) { $1 })),
+  ]
+
+  @Test(arguments: changedCaches) func aChangedCachedManifestLoadsAsFailed(_ changed: Named<Data>) throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try #require(b.service.extensions.sources[Sample.id] != nil)
+    try b.overwriteCache(changed.value)
+
+    try b.restart()
+
+    let why = try #require(try b.failure())
+    #expect(why.contains("sb ext update \(Sample.id)"), "\(why)")
+    #expect(b.service.extensions.sources[Sample.id] == nil)
+    #expect(try !b.info().approved)
+  }
+
+  @Test func aMissingCachedManifestSaysHowToRepairIt() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    try b.installOffer()
+    try FileManager.default.removeItem(atPath: "\(b.folder)/manifest.json")
+    try b.restart()
+
+    #expect(try b.failure()?.contains("sb ext update \(Sample.id)") == true)
+    #expect(try b.info().source == source)
+    try b.installOffer()
+    #expect(try b.info().state == .ready)
+  }
+
+  /// The error is the one of the hash, and not that the manifest has no sign-in.
+  @Test func aChangedCachedManifestRefusesASignIn() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try b.overwriteCache(Sample.bytes(anotherTitle))
+    try b.restart()
+
+    let error = try b.refusal("extension-signin", ["id": .string(Sample.id)])
+
+    #expect(error.contains("sb ext update \(Sample.id)"), "\(error)")
+  }
+
+  /// The file changes while sbd runs, and the next change of the extension loads it again.
+  @Test func aCachedManifestThatChangedWhileSbdRunsFailsAtTheNextLoad() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try b.overwriteCache(Sample.bytes(anotherTitle))
+
+    try b.call("extension-enable", ["id": .string(Sample.id), "enabled": true])
+
+    #expect(try b.failure() != nil)
+    #expect(b.service.extensions.sources[Sample.id] == nil)
+  }
+
+  @Test func anUnchangedMarketplaceInstallLoadsAfterARestartWithoutGh() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    try b.installOffer()
+    let calls = b.github.calls.count
+
+    try b.restart()
+
+    let info = try b.info()
+    #expect(info.approved && info.state == .ready)
+    #expect(info.source == source)
+    #expect(b.github.calls.count == calls)
+  }
+
+  @Test(arguments: changedCaches) func anInstallAtTheSamePinRepairsTheCacheAndKeepsTheRest(_ changed: Named<Data>)
+    throws
+  {
+    let b = try InstallBench()
+    let manifest = Sample.bytes([
+      "settings": [["key": "team", "label": "Team", "type": "string", "optional": true]]
+    ])
+    let source = try b.publish(manifest)
+    try b.installOffer()
+    try b.call("extension-settings", ["id": .string(Sample.id), "values": ["team": "infra"]])
+    try b.call("extension-enable", ["id": .string(Sample.id), "enabled": false])
+    try b.overwriteCache(changed.value)
+    try b.restart()
+    try #require(try b.failure() != nil)
+
+    let info = try b.installOffer()
+
+    #expect(info.approved)
+    #expect(!info.enabled)
+    #expect(info.settings.map(\.value) == ["infra"])
+    #expect(b.cached() == manifest)
+    #expect(
+      b.saved()
+        == InstalledExtension(
+          approved: try hash(manifest), enabled: false, settings: ["team": "infra"], source: source))
+  }
+
+  // MARK: Updates
+
+  @Test func anUpdateShowsOnceAListingHasAnotherPin() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try b.restart()
+    #expect(try b.info().updateAvailable == nil, "nothing has asked a marketplace yet")
+
+    try b.call("extension-browse")
+    #expect(try b.info().updateAvailable == false)
+
+    try b.publish(Sample.bytes(["version": "2.0.0"]), commit: laterCommit)
+    #expect(try b.info().updateAvailable == false, "sbd reads GitHub only when a request asks for it")
+    try b.call("extension-browse")
+    let calls = b.github.calls.count
+    #expect(try b.info().updateAvailable == true)
+    #expect(b.github.calls.count == calls)
+
+    try b.installOffer()
+    try b.call("extension-browse")
+    #expect(try b.info().updateAvailable == false)
+  }
+
+  @Test func anotherMarketplacesEntryIsNoUpdate() throws {
+    let b = try InstallBench(marketplaces: [Sample.marketplace, Sample.otherMarketplace])
+    try b.publish()
+    try b.installOffer()
+    try b.publish(Sample.bytes(["version": "2.0.0"]), commit: laterCommit, in: Sample.otherMarketplace)
+
+    try b.call("extension-browse")
+
+    #expect(try b.info().updateAvailable == false)
+  }
+
+  @Test func aLocalExtensionHasNoUpdate() throws {
+    let b = try InstallBench()
+    try b.install(try InstallBench.approval(ofFile: Sample.bytes()))
+    try b.publish(Sample.bytes(["version": "2.0.0"]))
+
+    try b.call("extension-browse")
+
+    #expect(try b.info().updateAvailable != true)
+  }
+
+  /// `olderThan` is the greatest age in ms of a listing that the caller takes.
+  @Test func aBrowseTakesAListingOfTheAgeThatItNames() throws {
+    let b = try InstallBench()
+    try b.call("extension-browse")
+    let calls = b.github.calls.count
+
+    try b.call("extension-browse", ["olderThan": 600_000])
+    #expect(b.github.calls.count == calls)
+
+    let listings = try JSONCoding.convert(try b.call("extension-browse"), to: [MarketplaceListing].self)
+    #expect(b.github.calls.count == 2 * calls)
+    #expect(listings.map(\.marketplace) == [.builtIn, Sample.marketplace])
+  }
+
+  // MARK: The order
+
+  /// A bench with acme.a, acme.b, and acme.c.
+  private func threeExtensions(order: [String] = []) throws -> InstallBench {
+    let b = try InstallBench(order: order)
+    for id in ["acme.b", "acme.c", "acme.a"] {
+      try b.install(try InstallBench.approval(ofFile: Sample.bytes(["id": .string(id)])))
+    }
+    return b
+  }
+
+  /// The extensions in the order of `items-sources`.
+  private func sources(_ b: InstallBench) throws -> [String] {
+    try JSONCoding.convert(try b.call("items-sources"), to: [SourceDescriptor].self)
+      .filter { $0.kind == .extension }.map(\.id)
+  }
+
+  @Test func withoutAnOrderTheExtensionsGoById() throws {
+    let b = try threeExtensions()
+
+    #expect(try b.infos().map(\.id) == ["acme.a", "acme.b", "acme.c"])
+    #expect(try sources(b) == ["acme.a", "acme.b", "acme.c"])
+  }
+
+  @Test func theOrderComesFirstAndTheOthersFollowById() throws {
+    let b = try threeExtensions()
+
+    try b.call("extension-order", ["order": ["acme.c"]])
+
+    for _ in 0..<2 {
+      #expect(try b.infos().map(\.id) == ["acme.c", "acme.a", "acme.b"])
+      #expect(try sources(b) == ["acme.c", "acme.a", "acme.b"])
+      try b.restart()
+    }
+    #expect(b.savedOrder == ["acme.c"])
+  }
+
+  /// `issues` and `acme.gone` aren't installed. A request can't name them, and it doesn't lose them either.
+  @Test func anOrderKeepsTheOldIdsThatItDoesNotName() throws {
+    let b = try threeExtensions(order: ["issues", "acme.b", "acme.gone", "acme.a"])
+    #expect(try b.infos().map(\.id) == ["acme.b", "acme.a", "acme.c"])
+
+    try b.call("extension-order", ["order": ["acme.c", "acme.a"]])
+
+    #expect(b.savedOrder == ["acme.c", "acme.a", "issues", "acme.b", "acme.gone"])
+    #expect(try b.infos().map(\.id) == ["acme.c", "acme.a", "acme.b"])
+  }
+
+  static let badOrders: [Named<JSON>] = [
+    Named("an id that isn't installed", ["acme.c", "acme.gone"]),
+    Named("a built-in view", ["issues", "acme.c"]),
+    Named("one id twice", ["acme.c", "acme.a", "acme.c"]),
+    Named("a value that isn't text", ["acme.c", 7]),
+    Named("no list", "acme.c"),
+    Named("null", .null),
+  ]
+
+  @Test(arguments: badOrders) func aBadOrderChangesNothing(_ order: Named<JSON>) throws {
+    let b = try threeExtensions(order: ["acme.b"])
+
+    _ = try b.refusal("extension-order", ["order": order.value])
+
+    #expect(b.savedOrder == ["acme.b"])
+    #expect(try b.infos().map(\.id) == ["acme.b", "acme.a", "acme.c"])
+  }
+
+  @Test func anOrderThatCanNotBeSavedChangesNothing() throws {
+    let b = try threeExtensions(order: ["acme.b"])
+    let good = try b.config()
+    try "[]".write(toFile: b.home.config, atomically: true, encoding: .utf8)
+
+    _ = try b.refusal("extension-order", ["order": ["acme.c"]])
+
+    try good.write(to: URL(fileURLWithPath: b.home.config))
+    #expect(try b.infos().map(\.id) == ["acme.b", "acme.a", "acme.c"])
+  }
+
+  @Test func aRemovalTakesTheIdOutOfTheOrder() throws {
+    let b = try threeExtensions(order: ["acme.c", "acme.b", "issues"])
+
+    try b.call("extension-rm", ["id": "acme.b"])
+
+    #expect(b.savedOrder == ["acme.c", "issues"])
+    // Installed again, it has lost its place.
+    try b.install(try InstallBench.approval(ofFile: Sample.bytes(["id": "acme.b"])))
+    #expect(try b.infos().map(\.id) == ["acme.c", "acme.a", "acme.b"])
+  }
+
+  // MARK: Removal
+
+  /// No command finds a key that stays after its extension is gone, so sbd deletes nothing else before the key.
+  @Test func aKeychainThatRefusesStopsTheRemoval() throws {
+    let b = try InstallBench(order: [Sample.id])
+    let source = try b.publish()
+    try b.installOffer()
+    try b.keychain.fail(status: 51, stderr: "security: the keychain is locked")
+    var saves = 0
+    var drops = 0
+
+    #expect(throws: (any Error).self) {
+      try b.service.extensions.remove(
+        Sample.id, save: { _, _ in saves += 1 },
+        dropLinks: {
+          drops += 1
+          return 0
+        })
+    }
+    _ = try b.refusal("extension-rm", ["id": .string(Sample.id)])
+
+    #expect(saves == 0 && drops == 0)
+    #expect(try b.info().source == source)
+    #expect(b.cached() == Sample.bytes())
+    #expect(b.saved()?.source == source)
+    #expect(b.savedOrder == [Sample.id])
+  }
+
+  /// sbd finishes the rest of the removal, and the error says which folder can still hold private text.
+  @Test func aFolderThatStaysIsAnErrorAfterTheRestOfTheRemoval() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: b.folder)
+    var saved: [String] = []
+    var drops = 0
+
+    let error = #expect(throws: APIError.self) {
+      try b.service.extensions.remove(
+        Sample.id, save: { id, entry in if entry == nil { saved.append(id) } },
+        dropLinks: {
+          drops += 1
+          return 0
+        })
+    }
+
+    #expect(error?.description.contains(b.folder) == true, "\(error?.description ?? "no error")")
+    #expect(saved == [Sample.id])
+    #expect(drops == 1)
+    #expect(try b.infos().isEmpty)
+  }
+
+  // MARK: Senders
+
+  static let ops = ["extension-browse", "extension-preview", "extension-install", "extension-order"]
+
+  /// Each request would work for the user.
+  private func goodArgs(_ op: String, _ b: InstallBench) throws -> [String: JSON] {
+    switch op {
+    case "extension-preview": ["id": .string(Sample.id)]
+    case "extension-install": try InstallBench.approval(of: Sample.bytes(), from: try b.publish())
+    case "extension-order": ["order": []]
+    default: [:]
+    }
+  }
+
+  @Test(arguments: ops) func aSessionAndThePhonePageAreRefused(_ op: String) throws {
+    let b = try InstallBench()
+    let args = JSON.object(try goodArgs(op, b))
+
+    for sender in [Sender.session("s1"), .web("phone-1")] {
+      let error = #expect(throws: APIError.self) {
+        try b.service.marketplaceRequest(op, args, sender: sender)
+      }
+      #expect(error?.description == Service.extensionsRefusal)
+    }
+
+    #expect(b.github.calls.isEmpty)
+    #expect(try b.infos().isEmpty)
+  }
+
+  @Test(arguments: ops) func theAppAndATerminalMaySendEachRequest(_ op: String) throws {
+    let b = try InstallBench()
+    let args = JSON.object(try goodArgs(op, b))
+    try b.publish()
+
+    for sender in [Sender.app, .unverified] {
+      #expect(throws: Never.self) { try b.service.marketplaceRequest(op, args, sender: sender) }
+    }
+  }
+
+  /// An unplaced request counts as unverified without a look at its sender, so a session's would pass.
+  @Test func sbdLooksForTheSenderOfEachRequest() {
+    #expect(Service.unplacedOps.isDisjoint(with: Self.ops))
+  }
+}

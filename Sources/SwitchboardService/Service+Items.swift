@@ -18,7 +18,7 @@ extension Service {
     switch op {
     case "items-sources":
       let sources = allItemSources.values.filter { mayRead($0, from: origin) }
-      return try JSON(encoding: sources.map { describe($0, for: origin) }.sorted { $0.id < $1.id })
+      return try JSON(encoding: extensions.inOrder(sources.map { describe($0, for: origin) }, id: \.id))
     case "items-refresh":
       // The read can change the source's views, so it comes before the request's view is looked up.
       try itemSource(args, for: origin).refresh(olderThan: Self.maxAgeMs(args))

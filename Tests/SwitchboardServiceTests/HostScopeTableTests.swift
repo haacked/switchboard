@@ -127,6 +127,7 @@ enum PlannedScope {
     "items-refresh", "items-start", "items-do", "items-release",
     "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout",
+    "extension-browse", "extension-preview", "extension-install", "extension-order",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
     "profile", "stats", "session-tokens",
     "project-history", "project-history-forget", "project-history-backfill",

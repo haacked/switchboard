@@ -27,7 +27,7 @@ import Testing
       home: home, config: ["extensions": ["allowLoopback": true, "security": "/usr/bin/false"]])
     let file = "\(home.path)/tickets.json"
     try manifest(id: id, server: server).text.write(toFile: file, atomically: true, encoding: .utf8)
-    let info = try service.extensions.add(path: file) { _, _ in }
+    let info = try service.extensions.add(ExtensionLibrary.file(at: file)) { _, _ in }
     let hash = try #require(info.permissions).hash
     try #require(try service.extensions.approve(id, permissions: hash) { _, _ in }.approved)
     return service

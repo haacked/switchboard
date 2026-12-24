@@ -26,7 +26,11 @@ extension Service {
   /// Runs gh and returns how it exited, for a caller that classifies a
   /// failure. It throws only when gh can't start.
   func runGhResult(_ args: [String], timeout: TimeInterval) throws -> CommandResult {
-    guard let gh = findExecutable(config.github.gh) else { throw APIError("can't find \(config.github.gh)") }
-    return try runCommand(gh, args, timeout: timeout)
+    try Self.runGhResult(config.github.gh, args, timeout: timeout)
+  }
+
+  static func runGhResult(_ gh: String, _ args: [String], timeout: TimeInterval) throws -> CommandResult {
+    guard let program = findExecutable(gh) else { throw APIError("can't find \(gh)") }
+    return try runCommand(program, args, timeout: timeout)
   }
 }
