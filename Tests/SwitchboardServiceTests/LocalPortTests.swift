@@ -15,6 +15,18 @@ import Testing
     #expect(addr.sin_addr.s_addr == inet_addr("127.0.0.1"))
   }
 
+  @Test func portOfASocketIsTheOneThatTheOSChose() throws {
+    let fd = try LocalPort.listen(0)
+    defer { close(fd) }
+
+    let port = try #require(LocalPort.port(of: fd))
+
+    #expect(port != 0)
+    #expect(port == boundPort(fd))
+  }
+
+  @Test func portOfNoSocketIsNil() { #expect(LocalPort.port(of: -1) == nil) }
+
   @Test func listenAcceptsConnections() throws {
     let fd = try LocalPort.listen(0)
     defer { close(fd) }

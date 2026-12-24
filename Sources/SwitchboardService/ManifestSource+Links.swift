@@ -163,9 +163,9 @@ extension ManifestSource {
   /// Every tool call of a link goes through here. `body` makes the call with `ask`. The extension can change while an
   /// earlier call or the handshake runs, so `ask` checks right before the call that this source is still the current one.
   private func answer(
-    _ tool: String, _ args: JSON, _ body: (() throws -> JSON) throws -> JSON
+    _ tool: String, _ args: JSON, rerun: Bool = false, _ body: (() throws -> JSON) throws -> JSON
   ) throws -> JSON {
-    try connected { connection in
+    try connected(rerun: rerun) { connection in
       try body {
         try requireCurrent()
         return try connection.answer(tool, args)
@@ -176,22 +176,32 @@ extension ManifestSource {
   /// Runs the call and returns its answer. A refusal after a try whose result is unknown means that the earlier try
   /// worked, such as "already linked".
   private func send(_ call: Call, _ values: [String: String], _ at: ItemLink.Progress) throws -> JSON {
-    try answer(call.tool, ExtensionManifest.arguments(call.args, values)) { ask in
-      do {
-        return try ask()
-      } catch MCPError.notJSON(_, let text) {
-        // The tool ran, so its prose is an answer and not a failure.
-        return .string(text)
-      } catch let error as MCPError {
-        let said = APIError(error.message(server: manifest.name))
-        switch error {
-        case .tool, .rpc:
-          guard at.unsure else { throw LinkRefused(underlying: said) }
-          logLine("\(manifest.id): \(call.tool) refused a second try, so the first one counts as done: \(said)")
-          return .null
-        default: throw LinkUnknown(underlying: said)
+    var gotUnauthorized = false
+    do {
+      return try answer(call.tool, ExtensionManifest.arguments(call.args, values)) { ask in
+        do {
+          return try ask()
+        } catch MCPError.notJSON(_, let text) {
+          // The tool ran, so its prose is an answer and not a failure.
+          return .string(text)
+        } catch let error as MCPError {
+          let said = APIError(error.message(server: manifest.name))
+          switch error {
+          case .tool, .rpc:
+            guard at.unsure else { throw LinkRefused(underlying: said) }
+            logLine("\(manifest.id): \(call.tool) refused a second try, so the first one counts as done: \(said)")
+            return .null
+          case .http(status: 401, _):
+            // `connected` renews the sign-in after this error.
+            gotUnauthorized = true
+            throw error
+          default: throw LinkUnknown(underlying: said)
+          }
         }
       }
+    } catch let error where gotUnauthorized {
+      // A server behind a proxy can answer 401 after the tool ran.
+      throw LinkUnknown(underlying: error)
     }
   }
 
@@ -214,7 +224,7 @@ extension ManifestSource {
     // A value that the link lacks never comes, so an error here would make sbd try for ever.
     guard let detail = manifest.detail, let args = try? ExtensionManifest.arguments(detail.args, values(of: link))
     else { return nil }
-    let answer = try answer(detail.tool, args) { try $0() }
+    let answer = try answer(detail.tool, args, rerun: true) { try $0() }
     return manifest.mark(id: link.itemId, answer: answer)
   }
 

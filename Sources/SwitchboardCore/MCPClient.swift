@@ -102,7 +102,8 @@ public enum MCPError: Error, Equatable, CustomStringConvertible {
     case .transport(let text): "the request to \(server) failed: \(text)"
     case .http(let status, let body): "\(server) answered HTTP \(status): \(oneLine(body, max: 300))"
     case .redirected(let origin): "\(server) redirected the request to another server, \(origin)"
-    case .tooLarge(let limit): "\(server)'s answer is over \(limit / 1_000_000) MB"
+    case .tooLarge(let limit):
+      "\(server)'s answer is over \(limit < 1_000_000 ? "\(limit / 1024) KB" : "\(limit / 1_000_000) MB")"
     case .notJSONRPC(let body): "\(server)'s answer is not JSON-RPC: \(oneLine(body, max: 300))"
     case .rpc(let method, let error):
       error["message"]?.string ?? "\(server) answered \(method) with an error"

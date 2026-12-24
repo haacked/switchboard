@@ -60,6 +60,21 @@ private let smallManifest: JSON = [
   "item": ["id": "$.key", "title": "$.summary"],
 ]
 
+/// The small manifest with an API key.
+private let withKey = smallManifest.replacing(["server"], with: serverJSON)
+  .replacing(["settings"], with: [["key": "token", "label": "API key", "type": "secret"]])
+
+/// The small manifest with a browser sign-in that names its client.
+private let oauthManifest = smallManifest.replacing(
+  ["server"],
+  with: [
+    "transport": "http", "url": "https://tickets.example.com/mcp", "auth": "oauth",
+    "oauth": ["clientId": "switchboard-desktop", "callbackPort": 8765],
+  ])
+
+/// The small manifest with a browser sign-in that names no client.
+private let bareOAuthManifest = smallManifest.replacing(["server", "auth"], with: "oauth")
+
 private let linkJSON: JSON = [
   "start": [["tool": "take_ticket", "args": ["key": "{item.id}", "note": "Switchboard: {session.name}"]]],
   "startToken": "$.claim.id",
@@ -266,7 +281,7 @@ private func expectRefused(
 
   static let brokenRules: [ManifestChange] = [
     .init("link", ["link"], ["start": []], names: ["link"]),
-    .init("sessionMcp", ["sessionMcp"], true, names: ["sessionMcp"]),
+    .init("sessionMcp with an API key", ["sessionMcp"], true, names: ["sessionMcp", "API key"]),
     .init("schema 2", ["schema"], 2, names: ["needs a newer Switchboard"]),
 
     .init("no schema", ["schema"], nil, names: ["schema"]),
@@ -282,10 +297,10 @@ private func expectRefused(
     .init("a name that is a number", ["name"], 7, names: ["name"]),
 
     .init(
-      "oauth", ["server", "auth"], "oauth", names: ["oauth", "isn't supported yet"], in: smallManifest),
-    .init(
       "stdio", ["server", "transport"], "stdio", names: ["stdio", "isn't supported yet"], in: smallManifest),
-    .init("an unknown sign-in", ["server", "auth"], "basic", names: ["basic"], in: smallManifest),
+    .init(
+      "an unknown sign-in", ["server", "auth"], "basic", names: ["basic", "none", "apiKey", "oauth"],
+      in: smallManifest),
     .init("an unknown transport", ["server", "transport"], "carrier", names: ["carrier"], in: smallManifest),
     .init("no apiKey object", ["server", "apiKey"], nil, names: ["apiKey"]),
     .init("a key setting that doesn't exist", ["server", "apiKey", "setting"], "ghost", names: ["ghost"]),
@@ -507,6 +522,112 @@ private func expectRefused(
   @Test(arguments: pathPlaces)
   func aPathWithAWildcardIsRefusedInEveryPlace(_ change: ManifestChange) throws {
     expectRefused(try change.manifest(), naming: change.named)
+  }
+}
+
+// MARK: Browser sign-in and the session's server
+
+@Suite struct ExtensionManifestOAuthTests {
+  @Test func aManifestCanNameItsClientAndItsPort() throws {
+    let server = try decode(oauthManifest).server
+
+    #expect(server.oauth?.clientId == "switchboard-desktop")
+    #expect(server.oauth?.callbackPort == 8765)
+    #expect(server.apiKey == nil)
+  }
+
+  static let accepted: [ManifestChange] = [
+    .init("no oauth object", ["server", "oauth"], nil, in: oauthManifest),
+    .init("an empty oauth object", ["server", "oauth"], [:], in: oauthManifest),
+    .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
+    .init("the lowest port", ["server", "oauth", "callbackPort"], 1_024, in: oauthManifest),
+    .init("the highest port", ["server", "oauth", "callbackPort"], 65_535, in: oauthManifest),
+    .init("a client id of 1 character", ["server", "oauth", "clientId"], "a", in: oauthManifest),
+    .init("a client id of 200 characters", ["server", "oauth", "clientId"], clientId(200), in: oauthManifest),
+    .init("a client id with each symbol", ["server", "oauth", "clientId"], "aZ9._~:/@+=-", in: oauthManifest),
+    .init("the session's server", ["sessionMcp"], true, in: oauthManifest),
+  ]
+
+  @Test(arguments: accepted)
+  func aSignInInsideTheRulesDecodes(_ change: ManifestChange) throws {
+    #expect(try decode(change.manifest()).id == "acme.tickets")
+  }
+
+  private static func clientId(_ count: Int) -> JSON { .string(String(repeating: "c", count: count)) }
+
+  static let refused: [ManifestChange] = {
+    let clientIds: [(String, JSON)] = [
+      ("empty", ""), ("a space", "acme app"), ("a variable", "${HOME}"), ("201 characters", clientId(201)),
+      ("a newline at the end", "acme\n"), ("a quote", "acme\""), ("an ampersand", "acme&scope=admin"),
+      ("a letter with an accent", "acm\u{E9}"), ("a Kelvin sign", "acme\u{212A}"),
+      ("a full-width digit", "acme\u{FF11}"), ("a number", 7),
+      ("null", .null),
+    ]
+    let ports: [(String, JSON)] = [
+      ("port 80", 80), ("port 0", 0), ("port 1023", 1_023), ("port 65536", 65_536), ("a negative port", -1),
+      ("half a port", 8_765.5), ("a port as text", "8765"), ("null", .null),
+    ]
+    let badClientIds: [ManifestChange] = clientIds.map {
+      ManifestChange(
+        "client id: \($0.0)", ["server", "oauth", "clientId"], $0.1, names: ["server.oauth.clientId"], in: oauthManifest
+      )
+    }
+    let badPorts: [ManifestChange] = ports.map {
+      ManifestChange(
+        "port: \($0.0)", ["server", "oauth", "callbackPort"], $0.1, names: ["server.oauth.callbackPort"],
+        in: oauthManifest)
+    }
+    let others: [ManifestChange] = [
+      .init(
+        "an unknown key", ["server", "oauth", "surprise"], "x", names: ["server.oauth.surprise"], in: oauthManifest),
+      .init(
+        "a client secret", ["server", "oauth", "clientSecret"], "x", names: ["server.oauth.clientSecret"],
+        in: oauthManifest),
+      .init("a port without a client", ["server", "oauth", "clientId"], nil, names: ["clientId"], in: oauthManifest),
+      .init("oauth that is text", ["server", "oauth"], "x", names: ["server.oauth"], in: oauthManifest),
+      .init("oauth with the auth none", ["server", "auth"], "none", names: ["server.oauth"], in: oauthManifest),
+      .init(
+        "an empty oauth object with the auth none", ["server", "oauth"], [:], names: ["server.oauth"],
+        in: smallManifest),
+      .init(
+        "oauth with the auth apiKey", ["server", "oauth"], ["clientId": "acme"], names: ["server.oauth"]),
+      .init(
+        "apiKey with the auth oauth", ["server", "apiKey"], ["header": "X-Acme-Key", "setting": "token"],
+        names: ["apiKey"], in: oauthManifest),
+      .init(
+        "a secret setting", ["settings"], [["key": "token", "label": "API key", "type": "secret"]], names: ["token"],
+        in: oauthManifest),
+    ]
+    return badClientIds + badPorts + others
+  }()
+
+  @Test(arguments: refused)
+  func aSignInThatBreaksARuleIsRefusedByName(_ change: ManifestChange) throws {
+    expectRefused(try change.manifest(), naming: change.named)
+  }
+
+  /// The base manifests pass, so each refusal above comes from its one change.
+  @Test(arguments: [oauthManifest, bareOAuthManifest], [false, true])
+  func aBrowserSignInIsRead(_ json: JSON, _ allowLoopback: Bool) throws {
+    #expect(try decode(json, allowLoopback: allowLoopback).server.oauth != nil)
+  }
+
+  // MARK: sessionMcp
+
+  @Test(arguments: [(nil, false), (false, false), (true, true)] as [(JSON?, Bool)])
+  func sessionMcpIsOffUnlessTheManifestTurnsItOn(_ value: JSON?, _ expected: Bool) throws {
+    #expect(try decode(smallManifest.replacing(["sessionMcp"], with: value)).sessionMcp == expected)
+    #expect(
+      try decode(oauthManifest.replacing(["sessionMcp"], with: value)).sessionMcp == expected)
+  }
+
+  @Test(arguments: ["yes", "true", 1, 0, .null, [], [:]] as [JSON])
+  func sessionMcpThatIsNotTrueOrFalseIsRefused(_ value: JSON) {
+    expectRefused(smallManifest.replacing(["sessionMcp"], with: value), naming: ["sessionMcp"])
+  }
+
+  @Test func anAPIKeyServerCanSayThatSessionsDoNotGetIt() throws {
+    #expect(try !decode(fullManifest.replacing(["sessionMcp"], with: false)).sessionMcp)
   }
 }
 
@@ -915,16 +1036,18 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try hash(fullManifest).wholeMatch(of: #/[0-9a-f]{64}/#) != nil)
   }
 
-  /// Every approval is stored as this hash. A new value asks each user to approve an unchanged extension again.
-  @Test(
-    arguments: [
-      (Named("every key", fullManifest), "b8e81d1c3a04f08c886d9367aa8baa56509df0f8d8bd8839f4b10c8dc9907cce"),
-      (Named("no optional part", smallManifest), "4d007ac00149dce22b02846714b907cd880f9ea02b515e285bdfa52fb70dfd10"),
-    ])
-  func aManifestWithoutLinkKeepsItsHash(_ manifest: Named<JSON>, _ pinned: String) throws {
-    let hash = try hash(manifest.value)
+  /// Users have approvals stored under these hashes. A changed hash asks each of them again.
+  static let storedHashes: [Named<(manifest: JSON, hash: String)>] = [
+    Named("small", (smallManifest, "4d007ac00149dce22b02846714b907cd880f9ea02b515e285bdfa52fb70dfd10")),
+    Named("full", (fullManifest, "b8e81d1c3a04f08c886d9367aa8baa56509df0f8d8bd8839f4b10c8dc9907cce")),
+    Named("with a key", (withKey, "6eb1fcb9e2ffa61876665b47ef46a72912a04a5b0050f32921eef85ccbdcbd56")),
+  ]
 
-    #expect(hash == pinned)
+  @Test(arguments: storedHashes)
+  func aStoredApprovalKeepsItsHash(_ stored: Named<(manifest: JSON, hash: String)>) throws {
+    let hash = try hash(stored.value.manifest)
+
+    #expect(hash == stored.value.hash)
   }
 
   static let permissionChanges: [ManifestChange] = [
@@ -950,6 +1073,17 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("a new action", ["actions", 2], ["id": "drop", "title": "Drop", "tool": "drop_ticket"]),
     .init("one action less", ["actions", 1], nil),
     .init("the start prompt", ["start", "prompt"], "Close {title}."),
+    .init("none to a browser sign-in", ["server", "auth"], "oauth", in: smallManifest),
+    .init("a new client id", ["server", "oauth"], ["clientId": "acme-app"], in: bareOAuthManifest),
+    .init("another client id", ["server", "oauth", "clientId"], "acme-app", in: oauthManifest),
+    .init("no client id and no port", ["server", "oauth"], nil, in: oauthManifest),
+    .init(
+      "a new port", ["server", "oauth", "callbackPort"], 8765,
+      in: oauthManifest.replacing(["server", "oauth", "callbackPort"], with: nil)),
+    .init("another port", ["server", "oauth", "callbackPort"], 8766, in: oauthManifest),
+    .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
+    .init("the session's server without a sign-in", ["sessionMcp"], true, in: smallManifest),
+    .init("the session's server with a sign-in", ["sessionMcp"], true, in: oauthManifest),
     .init("a link", ["link"], linkJSON),
     .init("no link", ["link"], nil, in: linkedManifest),
     .init(
@@ -978,9 +1112,6 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   }
 
   @Test func theHashChangesWithTheSignInKind() throws {
-    let withKey = smallManifest.replacing(["server"], with: serverJSON)
-      .replacing(["settings"], with: [["key": "token", "label": "API key", "type": "secret"]])
-
     #expect(try hash(withKey) != hash(smallManifest))
   }
 
@@ -1011,6 +1142,10 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the version", ["version"], "2.0.0"), .init("the name", ["name"], "Acme Tickets"),
     .init("a view's title", ["list", "views", 0, "title"], "Still open"),
     .init("an item path", ["item", "title"], "$.headline"),
+    .init("sessionMcp false without a sign-in", ["sessionMcp"], false, in: smallManifest),
+    .init("sessionMcp false with an API key", ["sessionMcp"], false),
+    .init("sessionMcp false with a browser sign-in", ["sessionMcp"], false, in: oauthManifest),
+    .init("an empty oauth object", ["server", "oauth"], [:], in: bareOAuthManifest),
     .init("the version with a link", ["version"], "2.0.0", in: linkedManifest),
     .init("the name with a link", ["name"], "Acme Tickets", in: linkedManifest),
   ]
@@ -1038,6 +1173,59 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
     #expect(read == permissions)
     #expect(read.hash == permissions.hash)
+  }
+
+  @Test func aBrowserSignInAndASessionsServerKeepTheirHashThroughJSON() throws {
+    let json = oauthManifest.replacing(["sessionMcp"], with: true)
+    let permissions = try decode(json).permissions
+
+    let read = try JSONCoding.convert(permissions, to: ExtensionPermissions.self)
+
+    #expect(read == permissions)
+    #expect(read.hash == permissions.hash)
+  }
+
+  /// An approval from before these fields holds neither key.
+  @Test(arguments: [smallManifest, fullManifest, withKey])
+  func aManifestWithoutTheNewPowersEncodesNoKeyForThem(_ json: JSON) throws {
+    let permissions = try decode(json).permissions
+
+    let encoded = try JSONCoding.convert(permissions, to: JSON.self)
+
+    #expect(encoded["signIn"] == nil)
+    #expect(encoded["sessionServer"] == nil)
+  }
+
+  @Test func theLinesNameTheBrowserSignInAndItsClient() throws {
+    let lines = try decode(oauthManifest).permissions.lines
+
+    #expect(
+      lines.contains { $0.hasPrefix("sign-in: in the browser") && $0.contains("switchboard-desktop") }, "\(lines)")
+  }
+
+  @Test func theLinesSayBrowserForASignInWithoutAClient() throws {
+    let lines = try decode(bareOAuthManifest).permissions.lines
+
+    #expect(lines.contains { $0.hasPrefix("sign-in: in the browser") }, "\(lines)")
+    #expect(!lines.contains("sign-in: none"), "\(lines)")
+    #expect(!lines.contains { $0.contains("port") }, "\(lines)")
+  }
+
+  /// A changed port asks for the approval again, so the user has to see it.
+  @Test func theLinesNameTheCallbackPort() throws {
+    let lines = try decode(oauthManifest).permissions.lines
+
+    #expect(lines.contains { $0.hasPrefix("sign-in: ") && $0.contains("port 8765") }, "\(lines)")
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func theLinesSayWhenASessionGetsTheServer(_ sessionMcp: Bool, _ signsIn: Bool) throws {
+    let json = (signsIn ? bareOAuthManifest : smallManifest).replacing(["sessionMcp"], with: .bool(sessionMcp))
+    let line =
+      "sessions: each session that you start from it on this Mac gets this server, with every tool that it has"
+      + (signsIn ? ", and signs in itself" : "")
+
+    #expect(try decode(json).permissions.lines.filter { $0.hasPrefix("sessions: ") } == (sessionMcp ? [line] : []))
   }
 
   @Test(arguments: [

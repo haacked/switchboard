@@ -22,11 +22,15 @@ public struct OSAllocatedUnfairLock<State>: @unchecked Sendable {
 
   public init(initialState: State) { storage = Storage(initialState) }
 
+  public init(uncheckedState: State) { storage = Storage(uncheckedState) }
+
   public func withLock<R>(_ body: (inout State) throws -> R) rethrows -> R {
     pthread_mutex_lock(storage.mutex)
     defer { pthread_mutex_unlock(storage.mutex) }
     return try body(&storage.state)
   }
+
+  public func withLockUnchecked<R>(_ body: (inout State) throws -> R) rethrows -> R { try withLock(body) }
 }
 
 /// The compiler looks this up in any module named `os` and warns when it is missing. The value is its default.

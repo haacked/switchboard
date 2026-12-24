@@ -21,6 +21,14 @@ import Testing
     #expect(config.liveCap == 7)
   }
 
+  @Test func theBrowserSignInHasDefaults() throws {
+    let usual = try config("{}").extensions
+    let own = try config(#"{"open": "/tmp/open", "signInSeconds": 5}"#).extensions
+
+    #expect(usual.open == "/usr/bin/open" && usual.signInSeconds == 300)
+    #expect(own.open == "/tmp/open" && own.signInSeconds == 5)
+  }
+
   // MARK: Installed extensions
 
   private static let good = #"{"approved": "abc123", "enabled": true, "settings": {"team": "doors"}}"#

@@ -14,15 +14,8 @@ final class ManifestSource: WorkItemSource {
     var views: [String: WorkItemList] = [:]
   }
 
-  private enum KeyState {
-    case unread, missing
-    case found(String)
-    case failed(String)
-  }
-
   private struct State {
     var cache: Cache
-    var key = KeyState.unread
     /// When the last read of the server began.
     var attemptedAt: Int64?
     /// How many reads of the server have begun.
@@ -40,8 +33,8 @@ final class ManifestSource: WorkItemSource {
   /// The views whose optional settings all have a value.
   private let views: [ExtensionManifest.View]
   private let folder: String
-  /// Reads the API key. nil means that the Keychain has none.
-  private let readKey: @Sendable () throws -> String?
+  /// nil for a server that takes no sign-in.
+  private let credential: ExtensionCredential?
   private let now: @Sendable () -> Int64
   private let state: OSAllocatedUnfairLock<State>
   /// Held through a read of the server, so two reads store their results in the order that they began.
@@ -52,14 +45,14 @@ final class ManifestSource: WorkItemSource {
   /// `folder` holds the cache's file.
   init(
     _ manifest: ExtensionManifest, _ installed: InstalledExtension, folder: String,
-    readKey: @escaping @Sendable () throws -> String?, now: @escaping @Sendable () -> Int64 = { nowMs() }
+    credential: ExtensionCredential?, now: @escaping @Sendable () -> Int64 = { nowMs() }
   ) {
     self.manifest = manifest
     self.installed = installed
     isApproved = installed.approved == manifest.permissions.hash
     views = manifest.list.views.filter { $0.needs.allSatisfy { installed.settings[$0] != nil } }
     self.folder = folder
-    self.readKey = readKey
+    self.credential = credential
     self.now = now
     let digest = Self.digest(manifest, installed.settings)
     let saved = (try? Data(contentsOf: URL(fileURLWithPath: Self.cacheFile(folder))))
@@ -83,8 +76,8 @@ final class ManifestSource: WorkItemSource {
 
   // MARK: What the source needs
 
-  /// Whether the last read of the Keychain found the API key.
-  var hasKey: Bool { if case .found = state.withLock({ $0.key }) { true } else { false } }
+  /// Whether the last read of the Keychain found the credential.
+  var hasKey: Bool { credential?.isSet ?? false }
 
   /// What keeps the source from calling its server, or nil. It reads no Keychain, because the app asks for it every
   /// few seconds.
@@ -92,25 +85,11 @@ final class ManifestSource: WorkItemSource {
     if !isApproved { return .needsApproval }
     let missing = manifest.settings.contains { !$0.secret && !$0.optional && installed.settings[$0.key] == nil }
     if missing || views.isEmpty { return .needsSettings }
-    guard manifest.server.apiKey != nil else { return nil }
-    return switch state.withLock({ $0.key }) {
-    case .missing: .needsSettings
-    case .failed(let why): .failed(why)
-    case .unread, .found: nil
-    }
+    return credential?.blocked
   }
 
-  /// Reads the API key unless an earlier read found it.
-  func loadKey() {
-    guard manifest.server.apiKey != nil, !hasKey else { return }
-    let key: KeyState
-    do {
-      key = try readKey().map(KeyState.found) ?? .missing
-    } catch {
-      key = .failed("\(error)")
-    }
-    state.withLock { $0.key = key }
-  }
+  /// Reads the credential unless an earlier read found it.
+  func loadKey() { credential?.load() }
 
   /// Why the source can't call its server, or nil when it can.
   var refusal: APIError? {
@@ -118,8 +97,9 @@ final class ManifestSource: WorkItemSource {
     case .needsApproval: APIError("\(manifest.name) needs your approval. Run sb ext approve \(manifest.id)")
     case .needsSettings:
       APIError("\(manifest.name) needs settings. sb ext lists them, and sb ext set \(manifest.id) sets one")
+    case .needsSignIn: signInNeeded
     case .failed(let why): APIError(why)
-    case .ready, .needsSignIn, nil: nil
+    case .ready, nil: nil
     }
   }
 
@@ -129,22 +109,39 @@ final class ManifestSource: WorkItemSource {
   }
 
   /// Opens a session with the server and passes it to `body`. Every call that the source makes goes through here, so
-  /// no call happens without the approval, the settings, and the key.
-  func connected<T>(_ body: (MCPConnection) throws -> T) throws -> T {
+  /// no call happens without the approval, the settings, and the credential.
+  ///
+  /// After a 401 and a renewed sign-in, it opens the session once more. Only `rerun` lets it run a `body` again that
+  /// got the 401 itself, because the server can have run the tool.
+  func connected<T>(rerun: Bool = false, _ body: (MCPConnection) throws -> T) throws -> T {
     try requireUsable()
-    var headers: [String: String] = [:]
-    var secret = ""
-    if let apiKey = manifest.server.apiKey, case .found(let key) = state.withLock({ $0.key }) {
-      headers[apiKey.header] = apiKey.prefix + key
-      secret = key
+    let signsIn = manifest.server.oauth != nil
+    var isRetry = false
+    while true {
+      let header = try credential?.header()
+      if signsIn, header == nil { throw signInNeeded }
+      var isOpen = false
+      do {
+        let connection = try MCPConnection(
+          over: MCPHTTPTransport(
+            url: manifest.server.url, headers: header.map { [$0.name: $0.value] } ?? [:], secret: header?.secret ?? "",
+            sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live))
+        isOpen = true
+        return try body(connection)
+      } catch let error as MCPError {
+        guard case .http(status: 401, _) = error, let credential, let header,
+          try credential.rejected(header.secret, afterRetry: isRetry), !isRetry
+        else { throw refusal ?? APIError(error.message(server: manifest.name)) }
+        guard rerun || !isOpen else {
+          throw APIError("\(manifest.name) refused the sign-in. sbd renewed the sign-in, so try again")
+        }
+        isRetry = true
+      }
     }
-    do {
-      return try body(
-        MCPConnection(
-          over: MCPHTTPTransport(url: manifest.server.url, headers: headers, secret: secret, sendsVersion: true)))
-    } catch let error as MCPError {
-      throw APIError(error.message(server: manifest.name))
-    }
+  }
+
+  private var signInNeeded: APIError {
+    APIError("\(manifest.name) needs you to sign in. Run sb ext signin \(manifest.id)")
   }
 
   // MARK: The list
@@ -161,8 +158,8 @@ final class ManifestSource: WorkItemSource {
       views: views.map { .init(id: $0.id, title: $0.title) },
       actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
       state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
-      ownPrompt: manifest.preset != nil,
-      links: manifest.link.map { _ in .init(takesOver: manifest.takesOver) })
+      ownPrompt: manifest.preset != nil, links: manifest.link.map { _ in .init(takesOver: manifest.takesOver) },
+      signIn: credential?.signIn, sessionMcp: manifest.sessionMcp)
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's
@@ -278,7 +275,7 @@ final class ManifestSource: WorkItemSource {
       try ExtensionManifest.arguments(
         .object(view.args), ExtensionManifest.values(settings: installed.settings)
       ).object ?? [:]
-    return try connected { connection in
+    return try connected(rerun: true) { connection in
       var items: [WorkItem] = []
       var seen: Set<String> = []
       var count = 0
@@ -336,7 +333,7 @@ final class ManifestSource: WorkItemSource {
       return WorkItemDetail(item: cached)
     }
     let args = try ExtensionManifest.arguments(detail.args, values(for: id))
-    let answer = try connected { try $0.answer(detail.tool, args) }
+    let answer = try connected(rerun: true) { try $0.answer(detail.tool, args) }
     return try manifest.detail(id: id, answer: answer, cached: cached)
   }
 

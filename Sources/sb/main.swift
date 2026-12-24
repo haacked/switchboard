@@ -716,7 +716,11 @@ let usage = """
                                   its id. It prints what the extension can do
                                   and asks for your approval
     ext approve <id> [--yes]      ask for the approval again
-    ext rm <id>                   remove it and its API key
+    ext rm <id>                   remove it and its API key or its sign-in
+    ext signin <id>               sign in to its server in the browser, for an
+                                  extension that needs it. It prints the page's
+                                  URL and waits
+    ext signout <id>              delete the sign-in from this Mac
     ext on|off <id>               show or hide its source
     ext set <id> <key>=<value>    set one setting. <key>= clears it
     ext set <id> <key>            set the API key, which it reads from stdin

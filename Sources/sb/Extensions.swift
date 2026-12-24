@@ -2,7 +2,10 @@ import Foundation
 import SwitchboardCore
 
 private let extensionsUsage =
-  "usage: sb ext [--json] | add <file> [--yes] | approve <id> [--yes] | rm <id> | on <id> | off <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
+  "usage: sb ext [--json] | add <file> [--yes] | approve <id> [--yes] | rm <id> | on <id> | off <id> | signin <id> | signout <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
+
+/// sbd first waits for a running refresh of the sign-in, which can take 30 seconds. It then runs `security`.
+private let signOutTimeout: TimeInterval = 120
 
 /// `sb ext`: the installed extensions, each of which is a manifest that maps an MCP server to a source of work items.
 func ext(_ a: Args) {
@@ -26,23 +29,36 @@ func ext(_ a: Args) {
   case "add":
     takes(1, switches: ["--yes"])
     let path = URL(fileURLWithPath: words[0].expandingTilde).standardizedFileURL.path
-    let result = call("extension-add", ["path": .string(path)], timeout: 60)
+    let result = call("extension-add", ["path": .string(path)], timeout: signOutTimeout)
     show(approved(result, a))
   case "approve":
     takes(1, switches: ["--yes"])
     show(approved(installed(words[0]), a))
   case "rm":
     takes(1)
-    let result = call("extension-rm", ["id": .string(words[0])], timeout: 60)
+    let result = call("extension-rm", ["id": .string(words[0])], timeout: signOutTimeout)
     if a.json { return printJSON(result) }
     let links = result["links"]?.int ?? 0
     let left = links == 1 ? " 1 item stays as it is" : " \(links) items stay as they are"
-    print("Removed \(words[0]) and its API key.\(links > 0 ? "\(left) in its tracker." : "")".printable)
+    print(
+      "Removed \(words[0]) and its sign-in or API key.\(links > 0 ? "\(left) in its tracker." : "")"
+        .printable)
   case "on", "off":
     takes(1)
     show(
       call(
         "extension-enable", ["id": .string(words[0]), "enabled": .bool(a.positional[0] == "on")], timeout: 60))
+  case "signin":
+    takes(1)
+    show(signIn(words[0], a))
+  case "signout":
+    takes(1)
+    let result = call("extension-signout", ["id": .string(words[0])], timeout: signOutTimeout)
+    if a.json {
+      printJSON(result)
+    } else {
+      print("Signed out on this Mac. The server can still list the sign-in.")
+    }
   case "set":
     takes(2)
     let parts = words[1].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -95,10 +111,25 @@ private func approved(_ result: JSON, _ a: Args) -> JSON {
   return call("extension-approve", ["id": .string(info.id), "permissions": .string(hash)], timeout: 60)
 }
 
+/// Signs in to the extension in the browser, and returns the extension as it is then. It ends `sb` when that fails.
+private func signIn(_ id: String, _ a: Args) -> JSON {
+  let start = decode(call("extension-signin", ["id": .string(id)], timeout: 120), as: SignInStart.self)
+  sayPage(start.url, to: "sign in", openError: start.openError, a)
+  return call(
+    "extension-signin-wait", ["id": .string(id), "attempt": .string(start.attempt)],
+    // The exchange of the code and the Keychain come after the browser's time limit.
+    timeout: TimeInterval(start.timeoutSeconds) + 120)
+}
+
 private func printExtension(_ e: ExtensionInfo) {
   var state = e.enabled ? e.state.text ?? "ready" : "off"
+  if e.enabled && e.state == .needsSignIn { state = "needs you to sign in: sb ext signin \(e.id)" }
   if e.enabled && e.permissions != nil && !e.approved { state = "needs your approval: sb ext approve \(e.id)" }
   print([e.id, e.name, e.version, state].filter { !$0.isEmpty }.joined(separator: "  ").printable)
+  if let signIn = e.signIn {
+    let progress = signIn.waiting ? "waiting for your browser" : signIn.signedIn ? "signed in" : "not signed in"
+    print("  sign-in: \([progress, signIn.error].compactMap { $0 }.joined(separator: ", "))".printable)
+  }
   for s in e.settings {
     let value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
     print("  \(s.key) (\(s.label)): \(value)".printable)

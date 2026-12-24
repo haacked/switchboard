@@ -198,6 +198,50 @@ private func over(limitBy bytes: Int) -> JSON {
   }
 }
 
+/// `BoundedRequest`'s policies over the real network stack, against `FakeMCP`.
+@Suite(.blocking(timeLimit: .seconds(60))) struct BoundedRequestTests {
+  let fake: FakeMCP
+
+  init() throws { fake = try FakeMCP() }
+
+  private func send(_ policy: BoundedRequest.Policy) throws -> (Int, [String: String], Data) {
+    var request = URLRequest(url: fake.url, timeoutInterval: 10)
+    request.httpMethod = "POST"
+    request.httpBody = Data(SwitchboardCore.MCPClient.request(id: 1, method: "tools/call", params: [:]).text.utf8)
+    return try BoundedRequest.send(request, maxBytes: 1000, policy: policy)
+  }
+
+  @Test(arguments: [302, 303, 307, 308], [true, false])
+  func anIsolatedRequestFollowsNoRedirect(_ status: Int, _ sameOrigin: Bool) throws {
+    let other = try FakeMCP()
+    let target = "\(sameOrigin ? fake.origin : other.origin)/next"
+    fake.answer("tools/call", .http(status: status, headers: ["Location": target]))
+
+    #expect { try send(.isolated) } throws: { "\($0)".contains("redirected") }
+
+    #expect(fake.requests.map(\.path) == ["/mcp"])
+    #expect(other.requests.isEmpty)
+  }
+
+  @Test func anIsolatedRequestStillGivesAnOrdinaryAnswer() throws {
+    fake.answer("tools/call", .http(status: 200, body: "ok"))
+
+    let (status, _, body) = try send(.isolated)
+
+    #expect(status == 200)
+    #expect(String(decoding: body, as: UTF8.self) == "ok")
+  }
+
+  /// A 302 turns the POST into a GET, which the fake answers with 202.
+  @Test func aSharedRequestFollowsARedirectOnTheOrigin() throws {
+    fake.answer("tools/call", .http(status: 302, headers: ["Location": "/next"]))
+
+    #expect(try send(.shared).0 == 202)
+
+    #expect(fake.requests.map(\.path) == ["/mcp", "/next"])
+  }
+}
+
 /// `MCPConnection` over stdio, against Fixtures/mcp-stdio-stub.
 @Suite(.blocking(timeLimit: .seconds(60))) struct MCPStdioConnectionTests {
   static let stub = Instance.root.appendingPathComponent("Tests/IntegrationTests/Fixtures/mcp-stdio-stub").path
