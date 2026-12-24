@@ -74,8 +74,8 @@ private func printIssues(_ list: IssueList, hiddenBacklog: Int) {
   for bucket in IssueBucket.allCases {
     printIssueSection(bucket.title, shown.filter { $0.bucket == bucket })
   }
-  printIssueSection("Backlog", list.issues.filter(\.backlog))
-  if hiddenBacklog > 0 { print("Backlog (\(hiddenBacklog)) hidden") }
+  printIssueSection(IssueInbox.backlogTitle, list.issues.filter(\.backlog))
+  if hiddenBacklog > 0 { print("\(IssueInbox.backlogTitle) (\(hiddenBacklog)) hidden") }
   if list.issues.isEmpty && hiddenBacklog == 0 { print("No open issues from \(list.sources.count) sources.") }
 }
 

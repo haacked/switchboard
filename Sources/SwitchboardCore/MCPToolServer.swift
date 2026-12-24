@@ -234,6 +234,15 @@ public struct MCPToolServer: Sendable {
       return try client.call(
         "group-link-rm",
         ["group": try groupID(args, scoped), "link": args["link"] ?? .null, "by": MCPToolServer.byClaude])
+    case "project_history":
+      if let scoped, args["ungrouped"]?.bool == true {
+        throw APIError("a server for project \(scoped.group.name) reads only that project's records")
+      }
+      var request = pick(args, ["session", "search", "since", "limit", "ungrouped"])
+      // sbd refuses a session outside `group`, so a scoped server always names its project.
+      request["group"] = try groupID(args, scoped)
+      if let caller { request["caller"] = .string(caller) }
+      return try client.call("project-history", request)
     case "suggest_projects":
       return try client.call("group-suggest", pick(args, ["accept"]))
     case "plan_artifact":

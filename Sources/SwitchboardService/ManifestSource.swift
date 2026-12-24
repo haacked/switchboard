@@ -33,6 +33,7 @@ final class ManifestSource: WorkItemSource {
     var polling = false
   }
 
+  var id: String { manifest.id }
   let manifest: ExtensionManifest
   let installed: InstalledExtension
   let isApproved: Bool

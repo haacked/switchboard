@@ -10,12 +10,11 @@
 # reaches, they select whole test targets outside ci_only_targets and the smoke
 # suites, never nothing. They never select a whole ci_only_targets target.
 
-# CI runs every test that a change can affect once its PR is ready for
-# review. Locally these targets run only a changed file's own suites, the
-# suites of the test files that use its names or quote its path, and the smoke
-# suites. The search does not follow the files that use those test files. The
-# tests of these targets start sbd and tmux, so they take most of the suite's
-# run time.
+# CI runs these targets on main twice a day and never on a PR. Locally they
+# run only a changed file's own suites, the suites of the test files that use
+# its names or quote its path, and the smoke suites. The search does not follow
+# the files that use those test files. The tests of these targets start sbd and
+# tmux, so they take most of the suite's run time.
 ci_only_targets=" IntegrationTests "
 
 # A changed file that more test files of a ci-only target use than this runs

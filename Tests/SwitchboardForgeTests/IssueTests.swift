@@ -479,6 +479,12 @@ private let badRepos = [
         == "acme/widgets#7")
   }
 
+  @Test func aSetIssueIsLabeledWithItsRepoAndItsGitLabHost() {
+    #expect(IssueRef(number: 7).label == "#7")
+    #expect(IssueRef(repo: own, number: 7).label == "acme/widgets#7")
+    #expect(IssueRef(repo: own, number: 7, host: "gitlab.com").label == "gitlab.com/acme/widgets#7")
+  }
+
   @Test func issueWithARepoAndNoPRIsLabeledWithItsRepo() {
     #expect(SessionIssue(repo: "PostHog/charts", number: 9, via: .set, url: nil).label(from: nil) == "PostHog/charts#9")
   }

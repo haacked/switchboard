@@ -578,6 +578,22 @@ let usage = """
     project show [<project>]      show one project with its links, every note in
                                   full, its artifacts, and its plans. The project
                                   defaults to the one of $SB_SESSION_ID
+    project history [<project> | --no-project] [--search TEXT] [--since WHEN]
+        [--limit N]               list the closing records of the project's removed
+                                  sessions, newest first, one line each. sbd saves
+                                  a record when it removes a session. The project
+                                  can be a removed one, and defaults to the one of
+                                  $SB_SESSION_ID. --search needs every word, in any
+                                  case. --since takes a date or time, or a duration
+                                  such as 7d. --limit defaults to \(ProjectHistory.defaultLimit)
+    project history --show <session>
+                                  print the full record of a removed session, by
+                                  its exact id
+    project history --forget <session>
+                                  delete that record's text for good
+    project history --backfill    add records for sessions removed before sbd kept
+                                  records, from the summaries in ~/.sb/audit. A
+                                  session without a summary there gets none
     project add <name> [<session>...] [--note N] [--description D]
     project rm <project>          remove the project; its sessions move to No Project
     project move <session>... --to <project> | --no-project
@@ -678,14 +694,15 @@ let usage = """
                                   the cached issues first, else GitHub. #N needs
                                   --repo
 
-  Work items, from the sources that config.json's extensions sets up:
+  Work items, from Issues and the sources that config.json's extensions sets up:
     items                         list the sources and their views
     items <source> [--view V] [--refresh]
                                   list a view's items. --refresh reads them again
     items show <source> <item>    show one item: its fields, holder, and body
     items start <source> <item> [--preset P] [--project <project>] [--path FOLDER]
                                   start a session on the item in a worktree, in
-                                  manual mode. sbd takes start, do, and release
+                                  manual mode. An item of issues starts as with
+                                  issues start. sbd takes start, do, and release
                                   only from the Switchboard app
     items do <source> <item> <action>
                                   run one of the source's actions on the item
@@ -891,6 +908,7 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps", "--for",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
+      "--search", "--show", "--forget",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -911,6 +929,13 @@ struct Args {
   }
 
   var json: Bool { switches.contains("--json") }
+
+  /// The value of --limit. It ends `sb` with an error when the value is no positive number.
+  var limit: Int? {
+    guard let value = values["--limit"] else { return nil }
+    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
+    return limit
+  }
 
   func session(_ command: String) -> String {
     guard let s = positional.first else { die("\(command) needs a session") }
@@ -1209,10 +1234,7 @@ func events(_ a: Args) -> Never {
   var cursor = EventCursor(
     since: a.values["--since"].flatMap(Int64.init), session: a.values["--session"], kinds: a.allValues["--kind"],
     full: a.switches.contains("--full"), all: a.switches.contains("--all"))
-  let limit = a.values["--limit"].map { value -> Int in
-    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
-    return limit
-  }
+  let limit = a.limit
   if cursor.all, limit != nil { die("pass --all or --limit, not both") }
   while true {
     let list: [Event]
@@ -1230,6 +1252,10 @@ func events(_ a: Args) -> Never {
     }
     if !a.switches.contains("--follow") { exit(0) }
     fflush(stdout)
+    #if os(Linux)
+      // sb ignores SIGPIPE on Linux, so a write to a closed stdout fails there instead of ending sb.
+      if ferror(stdout) != 0 { exit(1) }
+    #endif
     usleep(500_000)
   }
 }
@@ -1244,6 +1270,11 @@ func service(_ a: Args) {
   let uid = getuid()
   // SB_LAUNCHCTL lets a test keep `service` away from the real launchd.
   let launchctl = ProcessInfo.processInfo.environment["SB_LAUNCHCTL"] ?? "/bin/launchctl"
+  #if os(Linux)
+    if ["install", "uninstall"].contains(a.positional.first), !FileManager.default.isExecutableFile(atPath: launchctl) {
+      die("sb service needs launchd, which Linux doesn't have. Run sbd instead")
+    }
+  #endif
   func launch(_ args: [String]) { _ = try? runCommand(launchctl, args) }
   switch a.positional.first {
   case "install":

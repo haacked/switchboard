@@ -128,6 +128,7 @@ enum PlannedScope {
     "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
     "profile", "stats", "session-tokens",
+    "project-history", "project-history-forget", "project-history-backfill",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and

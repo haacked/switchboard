@@ -98,6 +98,8 @@ enum HostScope {
       "manager-ls", "manager-hint",
       "manager-mcp", "manager-skills", "chat", "chat-log", "chat-ls",
       "parent",
+      // The records hold replies from sessions on this Mac.
+      "project-history", "project-history-forget", "project-history-backfill",
     ] {
       refused[op] = reaches
     }

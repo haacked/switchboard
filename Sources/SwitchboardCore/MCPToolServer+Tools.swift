@@ -204,6 +204,23 @@ extension MCPToolServer {
       ],
       required: ["link"]),
     Tool(
+      "project_history",
+      "Lists the closing records of a project's removed sessions, newest first, one short entry each: the id, name, removal time, last known PR state, and card title, or without a card the first line of the last reply. It works for a removed project too. `omitted` counts the matching records that the limit left out, and `unreadable` counts the damaged ones. With `session`, it returns that session's full record instead: its prompt, last replies, card, notes, links, branch, and transcript path. Narrow the list with `search` or `since` first, and open only the records you need. A full record with `backfilled` true was rebuilt after the removal: it usually has no prompt or transcript path, and its PR state can be older than the removal. Any record can be out of date, so check what it calls unfinished against the current code, PRs, and issues before you call it open.",
+      [
+        "project": string(
+          "A project: an id, a unique id prefix, or a unique name. For a removed project, its exact id or a name in its records. Default: the calling session's project. A caller in no project must pass this or `no_project` to list records."
+        ),
+        "no_project": boolean("Reads the records of sessions in no project."),
+        "search": string(
+          "Lists only records that hold every word, ignoring case, in the name, prompt, replies, card, notes, branch, or PR title, so use one or two distinctive words. It does not search ids or PR numbers."
+        ),
+        "since": string(
+          "Lists only records of sessions removed since then: a date or time such as 2026-10-26, or a duration such as 7d that counts back from now."
+        ),
+        "limit": integer("The maximum number of records to list. Default \(ProjectHistory.defaultLimit)."),
+        "session": string("The exact id of a removed session, from the list. Returns its full record."),
+      ]),
+    Tool(
       "suggest_projects",
       "Lists at most \(GroupSuggestions.defaultLimit) projects suggested from dependencies, branch prefixes, and PR title scopes. With `accept`, it accepts that suggestion instead.",
       ["accept": string("The id of a suggestion to accept.")]),

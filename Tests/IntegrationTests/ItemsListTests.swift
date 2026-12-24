@@ -11,16 +11,19 @@ import Testing
 
     let sources = try decode([SourceDescriptor].self, b.sbd.sb("items", "--json"))
 
-    #expect(sources.map(\.id) == ["fixture"])
+    #expect(sources.map(\.id) == ["fixture", "issues"])
     #expect(sources.first?.views.map(\.id) == ["open", "mine"])
     #expect(sources.first?.actions.map(\.id) == ["snooze"])
     #expect(sources.first?.state == .ready)
   }
 
-  @Test func withoutAnExtensionsSectionThereAreNoSources() throws {
+  @Test func withoutAnExtensionsSectionIssuesIsTheOnlySource() throws {
     let sbd = try Instance()
 
-    #expect(try parse(sbd.run("items", "--json")) == [])
+    let sources = try decode([SourceDescriptor].self, sbd.sb("items", "--json"))
+
+    #expect(sources.map(\.id) == ["issues"])
+    #expect(sources.first?.state == .needsSettings)
   }
 
   // MARK: Lists

@@ -613,7 +613,7 @@ public final class Service {
     let poller = SelfDrivingPoller(settings: config.selfDriving)
     selfDriving = poller
     selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
-    itemSources = Self.workItemSources(config.extensions)
+    itemSources = workItemSources(config.extensions)
     extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
@@ -924,6 +924,9 @@ public final class Service {
       return .success(
         try JSON(encoding: github?.sources(recheck: request.args["recheck"]?.bool ?? false) ?? PRSources(providers: []))
       )
+    case "project-history", "project-history-forget", "project-history-backfill":
+      // They can decode every record of a project or every audit file, so they take the state queue only for the store.
+      return .success(try projectHistoryRequest(request.op, request.args))
     case "stats":
       // The GitHub counts wait on GitHub, so the request runs off the state queue.
       return .success(try JSON(encoding: userStats(request.args)))

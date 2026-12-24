@@ -70,7 +70,7 @@ final class RemoteShell: @unchecked Sendable {
     process.standardOutput = stdoutPipe
     process.standardError = stderrPipe
     // A write to a pipe whose reader ended would otherwise raise SIGPIPE and end sbd.
-    _ = fcntl(writer, F_SETNOSIGPIPE, 1)
+    SIGPIPEGuard.set(onPipe: writer)
     // A write must be able to stop at a deadline, so it never blocks.
     _ = fcntl(writer, F_SETFL, fcntl(writer, F_GETFL) | O_NONBLOCK)
     try process.run()

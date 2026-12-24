@@ -94,6 +94,11 @@ public struct SessionIssue: Codable, Equatable, Sendable {
   }
 }
 
+extension IssueRef {
+  /// The issue's label with its repo and its GitLab host, or `#N` without a repo.
+  public var label: String { SessionIssue(repo: repo, number: number, via: .set, host: host).label(from: nil) }
+}
+
 public enum Issues {
   /// GitHub's closing keywords as whole words, an optional colon, whitespace,
   /// and one ref. GitHub links only the ref right after a keyword.
@@ -227,6 +232,12 @@ public enum Issues {
     }
     return SessionIssue(repo: repo, number: number, via: via, url: url, host: host)
   }
+
+  /// The id of Issues among the work item sources.
+  public static let sourceId = "issues"
+  public static let sourceTitle = "Issues"
+  /// The name of an SF Symbol.
+  public static let sourceSymbol = "smallcircle.filled.circle"
 
   /// Start, Edit Prompt, and Follow-up open a GitHub checkout, so they refuse a GitLab issue with this message.
   public static let gitlabStartRefusal = "Switchboard can't start a session on a GitLab issue yet"
