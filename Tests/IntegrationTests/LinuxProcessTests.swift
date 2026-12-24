@@ -62,12 +62,12 @@
 
       let result = try DetachedRun.run(
         executable: "/bin/sh", arguments: ["-c", "echo $$ >made; ps -o sid= -p $$"], env: ["PATH": "/usr/bin:/bin"],
-        folder: folder, log: "\(folder)/log", timeout: 20
-      ) {
-        pid = $0
-        usleep(300_000)
-        early = FileManager.default.fileExists(atPath: made)
-      }
+        folder: folder, log: "\(folder)/log", timeout: 20,
+        onStart: {
+          pid = $0
+          usleep(300_000)
+          early = FileManager.default.fileExists(atPath: made)
+        })
 
       #expect(!early)
       #expect(result.exit == 0)
@@ -100,8 +100,8 @@
 
       #expect(throws: APIError.self) {
         try DetachedRun.run(
-          executable: program, arguments: [], env: [:], folder: workingFolder, log: "\(folder)/log", timeout: 20
-        ) { _ in started = true }
+          executable: program, arguments: [], env: [:], folder: workingFolder, log: "\(folder)/log", timeout: 20,
+          onStart: { _ in started = true })
       }
 
       #expect(!started)
