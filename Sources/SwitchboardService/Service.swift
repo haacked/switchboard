@@ -108,10 +108,8 @@ public final class Service {
     /// skipped. A turn gets one attempt per run of sbd, so a restart retries
     /// a summary that failed.
     var summaryAttempt: Int64 = 0
-    /// The PR and head commit whose merge brief this sbd last started or skipped, as `#N@sha`.
-    var mergeBrief = BriefAttempt()
-    /// The card whose plan brief this sbd last started or skipped.
-    var planBrief = BriefAttempt()
+    var prBrief: PRBriefAttempt?
+    var planBrief = PlanBriefAttempt()
     /// When a start of claude queued behind the live cap.
     var queuedSince: Int64?
     /// What caused the queued start. It is set and cleared with `queuedSince`.
@@ -392,6 +390,9 @@ public final class Service {
   /// When sbd last pruned the recorded ids of the hosts' events.
   var hostEventsPruned: Int64 = 0
   let triageJobs = jobQueue("sbd.triage", width: 2)
+  /// Runs the PR briefs one at a time, apart from `triageJobs`. The first start after an upgrade queues one for each
+  /// idle session with an open PR, and Inbox summaries don't wait for them. A brief that the user looks at goes first.
+  let prBriefJobs = jobQueue("sbd.pr-briefs", width: 1)
   /// The skills that each account's Manager conversations and operator can load, by account folder and name.
   var skillIndex: [String: [String: CatalogEntry]] = [:]
   /// The classifier's labels, as `Home.skillLabels` holds them.
@@ -410,8 +411,8 @@ public final class Service {
   var skillUnchecked: Set<String> = []
   /// Runs the skill classifier, one run at a time, because a first scan can queue dozens.
   let skillJobs = jobQueue("sbd.skills", width: 1)
-  /// Runs the calls that name new sessions, apart from `triageJobs`, so names and turn summaries don't wait on each
-  /// other.
+  /// Runs the calls that write new sessions' names and goals, apart from `triageJobs`, so names and turn summaries
+  /// don't wait on each other.
   let nameJobs = jobQueue("sbd.session-names", width: 2)
   /// Runs the scans of the accounts' skill folders, one at a time.
   let skillScanQueue = DispatchQueue(label: "sbd.skill-scan")
@@ -1116,10 +1117,16 @@ public final class Service {
         throw refusal
       }
       try openSession(id)
+      if Self.isUser(args) { userLooksAtPR(id) }
       if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id, for: origin)) }
       return try JSON(encoding: summary(id, for: origin))
     case "send":
       return try sendRequest(args, by: Service.author(args))
+    case "brief":
+      // Unlike `open`, it starts no claude and records no view.
+      let id = try lookup(args)
+      if Self.isUser(args) { userLooksAtPR(id) }
+      return try JSON(encoding: summary(id, for: origin))
     case "dependency-resolved":
       return try dependencyResolved(args)
     case "pause-reminder":
@@ -1540,13 +1547,13 @@ public final class Service {
   }
 
   /// Runs after each verdict sbd computes for a session: after an event, on
-  /// each tick, and once at startup. A brief and a draft's target serve the Inbox item, so a paused session that woke
+  /// each tick, and once at startup. A plan's brief and a draft's target serve the Inbox item, so a paused session that woke
   /// gets them from its unpaused verdict.
   func afterTrack(_ id: String, _ verdict: Verdict) {
     recordDoneSince(id, verdict)
     summarizeTurn(id, verdict)
+    briefEndedTurn(id)
     let item = entries[id].flatMap { wokenVerdict($0.session, $0.facts, verdict, now: nowMs()) } ?? verdict
-    summarizeMerge(id, item)
     summarizePlan(id, item)
     resolveDraftTargets(id, item)
     clearHighlightOnDone(id, verdict)
@@ -1805,12 +1812,10 @@ public final class Service {
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     // Before either path sets an auto branch, which would read as a branch that the caller chose.
-    let namingPrompt =
-      args.name == nil && (args.branch ?? "").isEmpty
-        && !(args.prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? args.prompt : nil
+    let named = args.name != nil || !(args.branch ?? "").isEmpty
     if let host = args.host {
       return try startSession(
-        args, onHost: host, origin: origin, promptBy: promptBy, namingPrompt: namingPrompt, configure: configure)
+        args, onHost: host, origin: origin, promptBy: promptBy, named: named, configure: configure)
     }
     var args = args
     args.branch = try branch(of: args, repo: (args.path as NSString).standardizingPath, at: mac)
@@ -1837,7 +1842,7 @@ public final class Service {
       // The launch reads the cached checkout, so git doesn't run on the state queue.
       if let main { memoryCheckouts[folder.cwd] = main }
       let summary = try create(args, folder, origin: origin, promptBy: promptBy, configure: configure)
-      queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
+      queueSessionName(summary.id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       // The session's creation time keeps the repo in its place in the list after the session is removed.
       if let main { try? store.remember(repo: main, used: summary.created ?? nowMs()) }
       return summary
@@ -1862,7 +1867,7 @@ public final class Service {
   /// It waits for the host, makes the folder and worktree there off the state queue, and reads the host's
   /// panes and processes before it creates the session.
   private func startSession(
-    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, namingPrompt: String?,
+    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, named: Bool,
     configure: (inout Session) -> Void
   ) throws -> SessionSummary {
     let key = SiteKey.host(host)
@@ -1904,7 +1909,7 @@ public final class Service {
         install(read, onSite: key)
       }
       let summary = try create(args, folder, origin: origin, box: box, promptBy: promptBy, configure: configure)
-      queueSessionName(summary.id, prompt: namingPrompt, worktree: args.worktree == true)
+      queueSessionName(summary.id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       return summary
     }
   }
@@ -3859,6 +3864,8 @@ public final class Service {
       openPrompt: facts.openPermission != nil || facts.openQuestion != nil, pr: facts.pr.map(PRSummary.init),
       markedDone: s.done)
     out.url = SessionLink.url(for: id).absoluteString
+    out.goal = facts.goal?.value
+    out.prBrief = PRBriefSummary(facts).map(Box.init)
     if let pr = facts.pr, let github {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))
       // The poller has no read of a PR until its first poll after a restart, so the PR's last `pr` event stands in.

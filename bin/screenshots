@@ -125,11 +125,11 @@ for name in "${wanted[@]}"; do
   accounts) shot accounts SB_ACCOUNTS=open && fit accounts ;;
   session-panel)
     # The drawing leaves the terminal blank, so the image keeps only the side panel, which spans
-    # x 1200 to 1440 and y 155 to 720 in points of the window.
+    # x 1200 to 1440 and y 111 to 900 in points of the window.
     shot session-panel SB_SELECT=swait1
     file=$out/session-panel.png
     scale=$(($(sips -g pixelWidth "$file" | awk '/pixelWidth/ {print $2}') / width))
-    sips -c $((565 * scale)) $(((width - 1200) * scale)) --cropOffset $((155 * scale)) $((1200 * scale)) "$file" >/dev/null
+    sips -c $((789 * scale)) $(((width - 1200) * scale)) --cropOffset $((111 * scale)) $((1200 * scale)) "$file" >/dev/null
     echo "$file"
     ;;
   search) shot search SB_SHEET=search SB_SEARCH=search && fit search ;;

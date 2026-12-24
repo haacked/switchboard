@@ -162,22 +162,22 @@ extension SessionNamerTests {
 extension SessionNamerTests {
   @Suite struct Parse {
     @Test func readsTheNameFromTheStructuredOutput() throws {
-      #expect(try SessionNamer.parse(namerEnvelope(["name": "fix-login-redirect"])) == "fix-login-redirect")
+      #expect(try SessionNamer.parse(namerEnvelope(["name": "fix-login-redirect"])).name == "fix-login-redirect")
     }
 
     @Test func readsTheResultTextWhenThereIsNoStructuredOutput() throws {
       let output = JSON.object(["result": .string(#"{"name":"fix-login-redirect"}"#)]).text
 
-      #expect(try SessionNamer.parse(output) == "fix-login-redirect")
+      #expect(try SessionNamer.parse(output).name == "fix-login-redirect")
     }
 
     @Test func anUppercaseNameIsLowercased() throws {
-      #expect(try SessionNamer.parse(namerEnvelope(["name": "Fix-Login"])) == "fix-login")
+      #expect(try SessionNamer.parse(namerEnvelope(["name": "Fix-Login"])).name == "fix-login")
     }
 
     @Test(arguments: acceptedAsIs)
     func parseAcceptsWhatValidateAccepts(_ name: String) throws {
-      #expect(try SessionNamer.parse(namerEnvelope(["name": .string(name)])) == name)
+      #expect(try SessionNamer.parse(namerEnvelope(["name": .string(name)])).name == name)
     }
 
     @Test(arguments: rejectedAsIs + ["", "Fix The Bug!"])
@@ -213,6 +213,139 @@ extension SessionNamerTests {
     ])
     func throwsOnAnOutputWithoutAnAnswerObject(_ output: String) {
       #expect(throws: (any Error).self) { try SessionNamer.parse(output) }
+    }
+  }
+}
+
+// MARK: - Goal
+
+extension SessionNamerTests {
+  @Suite struct Goal {
+    @Test func theAnswerGivesTheNameAndTheGoal() throws {
+      let answer = try SessionNamer.parse(
+        namerEnvelope(["name": "fix-login-redirect", "goal": "Logging in returns people to the page they left."]))
+
+      #expect(answer.name == "fix-login-redirect")
+      #expect(answer.goal == "Logging in returns people to the page they left.")
+    }
+
+    @Test func anAnswerWithoutAGoalStillGivesTheName() throws {
+      let answer = try SessionNamer.parse(namerEnvelope(["name": "fix-login-redirect"]))
+
+      #expect(answer.name == "fix-login-redirect")
+      #expect(answer.goal == nil)
+    }
+
+    @Test(
+      arguments: ["", " \n\t ", .null, 3, true, ["Fix the login."], ["text": "Fix the login."]] as [JSON])
+    func anUnusableGoalIsNoGoalAndKeepsTheName(_ goal: JSON) throws {
+      let answer = try SessionNamer.parse(namerEnvelope(["name": "fix-login-redirect", "goal": goal]))
+
+      #expect(answer.name == "fix-login-redirect")
+      #expect(answer.goal == nil)
+    }
+
+    @Test func theGoalIsOneTrimmedLine() throws {
+      let answer = try SessionNamer.parse(
+        namerEnvelope(["name": "fix-login-redirect", "goal": "  Logging in returns people\nto the page they left. \n"]))
+
+      #expect(answer.goal == "Logging in returns people to the page they left.")
+    }
+
+    @Test func aLongGoalIsCut() throws {
+      let long = String(repeating: "word ", count: 5_000)
+
+      let goal = try #require(
+        try SessionNamer.parse(namerEnvelope(["name": "fix-login-redirect", "goal": .string(long)])).goal)
+
+      #expect(goal.hasPrefix("word word"))
+      #expect(goal.count <= SessionNamer.maxGoal)
+    }
+
+    @Test func theSchemaAsksForAGoalAndStillRequiresTheName() {
+      let properties = SessionNamer.schema["properties"]
+
+      #expect(properties?["goal"] != nil)
+      #expect(properties?["name"]?["pattern"]?.string == SessionNamer.pattern)
+      #expect(SessionNamer.schema["required"]?.array?.contains("name") == true)
+    }
+
+    /// The model decides whether a prompt states a goal, so the system prompt has to name the prompts that don't.
+    @Test(arguments: ["goal", "file", "brief", "command"])
+    func theSystemPromptNamesTheGoalAndThePromptsWithoutOne(_ word: String) {
+      #expect(SessionNamer.system.lowercased().contains(word), "\(SessionNamer.system)")
+    }
+  }
+}
+
+// MARK: - The goal in the session's facts
+
+extension SessionNamerTests {
+  @Suite struct GoalFacts {
+    private static let goal = "Logging in returns people to the page they left."
+
+    private static func named(_ t: Int64, goal: JSON?) -> Event {
+      var data: [String: JSON] = ["name": "fix-login-redirect", "from": "widgets"]
+      data["goal"] = goal
+      return event("session-name", t, data)
+    }
+
+    private static func folded(_ events: [Event]) -> SessionFacts {
+      var facts = SessionFacts()
+      for event in events { facts.apply(event) }
+      return facts
+    }
+
+    private static func goalText(_ facts: SessionFacts) throws -> String? { try JSON(encoding: facts)["goal"]?.string }
+
+    @Test func theNamingEventSetsTheGoal() throws {
+      #expect(try Self.goalText(Self.folded([Self.named(1, goal: .string(Self.goal))])) == Self.goal)
+    }
+
+    @Test func aNamingEventFromBeforeGoalsHasNone() throws {
+      #expect(try Self.goalText(Self.folded([Self.named(1, goal: nil)])) == nil)
+    }
+
+    @Test(arguments: ["Add a dark mode.", nil] as [JSON?])
+    func aLaterNamingEventKeepsTheFirstGoal(_ later: JSON?) throws {
+      let facts = Self.folded([Self.named(1, goal: .string(Self.goal)), Self.named(2, goal: later)])
+
+      #expect(try Self.goalText(facts) == Self.goal)
+    }
+
+    @Test(
+      arguments: [
+        event("UserPromptSubmit", 2, ["prompt": "Add a dark mode"]),
+        event("SessionStart", 2, ["source": "clear"]),
+        event(ConversationReset.event, 2),
+      ])
+    func aLaterPromptOrAClearKeepsTheGoal(_ later: Event) throws {
+      let facts = Self.folded([Self.named(1, goal: .string(Self.goal)), later])
+
+      #expect(try Self.goalText(facts) == Self.goal)
+    }
+
+    @Test func aSnapshotKeepsTheGoal() throws {
+      let facts = Self.folded([Self.named(1, goal: .string(Self.goal))])
+
+      let decoded = try JSONCoding.convert(facts, to: SessionFacts.self)
+
+      #expect(try Self.goalText(decoded) == Self.goal)
+      #expect(decoded == facts)
+    }
+
+    @Test func aSnapshotFromBeforeGoalsDecodes() throws {
+      let facts = Self.folded([
+        event("UserPromptSubmit", 1, ["prompt": "Fix the login"]), Self.named(2, goal: .string(Self.goal)),
+      ])
+      var object = try #require(try JSON(encoding: facts).object)
+      let removed = object.removeValue(forKey: "goal")
+      try #require(removed != nil)
+
+      let decoded = try JSONCoding.convert(JSON.object(object), to: SessionFacts.self)
+
+      #expect(try Self.goalText(decoded) == nil)
+      #expect(decoded.prompts == facts.prompts)
     }
   }
 }

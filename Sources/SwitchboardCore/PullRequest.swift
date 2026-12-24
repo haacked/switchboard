@@ -98,7 +98,7 @@ public struct PRComment: Codable, Equatable, Sendable {
 }
 
 /// A PR as the poller last read it from GitHub.
-public struct PullRequest: Codable, Equatable, Sendable {
+public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
   /// GitHub's node id.
   public var id: String
   public var number: Int
@@ -106,6 +106,9 @@ public struct PullRequest: Codable, Equatable, Sendable {
   /// owner/name.
   public var repo: String
   public var title: String
+  /// `PullRequest.hash(body:)` of the description. nil when the poll did not read it, as in events that an older sbd
+  /// recorded.
+  public var bodyHash: String?
   public var state: PRState
   public var draft: Bool
   public var head: String

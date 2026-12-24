@@ -15,12 +15,6 @@ private func withNamingService(config extra: [String: JSON] = [:], _ body: (Serv
   try body(try makeService(home: home, config: extra))
 }
 
-/// A quota that every account has spent.
-private struct NoBudget: QuotaBudget {
-  func hasBudget(account: String) -> Bool { false }
-  func loginWorks(account: String, since: Int64) -> Bool { false }
-}
-
 private let namingReply = HeadlessReply(
   output: "{}", usage: TokenCounts(input: 100, output: 20, cacheRead: 300, cacheWrite: 40), model: "claude-haiku-5-5")
 
@@ -32,11 +26,24 @@ extension Service {
   }
 
   /// Hands the session a naming answer on the state queue, as the job does once claude answers.
-  fileprivate func answerName(_ id: String, _ result: Result<String, Error>, reply: HeadlessReply? = namingReply) {
+  fileprivate func answerName(
+    _ id: String, _ result: Result<SessionNamer.Answer, Error>, reply: HeadlessReply? = namingReply
+  ) {
     queue.sync { finishSessionName(id, HeadlessOutcome(reply: reply, result: result)) }
   }
 
-  fileprivate func answerName(_ id: String, _ name: String) { answerName(id, .success(name)) }
+  fileprivate func answerName(_ id: String, _ name: String, goal: String? = nil) {
+    answerName(id, .success(SessionNamer.Answer(name: name, goal: goal)))
+  }
+
+  fileprivate func goal(_ id: String) -> String? { queue.sync { summary(id).goal } }
+
+  /// Queues the naming call for the prompt and waits for its answer to apply.
+  fileprivate func nameSession(_ id: String, prompt: String?, named: Bool = false) {
+    queue.sync { queueSessionName(id, prompt: prompt, worktree: false, named: named) }
+    nameJobs.waitUntilAllOperationsAreFinished()
+    queue.sync {}
+  }
 
   fileprivate func nameEvents(_ id: String) throws -> [Event] {
     try queue.sync { try store.events(session: id, kinds: ["session-name"]) }
@@ -163,6 +170,250 @@ extension SessionNameApplyTests {
         service.answerName("s1", "add-oauth-support")
 
         #expect(service.liveName("s1") == "fix-login-redirect")
+      }
+    }
+  }
+}
+
+// MARK: - Goal
+
+private let loginGoal = "Logging in returns people to the page they left."
+
+/// A `Service` whose claude is a script that answers every call with `name` and a goal. `calls` counts the runs of
+/// the script, whatever the call was for.
+private func withAnsweringClaude(
+  config extra: [String: JSON] = [:], name: String = "fix-login-redirect",
+  _ body: (Service, _ calls: () -> Int) throws -> Void
+) throws {
+  let folder = try makeShortTempFolder()
+  defer { try? FileManager.default.removeItem(atPath: folder) }
+  let answer: JSON = [
+    "is_error": false, "structured_output": ["name": .string(name), "goal": .string(loginGoal)],
+  ]
+  try answer.text.write(toFile: "\(folder)/answer.json", atomically: true, encoding: .utf8)
+  let claude = "\(folder)/claude"
+  try writeStub(
+    claude,
+    """
+    cat >/dev/null
+    echo call >>"\(folder)/calls.log"
+    cat "\(folder)/answer.json"
+    """)
+  try withNamingService(config: ["claude": .string(claude)].merging(extra) { $1 }) { service in
+    try body(service) {
+      ((try? String(contentsOfFile: "\(folder)/calls.log", encoding: .utf8)) ?? "").split(separator: "\n").count
+    }
+  }
+}
+
+extension SessionNameApplyTests {
+  @Suite struct Goal {
+    @Test(.timeLimit(.minutes(1)))
+    func oneCallGivesTheNameAndTheGoal() throws {
+      try withAnsweringClaude { service, calls in
+        try service.addLive("s1", name: fallback)
+
+        service.nameSession("s1", prompt: "Fix the login redirect")
+
+        #expect(service.liveName("s1") == "fix-login-redirect")
+        #expect(service.goal("s1") == loginGoal)
+        #expect(calls() == 1)
+        #expect(try service.queue.sync { try service.store.headlessCalls(since: 0) }.map(\.kind) == ["sessionName"])
+      }
+    }
+
+    /// The answer's name is never used, so an invalid one doesn't lose the goal.
+    @Test(.timeLimit(.minutes(1)), arguments: ["fix-login-redirect", "Fix The Bug!"])
+    func aNamedSessionGetsTheGoalAndKeepsItsName(_ answer: String) throws {
+      try withAnsweringClaude(name: answer) { service, calls in
+        try service.addLive("s1", name: "mine")
+        service.queue.sync {
+          service.queueSessionName("s1", prompt: "Fix the login redirect", worktree: false, named: true)
+          #expect(service.entries["s1"]?.pendingName == nil)
+        }
+        service.nameJobs.waitUntilAllOperationsAreFinished()
+
+        #expect(service.liveName("s1") == "mine")
+        #expect(service.goal("s1") == loginGoal)
+        #expect(calls() == 1)
+        let events = try service.nameEvents("s1")
+        #expect(events.count == 1)
+        #expect(events.first?.data["goal"]?.string == loginGoal)
+        for key in ["name", "from", "skipped", "error"] { #expect(events.first?.data[key] == nil, "\(key)") }
+        #expect(try service.queue.sync { try service.store.headlessCalls(since: 0) }.map(\.error) == [nil])
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFailedCallKeepsANamedSessionsNameAndRecordsTheError() throws {
+      try withNamingService { service in
+        try service.addLive("s1", name: "mine")
+
+        service.nameSession("s1", prompt: "Fix the login redirect", named: true)
+
+        #expect(service.liveName("s1") == "mine")
+        #expect(service.goal("s1") == nil)
+        #expect(try service.nameEvents("s1").first?.data["error"] != nil)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aGoalForARemovedSessionRecordsNoEvent() throws {
+      try withNamingService { service in
+        try service.addLive("s1", name: "mine")
+        try service.remove("s1")
+
+        service.queue.sync {
+          let answer = SessionNamer.Answer(name: nil, goal: "x")
+          service.finishSessionName("s1", HeadlessOutcome(reply: namingReply, result: .success(answer)), named: true)
+        }
+
+        #expect(service.liveName("s1") == nil)
+        #expect(try service.nameEvents("s1").isEmpty)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["", " \n\t"], [true, false])
+    func aBlankPromptMakesNoCall(_ prompt: String, _ named: Bool) throws {
+      try withAnsweringClaude { service, calls in
+        try service.addLive("s1", name: "mine")
+
+        service.nameSession("s1", prompt: prompt, named: named)
+
+        #expect(calls() == 0)
+        #expect(!service.hasPendingName("s1"))
+        #expect(try service.nameEvents("s1").isEmpty)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSessionWithoutANamingPromptHasNoGoalAndNoCall() throws {
+      try withAnsweringClaude { service, calls in
+        try service.addLive("s1", name: "mine")
+
+        service.nameSession("s1", prompt: nil)
+
+        #expect(service.goal("s1") == nil)
+        #expect(calls() == 0)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSessionWhoseNamingIsOffHasNoGoalAndNoCall() throws {
+      try withAnsweringClaude(config: ["sessionNames": ["enabled": false]]) { service, calls in
+        try service.addLive("s1", name: fallback)
+
+        service.nameSession("s1", prompt: "Fix the login redirect")
+
+        #expect(service.goal("s1") == nil)
+        #expect(calls() == 0)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSessionWhoseQuotaIsSpentHasNoGoalAndNoCall() throws {
+      try withAnsweringClaude { service, calls in
+        try service.addLive("s1", name: fallback)
+        service.queue.sync { service.quota = NoBudget() }
+
+        service.nameSession("s1", prompt: "Fix the login redirect")
+
+        #expect(service.goal("s1") == nil)
+        #expect(calls() == 0)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAnswerWithoutAGoalNamesTheSessionAndStoresNoGoal() throws {
+      try withNamingService { service in
+        try service.addPendingName("s1")
+
+        service.answerName("s1", "fix-login-redirect", goal: nil)
+
+        #expect(service.liveName("s1") == "fix-login-redirect")
+        #expect(service.goal("s1") == nil)
+        let summary = try JSON(encoding: service.queue.sync { service.summary("s1") })
+        #expect(summary["goal"] == nil)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFailedCallStoresNoGoal() throws {
+      try withNamingService { service in
+        try service.addPendingName("s1")
+
+        service.answerName("s1", .failure(APIError("boom")))
+
+        #expect(service.goal("s1") == nil)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSecondAnswerKeepsTheFirstGoal() throws {
+      try withNamingService { service in
+        try service.addPendingName("s1")
+        service.answerName("s1", "fix-login-redirect", goal: loginGoal)
+
+        service.answerName("s1", "add-dark-mode", goal: "People can read the app at night.")
+
+        #expect(service.goal("s1") == loginGoal)
+      }
+    }
+
+    /// The rename chose a name and says nothing about the goal, which comes from the first prompt either way.
+    @Test(.timeLimit(.minutes(1)))
+    func aRenameBeforeTheAnswerKeepsTheNewNameAndStoresTheGoal() throws {
+      try withNamingService { service in
+        try service.addPendingName("s1")
+        try service.renameRequest("s1", to: "mine")
+
+        service.answerName("s1", "fix-login-redirect", goal: loginGoal)
+
+        #expect(service.liveName("s1") == "mine")
+        #expect(service.goal("s1") == loginGoal)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAnswerWhoseNamesAreAllTakenStoresTheGoal() throws {
+      try withNamingService { service in
+        try service.addLive("t1", name: "fix-login")
+        for n in 2...99 { try service.addLive("t\(n)", name: "fix-login-\(n)") }
+        try service.addPendingName("s1")
+
+        service.answerName("s1", "fix-login", goal: loginGoal)
+
+        #expect(service.liveName("s1") == fallback)
+        #expect(service.goal("s1") == loginGoal)
+      }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theStoreKeepsTheGoal() throws {
+      try withNamingService { service in
+        try service.addPendingName("s1")
+        service.answerName("s1", "fix-login-redirect", goal: loginGoal)
+
+        try service.reload("s1")
+
+        #expect(service.goal("s1") == loginGoal)
+      }
+    }
+
+    /// The app can be newer than the sbd that it talks to.
+    @Test(.timeLimit(.minutes(1)))
+    func aSummaryFromBeforeGoalsDecodes() throws {
+      try withNamingService { service in
+        try service.addPendingName("s1")
+        service.answerName("s1", "fix-login-redirect", goal: loginGoal)
+        var object = try #require(try JSON(encoding: service.queue.sync { service.summary("s1") }).object)
+        let removed = object.removeValue(forKey: "goal")
+        try #require(removed != nil)
+
+        let decoded = try JSONCoding.convert(JSON.object(object), to: SessionSummary.self)
+
+        #expect(decoded.goal == nil)
+        #expect(decoded.name == "fix-login-redirect")
       }
     }
   }

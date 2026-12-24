@@ -206,3 +206,15 @@ func parse(_ r: CommandResult, sourceLocation: SourceLocation = #_sourceLocation
   try #require(
     JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"), sourceLocation: sourceLocation)
 }
+
+/// Waits for a connection to the listener and returns it.
+func acceptOne(_ listener: Int32, seconds: Int32 = 5) throws -> Int32 {
+  var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+  guard poll(&waiting, 1, seconds * 1000) == 1 else {
+    throw TestError(description: "no connection reached the listener in \(seconds) s")
+  }
+  let fd = accept(listener, nil, nil)
+  guard fd >= 0 else { throw TestError(description: "accept: \(UnixSocket.errnoText())") }
+  UnixSocket.configure(fd, timeout: 5)
+  return fd
+}

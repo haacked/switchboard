@@ -85,7 +85,7 @@ private struct OwnTmux {
 
   // MARK: Trees that sbd stops
 
-  @Test func stopsATmuxServerOfAnUnknownSessionAndItsPane() throws {
+  @Test(.stopsOrphans) func stopsATmuxServerOfAnUnknownSessionAndItsPane() throws {
     let (sbd, s, strays) = try session()
     defer { strays.killAll() }
     let own = try OwnTmux(s, strays)
@@ -95,7 +95,7 @@ private struct OwnTmux {
     try expectStopped(sbd, [own.server, own.pane])
   }
 
-  @Test func stopsAnOrphanWithoutASessionId() throws {
+  @Test(.stopsOrphans) func stopsAnOrphanWithoutASessionId() throws {
     let (sbd, s, strays) = try session()
     defer { strays.killAll() }
     let job = try startOrphan(s, strays, nohupJob)
@@ -105,7 +105,7 @@ private struct OwnTmux {
     try expectStopped(sbd, [job])
   }
 
-  @Test func sparesSbdsTmuxServerAndTheOtherSessionsPanes() throws {
+  @Test(.stopsOrphans) func sparesSbdsTmuxServerAndTheOtherSessionsPanes() throws {
     let (sbd, s, strays) = try session()
     defer { strays.killAll() }
     let other = try sbd.worktreeSession("\(sbd.home.path)/repo", branch: "haacked/other")
@@ -131,12 +131,12 @@ private struct OwnTmux {
 
   /// `script` opens the client's terminal and reads its output, as a terminal app does. It runs in /, so only the
   /// terminal links the client to the server's tree.
-  @Test func refusesATmuxServerUntilItsClientDetaches() throws {
+  @Test(.stopsOrphans) func refusesATmuxServerUntilItsClientDetaches() throws {
     let (sbd, s, strays) = try session()
     defer { strays.killAll() }
     let own = try OwnTmux(s, strays)
     try strays.spawn(
-      "/usr/bin/script", ["-q", "/dev/null", own.tmux, "-S", own.socket, "attach-session", "-t", "=own"], cwd: "/",
+      "/usr/bin/script", scriptArguments([own.tmux, "-S", own.socket, "attach-session", "-t", "=own"]), cwd: "/",
       environment: ["TERM": "xterm-256color", "TMUX": ""])
     let client = try #require(try sbd.waitFor("the client to attach", fetch: own.clients) { !$0.isEmpty }.first)
     strays.others.append(client)

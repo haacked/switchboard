@@ -363,7 +363,8 @@ import Testing
   // MARK: The sandbox
 
   /// The model's shell reaches sbd.sock only with the socket-only permission profile.
-  @Test(arguments: [true, false]) func theModelsShellReachesSbdOnlyWithTheSocketProfile(_ profile: Bool) throws {
+  @Test(.needsMacOS("sandbox-exec, which blocks the socket"), arguments: [true, false])
+  func theModelsShellReachesSbdOnlyWithTheSocketProfile(_ profile: Bool) throws {
     let c = try StubPane()
     try #"nc -U -w1 "$SB_HOME/sbd.sock" </dev/null && echo connected || echo blocked"#
       .write(toFile: "\(c.base)/probe.sh", atomically: true, encoding: .utf8)

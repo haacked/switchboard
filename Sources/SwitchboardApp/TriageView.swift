@@ -16,39 +16,6 @@ struct TriageDetail: View {
       ? .terminal : .summary
   }
 
-  struct BarLink {
-    /// The PR number, such as "#4812".
-    var label: String
-    /// The PR's status, title, and head branch, which the label leaves out.
-    var help: String
-    var status = ""
-    var url: URL
-    var owners: CodeOwnerStatus?
-    /// The PR's branch when the folder is on another branch.
-    var head: String?
-  }
-
-  /// The PR that the bar links to, with the code owners of that PR. A docket
-  /// row links to the PR that docket reviews and ignores its `pr`. The bar
-  /// therefore never shows one PR's link beside another PR's code owners.
-  static func prLink(for session: SessionSummary) -> BarLink? {
-    if let docket = session.docket {
-      guard let url = docket.link else { return nil }
-      let label = DocketRef(docket.pullRequest).map { "#\($0.number)" } ?? docket.pullRequest
-      let title = docket.review?.title.flatMap { $0.isEmpty ? nil : $0 }
-      return BarLink(
-        label: label, help: [docket.pullRequest, title].compactMap { $0 }.joined(separator: ": "), url: url)
-    }
-    guard let pr = session.pr, let url = pr.link else { return nil }
-    let head = pr.otherBranch(than: session.branch)
-    var help = pr.line
-    if !pr.title.isEmpty { help += " · \(pr.repo): \(pr.title)" }
-    if let prBranch = pr.head, !prBranch.isEmpty { help += ". The PR's branch is \(prBranch)." }
-    if head != nil { help += " This folder is on \(session.branch ?? "another branch")." }
-    return BarLink(
-      label: pr.numberLabel, help: help, status: pr.status.rawValue, url: url, owners: pr.codeOwners, head: head)
-  }
-
   struct ReplyKey: Hashable {
     var session: String
     var reply: String?
@@ -120,7 +87,7 @@ struct TriageDetail: View {
 
   private var bar: some View {
     let name = model.inboxName(session)
-    let link = Self.prLink(for: session)
+    let link = SessionInfo(session: session).prNumber
     // When the pane is narrow, the branch drops out whole first, then the repo, then the PR's head branch. Only the
     // name truncates. The PR number and the buttons keep their full width.
     return HStack(spacing: 8) {
@@ -147,7 +114,7 @@ struct TriageDetail: View {
 
   /// The bar's leading items. `dropping` leaves out that many of the branch, the repo, and the PR's head branch, in
   /// that order.
-  private func leading(name: String, link: BarLink?, dropping: Int) -> some View {
+  private func leading(name: String, link: SessionInfo.PRNumber?, dropping: Int) -> some View {
     HStack(spacing: 8) {
       Text(name).fontWeight(.medium).lineLimit(1).help(name)
       if dropping < 2, let repo = session.repoFolder {

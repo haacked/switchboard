@@ -504,7 +504,12 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// When the session was added, in ms since the epoch. An imported
   /// follow-up was added on the date of its line.
   public var created: Int64?
+  /// What the session is for, in one sentence that a model wrote from the session's first prompt. It is nil when the
+  /// prompt didn't say, or when no model read the prompt. It doesn't change when the session gets a PR.
+  public var goal: String?
   public var pr: PRSummary?
+  /// The model's last brief of `pr`, or nil when it has none.
+  public var prBrief: Box<PRBriefSummary>?
   /// True when `sb done` or the app marked the session done. A merged or
   /// closed PR can put a session in Done without it.
   public var markedDone: Bool

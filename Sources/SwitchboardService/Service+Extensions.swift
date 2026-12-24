@@ -5,24 +5,13 @@ import SwitchboardCore
 extension Service {
   static let extensionsRefusal =
     "a session can't add, change, or approve an extension. Run sb ext in your own terminal"
-  #if os(Linux)
-    static let unplacedExtensionRefusal =
-      "sbd can't tell on Linux whether a session sent this, so it can't add, change, or approve an extension"
-  #endif
 
   /// Runs off the state queue, because it reads files and the Keychain. sbd can't tell the user's terminal from a
   /// process that left its session, so a change needs only that sbd doesn't find the sender in a session.
   func extensionRequest(_ op: String, _ args: JSON, sender: Sender) throws -> JSON {
     if op == "extensions" { return try JSON(encoding: extensions.infos()) }
     switch sender {
-    case .sbd, .app: break
-    case .unverified:
-      // Linux gives sbd no audit token, so every session's request is unverified there.
-      #if os(Linux)
-        throw APIError(Self.unplacedExtensionRefusal)
-      #else
-        break
-      #endif
+    case .sbd, .app, .unverified: break
     case .session, .web: throw APIError(Self.extensionsRefusal)
     }
     if op == "extension-add" {

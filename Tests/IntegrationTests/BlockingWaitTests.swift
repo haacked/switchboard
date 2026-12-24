@@ -268,7 +268,9 @@ import Testing
   }
 
   /// The proxy holds the answer that has the new wait, so both signals arrive before sb takes either.
-  @Test(arguments: [(SIGTERM, SIGHUP, 143), (SIGHUP, SIGTERM, 129)] as [(Int32, Int32, Int32)])
+  @Test(
+    .needsMacOS("kqueue, which reports pending signals in the order they came"),
+    arguments: [(SIGTERM, SIGHUP, 143), (SIGHUP, SIGTERM, 129)] as [(Int32, Int32, Int32)])
   func theFirstOfTwoSignalsSetsTheExitCode(_ first: Int32, _ second: Int32, _ status: Int32) throws {
     let sbd = try Instance()
     let s = try sbd.idleSession()

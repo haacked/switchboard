@@ -1273,10 +1273,19 @@ import Testing
   @Test(arguments: [
     "the session's own schedule", "another session at the physical path", "another session at a symlink to the folder",
     "another session at the physical path, with the folder's parent gone too",
-    "another session at the path in other letter case", "another session in another folder that is gone",
-    "another session that is removed while its run ends", "another session in a folder that sbd can't read",
+    "another session in another folder that is gone", "another session that is removed while its run ends",
+    "another session in a folder that sbd can't read",
   ])
   func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: String) throws {
+    try expectRefusalWhileAScriptRuns(row)
+  }
+
+  @Test(.needsMacOS("a disk that ignores letter case"))
+  func aScriptRunInFlightAtThePathInOtherLetterCaseRefusesTheResumeUntilItEnds() throws {
+    try expectRefusalWhileAScriptRuns("another session at the path in other letter case")
+  }
+
+  private func expectRefusalWhileAScriptRuns(_ row: String) throws {
     let sbd = try Instance(startingSbd: false)
     let home = sbd.home.path
     try FileManager.default.createDirectory(atPath: "\(home)/root", withIntermediateDirectories: true)

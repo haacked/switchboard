@@ -1047,10 +1047,10 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
 #endif
 
 @Suite struct SessionHeaderItemTests {
-  private func link(_ url: String?) -> SessionHeaderLine.Item? {
+  private func link(_ url: String?) -> SessionInfo.Fact? {
     var s = needsItem("s1")
     s.item = Box(WorkItemRef(source: "fixture", id: "SEC-12", title: "Rotate the key", url: url))
-    return SessionHeaderLine.links(for: s).first { $0.kind == .item }
+    return SessionInfo(session: s).facts.first { $0.kind == .item }
   }
 
   @Test func theHeaderNamesTheItemAndLinksItsHttpsUrl() {
@@ -1068,6 +1068,6 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
   }
 
   @Test func aSessionWithNoItemHasNoBadge() {
-    #expect(!SessionHeaderLine.links(for: needsItem("s1")).contains { $0.kind == .item })
+    #expect(!SessionInfo(session: needsItem("s1")).facts.contains { $0.kind == .item })
   }
 }

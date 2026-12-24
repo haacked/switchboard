@@ -14,6 +14,7 @@ sb new ~/dev/myrepo --worktree --name "Rework the cache" --plan-mode   # plans f
 sb ls
 sb ls --brief                # one line per session: id, name, state, reason, PR, open waits, and url
 sb get <session> --brief --json  # the same fields as JSON, in a few hundred bytes
+sb brief <session>           # the model's brief of the session's PR: what it is for, what could break, and how to undo it
 sb send <session> "Yes, push it."
 sb send <session> --image ~/Desktop/shot.png "What is wrong on this page?"
 sb attach <session>          # this terminal shows the Claude pane; --shell for the shell
@@ -116,6 +117,12 @@ A session is an id, a unique id prefix, or a unique name. A session id looks lik
 ## Brief output
 
 `sb get --brief` and `sb ls --brief` show only what a caller needs to decide whether to act on a session, for a few hundred bytes per session where the full form takes 2 to 13 KB. The text form is one line per session. With `--json`, each session is an object with `id`, `name`, `url`, `state`, and `reason`, plus `acknowledged` when set, `paused` (always `true`) while the session is paused, `pr` with the PR's `number`, `repo`, `state`, `status`, and `checks` when the session has a PR, and `waitLine` when it has open waits. `reason` is the reason on one line, cut at 200 characters. `waitLine` names what each open wait waits on, joined with `; `, and stops at 200 characters with a count of the waits left out. The MCP `list_sessions` and `get_session` tools return this form unless they are called with `full: true`. Plain `sb get` and `sb ls` don't change.
+
+## PR briefs
+
+`sb brief <session>` prints the PR and the last [brief](sessions.md#the-pr-brief) of it, with a line for each part that the brief has: `goal:`, `touches:`, `could break:` with the source in parentheses, `undo:`, and `not checked:`. The lines "The PR changed since the brief." and "The brief did not read the diff." follow when they apply. For a PR without a brief it prints "no brief yet", or "no brief: only a work session's open GitHub PR gets one" when sbd won't write one. It says so when the session has no PR. From a terminal or a session it only prints, and never starts a new brief. sbd [starts briefs](sessions.md#the-pr-brief) by itself when no turn runs, and when you look at the session in the app. It is not the `--brief` option, which shortens `sb get` and `sb ls`.
+
+`sb get` prints the same lines under the PR. When the brief has no goal, or there is no brief, `sb get` prints a `goal:` line above the PR instead, with the goal that a model wrote from the session's first prompt. `sb brief --json`, `sb get --json`, and `sb ls --json` have the brief as `prBrief`, with `goal`, `touches`, `breaks` (each with `what` and `source`), `undo`, `unchecked`, `diffRead`, and `outOfDate`, and the session's own goal as `goal`.
 
 ## Script schedules
 

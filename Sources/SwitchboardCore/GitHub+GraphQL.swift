@@ -251,6 +251,7 @@ extension GitHub {
       mergeQueue: node["isMergeQueueEnabled"]?.bool, inMergeQueue: node["isInMergeQueue"]?.bool,
       author: node["author"].map(login), codeOwnerRequests: node["reviewRequests"].flatMap(codeOwnerRequests),
       closesIssues: node["body"]?.string.flatMap { Issues.closingRefs(inBody: $0, repo: repo) })
+    pr.bodyHash = node["body"].map { PullRequest.hash(body: $0.string) }
     pr.createdAt = node["createdAt"]?.string
     pr.headOwner = node["headRepositoryOwner"]?["login"]?.string
     pr.commitCount = node["commits"]?["totalCount"]?.int

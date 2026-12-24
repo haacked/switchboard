@@ -20,8 +20,8 @@ extension Wait.Then {
   }
 }
 
-/// What the session view's side panel shows: the session's open waits, its schedules, its notes, its artifacts, and
-/// its links.
+/// What the session view's side panel shows: the brief of the session's PR, the session's open waits, its schedules,
+/// its notes, its artifacts, and its links.
 struct SidePanel: SideColumn {
   static let width: CGFloat = 240
   static let noWaits = "No open waits."
@@ -29,6 +29,7 @@ struct SidePanel: SideColumn {
   static let noArtifacts = "No artifacts."
   static let noLinks = "No links."
 
+  let brief: PRBriefSection
   let waitsCount: Int
   /// The panel leaves out the Schedules section of a session without a schedule.
   /// Schedules come from `sb schedule` and the MCP tools, so an empty section would offer nothing to do.
@@ -48,6 +49,7 @@ struct SidePanel: SideColumn {
 
   init(_ s: SessionSummary, now: Int64 = nowMs()) {
     let schedules = s.allSchedules
+    brief = PRBriefSection(s)
     waitsCount = s.waits.count
     showsSchedules = !schedules.isEmpty
     schedulesCount = schedules.count
@@ -82,6 +84,11 @@ struct SidePanelView: View {
     let panel = SidePanel(session)
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
+        if !panel.brief.isEmpty {
+          ListSectionHeader(title: "Brief", count: 0, inset: false)
+          PRBriefSectionView(brief: panel.brief).textSelection(.enabled)
+          Divider()
+        }
         ListSectionHeader(title: "Waits", count: panel.waitsCount, inset: false)
         if session.waits.isEmpty { Text(SidePanel.noWaits).foregroundStyle(.secondary) }
         ForEach(session.waits, id: \.id) { wait in
