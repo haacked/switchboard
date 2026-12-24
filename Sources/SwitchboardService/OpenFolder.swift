@@ -32,7 +32,7 @@ final class OpenFolder {
     try OpenFolder(openat(descriptor, name, Self.flags), "\(path)/\(String(cString: name))")
   }
 
-  /// The folder `name`, which this makes when it is missing. Only the user can open it, also when it was there.
+  /// The folder `name`, which this makes when it is missing. Only the user can open it, even when it was already there.
   func privateFolder(_ name: String) throws -> OpenFolder {
     if mkdirat(descriptor, name, 0o700) != 0, errno != EEXIST {
       throw APIError("sbd can't make the folder \(path)/\(name): \(UnixSocket.errnoText(errno)).")
@@ -41,14 +41,15 @@ final class OpenFolder {
     guard fchmod(made.descriptor, 0o700) == 0 else {
       throw APIError("sbd can't make \(made.path) private: \(UnixSocket.errnoText(errno)).")
     }
-    // A folder can inherit a list, and the mode doesn't limit who may open the folder then.
+    // A folder can inherit an access control list, and then the mode doesn't limit who may open the folder.
     _ = try made.access()
     return made
   }
 
   // MARK: Who may open the folder
 
-  /// Whether the folder has an access control list, which can let in users that the mode keeps out, and the reverse.
+  /// Whether the folder has an access control list. Such a list can let in users that the mode keeps out, and keep out
+  /// users that the mode lets in.
   func hasAccessList() throws -> Bool { try Self.hasAccessList(descriptor, path) }
 
   private static func hasAccessList(_ descriptor: Int32, _ path: String) throws -> Bool {
@@ -60,7 +61,7 @@ final class OpenFolder {
         acl_free(UnsafeMutableRawPointer(list))
         return true
       }
-      // ENOTSUP comes from a volume that keeps no lists.
+      // ENOTSUP comes from a volume that keeps no access control lists.
       if errno == ENOENT || errno == ENOTSUP { return false }
     #endif
     throw APIError("sbd can't read who may open \(path): \(UnixSocket.errnoText(errno)).")
@@ -92,7 +93,7 @@ final class OpenFolder {
     return FolderAccess(mode: Int(status.st_mode) & 0o7777, group: Int(status.st_gid))
   }
 
-  /// The umask of this process, which git gets from it. It is read from a file that this makes in the folder and
+  /// The umask of this process, which git gets from it. This reads it from a file that it makes in the folder and
   /// deletes. `umask(2)` can only read it by changing it, and a program that starts at that moment keeps the change.
   func umask() throws -> Int {
     let name = ".umask-\(UUID().uuidString)"
@@ -111,7 +112,7 @@ final class OpenFolder {
     }
   }
 
-  /// Takes the permissions of the group and of others that a folder with `access` didn't give them. It adds none. It
+  /// Removes the permissions that a folder with `access` didn't give to the group and to others. It adds none. It
   /// throws when the folder has an access control list.
   func narrow(to access: FolderAccess) throws {
     let own = try self.access()
@@ -119,7 +120,7 @@ final class OpenFolder {
     if mode != own.mode { try setMode(mode) }
   }
 
-  /// `narrow` of this folder, whose path is empty, and of each folder below it that `access` lists by its path. It
+  /// Runs `narrow` on this folder, whose path is empty, and on each folder below it that `access` lists by its path. It
   /// skips a folder that isn't there.
   func narrowFolders(to access: [String: FolderAccess]) throws {
     // A folder comes after the ones above it.
@@ -236,12 +237,12 @@ struct MoveBack {
   /// Runs after each move.
   let afterMove: () -> Void
 
-  /// Moves every entry of `saved` into `folder`. When both have a folder of one name, it moves what is inside that one,
-  /// and then deletes the saved folder if it is empty. Before anything goes into a folder of `folder`, that one loses
-  /// each permission of the group and of others that the saved folder doesn't have. `access` stands for the access of
-  /// `saved` itself. A folder with an access control list on either side stays saved, because its files could become
-  /// readable to more users. It throws at the first entry that it can't move for another reason than a taken place, and
-  /// a later call continues. sbd may open few files at once, so only the folders of one level are open.
+  /// Moves every entry of `saved` into `folder`. When both have a folder of the same name, it moves what is inside the
+  /// saved one, and then deletes the saved one if it is empty. Before anything goes into a folder of `folder`, that one
+  /// loses each permission of the group and of others that the saved folder doesn't have. `access` stands for the
+  /// access of `saved` itself. A folder with an access control list on either side stays saved, because its files could
+  /// become readable to more users. It throws at the first entry that it can't move for another reason than a taken
+  /// place, and a later call continues. sbd may open few files at once, so only the folders of one level are open.
   mutating func run(from saved: OpenFolder, to folder: OpenFolder, access: FolderAccess? = nil) throws {
     var parts: [[CChar]] = []
     func openLevel() throws -> (source: OpenFolder, target: OpenFolder) {

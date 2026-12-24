@@ -161,7 +161,7 @@ private final class TabBox {
     #expect(!offlineModel().removesDoneWorktrees)
   }
 
-  /// sbd answers `remove: true` for a section with a key that it can't read, and keeps every worktree.
+  /// sbd answers `remove: true` for a section with a key that it can't read. It then keeps every worktree.
   @Test func aDoneWorktreeSectionThatSbdCantReadIsNotShownAsOn() async {
     let (model, _) = model(Sbd(doneWorktrees: ["remove": true, "removed": false]))
 

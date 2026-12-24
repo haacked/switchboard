@@ -414,8 +414,8 @@ extension Service {
       try setDoneWorktreeAside(session, marked: marked, checked)
       waitAtGate("hold-done-worktree-aside")
       let aside = home.doneWorktreeFolder(id)
-      // A process that still has a file or a folder open there could write after the check. One that read the old path
-      // before the rename can open the folder during it.
+      // A process that still has a file or a folder open there could write after the check. A process
+      // that read the old path before the rename can open the folder while the check runs, so sbd looks again after it.
       try requireNoFolderUsers(of: session, in: aside)
       let last = try saveDoneFiles(session, checkDoneWorktree(session, in: aside, last: checked.head))
       try requireNoFolderUsers(of: session, in: aside)
@@ -445,7 +445,7 @@ extension Service {
     }
   }
 
-  /// Throws unless config.json says now that the worktree goes. git names the repository, and an origin that git can't
+  /// Throws unless config.json says now that the worktree goes. git names the repository. An origin that git can't
   /// read keeps the worktree, because the setting of that repository may differ.
   private func requireDoneWorktreeSetting(_ session: Session) throws {
     let fix = "Fix \(home.config), then mark the session Done again."
@@ -520,9 +520,9 @@ extension Service {
     else { throw GitUnanswered(description: "sbd can't list the processes that use \(folder)") }
   }
 
-  /// Throws when a prompt or a message came after the mark that sbd didn't see, because it was down, and while claude
-  /// may run a turn that sbd didn't see. The transcript shows the first. Until claude's calls are confirmed, only
-  /// claude itself shows the second. It runs off the state queue.
+  /// Throws when a prompt or a message came after the mark and sbd missed it, because sbd was down. It also throws
+  /// while claude may run a turn that sbd didn't see. The transcript shows the first. Until claude's calls are
+  /// confirmed, only claude itself shows the second. It runs off the state queue.
   private func requireNoUnseenTurn(_ session: Session, marked: Int64) throws {
     let id = session.id
     let (transcript, prompted) = try queue.sync {

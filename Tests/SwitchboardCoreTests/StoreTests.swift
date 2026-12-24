@@ -37,7 +37,8 @@ import Testing
     #expect(try Store(path: "\(dir)/sb.db").events(session: "s1").isEmpty)
   }
 
-  /// SQLite's defaults are faster, so only the writes of the body pay for the sync, also after a body that throws.
+  /// SQLite's defaults are faster, so only the writes of the body pay for the sync. A body that throws must
+  /// restore the defaults too.
   @Test func durablySyncsOnlyTheWritesOfItsBody() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }

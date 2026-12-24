@@ -3089,7 +3089,7 @@ public final class Service {
       kept = try beginStop(
         of: session, in: scope, beforeInstall: requireUnchanged, afterInstall: requireStoppable
       ) {
-        // A run sbd started is below no pane, so no pane stop reaches it.
+        // A run that sbd started is below no pane, so no pane stop reaches it.
         cancelRuns(of: session.id)
         return try stopForRemoval(session, caller: caller, at: site(for: session))
       }

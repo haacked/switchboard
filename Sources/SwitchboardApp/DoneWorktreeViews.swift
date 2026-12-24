@@ -1,7 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// What sbd did with the worktree of a session that was marked Done, and why, or nothing.
+/// Shows what sbd did with the worktree of a session that was marked Done, and why. It is empty when sbd has nothing to
+/// say about the worktree.
 struct DoneWorktreeNote: View {
   let session: SessionSummary
   var isOnCard = false

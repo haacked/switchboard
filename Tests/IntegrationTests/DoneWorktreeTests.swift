@@ -873,7 +873,7 @@ import Testing
     try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
   }
 
-  /// git then has no record to put the folder back under, and the folder still holds every file.
+  /// git then has no record to put the folder back under. The folder still holds every file.
   @Test func aPruneWhileTheFolderIsAsideLosesNoFile() throws {
     let held = try HeldDoneWorktree(at: DoneGate.aside)
     let (sbd, s) = (held.sbd, held.s)

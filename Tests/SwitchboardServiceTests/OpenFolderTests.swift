@@ -191,7 +191,7 @@ import Testing
     #expect(mode(worktree) == 0o755)
   }
 
-  /// `files` holds folders that sbd made private, and `access` has what they were.
+  /// `files` holds folders that sbd made private. `access` has the permissions that they had before.
   @Test func aFolderThatSbdMadeGetsItsPermissionsBack() throws {
     defer { try? fm.removeItem(atPath: root) }
     try write("mine", "\(saved)/a/b/x")

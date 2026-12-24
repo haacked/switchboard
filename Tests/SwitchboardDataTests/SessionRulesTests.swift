@@ -148,7 +148,7 @@ private func usage(_ limits: [(String, Double)]) -> AccountUsage {
     #expect(done(state, resumeUnfinished: true).needsWorktreeResume)
   }
 
-  /// The user's work is in the folder that sbd set aside, and sbd refuses an open and a resume.
+  /// The user's work is in the folder that sbd set aside. sbd refuses an open and a resume.
   @Test func aSessionWhoseWorktreeIsSetAsideHasNoTerminalsAndOffersNoResume() {
     var s = done(.kept)
     s.worktreeSetAside = "/home/.sb/done-worktrees/s1/worktree"

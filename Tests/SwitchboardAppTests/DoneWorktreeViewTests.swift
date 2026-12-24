@@ -81,7 +81,7 @@ extension HostedView {
     #expect(DoneWorktreeNote.text(s) == nil)
   }
 
-  /// sbd can keep a saved file after the worktree came back, and a delete takes it whatever the record says.
+  /// sbd can keep a saved file after the worktree came back. A delete takes the file whatever the record says.
   @Test(arguments: [nil, DoneWorktree.State.removed, .returned, .kept])
   func theDeleteDialogAndIconNameTheSavedFiles(_ state: DoneWorktree.State?) {
     var s = state.map { doneSession($0) } ?? notedSession([])

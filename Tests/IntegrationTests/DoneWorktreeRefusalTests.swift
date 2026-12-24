@@ -155,7 +155,7 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try sbd.git(s.cwd, "add", ".")
     try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "-m", "tool"])
     try sbd.push(s)
-    // The group and others lack nothing that git gives, so this one keeps nothing.
+    // The group and others can do all that git's own mode lets them do, so this file does not keep the worktree.
     try setMode(0o664, workFile)
     try setMode(mode, path)
     try #require(try sbd.git(s.cwd, "status", "--porcelain") == "")
@@ -284,7 +284,7 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try m.sbd.expectDoneKeeps(m.repo, s, because: ["remote", "pushed", "without merging"]) { try m.sbd.push(s) }
   }
 
-  /// No branch, remote, or tag has the commit, and git deletes the log that names it with the worktree.
+  /// No branch, remote, or tag has the commit. git deletes the log that names it when it removes the worktree.
   @Test func aCommitThatOnlyTheHeadLogNamesKeepsTheWorktree() throws {
     let (sbd, repo, s) = try removable()
     try sbd.git(s.cwd, "checkout", "-q", "--detach")
@@ -418,7 +418,7 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     }
   }
 
-  /// The other worktree is clean and pushed, and git ignores its folder.
+  /// The other worktree is clean and pushed. git ignores its folder.
   @Test func anotherWorktreeInsideTheFolderKeepsTheWorktree() throws {
     let (sbd, repo, s) = try removable()
     try sbd.ignore("node_modules", in: repo)
@@ -474,7 +474,7 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try sbd.expectDoneKeeps(repo, s, because: [sbd.home.config])
   }
 
-  /// sbd would miss the file, or git gave its name in another form.
+  /// git lists an ignored path where sbd finds nothing. sbd can't tell which file git means, so it keeps the worktree.
   @Test func anIgnoredPathThatIsNotThereKeepsTheWorktree() throws {
     let (sbd, repo, s) = try removable()
     sbd.stopSbd()

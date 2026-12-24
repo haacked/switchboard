@@ -29,8 +29,8 @@ public struct DoneWorktreeSettings: Codable, Equatable, Sendable {
     self.init(parsing: try JSON(from: decoder))
   }
 
-  /// Reads the section and never fails. A key that it can't read is logged and listed in `unread`. A missing or null
-  /// section gives the defaults.
+  /// Reads the section and never fails. It logs each key that it can't read and lists it in `unread`. A missing or
+  /// null section gives the defaults.
   public init(parsing json: JSON?) {
     let name = "doneWorktrees"
     guard let section = SettingsSection(json, name: name) else {

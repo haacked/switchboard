@@ -138,7 +138,7 @@ extension Service {
 
   /// Stops the session's panes before its worktree goes: runs `beginStop` with `beginPaneStop`, then
   /// `finishPaneStop`. `beginPaneStop` refuses a caller inside the session. With `cancelRunsFirst`, that refused
-  /// request has already cancelled the session's runs, and without it the runs go on. `onStop` runs once
+  /// request has already cancelled the session's runs. Without it, the runs go on. `onStop` runs once
   /// `beginPaneStop` has told a running claude to exit. It runs off the state queue.
   func stopPanes(
     of session: Session, in scope: SiteScope, ancestry: Set<Int>?, queuedBy: Set<Int> = [], command: String,
@@ -147,7 +147,7 @@ extension Service {
     afterInstall: () throws -> Void = {}, onStop: () -> Void = {}
   ) throws {
     let stop = try beginStop(of: session, in: scope, beforeInstall: beforeInstall, afterInstall: afterInstall) {
-      // A run sbd started is below no pane, so no pane stop reaches it.
+      // A run that sbd started is below no pane, so no pane stop reaches it.
       if cancelRunsFirst { cancelRuns(of: session.id) }
       let stop = try beginPaneStop(session.id, ancestry: ancestry, queuedBy: queuedBy, command: command)
       if stop.claudePid != nil { onStop() }

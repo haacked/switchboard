@@ -84,7 +84,7 @@ extension Service {
     let refs = try strictGitOutput(path, git + ["for-each-ref", "--format=%(objectname) %(refname)"], at: site)
       .split(separator: "\n").map { $0.split(separator: " ", maxSplits: 1).map(String.init) }
     let names = Set(refs.map { $0[1] })
-    // git passes over a lock and over any other file there that is no ref.
+    // git ignores a lock and any other file there that is no ref.
     if let other = try files(below: "\(path)/refs").first(where: { !names.contains("refs/\($0)") }) {
       throw APIError("its git folder holds refs/\(other), which is no ref.")
     }
@@ -164,7 +164,7 @@ extension Service {
     guard types.split(separator: "\n").map(String.init) == others.map({ "\($0) commit" }) else {
       throw APIError("it names an object that no fetch from the network brought and that is no commit.")
     }
-    // The checkout can lack an object that the mirror fetched, and `--ignore-missing` passes over that one.
+    // The checkout can lack an object that the mirror fetched, and `--ignore-missing` skips that one.
     let commit = try gitOutput(
       path, git + ["rev-list", "-n", "1", "--ignore-missing", "--stdin"], at: site,
       input: input(others + fetched.sorted().map { "^\($0)" }))
@@ -236,8 +236,8 @@ extension Service {
     return Dictionary(lines.map { ($0, copy(of: $0, movedFrom: cwd, to: folder) ?? $0) }) { first, _ in first }
   }
 
-  /// This Mac, with git reading each of the borrowed folders that moved at its new place. A folder that isn't there
-  /// gets no such help, so git can't read the checkout.
+  /// This Mac, where git reads each of the borrowed folders that moved at its new place. This leaves out a folder that
+  /// isn't there, so git can't read the checkout.
   private func siteForObjects(_ borrowed: [String: String]) -> any SessionSite {
     let copies = borrowed.filter { old, new in
       // A colon separates the paths in git's variable, and a quote starts a quoted one.

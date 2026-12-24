@@ -144,7 +144,7 @@ import Testing
     #expect(try sbd.folderNumber(s.cwd) == held.folder)
   }
 
-  /// The first try stopped claude, and a second one after the restart refuses at its first check.
+  /// The first try stopped claude. A second one after the restart refuses at its first check.
   @Test func aRefusalOfALaterTrySaysThatClaudeIsStopped() throws {
     let held = try HeldDoneWorktree(at: DoneGate.aside)
     let (sbd, s) = (held.sbd, held.s)

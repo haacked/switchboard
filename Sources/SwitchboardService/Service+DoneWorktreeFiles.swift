@@ -114,10 +114,10 @@ extension Service {
     hasFiles && session.savedFilesSettled != true || resumeIsUnfinished(session)
   }
 
-  /// Whether `unfinishedResumeRefusal` refuses the session for more than an ordinary removal, after which the folder is
-  /// gone and the state says so, or whether the folder of a worktree that sbd kept is gone, which a resume makes again.
-  /// It is false while sbd removes the worktree and while the folder is set aside, because sbd refuses a resume too
-  /// then. `hasFiles` is as in `waitsForResume`. It runs on the state queue.
+  /// Whether a resume has to finish something that the state `removed` doesn't already say. That is the case when
+  /// `unfinishedResumeRefusal` refuses the session, except after an ordinary removal. It is also the case when sbd kept
+  /// the worktree but its folder is gone, because a resume makes it again. It is false while sbd removes the worktree
+  /// and while the folder is set aside, because sbd refuses a resume too then. `hasFiles` is as in `waitsForResume`. It runs on the state queue.
   func waitsToFinishResume(_ session: Session, hasFiles: Bool, isSetAside: Bool) -> Bool {
     let state = session.doneWorktree?.state
     guard session.host == nil, session.doneWorktree?.holdsFolder != true, !isSetAside else { return false }
@@ -352,8 +352,8 @@ extension Service {
     try store.durably { try update(session.id) { $0.worktreeResuming = true } }
   }
 
-  /// Drops that mark after a resume that left nothing at the session's path. The user can still put the folder back
-  /// there as it was.
+  /// Drops the mark that `markWorktreeResuming` stored, after a resume that left nothing at the session's path. The
+  /// user can still put the folder back there as it was.
   func unmarkWorktreeResuming(_ id: String) throws {
     guard let session = entries[id]?.session, session.worktreeResuming == true, linkStatus(session.cwd) == nil else {
       return

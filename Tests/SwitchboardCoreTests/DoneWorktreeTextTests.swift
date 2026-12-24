@@ -78,7 +78,7 @@ import Testing
     #expect(text == ["worktree: waiting to be removed: a turn runs"])
   }
 
-  /// sbd deletes these paths for good, and only a tool makes them again.
+  /// sbd deletes these paths for good. Only a tool makes them again.
   @Test(arguments: [DoneWorktree.State.removed, .returned])
   func theDeletedPathsShow(_ state: DoneWorktree.State) {
     let text = lines(state) { $0.deleted = ["node_modules/", ".build/"] }.joined(separator: "\n")

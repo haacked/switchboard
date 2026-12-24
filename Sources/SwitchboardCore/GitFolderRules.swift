@@ -73,8 +73,8 @@ extension DoneWorktree {
 
   /// The first entry, by name, that git doesn't leave in the git folder of a clone while no operation runs, or nil.
   /// `entries` holds what is in the git folder of a repository that a tool made, or of one of its submodules. sbd
-  /// deletes such a folder, so a hook, a file of attributes, the text of a commit message, and a tool's file are named
-  /// too. A mirror has no index, and git can list its refs in `info/refs` for a web server. The caller checks what is
+  /// deletes such a folder, so this also names a hook, a file of attributes, the text of a commit message, and a tool's
+  /// file. A mirror has no index, and git can list its refs in `info/refs` for a web server. The caller checks what is
   /// below `objects`, `refs`, `logs/refs`, and `modules`, and the text of the files.
   public static func unknownEntry(
     inToolsGitFolder entries: [String: GitFolderEntry], isMirror: Bool = false

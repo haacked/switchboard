@@ -25,8 +25,8 @@ struct FolderSearch {
     var insideGit: Bool
   }
 
-  /// Walks `root` without following symlinks, and stops at the first entry that it can't read. A path that goes away
-  /// during the walk is skipped. In a `.git` folder it looks only for entries that it can't read. `besides` is one
+  /// Walks `root` without following symlinks, and stops at the first entry that it can't read. It skips a path that
+  /// goes away during the walk. In a `.git` folder it looks only for entries that it can't read. `besides` is one
   /// path that it leaves out. A `root` that is missing, and a walk that takes longer than `limit` seconds, throw.
   init(_ root: String, besides: String? = nil, limit: TimeInterval = 300) throws {
     let deadline = Date().addingTimeInterval(limit)

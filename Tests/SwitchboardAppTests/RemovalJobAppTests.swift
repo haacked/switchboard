@@ -145,7 +145,7 @@ func undoSession(_ id: String, _ state: Removal.State = .queued, notBefore: Int6
     #expect(status.title == "1 delete notice")
   }
 
-  /// `sb rm` keeps the files that sbd saved from the worktree, as it says, and the notice only tells where they are.
+  /// `sb rm` keeps the files that sbd saved from the worktree. The notice only tells where they are.
   @Test func aNoticeThatOnlyNamesSavedFilesShowsTheRowWithoutAWarning() throws {
     let model = appliedModel([removalSession("p", nil)])
     let saved = RemovalNotice(id: 8, session: "gone", name: "gone", message: "files in /saved", savedFiles: true)

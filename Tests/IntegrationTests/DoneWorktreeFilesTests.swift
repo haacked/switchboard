@@ -111,8 +111,8 @@ import Testing
     }
   }
 
-  /// `cleanupDeletes` names files that `sb cleanup` deletes, and `BuildOutput` counts `.notes`. Neither shows that a
-  /// tool makes the file again.
+  /// `cleanupDeletes` names files that `sb cleanup` deletes. `BuildOutput` counts `.notes` as build output. Neither
+  /// shows that a tool makes the file again.
   @Test(arguments: [".env", ".notes/plan.md", "scratch.bin"])
   func aFileThatCleanupDeletesIsSaved(_ path: String) throws {
     let sbd = try Instance.removingDoneWorktrees(config: ["cleanupDeletes": [".notes", ".env", "scratch.bin"]])
@@ -1259,7 +1259,7 @@ import Testing
   }
 
   #if os(Linux)
-    /// macOS makes no such name. sbd must open the folder by its bytes, because the text of the name has others.
+    /// macOS makes no such name. sbd must open the folder by its bytes, because the name as text has different bytes.
     @Test func aFolderWhoseNameIsNotUTF8ComesBackIntoOneOnBothSides() throws {
       let b = try removable()
       let make = "d=.notes/$(printf '\\377') && mkdir -p \"$d\""
@@ -1481,7 +1481,7 @@ import Testing
     sbd.expectFilesInPlace(files, s)
   }
 
-  /// Every file has left the folder by then, and git still has its record of the worktree.
+  /// Every file has left the folder by then. git still has its record of the worktree.
   @Test func aBranchThatMovesAfterTheLastMoveBringsEveryFileBack() throws {
     let held = try HeldDoneWorktree(withFilesAt: DoneGate.releasing)
     let (sbd, repo, s, files) = (held.sbd, held.repo, held.s, try #require(held.files))
@@ -1497,7 +1497,7 @@ import Testing
     sbd.expectFilesInPlace(files, s)
   }
 
-  /// The tool's file then has no git folder to go back to, and the other files may only be where they were saved.
+  /// The tool's file then has no git folder to go back to. The other files may only be where sbd saved them.
   @Test func aPruneAfterTheLastMoveLosesNoFile() throws {
     let held = try HeldDoneWorktree(afterSaving: UserFiles.moves)
     let (sbd, s, files) = (held.sbd, held.s, try #require(held.files))
@@ -1619,7 +1619,8 @@ import Testing
     #expect(try sbd.folderNumber(s.cwd) == held.folder)
   }
 
-  /// `git worktree prune` deletes git's folder of a worktree whose folder is not at its place, with the tool's file.
+  /// `git worktree prune` deletes git's folder of a worktree whose folder is not at its place. The tool's file goes
+  /// with it.
   @Test func aPruneAfterTheLastMoveOfTheRecoveryLosesNoFile() throws {
     let held = try HeldDoneWorktree(withFilesAt: DoneGate.releasing)
     let (sbd, s, files) = (held.sbd, held.s, try #require(held.files))
@@ -1700,7 +1701,7 @@ import Testing
     b.sbd.expectFilesInPlace(b.files, b.s)
   }
 
-  /// `rm --worktree` deletes the saved folder, and `new` takes a folder that is there.
+  /// `rm --worktree` deletes the saved folder. `new` takes a folder that is there.
   @Test func nothingElseUsesTheWorktreeOrTheSavedFilesDuringAPutBack() throws {
     let b = try removed()
     let mark = try b.sbd.lastEventId(b.s.id)

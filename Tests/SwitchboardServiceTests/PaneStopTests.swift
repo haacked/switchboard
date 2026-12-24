@@ -54,7 +54,7 @@ import Testing
     ).foreign.first { $0.pid == Self.late }?.reason
   }
 
-  /// The job's own parent exited, and sbd recorded the job while it ran below claude.
+  /// The job's own parent exited. sbd recorded the job while it ran below claude.
   @Test(arguments: [claude, job])
   func aLateProcessFurtherBelowClaudeBelongsToTheSession(_ root: Int) {
     let table = table(row(301, ppid: root), row(Self.late, ppid: 301))
@@ -103,7 +103,7 @@ import Testing
     #expect(Self.recorded.foreign(holder, sorted: [:], in: ProcessTable()) == holder)
   }
 
-  /// A job whose parent exited before the record runs below no pane, and only its environment names the session.
+  /// A job whose parent exited before the record runs below no pane. Only its environment names the session.
   @Test func aLateChildOfAnOwnProcessOutsideThePanesIsNotForeign() {
     let table = table(row(400, ppid: 1), row(Self.late, ppid: 400))
 

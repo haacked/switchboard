@@ -27,7 +27,7 @@ import Testing
     #expect(try String(contentsOfFile: "\(volume)/mine.txt", encoding: .utf8) == "mine")
   }
 
-  /// The worktree is on sbd's volume, and git's folder of it is on the repository's.
+  /// The worktree is on sbd's volume. git's folder of it is on the repository's.
   @Test func aToolsFileOnAnotherVolumeKeepsTheWorktree() throws {
     let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let volume = "\(sbd.home.path)/volume"
@@ -47,7 +47,7 @@ import Testing
     #expect(try String(contentsOfFile: file, encoding: .utf8) == "mine")
   }
 
-  /// The mode of a folder doesn't show who a list lets in or keeps out, and sbd saves only the mode.
+  /// The mode of a folder doesn't show who a list lets in or keeps out. sbd saves only the mode.
   @Test(arguments: ["", "/config"])
   func aFolderWithAnAccessControlListAboveASavedFileKeepsTheWorktree(_ folder: String) throws {
     let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
@@ -84,7 +84,7 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: "\(s.cwd)/.git"))
   }
 
-  /// A list can keep out users that the mode lets in, and git makes no list.
+  /// A list can keep out users that the mode lets in. git makes no list.
   @Test(arguments: ["tool", "tool/run.sh"])
   func aTrackedEntryWithAnAccessControlListKeepsTheWorktree(_ path: String) throws {
     let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)

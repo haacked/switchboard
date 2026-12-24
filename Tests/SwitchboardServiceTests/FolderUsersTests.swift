@@ -274,7 +274,7 @@ import Testing
     #expect(Processes.using(folder).isEmpty)
   }
 
-  /// macOS lists no open files of root's processes, and `holding` leaves those out.
+  /// macOS lists no open files of root's processes. `holding` leaves those processes out.
   @Test func onlyARunningProcessOfThisUserCanHideItsFiles() throws {
     #expect(Processes.isRunningAsThisUser(getpid()))
     #expect(!Processes.isRunningAsThisUser(1))
