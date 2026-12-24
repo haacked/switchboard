@@ -549,6 +549,17 @@ extension SnoozeTests {
       expectNoWake(f)
     }
 
+    @Test(arguments: [(PRState.closed, nil), (.merged, prMerged)] as [(PRState, String?)])
+    func thePRsEndWithAFailedApprovalCheckIsNoCIFailure(_ state: PRState, _ reason: String?) throws {
+      let open = withApprovalGap(mergeablePR())
+      var ended = open
+      ended.state = state
+
+      let f = try prFacts(open, then: [snoozeEvent(3), try prEvent(4, ended)])
+
+      #expect(f.snooze?.wokeEarly == reason)
+    }
+
     @Test func anotherFailureAfterTheApprovalChecksWakesIt() throws {
       let failing = withoutApprovalGap(withApprovalGap(mergeablePR(), checks: [signOff, "Lint"]))
 

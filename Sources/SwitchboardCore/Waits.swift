@@ -471,7 +471,9 @@ public struct Wait: Codable, Equatable, Sendable {
     case .merge:
       return ended
     case .ci:
-      if pr.checksPassed, let gap = pr.approvalGap {
+      if let gap = pr.approvalGap, pr.checksPassed {
+        // No review can come any more.
+        if let ended { return ended }
         let waits = gap.checks.count == 1 ? "waits" : "wait"
         return Settlement("every check passed except \(gap.names), which \(waits) on a review", met: true)
       }

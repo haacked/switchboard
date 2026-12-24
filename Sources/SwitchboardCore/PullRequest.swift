@@ -253,10 +253,9 @@ public struct PullRequest: Codable, Equatable, Sendable {
     self.closesIssues = closesIssues
   }
 
-  /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure. A
-  /// merged or closed PR has none, because sbd reads the failed checks of open PRs only and an old read can be wrong.
+  /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure.
   public var approvalGap: ApprovalGap? {
-    guard state == .open, ChecksRollup(checks) == .failed, depotFailure == nil else { return nil }
+    guard ChecksRollup(checks) == .failed, depotFailure == nil else { return nil }
     return failedChecks?.value.approval
   }
 
@@ -267,10 +266,10 @@ public struct PullRequest: Codable, Equatable, Sendable {
     return gap.others
   }
 
-  /// The review decision that the rules read. While `approvalGap` is set, an owner's review is missing, whatever
-  /// GitHub decided. `reviewDecision` keeps GitHub's own decision.
+  /// The review decision that the rules read. While an open PR has an `approvalGap`, an owner's review is missing,
+  /// whatever GitHub decided. `reviewDecision` keeps GitHub's own decision.
   public var effectiveReviewDecision: ReviewDecision? {
-    guard approvalGap != nil else { return reviewDecision }
+    guard state == .open, approvalGap != nil else { return reviewDecision }
     let changesRequested =
       reviewDecision == .changesRequested || (reviewDecision == nil && !changesRequestedBy.isEmpty)
     return changesRequested ? .changesRequested : .reviewRequired
@@ -296,7 +295,7 @@ public struct PullRequest: Codable, Equatable, Sendable {
   }
 
   /// Whether the PR still needs a review, from `effectiveReviewDecision`: true for REVIEW_REQUIRED and
-  /// CHANGES_REQUESTED, and while `approvalGap` is set, whatever GitHub decided. Otherwise false for APPROVED and for a
+  /// CHANGES_REQUESTED, and while an open PR has an `approvalGap`, whatever GitHub decided. Otherwise false for APPROVED and for a
   /// branch that requires no review, and nil when the poll did not read the decision.
   public var needsReview: Bool? {
     switch effectiveReviewDecision {

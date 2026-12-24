@@ -55,11 +55,12 @@ extension GitHubPoller {
 
   /// Sets each PR's failed checks from the read that matches it. A status read rebuilds the PR without them. A read
   /// from before the PR's last status read can't show that the other checks still pass, so they count as pending.
+  /// A PR that ended keeps its last read, because sbd reads the failed checks of open PRs only.
   func applyFailedChecks() {
     for (id, read) in prs {
       guard let cached = failedChecks[id], cached.matches(read.pr) else { continue }
       var value = cached.value
-      if cached.isOlder(than: read) { value.approval?.others = "PENDING" }
+      if read.pr.state == .open, cached.isOlder(than: read) { value.approval?.others = "PENDING" }
       prs[id]!.pr.failedChecks = Box(value)
     }
   }

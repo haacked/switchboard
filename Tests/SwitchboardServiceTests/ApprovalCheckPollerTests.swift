@@ -117,6 +117,18 @@ private final class FailedChecksReads {
     #expect(r.shown == FailedChecksReads.failed("PENDING"))
   }
 
+  /// sbd reads the failed checks of open PRs only, so nothing would replace a state set after the PR ended.
+  @Test(arguments: [PRState.closed, .merged], ["SUCCESS", nil])
+  func aPRThatEndedKeepsTheLastReadOfItsOtherChecks(_ state: PRState, _ others: String?) throws {
+    let r = try FailedChecksReads(polled: 5)
+    r.poller.prs["PR_7"]?.pr.state = state
+    r.cache(read: 4, FailedChecksReads.failed(others))
+
+    r.poller.applyFailedChecks()
+
+    #expect(r.shown == FailedChecksReads.failed(others))
+  }
+
   @Test func anOlderReadStaysAsItWasInTheCache() throws {
     let r = try FailedChecksReads(polled: 5)
     r.cache(read: 4, FailedChecksReads.failed("SUCCESS"))

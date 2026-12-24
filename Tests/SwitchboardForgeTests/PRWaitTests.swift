@@ -63,6 +63,14 @@ import Testing
     #expect(wait(.ci).resolution(of: withApprovalGap(pr(reviewDecision: .approved), others: others)) == nil)
   }
 
+  @Test(
+    arguments: [(PRState.merged, "the PR merged first"), (.closed, "the PR closed first")], ["SUCCESS", "PENDING", nil])
+  func aCIWaitOnAPRThatEndedWithAFailedApprovalCheckSaysHowItEnded(
+    _ end: (state: PRState, outcome: String), _ others: String?
+  ) {
+    #expect(wait(.ci).resolution(of: withApprovalGap(pr(end.state), others: others)) == end.outcome)
+  }
+
   @Test func aCIWaitFailsWhenAnotherCheckFailsBesideTheApprovalCheck() throws {
     let failed = withoutApprovalGap(withApprovalGap(pr(reviewDecision: .approved), checks: [signOff, "Lint"]))
 

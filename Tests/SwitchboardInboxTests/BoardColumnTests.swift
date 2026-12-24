@@ -1049,6 +1049,10 @@ extension BoardColumnTests {
           [(10, pr(approvedPR()) { $0.inMergeQueue = true }), (20, pr(approvedPR()) { $0.inMergeQueue = nil })]
         ),
         ("a PR in review closed", [(10, awaitingReviewPR()), (20, pr(awaitingReviewPR()) { $0.state = .closed })]),
+        (
+          "a PR that waits on its approval check closed",
+          [(10, approvalGapPR()), (20, pr(approvalGapPR()) { $0.state = .closed })]
+        ),
         ("the approval check of an approved PR failed", [(10, approvedPR()), (20, approvalGapPR())]),
         (
           "the approval check of a submitted PR failed",
