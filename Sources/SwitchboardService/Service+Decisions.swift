@@ -182,13 +182,11 @@ extension Service {
   }
 
   /// The verdict whose item the session's decision list comes from: `evaluate`'s, unless the turn's ask shows because
-  /// the user acknowledged that verdict. A snooze holds the item back but doesn't change it, so it doesn't count.
+  /// the user acknowledged that verdict.
   func verdictAtAsk(_ id: String, now: Int64) -> Verdict {
     let e = entries[id]!
     let evaluated = evaluate(e.session, e.facts, now: now)
-    var facts = e.facts
-    facts.snooze = nil
-    let seen = shown(id, evaluated, now: now, facts: facts)
+    let seen = shown(id, evaluated, now: now)
     // After the acknowledgment's recheck time the ask shows with the rule beside it, and only its source tells.
     return seen.replacesAcknowledged || seen.source != evaluated.source ? seen : evaluated
   }

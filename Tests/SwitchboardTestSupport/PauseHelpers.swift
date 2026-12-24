@@ -28,3 +28,18 @@ public func pausedSession(_ pause: Pause = pauseOf(), done: Bool = false, waits:
 /// The time that the reminder tests set their reminders for.
 public let reminderAt = epochMs(2026, 12, 6, 9, 0, zone: .current)
 public let reminderDayMs: Int64 = 24 * 3_600_000
+
+/// The verdict that `Service.shown` gives the session. The unpaused verdict goes in only for a paused session that
+/// isn't due and whose watch has woken.
+public func pauseShown(
+  _ s: Session, _ f: SessionFacts, at now: Int64, acknowledgedMs: Int64 = RecheckSettings().acknowledgedMs
+) -> Verdict {
+  let verdict = Attention.evaluate(s, f, now: now)
+  return Attention.shown(
+    verdict, f, now: now, acknowledgedMs: acknowledgedMs,
+    pausedBase: Attention.pauseWoke(s, f, verdict) ? Attention.unpaused(s, f, now: now) : nil)
+}
+
+public func pausedEvent(_ t: Int64) -> Event { event("paused", t, ["by": "you", "since": .number(Double(t))]) }
+
+public func unpausedEvent(_ t: Int64) -> Event { event("unpaused", t, ["by": "you"]) }

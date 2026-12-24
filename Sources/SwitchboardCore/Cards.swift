@@ -552,6 +552,11 @@ extension SessionFacts {
         return
       }
       guard d["behavior"]?.string == "deny" else { return }
+      // A denied call never runs, so no PostToolUse closes it.
+      if let call = openCalls.first(where: { $0.value.agent == nil && answered.isCall($0.value.tool, $0.value.input) })
+      {
+        openCalls[call.key] = nil
+      }
       // An event without `continues`, as Claude Code's deny records, ends the turn.
       if d["message"]?.string == nil && d["continues"]?.bool != true {
         endTurn()

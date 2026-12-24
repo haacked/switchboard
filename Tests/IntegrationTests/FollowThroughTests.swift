@@ -1235,6 +1235,53 @@ extension FollowThroughTests {
     #expect(!FileManager.default.fileExists(atPath: s.cwd))
   }
 
+  /// The PR of a paused session merges. The wait stays armed past the hold limit without a question, and the removal
+  /// runs after the resume.
+  @Test func rmWorktreeWaitsWhileItsSubjectIsPausedAndRemovesAfterTheResume() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let s = try chartsWorktreeSession(sbd)
+    let wait = try arm(sbd, mergeWaitArgs + ["rm-worktree"])
+    try sbd.sb("pause", s.id)
+    try sbd.sb("send", s.id, "held message")
+
+    mergeOnGitHub(github, head: try sbd.git(s.cwd, "rev-parse", "HEAD"))
+    try sbd.poll(all: true)
+    try sbd.advanceClock(21_600_001)
+    try sbd.poll(all: true)
+    try tick(sbd, 3)
+
+    #expect(try sessionIds(sbd).contains(s.id))
+    #expect(FileManager.default.fileExists(atPath: s.cwd))
+    let open = try #require(try operatorsWait(sbd, wait))
+    #expect(open.actionStatus == nil, "\(String(describing: open.actionStatus))")
+    try expectNoSentToOperator(sbd)
+
+    try sbd.sb("resume", s.id)
+    try sbd.waitFor(s.id, "the held message's turn") { $0.lastReply?.contains("held message") == true }
+    try sbd.advanceClock(Self.pastHoldRetry)
+    try sbd.poll(all: true)
+    try sbd.waitFor("the removal", timeout: 60) { try !sessionIds(sbd).contains(s.id) }
+  }
+
+  /// sbd refuses a pause while `remove` runs its checks, so the pause can't look as if it kept the session.
+  @Test func aPauseDuringTheRemovalChecksIsRefused() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let gate = try sbd.holdRemovalChecks()
+    let s = try chartsWorktreeSession(sbd)
+    _ = try arm(sbd, rmWorktreeArgs(s))
+
+    try mergeAndWaitForDone(github, sbd, s)
+    try sbd.waitFor("the removal checks", timeout: 60) { FileManager.default.fileExists(atPath: gate.started) }
+    let refused = try sbd.run("pause", s.id)
+    gate.release()
+
+    #expect(refused.status != 0)
+    #expect(refused.stderr.contains("is being deleted"), Comment(rawValue: refused.stderr))
+    try sbd.waitFor("the removal", timeout: 60) { try !sessionIds(sbd).contains(s.id) }
+  }
+
   /// `remove` refuses a worktree with an uncommitted file. sbd raises the refusal as judgment and keeps the files.
   @Test func rmWorktreeWithAnUncommittedFileAsksForJudgmentAndKeepsTheWorktree() throws {
     let github = try FakeGitHub()

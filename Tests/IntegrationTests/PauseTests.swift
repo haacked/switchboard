@@ -363,12 +363,13 @@ extension Instance {
   /// The resume message goes in front of both.
   @Test func aMessageQueuedBeforeThePauseFollowsTheResumeMessageAheadOfTheHeldOnes() throws {
     let sbd = try Instance()
-    let s = try busy(sbd, "t")
+    let s = try sbd.inSlowCall()
     let queued = try #require(JSON.parse(try sbd.sb("send", "--json", s.id, "queued before")))
     #expect(queued["delivery"] == "queued")
     #expect(queued["held"] == nil)
 
     try sbd.pauseJSON(s.id)
+    sbd.finishSlowCall()
     try sbd.waitForPausedExit(s.id)
     try sbd.sb("send", s.id, "held while paused")
     let mark = try sbd.lastEventId(s.id)
@@ -652,13 +653,15 @@ extension Instance {
     return try sbd.waitFor(s.id, "\(name)'s slow tool") { $0.state == .working && $0.claudePid != nil }
   }
 
+  /// The pause stops a's claude once its call finishes, and the stop frees the slot.
   @Test func pausingALiveSessionFreesItsSlotForAQueuedStart() throws {
     let sbd = try Instance(config: ["liveCap": 1])
-    let a = try busy(sbd, "a")
+    let a = try sbd.inSlowCall("a")
     let b = try sbd.new(prompt: "hello", name: "b")
     try sbd.waitFor(b.id, "b's queued start") { $0.reason.hasPrefix("queued") }
 
     try sbd.pauseJSON(a.id)
+    sbd.finishSlowCall()
 
     try sbd.waitFor(b.id, "b's start", timeout: 30) { $0.lastReply == "Done: hello" }
     #expect(try !sbd.idsInLiveStatus().contains(a.id))

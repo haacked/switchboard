@@ -291,6 +291,25 @@ private func session(_ id: String, links: [String]?) -> SessionSummary {
     #expect(model.pausingUntilReply == nil)
   }
 
+  // MARK: The Inbox
+
+  @Test(arguments: [(false, "s2"), (true, "s1")])
+  func theInboxMovesOnOnlyOnceSbdPausesTheSession(_ refuses: Bool, _ focus: String) async {
+    let stub = PauseStub(answer: { _ in
+      if refuses { throw Refusal(description: "can't read the Slack thread") }
+      return .null
+    })
+    let model = appliedModel(["s1", "s2"].map { needsItem($0, state: .needsYou) })
+    model.sendCancellable = stub.send
+    model.inboxFocus = "s1"
+    model.openPauseUntilReply("s1")
+
+    model.submitPauseUntilReply(root)
+    await settle { model.pausingUntilReply?.phase != .checking }
+
+    #expect(model.inboxFocus == focus)
+  }
+
   // MARK: Dismissal in flight
 
   @Test func closingTheSheetCancelsTheRequest() async throws {
