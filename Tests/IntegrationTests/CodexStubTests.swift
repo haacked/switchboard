@@ -1,6 +1,5 @@
 import Foundation
 import SwitchboardCore
-import TestHomes
 import Testing
 
 @testable import SwitchboardService

@@ -66,3 +66,11 @@ func writeScript(_ path: String, _ body: String) throws {
   try write("#!/bin/bash\n\(body)\n", to: path)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
 }
+
+extension Instance {
+  /// Runs tmux on this instance's tmux server.
+  @discardableResult
+  func tmux(_ args: String...) throws -> CommandResult {
+    try runCommand(try #require(findExecutable("tmux")), ["-S", home.tmuxSocket] + args)
+  }
+}

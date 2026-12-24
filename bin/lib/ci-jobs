@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Decides which jobs of .github/workflows/test.yml a run needs.
 #
-#   bin/lib/ci-jobs <pr|draft|full> <count> <package-json> < changed-paths
+#   bin/lib/ci-jobs <pr|draft|full|none> <count> <package-json> < changed-paths
 #
 # Reads the changed paths on stdin, one per line, and prints three lines for
 # $GITHUB_OUTPUT. parts= is a JSON array of the swift-test parts to run, of
@@ -12,9 +12,11 @@
 # full mode runs every macOS job. The workflow's scheduled and manual runs use
 # it. It runs no Linux job, because each merge to main runs them.
 # draft mode runs none, because GitHub does not merge a draft, and marking the
-# PR ready starts a run in pr mode. pr mode never runs the parts before the
-# last, whatever changed. Those parts build and run IntegrationTests
-# (bin/lib/shard-plan), and they would hold 3 of the account's 5 macOS runners.
+# PR ready starts a run in pr mode.
+# none mode runs none, for a run whose commit another run tests.
+# pr mode never runs the parts before the last, whatever changed. Those parts
+# build and run IntegrationTests (bin/lib/shard-plan), and they would hold 3 of
+# the account's 5 macOS runners.
 # The Linux integration jobs run IntegrationTests in their place, unless
 # bin/lib/integration-unread shows that the tests read no changed path.
 # In pr mode, the last part and gui-test run unless these rules show that no
@@ -38,10 +40,10 @@
 # swift package dump-package prints. When jq cannot read targets from it, they
 # all run too. Exits 2 on a bad argument.
 set -euo pipefail
-usage() { echo "usage: bin/lib/ci-jobs <pr|draft|full> <count> <package-json> < changed-paths" >&2; exit 2; }
+usage() { echo "usage: bin/lib/ci-jobs <pr|draft|full|none> <count> <package-json> < changed-paths" >&2; exit 2; }
 [ $# -eq 3 ] || usage
 mode=$1 count=$2 package=$3
-case $mode in pr | draft | full) ;; *) usage ;; esac
+case $mode in pr | draft | full | none) ;; *) usage ;; esac
 [[ $count =~ ^[0-9]+$ ]] || usage
 parts=${SB_CI_PARTS:-}
 [[ $parts =~ ^[1-9][0-9]*$ ]] || { echo "ci-jobs: SB_CI_PARTS must be a positive whole number, not '$parts'" >&2; exit 2; }
@@ -61,11 +63,13 @@ run() {
 linux=true
 
 # Runs the last part and gui-test, for a PR whose changes the rules cannot map.
+# The Linux jobs run too while `linux` is true.
 fallback() {
-  echo "ci-jobs: $1, so the last part and gui-test run" >&2
+  echo "ci-jobs: $1, so the last part and gui-test run (linux=$linux)" >&2
   run "$parts" true "$linux"
 }
 
+if [ "$mode" = none ]; then run '' false false; fi
 if [ "$mode" = draft ]; then
   echo "ci-jobs: a draft PR runs no job. Marking it ready starts the jobs it needs." >&2
   run '' false false
@@ -109,17 +113,10 @@ if grep -qE -- '--build-tests|build_tests|(swift|swiftpm) test' bin/test-gui; th
 fi
 # The targets of the products, the targets that are neither a library nor a
 # test target, and every target that those use, directly or through others.
-products=$(jq -r '[.products[]?.targets[]] | join(",")' <<<"$json")
-shipped=$(awk -F'\t' -v queued="$products" '
-  { uses[$1] = $5
-    if ($2 != "test" && $2 != "regular") queued = queued "," $1 }
-  END { n = split(queued, queue, ",")
-    for (i = 1; i <= n; i++) {
-      if (queue[i] == "" || seen[queue[i]]++) continue
-      print queue[i]
-      m = split(uses[queue[i]], used, ",")
-      for (j = 1; j <= m; j++) queue[++n] = used[j]
-    } }' <<<"$graph")
+products=$(jq -r '[.products[]?.targets[]] | join(" ")' <<<"$json")
+executables=$(awk -F'\t' '$2 != "test" && $2 != "regular" { print $1 }' <<<"$graph")
+# shellcheck disable=SC2086
+shipped=$(used_targets "$graph" $products $executables)
 
 # gui_reason <path> <target> <type>
 # Prints why gui-test runs for the path. It fails when it need not run.

@@ -2,9 +2,6 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// The head branch of the recorded PR 122953 in PostHog/posthog.
-let mergedBranch = "haacked/cdp-dlq-breaker-counts-lookups"
-
 extension Instance {
   /// A repo whose origin is a bare repo in the home, with main pushed.
   func repoWithOrigin() throws -> String {
@@ -69,7 +66,7 @@ extension RemovesWorktrees {
   {
     let sbd = try Instance.withGitHub(github, config: config)
     let repo = try Repos.create("\(sbd.home.path)/posthog", origin: "https://github.com/PostHog/posthog.git")
-    let s = try sbd.worktreeSession(repo, branch: mergedBranch)
+    let s = try sbd.worktreeSession(repo, branch: Instance.mergedBranch)
     try sbd.commit(s.cwd, "a.txt")
     try setPRAtTip(github, sbd, s.cwd)
     try sbd.poll(all: true)
@@ -79,7 +76,7 @@ extension RemovesWorktrees {
   func expectKept(_ sbd: Instance, _ repo: String, _ s: SessionSummary) throws {
     #expect(try sbd.client.sessions().map(\.id).contains(s.id))
     #expect(FileManager.default.fileExists(atPath: s.cwd))
-    #expect(try sbd.localBranchExists(repo, mergedBranch))
+    #expect(try sbd.localBranchExists(repo, Instance.mergedBranch))
     #expect(try sbd.cleanupCount(s.id) == 0)
   }
 

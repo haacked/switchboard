@@ -409,6 +409,14 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectNoJob(try repo.run("draft", paths))
   }
 
+  /// The workflow lists no path and writes no package JSON for a run whose commit another run tests.
+  @Test func aRunThatAnotherRunCoversRunsNoJob() throws {
+    let repo = try CIJobsRepo()
+    try repo.setPackage(nil)
+
+    expectNoJob(try repo.run("none", [], count: 0))
+  }
+
   @Test func aDraftWithACountMismatchRunsNoJob() throws {
     let repo = try CIJobsRepo()
 
@@ -570,13 +578,13 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
   // MARK: Output
 
-  @Test func stdoutHoldsOnlyThePartsAndGuiLines() throws {
+  @Test func stdoutHoldsOnlyTheOutputLines() throws {
     let repo = try CIJobsRepo()
 
     let run = try repo.run([appFile, unitTestFile])
 
     let keys = run.result.stdout.split(separator: "\n").map { $0.split(separator: "=", maxSplits: 1).first ?? "" }
-    #expect(keys == ["parts", "gui"], "\(run.result.stdout)")
+    #expect(keys == ["parts", "gui", "linux"], "\(run.result.stdout)")
   }
 
   @Test func stderrNamesEveryChangedPath() throws {

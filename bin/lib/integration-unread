@@ -24,23 +24,20 @@ source "$(dirname "${BASH_SOURCE[0]}")/test-selection.sh"
 read=docs/manager.md
 
 graph=$(target_graph "$(cat "$1" 2>/dev/null || true)" 2>/dev/null) || exit 0
-awk -F'\t' -v read="$read" '
-  NR == FNR { dir[$1] = $3 "/"; excludes[$1] = $4; uses[$1] = $5; next }
-  FNR == 1 {
-    if (!("IntegrationTests" in dir)) exit
-    queue[n = 1] = "IntegrationTests"
-    for (i = 1; i <= n; i++) {
-      if (used[queue[i]]++) continue
-      m = split(uses[queue[i]], next_targets, ",")
-      for (j = 1; j <= m; j++) queue[++n] = next_targets[j]
-    }
-  }
+used=$(used_targets "$graph" IntegrationTests | paste -sd, -)
+# One awk pass matches a path to its target as path_target and excluded_path
+# do. Those start several processes for each path, and CI passes every file of
+# the repository.
+root_markdown=$root_markdown awk -F'\t' -v read="$read" -v used="$used" '
+  BEGIN { n = split(used, names, ","); for (i = 1; i <= n; i++) uses[names[i]] = 1 }
+  NR == FNR { dir[$1] = $3 "/"; excludes[$1] = $4; next }
+  !("IntegrationTests" in dir) { exit }
   $0 == read { next }
-  /^[^\/]+\.md$/ || /^docs\// { print; next }
+  $0 ~ ENVIRON["root_markdown"] || /^docs\// { print; next }
   {
     target = ""
     for (t in dir) if (index($0, dir[t]) == 1 && (target == "" || length(dir[t]) > length(dir[target]))) target = t
-    if (target == "" || target in used) next
+    if (target == "" || target in uses) next
     m = split(excludes[target], excluded, ",")
     for (i = 1; i <= m; i++) {
       path = dir[target] excluded[i]

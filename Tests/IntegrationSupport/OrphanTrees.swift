@@ -43,12 +43,6 @@ struct OwnTmux {
   private static func pids(_ r: CommandResult) -> [pid_t] { r.stdout.split(separator: "\n").compactMap { pid_t($0) } }
 }
 
-extension Instance {
-  func tmux(_ args: String...) throws -> CommandResult {
-    try runCommand(try #require(findExecutable("tmux")), ["-S", home.tmuxSocket] + args)
-  }
-}
-
 /// A suite that deletes a worktree while detached processes use it.
 protocol DeletesOrphanTrees {}
 

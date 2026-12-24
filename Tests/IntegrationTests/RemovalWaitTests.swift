@@ -369,7 +369,7 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
         "Removed the worktree and the local branch of \(s.name) (\(s.id)) and kept the session, because it has an open to-do"
       ),
       Comment(rawValue: r.stderr))
-    #expect(try !sbd.localBranchExists(repo, mergedBranch))
+    #expect(try !sbd.localBranchExists(repo, Instance.mergedBranch))
     #expect(try sbd.client.sessions().map(\.id).contains(s.id))
     #expect(try sbd.isOpenTodo(s.id, todo.id))
   }
@@ -430,6 +430,6 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
     #expect(r.status == 0, Comment(rawValue: r.stderr))
     #expect(try !sbd.client.sessions().map(\.id).contains(s.id))
     #expect(FileManager.default.fileExists(atPath: s.cwd))
-    #expect(try sbd.localBranchExists(repo, mergedBranch))
+    #expect(try sbd.localBranchExists(repo, Instance.mergedBranch))
   }
 }

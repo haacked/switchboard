@@ -41,12 +41,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift --version
       - run: sudo apt-get update -q && sudo apt-get install -y -q libsqlite3-dev
-      # Part 1 of 2 holds IntegrationTests, and sbd and sb, which it uses. No
+      # Builds IntegrationTests, and sbd and sb, which it uses (Package.swift). No
       # test runs here. Nothing caches .build, because a build prints a warning
       # only when it compiles the file.
       - name: Build without warnings in Sources and Tests
         shell: bash
         run: |
           source bin/lib/swift-testing.sh
-          use_part_targets 1 2
+          export SB_TEST_TARGETS=integration
           build_tests_without_warnings "$RUNNER_TEMP/build.log"

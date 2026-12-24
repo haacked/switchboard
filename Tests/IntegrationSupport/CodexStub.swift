@@ -111,6 +111,24 @@ struct CodexListener {
   func received() -> String { (try? String(contentsOfFile: output, encoding: .utf8)) ?? "" }
 
   func stop() { if process.isRunning { process.terminate() } }
+
+  static func start(in base: String) throws -> CodexListener {
+    let listener = CodexListener(path: "\(base)/sbd.sock", process: Process(), output: "\(base)/received")
+    FileManager.default.createFile(atPath: listener.output, contents: nil)
+    listener.process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+    listener.process.arguments = ["-lU", listener.path]
+    listener.process.standardOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: listener.output))
+    try listener.process.run()
+    let deadline = Date().addingTimeInterval(5 * Instance.timeoutScale)
+    while !FileManager.default.fileExists(atPath: listener.path) {
+      guard Date() < deadline else {
+        listener.stop()
+        throw TestError(description: "timed out waiting for nc to listen")
+      }
+      usleep(50_000)
+    }
+    return listener
+  }
 }
 
 /// The codex stub in a private tmux server, run the way sbd runs codex, with the CodexPane hooks and a CODEX_HOME
@@ -219,14 +237,7 @@ final class StubPane {
 
   /// A Unix socket at $SB_HOME/sbd.sock that accepts one client.
   func listen() throws -> CodexListener {
-    let listener = CodexListener(path: "\(base)/sbd.sock", process: Process(), output: "\(base)/received")
-    FileManager.default.createFile(atPath: listener.output, contents: nil)
-    listener.process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-    listener.process.arguments = ["-lU", listener.path]
-    listener.process.standardOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: listener.output))
-    try listener.process.run()
-    try waitFor("nc to listen", timeout: 5) { FileManager.default.fileExists(atPath: listener.path) }
-    return listener
+    try CodexListener.start(in: base)
   }
 
   func payloads() -> [JSON] {

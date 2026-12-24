@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SwitchboardCore
 import TestHomes
@@ -262,19 +261,7 @@ final class CodexPane {
   }
 
   func listen() throws -> CodexListener {
-    let listener = CodexListener(path: "\(base)/sbd.sock", process: Process(), output: "\(base)/received")
-    FileManager.default.createFile(atPath: listener.output, contents: nil)
-    listener.process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-    listener.process.arguments = ["-lU", listener.path]
-    listener.process.standardOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: listener.output))
-    try listener.process.run()
-    do {
-      try waitFor("nc to listen", timeout: 5) { FileManager.default.fileExists(atPath: listener.path) }
-    } catch {
-      listener.stop()
-      throw error
-    }
-    return listener
+    try CodexListener.start(in: base)
   }
 
   // MARK: Hooks

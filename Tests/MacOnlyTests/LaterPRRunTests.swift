@@ -2,17 +2,9 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-/// Runs bin/lib/later-pr-run for run 100 of PR 7 with `gh` as a stub on PATH.
+/// Runs bin/lib/later-pr-run for run 100 of PR 7 with the body of a stub `gh`.
 private func laterPRRun(gh: String) throws -> CommandResult {
-  let repos = try Repos()
-  let stubs = "\(repos.root)/stubs"
-  try writeScript("\(stubs)/gh", gh)
-  var env = ProcessInfo.processInfo.environment
-  env["PATH"] = "\(stubs):\(env["PATH"] ?? "/usr/bin:/bin")"
-  let script = Instance.root.appendingPathComponent("bin/lib/later-pr-run").path
-  return try withExtendedLifetime(repos) {
-    try runCommand("/bin/bash", [script, "o/r", "7", "abc123", "100"], env: env, timeout: 30)
-  }
+  try runWithGh("bin/lib/later-pr-run", ["o/r", "7", "abc123", "100"], gh: gh)
 }
 
 /// The stub applies the script's own --jq filter to the runs. It fails for any request but the runs of test.yml at the

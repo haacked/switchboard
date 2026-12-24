@@ -1,19 +1,12 @@
 name: Linux integration
 
 # Runs all of IntegrationTests on Linux and fails on a warning in Sources or
-# Tests. test.yml calls it for a ready PR whose changes the tests can read. A
-# merge to main runs it unless every changed file is one that the tests never
-# read. bin/lib/integration-unread decides that for a PR, and paths-ignore names
-# only some of those files.
+# Tests. test.yml calls it for a ready PR whose changes the tests can read
+# (bin/lib/integration-unread). Every merge to main runs it.
 on:
   workflow_call:
   push:
     branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "docs/images/**"
-      - "Sources/SwitchboardApp/**"
-      - "Tests/SwitchboardAppTests/**"
   workflow_dispatch:
 
 permissions:
@@ -24,6 +17,9 @@ permissions:
 env:
   SB_BUILD_SLOTS: 0
   SB_BUILD_JOBS: 0
+  # The matrix lists every part but the last, which would hold the unit tests
+  # and MacOnlyTests. Those stay on macOS.
+  PARTS: 5
 
 # A run on main finishes even when a newer merge waits. GitHub keeps only the
 # newest waiting run.
@@ -74,15 +70,14 @@ jobs:
         shell: bash
         run: |
           source bin/lib/swift-testing.sh
-          use_part_targets ${{ matrix.part }} 5
+          use_part_targets "${{ matrix.part }}" "$PARTS"
           build_tests_without_warnings "$RUNNER_TEMP/build.log"
-      # Part 5 would hold the unit tests, which stay on macOS.
       # The step has its own limit, so the log of a test that hangs still
       # uploads.
       - name: Test
         timeout-minutes: 35
         shell: bash
-        run: bin/test --shards 4 --part ${{ matrix.part }}/5 2>&1 | tee "$RUNNER_TEMP/test.log"
+        run: bin/test --shards 4 --part "${{ matrix.part }}/$PARTS" 2>&1 | tee "$RUNNER_TEMP/test.log"
       # GitHub's API cuts a job's log at about 1 MiB.
       - if: failure()
         uses: actions/upload-artifact@v4

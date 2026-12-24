@@ -94,8 +94,7 @@ jobs:
           fi
           if [ -n "$skip" ]; then
             echo "$skip, so no job runs"
-            printf 'parts=[]\ngui=false\nlinux=false\n' | tee -a "$GITHUB_OUTPUT"
-            exit 0
+            mode=none files='' count=0
           elif [ "${live%% *}" = true ]; then
             mode=draft files='' count=0
           elif [ -n "$PR" ]; then

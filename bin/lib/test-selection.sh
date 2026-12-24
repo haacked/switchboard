@@ -122,6 +122,23 @@ dependent_tests() {
     }' <<<"$graph"
 }
 
+# used_targets <graph> <target>…
+# Prints the targets and every target that they use, directly or through other
+# targets.
+used_targets() {
+  local graph=$1
+  shift
+  awk -F'\t' -v queued="$*" '
+    { uses[$1] = $5 }
+    END { n = split(queued, queue, " ")
+      for (i = 1; i <= n; i++) {
+        if (seen[queue[i]]++) continue
+        print queue[i]
+        m = split(uses[queue[i]], used, ",")
+        for (j = 1; j <= m; j++) queue[++n] = used[j]
+      } }' <<<"$graph"
+}
+
 # select_tests <package-json> [unknown]
 # Reads changed paths, one per line, on stdin. <package-json> is the text that
 # swift package dump-package prints. With "unknown", it also selects what a
