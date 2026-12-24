@@ -53,4 +53,15 @@ private func actionsNode(
 
     #expect(read.showsFinishedRun(of: pr) == shows)
   }
+
+  /// The approval check fails the rollup while the other checks still run, so two equal failed rollups don't show that
+  /// they finished.
+  @Test(arguments: ["SUCCESS", "PENDING", nil] as [String?])
+  func aFinishedRunDoesNotConfirmAPRWhoseApprovalCheckFailed(_ others: String?) {
+    let read = ActionsRead(sha: samplePRHead, checks: "FAILURE", completed: true)
+    let pr = withApprovalGap(samplePR(), others: others)
+
+    #expect(!read.showsFinishedRun(of: pr))
+    #expect(read.showsFinishedRun(of: withoutApprovalGap(pr)))
+  }
 }

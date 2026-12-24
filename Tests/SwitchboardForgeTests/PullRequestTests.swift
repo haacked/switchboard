@@ -401,3 +401,109 @@ extension PullRequestTests {
     }
   }
 }
+
+// MARK: A failed approval check
+
+extension PullRequestTests {
+  /// While only approval checks fail the rollup, the PR lacks a review and its CI has not failed.
+  @Suite struct ApprovalCheck {
+    static let others: [String?] = ["SUCCESS", "PENDING", nil]
+    static let decisions: [ReviewDecision?] = [.approved, .reviewRequired, nil]
+    static let changeRequest = [sampleVerdict("bob", "CHANGES_REQUESTED", on: samplePRHead)]
+
+    @Test(arguments: decisions, others)
+    func anOpenPRNeedsAReview(_ decision: ReviewDecision?, _ others: String?) {
+      let pr = withApprovalGap(samplePR(reviewDecision: decision, reviewDecisionRead: true), others: others)
+
+      #expect(pr.status == .reviewRequired)
+      #expect(pr.needsReview == true)
+      #expect(!pr.isApproved)
+      #expect(!pr.reviewSatisfied)
+      #expect(pr.pollsAtPendingRate(needed: false))
+    }
+
+    @Test(
+      arguments: [
+        (samplePR(state: .merged), "Merged"), (samplePR(state: .closed), "Closed"), (samplePR(draft: true), "Draft"),
+      ], decisions + [.changesRequested])
+    func theStateAndDraftComeBeforeTheReview(_ c: (PullRequest, String), _ decision: ReviewDecision?) {
+      var pr = withApprovalGap(c.0)
+      pr.reviewDecision = decision
+
+      #expect(pr.status.rawValue == c.1)
+    }
+
+    /// GitHub's own decision wins over a reviewer's verdict, as it does without the gap.
+    @Test(
+      arguments: [
+        (.changesRequested, [], .changesRequested), (.changesRequested, changeRequest, .changesRequested),
+        (nil, changeRequest, .changesRequested), (.approved, changeRequest, .reviewRequired),
+      ] as [(ReviewDecision?, [Review], ReviewDecision)])
+    func requestedChangesComeBeforeTheMissingReview(
+      _ decision: ReviewDecision?, _ verdicts: [Review], _ effective: ReviewDecision
+    ) {
+      let pr = withApprovalGap(samplePR(reviewDecision: decision, verdicts: verdicts))
+
+      #expect(pr.effectiveReviewDecision == effective)
+      #expect(pr.status == (effective == .changesRequested ? .changesRequested : .reviewRequired))
+    }
+
+    @Test(arguments: others)
+    func theChecksReadAsTheOtherChecks(_ others: String?) {
+      let pr = withApprovalGap(samplePR(reviewDecision: .approved), others: others)
+
+      #expect(pr.ciChecks == others)
+      #expect(pr.checksPassed == (others == "SUCCESS"))
+      #expect(pr.checksRunning == (others == "PENDING"))
+      #expect(!pr.checksFailed)
+      #expect(!pr.checksCancelled)
+      #expect(!pr.ciFailed)
+    }
+
+    @Test func gitHubsOwnValuesStayAsTheyWere() {
+      let pr = withApprovalGap(samplePR(reviewDecision: .approved))
+
+      #expect(pr.checks == "FAILURE")
+      #expect(pr.reviewDecision == .approved)
+    }
+
+    /// A gap that an earlier read left on the PR says nothing about a rollup that did not fail.
+    @Test(arguments: ["SUCCESS", "PENDING", "EXPECTED", nil] as [String?])
+    func aRollupThatDidNotFailHasNoGap(_ checks: String?) {
+      var pr = withApprovalGap(samplePR(reviewDecision: .approved), others: "PENDING")
+      pr.checks = checks
+
+      #expect(pr.approvalGap == nil)
+      #expect(pr.ciChecks == checks)
+      #expect(pr.effectiveReviewDecision == .approved)
+    }
+
+    /// The end of a PR is no new CI failure.
+    @Test(arguments: [PRState.merged, .closed], others)
+    func aFinishedPRKeepsItsGap(_ state: PRState, _ others: String?) {
+      let pr = withApprovalGap(samplePR(state: state, reviewDecision: .approved), others: others)
+
+      #expect(pr.approvalGap?.others == others)
+      #expect(pr.ciChecks == others)
+      #expect(!pr.ciFailed)
+      #expect(pr.effectiveReviewDecision == .approved)
+    }
+
+    @Test func aFailedDepotJobLeavesNoGap() {
+      let pr = withDepot(withApprovalGap(samplePR(reviewDecision: .approved)), sampleDepot(["a"]))
+
+      #expect(pr.approvalGap == nil)
+      #expect(pr.ciChecks == "FAILURE")
+      #expect(pr.effectiveReviewDecision == .approved)
+      #expect(pr.ciFailed)
+    }
+
+    @Test func aFailureWithoutAGapKeepsGitHubsValues() {
+      let pr = withoutApprovalGap(withApprovalGap(samplePR(reviewDecision: .approved)))
+
+      #expect(pr.approvalGap == nil)
+      #expect(pr.status == .approved)
+      #expect(pr.checksFailed)
+    }
+  }
+}

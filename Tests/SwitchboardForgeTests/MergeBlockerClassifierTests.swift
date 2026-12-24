@@ -46,6 +46,7 @@ extension MergeBlockerTests {
       case checksNeutral, checksSkipped, checksEmpty, checksLowercaseSuccess
       case otherBase, defaultBranchInAnotherCase
       case staleChangeRequest, decisionUnread, reviewRequired, changesRequestedDecision, reviewRequested
+      case approvalCheckFailed, approvalCheckFailedWhileOthersRun, onlyTheApprovalCheckRan
 
       func apply(_ pr: inout PullRequest) {
         switch self {
@@ -69,6 +70,9 @@ extension MergeBlockerTests {
         case .reviewRequired: pr.reviewDecision = .reviewRequired
         case .changesRequestedDecision: pr.reviewDecision = .changesRequested
         case .reviewRequested: MergeBlockerTests.requestReviewFromBob(&pr)
+        case .approvalCheckFailed: pr = withApprovalGap(pr)
+        case .approvalCheckFailedWhileOthersRun: pr = withApprovalGap(pr, others: "PENDING")
+        case .onlyTheApprovalCheckRan: pr = withApprovalGap(pr, others: nil)
         }
       }
 
@@ -91,6 +95,7 @@ extension MergeBlockerTests {
         case .decisionUnread: .review(.decisionUnread)
         case .reviewRequired, .changesRequestedDecision: .review(.required)
         case .reviewRequested: .review(.requested)
+        case .approvalCheckFailed, .approvalCheckFailedWhileOthersRun, .onlyTheApprovalCheckRan: .review(.required)
         }
       }
 
@@ -106,6 +111,8 @@ extension MergeBlockerTests {
       case baseBeforeReview, baseBeforeRunningChecks, reviewBeforeRunningChecks, reviewBeforeMergeabilityUnknown
       case baseBeforeNoChecks, reviewBeforeNoChecks, mergeabilityUnreadBeforeNoChecks, reviewBeforeMergeabilityUnread
       case baseBeforeChecksNotPassed
+      case draftBeforeApprovalCheck, conflictBeforeApprovalCheck, dependencyBeforeApprovalCheck
+      case baseBeforeApprovalCheck, changeRequestBeforeApprovalCheck
 
       func facts() throws -> SessionFacts {
         var dependencies: [Dependency] = []
@@ -168,6 +175,21 @@ extension MergeBlockerTests {
           case .baseBeforeChecksNotPassed:
             pr.base = "release"
             pr.checks = "NEUTRAL"
+          case .draftBeforeApprovalCheck:
+            pr = withApprovalGap(pr)
+            pr.draft = true
+          case .conflictBeforeApprovalCheck:
+            pr = withApprovalGap(pr)
+            pr.mergeable = .conflicting
+          case .dependencyBeforeApprovalCheck:
+            pr = withApprovalGap(pr)
+            dependencies = [MergeBlockerTests.holdingDependency]
+          case .baseBeforeApprovalCheck:
+            pr = withApprovalGap(pr)
+            pr.base = "release"
+          case .changeRequestBeforeApprovalCheck:
+            pr = withApprovalGap(pr)
+            MergeBlockerTests.addStaleChangeRequest(&pr)
           }
         }
         return try prFacts(pr, then: [try dependenciesEvent(3, dependencies)])
@@ -175,18 +197,18 @@ extension MergeBlockerTests {
 
       var blocker: MergeBlocker {
         switch self {
-        case .draftBeforeConflict: .draft
-        case .conflictBeforeDependency: .conflict
-        case .dependencyBeforeQueue: .dependency
+        case .draftBeforeConflict, .draftBeforeApprovalCheck: .draft
+        case .conflictBeforeDependency, .conflictBeforeApprovalCheck: .conflict
+        case .dependencyBeforeQueue, .dependencyBeforeApprovalCheck: .dependency
         case .queueBeforeFailedChecks: .queue(.unknown)
         case .failedChecksBeforeBase, .failedChecksBeforeReview, .failedChecksBeforeMergeabilityUnknown: .checksFailed
         case .runningChecksBeforeMergeabilityUnknown: .checksRunning
         case .mergeabilityUnknownBeforeNoChecks: .mergeabilityUnknown
         case .baseBeforeMergeabilityUnknown, .baseBeforeReview, .baseBeforeRunningChecks, .baseBeforeNoChecks,
-          .baseBeforeChecksNotPassed:
+          .baseBeforeChecksNotPassed, .baseBeforeApprovalCheck:
           .base("release", defaultBranch: "main")
         case .reviewBeforeRunningChecks: .review(.requested)
-        case .reviewBeforeMergeabilityUnknown: .review(.changesRequested)
+        case .reviewBeforeMergeabilityUnknown, .changeRequestBeforeApprovalCheck: .review(.changesRequested)
         case .reviewBeforeNoChecks: .review(.decisionUnread)
         case .reviewBeforeMergeabilityUnread: .review(.required)
         case .mergeabilityUnreadBeforeNoChecks: .mergeabilityUnread

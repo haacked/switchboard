@@ -805,6 +805,26 @@ private func mergeDecision(_ question: String, options: [PendingDecision.Option]
     #expect(summary.blockers == ["draft", "conflicts with main", "checks failed"])
   }
 
+  static let decisions: [ReviewDecision?] = [.approved, .reviewRequired, .changesRequested, nil]
+
+  /// The cross-check reads a session's own PR and another session's summary, so the two must agree.
+  @Test(arguments: ["SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR", nil] as [String?], decisions)
+  func aPRAndItsSummaryGiveTheSameBlockers(checks: String?, decision: ReviewDecision?) {
+    for mergeable in [Mergeable.mergeable, .conflicting, .unknown, nil] as [Mergeable?] {
+      let pr = samplePR(mergeable: mergeable, reviewDecision: decision, checks: checks)
+
+      #expect(pr.blockers == PRSummary(pr).blockers)
+    }
+  }
+
+  @Test(arguments: ["SUCCESS", "PENDING", nil] as [String?], decisions)
+  func aFailedApprovalCheckBlocksAsAMissingReview(others: String?, decision: ReviewDecision?) {
+    let pr = withApprovalGap(samplePR(reviewDecision: decision), others: others)
+
+    #expect(pr.blockers == [decision == .changesRequested ? "changes requested" : "review required"])
+    #expect(PRSummary(pr).blockers == pr.blockers)
+  }
+
   @Test func aChangeRequestWithoutAReviewDecisionBlocks() {
     var pr = samplePR(reviewDecision: nil, checks: "SUCCESS")
     pr.verdicts = [

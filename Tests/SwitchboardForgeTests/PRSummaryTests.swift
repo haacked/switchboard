@@ -80,6 +80,45 @@ private func encoded(_ summary: PRSummary) throws -> [String: JSON] {
     #expect(PRSummary(samplePR()).rereview == nil)
   }
 
+  // MARK: A failed approval check
+
+  @Test(
+    arguments: [
+      ("SUCCESS", "checks success"), ("PENDING", "checks pending"), (nil, "no checks"),
+    ] as [(String?, String)])
+  func theLineNamesTheFailedApprovalCheckBesideTheOthers(_ others: String?, _ checks: String) {
+    let summary = PRSummary(withApprovalGap(samplePR(reviewDecision: .approved), others: others))
+
+    #expect(summary.line == "#42 Review required, \(checks) except Team sign-off")
+  }
+
+  @Test func theLineNamesEachFailedApprovalCheck() {
+    let summary = PRSummary(
+      withApprovalGap(samplePR(reviewDecision: .approved), checks: ["Security sign-off", signOff]))
+
+    #expect(summary.line == "#42 Review required, checks success except Security sign-off and Team sign-off")
+  }
+
+  /// `reviewDecision` is GitHub's own answer. The status and the checks are what the rules read.
+  @Test(arguments: ["SUCCESS", "PENDING", nil] as [String?])
+  func aFailedApprovalCheckKeepsGitHubsDecision(_ others: String?) {
+    let summary = PRSummary(withApprovalGap(samplePR(reviewDecision: .approved), others: others))
+
+    #expect(summary.status == .reviewRequired)
+    #expect(summary.checks == others)
+    #expect(summary.reviewDecision == .approved)
+    #expect(summary.failedChecks?.approval == ApprovalGap(checks: [signOff], others: others))
+  }
+
+  @Test func aSummaryWithAFailedApprovalCheckRoundTrips() throws {
+    let summary = PRSummary(withApprovalGap(samplePR(reviewDecision: .approved)))
+
+    let decoded = try JSONCoding.convert(summary, to: PRSummary.self)
+
+    #expect(decoded == summary)
+    #expect(decoded.line == summary.line)
+  }
+
   // MARK: Wire format
 
   @Test func encodesTheGistAndSizeUnderTheirNames() throws {
