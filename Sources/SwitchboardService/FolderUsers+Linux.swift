@@ -7,20 +7,21 @@
     /// counts only with `countingFolders`. `unlisted` runs when the kernel doesn't list the open files, and when it
     /// hides what one of the process's links names.
     static func firstUse(
-      of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {}, where matches: (String) -> Bool
+      of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {},
+      hides: (String) -> Bool = Processes.isHidden, where matches: (String) -> Bool
     ) -> (use: FolderUse, path: String)? {
       let program = ProcessTable.programPath(of: pid)
       if let cwd = procLink("/proc/\(pid)/cwd"), matches(cwd), !isSSHMultiplexer(pid, program: program) {
         return (.workingFolder, cwd)
       }
       if let program, matches(program) { return (.program, program) }
-      if isHidden("/proc/\(pid)/cwd") { unlisted() }
+      if hides("/proc/\(pid)/cwd") { unlisted() }
       let files = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd")
       if files == nil { unlisted() }
       for fd in files ?? [] {
         let link = "/proc/\(pid)/fd/\(fd)"
         guard let path = procLink(link) else {
-          if isHidden(link) { unlisted() }
+          if hides(link) { unlisted() }
           continue
         }
         guard matches(path) else { continue }
