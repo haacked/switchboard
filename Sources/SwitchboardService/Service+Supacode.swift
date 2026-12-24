@@ -94,7 +94,7 @@ extension Service {
 
   /// The branch to delete with a worktree that Supacode locked, and its tip.
   /// It is nil, so the branch stays, unless origin/main contains the tip. A
-  /// squash merge leaves the tip outside origin/main. Throws when the
+  /// squash merge leaves the tip outside origin/main. It is nil too when `mayBeBase` holds. Throws when the
   /// worktree doesn't have the session's branch checked out, and when `pr`
   /// merged but is not the branch's own PR.
   func supacodeBranch(
@@ -104,7 +104,18 @@ extension Service {
     // A PR that the transcript linked from another checkout can be merged
     // while the session's own branch has none.
     if pr?.state == .merged { _ = try requireMergedPR(pr, of: branch.name) }
+    guard try !mayBeBase(branch.name, pr: pr, in: session.cwd, at: site) else { return nil }
     return try isInMain(session.cwd, branch.tip, at: site) ? branch : nil
+  }
+
+  /// Whether `branch` is main, a base branch of `pr`, or the repo's default branch, or sbd can't tell which branch is
+  /// the default. Without a PR that says, git's `origin/HEAD` names the default branch.
+  private func mayBeBase(_ branch: String, pr: PullRequest?, in dir: String, at site: any SessionSite) throws -> Bool {
+    if branch == "main" { return true }
+    if let isBase = pr?.isBase(branch) { return isBase }
+    let head = try runGit(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], at: site)
+    let name = head.stdout.trimmingCharacters(in: .newlines)
+    return head.status != 0 || name == "refs/remotes/origin/\(branch)"
   }
 
   /// Deletes the branch that `supacodeBranch` returned, after the worktree is

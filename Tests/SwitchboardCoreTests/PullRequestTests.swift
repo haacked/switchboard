@@ -32,6 +32,23 @@ func sampleVerdict(_ author: String, _ state: String, on commit: String? = nil, 
 }
 
 @Suite struct PullRequestTests {
+  /// A branch is known not to be a base branch only when the poll read both the PR's base and the default branch.
+  @Test(
+    arguments: [
+      ("feature", "main", "main", false),
+      ("main", "main", "main", true),
+      ("release", "release", "main", true),
+      ("main", "release", "main", true),
+      ("feature", "main", nil, nil),
+      ("main", "release", nil, nil),
+      ("release", "release", nil, nil),
+      ("feature", "", "main", nil),
+      ("feature", "main", "", nil),
+    ] as [(String, String, String?, Bool?)])
+  func tellsWhetherABranchIsABaseBranch(_ branch: String, base: String, defaultBranch: String?, isBase: Bool?) {
+    #expect(samplePR(state: .merged, base: base, defaultBranch: defaultBranch).isBase(branch) == isBase)
+  }
+
   @Test(arguments: [
     (samplePR(state: .merged, reviewDecision: .approved), "Merged"),
     (samplePR(state: .merged, draft: true), "Merged"),

@@ -133,13 +133,13 @@ extension Service {
       case .success(let t):
         do {
           // `checkRemoval` checks nothing for a removal that keeps the worktree.
-          let checked: ReleaseTargets =
-            t.worktree ? try removalCheck(t) : (repo: nil, branch: nil, supacode: false, pr: t.pr, branchName: nil)
+          var checked: ReleaseTargets = (repo: nil, branch: nil, supacode: false, pr: t.pr, branchName: nil)
+          var remoteBranch = false
+          if t.worktree { (checked, remoteBranch) = try removalCheck(t) }
           return .success(
             .init(
               id: id, name: t.session.name, pr: t.pr?.number, worktree: t.worktree ? t.session.cwd : nil,
-              branch: checked.branch?.name, remoteBranch: t.remoteBranch && (checked.branch != nil || !checked.supacode)
-            ))
+              branch: checked.branch?.name, remoteBranch: remoteBranch))
         } catch {
           return .failure(Skipped(skip: .init(id: id, name: t.session.name, reason: "\(error)")))
         }
@@ -156,16 +156,21 @@ extension Service {
   }
 
   /// `rm`'s checks of the target's worktree, run at the session's site on one connection after sbd waited for a
-  /// host.
-  private func removalCheck(_ t: RemovalTarget) throws -> ReleaseTargets {
+  /// host, and whether `rm` would then delete the remote branch, as `mayDeleteRemoteBranch` says.
+  private func removalCheck(_ t: RemovalTarget) throws -> (checked: ReleaseTargets, remoteBranch: Bool) {
     let sharedWith = queue.sync { sharedSession(t.session) }
     let site = self.site(for: t.session)
     return try withSiteUse(site) {
       try awaitSite(site)
       return try site.scoped("the removal check of \(t.session.id)") { scope in
-        try checkRemoval(
-          t.session, pr: t.pr, sharedWith: sharedWith, folderGone: try folderIsGone(t.session.cwd, at: scope.site),
-          worktree: t.worktree, branch: t.branch, at: scope.site)
+        let folderGone = try folderIsGone(t.session.cwd, at: scope.site)
+        let checked = try checkRemoval(
+          t.session, pr: t.pr, sharedWith: sharedWith, folderGone: folderGone, worktree: t.worktree, branch: t.branch,
+          at: scope.site)
+        let remoteBranch =
+          try t.remoteBranch && (checked.branch != nil || !checked.supacode)
+          && mayDeleteRemoteBranch(checked, of: t.session, folderGone: folderGone, at: scope.site)
+        return (checked, remoteBranch)
       }
     }
   }

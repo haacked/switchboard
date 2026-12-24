@@ -24,21 +24,40 @@ public struct GitLabSettings: Codable, Equatable, Sendable {
 
 /// The repo that a remote URL names on GitHub or GitLab.
 public struct ForgeRepo: Equatable, Sendable, CustomStringConvertible {
-  /// Lowercased, or nil for GitHub.
+  /// Lowercased, with the port of an http or https URL unless it is 443, as `PullRequest.gitlabHost` writes it.
+  /// nil for GitHub.
   public var gitlabHost: String?
   /// owner/name, or the GitLab project path.
   public var repo: String
 
-  /// nil for a URL on neither forge. `gitlabHosts` adds hosts as `GitLab.remote` takes them.
+  /// nil for a URL on neither forge. `gitlabHosts` adds hosts as `GitLab.remote` takes them. nil also for a URL that
+  /// git reads through another transport than https, http, or ssh, such as `file://`, whose host git ignores. An ssh
+  /// port says nothing about the web host, so it is dropped. A query or fragment of an http or https URL is no part
+  /// of the repo. nil unless the host and the path hold only the characters that a forge allows, so `description`
+  /// never holds a secret from the URL.
   public init?(remoteURL: String, gitlabHosts: Set<String>) {
-    if let gitlab = GitLab.remote(remoteURL: remoteURL, extraHosts: gitlabHosts) {
-      gitlabHost = gitlab.host
+    var url = remoteURL
+    var port: String?
+    if let scheme = url.range(of: "://") {
+      let web = ["https", "http"].contains(String(url[..<scheme.lowerBound]))
+      guard web || url[..<scheme.lowerBound] == "ssh" else { return nil }
+      if web {
+        if let end = url.firstIndex(where: { $0 == "?" || $0 == "#" }) { url = String(url[..<end]) }
+        let authority = url[scheme.upperBound...].prefix { $0 != "/" }
+        let host = authority.split(separator: "@", omittingEmptySubsequences: false).last ?? ""
+        let parts = host.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2, parts[1] != "443" { port = String(parts[1]) }
+      }
+    }
+    if let gitlab = GitLab.remote(remoteURL: url, extraHosts: gitlabHosts) {
+      gitlabHost = port.map { "\(gitlab.host):\($0)" } ?? gitlab.host
       repo = gitlab.project
-    } else if let github = GitHub.repo(remoteURL: remoteURL) {
+    } else if let github = GitHub.repo(remoteURL: url), port == nil {
       repo = github
     } else {
       return nil
     }
+    guard GitLab.validPath(repo), gitlabHost.map(GitLab.validHost) ?? true else { return nil }
   }
 
   public var description: String { gitlabHost.map { "\($0)/\(repo)" } ?? repo }
@@ -46,6 +65,29 @@ public struct ForgeRepo: Equatable, Sendable, CustomStringConvertible {
   /// Whether this is the repo of `pr`, on the PR's forge and host.
   public func isRepo(of pr: PullRequest) -> Bool {
     gitlabHost == pr.gitlabHost && Dependencies.sameRepo(repo, pr.repo)
+  }
+
+  /// The first URL of a remote that does not name the repo of `pr`, or nil when every URL does. `configured` holds
+  /// the remote's URLs as git's config has them. `read` is the URL that git reads the remote from, and `pushed` holds
+  /// the URLs that git pushes to, each after `insteadOf` and `pushInsteadOf` rewrote it. A rewritten URL that names
+  /// no forge repo counts as the PR's repo only when it is `read`.
+  public static func firstURL(
+    offRepoOf pr: PullRequest, configured: [String], read: String?, pushed: [String], gitlabHosts: Set<String>
+  ) -> String? {
+    let named = { (url: String) in ForgeRepo(remoteURL: url, gitlabHosts: gitlabHosts)?.isRepo(of: pr) }
+    return configured.first { named($0) != true }
+      ?? ([read].compactMap { $0 } + pushed).first { url in
+        !(named(url) ?? (url == read))
+      }
+  }
+
+  /// The URLs in `pushed` that may be another repo than the one that git read at `read`: each one that is neither
+  /// `read` nor a URL that names the same forge repo.
+  public static func pushedElsewhere(_ pushed: [String], read: String?, gitlabHosts: Set<String>) -> [String] {
+    let readRepo = read.flatMap { ForgeRepo(remoteURL: $0, gitlabHosts: gitlabHosts) }
+    return pushed.filter { url in
+      url != read && ForgeRepo(remoteURL: url, gitlabHosts: gitlabHosts).map { $0 != readRepo } ?? true
+    }
   }
 }
 

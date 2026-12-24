@@ -256,6 +256,13 @@ public struct PullRequest: Codable, Equatable, Sendable {
     self.closesIssues = closesIssues
   }
 
+  /// Whether `branch` is the branch that the PR merged into or the repo's default branch. nil when the poll read no
+  /// base branch or no default branch, so the answer is unknown.
+  public func isBase(_ branch: String) -> Bool? {
+    guard let defaultBranch, !defaultBranch.isEmpty, !base.isEmpty else { return nil }
+    return branch == base || branch == defaultBranch
+  }
+
   /// The PR's `git pr` words. The review decision picks them, or the
   /// reviewers' verdicts do when the base branch requires no review.
   public var status: PRStatus {

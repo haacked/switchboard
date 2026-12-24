@@ -22,7 +22,7 @@ extension Service {
     if let inTrash {
       if !removal.released {
         try checkTrash(check, checked, inTrash)
-        try releaseFromTrash(session, repo: repo, inTrash)
+        try releaseFromTrash(check, checked, repo: repo, inTrash)
       }
       return inTrash
     }
@@ -31,7 +31,7 @@ extension Service {
       try !holdsSubmodules(session.cwd), try moveToTrash(session, trash)
     else { return nil }
     try checkTrash(check, checked, trash)
-    try releaseFromTrash(session, repo: repo, trash)
+    try releaseFromTrash(check, checked, repo: repo, trash)
     return trash
   }
 
@@ -164,13 +164,17 @@ extension Service {
   /// Drops git's record of the worktree whose folder is in the trash, then
   /// records `released`. It refuses when a folder appeared at `cwd`, because
   /// `git worktree remove` would delete that folder.
-  private func releaseFromTrash(_ session: Session, repo: String, _ trash: String) throws {
+  private func releaseFromTrash(
+    _ check: RemovalSubject, _ checked: ReleaseTargets, repo: String, _ trash: String
+  ) throws {
+    let session = check.session
     guard linkStatus(session.cwd) == nil else {
       throw APIError(
         "\(session.cwd) appeared while the worktree's folder was in the trash at \(trash). Move one of them away, then retry the delete."
       )
     }
-    try releaseWorktree(session, repo: repo, folderGone: true, at: mac)
+    try releaseWorktree(
+      session, repo: repo, branchName: checked.branchName, remoteBranch: check.remoteTarget, folderGone: true, at: mac)
     try queue.sync { try update(session.id) { $0.removal?.released = true } }
     waitAtGate("hold-removal-released")
   }
