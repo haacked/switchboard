@@ -25,11 +25,6 @@ extension Instance {
   /// The sessions' Claude config folder, which sbd inherits.
   var claudeConfig: String { inheritedAccount! }
 
-  @discardableResult
-  func poll(all: Bool = false) throws -> JSON {
-    try client.call("poll", ["all": .bool(all)])
-  }
-
   /// A git repo on `branch` whose origin is the GitHub repo `repo`, and a
   /// session in it that has answered its first prompt. A `folder` lets two
   /// sessions work in the same GitHub repo. A session with a `parent` takes

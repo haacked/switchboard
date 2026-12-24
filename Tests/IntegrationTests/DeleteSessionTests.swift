@@ -20,12 +20,6 @@ extension Instance {
     return try waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
   }
 
-  func commit(_ dir: String, _ file: String) throws {
-    try "x".write(toFile: "\(dir)/\(file)", atomically: true, encoding: .utf8)
-    try git(dir, "add", file)
-    try git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file)
-  }
-
   /// Sets a session's stored repo to a folder that no longer exists, as older sbd versions stored a removed linked worktree.
   func storeGoneRepo(_ id: String) throws {
     let gone = "\(home.path)/gone-worktree"
