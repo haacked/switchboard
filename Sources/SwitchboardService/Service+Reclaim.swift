@@ -309,8 +309,8 @@ extension Service {
   /// The refusal that names the processes that use the session's folder, or nil when none does. The session's own
   /// shell pane counts as no use while it runs no command. It runs off the state queue.
   func folderUseRefusal(_ session: Session) throws -> APIError? {
-    let (table, idleShell) = queue.sync { (processes(of: session.id), idleShell(session.id)) }
-    let users = try mac.folderUsers(session.cwd).filter { $0.pid != idleShell }
+    let (table, idle) = queue.sync { (processes(of: session.id), idleShell(session.id)) }
+    let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
     guard !users.isEmpty else { return nil }
     let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
     return APIError(
