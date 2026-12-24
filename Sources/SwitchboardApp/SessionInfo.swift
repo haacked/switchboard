@@ -1,29 +1,34 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The facts about a session that the session header, the Inbox detail's bar, and a card's Details show.
+/// The facts about a session that the session header and a card's Details show.
 struct SessionInfo {
   let session: SessionSummary
 
   struct Fact: Equatable {
-    enum Kind: Hashable { case repo, pr, issue, item, branch, folder, commits }
+    enum Kind: Hashable {
+      case repo, pr, head, stack, codeOwners, issue, item, branch, folder, commits
+
+      /// Whether the fact says where the session works. Every other fact is about its PR, issue, or work item.
+      var isPlace: Bool {
+        switch self {
+        case .repo, .branch, .folder, .commits: true
+        case .pr, .head, .stack, .codeOwners, .issue, .item: false
+        }
+      }
+
+      /// Whether the fact belongs to the one before it, so no dot divides the two.
+      var continues: Bool {
+        switch self {
+        case .head, .stack, .codeOwners, .commits: true
+        case .repo, .pr, .issue, .item, .branch, .folder: false
+        }
+      }
+    }
     var kind: Kind
     var text: String
     var help: String
     var url: URL?
-  }
-
-  /// A PR as its number alone, with the rest in its help.
-  struct PRNumber: Equatable {
-    /// The PR number, such as "#4812".
-    var label: String
-    /// The PR's status, title, and head branch, which the label leaves out.
-    var help: String
-    var status = ""
-    var url: URL
-    var owners: CodeOwnerStatus?
-    /// The PR's branch when the folder is on another branch.
-    var head: String?
   }
 
   struct TitledPR {
@@ -31,24 +36,21 @@ struct SessionInfo {
     var url: URL?
   }
 
+  /// The repo and the branch with its commit counts.
+  var place: [Fact] { facts.filter { $0.kind.isPlace } }
+
+  /// The PR, the issue, and the work item.
+  var links: [Fact] { facts.filter { !$0.kind.isPlace } }
+
   /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
-  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https
-  /// has no link, so it is left out.
+  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A session without a folder,
+  /// such as a docket row, shows none.
   var facts: [Fact] {
     var facts: [Fact] = []
     if let repo = RepoLabels.label(for: session) {
       facts.append(Fact(kind: .repo, text: repo, help: "The repo this session works in"))
     }
-    if let pr = session.pr, let url = pr.link {
-      var fact = Fact(kind: .pr, text: pr.line, help: "\(pr.repo): \(pr.title)", url: url)
-      if let source = pr.source {
-        fact.text += pr.sourceSuffix
-        fact.help +=
-          source == "events"
-          ? "\nsbd learns of this PR's changes from GitHub Event Streams." : "\nsbd polls GitHub for this PR's changes."
-      }
-      facts.append(fact)
-    }
+    facts += pullRequest
     if let issues = session.issues, !issues.isEmpty {
       facts.append(
         Fact(
@@ -60,10 +62,46 @@ struct SessionInfo {
       facts.append(Fact(kind: .item, text: work.id, help: help, url: work.url.flatMap { URL(httpsOnly: $0) }))
     }
     if let branch = session.branch {
-      facts.append(Fact(kind: .branch, text: branch, help: "Folder: \(session.cwd)"))
+      let folder = session.cwd.isEmpty ? "" : "\nFolder: \(session.cwd)"
+      facts.append(Fact(kind: .branch, text: branch, help: "Branch: \(branch)\(folder)"))
       if let commits { facts.append(commits) }
-    } else {
+    } else if !session.cwd.isEmpty {
       facts.append(Fact(kind: .folder, text: session.cwd, help: "The session's folder"))
+    }
+    return facts
+  }
+
+  /// The PR, its branch when the folder is on another one, its place in its stack, and its code owners. A PR whose url
+  /// is not https has no link, so it is left out. A docket row has the PR that docket reviews and ignores its `pr`, so
+  /// one PR never shows beside another PR's stack or code owners.
+  private var pullRequest: [Fact] {
+    if let docket = session.docket {
+      guard let url = docket.link else { return [] }
+      let label = DocketRef(docket.pullRequest).map { "#\($0.number)" } ?? docket.pullRequest
+      let title = docket.review?.title.flatMap { $0.isEmpty ? nil : $0 }
+      let help = [docket.pullRequest, title].compactMap { $0 }.joined(separator: ": ")
+      return [Fact(kind: .pr, text: label, help: help, url: url)]
+    }
+    guard let pr = session.pr, let url = pr.link else { return [] }
+    var fact = Fact(kind: .pr, text: pr.line, help: "\(pr.repo): \(pr.title)", url: url)
+    if let source = pr.source {
+      fact.text += pr.sourceSuffix
+      fact.help +=
+        source == "events"
+        ? "\nsbd learns of this PR's changes from GitHub Event Streams." : "\nsbd polls GitHub for this PR's changes."
+    }
+    var facts = [fact]
+    if let head = pr.otherBranch(than: session.branch) {
+      let folder = session.branch.map { "the branch \($0)" } ?? "another branch"
+      facts.append(
+        Fact(kind: .head, text: "from \(head)", help: "The PR's branch is \(head). This folder is on \(folder)."))
+    }
+    if let stack = session.stack {
+      facts.append(Fact(kind: .stack, text: StackChip.text(for: stack), help: StackChip.help(for: stack)))
+    }
+    if let owners = pr.codeOwners {
+      let label = CodeOwnerShield.label(for: owners)
+      facts.append(Fact(kind: .codeOwners, text: label, help: label))
     }
     return facts
   }
@@ -88,26 +126,6 @@ struct SessionInfo {
   }
 
   private func commitCount(_ n: Int) -> String { "\(n) \(n == 1 ? "commit" : "commits")" }
-
-  /// The PR's number, with the code owners of that PR. A docket row has the PR that docket reviews and ignores its
-  /// `pr`, so one PR's number never shows beside another PR's code owners.
-  var prNumber: PRNumber? {
-    if let docket = session.docket {
-      guard let url = docket.link else { return nil }
-      let label = DocketRef(docket.pullRequest).map { "#\($0.number)" } ?? docket.pullRequest
-      let title = docket.review?.title.flatMap { $0.isEmpty ? nil : $0 }
-      return PRNumber(
-        label: label, help: [docket.pullRequest, title].compactMap { $0 }.joined(separator: ": "), url: url)
-    }
-    guard let pr = session.pr, let url = pr.link else { return nil }
-    let head = pr.otherBranch(than: session.branch)
-    var help = pr.line
-    if !pr.title.isEmpty { help += " · \(pr.repo): \(pr.title)" }
-    if let prBranch = pr.head, !prBranch.isEmpty { help += ". The PR's branch is \(prBranch)." }
-    if head != nil { help += " This folder is on \(session.branch ?? "another branch")." }
-    return PRNumber(
-      label: pr.numberLabel, help: help, status: pr.status.rawValue, url: url, owners: pr.codeOwners, head: head)
-  }
 
   /// The PR's status line and title. A PR whose url is not https has no link and leaves out its title.
   var titledPR: TitledPR? {

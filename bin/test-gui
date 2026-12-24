@@ -1423,6 +1423,11 @@ check_header() {
   wait_for 60 terminal_shows || fail "the Inbox did not show the Claude terminal of $s: $(app panes) panes"
   pinned
   app snapshot "$shots/inbox.png" >/dev/null
+  result=$(app anchors session-header)
+  [ "$result" = "session-header:in" ] || fail "the Inbox does not show one header above the terminal of $s: $result"
+  size=$(app frame session-header)
+  echo "header: the Inbox header's size above the terminal at 1024 pt: $size"
+  [ "${size#*x}" -le 80 ] || fail "the Inbox header is ${size#*x} pt tall above the terminal, more than 80 pt: $size"
   # Claude starts again after sb resume. Only a running claude offers Stop Claude.
   wait_for 30 toolbar_lists "Stop Claude" || fail "the toolbar did not offer Stop Claude beside the Inbox's terminal: $result"
   wait_for 10 toolbar_has "${main_items[@]}" ||
@@ -1456,7 +1461,7 @@ check_header() {
   app width restore >/dev/null
   end_app
   save_shots
-  echo "ok: header (height, toolbar items, Resume after a stop, the Inbox's terminal, the picker clear of Recent Places at 1024 pt and the minimum width, on the Board and in the Inbox, the toolbar background in line with the session header at two sidebar widths)"
+  echo "ok: header (height, toolbar items, Resume after a stop, one header above the Inbox's terminal, the picker clear of Recent Places at 1024 pt and the minimum width, on the Board and in the Inbox, the toolbar background in line with the session header at two sidebar widths)"
 }
 
 if wants header; then check_header; fi
@@ -1715,8 +1720,29 @@ check_stack() {
   wait_for 10 popover_closed || fail "the stack popover stayed open after the session button: $(app anchors stack-row-)"
   app width restore >/dev/null
   end_app
+
+  one_header() { result=$(app anchors session-header); [ "$result" = "session-header:in" ]; }
+  SB_INBOX="$a" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "inbox(Optional(\"$a\"))" || fail "the app did not show $a in the Inbox: $(app where)"
+  pinned
+  wait_for 10 one_header || fail "the Inbox does not show one header above the card of $a: $result"
+  wait_for 10 chip_fits || fail "the Inbox header does not show the stack chip inside it at 1024 pt: $result"
+  size=$(app frame session-header)
+  echo "stack: the Inbox header's size above the card at 1024 pt: $size"
+  [ "${size#*x}" -le 80 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 80 pt: $size"
+  app snapshot "$shots/inbox.png" >/dev/null
+  wait_for 10 clicked stack-chip || fail "the app could not click the Inbox header's stack chip: $result"
+  wait_for 10 popover_lists || fail "the stack popover of the Inbox header does not list #101 to #104: $result"
+  app show-terminal >/dev/null
+  wait_for 60 terminal_shows || fail "the Inbox did not show the Claude terminal of $a: $(app panes) panes"
+  wait_for 10 one_header || fail "the Inbox does not show one header above the terminal of $a: $result"
+  wait_for 10 chip_fits || fail "the header above the Inbox's terminal does not show one stack chip inside it: $result"
+  app snapshot "$shots/inbox-terminal.png" >/dev/null
+  app width restore >/dev/null
+  end_app
   save_shots
-  echo "ok: stack (the chip reads 2 of 4 in the header, the popover's rows, the session button selects $b, 1024 pt)"
+  echo "ok: stack (the chip reads 2 of 4 in the header, the popover's rows, the session button selects $b, the Inbox's one header and its popover, 1024 pt)"
 }
 
 if wants stack; then check_stack; fi

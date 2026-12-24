@@ -28,12 +28,13 @@ struct TriageDetail: View {
   }
 
   var body: some View {
+    let pane = Self.pane(for: session, showingTerminal: model.showingTerminal)
     VStack(spacing: 0) {
-      bar
-      Divider()
-      if Self.pane(for: session, showingTerminal: model.showingTerminal) == .terminal {
-        SessionView(session: session)
+      SessionHeader(session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard)
+      if pane == .terminal {
+        SessionView(session: session, showsHeader: false)
       } else {
+        Divider()
         DetailPane {
           VStack(alignment: .leading, spacing: 14) {
             if session.removal?.state == .failed {
@@ -83,58 +84,6 @@ struct TriageDetail: View {
     return Binding(
       get: { ref.flatMap { model.decisionStep(session: id, ref: $0) } },
       set: { step in if let ref { model.setDecisionStep(step, session: id, ref: ref) } })
-  }
-
-  private var bar: some View {
-    let name = model.inboxName(session)
-    let link = SessionInfo(session: session).prNumber
-    // When the pane is narrow, the branch drops out whole first, then the repo, then the PR's head branch. Only the
-    // name truncates. The PR number and the buttons keep their full width.
-    return HStack(spacing: 8) {
-      ViewThatFits(in: .horizontal) {
-        ForEach(0..<4) { leading(name: name, link: link, dropping: $0) }
-      }
-      Spacer(minLength: 0)
-      Button("Open") { model.selection = session.id }
-        .fixedSize()
-        .help("Show the session in the sidebar, with its terminals")
-      Toggle("Terminal", isOn: $model.showingTerminal)
-        .toggleStyle(.button)
-        .fixedSize()
-        .disabled(!session.runsClaude)
-        .help(
-          session.waitsToStart
-            ? "A follow-up has no terminals until it starts"
-            : !session.runsClaude
-              ? "A docket review has no terminals"
-              : "Show the session's Claude terminal and shell in place of its summary")
-    }
-    .padding(10)
-  }
-
-  /// The bar's leading items. `dropping` leaves out that many of the branch, the repo, and the PR's head branch, in
-  /// that order.
-  private func leading(name: String, link: SessionInfo.PRNumber?, dropping: Int) -> some View {
-    HStack(spacing: 8) {
-      Text(name).fontWeight(.medium).lineLimit(1).help(name)
-      if dropping < 2, let repo = session.repoFolder {
-        Text(repo.split(separator: "/").last.map(String.init) ?? repo).foregroundStyle(.secondary).lineLimit(1)
-      }
-      if dropping < 1, let branch = session.branch {
-        Text(branch).foregroundStyle(.secondary).lineLimit(1)
-      }
-      if let link {
-        HStack(spacing: 4) {
-          PRLink(text: link.label, url: link.url).font(.caption).foregroundStyle(.link).fixedSize()
-            .help(link.help)
-            .accessibilityValue(link.status)
-          if let owners = link.owners { CodeOwnerShield(status: owners) }
-          if dropping < 3, let head = link.head {
-            Text("uses \(head)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-          }
-        }
-      }
-    }
   }
 
   private var working: some View {

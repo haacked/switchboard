@@ -106,7 +106,6 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     s.pr = try pr(url: url)
 
     #expect(!kinds(s).contains(.pr), "\(url)")
-    #expect(SessionInfo(session: s).prNumber == nil, "\(url)")
   }
 
   // MARK: Issue
@@ -155,11 +154,11 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     #expect(item(.branch, of: s)?.text == "haacked/fix")
   }
 
-  /// The branch's tooltip names the folder.
+  /// A narrow header truncates the branch, so its tooltip has the whole name too.
   @Test func namesTheFolderInTheBranchsHelp() throws {
     let s = try linkedWork()
 
-    #expect(item(.branch, of: s)?.help == "Folder: /worktrees/posthog/haacked/fix")
+    #expect(item(.branch, of: s)?.help == "Branch: haacked/fix\nFolder: /worktrees/posthog/haacked/fix")
   }
 
   @Test func listsNoFolderWhenTheSessionHasABranch() throws {
@@ -176,7 +175,6 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     #expect(item(.folder, of: s)?.text == "/worktrees/posthog/haacked/fix")
   }
 
-  /// `cwd` is always set for a session that a session view shows, so the line always has the folder or the branch.
   @Test func showsOnlyTheFolderForABareSession() {
     let links = SessionInfo(session: needsItem("s1")).facts
 
@@ -355,53 +353,54 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   }
 }
 
-/// The PR's number, as the Inbox detail's bar shows it.
-@Suite struct SessionInfoPRNumber {
-  @Test func linksADocketRowToItsPullRequest() throws {
-    let link = try #require(SessionInfo(session: docketRow(url: "https://github.com/o/r/pull/1")).prNumber)
-    #expect(link.label == "#1")
-    #expect(link.help == "o/r#1")
-    #expect(link.url == URL(string: "https://github.com/o/r/pull/1"))
-    #expect(link.owners == nil)
+/// A docket row shows the PR that docket reviews, and ignores the row's own `pr`.
+@Suite struct SessionInfoDocketRow {
+  private func row(url: String = "https://github.com/o/r/pull/1") -> SessionSummary {
+    var s = docketRow(url: url)
+    s.pr?.head = "haacked/x"
+    let nodes = (4...5).map { n in
+      PRStack.Node(
+        repo: "o/r", number: n, title: "PR \(n)", url: "https://github.com/o/r/pull/\(n)", state: .open, draft: false,
+        head: "b\(n)", base: n == 4 ? "main" : "b4", headOwner: "o", createdAt: "2026-12-0\(n)T00:00:00Z",
+        endedAt: nil)
+    }
+    s.stack = PRStack.build(current: nodes[1], nodes: nodes, defaultBranch: "main")
+    return s
   }
 
-  @Test func helpsADocketRowWithItsReviewTitle() throws {
-    var s = docketRow(url: "https://github.com/o/r/pull/1")
+  @Test func showsOnlyTheReviewedPR() throws {
+    let s = row()
+
+    #expect(SessionInfo(session: s).links.map(\.kind) == [.pr])
+    let fact = try #require(item(.pr, of: s))
+    #expect(fact.text == "#1")
+    #expect(fact.help == "o/r#1")
+    #expect(fact.url == URL(string: "https://github.com/o/r/pull/1"))
+  }
+
+  @Test func namesTheReviewsTitleInTheHelp() {
+    var s = row()
     var review = DocketReview(pullRequest: "o/r#1", url: "https://github.com/o/r/pull/1", state: "reviewing")
     review.title = "Fix it"
     s.docket?.review = review
-    let link = try #require(SessionInfo(session: s).prNumber)
-    #expect(link.help == "o/r#1: Fix it")
+
+    #expect(item(.pr, of: s)?.help == "o/r#1: Fix it")
   }
 
-  @Test func keepsTheWholeDocketRefWhenItHasNoNumber() throws {
-    var s = docketRow(url: "https://github.com/o/r/pull/1")
+  @Test func keepsTheWholeDocketRefWhenItHasNoNumber() {
+    var s = row()
     s.docket?.pullRequest = "not a ref"
-    let link = try #require(SessionInfo(session: s).prNumber)
-    #expect(link.label == "not a ref")
+
+    #expect(item(.pr, of: s)?.text == "not a ref")
   }
 
-  @Test func refusesADocketUrlThatIsNotHttps() {
-    #expect(SessionInfo(session: docketRow(url: "http://github.com/o/r/pull/1")).prNumber == nil)
-  }
-
-  @Test func linksASessionToItsPullRequest() throws {
-    var s = needsItem("a")
-    s.pr = prWithOwners()
-    let link = try #require(SessionInfo(session: s).prNumber)
-    #expect(link.label == "#5")
-    #expect(link.help == s.pr?.line)
-    #expect(link.url == URL(string: "https://github.com/o/r/pull/5"))
-    #expect(link.owners == s.pr?.codeOwners)
-  }
-
-  @Test func hasNoPullRequestLinkForASessionWithoutOne() {
-    #expect(SessionInfo(session: needsItem("a")).prNumber == nil)
+  @Test func showsNoPRWhoseURLIsNotHTTPS() {
+    #expect(SessionInfo(session: row(url: "http://github.com/o/r/pull/1")).links.isEmpty)
   }
 }
 
-/// The Inbox detail's bar names the PR's branch when the folder is on another one.
-@Suite struct SessionInfoPRHead {
+/// The facts that follow the PR's link.
+@Suite struct SessionInfoPRFollowers {
   func session(branch: String?, head: String) -> SessionSummary {
     var s = needsItem("a")
     s.branch = branch
@@ -409,45 +408,30 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     return s
   }
 
-  @Test func linkNamesTheHeadWhenItDiffersFromTheFoldersBranch() throws {
-    let link = try #require(SessionInfo(session: session(branch: "haacked/x-v2", head: "haacked/x")).prNumber)
+  @Test func namesTheHeadWhenItDiffersFromTheFoldersBranch() throws {
+    let fact = try #require(item(.head, of: session(branch: "haacked/x-v2", head: "haacked/x")))
 
-    #expect(link.head == "haacked/x")
+    #expect(fact.text == "from haacked/x")
+    #expect(fact.help == "The PR's branch is haacked/x. This folder is on the branch haacked/x-v2.")
   }
 
-  @Test func linkHasNoHeadWhenItIsTheFoldersBranch() throws {
-    let link = try #require(SessionInfo(session: session(branch: "haacked/x", head: "haacked/x")).prNumber)
-
-    #expect(link.head == nil)
+  @Test(arguments: ["haacked/x", ""])
+  func namesNoHeadThatIsTheFoldersBranchOrMissing(_ head: String) {
+    #expect(item(.head, of: session(branch: "haacked/x", head: head)) == nil)
   }
 
-  /// A narrow bar drops the branch, so the link's help names it.
-  @Test func helpNamesTheBranchWhenItIsTheFoldersBranch() throws {
-    let link = try #require(SessionInfo(session: session(branch: "haacked/x", head: "haacked/x")).prNumber)
+  @Test func theCodeOwnersFollowThePR() {
+    var s = needsItem("a")
+    s.pr = prWithOwners()
 
-    #expect(link.help.hasSuffix(". The PR's branch is haacked/x."))
+    #expect(SessionInfo(session: s).links.map(\.kind) == [.pr, .codeOwners])
   }
 
-  @Test func helpNamesBothBranchesWhenTheyDiffer() throws {
-    let link = try #require(SessionInfo(session: session(branch: "haacked/x-v2", head: "haacked/x")).prNumber)
+  @Test func thePlaceAndTheLinksSplitTheFacts() throws {
+    let info = SessionInfo(session: try linkedWork())
 
-    #expect(link.help.hasSuffix(". The PR's branch is haacked/x. This folder is on haacked/x-v2."))
-  }
-
-  @Test func linkHasNoHeadWhenThePRDoesNotNameOne() throws {
-    let link = try #require(SessionInfo(session: session(branch: "haacked/x-v2", head: "")).prNumber)
-
-    #expect(link.head == nil)
-  }
-
-  @Test func aDocketRowLinksWithoutAHead() throws {
-    var s = session(branch: "haacked/x-v2", head: "haacked/x")
-    s.cwd = ""
-    s.docket = DocketSummary(DocketSession(pullRequest: "o/r#1", url: "https://github.com/o/r/pull/1"), DocketStatus())
-
-    let link = try #require(SessionInfo(session: s).prNumber)
-
-    #expect(link.head == nil)
+    #expect(info.place.map(\.kind) == [.repo, .branch])
+    #expect(info.links.map(\.kind) == [.pr, .issue])
   }
 }
 
@@ -501,7 +485,6 @@ private func shown(_ titled: SessionInfo.TitledPR) -> String {
     late.pr?.lateRead = 1
 
     #expect(SessionInfo(session: late).facts == SessionInfo(session: fresh).facts)
-    #expect(SessionInfo(session: late).prNumber == SessionInfo(session: fresh).prNumber)
     #expect(SessionInfo(session: late).titledPR.map(shown) == SessionInfo(session: fresh).titledPR.map(shown))
   }
 
@@ -510,7 +493,6 @@ private func shown(_ titled: SessionInfo.TitledPR) -> String {
     s.pr = try pr(url: "https://gitlab.com/acme/app/-/merge_requests/7")
 
     #expect(item(.pr, of: s)?.text == "#7 Merged")
-    #expect(SessionInfo(session: s).prNumber?.label == "#7")
     #expect(SessionInfo(session: s).titledPR.map(shown) == "#7 Merged: Fix the flags API")
   }
 }
