@@ -238,19 +238,34 @@ extension Service {
   /// `Config.hostReadSeconds`.
   private func reply(_ request: Request, origin: RequestOrigin) throws -> JSON {
     let limit = HostReadLimit(seconds: config.hostReadSeconds)
-    let (id, findTranscript, turnRunning) = try queue.sync { () -> (String, () -> (any Conversation)?, Bool) in
+    let (id, findTranscript, held) = try queue.sync { () -> (String, () -> (any Conversation)?, HookReply) in
       try requireOnHost(request, origin: origin)
       let id = try lookup(request.args)
-      return (id, transcriptFinder(id, within: limit), entries[id]!.facts.turnRunning)
+      return (id, transcriptFinder(id, within: limit), HookReply(entries[id]!.facts))
     }
-    return try reply(of: id, turnRunning: turnRunning, within: limit, findTranscript: findTranscript)
+    return try reply(of: id, held: held, within: limit, findTranscript: findTranscript)
   }
 
-  /// The answer of `reply` for the session. A reply from the transcript goes with `turnRunning`, the state before the
-  /// read, because the turn can write more after the read. Without one, the answer takes the Stop hook's reply and
-  /// the state after the read ended or was cut off, so a Stop hook that arrives during the read counts.
+  /// With `Config.hostReadSeconds`, it stays below the 30 s that the MCP `read_reply` tool waits.
+  private static let heldReplyWaitSeconds: Double = 2
+
+  /// What sbd holds of a session's last turn.
+  struct HookReply: Sendable {
+    var text: String?
+    var turnRunning: Bool
+
+    init(_ facts: SessionFacts) {
+      text = facts.lastReply
+      turnRunning = facts.turnRunning
+    }
+  }
+
+  /// The answer of `reply` for the session, where `held` is what sbd held before the read. A reply from the transcript
+  /// goes with `held.turnRunning`, because the turn can write more after the read. Without one, the answer takes what
+  /// sbd holds after the read ended or was cut off, so a Stop hook that arrives during the read counts. The state
+  /// queue can be busy with another request's tmux command. After `heldReplyWaitSeconds` the answer is `held`.
   func reply(
-    of id: String, turnRunning: Bool, within limit: HostReadLimit, findTranscript: @escaping () -> (any Conversation)?
+    of id: String, held: HookReply, within limit: HostReadLimit, findTranscript: @escaping () -> (any Conversation)?
   ) throws -> JSON {
     func answer(_ reply: String, source: String, turnRunning: Bool) -> JSON {
       [
@@ -258,12 +273,12 @@ extension Service {
       ]
     }
     let read = Result { try limit.run("the read of \(id)'s transcript") { findTranscript()?.tail().lastReply } }
-    if let text = try? read.get() { return answer(text, source: "transcript", turnRunning: turnRunning) }
-    let hook = try queue.sync { () -> (reply: String?, turnRunning: Bool) in
-      guard let facts = entries[id]?.facts else { throw APIError("no session \(id)") }
-      return (facts.lastReply, facts.turnRunning)
+    if let text = try? read.get() { return answer(text, source: "transcript", turnRunning: held.turnRunning) }
+    let current = LargeStackThread.run(until: .now() + Self.heldReplyWaitSeconds) { [self] in
+      queue.sync { entries[id].map { HookReply($0.facts) } }
     }
-    guard let reply = hook.reply else {
+    guard let hook = current ?? held else { throw APIError("no session \(id)") }
+    guard let reply = hook.text else {
       _ = try read.get()
       throw APIError("\(id) has no reply yet")
     }

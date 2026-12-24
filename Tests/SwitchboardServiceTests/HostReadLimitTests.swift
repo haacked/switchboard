@@ -212,6 +212,8 @@ private struct UnansweredMachine: InertMachine {
     var before: String?
     /// The reply of a Stop hook that sbd records during the read.
     var during: String?
+    /// Another request keeps the state queue busy when the read ends.
+    var busy = false
     /// The reply and its source, or a part of the error.
     var reply: String?
     var source: String?
@@ -237,6 +239,16 @@ private struct UnansweredMachine: InertMachine {
             Named(
               "the read \(readName), the hook said \(before ?? "nothing") before and \(during ?? "nothing") during", c))
         }
+        var c = Case(read: read, before: before, busy: true)
+        if read == .findsAReply {
+          (c.reply, c.source) = (fromTranscript, "transcript")
+        } else if let before {
+          (c.reply, c.source) = (before, "hook")
+        } else {
+          c.error = read == .cutOff ? "did not finish within 2 s" : "has no reply yet"
+        }
+        cases.append(
+          Named("the read \(readName), the hook said \(before ?? "nothing") before, and the state queue is busy", c))
       }
     }
     return cases
@@ -254,12 +266,24 @@ private struct UnansweredMachine: InertMachine {
       let path = home.path + "/u-s1.jsonl"
       try writeReply(to: path)
       let release = DispatchSemaphore(value: 0)
-      defer { release.signal() }
+      let queueRelease = DispatchSemaphore(value: 0)
+      defer {
+        release.signal()
+        queueRelease.signal()
+      }
+      let held = service.queue.sync { Service.HookReply(service.entries["s1"]!.facts) }
       let find: () -> (any Conversation)? = {
         if let during = c.during {
           service.queue.sync {
             service.entries["s1"]!.facts.lastReply = during
             service.entries["s1"]!.facts.turnRunning = false
+          }
+        }
+        if c.busy {
+          service.queue.async {
+            // An answer that waits for this request gives the reply "Late".
+            _ = queueRelease.wait(timeout: .now() + 10)
+            service.entries["s1"]?.facts.lastReply = "Late"
           }
         }
         switch c.read {
@@ -273,7 +297,7 @@ private struct UnansweredMachine: InertMachine {
 
       let answer = Result {
         try service.reply(
-          of: "s1", turnRunning: true, within: HostReadLimit(seconds: c.read == .cutOff ? 2 : 60), findTranscript: find)
+          of: "s1", held: held, within: HostReadLimit(seconds: c.read == .cutOff ? 2 : 60), findTranscript: find)
       }
 
       if let expected = c.error {
@@ -293,12 +317,31 @@ private struct UnansweredMachine: InertMachine {
       let path = home.path + "/u-s1.jsonl"
       try writeReply(to: path)
 
-      let answer = try service.reply(of: "s1", turnRunning: false, within: HostReadLimit(seconds: 60)) {
+      let held = service.queue.sync { Service.HookReply(service.entries["s1"]!.facts) }
+
+      let answer = try service.reply(of: "s1", held: held, within: HostReadLimit(seconds: 60)) {
         service.queue.sync { service.entries["s1"] = nil }
         return ClaudeTranscript(path: path, machine: LocalMachine())
       }
 
       #expect(answer["reply"]?.string == Self.fromTranscript)
+    }
+  }
+
+  @Test func aSessionRemovedDuringAReadThatFindsNoneIsAnError() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      service.queue.sync { service.entries["s1"]!.facts.lastReply = "Old" }
+      let held = service.queue.sync { Service.HookReply(service.entries["s1"]!.facts) }
+
+      let error = #expect(throws: APIError.self) {
+        try service.reply(of: "s1", held: held, within: HostReadLimit(seconds: 60)) {
+          service.queue.sync { service.entries["s1"] = nil }
+          return nil
+        }
+      }
+
+      #expect(error.map { "\($0)" } == "no session s1")
     }
   }
 
