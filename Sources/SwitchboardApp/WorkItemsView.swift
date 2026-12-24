@@ -9,6 +9,11 @@ struct WorkItemsView: View {
 
   static let searchPrompt = "Search items"
 
+  /// How many of the source's items sbd still has to update in its tracker, or nil for none.
+  static func waitingLine(_ source: SourceDescriptor) -> String? {
+    source.links?.waitingText.map { "\($0) in \(source.title)" }
+  }
+
   var body: some View {
     // The tab closes a moment after sbd drops its source.
     if let source = model.itemSource(sourceID) {
@@ -24,6 +29,19 @@ private struct WorkItemsPane: View {
   let content: WorkItemsContent
 
   var body: some View {
+    VStack(spacing: 0) {
+      // A notice can say what these items wait for, so the banner shows above it too.
+      if let waiting = WorkItemsView.waitingLine(source) {
+        WarningBanner(waiting)
+          .help(
+            "sbd updates these items as soon as it can. If the extension needs your approval, its key, or a setting, they wait for that."
+          )
+      }
+      list
+    }
+  }
+
+  @ViewBuilder private var list: some View {
     if let notice = WorkItemsNotice(content, source: source.title, id: source.id) {
       VStack(alignment: .leading, spacing: 0) {
         if notice.offersViews, source.views.count > 1 {
@@ -324,7 +342,7 @@ struct WorkItemDetailPane: View {
         }
         .font(.caption)
         if let holder = model.itemHolder(item) {
-          Text(verbatim: Self.holderLine(holder, now: nowMs())).font(.caption).textSelection(.enabled)
+          WorkItemHolderRow(source: source, item: item, holder: holder)
         }
         WorkItemStart(item: item)
         if !source.actions.isEmpty { WorkItemActions(source: source, item: item) }
@@ -372,6 +390,39 @@ struct WorkItemDetailPane: View {
     SelfDrivingView.holderLine(
       name: holder.name, isYou: holder.isYou, of: "item", sinceMs: holder.since.flatMap(Transcript.milliseconds),
       now: now)
+  }
+
+  static func takeOverQuestion(_ holder: WorkItemHolder, source: String, now: Int64) -> String {
+    "\(holderLine(holder, now: now)). Switchboard starts a session on it in manual mode and tells \(source) that you work on it now."
+  }
+}
+
+/// Who holds the item, with Take Over… when the source can take it from them.
+private struct WorkItemHolderRow: View {
+  @EnvironmentObject var model: BoardModel
+  /// The holder that the open question names.
+  @State private var asking: WorkItemHolder?
+  let source: SourceDescriptor
+  let item: WorkItem
+  let holder: WorkItemHolder
+
+  var body: some View {
+    HStack(spacing: Spacing.small) {
+      Text(verbatim: WorkItemDetailPane.holderLine(holder, now: nowMs())).font(.caption).textSelection(.enabled)
+      if model.showsTakeOver(for: item) {
+        Button("Take Over…") { asking = holder }.help("Ask before taking the item over from \(holder.name)")
+      }
+      if model.itemState(item).starting { ProgressView().controlSize(.small) }
+    }
+    // The question is about the holder that it names, so another holder closes it.
+    .onChange(of: holder) { asking = nil }
+    .confirmationDialog(
+      "Take over this item?", isPresented: Binding(isPresent: $asking), titleVisibility: .visible, presenting: asking
+    ) { asked in
+      Button("Take Over") { model.startItem(item, takeover: asked, chooseFolder: chooseCheckout) }
+    } message: { asked in
+      Text(verbatim: WorkItemDetailPane.takeOverQuestion(asked, source: source.title, now: nowMs()))
+    }
   }
 }
 
@@ -471,10 +522,13 @@ private struct WorkItemStart: View {
         .secondaryCaption()
       }
       if let error = state.startError {
-        StartRefusal(error: error, repo: item.repo) {
-          model.cloneAndStartItem(item)
+        let takeover = model.failedTakeover(of: item)
+        // Without a repository, the refusal offers no Clone and no Choose Folder, which can't start an item that someone
+        // new holds.
+        StartRefusal(error: error, repo: takeover != nil || model.showsItemStart(item) ? item.repo : nil) {
+          model.cloneAndStartItem(item, takeover: takeover)
         } start: { path in
-          model.startItem(item, preset: state.startPreset, path: path)
+          model.startItem(item, preset: state.startPreset, path: path, takeover: takeover)
         }
       }
     }

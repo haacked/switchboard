@@ -1,10 +1,25 @@
 import Foundation
 import SwitchboardCore
 
+/// Something that tells its tracker about the sessions that work on its items. `ItemLinks` calls it, saves a record of
+/// each link, and retries from that record. It calls every method off the state queue.
+protocol ItemLinkSource: AnyObject, Sendable {
+  /// How far the link is with the step's calls, or nil for a step that saves no progress.
+  func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress?
+  /// Runs the step in the tracker, or only the next call of a step that has `progress`. The link is sbd's record as
+  /// the pass read it. Without progress, an error means that sbd doesn't know what the tracker did, except for
+  /// `LinkRefused`. With progress, only `LinkUnknown` means that.
+  func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome
+  /// How the item reads after a start call that worked, or nil when sbd doesn't know or never compares it.
+  func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String?
+  /// Reads the source's list again without waiting, because sbd changed an item.
+  func refreshLater()
+}
+
 /// Something that lists work items and says how a session on one starts. sbd calls every method but `sessions` off the
 /// state queue, and from several threads at once. `Service+Items` cleans and cuts what a source returns, so a source
 /// passes on its tracker's text as it is.
-protocol WorkItemSource: AnyObject, Sendable {
+protocol WorkItemSource: ItemLinkSource {
   /// The descriptor's id. It never changes, and reading it waits on nothing.
   var id: String { get }
   var descriptor: SourceDescriptor { get }
@@ -28,9 +43,9 @@ protocol WorkItemSource: AnyObject, Sendable {
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
-  /// Tells the tracker about a step of a session that works on the item. sbd calls it for no step yet: a step that a
-  /// crash interrupts needs a saved record to retry from, and sbd saves none.
-  func linkStep(_ step: LinkStep, _ item: WorkItemRef) throws -> LinkOutcome
+  /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
+  /// the item lacks a value that a later step needs.
+  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink?
 }
 
 /// Whether a read that ended at `polledAt` is less than `ms` old. A time in the future means that the clock went back,
@@ -52,19 +67,79 @@ struct StartPlan: Equatable {
 }
 
 enum LinkStep: Equatable {
-  case start
+  /// `takeover` is the holder that the user takes the item from.
+  case start(takeover: WorkItemHolder?)
+  /// Finds out what a start did whose end sbd didn't see. `.done` means that sbd's start holds the item.
+  case reconcile
   case pullRequest(url: String)
-  case end(pr: String?, merged: Bool)
+  case end(ItemLink.End)
 }
 
 enum LinkOutcome: Equatable {
-  case done
+  /// `token` is the tracker's id of the link, which a start and a reconcile answer.
+  case done(token: String? = nil)
+  /// One call worked, and the step isn't over.
+  case partly(token: String? = nil)
   case heldBy(WorkItemHolder)
-  /// The tracker no longer has the item.
+  /// The link holds nothing in the tracker, so sbd drops its record and sends nothing more.
   case gone
+  /// The step makes no call, or no further one, and the item stays as it is in the tracker. The text says why.
+  case left(String)
+}
+
+/// The step changed nothing in the tracker and can't change anything later. For a start, that covers a call that sbd
+/// never sent. For every other step, the tracker answered with a refusal. A call whose result is unknown never throws
+/// it.
+struct LinkRefused: Error, CustomStringConvertible {
+  var underlying: any Error
+  var description: String { "\(underlying)" }
+}
+
+/// The call may have run, and the source can't find out later.
+struct LinkUnknown: Error, CustomStringConvertible {
+  var underlying: any Error
+  var description: String { "\(underlying)" }
+}
+
+/// The extension can't make the link's calls as it is now, such as while it is off. sbd sent nothing, and only a change
+/// of the extension helps.
+struct LinkBlocked: Error, CustomStringConvertible {
+  var why: String
+  var description: String { why }
+}
+
+/// What the steps of one pass share. A pass reads the source's key at most once, and each later call gets the first
+/// read's key or error.
+final class LinkPass {
+  private var first: Result<String, any Error>?
+  private var loaded: AnyObject?
+
+  /// Runs `load` once for a source that keeps its key or error itself. An extension that changes during the pass is
+  /// another source, whose key can differ.
+  func loadKey(of source: AnyObject, _ load: () -> Void) {
+    guard loaded !== source else { return }
+    loaded = source
+    load()
+  }
+
+  func key(_ read: () throws -> String) throws -> String {
+    let key = first ?? Result { try read() }
+    first = key
+    return try key.get()
+  }
+}
+
+extension ItemLinkSource {
+  func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress? { nil }
+
+  func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String? { nil }
+
+  func refreshLater() {}
 }
 
 extension WorkItemSource {
+  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
+
   var hostsMayRead: Bool { true }
 
   func sessions(_ summaries: () -> [SessionSummary]) -> [String: String] { [:] }
@@ -77,5 +152,7 @@ extension WorkItemSource {
     )
   }
 
-  func linkStep(_ step: LinkStep, _ item: WorkItemRef) throws -> LinkOutcome { .done }
+  func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome {
+    throw LinkRefused(underlying: APIError("\(id) has no link steps"))
+  }
 }

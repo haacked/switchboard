@@ -60,6 +60,35 @@ private let smallManifest: JSON = [
   "item": ["id": "$.key", "title": "$.summary"],
 ]
 
+private let linkJSON: JSON = [
+  "start": [["tool": "take_ticket", "args": ["key": "{item.id}", "note": "Switchboard: {session.name}"]]],
+  "startToken": "$.claim.id",
+  "takeover": [["tool": "take_over_ticket", "args": ["key": "{item.id}"]]],
+  "pullRequest": [
+    ["tool": "add_ticket_link", "args": ["key": "{item.id}", "url": "{pr.url}"]],
+    ["tool": "note_ticket", "args": ["key": "{item.id}"]],
+  ],
+  "endWithPullRequest": [["tool": "review_ticket", "args": ["key": "{item.id}"]]],
+  "endMerged": [["tool": "finish_ticket", "args": ["key": "{item.id}"]]],
+  "endWithoutPullRequest": [["tool": "drop_ticket", "args": ["key": "{item.id}"]]],
+]
+
+/// `fullManifest` has a pinned hash, so it can't hold the `link`.
+private let linkedManifest = fullManifest.replacing(["link"], with: linkJSON)
+
+/// The keys of `link` that hold calls.
+private let linkEvents = [
+  "start", "takeover", "pullRequest", "endWithPullRequest", "endMerged", "endWithoutPullRequest",
+]
+
+private let touchTicket: JSON = ["tool": "touch_ticket", "args": ["key": "{item.id}"]]
+
+/// The full manifest with `touchTicket` as the one call of each event.
+private func touching(_ events: [String]) -> JSON {
+  fullManifest.replacing(
+    ["link"], with: .object(Dictionary(uniqueKeysWithValues: events.map { ($0, JSON.array([touchTicket])) })))
+}
+
 private let row: JSON = [
   "key": "T-12", "summary": "Fix the door", "link": "https://tickets.example.com/T-12",
   "project": ["repo": "acme/doors"], "state": "open", "created": "2026-12-01T10:00:00Z",
@@ -185,9 +214,19 @@ private func expectRefused(
     .init("a page of 1000", ["list", "paging", "pageSize"], 1_000),
     .init("a poll each minute", ["list", "pollSeconds"], 60),
     .init("10 views", ["list", "views"], views(10), in: smallManifest),
+    .init("every part of a link", ["link"], linkJSON),
+    .init("a link without a start token", ["link", "startToken"], nil, in: linkedManifest),
+    .init("a link without a start", ["link", "start"], nil, in: linkedManifest),
+    .init("a link without a takeover", ["link", "takeover"], nil, in: linkedManifest),
+    .init("a link with only a pull request's calls", ["link"], ["pullRequest": [touchTicket]], in: smallManifest),
+    .init("a link's call without arguments", ["link", "start", 0, "args"], nil, in: linkedManifest),
   ]
 
-  @Test(arguments: accepted)
+  static let fiveCalls: [ManifestChange] = linkEvents.map { event -> ManifestChange in
+    ManifestChange("5 calls in \(event)", ["link", .key(event)], calls(5), in: linkedManifest)
+  }
+
+  @Test(arguments: accepted + fiveCalls)
   func aManifestInsideTheRulesDecodes(_ change: ManifestChange) throws {
     #expect(try decode(change.manifest()).id == "acme.tickets")
   }
@@ -195,6 +234,8 @@ private func expectRefused(
   private static func views(_ count: Int) -> JSON {
     .array((0..<count).map { ["id": .string("v\($0)"), "title": .string("View \($0)")] })
   }
+
+  private static func calls(_ count: Int) -> JSON { .array(Array(repeating: touchTicket, count: count)) }
 
   // MARK: Broken rules
 
@@ -207,10 +248,14 @@ private func expectRefused(
       ("a field", ["detail", "fields", 0]), ("detail.holder", ["detail", "holder"]),
       ("holder.when", ["detail", "holder", "when"]), ("start", ["start"]), ("an action", ["actions", 0]),
     ]
-    return places.map { name, path in
+    let linkPlaces: [(String, [ManifestStep])] =
+      [("link", ["link"])] + linkEvents.map { ("a call in link.\($0)", ["link", .key($0), 0]) }
+    return places.map { change($0, $1, in: fullManifest) } + linkPlaces.map { change($0, $1, in: linkedManifest) }
+
+    func change(_ name: String, _ path: [ManifestStep], in base: JSON) -> ManifestChange {
       // The error names the key and the closest key of an object above it.
       let above: [String] = path.compactMap { if case .key(let key) = $0 { key } else { nil } }
-      return ManifestChange(name, path + ["surprise"], "x", names: ["surprise"] + above.suffix(1))
+      return ManifestChange(name, path + ["surprise"], "x", names: ["surprise"] + above.suffix(1), in: base)
     }
   }()
 
@@ -259,6 +304,43 @@ private func expectRefused(
     .init("two actions with one id", ["actions", 1, "id"], "close", names: ["close"]),
   ]
 
+  static let brokenLinks: [ManifestChange] = [
+    .init("an empty link", ["link"], [:], names: ["link"]),
+    .init("only a start token", ["link"], ["startToken": "$.claim.id"], names: ["link"]),
+    .init(
+      "a start token without a start or a takeover", ["link"],
+      ["startToken": "$.claim.id", "pullRequest": [touchTicket]], names: ["startToken"]),
+    .init(
+      "a start token that isn't a path", ["link", "startToken"], "claim.id", names: ["claim.id"], in: linkedManifest),
+    .init(
+      "a give-back without a start or a takeover", ["link"], ["endWithoutPullRequest": [touchTicket]],
+      names: ["endWithoutPullRequest"]),
+    .init("a give-back without a detail", ["detail"], nil, names: ["endWithoutPullRequest"], in: linkedManifest),
+    .init(
+      "a give-back without a holder", ["detail", "holder"], nil, names: ["endWithoutPullRequest", "holder"],
+      in: linkedManifest),
+  ]
+
+  static let brokenCalls: [ManifestChange] = linkEvents.flatMap { event -> [ManifestChange] in
+    let calls: [ManifestStep] = ["link", .key(event)]
+    let place = "link.\(event)"
+    let noObject: JSON = ["{item.id}"]
+    return [
+      ManifestChange("no calls in \(event)", calls, .array([]), names: [place], in: linkedManifest),
+      ManifestChange("6 calls in \(event)", calls, Self.calls(6), names: [place], in: linkedManifest),
+      ManifestChange(
+        "a call without a tool in \(event)", calls + [0, "tool"], nil, names: [place + "[0].tool"], in: linkedManifest),
+      ManifestChange(
+        "arguments that aren't an object in \(event)", calls + [0, "args"], noObject, names: [place + "[0].args"],
+        in: linkedManifest),
+    ]
+  }
+
+  @Test(arguments: brokenLinks + brokenCalls)
+  func aLinkThatBreaksARuleIsRefusedByName(_ change: ManifestChange) throws {
+    expectRefused(try change.manifest(), naming: change.named)
+  }
+
   static let hiddenNames: [ManifestChange] = [
     .init("list", ["list", "args", "dry_run\u{200B}"], true, names: ["list.args"]),
     .init("a view", ["list", "views", 0, "args", "dry_run\u{200B}"], true, names: ["list.views[0].args"]),
@@ -268,7 +350,22 @@ private func expectRefused(
     .init("a tool", ["list", "tool"], "list_tickets\u{3164}", names: ["list.tool"]),
   ]
 
-  @Test(arguments: hiddenNames)
+  static let hiddenInLinks: [ManifestChange] = linkEvents.flatMap { event -> [ManifestChange] in
+    let call: [ManifestStep] = ["link", .key(event), 0]
+    let place = "link.\(event)[0]"
+    return [
+      ManifestChange(
+        "a tool in \(event)", call + ["tool"], "take\u{200B}", names: [place + ".tool"], in: linkedManifest),
+      ManifestChange(
+        "an argument's name in \(event)", call + ["args", "dry_run\u{200B}"], true, names: [place + ".args"],
+        in: linkedManifest),
+      ManifestChange(
+        "an argument's value in \(event)", call + ["args", "key"], "T-1\u{202E}", names: [place + ".args.key"],
+        in: linkedManifest),
+    ]
+  }
+
+  @Test(arguments: hiddenNames + hiddenInLinks)
   func aNameWithACharacterThatNobodySeesIsRefused(_ change: ManifestChange) throws {
     expectRefused(try change.manifest(), naming: change.named)
   }
@@ -401,7 +498,10 @@ private func expectRefused(
       ("field", ["detail", "fields", 1, "value"]), ("holder name", ["detail", "holder", "name"]),
       ("holder since", ["detail", "holder", "since"]), ("holder when", ["detail", "holder", "when", "path"]),
     ]
-    return places.map { ManifestChange($0.0, $0.1, "$.parts[*].name", names: ["$.parts[*].name"]) }
+    let wildcard = "$.parts[*].name"
+    return places.map { ManifestChange($0.0, $0.1, .string(wildcard), names: [wildcard]) } + [
+      ManifestChange("start token", ["link", "startToken"], .string(wildcard), names: [wildcard], in: linkedManifest)
+    ]
   }()
 
   @Test(arguments: pathPlaces)
@@ -415,6 +515,11 @@ private func expectRefused(
 /// A place in the manifest that holds a template.
 enum TemplatePlace: String, CaseIterable, Sendable {
   case listArgs, viewArgs, detailArgs, actionArgs, branch, prompt
+  case linkStart, linkTakeover, linkPullRequest, linkEndWithPullRequest, linkEndMerged, linkEndWithoutPullRequest
+
+  static let afterTheStart: [TemplatePlace] = [
+    .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged, .linkEndWithoutPullRequest,
+  ]
 
   var path: [ManifestStep] {
     switch self {
@@ -424,27 +529,52 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     case .actionArgs: ["actions", 0, "args", "extra"]
     case .branch: ["start", "branch"]
     case .prompt: ["start", "prompt"]
+    case .linkStart: ["link", "start", 0, "args", "extra"]
+    case .linkTakeover: ["link", "takeover", 0, "args", "extra"]
+    case .linkPullRequest: ["link", "pullRequest", 0, "args", "extra"]
+    case .linkEndWithPullRequest: ["link", "endWithPullRequest", 0, "args", "extra"]
+    case .linkEndMerged: ["link", "endMerged", 0, "args", "extra"]
+    case .linkEndWithoutPullRequest: ["link", "endWithoutPullRequest", 0, "args", "extra"]
     }
+  }
+
+  private var base: JSON {
+    switch self {
+    case .listArgs, .viewArgs, .detailArgs, .actionArgs, .branch, .prompt: fullManifest
+    case .linkStart, .linkTakeover, .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged,
+      .linkEndWithoutPullRequest:
+      linkedManifest
+    }
+  }
+
+  /// A valid manifest with `value` in this place. It fails the test when the manifest has no such place.
+  func manifest(with value: JSON) throws -> JSON {
+    try ManifestChange(rawValue, path, value, in: base).manifest()
   }
 
   var allowed: Set<String> {
     let item: Set = ["item.id", "item.slug", "item.url", "item.repo"]
+    let linkStart = item.union(["setting.team", "session.name", "session.branch"])
     return switch self {
     case .listArgs, .viewArgs: ["setting.team"]
     case .detailArgs, .actionArgs: item.union(["setting.team"])
     case .branch: item
     case .prompt: item.union(["setting.team", "title", "url", "body"])
+    case .linkStart, .linkTakeover: linkStart
+    case .linkPullRequest, .linkEndWithPullRequest, .linkEndMerged:
+      linkStart.union(["session.id", "pr.url", "link.token"])
+    case .linkEndWithoutPullRequest: linkStart.union(["link.token"])
     }
   }
 }
 
 @Suite struct ExtensionManifestPlaceholderTests {
-  static let known = TemplatePlace.prompt.allowed.sorted()
-  static let argumentPlaces: [TemplatePlace] = [.listArgs, .viewArgs, .detailArgs, .actionArgs]
+  static let known = TemplatePlace.allCases.reduce(into: Set()) { $0.formUnion($1.allowed) }.sorted()
+  static let argumentPlaces = TemplatePlace.allCases.filter { ![.branch, .prompt].contains($0) }
 
   @Test(arguments: TemplatePlace.allCases, known)
   func aPlaceholderIsAcceptedOnlyWhereItsValueExists(_ place: TemplatePlace, _ name: String) throws {
-    let json = fullManifest.replacing(place.path, with: .string("x {\(name)} y"))
+    let json = try place.manifest(with: .string("x {\(name)} y"))
 
     if place.allowed.contains(name) {
       #expect(try decode(json).id == "acme.tickets")
@@ -453,16 +583,21 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     }
   }
 
-  @Test(
-    arguments: TemplatePlace.allCases,
-    ["surprise", "item.title", "setting.ghost", "pr.url", "session.id", "session.name", "session.branch", "link.token"])
-  func anUnknownPlaceholderIsRefusedInEveryPlace(_ place: TemplatePlace, _ name: String) {
-    expectRefused(fullManifest.replacing(place.path, with: .string("x {\(name)} y")), naming: [name])
+  @Test(arguments: TemplatePlace.allCases, ["surprise", "item.title", "setting.ghost", "session.title", "link.id"])
+  func anUnknownPlaceholderIsRefusedInEveryPlace(_ place: TemplatePlace, _ name: String) throws {
+    expectRefused(try place.manifest(with: .string("x {\(name)} y")), naming: [name])
+  }
+
+  @Test(arguments: TemplatePlace.afterTheStart)
+  func theStartsTokenIsRefusedInALinkThatReadsNone(_ place: TemplatePlace) throws {
+    let json = try place.manifest(with: "{link.token}").replacing(["link", "startToken"], with: nil)
+
+    expectRefused(json, naming: ["{link.token}"])
   }
 
   @Test(arguments: TemplatePlace.allCases)
-  func aSecretIsRefusedInEveryTemplate(_ place: TemplatePlace) {
-    expectRefused(fullManifest.replacing(place.path, with: "{setting.token}"), naming: ["token"])
+  func aSecretIsRefusedInEveryTemplate(_ place: TemplatePlace) throws {
+    expectRefused(try place.manifest(with: "{setting.token}"), naming: ["token"])
   }
 
   @Test func aSecretThatAViewNeedsIsStillRefusedInItsArguments() {
@@ -473,8 +608,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   /// The base manifest's second view uses the optional setting and lists it in `needs`.
   @Test(arguments: TemplatePlace.allCases)
-  func anOptionalSettingIsRefusedOutsideAViewThatNeedsIt(_ place: TemplatePlace) {
-    expectRefused(fullManifest.replacing(place.path, with: "{setting.region}"), naming: ["region"])
+  func anOptionalSettingIsRefusedOutsideAViewThatNeedsIt(_ place: TemplatePlace) throws {
+    expectRefused(try place.manifest(with: "{setting.region}"), naming: ["region"])
   }
 
   @Test func aViewThatDropsItsNeedForAnOptionalSettingIsRefused() {
@@ -482,17 +617,17 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   }
 
   @Test(arguments: argumentPlaces)
-  func aPlaceholderDeepInTheArgumentsIsChecked(_ place: TemplatePlace) {
+  func aPlaceholderDeepInTheArgumentsIsChecked(_ place: TemplatePlace) throws {
     let deep: JSON = ["filters": [["any": ["fine", "{surprise}"]]]]
 
-    expectRefused(fullManifest.replacing(place.path, with: deep), naming: ["surprise"])
+    expectRefused(try place.manifest(with: deep), naming: ["surprise"])
   }
 
   @Test(arguments: argumentPlaces)
   func aGoodPlaceholderDeepInTheArgumentsIsAccepted(_ place: TemplatePlace) throws {
     let deep: JSON = ["filters": [["any": ["fine", "{setting.team}"]], 7, true, .null]]
 
-    #expect(try decode(fullManifest.replacing(place.path, with: deep)).id == "acme.tickets")
+    #expect(try decode(place.manifest(with: deep)).id == "acme.tickets")
   }
 }
 
@@ -780,6 +915,18 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try hash(fullManifest).wholeMatch(of: #/[0-9a-f]{64}/#) != nil)
   }
 
+  /// Every approval is stored as this hash. A new value asks each user to approve an unchanged extension again.
+  @Test(
+    arguments: [
+      (Named("every key", fullManifest), "b8e81d1c3a04f08c886d9367aa8baa56509df0f8d8bd8839f4b10c8dc9907cce"),
+      (Named("no optional part", smallManifest), "4d007ac00149dce22b02846714b907cd880f9ea02b515e285bdfa52fb70dfd10"),
+    ])
+  func aManifestWithoutLinkKeepsItsHash(_ manifest: Named<JSON>, _ pinned: String) throws {
+    let hash = try hash(manifest.value)
+
+    #expect(hash == pinned)
+  }
+
   static let permissionChanges: [ManifestChange] = [
     .init("the server", ["server", "url"], "https://other.example.com/mcp"),
     .init("the path on the server", ["server", "url"], "https://tickets.example.com/admin"),
@@ -803,9 +950,29 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("a new action", ["actions", 2], ["id": "drop", "title": "Drop", "tool": "drop_ticket"]),
     .init("one action less", ["actions", 1], nil),
     .init("the start prompt", ["start", "prompt"], "Close {title}."),
+    .init("a link", ["link"], linkJSON),
+    .init("no link", ["link"], nil, in: linkedManifest),
+    .init(
+      "a new start token", ["link", "startToken"], "$.claim.id",
+      in: linkedManifest.replacing(["link", "startToken"], with: nil)),
+    .init("another start token", ["link", "startToken"], "$.claim.key", in: linkedManifest),
+    .init("no start token", ["link", "startToken"], nil, in: linkedManifest),
   ]
 
-  @Test(arguments: permissionChanges)
+  static let linkChanges: [ManifestChange] = linkEvents.flatMap { event -> [ManifestChange] in
+    let calls: [ManifestStep] = ["link", .key(event)]
+    let count = linkJSON[event]?.array?.count ?? 0
+    return [
+      ManifestChange("the tool of \(event)", calls + [0, "tool"], "delete_ticket", in: linkedManifest),
+      ManifestChange("an argument of \(event)", calls + [0, "args", "key"], "{item.slug}", in: linkedManifest),
+      ManifestChange("a new argument of \(event)", calls + [0, "args", "extra"], true, in: linkedManifest),
+      ManifestChange(
+        "one more call of \(event)", calls + [.index(count)], touchTicket, in: linkedManifest),
+      ManifestChange("no \(event)", calls, nil, in: linkedManifest),
+    ]
+  }
+
+  @Test(arguments: permissionChanges + linkChanges)
   func theHashChangesWithEachPermission(_ change: ManifestChange) throws {
     #expect(try hash(change.manifest()) != hash(change.base))
   }
@@ -824,10 +991,28 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try hash(swapped) != hash(fullManifest))
   }
 
+  @Test func theHashChangesWhenTwoCallsOfALinkSwapPlaces() throws {
+    let calls = try #require(linkJSON["pullRequest"]?.array)
+    let swapped = linkedManifest.replacing(["link", "pullRequest"], with: .array(calls.reversed()))
+
+    #expect(try hash(swapped) != hash(linkedManifest))
+  }
+
+  /// Only the event of one call differs between these manifests.
+  @Test func theHashChangesWhenAToolMovesToAnotherEvent() throws {
+    let manifests =
+      [touching(["start"]), touching(["takeover"])]
+      + linkEvents.dropFirst(2).map { touching(["start", $0]) }
+
+    #expect(try Set(manifests.map(hash)).count == manifests.count)
+  }
+
   static let otherChanges: [ManifestChange] = [
     .init("the version", ["version"], "2.0.0"), .init("the name", ["name"], "Acme Tickets"),
     .init("a view's title", ["list", "views", 0, "title"], "Still open"),
     .init("an item path", ["item", "title"], "$.headline"),
+    .init("the version with a link", ["version"], "2.0.0", in: linkedManifest),
+    .init("the name with a link", ["name"], "Acme Tickets", in: linkedManifest),
   ]
 
   @Test(arguments: otherChanges)
@@ -845,8 +1030,9 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try ExtensionManifest(text: fullManifest.prettyText).permissions.hash == hash(fullManifest))
   }
 
-  @Test func permissionsKeepTheirHashThroughJSON() throws {
-    let permissions = try decode(fullManifest).permissions
+  @Test(arguments: [Named("without a link", fullManifest), Named("with a link", linkedManifest)])
+  func permissionsKeepTheirHashThroughJSON(_ manifest: Named<JSON>) throws {
+    let permissions = try decode(manifest.value).permissions
 
     let read = try JSONCoding.convert(permissions, to: ExtensionPermissions.self)
 
@@ -873,6 +1059,322 @@ enum TemplatePlace: String, CaseIterable, Sendable {
       "\(lines)")
     #expect(lines.contains("  Fix {title} at {url}."), "\(lines)")
     #expect(lines.contains("  {body}"), "\(lines)")
+  }
+
+  // MARK: The lines of a link
+
+  private func touchLines(_ events: [String]) throws -> [String] {
+    try decode(touching(events)).permissions.lines.filter { $0.hasPrefix("  touch_ticket ") }
+  }
+
+  @Test func theLineOfAStartNamesTheTakeoverOnlyWithoutItsOwnCalls() throws {
+    let start = #"  touch_ticket {"key":"{item.id}"}, when a session starts on an item"#
+
+    #expect(try touchLines(["start"]) == [start + ", or you take one over from its holder"])
+    #expect(try touchLines(["start", "takeover"]).contains(start))
+  }
+
+  @Test func theLinesOfAnEndAlsoCoverARelease() throws {
+    let lines = try touchLines(linkEvents).filter { $0.contains(" ends") }
+
+    #expect(lines.count == 3)
+    #expect(lines.allSatisfy { $0.contains("releases the item") }, "\(lines)")
+  }
+
+  // MARK: Where a link's values come from
+
+  /// `linkedManifest` with one call that uses the placeholder and no give-back.
+  private static func using(_ placeholder: String) -> JSON {
+    fullManifest.replacing(
+      ["link"],
+      with: ["pullRequest": [["tool": "note_ticket", "args": ["deep": [["x": .string("a {\(placeholder)}")]]]]]])
+  }
+
+  /// `linkedManifest` without its give-back. sbd still reads the holder before a start.
+  private static let takingOnly = linkedManifest.replacing(["link", "endWithoutPullRequest"], with: nil)
+
+  static let sourceChanges: [ManifestChange] = [
+    .init("the id's path, without a placeholder", ["item", "id"], "$.parent.key", in: using("pr.url")),
+    .init("the rows", ["list", "rows"], "$.parents", in: using("pr.url")),
+    .init("the url's path", ["item", "url"], "$.parent.link", in: using("item.url")),
+    .init("the repo's path", ["item", "repo"], "$.parent.repo", in: using("item.repo")),
+    .init("the title's path for the slug", ["item", "title"], "$.headline", in: using("item.slug")),
+    .init("the title's path for the name", ["item", "title"], "$.headline", in: using("session.name")),
+    .init("the title's path for the branch", ["item", "title"], "$.headline", in: using("session.branch")),
+    .init("the branch", ["start", "branch"], "x-{item.id}", in: using("session.branch")),
+    .init("no branch", ["start", "branch"], nil, in: using("session.branch")),
+    .init(
+      "the url's path in the branch", ["item", "url"], "$.parent.link",
+      in: using("session.branch").replacing(["start", "branch"], with: "{item.url}")),
+    .init(
+      "the repo's path in the branch", ["item", "repo"], "$.parent.repo",
+      in: using("session.branch").replacing(["start", "branch"], with: "{item.repo}")),
+    .init("the holder's name", ["detail", "holder", "name"], "$.reporter", in: linkedManifest),
+    .init("the holder's time", ["detail", "holder", "since"], "$.changed", in: linkedManifest),
+    .init("no holder's time", ["detail", "holder", "since"], nil, in: linkedManifest),
+    .init("the condition's path", ["detail", "holder", "when", "path"], "$.phase", in: linkedManifest),
+    .init("the condition's value", ["detail", "holder", "when", "equals"], "open", in: linkedManifest),
+    .init("no condition", ["detail", "holder", "when"], nil, in: linkedManifest),
+    .init("the status", ["item", "status"], "$.phase", in: linkedManifest),
+    .init("the holder's name before a start", ["detail", "holder", "name"], "$.reporter", in: takingOnly),
+    .init("no holder before a start", ["detail", "holder"], nil, in: takingOnly),
+    .init(
+      "no holder before a takeover", ["detail", "holder"], nil,
+      in: takingOnly.replacing(["link", "start"], with: nil)),
+  ]
+
+  @Test(arguments: sourceChanges)
+  func theHashChangesWithEachPlaceThatALinkReads(_ change: ManifestChange) throws {
+    #expect(try hash(change.manifest()) != hash(change.base))
+  }
+
+  static let unusedSources: [ManifestChange] = [
+    .init("a caption", ["item", "caption", 0], "$.votes", in: linkedManifest),
+    .init("the url", ["item", "url"], "$.parent.link", in: using("pr.url")),
+    .init("the repo", ["item", "repo"], "$.parent.repo", in: using("pr.url")),
+    .init("the title", ["item", "title"], "$.headline", in: using("pr.url")),
+    .init("the branch", ["start", "branch"], "x-{item.id}", in: using("pr.url")),
+    .init("the holder without a start", ["detail", "holder", "name"], "$.reporter", in: using("pr.url")),
+    .init("the status without a give-back", ["item", "status"], "$.phase", in: takingOnly),
+    .init("the id without a link", ["item", "id"], "$.parent.key"),
+    .init("the rows without a link", ["list", "rows"], "$.parents"),
+    .init("the holder without a link", ["detail", "holder", "name"], "$.reporter"),
+  ]
+
+  @Test(arguments: unusedSources)
+  func theHashStaysWhenAPlaceThatNoLinkReadsChanges(_ change: ManifestChange) throws {
+    #expect(try hash(change.manifest()) == hash(change.base))
+  }
+
+  @Test func theLinesShowEachPlaceThatALinkReads() throws {
+    let lines = try decode(linkedManifest).permissions.lines
+
+    for line in [
+      "  item.id: $.key", "  item.title: $.summary", "  list.rows: $.tickets", "  detail.holder.name: $.owner",
+      "  detail.holder.since: $.ownedAt", "  detail.holder.when.path: $.state",
+      "  detail.holder.when.equals: doing", "  item.status: $.state",
+    ] {
+      #expect(lines.contains(line), "\(line) in \(lines)")
+    }
+  }
+
+  @Test func aLineShowsTheStartTokensPath() throws {
+    let token = "$.claim.ids[0]"
+    let lines = try decode(linkedManifest.replacing(["link", "startToken"], with: .string(token))).permissions.lines
+
+    #expect(
+      lines.contains { $0.contains("{link.token}") && $0.contains("\(token) ") && $0.contains("taken over") },
+      "\(lines)")
+    #expect(try !decode(fullManifest).permissions.lines.contains { $0.contains("{link.token}") })
+  }
+
+  @Test func eachEventOfALinkHasALineOfItsOwn() throws {
+    let lines = try touchLines(linkEvents)
+
+    #expect(lines.count == linkEvents.count, "\(lines)")
+    #expect(Set(lines).count == linkEvents.count, "\(lines)")
+  }
+
+  @Test func theCallsOfALinkAreWritesInTheOrderThatTheyRun() throws {
+    let lines = try decode(linkedManifest).permissions.lines
+    let writes = try #require(lines.firstIndex(of: "tools that write:"))
+
+    let indexes = try ["take_ticket", "add_ticket_link", "note_ticket", "review_ticket"].map { tool in
+      try #require(lines.firstIndex { $0.hasPrefix("  \(tool) ") }, "\(lines)")
+    }
+
+    #expect(indexes == indexes.sorted(), "\(lines)")
+    #expect(indexes.allSatisfy { $0 > writes }, "\(lines)")
+  }
+}
+
+// MARK: Link
+
+@Suite struct ExtensionLinkTests {
+  private func call(_ tool: String, _ args: JSON = ["key": "{item.id}"]) -> ExtensionManifest.Call {
+    ExtensionManifest.Call(tool: tool, args: args)
+  }
+
+  @Test func eachEventReadsItsOwnCalls() throws {
+    let expected: [LinkEvent: [ExtensionManifest.Call]] = [
+      .start: [call("take_ticket", ["key": "{item.id}", "note": "Switchboard: {session.name}"])],
+      .takeover: [call("take_over_ticket")],
+      .pullRequest: [call("add_ticket_link", ["key": "{item.id}", "url": "{pr.url}"]), call("note_ticket")],
+      .endWithPullRequest: [call("review_ticket")],
+      .endMerged: [call("finish_ticket")],
+      .endWithoutPullRequest: [call("drop_ticket")],
+    ]
+
+    let link = try #require(try decode(linkedManifest).link)
+
+    #expect(link.calls == expected)
+    #expect(try link.startToken == JSONPath("$.claim.id"))
+  }
+
+  @Test func aManifestWithoutALinkHasNone() throws {
+    #expect(try decode(fullManifest).link == nil)
+  }
+
+  @Test func aCallWithoutArgumentsSendsAnEmptyObject() throws {
+    let manifest = try decode(linkedManifest.replacing(["link", "start", 0, "args"], with: nil))
+
+    #expect(manifest.link?.calls[.start] == [call("take_ticket", [:])])
+  }
+
+  @Test func theApprovalHoldsTheStartTokensPath() throws {
+    #expect(try decode(linkedManifest).permissions.startToken == "$.claim.id")
+    #expect(try decode(fullManifest).permissions.startToken == nil)
+  }
+
+  // MARK: Taking an item over
+
+  @Test(arguments: [["start", "takeover"], ["start"], ["takeover"]])
+  func anItemWithAHolderCanBeTakenOverByATakeoverOrAStart(_ events: [String]) throws {
+    #expect(try decode(touching(events)).takesOver)
+  }
+
+  @Test(arguments: [
+    Named("no link", fullManifest),
+    Named("neither a start nor a takeover", touching(["pullRequest", "endWithPullRequest", "endMerged"])),
+    Named("no holder", touching(["start", "takeover"]).replacing(["detail", "holder"], with: nil)),
+    Named("no detail", touching(["start", "takeover"]).replacing(["detail"], with: nil)),
+  ])
+  func aManifestThatLacksAPartOfTheTakeoverTakesNothingOver(_ manifest: Named<JSON>) throws {
+    #expect(try !decode(manifest.value).takesOver)
+  }
+
+  // MARK: The mark
+
+  /// The holder's condition reads the same place as the status, so a new status would also drop the holder.
+  private static let unconditional = fullManifest.replacing(["detail", "holder", "when"], with: nil)
+  private static let answer = row.replacing(["owner"], with: "Bo").replacing(["ownedAt"], with: "2026-12-03")
+
+  private func mark(_ answer: JSON, id: String = "T-12") throws -> String? {
+    try decode(Self.unconditional).mark(id: id, answer: answer)
+  }
+
+  @Test(
+    arguments: [
+      ("owner", "Ana"), ("owner", nil), ("ownedAt", "2026-12-04"), ("ownedAt", nil), ("state", "done"),
+      ("state", nil),
+    ] as [(String, JSON?)])
+  func theMarkChangesWithTheHolderItsTimeAndTheStatus(_ key: String, _ value: JSON?) throws {
+    let before = try #require(try mark(Self.answer))
+    let after = try #require(try mark(Self.answer.replacing([.key(key)], with: value)))
+
+    #expect(after != before)
+  }
+
+  @Test(arguments: ["summary", "priority", "changed", "votes"])
+  func theMarkStaysWhenAnythingElseChanges(_ key: String) throws {
+    let before = try #require(try mark(Self.answer))
+
+    #expect(try mark(Self.answer.replacing([.key(key)], with: "another")) == before)
+  }
+
+  /// A mark that only joined its parts would read these two answers alike.
+  @Test(
+    arguments: [
+      (["owner": "Bo", "ownedAt": "x"], ["owner": "Bo", "state": "x"]),
+      (["owner": "x"], ["state": "x"]),
+      (["owner": "Bo x"], ["owner": "Bo", "ownedAt": "x"]),
+      (["owner": "Bo\nx"], ["owner": "Bo", "ownedAt": "x"]),
+      (["owner": "Bo|x"], ["owner": "Bo", "ownedAt": "x"]),
+      (["owner": "Bo,x"], ["owner": "Bo", "ownedAt": "x"]),
+      (["owner": "Bo", "ownedAt": "x y"], ["owner": "Bo", "ownedAt": "x", "state": "y"]),
+    ] as [([String: JSON], [String: JSON])])
+  func oneTextInTwoPlacesGivesTwoMarks(_ one: [String: JSON], _ other: [String: JSON]) throws {
+    let marks = try [one, other].map { try #require(try mark(.object($0.merging(["key": "T-12"]) { $1 }))) }
+
+    #expect(marks[0] != marks[1])
+  }
+
+  @Test(arguments: ["T-99", ["n": 12]] as [JSON])
+  func anAnswerThatNamesAnotherItemHasNoMark(_ id: JSON) throws {
+    #expect(try mark(Self.answer.replacing(["key"], with: id)) == nil)
+  }
+
+  @Test func aNumberAndItsTextGiveOneItemsMark() throws {
+    #expect(try mark(Self.answer.replacing(["key"], with: 12), id: "12") != nil)
+  }
+
+  /// The full manifest reads a holder only in the state `doing`.
+  @Test(arguments: [("doing", true), ("open", false)])
+  func aNewOwnerChangesTheMarkOnlyWhereTheConditionMakesItAHolder(_ state: String, _ changes: Bool) throws {
+    let manifest = try decode(fullManifest)
+    let answer = Self.answer.replacing(["state"], with: .string(state))
+
+    let before = try #require(manifest.mark(id: "T-12", answer: answer))
+    let after = try #require(manifest.mark(id: "T-12", answer: answer.replacing(["owner"], with: "Ana")))
+
+    #expect((after != before) == changes)
+  }
+
+  @Test func anOwnerWhoseConditionFailsGivesNoMarkWithoutAStatus() throws {
+    let answer = Self.answer.replacing(["state"], with: nil)
+
+    #expect(try decode(fullManifest).mark(id: "T-12", answer: answer) == nil)
+  }
+
+  /// Two holders that sbd can't read as text would otherwise give one mark.
+  @Test(
+    arguments: [
+      ("owner", ["name": "Bo"]), ("owner", ["Bo"]), ("owner", 9_007_199_254_740_993), ("ownedAt", ["at": "x"]),
+      ("state", ["name": "doing"]),
+    ] as [(String, JSON)])
+  func aValueThatSbdCannotReadGivesNoMark(_ key: String, _ value: JSON) throws {
+    #expect(try mark(Self.answer.replacing([.key(key)], with: value)) == nil)
+  }
+
+  /// Each path goes on past a value that can't have the next step.
+  @Test(
+    arguments: [
+      (["detail", "holder", "name"], "$.owner.name", "owner"), (["detail", "holder", "name"], "$.owner[0]", "owner"),
+      (["detail", "holder", "since"], "$.ownedAt.at", "ownedAt"),
+      (["detail", "holder", "since"], "$.ownedAt[0]", "ownedAt"),
+      (["item", "status"], "$.state.name", "state"), (["item", "status"], "$.state[0]", "state"),
+      (["detail", "holder", "when"], "$.phase.name", "phase"), (["detail", "holder", "when"], "$.phase[0]", "phase"),
+    ] as [([ManifestStep], String, String)])
+  func aPathThatStopsAtAnotherKindOfValueGivesNoMark(_ place: [ManifestStep], _ path: String, _ key: String) throws {
+    let value: JSON = key == "phase" ? ["path": .string(path), "equals": "x"] : .string(path)
+    let manifest = try decode(Self.unconditional.replacing(place, with: value))
+    func mark(_ value: JSON?) -> String? {
+      manifest.mark(id: "T-12", answer: Self.answer.replacing([.key(key)], with: value))
+    }
+
+    for wrong: JSON in ["Bo", 7, true, path.hasSuffix("]") ? ["name": "Bo"] : ["Bo"]] {
+      #expect(mark(wrong) == nil, "\(wrong.text)")
+    }
+    for nothing: JSON? in [nil, .null, path.hasSuffix("]") ? [] : [:]] {
+      #expect(mark(nothing) != nil, "\(nothing?.text ?? "missing")")
+    }
+  }
+
+  @Test func anIdThatSbdCannotReachGivesNoMark() throws {
+    let manifest = try decode(Self.unconditional.replacing(["item", "id"], with: "$.key.id"))
+
+    #expect(manifest.mark(id: "T-12", answer: Self.answer) == nil)
+  }
+
+  @Test func aConditionThatSbdCannotReadGivesNoMark() throws {
+    let manifest = try decode(
+      fullManifest.replacing(["detail", "holder", "when"], with: ["path": "$.phase", "equals": "doing"]))
+
+    #expect(manifest.mark(id: "T-12", answer: Self.answer.replacing(["phase"], with: ["name": "doing"])) == nil)
+    #expect(manifest.mark(id: "T-12", answer: Self.answer.replacing(["phase"], with: "doing")) != nil)
+  }
+
+  @Test func anAnswerWithoutAnIdIsAboutTheItemThatSbdAskedFor() throws {
+    #expect(try mark(Self.answer.replacing(["key"], with: nil)) == mark(Self.answer))
+  }
+
+  @Test func anEmptyHolderAndAnEmptyStatusGiveNoMark() throws {
+    #expect(try mark(["key": "T-12", "owner": "", "state": ""]) == nil)
+  }
+
+  @Test func anAnswerWithoutAHolderAndAStatusHasNoMark() throws {
+    #expect(try mark(["key": "T-12", "summary": "Fix the door"]) == nil)
+    #expect(try decode(smallManifest).mark(id: "T-12", answer: Self.answer) == nil)
   }
 }
 

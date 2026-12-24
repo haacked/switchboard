@@ -234,8 +234,8 @@ public struct SelfDrivingReportRef: Codable, Equatable, Sendable {
   public func matches(_ id: String) -> Bool { reportId.lowercased() == id.lowercased() }
 }
 
-/// sbd's record of a PostHog claim that it made for a report. PostHog's claims never expire, so the record stays
-/// until a release succeeds or PostHog says the claim is gone.
+/// The JSON of a Self-driving `ItemLink` in the store. PostHog's claims never expire, so the record stays until a
+/// release succeeds or PostHog says the claim is gone.
 public struct SelfDrivingClaim: Codable, Equatable, Sendable {
   public enum State: String, Codable, Sendable {
     /// sbd is about to send the claim, or sent it and hasn't started the session.
@@ -393,6 +393,9 @@ public struct SelfDrivingList: Codable, Equatable, Sendable {
 }
 
 public enum SelfDriving {
+  /// The source of a Self-driving `ItemLink`.
+  public static let sourceId = "selfdriving"
+
   /// The Keychain item that holds the PostHog key.
   public static let keychainService = "switchboard-posthog"
 

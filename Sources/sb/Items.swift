@@ -50,7 +50,12 @@ func items(_ a: Args) {
     if a.json { printJSON(result) } else { print("Ran \(words[2]) on \(words[1]).".printable) }
   case "release":
     takes(1)
-    printJSON(call("items-release", ["session": .string(words[0])]))
+    let result = call("items-release", ["session": .string(words[0])], timeout: 300)
+    if a.json { return printJSON(result) }
+    let note = result["note"]?.string.map { " \($0)" } ?? ""
+    print(
+      "Released \(result["released"]?.string ?? "?") of \(result["source"]?.string ?? "?"). The session stays.\(note)"
+        .printable)
   case let source?:
     takes(0, values: ["--view"], switches: ["--refresh"])
     var args = a.strings(["--view": "view"])
@@ -64,7 +69,8 @@ func items(_ a: Args) {
 
 private func sourceLine(_ s: SourceDescriptor) -> String {
   let state = s.state.text ?? s.count.map { "\($0) items" } ?? "ready"
-  return "\(s.id)  \(s.title)  \(state)  views: \(s.views.map(\.id).joined(separator: ", "))"
+  let views = "views: \(s.views.map(\.id).joined(separator: ", "))"
+  return ([s.id, s.title, state, views] + [s.links?.waitingText].compactMap { $0 }).joined(separator: "  ")
 }
 
 extension SourceDescriptor.State {

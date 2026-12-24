@@ -82,8 +82,8 @@ extension Service {
   /// What deleting the session writes. Both `forgetSession` and the `rm`
   /// path's `checkDeletable` get it here, so the check runs the statements
   /// that the delete runs. A session with artifacts whose artifact group
-  /// exists adds them to that group's kept rows. A session with a PostHog
-  /// claim marks the claim's record for release with the session's PR, so a
+  /// exists adds them to that group's kept rows. A session with a link to
+  /// its work item marks the link as ending with the session's PR, so a
   /// store that can't save the record refuses the delete. A work session
   /// also gets its closing record, and a failed read of its events throws. It
   /// throws as `checkTodos` does. It runs on the state queue.
@@ -94,9 +94,9 @@ extension Service {
     let group =
       entry.facts.artifacts.isEmpty
       ? nil : artifactGroup(of: session).flatMap { groups[$0] }.map { keepingArtifacts(of: [entry], in: $0) }
-    let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
+    let link = try store.link(session: id).flatMap { links(of: $0.source)?.removalLink($0, pr: entry.facts.pr) }
     return try SessionRemoval(
-      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim,
+      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, link: link,
       record: closingRecord(of: entry, resolving: todos), tokens: tokenSession(entry, removed: nowMs()),
       readsTranscripts: readsTokens(of: session))
   }
@@ -142,7 +142,7 @@ extension Service {
     if let group = record.group { groups[group.id] = group }
     removedNames[id] = session.name
     if let removed { markAddressedIssues(removed) }
-    if let claim = record.claim { selfDrivingClaims?.releaseRemoved(claim) }
+    if let link = record.link { links(of: link.source)?.releaseRemoved(link) }
     entries[id] = nil
     restoreQueue.removeAll { $0 == id }
     cancelRestore(of: id)

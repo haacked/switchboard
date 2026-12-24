@@ -34,7 +34,10 @@ func ext(_ a: Args) {
   case "rm":
     takes(1)
     let result = call("extension-rm", ["id": .string(words[0])], timeout: 60)
-    if a.json { printJSON(result) } else { print("Removed \(words[0]) and its API key.".printable) }
+    if a.json { return printJSON(result) }
+    let links = result["links"]?.int ?? 0
+    let left = links == 1 ? " 1 item stays as it is" : " \(links) items stay as they are"
+    print("Removed \(words[0]) and its API key.\(links > 0 ? "\(left) in its tracker." : "")".printable)
   case "on", "off":
     takes(1)
     show(

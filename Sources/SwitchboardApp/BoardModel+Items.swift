@@ -33,6 +33,8 @@ struct WorkItemState {
   var startError: String?
   /// The preset that the last Start sent, which a retry after a refusal sends again. nil when it sent none.
   var startPreset: IssuePreset?
+  /// The holder that the last Start took the item over from. nil when it named none.
+  var startTakeover: WorkItemHolder?
   /// Who holds the item, as a Start answered. A newer read of the detail replaces it.
   var heldBy: WorkItemHolder?
   /// The project that the user picked for Start. nil inside picks no project.
@@ -441,7 +443,29 @@ extension BoardModel {
     work.items[item.key, default: WorkItemState()].groupPick = .some(group)
   }
 
-  private func canStart(_ item: WorkItem) -> Bool { showsItemStart(item) && !itemState(item).starting }
+  /// Whether the tab offers Take Over: another person holds the item, its source can take it from them, no session works
+  /// on it, and no start is on its way.
+  func showsTakeOver(for item: WorkItem) -> Bool {
+    guard let holder = itemHolder(item), !holder.isYou, itemSession(item) == nil else { return false }
+    return itemSource(item.source)?.links?.takesOver == true && !itemState(item).starting
+  }
+
+  /// The holder of a takeover that sbd refused for a missing checkout, which Clone and Choose Folder name again. It is
+  /// nil once the tab shows no holder or another one, because the user agreed to take the item from this one only.
+  func failedTakeover(of item: WorkItem) -> WorkItemHolder? {
+    let state = itemState(item)
+    guard let takeover = state.startTakeover, state.startError?.contains(Followup.missingCheckout) == true,
+      canStart(item, from: takeover)
+    else { return nil }
+    return takeover
+  }
+
+  /// Whether a start can go to sbd: a takeover only from the holder that the tab shows, and a plain start only while no
+  /// one holds the item.
+  private func canStart(_ item: WorkItem, from takeover: WorkItemHolder?) -> Bool {
+    guard let takeover else { return showsItemStart(item) && !itemState(item).starting }
+    return showsTakeOver(for: item) && itemHolder(item) == takeover
+  }
 
   /// Whether the item's source has its own first message, which Start uses unless the user picks a preset.
   func hasOwnPrompt(_ item: WorkItem) -> Bool { itemSource(item.source)?.ownPrompt == true }
@@ -451,40 +475,43 @@ extension BoardModel {
 
   /// Starts a session on the item with `preset`, and remembers it for the next Start. Without one, it starts with the
   /// source's own prompt, else with the preset that Issues would use. sbd picks the preset when the app has read none.
-  /// An item that names no repository starts in the folder that `chooseFolder` returns.
+  /// An item that names no repository starts in the folder that `chooseFolder` returns. `takeover` is the holder that
+  /// the user agreed to take the item from.
   func startItem(
-    _ item: WorkItem, preset: IssuePreset? = nil, path: String? = nil, chooseFolder: () -> String? = { nil }
+    _ item: WorkItem, preset: IssuePreset? = nil, path: String? = nil, takeover: WorkItemHolder? = nil,
+    chooseFolder: () -> String? = { nil }
   ) {
-    guard canStart(item) else { return }
+    guard canStart(item, from: takeover) else { return }
     let preset = preset ?? startPreset(for: item)
     var path = path
     if path == nil, item.repo == nil {
       path = chooseFolder()
       guard path != nil else { return }
     }
-    beginStart(item, preset)
-    sendStart(item, preset, path: path)
+    beginStart(item, preset, takeover)
+    sendStart(item, preset, path: path, takeover: takeover)
   }
 
   /// Clones the item's repository into the first repo root, then starts the item there with the preset of the Start
   /// that sbd refused.
-  func cloneAndStartItem(_ item: WorkItem) {
-    guard canStart(item), let repo = item.repo else { return }
+  func cloneAndStartItem(_ item: WorkItem, takeover: WorkItemHolder? = nil) {
+    guard canStart(item, from: takeover), let repo = item.repo else { return }
     let preset = itemState(item).startPreset ?? startPreset(for: item)
-    beginStart(item, preset)
+    beginStart(item, preset, takeover)
     perform(
       "issues-clone", ["repo": .string(repo)], on: itemWork,
-      then: { self.sendStart(item, preset, path: $0["path"]?.string) },
+      then: { self.sendStart(item, preset, path: $0["path"]?.string, takeover: takeover) },
       failed: { self.endStart(item, error: "\($0)") })
   }
 
   /// Marks the item as starting and keeps it current.
-  private func beginStart(_ item: WorkItem, _ preset: IssuePreset?) {
+  private func beginStart(_ item: WorkItem, _ preset: IssuePreset?, _ takeover: WorkItemHolder?) {
     if let preset { rememberPreset(preset) }
     work.focus[item.source] = item.id
     work.items[item.key, default: WorkItemState()].starting = true
     work.items[item.key]?.startError = nil
     work.items[item.key]?.startPreset = preset
+    work.items[item.key]?.startTakeover = takeover
   }
 
   private func endStart(_ item: WorkItem, error: String?) {
@@ -492,12 +519,21 @@ extension BoardModel {
     work.items[item.key]?.startError = error
   }
 
-  private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, path: String?) {
+  private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, path: String?, takeover: WorkItemHolder?) {
     let key = item.key
+    // The start can have changed the item before it failed.
+    let failed = { (why: String) in
+      self.endStart(item, error: why)
+      self.readItem(item)
+    }
     var args: [String: JSON] = ["source": .string(key.source), "id": .string(key.id)]
     if let preset { args["preset"] = .string(preset.name) }
     if let group = itemGroup(item) { args["group"] = .string(group) }
     if let path { args["path"] = .string(path) }
+    if let takeover {
+      args["takeover"] = .object(
+        ["name": .string(takeover.name)].merging(takeover.since.map { ["since": .string($0)] } ?? [:]) { $1 })
+    }
     perform(
       "items-start", args, on: itemWork,
       then: { reply in
@@ -511,10 +547,26 @@ extension BoardModel {
           // A read that began before this answer knows no holder, so a new read takes its place.
           self.readItem(item)
         } else {
-          self.endStart(item, error: "sbd's answer to the start names no session and no holder")
+          failed("sbd's answer to the start names no session and no holder")
         }
       },
-      failed: { self.endStart(item, error: "\($0)") })
+      failed: { failed("\($0)") })
+  }
+
+  /// Whether the item's source has link steps. It is also true after a release, which sbd then refuses to repeat.
+  func releasesItem(_ session: SessionSummary) -> Bool {
+    (session.item?.value.source).flatMap(itemSource)?.links != nil
+  }
+
+  /// Ends the link of the session with its item and keeps the session. sbd's refusal shows in the banner, and so does
+  /// its note that the item stays as it is in the tracker.
+  func releaseItem(session: String) {
+    perform(
+      "items-release", ["session": .string(session)], on: itemWork,
+      then: { reply in
+        guard let note = reply["note"]?.string else { return }
+        self.actionError = "Released \(reply["released"]?.string ?? "the item"). \(note)"
+      })
   }
 
   /// Names the session in the item's rows until sbd's next list does, so the tab offers no second Start.
