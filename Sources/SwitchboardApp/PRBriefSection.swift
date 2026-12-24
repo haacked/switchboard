@@ -127,8 +127,8 @@ struct PRBriefSectionView: View {
   }
 }
 
-/// The brief that opens while the pointer rests on the PR link of a session's header. It is a hover card rather than
-/// a SwiftUI popover, because the first click after a popover opens only closes it and would not open the PR.
+/// The brief that opens while the pointer rests on the PR link of a session's header and no side panel shows the same
+/// brief. It is a hover card rather than a SwiftUI popover, because the first click after a popover opens only closes it and would not open the PR.
 struct PRBriefPopover: View {
   /// Wider than other hover cards, so that a whole brief fits below the link.
   static let width: CGFloat = 520
@@ -178,10 +178,10 @@ struct PRBriefCardView: View {
 }
 
 extension View {
-  /// Opens the brief of the session's PR while the pointer rests on this link. Without a brief to show, the link has
-  /// the tooltip `help`.
-  func prBriefPopover(_ session: SessionSummary, help: String) -> some View {
-    modifier(PRBriefHover(session: session, help: help))
+  /// Opens the brief of the session's PR while the pointer rests on this link. Without a brief to show, or while the
+  /// side panel shows it, the link has the tooltip `help`.
+  func prBriefPopover(_ session: SessionSummary, help: String, sidePanelShown: Bool) -> some View {
+    modifier(PRBriefHover(session: session, help: help, sidePanelShown: sidePanelShown))
   }
 }
 
@@ -189,9 +189,10 @@ private struct PRBriefHover: ViewModifier {
   @EnvironmentObject private var model: BoardModel
   let session: SessionSummary
   let help: String
+  let sidePanelShown: Bool
 
   func body(content: Content) -> some View {
-    let popover = PRBriefPopover(session)
+    let popover = sidePanelShown ? nil : PRBriefPopover(session)
     let card = model.briefCard
     content
       .help(popover == nil ? help : "")
