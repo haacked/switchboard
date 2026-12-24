@@ -716,7 +716,11 @@ private final class FolderHold {
     let hold = try FolderHold(sbd, a.cwd)
     defer { hold.end() }
     let rm = try sbd.startRm(a.id)
-    try sbd.waitFor("rm to close a's shell pane") { try !paneExists(terminals, terminals.shell) }
+    // The pane was tmux's last, so the server exits. sbd refuses a request whose read of the panes that exit cuts off.
+    try sbd.waitFor("tmux's server to exit after rm closes a's shell pane") {
+      let r = try runCommand(terminals.tmux, ["-S", terminals.socket, "list-sessions"])
+      return r.stderr.contains("no server running") || r.stderr.contains("No such file or directory")
+    }
 
     let second = try sbd.run("rm", a.id, "--worktree")
     let cleanup = try sbd.run("cleanup", a.id)

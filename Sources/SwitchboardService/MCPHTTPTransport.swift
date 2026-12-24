@@ -102,7 +102,10 @@ private final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
       // Foundation on Linux calls only the session's delegate, never the task's own.
       let session = URLSession(configuration: .default, delegate: exchange, delegateQueue: nil)
       defer { session.finishTasksAndInvalidate() }
-      let task = session.dataTask(with: request)
+      // It also cuts a timeout to whole seconds, so the last second would get none. The wait below keeps the exact one.
+      var whole = request
+      whole.timeoutInterval = request.timeoutInterval.rounded(.up)
+      let task = session.dataTask(with: whole)
     #else
       let task = URLSession.shared.dataTask(with: request)
       task.delegate = exchange
