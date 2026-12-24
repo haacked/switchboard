@@ -99,9 +99,11 @@ struct WorktreeState: Equatable {
 extension Instance {
   /// An sbd that removes the worktree of a session that is marked Done. `delay` is the seconds that it waits first.
   /// With a delay, no test runs long enough for the removal to start before the test moves the clock.
-  static func removingDoneWorktrees(delay: Int = 0, config extra: [String: JSON] = [:]) throws -> Instance {
+  static func removingDoneWorktrees(
+    delay: Int = 0, accounts: [String] = [], config extra: [String: JSON] = [:]
+  ) throws -> Instance {
     let config = doneWorktreesOn.merging(["removalDelaySeconds": .number(Double(delay))]) { $1 }
-    let sbd = try Instance(idleStopSeconds: 100_000, config: config.merging(extra) { $1 })
+    let sbd = try Instance(idleStopSeconds: 100_000, accounts: accounts, config: config.merging(extra) { $1 })
     // After a restart, sbd asks `claude agents` whether a turn runs.
     sbd.hold("list-status")
     return sbd
@@ -404,8 +406,8 @@ struct HeldDoneWorktree {
   let files: UserFiles?
 
   /// Starts a removal and waits until sbd reaches `gate`, which is none of `check` and `recovery`.
-  init(at gate: String, config: [String: JSON] = [:]) throws {
-    try self.init(at: gate, saving: nil, config: config)
+  init(at gate: String, accounts: [String] = [], config: [String: JSON] = [:]) throws {
+    try self.init(at: gate, saving: nil, accounts: accounts, config: config)
   }
 
   /// Starts a removal of a worktree that holds `UserFiles`, and waits until sbd made `count` moves out of it.
@@ -414,8 +416,8 @@ struct HeldDoneWorktree {
   /// Starts a removal of a worktree that holds `UserFiles`, and waits until sbd saved them all and reaches `gate`.
   init(withFilesAt gate: String) throws { try self.init(at: gate, saving: UserFiles.moves) }
 
-  private init(at gate: String, saving count: Int?, config: [String: JSON] = [:]) throws {
-    sbd = try Instance.removingDoneWorktrees(config: config)
+  private init(at gate: String, saving count: Int?, accounts: [String] = [], config: [String: JSON] = [:]) throws {
+    sbd = try Instance.removingDoneWorktrees(accounts: accounts, config: config)
     repo = try sbd.repoWithOrigin()
     s = try sbd.pushedSession(repo)
     files = try count == nil ? nil : sbd.addUserFiles(repo, s)

@@ -66,22 +66,6 @@ extension Service {
   }
 }
 
-/// A machine that changes how `base` runs a program. It does everything else as `base` does.
-protocol WrappingMachine: Machine {
-  var base: any Machine { get }
-}
-
-extension WrappingMachine {
-  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? { base.read(path, from: offset, count: count) }
-  func size(_ path: String) -> UInt64? { base.size(path) }
-  func exists(_ path: String) -> Bool { base.exists(path) }
-  func isFolder(_ path: String) -> Bool { base.isFolder(path) }
-  func modified(_ path: String) -> Date? { base.modified(path) }
-  func list(_ folder: String) -> [String] { base.list(folder) }
-  func createFolder(_ path: String) throws { try base.createFolder(path) }
-  func signal(_ pid: Int, _ signal: Int32) { base.signal(pid, signal) }
-}
-
 /// A machine where each git command gets the settings, which come before those of every config file, and reads only
 /// what is on the disk.
 private struct UntrustedMachine: WrappingMachine {

@@ -21,15 +21,18 @@ func agent(
 }
 
 /// A process whose command starts with `argv0`. The stub claude's name makes it look like the claude that
-/// `claude agents` lists.
+/// `claude agents` lists. It runs `onTerm` when it gets SIGTERM, and then exits.
 func stubClaude(
-  argv0: String = "claude-stub", ignoringTerm: Bool = false, backgroundTask: Bool = false
+  argv0: String = "claude-stub", ignoringTerm: Bool = false, backgroundTask: Bool = false, onTerm: String? = nil
 ) throws -> Process {
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/bin/bash")
   // With job control on, a background command leads its own process group, as a background Bash job does.
   let task = backgroundTask ? "set -m; sleep 20 & " : ""
-  p.arguments = ["-c", "\(task)\(ignoringTerm ? "trap '' TERM; " : "")exec -a '\(argv0)' sleep 60"]
+  let program =
+    onTerm.map { "/bin/bash -c \(shellQuote("trap \(shellQuote("\($0); exit")) TERM; while :; do sleep 0.1; done"))" }
+    ?? "sleep 60"
+  p.arguments = ["-c", "\(task)\(ignoringTerm ? "trap '' TERM; " : "")exec -a '\(argv0)' \(program)"]
   try p.run()
   let pid = p.processIdentifier
   for _ in 0..<100 {
@@ -507,6 +510,42 @@ private func reasons(_ result: ImportResult) -> [String: String] {
     #expect(result.imported.map(\.claudeSessionId) == [plainId])
     #expect(reasons(result)["task"]?.contains("runs a background task") == true)
     #expect(withTask.isRunning)
+  }
+
+  /// The folder at the place of a worktree that sbd set aside isn't the one that the session ran in.
+  @Test func refusesAFolderWhoseWorktreeIsBeingRemoved() throws {
+    let held = try HeldDoneWorktree(at: DoneGate.aside, accounts: ["A"])
+    let (sbd, s) = (held.sbd, held.s)
+    try FileManager.default.createDirectory(atPath: s.cwd, withIntermediateDirectories: false)
+    let id = newId()
+    try sbd.writeAgents("A", [agent(id, cwd: s.cwd, name: "ext", job: "701cd24a")])
+    let sessions = try sbd.listedIds()
+
+    let result = try sbd.client.importSessions([id])
+
+    #expect(reasons(result)[id]?.contains("removing the worktree") == true, "\(result)")
+    #expect(try sbd.listedIds() == sessions)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    try sbd.release(DoneGate.aside)
+    try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
+  }
+
+  /// A removal can take the folder while the claude exits. Here the claude moves the folder away as it exits.
+  @Test func stopImportsNoSessionWhoseFolderWentAwayWhileItsClaudeExited() throws {
+    let sbd = try Instance(accounts: ["A"])
+    let folder = "\(sbd.work)/gone"
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+    let claude = try stubClaude(onTerm: "mv '\(folder)' '\(folder).moved'")
+    defer { claude.terminate() }
+    let id = newId()
+    try sbd.writeAgents(
+      "A", [agent(id, cwd: folder, name: "ext", pid: Int(claude.processIdentifier), status: "idle")])
+
+    let result = try sbd.client.importSessions([id], stop: [id])
+
+    #expect(reasons(result)[id] == "no folder \(folder)", "\(result)")
+    #expect(FileManager.default.fileExists(atPath: "\(folder).moved"))
+    #expect(try sbd.listedIds().isEmpty)
   }
 
   /// sbd refuses a claude titled with a reserved name before it stops any claude. `--name` imports it.

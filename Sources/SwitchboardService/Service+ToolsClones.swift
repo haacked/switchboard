@@ -9,7 +9,7 @@ extension Service {
   /// have brought the object of each ref and of HEAD. A push from a checkout beside it leaves a ref that no fetch
   /// brought. SwiftPM keeps such clones in `.build/repositories`.
   func requireUntouchedMirror(_ path: String, movedFrom cwd: String, to folder: String) throws {
-    let git = try toolsGit(path, Self.inGitFolder, gitFolder: path, movedFrom: cwd, to: folder)
+    let git = try toolsGit(path, movedFrom: cwd, to: folder)
     let read = { [self] (args: [String]) in try gitOutput(path, Self.inGitFolder + args, at: git.site) }
     let urls = try read(["remote", "get-url", "--all", "origin"]).split(separator: "\n").map(String.init)
     guard try read(["config", "--type=bool", "--get-all", "remote.origin.mirror"]) == "true",
@@ -43,13 +43,14 @@ extension Service {
   /// that the checkout no longer has.
   private static let inGitFolder = ["--no-replace-objects", "--git-dir=.", "--work-tree=."]
 
-  /// git for the repository of the git folder, which it finds in `folder` with `options`. git reads the borrowed objects
-  /// at their new places.
+  /// git for the checkout at `path`, whose git folder is `gitFolder`, or for the git folder at `path` when `gitFolder` is
+  /// nil. git reads the borrowed objects at their new places.
   private func toolsGit(
-    _ path: String, _ options: [String] = [], gitFolder: String, movedFrom cwd: String, to folder: String
+    _ path: String, gitFolder: String? = nil, movedFrom cwd: String, to folder: String
   ) throws -> UntrustedGit {
     try untrustedGit(
-      path, options, at: siteForObjects(borrowedObjects(gitFolder, movedFrom: cwd, to: folder)))
+      path, gitFolder == nil ? Self.inGitFolder : [],
+      at: siteForObjects(borrowedObjects(gitFolder ?? path, movedFrom: cwd, to: folder)))
   }
 
   /// Throws unless the checkout at `path` shows that it is as the tool left it: `git status` is clean, no file can
@@ -159,7 +160,7 @@ extension Service {
       if inside.contains("HEAD") {
         let module = "\(modules)/\(name)"
         try requireFetchedGitFolder(
-          module, toolsGit(module, Self.inGitFolder, gitFolder: module, movedFrom: cwd, to: folder), isModule: true,
+          module, toolsGit(module, movedFrom: cwd, to: folder), isModule: true,
           movedFrom: cwd, to: folder)
       } else {
         try requireFetchedModules("\(modules)/\(name)", movedFrom: cwd, to: folder)

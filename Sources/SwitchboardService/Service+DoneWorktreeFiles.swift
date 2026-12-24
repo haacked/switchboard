@@ -379,11 +379,8 @@ extension Service {
     } else if !isResuming, linkStatus("\(repo)/.git") == nil {
       return true
     }
-    // git exits with status 1 and prints nothing when HEAD is detached.
-    guard let branch, let head = try? runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac), head.status <= 1 else {
-      return false
-    }
-    return head.stdout != "refs/heads/\(branch)\n"
+    guard let branch, let head = try? headRef(folder) else { return false }
+    return head != "refs/heads/\(branch)"
   }
 
   /// The moves of `putBackDoneFiles`. `branch` is the one that the worktree had when sbd saved the files.

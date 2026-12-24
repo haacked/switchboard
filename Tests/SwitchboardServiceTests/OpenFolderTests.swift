@@ -59,10 +59,8 @@ import Testing
   /// The mode `0700` doesn't limit who may open a folder with a list, and the folder gets the list as it is made.
   @Test func aFolderThatInheritsAnAccessControlListGetsNoFile() throws {
     try write("mine", "\(worktree)/a/.env")
-    let chmod = try Process.run(
-      URL(fileURLWithPath: "/bin/chmod"), arguments: ["+a", "nobody allow list,search,directory_inherit", saved])
-    chmod.waitUntilExit()
-    try #require(chmod.terminationStatus == 0)
+    let chmod = try runCommand("/bin/chmod", ["+a", "nobody allow list,search,directory_inherit", saved])
+    try #require(chmod.status == 0, Comment(rawValue: chmod.stderr))
 
     #expect(throws: APIError.self) { try OpenFolder(worktree).move(path: "a/.env", toPrivate: OpenFolder(saved)) }
 

@@ -305,6 +305,22 @@ final class UnlistedSite: SessionSite {
   func stopClaude(_ pid: Int, below pane: Int, program: String) throws { throw failure }
 }
 
+/// A machine that changes how `base` runs a program. It does everything else as `base` does.
+protocol WrappingMachine: Machine {
+  var base: any Machine { get }
+}
+
+extension WrappingMachine {
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? { base.read(path, from: offset, count: count) }
+  func size(_ path: String) -> UInt64? { base.size(path) }
+  func exists(_ path: String) -> Bool { base.exists(path) }
+  func isFolder(_ path: String) -> Bool { base.isFolder(path) }
+  func modified(_ path: String) -> Date? { base.modified(path) }
+  func list(_ folder: String) -> [String] { base.list(folder) }
+  func createFolder(_ path: String) throws { try base.createFolder(path) }
+  func signal(_ pid: Int, _ signal: Int32) { base.signal(pid, signal) }
+}
+
 /// A site whose `machine` is the one that a `confirmed` body got, so code that takes a site reports each
 /// unanswered command to that call. Every other member is the base site's.
 final class CheckedSite: SessionSite {

@@ -48,7 +48,6 @@ extension Service {
       )
     }
     let index = try stagedEntries(folder, at: mac)
-    // `git status` starts git in each submodule, and the submodule's own config can name a command.
     try requireNoSubmodules(index, naming: cwd)
     let ignored = try requireNoChangedFiles(
       folder, naming: cwd, listingIgnored: true, strict: true, at: mac)
@@ -291,12 +290,16 @@ extension Service {
     guard let log = mac.machine.text(path), let named = HeadLog.commits(in: log) else {
       throw APIError("sbd can't read git's log of the worktree at \(path).")
     }
-    // `--ignore-missing` skips a commit that git already deleted.
-    let commits = named.subtracting(branchLog).sorted() + branchLog.sorted().map { "^\($0)" }
-    let found = try gitOutput(
-      repo, ["rev-list", "--ignore-missing", "--stdin", "--not", "--branches", "--remotes", "--tags"], at: mac,
-      input: Data(commits.map { "\($0)\n" }.joined().utf8))
-    let unreachable = Set(found.split(separator: "\n").map(String.init))
+    let candidates = named.subtracting(branchLog).sorted()
+    var unreachable: Set<String> = []
+    if !candidates.isEmpty {
+      // `--ignore-missing` skips a commit that git already deleted.
+      let commits = candidates + branchLog.sorted().map { "^\($0)" }
+      let found = try gitOutput(
+        repo, ["rev-list", "--ignore-missing", "--stdin", "--not", "--branches", "--remotes", "--tags"], at: mac,
+        input: Data(commits.map { "\($0)\n" }.joined().utf8))
+      unreachable = Set(found.split(separator: "\n").map(String.init))
+    }
     guard let lost = HeadLog.lost(in: log, reaches: { !unreachable.contains($0) }) else {
       throw APIError("sbd can't read git's log of the worktree at \(path).")
     }
@@ -378,13 +381,8 @@ extension Service {
     for bare in found.bareRepositories {
       if isInside(bare, saved) { throw savedRepositoryError(bare, cwd) }
       guard isInside(bare, deleted) else { continue }
-      do {
+      try explaining("\(bare) in \(cwd) is a git repository that may have work of its own.") {
         try requireUntouchedMirror("\(folder)/\(bare)", movedFrom: cwd, to: folder)
-      } catch let unanswered as GitUnanswered {
-        throw unanswered
-      } catch {
-        throw APIError(
-          "\(bare) in \(cwd) is a git repository that may have work of its own. \(Wait.sentence("\(error)"))")
       }
     }
     for entry in found.gitEntries {
@@ -394,14 +392,16 @@ extension Service {
         throw APIError(
           "\(cwd) holds \(entry), and git status shows nothing about it. Move or delete it if you don't need it.")
       }
-      do {
+      try explaining("\(checkout) in \(cwd) holds a git checkout that may have work of its own.") {
         try requireUntouchedCheckout("\(folder)/\(checkout)", movedFrom: cwd, to: folder)
-      } catch let unanswered as GitUnanswered {
-        throw unanswered
-      } catch {
-        throw APIError(
-          "\(checkout) in \(cwd) holds a git checkout that may have work of its own. \(Wait.sentence("\(error)"))")
       }
+    }
+  }
+
+  /// Runs `check` and puts `finding` before the error that it throws. `GitUnanswered` passes unchanged.
+  private func explaining(_ finding: String, _ check: () throws -> Void) throws {
+    do { try check() } catch let unanswered as GitUnanswered { throw unanswered } catch {
+      throw APIError("\(finding) \(Wait.sentence("\(error)"))")
     }
   }
 

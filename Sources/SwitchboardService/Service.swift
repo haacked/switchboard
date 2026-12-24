@@ -2052,10 +2052,13 @@ public final class Service {
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
-    if session.host == nil, let refusal = startRefusal(folder: session.cwd) { throw refusal }
-    // The removal of a Done session's worktree can also have finished by then. A conversation's folder is no worktree.
-    guard session.host != nil || session.kind != .work || mac.machine.isFolder(session.cwd) else {
-      throw APIError("no folder \(session.cwd)")
+    // A conversation's folder is no worktree.
+    if session.host == nil {
+      if session.kind == .work {
+        try requireStartFolder(session.cwd)
+      } else if let refusal = startRefusal(folder: session.cwd) {
+        throw refusal
+      }
     }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
@@ -3678,8 +3681,7 @@ public final class Service {
   func currentBranch(_ folder: String, at site: any SessionSite) throws -> (name: String, tip: String) {
     let shown = try runGit(folder, ["branch", "--show-current"], at: site)
     guard shown.status == 0 else { throw APIError("git branch --show-current: \(shown.problem)") }
-    // A branch name can end in whitespace that is not ASCII, which `gitOutput` would trim into another branch's name.
-    let branch = shown.stdout.hasSuffix("\n") ? String(shown.stdout.dropLast()) : shown.stdout
+    let branch = Self.branchName(shown)
     guard !branch.isEmpty else { throw APIError("\(folder) has no branch checked out.") }
     return (branch, try gitOutput(folder, ["rev-parse", "HEAD"], at: site))
   }
@@ -3855,7 +3857,8 @@ public final class Service {
   /// about three times as long in posthog/posthog. `matching` lists each
   /// ignored path without what is inside it, and `-z` leaves names unquoted.
   /// A rename or copy entry is followed by its source path, which has no
-  /// status of its own. With `strict`, git runs as `strictGitOutput` runs it.
+  /// status of its own. With `strict`, git runs as `strictGitOutput` runs it, and it starts no git in a submodule,
+  /// whose own config can name a command. It then misses a changed file in one, so a caller checks submodules itself.
   func readStatus(
     _ cwd: String, listingIgnored: Bool, strict: Bool = false, at site: any SessionSite
   ) throws -> (changed: Int, ignored: [String]) {
@@ -3864,7 +3867,7 @@ public final class Service {
     // `--ignored=matching`, so the flag names the mode.
     let args =
       ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"]
-      + (listingIgnored ? ["--ignored=matching"] : [])
+      + (listingIgnored ? ["--ignored=matching"] : []) + (strict ? ["--ignore-submodules=dirty"] : [])
     let listed = strict ? try strictGitOutput(cwd, args, at: site) : try gitOutput(cwd, args, at: site)
     var fields = listed.split(separator: "\0").makeIterator()
     var changed = 0

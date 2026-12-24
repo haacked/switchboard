@@ -373,19 +373,12 @@ import Testing
     #expect(HeadLog.lost(in: text) { [commit("a"), commit("c"), commit("d")].contains($0) } == [])
   }
 
-  /// A plain pull has no step in parentheses, so its commit counts.
-  @Test func theCommitOfAPullWithoutARebaseIsLost() {
+  /// A plain pull has no step in parentheses, so its commit counts. It writes its arguments, and a branch's name can end
+  /// in a parenthesis.
+  @Test(arguments: ["pull", "pull origin feature(x)"])
+  func theCommitOfAPullWithoutARebaseIsLost(_ command: String) {
     let text = log(
-      (commit("a"), commit("b"), "pull: Merge made by the 'ort' strategy."),
-      (commit("b"), commit("a"), "rebase (finish): returning to refs/heads/work"))
-
-    #expect(HeadLog.lost(in: text) { $0 == commit("a") } == [commit("b")])
-  }
-
-  /// A plain pull writes its arguments, and a branch's name can end in a parenthesis.
-  @Test func theCommitOfAPullOfABranchThatEndsInAParenthesisIsLost() {
-    let text = log(
-      (commit("a"), commit("b"), "pull origin feature(x): Merge made by the 'ort' strategy."),
+      (commit("a"), commit("b"), "\(command): Merge made by the 'ort' strategy."),
       (commit("b"), commit("a"), "rebase (finish): returning to refs/heads/work"))
 
     #expect(HeadLog.lost(in: text) { $0 == commit("a") } == [commit("b")])

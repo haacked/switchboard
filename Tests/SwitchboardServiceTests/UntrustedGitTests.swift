@@ -38,8 +38,7 @@ struct GitTrap: Sendable, CustomTestStringConvertible {
 
   private static func hook(_ folder: String, _ mark: String) throws {
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-    try "#!/bin/sh\n\(mark)\n".write(toFile: "\(folder)/post-index-change", atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(folder)/post-index-change")
+    try writeStub("\(folder)/post-index-change", mark)
   }
 
   /// The trap of a setting in the repository's own config.
@@ -111,14 +110,6 @@ struct GitTrap: Sendable, CustomTestStringConvertible {
   }
 }
 
-@discardableResult
-private func git(_ folder: String, _ args: String...) throws -> String {
-  let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
-  let r = try runCommand("/usr/bin/git", ["-C", folder] + identity + args)
-  try #require(r.status == 0, Comment(rawValue: "git \(args.joined(separator: " ")): \(r.stderr)"))
-  return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
 /// This Mac with another user config for git.
 private struct UserConfigMachine: WrappingMachine {
   let base: any Machine
@@ -142,16 +133,11 @@ private struct UserConfigMachine: WrappingMachine {
 
     init(_ trap: GitTrap) throws {
       home = Home(path: try makeShortTempFolder())
-      let config: JSON = [
-        "claude": "/usr/bin/false", "tmux": "/usr/bin/true", "github": ["pollSeconds": 0], "depot": ["enabled": false],
-      ]
-      try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-      service = try Service(home: home, sbPath: "/usr/bin/true")
+      service = try makeService(home: home, config: ["github": ["pollSeconds": 0], "depot": ["enabled": false]])
       checkout = "\(home.path)/checkout"
       marker = "\(home.path)/marker"
       let mark = "\(home.path)/mark"
-      try "#!/bin/sh\n: >'\(marker)'\n".write(toFile: mark, atomically: true, encoding: .utf8)
-      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mark)
+      try writeStub(mark, ": >'\(marker)'")
       let userConfig = "\(home.path)/user-config"
       try trap.userConfig(mark).write(toFile: userConfig, atomically: true, encoding: .utf8)
       site = CheckedSite(service.mac, machine: UserConfigMachine(base: service.mac.machine, config: userConfig))
@@ -245,16 +231,16 @@ private struct UserConfigMachine: WrappingMachine {
   /// These settings name a command that no check of sbd reaches today, or another place to look for one.
   @Test(arguments: [
     "gpg.program", "gpg.ssh.program", "credential.helper", "core.editor", "core.pager", "core.askPass", "core.gitProxy",
-    "core.attributesFile", "core.worktree", "include.path", "includeIf.gitdir:/.path", "url.ext::x.insteadOf",
+    "core.attributesFile", "include.path", "includeIf.gitdir:/.path", "url.ext::x.insteadOf",
     "remote.origin.uploadpack", "remote.origin.vcs", "merge.dep.driver", "hook.mine.command", "submodule.dep.update",
     "extensions.worktreeConfig", "user.email",
   ])
   func aCheckoutWithASettingThatNoCloneWritesHoldsWork(_ name: String) throws {
     let b = try Bench(GitTrap(testDescription: "", command: []) { _, _ in })
     try #require(!b.service.checkoutHoldsWork(b.checkout))
-    try git(b.checkout, "config", name, name == "core.worktree" ? b.checkout : "x")
+    try git(b.checkout, "config", name, "x")
 
-    #expect(b.service.checkoutHoldsWork(b.checkout) == (name != "core.worktree"))
+    #expect(b.service.checkoutHoldsWork(b.checkout))
   }
 
   /// The setting makes git compare another folder than the one that sbd deletes.
@@ -262,6 +248,8 @@ private struct UserConfigMachine: WrappingMachine {
     let b = try Bench(GitTrap(testDescription: "", command: []) { _, _ in })
     let other = "\(b.home.path)/other"
     try FileManager.default.copyItem(atPath: b.checkout, toPath: other)
+    try git(b.checkout, "config", "core.worktree", b.checkout)
+    try #require(!b.service.checkoutHoldsWork(b.checkout), "the setting itself is allowed")
     try git(b.checkout, "config", "core.worktree", other)
     try "work".write(toFile: "\(b.checkout)/README", atomically: true, encoding: .utf8)
 

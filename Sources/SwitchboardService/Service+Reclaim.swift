@@ -261,14 +261,10 @@ extension Service {
       let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: site)
       guard try mac.samePath(top, folder) else { return true }
       try requireNoHiddenChanges(folder, naming: folder, strict: true, at: site)
-      // Without `--ignore-submodules=dirty`, git starts another git in each submodule, and the submodule's own config can
-      // name a command. The folder of a submodule has a `.git` entry, so the callers check it by itself.
-      let changed = try strictGitOutput(
-        folder,
-        ["status", "--porcelain", "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=dirty"],
-        at: site)
+      // The folder of a submodule has a `.git` entry, so the callers check it by itself.
+      let status = try readStatus(folder, listingIgnored: true, strict: true, at: site)
       let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: site)
-      return !changed.isEmpty || !unpushed.isEmpty
+      return status.changed > 0 || !status.ignored.isEmpty || !unpushed.isEmpty
     } catch let unanswered as GitUnanswered {
       throw unanswered
     } catch {
@@ -581,6 +577,13 @@ extension Service {
   func startRefusal(folder: String, existing: Bool = false) -> APIError? {
     reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
       ?? doneWorktreeRefusal(folder: folder) ?? unfinishedResumeRefusal(folder: folder, existing: existing)
+  }
+
+  /// Throws `startRefusal`, or that the folder is gone. The removal of a Done session's worktree can finish while a
+  /// request waits, so each request that puts a session in a folder calls it right before it stores the session.
+  func requireStartFolder(_ folder: String, existing: Bool = false) throws {
+    if let refusal = startRefusal(folder: folder, existing: existing) { throw refusal }
+    guard mac.machine.isFolder(folder) else { throw APIError("no folder \(folder)") }
   }
 
   /// Starts the restore of a reclaimed session that holds a message or a recorded request to start claude. It runs

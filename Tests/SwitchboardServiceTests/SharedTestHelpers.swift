@@ -113,6 +113,15 @@ func writeStub(_ path: String, _ text: String) throws {
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
 }
 
+/// The trimmed output of git in the folder. It commits as `t`.
+@discardableResult
+func git(_ folder: String, _ args: String...) throws -> String {
+  let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+  let r = try runCommand("/usr/bin/git", ["-C", folder] + identity + args)
+  try #require(r.status == 0, Comment(rawValue: "git \(args.joined(separator: " ")): \(r.stderr)"))
+  return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 /// Waits until the process's arguments, as `ps` shows them, start with `prefix`. A process that renames itself
 /// shows its new name there. The arguments of bash before its exec contain the prefix too, but not at the start.
 func waitForArgs(_ p: Process, prefix: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
