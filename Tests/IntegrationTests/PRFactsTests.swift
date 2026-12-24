@@ -177,9 +177,11 @@ import Testing
     #expect(try sbd.poll()["resolved"]?.int == 1)
   }
 
+  enum FailedRead: String, CaseIterable, Sendable { case none, checksBeforeTheStop, statusAfterTheStart }
+
   /// sbd reads the failed checks of open PRs only, so after a restart only the event log holds those of a closed PR.
-  @Test(arguments: [false, true], [false, true])
-  func aClosedPRKeepsItsFailedApprovalCheckThroughARestart(closesFirst: Bool, firstReadFails: Bool) throws {
+  @Test(arguments: [false, true], FailedRead.allCases)
+  func aClosedPRKeepsItsFailedApprovalCheckThroughARestart(closesFirst: Bool, failedRead: FailedRead) throws {
     let github = try FakeGitHub()
     let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
     requestTeamReview(github)
@@ -188,13 +190,18 @@ import Testing
     try sbd.poll()
     try sbd.waitFor(s.id, "the missing review") { $0.state == .readyForReview }
 
+    if failedRead == .checksBeforeTheStop {
+      github.fail(MergeTests.number, in: .failedChecks)
+      try sbd.poll(all: true)
+      #expect(try sbd.get(s.id).pr?.line == "#18303 Review required, checks pending except Team sign-off")
+    }
     if closesFirst {
       github.change(MergeTests.number) { $0["state"] = "CLOSED" }
       try sbd.poll(all: true)
     }
     sbd.stopSbd()
     github.change(MergeTests.number) { $0["state"] = "CLOSED" }
-    if firstReadFails { github.fail(MergeTests.number) }
+    if failedRead == .statusAfterTheStart { github.fail(MergeTests.number) }
     try sbd.startSbd()
     try sbd.poll(all: true)
     github.recover(MergeTests.number)

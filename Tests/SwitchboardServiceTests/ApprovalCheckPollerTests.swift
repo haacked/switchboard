@@ -60,10 +60,10 @@ private final class FailedChecksReads {
       FailedCheck(name: signOff, conclusion: "FAILURE", required: true),
     ], onlyCancelled: false)
 
-  static func failed(_ others: String?) -> FailedChecks {
+  static func failed(_ others: String?, isOld: Bool? = nil) -> FailedChecks {
     FailedChecks(
       failed: [FailedCheck(name: signOff, conclusion: "FAILURE", required: true)], onlyCancelled: false,
-      approval: ApprovalGap(checks: [signOff], others: others))
+      approval: ApprovalGap(checks: [signOff], others: others, isOld: isOld))
   }
 
   /// A response in which the approval check is the only failure and one other check passed.
@@ -95,16 +95,17 @@ private final class FailedChecksReads {
 @Suite struct ApprovalCheckPollerTests {
   // MARK: Applying a cached read
 
-  @Test(arguments: [("before the status read", 4, "PENDING"), ("with it", 5, "SUCCESS"), ("after it", 6, "SUCCESS")])
-  func aReadShowsItsOtherChecksOnlyWhenItIsNoOlderThanTheStatusRead(
-    _ label: String, _ read: Int, _ others: String
-  ) throws {
+  @Test(
+    arguments: [("before the status read", 4, true), ("with it", 5, nil), ("after it", 6, nil)]
+      as [(String, Int, Bool?)])
+  func aReadIsOldOnlyWhenTheStatusReadIsNewer(_ label: String, _ read: Int, _ isOld: Bool?) throws {
     let r = try FailedChecksReads(polled: 5)
     r.cache(read: Int64(read), FailedChecksReads.failed("SUCCESS"))
 
     r.poller.applyFailedChecks()
 
-    #expect(r.shown == FailedChecksReads.failed(others), "\(label)")
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS", isOld: isOld), "\(label)")
+    #expect(r.poller.prs["PR_7"]?.pr.ciChecks == (isOld == true ? "PENDING" : "SUCCESS"), "\(label)")
   }
 
   /// A check can start after a read that saw none.
@@ -114,7 +115,7 @@ private final class FailedChecksReads {
 
     r.poller.applyFailedChecks()
 
-    #expect(r.shown == FailedChecksReads.failed("PENDING"))
+    #expect(r.poller.prs["PR_7"]?.pr.ciChecks == "PENDING")
   }
 
   /// sbd reads the failed checks of open PRs only, so nothing would replace a state set after the PR ended.
@@ -250,7 +251,7 @@ private final class FailedChecksReads {
     r.poll(now: 5)
 
     try #require(r.count > 0)
-    #expect(r.shown == FailedChecksReads.failed("PENDING"))
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS", isOld: true))
   }
 
   @Test func aRepoWithoutApprovalChecksGetsNoGap() throws {

@@ -54,13 +54,13 @@ extension GitHubPoller {
   }
 
   /// Sets each PR's failed checks from the read that matches it. A status read rebuilds the PR without them. A read
-  /// from before the PR's last status read can't show that the other checks still pass, so they count as pending.
+  /// from before the PR's last status read can't show that the other checks still pass, so the approval gap is marked as old.
   /// A PR that ended keeps its last read, because sbd reads the failed checks of open PRs only.
   func applyFailedChecks() {
     for (id, read) in prs {
       guard let cached = failedChecks[id], cached.matches(read.pr) else { continue }
       var value = cached.value
-      if read.pr.state == .open, cached.isOlder(than: read) { value.approval?.others = "PENDING" }
+      if read.pr.state == .open, cached.isOlder(than: read) { value.approval?.isOld = true }
       prs[id]!.pr.failedChecks = Box(value)
     }
   }
@@ -79,8 +79,9 @@ extension GitHubPoller {
   /// Caches the failed checks that the event log holds for `pr`, which this sbd has not read yet. They are older than
   /// any read, so an open PR's checks are read again. A PR that ended while sbd was stopped keeps them.
   func restoreFailedChecks(_ pr: PullRequest) {
-    guard failedChecks[pr.id] == nil, let recorded = pr.failedChecks else { return }
-    failedChecks[pr.id] = CachedFailedChecks(head: pr.headSha, checks: pr.checks, read: 0, value: recorded.value)
+    guard failedChecks[pr.id] == nil, var value = pr.failedChecks?.value else { return }
+    value.approval?.isOld = nil
+    failedChecks[pr.id] = CachedFailedChecks(head: pr.headSha, checks: pr.checks, read: 0, value: value)
   }
 
   /// Keeps the reads that match a PR in `prs`, the reads newer than the PR's last status read, and the reads of the

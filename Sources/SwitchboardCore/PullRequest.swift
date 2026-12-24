@@ -260,10 +260,10 @@ public struct PullRequest: Codable, Equatable, Sendable {
   }
 
   /// The state of the head commit's checks that the rules read: the rollup without the approval checks in
-  /// `approvalGap`. `checks` keeps GitHub's own state.
+  /// `approvalGap`, which are pending while that read is old. `checks` keeps GitHub's own state.
   public var ciChecks: String? {
     guard let gap = approvalGap else { return checks }
-    return gap.others
+    return gap.isOld == true ? "PENDING" : gap.others
   }
 
   /// The review decision that the rules read. While an open PR has an `approvalGap`, an owner's review is missing,

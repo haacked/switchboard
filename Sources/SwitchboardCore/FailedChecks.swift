@@ -41,10 +41,13 @@ public struct ApprovalGap: Codable, Equatable, Sendable {
   public var checks: [String]
   /// The rollup state of the other checks: SUCCESS or PENDING. nil when the commit has no other check.
   public var others: String?
+  /// true when sbd read the open PR's status after this, so the other checks can have changed since. nil otherwise.
+  public var isOld: Bool?
 
-  public init(checks: [String], others: String?) {
+  public init(checks: [String], others: String?, isOld: Bool? = nil) {
     self.checks = checks
     self.others = others
+    self.isOld = isOld
   }
 
   /// "Team sign-off", or the names joined as an English list.
