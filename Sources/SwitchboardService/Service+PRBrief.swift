@@ -97,7 +97,7 @@ extension Service {
     // A skip records an event, which calls `briefEndedTurn` again.
     entries[id]?.prBrief = attempt
     if let skip { return skipPRBrief(id, attempt, skip) }
-    let job = BlockOperation { [self] in runPRBrief(id, attempt) }
+    let job = BlockOperation { [self, attempt] in runPRBrief(id, attempt) }
     job.queuePriority = priority
     entries[id]?.prBrief?.job = job
     prBriefJobs.addOperation(job)
