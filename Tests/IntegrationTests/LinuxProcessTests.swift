@@ -72,15 +72,16 @@
     }
 
     /// A hidden process of this user would keep the worktree of every removal test that runs beside this one, so the
-    /// test names the hidden links of its own process, whose open files the kernel lists.
-    @Test(arguments: [true, false]) func aProcessWithAHiddenWorkingFolderCountsAsUnlisted(_ hidden: Bool) {
+    /// test hides links of its own process, whose open files the kernel lists.
+    @Test(arguments: ["/cwd", "/fd/", nil]) func aProcessWithAHiddenLinkCountsAsUnlisted(_ hidden: String?) {
+      func isHidden(_ link: String) -> Bool { hidden.map { link.contains($0) } ?? false }
       var unlisted = false
       _ = Processes.firstUse(
         of: getpid(), countingFolders: true, unlisted: { unlisted = true },
-        hides: { hidden && $0.hasSuffix("/cwd") }
+        read: { isHidden($0) ? nil : Processes.procLink($0) }, hides: isHidden
       ) { _ in false }
 
-      #expect(unlisted == hidden)
+      #expect(unlisted == (hidden != nil))
     }
 
     /// Starts `/bin/sleep` stopped, from a thread that ends after `body` returns. The kernel sends a child's death

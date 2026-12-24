@@ -5,13 +5,14 @@
   extension Processes {
     /// The process's working folder, program, or open file path that matches, checked in that order. An open folder
     /// counts only with `countingFolders`. `unlisted` runs when the kernel doesn't list the open files, and when it
-    /// hides what one of the process's links names.
+    /// hides what one of the process's links names. `read` gives the path that a link names.
     static func firstUse(
       of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {},
-      hides: (String) -> Bool = Processes.isHidden, where matches: (String) -> Bool
+      read: (String) -> String? = Processes.procLink, hides: (String) -> Bool = Processes.isHidden,
+      where matches: (String) -> Bool
     ) -> (use: FolderUse, path: String)? {
       let program = ProcessTable.programPath(of: pid)
-      if let cwd = procLink("/proc/\(pid)/cwd"), matches(cwd), !isSSHMultiplexer(pid, program: program) {
+      if let cwd = read("/proc/\(pid)/cwd"), matches(cwd), !isSSHMultiplexer(pid, program: program) {
         return (.workingFolder, cwd)
       }
       if let program, matches(program) { return (.program, program) }
@@ -20,7 +21,7 @@
       if files == nil { unlisted() }
       for fd in files ?? [] {
         let link = "/proc/\(pid)/fd/\(fd)"
-        guard let path = procLink(link) else {
+        guard let path = read(link) else {
           if hides(link) { unlisted() }
           continue
         }
