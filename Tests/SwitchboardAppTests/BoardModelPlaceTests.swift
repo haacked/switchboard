@@ -91,7 +91,6 @@ private func stayOnItem(_ model: BoardModel, at t: Int64 = 1000) {
       ("ack", { $0.acknowledge(first) }),
       ("merge", { $0.merge(first) }),
       ("pause", { $0.pause(first) }),
-      ("snooze", { $0.snooze(first, until: Date(timeIntervalSinceNow: 3600)) }),
     ]
     for (op, action) in actions {
       let (model, sent) = recordingModel([item(first), item(second)])

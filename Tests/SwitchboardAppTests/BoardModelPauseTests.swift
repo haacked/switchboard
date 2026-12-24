@@ -88,6 +88,66 @@ import Testing
     #expect(model.actionError == "pause: s1 is a follow-up that hasn't started")
   }
 
+  // MARK: A second click
+
+  nonisolated static let until = Date(timeIntervalSince1970: 1_800_000_000)
+
+  nonisolated static let secondClicks: [Named<@MainActor @Sendable (BoardModel) -> Void>] = [
+    Named("pauseTwice") {
+      $0.pause("s1")
+      $0.pause("s1")
+    },
+    Named("pauseThenPauseUntil") {
+      $0.pause("s1")
+      $0.pause("s1", until: until)
+    },
+    Named("pauseUntilThenPause") {
+      $0.pause("s1", until: until)
+      $0.pause("s1")
+    },
+    Named("pauseUntilTwice") {
+      $0.pause("s1", until: until)
+      $0.pause("s1", until: until.addingTimeInterval(3_600))
+    },
+  ]
+
+  /// The worker runs one request at a time, so an unguarded second request arrives after the first one's answer.
+  @Test(arguments: secondClicks)
+  func aSecondClickWhileThePauseIsInFlightSendsOneRequest(
+    _ clicks: Named<@MainActor @Sendable (BoardModel) -> Void>
+  ) async {
+    let (model, sent) = recordingModel()
+
+    clicks.value(model)
+    await sent.wait(for: "pause")
+    await SwitchboardAppTests.pause()
+
+    #expect(sent.ops == ["pause"])
+  }
+
+  @Test func pausingOneSessionLeavesAnotherFree() async {
+    let (model, sent) = recordingModel()
+
+    model.pause("s1")
+    model.pause("s2")
+    await settle { sent.value.count == 2 }
+
+    #expect(sent.value.map { $0.args["session"] } == ["s1", "s2"])
+  }
+
+  @Test(arguments: [false, true])
+  func aPauseAfterTheFirstOneEndsSendsAgain(refused: Bool) async {
+    let (model, sent) = recordingModel(refuse: { _, _ in refused ? "no" : nil })
+    model.pause("s1")
+    await sent.wait(for: "pause")
+    await SwitchboardAppTests.pause()
+
+    model.pause("s1", until: Self.until)
+    await settle { sent.value.count == 2 }
+
+    #expect(sent.ops == ["pause", "pause"])
+  }
+
   // MARK: A due pause
 
   @Test func remindAgainAtATimeSendsPauseReminderForTheSession() async {

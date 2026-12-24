@@ -563,13 +563,6 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// `Verdict.claudeBlocked` lists, and the user hasn't set the session aside. A Manager conversation or a chat then
   /// gets the item and the Needs you mark that a blocking prompt gives.
   public var claudeBlocked: Bool?
-  /// When the user's snooze of the session ends, while the snooze holds. It is
-  /// set whatever the state, so a working snoozed session has it too.
-  public var snoozedUntil: Int64?
-  /// The note of a snooze that ended, such as "snoozed until 2026-11-15 09:00",
-  /// while the item that came back is in the Inbox and the user hasn't acted
-  /// on the session. Never set together with `snoozedUntil`.
-  public var snoozeNote: String?
   /// True while the session's start of claude waits behind the live cap.
   public var queued: Bool?
   /// Claude Code's permission mode, such as `default` or `auto`, or nil when
@@ -607,6 +600,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var pause: Pause?
   /// Why the paused session needs you, from sbd's verdict, or nil while its pause waits.
   public var pauseDue: PauseDue?
+  /// Why the paused session shows its own state again, such as "CI failed", or nil while the pause hides it. The
+  /// session stays paused. Never set together with `pauseDue`.
+  public var pauseWake: String?
   /// How many messages wait in sbd's queue for the session: for a paused session's resume, for the end of the
   /// turn, or for claude's next start. It is nil when the session isn't paused and its queue is empty.
   public var heldMessages: Int?

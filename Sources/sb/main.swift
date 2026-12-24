@@ -221,9 +221,12 @@ let usage = """
                                   for it to exit
     pause <session|project> [--until WHEN] [--reason R] [--message M]
           [--remind-after WHEN]
-                                  stop the session's claude and keep it stopped.
-                                  Nothing starts it or types into it, and every
-                                  message waits until the resume. --message sets
+                                  stop the session's claude once its current
+                                  tool call finishes (on a host or for Codex,
+                                  once its turn ends), and keep it stopped.
+                                  sb stop stops it at once. Nothing starts it
+                                  or types into it, and every message waits
+                                  until the resume. --message sets
                                   the text that the resume sends. --until resumes
                                   it on its own at a time (2h, 2026-11-15 09:00),
                                   when a PR merges (#123, pr:owner/name#123, a PR
@@ -407,6 +410,7 @@ let usage = """
     rm --done [--worktree [--delete-remote-branch]] [--yes] [--no-wait]
                                   remove every Done session the same way, after listing
                                   them and the ones whose checks fail, which it skips.
+                                  It leaves out a paused session that isn't marked done.
                                   --worktree also deletes each branch whose PR merged.
                                   sbd's removal job waits 5 s by default, while the app's
                                   Undo can bring them back, then deletes them one at a time,
@@ -450,12 +454,6 @@ let usage = """
                                   changes. --undo puts it back in the Inbox.
                                   On a background follow-through question it closes the question
                                   instead, and --undo refuses. Refuses the session that runs it
-    snooze <session> [--until WHEN | --for DURATION]
-                                  take the session's Inbox item out of the Inbox until WHEN (as
-                                  wait --until reads it) or for DURATION, 1 hour by default. A new
-                                  prompt, a failed CI run, or the PR's merge ends it early. The
-                                  session keeps working. Refuses the session that runs it
-    unsnooze <session>            end the session's snooze and put its item back in the Inbox
     highlight <session> [--clear] ring the session in the app and put its Inbox item first. --clear
                                   removes it. Done clears it. sb ls marks it with *. Refuses the
                                   session that runs it
@@ -901,7 +899,7 @@ struct Args {
       "--to", "--note", "--accept", "--decline", "--undecline", "--existing", "--send", "--pending",
       "--plan", "--text", "--threads", "--wait",
       "--set", "--description", "--artifact", "--kind", "--version", "--limit", "--org", "--next",
-      "--preset", "--label", "--person", "--backlog", "--steps", "--for",
+      "--preset", "--label", "--person", "--backlog", "--steps",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
       "--search", "--show", "--forget",
@@ -1050,7 +1048,6 @@ func printSession(_ s: SessionSummary) {
   print("\(s.id)  \(s.name)".printable)
   print("  state:   \(s.state.title): \(s.reasonLine) (\(ago(s.since)))".printable)
   if s.isHighlighted { print("  highlighted: yes") }
-  if let until = s.snoozedUntil { print("  snoozed: until \(Wait.formatTime(until))") }
   if s.waitsToStart {
     printFollowup(s)
     return printWaitsAndNotes(s)
@@ -1363,6 +1360,10 @@ if let host = cliHost, ["attach", "hook", "mcp-server", "service"].contains(comm
 if ["new", "spawn"].contains(command), argv.contains("--plan") {
   die("use --plan-mode to start in plan mode. --plan names a plan document")
 }
+// Scripts and running sessions can still call the removed commands with flags that `Args` doesn't know.
+if ["snooze", "unsnooze"].contains(command) {
+  die("sb \(command) is gone. Use sb pause <session> --until WHEN, and sb resume <session>")
+}
 // The text of these commands is everything after the session. All but
 // `send`, `rename`, and `explain` read flags instead when the word after the
 // session is one. `send` reads its leading --image pairs itself, in Send.swift,
@@ -1558,10 +1559,6 @@ case "review":
   review(a)
 case "ack":
   acknowledge(a)
-case "snooze":
-  snoozeCommand(a)
-case "unsnooze":
-  sessionCommand("unsnooze", a, extra: callerArg)
 case "highlight":
   highlightCommand(a)
 case "cleanup":

@@ -891,6 +891,56 @@ private func heldAndCleanDone() throws -> (Instance, SessionSummary, SessionSumm
     #expect(try sbd.localBranch(repo, "haacked/done"))
   }
 
+  // MARK: Paused sessions
+
+  /// A paused session whose PR merged shows in Done and can hold messages. Each bulk path leaves it alone until the
+  /// user marks it done.
+  @Test func noDoneRemovalTakesAPausedSessionUntilItIsMarkedDone() throws {
+    let s = try MergedPRRepo(config: ["removalDelaySeconds": 86_400])
+    let paused = try s.finished(.breaker, state: "OPEN", push: true)
+    try s.sbd.poll(all: true)
+    try s.sbd.waitFor(paused.id, "its PR") { $0.pr != nil }
+    try s.sbd.pauseJSON(paused.id)
+    try s.sbd.waitForPausedExit(paused.id)
+    try s.sbd.sb("send", paused.id, "keep this")
+    s.github.change(RemovalPR.breaker.number) { $0["state"] = "MERGED" }
+    try s.pollUntilDone(paused)
+    #expect(try s.sbd.get(paused.id).heldMessages == 1)
+
+    #expect(planned(try s.sbd.planDoneRemoval()).isEmpty)
+    #expect(planned(try s.sbd.planRemoval(nil, scope: "done")).isEmpty)
+    let planSkip = skip(try s.sbd.planRemoval([paused.id], scope: "done")["skip"], paused.id)
+    #expect(planSkip?["reason"]?.string?.contains("is paused") == true)
+    #expect(removed(try s.sbd.removeDone([paused.id])).isEmpty)
+    #expect(queued(try s.sbd.queueRemoval([paused.id])).isEmpty)
+    _ = try s.sbd.client.call("auto-remove", ["days": 1])
+    let target = try s.sbd.now() + 2 * Attention.dayMs
+    try s.sbd.advanceClock(2 * Attention.dayMs)
+    var run: AutoRemoveRun?
+    try s.sbd.waitFor("an auto-remove sweep", timeout: 60) {
+      run = try s.sbd.client.call("auto-remove", as: AutoRemoveStatus.self).lastRun
+      return (run?.at ?? 0) >= target
+    }
+    #expect(run?.queued == [])
+    #expect(try s.sbd.intact(paused))
+
+    try s.sbd.markSessionDone(paused.id)
+    #expect(planned(try s.sbd.planDoneRemoval()) == [paused.id])
+  }
+
+  /// The job would delete the paused session with the messages it holds.
+  @Test func aSessionThatTheRemovalJobHoldsCannotBePaused() throws {
+    let sbd = try longUndoInstance()
+    let s = try sbd.idleSession()
+    try sbd.markSessionDone(s.id)
+    try #require(queued(try sbd.queueRemoval([s.id])) == [s.id])
+
+    #expect(throws: (any Error).self) { try sbd.client.call("pause", ["session": .string(s.id)]) }
+
+    #expect(try sbd.removal(s.id) != nil)
+    #expect(try sbd.pauseField(s.id) == nil)
+  }
+
   // MARK: The confirmed op
 
   @Test func confirmedRemovalSkipsATargetThatLeftDoneAndRemovesTheOthers() throws {

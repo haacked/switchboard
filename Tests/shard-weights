@@ -39,7 +39,6 @@
 206 IntegrationTests.PauseGroupTests
 203 IntegrationTests.GitHubTests
 203 IntegrationTests.IssueInboxTests
-202 IntegrationTests.SnoozeTests
 196 IntegrationTests.ManagerSkillTests
 192 IntegrationTests.PauseConditionTests
 186 IntegrationTests.RemoteHookTests
@@ -119,6 +118,8 @@
 62 IntegrationTests.MemoryPinTests
 61 IntegrationTests.DecideTests
 60 IntegrationTests.ConversationContextTests
+60 IntegrationTests.PauseStopPointTests
+60 IntegrationTests.PauseWakeTests
 49 IntegrationTests.FocusTests
 49 IntegrationTests.ManagerAccountMoveTests
 49 MacOnlyTests.SwiftPMScriptTests
@@ -176,6 +177,7 @@
 6 IntegrationTests.HeadlessUsageTests
 5 IntegrationTests.RemoteTranscriptContextTests
 4 IntegrationTests.PaneListTests
+4 IntegrationTests.SbSnoozePointerTests
 4 MacOnlyTests.PRTitleTests
 4 MacOnlyTests.SwiftTestingArgsTests
 2 IntegrationTests.BlockingTests

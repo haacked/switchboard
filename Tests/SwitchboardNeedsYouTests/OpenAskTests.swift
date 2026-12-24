@@ -772,14 +772,15 @@ extension OpenAskTests {
       #expect(shownVerdict(f, at: 31).acknowledged)
     }
 
-    /// A snoozed session shows no item, so sbd records no `ack` that could cover an ask from during the snooze.
+    /// A paused session shows no item, so sbd records no `ack` that could cover an ask from during the pause.
     @Test(arguments: [OpenAskShape.card, .cardWithDecisions, .summary, .summaryWithDecisions])
-    func anAckWhileSnoozedLeavesTheUnseenAsk(_ shape: OpenAskShape) throws {
+    func anAckWhilePausedLeavesTheUnseenAsk(_ shape: OpenAskShape) throws {
       let end = 3 * Attention.staleAfterMs
-      var f = facts(try shape.events() + [event("snooze", 5, ["until": .number(Double(end))])])
-      try #require(shownVerdict(f, at: 10).snoozed)
+      var f = facts([pausedEvent(0)] + (try shape.events()))
+      try #require(shownVerdict(f, pausedSession(), at: 10).state == .waiting)
 
-      try acknowledge(&f, at: 10)
+      try acknowledge(&f, pausedSession(), at: 10)
+      f.apply(unpausedEvent(end))
 
       #expect(f.acknowledgment == nil)
       #expect(shownVerdict(f, at: end + 1).state == .needsYou)

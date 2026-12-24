@@ -86,8 +86,8 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
 }
 
 /// The cards, the permission prompt, and the question that wait on the user.
-struct OpenPrompts {
-  var cards: Set<Int64>
+struct OpenPrompts: Codable, Equatable, Sendable {
+  var cards: Set<Int64> = []
   var permission: ToolCall?
   var question: ToolCall?
 

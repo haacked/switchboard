@@ -65,12 +65,16 @@ private func refuseOtherPauseFlags(_ a: Args, mode: String, changes part: String
   }
 }
 
-/// The `paused:` line of `sb get`, such as `paused:  by Manager 5m ago: free CPU; 2 messages held`.
+/// The `paused:` line of `sb get`, such as `paused:  by Manager 5m ago: free CPU; 2 messages held`. While claude
+/// still runs, the line says when it stops, such as `; stops after the current tool call`. Once the session woke, the
+/// line ends with why, such as `; woke: CI failed`.
 func printPause(_ s: SessionSummary) {
   guard let pause = s.pause else { return }
   let count = s.heldMessages ?? 0
+  let stops = s.pauseStopNote.map { "; \($0)" } ?? ""
   let held = count == 0 ? "" : "; \(count) message\(count == 1 ? "" : "s") held"
-  print("  paused:  by \(pause.byText) \(ago(pause.since)) ago\(pause.detail)\(held)".printable)
+  let woke = s.pauseWake.map { "; woke: \($0)" } ?? ""
+  print("  paused:  by \(pause.byText) \(ago(pause.since)) ago\(pause.detail)\(stops)\(held)\(woke)".printable)
 }
 
 /// The `at turn end:` line of `sb get`, which says what the session asked sbd to do once its turn ends.

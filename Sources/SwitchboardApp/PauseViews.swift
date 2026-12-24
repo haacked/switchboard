@@ -25,7 +25,7 @@ enum GroupPause {
   }
 }
 
-/// The Pause menu: Until Resumed, then the presets of the Snooze menu and Pick a Time…, then Until a Slack
+/// The Pause menu: Until Resumed, then the time presets and Pick a Time…, then Until a Slack
 /// Reply…. A preset pauses the session until that time, and sbd then resumes it. An answer in Slack only moves the
 /// session to Needs you.
 struct PauseMenuItems: View {
@@ -47,6 +47,24 @@ struct PauseMenuItems: View {
     } label: {
       if let systemImage { Label("Pause", systemImage: systemImage) } else { Text("Pause") }
     }
+    .disabled(model.pausing.contains(id))
+  }
+}
+
+/// A clock and the time that sbd resumes a session whose pause has a date condition, with the full time in its help.
+struct PauseEndMark: View {
+  let until: Int64
+
+  var body: some View {
+    let full = "Paused until \(Wait.formatTime(until))"
+    Label(TimePresets.shortTime(until: until, now: nowMs(), zone: .current), systemImage: "clock")
+      .labelStyle(.titleAndIcon)
+      .font(.caption2)
+      .lineLimit(1)
+      .fixedSize()
+      .foregroundStyle(.secondary)
+      .help(full)
+      .accessibilityLabel(full)
   }
 }
 
@@ -64,8 +82,8 @@ struct PausedBadge: View {
   }
 }
 
-/// A paused session's line: who paused it and why, the messages it holds, and Resume. A due pause shows its due line
-/// and the buttons of `PauseDueActions` in place of Resume.
+/// A paused session's line: who paused it and why, the messages it holds, why it woke, and Resume. A due pause shows
+/// its due line and the buttons of `PauseDueActions` in place of Resume.
 struct PauseBanner: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -76,14 +94,25 @@ struct PauseBanner: View {
         Image(systemName: "pause.circle").foregroundStyle(.secondary).accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           PauseSummary(session: session, due: session.pauseDue, lineLimit: 2)
+          if let wake = Self.wakeLine(session) {
+            Text(wake).font(.caption).foregroundStyle(.secondary)
+          }
+          if let note = session.pauseStopNote {
+            Text("\(session.runningAgent.displayName) \(note)").font(.caption).foregroundStyle(.secondary)
+          }
         }
         Spacer()
+        if session.pauseStopNote != nil {
+          Button("Stop Now") { model.stop(session.id) }
+            .accessibilityLabel("Stop Now, \(session.name)")
+            .help(PauseBanner.stopNowHelp)
+        }
         if let due = session.pauseDue {
           PauseDueActions(session: session, due: due)
         } else {
           Button("Resume") { model.resume(session.id) }
             .accessibilityLabel("Resume \(session.name)")
-            .help(PauseBanner.resumeHelp)
+            .help(PauseBanner.resumeHelp(session))
         }
       }
       .padding(.horizontal, 12)
@@ -92,10 +121,31 @@ struct PauseBanner: View {
     }
   }
 
-  static let resumeHelp =
-    "Start claude again. It gets the resume message first, then each message that waited while it was paused."
+  /// Why the paused session shows its own state again, and which of the item's actions sbd refuses until the resume.
+  /// It is nil for a session that hasn't woken.
+  static func wakeLine(_ session: SessionSummary) -> String? {
+    guard let woke = session.pauseWake else { return nil }
+    let asksReview = session.triage?.options.contains { $0.action == .requestReview } == true
+    let refused =
+      if session.state == .readyToMerge {
+        ". Merge and Enqueue wait for the resume"
+      } else if asksReview {
+        ". Request review waits for the resume"
+      } else {
+        ""
+      }
+    return "Woke: \(woke)\(refused)"
+  }
+
+  static func resumeHelp(_ session: SessionSummary) -> String {
+    session.pauseStopNote == nil
+      ? "Start claude again. It gets the resume message first, then each message that waited while it was paused."
+      : "End the pause. claude keeps running, and each message that waited goes to it after its turn."
+  }
   static let pauseHelp =
-    "Stop claude and hold every message until you resume it. Nothing starts it again until then."
+    "Stop claude after its current tool call and hold every message until you resume it. Nothing starts it again until then."
+  static let stopNowHelp =
+    "Stop claude now, without waiting for its current tool call to finish. The session stays paused."
 }
 
 /// A paused session's due line, the link to the answer in Slack when the pause is due for one, and the count of
@@ -160,7 +210,7 @@ struct PauseDueActions: View {
   @ViewBuilder private func button(_ action: Action, _ pause: Pause) -> some View {
     switch action {
     case .resume:
-      Button("Resume") { model.resume(session.id) }.help(PauseBanner.resumeHelp)
+      Button("Resume") { model.resume(session.id) }.help(PauseBanner.resumeHelp(session))
     case .remindAgain:
       Menu("Remind Me Again") {
         // A reminder that the user gave as a time has no interval to repeat.
@@ -183,13 +233,13 @@ struct PauseDueActions: View {
   }
 }
 
-/// A Board card's Resume button for a paused session.
+/// The Resume button of a paused session's Board card or sidebar row.
 struct ResumeButton: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
 
   var body: some View {
-    CardIconButton(systemImage: "play.circle", label: "Resume \(session.name)", help: PauseBanner.resumeHelp) {
+    CardIconButton(systemImage: "play.circle", label: "Resume \(session.name)", help: PauseBanner.resumeHelp(session)) {
       model.resume(session.id)
     }
   }

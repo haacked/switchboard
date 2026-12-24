@@ -52,7 +52,7 @@ public enum ActivityDaily {
   }
 
   public static func startOfDay(_ t: Int64, _ calendar: Calendar) -> Int64 {
-    UserStats.ms(calendar.startOfDay(for: SnoozePresets.date(t)))
+    UserStats.ms(calendar.startOfDay(for: TimePresets.date(t)))
   }
 
   static func day(_ t: Int64, _ calendar: Calendar) -> String {

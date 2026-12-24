@@ -44,7 +44,7 @@ private func verdict(_ f: SessionFacts, _ s: Session = session(), at t: Int64 = 
 /// One way that a session breaks a condition of the rule other than the folder's state. Each case keeps every
 /// other condition, so the session would be Done without it.
 enum NoPRExclusion: String, CaseIterable, Sendable, CustomTestStringConvertible {
-  case snoozed, ackedQuestion, ackedOffer, unacknowledged, noPrompt, onceHadAPR, turnRunning, runningJob
+  case paused, ackedQuestion, ackedOffer, unacknowledged, noPrompt, onceHadAPR, turnRunning, runningJob
   case runningSubagent
   case manager, chat
 
@@ -54,6 +54,7 @@ enum NoPRExclusion: String, CaseIterable, Sendable, CustomTestStringConvertible 
   var session: Session {
     var s = SwitchboardTestSupport.session()
     switch self {
+    case .paused: s.pause = pauseOf()
     case .manager: s.manager = true
     case .chat: s.chat = "g"
     default: break
@@ -63,7 +64,7 @@ enum NoPRExclusion: String, CaseIterable, Sendable, CustomTestStringConvertible 
 
   func facts() throws -> SessionFacts {
     switch self {
-    case .snoozed: try noPRFacts(then: [event("snooze", 5, ["until": .number(1_000_000)])])
+    case .paused: try noPRFacts(then: [pausedEvent(5)])
     case .ackedQuestion: try noPRFacts(reply: Self.question)
     case .ackedOffer: try noPRFacts(reply: Self.offer)
     case .unacknowledged: try noPRFacts(acknowledged: false)
@@ -160,8 +161,10 @@ extension FinishedWithoutPRTests {
       #expect(verdict(f, exclusion.session).state != .done)
     }
 
-    @Test func snoozedSessionNeedsYou() throws {
-      #expect(verdict(try NoPRExclusion.snoozed.facts()) == readTheLastReply)
+    @Test func pausedSessionShowsItsPause() throws {
+      let exclusion = NoPRExclusion.paused
+
+      #expect(verdict(try exclusion.facts(), exclusion.session) == Verdict(state: .waiting, reason: "Paused by you"))
     }
 
     /// The ack covers the question's own verdict, so only the reply's kind refuses it.

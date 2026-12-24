@@ -2,6 +2,13 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+extension Instance {
+  /// The rows of `sb triage --json`.
+  func triageJSON() throws -> [JSON] {
+    try #require(JSON.parse(try sb("triage", "--json"))?.array)
+  }
+}
+
 func decode(_ text: String) throws -> SessionSummary { try JSONCoding.decode(SessionSummary.self, from: text) }
 
 func url(_ repo: String, _ number: Int) -> String { "https://github.com/\(repo)/pull/\(number)" }

@@ -90,7 +90,7 @@ enum PlannedScope {
     "operator", "operator-chat", "operator-report", "operator-reports", "operator-clear", "operator-tasks",
     "finish-task", "quick-ask", "explain", "ref-details", "pause",
     "pause-reminder",
-    "pause-keep-waiting", "snooze", "unsnooze",
+    "pause-keep-waiting",
     "highlight", "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
     "schedule-pending", "rm-plan",
