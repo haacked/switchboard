@@ -39,21 +39,15 @@ extension Service {
         let at = scope.site
         let (repo, branch, supacode, pr) = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
         branchName = branch?.name ?? session.branch ?? ""
-        let fresh = try freshSnapshot(of: session)
-        let stop: PaneStop = try queue.sync {
-          guard let e = entries[session.id], e.session.cwd == session.cwd, !starting.contains(session.id) else {
-            throw APIError("\(session.mention) changed while it was being cleaned up")
-          }
-          try requireNoTurn(e)
-          install(fresh, of: session)
-          try scope.require()
-          if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
-          let stop = try beginPaneStop(session.id, ancestry: ancestry, command: command)
-          // A run sbd started is below no pane, so no pane stop reaches it.
-          cancelRuns(of: session.id)
-          return stop
-        }
-        try finishPaneStop(session, stop, again: "run `\(command)` again")
+        try stopPanes(
+          of: session, in: scope, ancestry: ancestry, command: command, again: "run `\(command)` again",
+          cancelRunsFirst: false,
+          beforeInstall: {
+            guard let e = entries[session.id], e.session.cwd == session.cwd, !starting.contains(session.id) else {
+              throw APIError("\(session.mention) changed while it was being cleaned up")
+            }
+            try requireNoTurn(e)
+          })
         _ = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
         return try releaseFiles(
           session, repo: repo, branch: branch, supacode: supacode, pr: pr, folderGone: false, remoteBranch: nil, at: at)

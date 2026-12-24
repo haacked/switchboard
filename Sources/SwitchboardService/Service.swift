@@ -3010,7 +3010,7 @@ public final class Service {
   }
 
   /// `rm`'s second phase, after `checkRemoval`. It closes the panes and waits
-  /// for their processes as `beginPaneStop` and `finishPaneStop` describe
+  /// for their processes as `stopPanes` describes
   /// when `worktree` is set, and otherwise stops claude as
   /// `stopForRemoval(_:at:)` says. It first refuses a session that changed
   /// since the checks, whose record the store can't delete, or whose scope's
@@ -3023,8 +3023,7 @@ public final class Service {
     caller: Set<Int>?, stopRefusal: ((Entry) -> NotIdleError?)? = nil, scope: SiteScope
   ) throws -> (targets: ReleaseTargets, kept: PaneStop?) {
     let session = check.session
-    let fresh = try freshSnapshot(of: session)
-    let stop: PaneStop? = try queue.sync {
+    func requireUnchanged() throws {
       guard entries[session.id]?.session.cwd == session.cwd, !starting.contains(session.id),
         !merging.contains(session.id)
       else {
@@ -3033,24 +3032,30 @@ public final class Service {
       // A record that can't be deleted after the worktree is gone would list the session with its folder missing.
       try store.checkDeletable(
         session: removal(session.id, resolving: removalResolving(session.id, resolving, for: runner)))
-      install(fresh, of: session)
-      if let e = entries[session.id], let refusal = stopRefusal?(e) { throw refusal }
-      try scope.require()
-      if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
-      // A run sbd started is below no pane, so no pane stop reaches it.
-      cancelRuns(of: session.id)
-      if worktree {
-        // The processes that queued a removal don't wait inside this call, so the job makes no inside check.
-        return try beginPaneStop(
-          session.id, ancestry: runner == .rm ? caller : nil, queuedBy: caller ?? [], command: Self.removalCommand)
-      }
-      return try stopForRemoval(session, caller: caller, at: site(for: session))
     }
-    if worktree, let stop { try finishPaneStop(session, stop, again: runner.again) }
+    func requireStoppable() throws {
+      if let e = entries[session.id], let refusal = stopRefusal?(e) { throw refusal }
+    }
+    var kept: PaneStop?
+    if worktree {
+      // The processes that queued a removal don't wait inside this call, so the job makes no inside check.
+      try stopPanes(
+        of: session, in: scope, ancestry: runner == .rm ? caller : nil, queuedBy: caller ?? [],
+        command: Self.removalCommand, again: runner.again, cancelRunsFirst: true, beforeInstall: requireUnchanged,
+        afterInstall: requireStoppable)
+    } else {
+      kept = try beginStop(
+        of: session, in: scope, beforeInstall: requireUnchanged, afterInstall: requireStoppable
+      ) {
+        // A run sbd started is below no pane, so no pane stop reaches it.
+        cancelRuns(of: session.id)
+        return try stopForRemoval(session, caller: caller, at: site(for: session))
+      }
+    }
     let targets = try checkRemoval(
       session, pr: check.pr, sharedWith: check.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: scope.site)
-    return (targets, worktree ? nil : stop)
+    return (targets, kept)
   }
 
   /// What `releaseFiles` removed, and the error that kept each branch that stayed.
@@ -3448,6 +3453,22 @@ public final class Service {
     let repo = try worktreeRepo(session, at: site)
     // A session can have started in the folder since the caller read `sharedWith`.
     if let refusal = queue.sync(execute: { sharedRefusal(session, known: sharedWith) }) { throw refusal }
+    let entry = try linkedWorktreeEntry(repo, of: session, at: site)
+    if entry.locked && !entry.lockedBySupacode { throw lockedError(session.cwd) }
+    let folder = folder ?? session.cwd
+    let ignored = try requireNoChangedFiles(
+      folder, naming: session.cwd, listingIgnored: onlyBuildOutputIgnored, at: site)
+    if onlyBuildOutputIgnored { try requireOnlyBuildOutputIgnored(session.cwd, ignored: ignored) }
+    try requireNoUnpushedCommits(
+      in: folder, at: "HEAD", mergedPR: mergedPR, subject: session.cwd, at: site)
+    if entry.lockedBySupacode { try requireSupacode(for: session.cwd, at: site) }
+    return (repo, entry.lockedBySupacode)
+  }
+
+  /// git's entry for the session's folder among the linked worktrees of `repo`. Throws when git lists none there, and
+  /// when the folder is the main checkout.
+  func linkedWorktreeEntry(_ repo: String, of session: Session, at site: any SessionSite) throws -> WorktreeEntry {
+    // git lists the main checkout first.
     guard
       let entry = try worktreeEntries(repo, at: site).dropFirst().first(where: {
         try site.samePath($0.path, session.cwd)
@@ -3455,18 +3476,20 @@ public final class Service {
     else {
       throw APIError("\(session.cwd) is not a worktree of \(repo)")
     }
-    if entry.locked && !entry.lockedBySupacode { throw lockedError(session.cwd) }
-    let folder = folder ?? session.cwd
-    let status = try readStatus(folder, listingIgnored: onlyBuildOutputIgnored, at: site)
+    return entry
+  }
+
+  /// Throws when `folder` has an uncommitted file or a file whose change git status skips. Returns the ignored paths
+  /// that `readStatus` lists, which are none without `listingIgnored`. The errors name `cwd`.
+  func requireNoChangedFiles(
+    _ folder: String, naming cwd: String, listingIgnored: Bool, at site: any SessionSite
+  ) throws -> [String] {
+    let status = try readStatus(folder, listingIgnored: listingIgnored, at: site)
     guard status.changed == 0 else {
-      throw APIError("\(session.cwd) has uncommitted files (\(status.changed)). Commit or discard them first.")
+      throw APIError("\(cwd) has uncommitted files (\(status.changed)). Commit or discard them first.")
     }
-    try requireNoHiddenChanges(folder, naming: session.cwd, at: site)
-    if onlyBuildOutputIgnored { try requireOnlyBuildOutputIgnored(session.cwd, ignored: status.ignored) }
-    try requireNoUnpushedCommits(
-      in: folder, at: "HEAD", mergedPR: mergedPR, subject: session.cwd, at: site)
-    if entry.lockedBySupacode { try requireSupacode(for: session.cwd, at: site) }
-    return (repo, entry.lockedBySupacode)
+    try requireNoHiddenChanges(folder, naming: cwd, at: site)
+    return status.ignored
   }
 
   /// Throws when a tracked file in `folder` has git's assume-unchanged or

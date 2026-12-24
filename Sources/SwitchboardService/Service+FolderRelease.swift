@@ -97,6 +97,42 @@ extension Service {
       "`\(command)` runs inside \(mention(id)), so it would stop itself. Run it from a terminal outside the session.")
   }
 
+  /// Stops the session's panes before its worktree goes: runs `beginStop` with `beginPaneStop`, then
+  /// `finishPaneStop`. `beginPaneStop` refuses a caller inside the session. With `cancelRunsFirst`, that refused
+  /// request has already cancelled the session's runs, and without it the runs go on. It runs off the state queue.
+  func stopPanes(
+    of session: Session, in scope: SiteScope, ancestry: Set<Int>?, queuedBy: Set<Int> = [], command: String,
+    again: String, stoppingOrphans: Bool = true, cancelRunsFirst: Bool, beforeInstall: () throws -> Void,
+    afterInstall: () throws -> Void = {}
+  ) throws {
+    let stop = try beginStop(of: session, in: scope, beforeInstall: beforeInstall, afterInstall: afterInstall) {
+      // A run sbd started is below no pane, so no pane stop reaches it.
+      if cancelRunsFirst { cancelRuns(of: session.id) }
+      let stop = try beginPaneStop(session.id, ancestry: ancestry, queuedBy: queuedBy, command: command)
+      if !cancelRunsFirst { cancelRuns(of: session.id) }
+      return stop
+    }
+    try finishPaneStop(session, stop, again: again, stoppingOrphans: stoppingOrphans)
+  }
+
+  /// Takes a fresh snapshot of the session's site, then runs these in one block of the state queue: `beforeInstall`,
+  /// the install of the snapshot, `afterInstall`, the refusals for a failed scope and for an orphaned restore, and
+  /// `stop`. It returns what `stop` returns. It runs off the state queue.
+  func beginStop<Stop>(
+    of session: Session, in scope: SiteScope, beforeInstall: () throws -> Void, afterInstall: () throws -> Void,
+    stop: () throws -> Stop
+  ) throws -> Stop {
+    let fresh = try freshSnapshot(of: session)
+    return try queue.sync {
+      try beforeInstall()
+      install(fresh, of: session)
+      try afterInstall()
+      try scope.require()
+      if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
+      return try stop()
+    }
+  }
+
   /// Records every process below the session's panes, closes the shell pane,
   /// and sends SIGTERM to claude. It runs on the state queue, after `install`
   /// of a fresh snapshot, because it reads the panes' processes from it. It throws for a session on a host
@@ -129,13 +165,13 @@ extension Service {
   /// as `Processes.using` defines it. It runs off the state queue. A claude
   /// that has not exited `stopWaitSeconds` after SIGTERM throws, and its pane stays open, so
   /// that a later call finds it. For a session on this Mac, it sorts the processes that still run as
-  /// `SessionProcesses.classify` describes, and it counts the orphan trees that `OrphanTrees` finds stoppable as the
-  /// session's own. Once none of them is foreign, sbd stops the session's own as `stopLeftovers` describes. A foreign
-  /// process that still runs `stopWaitSeconds` after the pane closes throws a refusal that names it and its reason.
+  /// `SessionProcesses.classify` describes. With `stoppingOrphans`, it counts the orphan trees that `OrphanTrees` finds
+  /// stoppable as the session's own. Once none of them is foreign, sbd stops the session's own as `stopLeftovers`
+  /// describes. A foreign process that still runs `stopWaitSeconds` after the pane closes throws a refusal that names it and its reason.
   /// sbd then signals none of the processes, because the user may want to keep them. A process that still runs after
   /// the stop throws. A session on a host keeps every process, as `finishRemotePaneStop` describes.
   /// `again` is the clause, in lower case, that tells the user how to try again.
-  func finishPaneStop(_ session: Session, _ stop: PaneStop, again: String) throws {
+  func finishPaneStop(_ session: Session, _ stop: PaneStop, again: String, stoppingOrphans: Bool = true) throws {
     // A process can write to the folder until it exits. `worktree remove` deletes ignored files.
     let site = self.site(for: session)
     if let pid = stop.claudePid, try !waitForExit([pid], seconds: config.stopWaitSeconds, at: site).isEmpty {
@@ -146,7 +182,7 @@ extension Service {
     // `checkRemoval` refuses a folder that another session runs in only while the folder exists.
     let countsUsers = try !site.folderGone(session.cwd) || folderIsTheSessionsAlone(session, at: site)
     let found = try settledProcesses(
-      session, stop, countingUsers: countsUsers, stoppingOrphans: true, at: site
+      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans, at: site
     ) { !$0.foreign.isEmpty }
     guard found.sorted.foreign.isEmpty else {
       throw APIError(
@@ -155,7 +191,8 @@ extension Service {
     }
     guard !found.sorted.own.isEmpty else { return }
     try stopLeftovers(found.sorted.own, of: session, at: site)
-    let after = try sessionProcesses(session, stop, countingUsers: countsUsers, stoppingOrphans: true, at: site)
+    let after = try sessionProcesses(
+      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans, at: site)
     guard !after.sorted.isEmpty else { return }
     throw APIError(after.sorted.failedStop(in: after.table, mention: session.mention, again: again))
   }

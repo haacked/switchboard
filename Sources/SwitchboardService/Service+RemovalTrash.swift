@@ -68,8 +68,8 @@ extension Service {
   /// Whether the worktree at `cwd` holds a submodule that `git worktree remove` refuses to delete, as git decides
   /// it: the worktree's admin folder holds a `modules` folder, or a gitlink in its index names a populated folder.
   /// git skips that refusal for a worktree whose folder is gone and deletes the submodules' repos, so such a
-  /// worktree goes in place. It runs on `removalQueue`.
-  private func holdsSubmodules(_ cwd: String) throws -> Bool {
+  /// worktree goes in place. It runs off the state queue.
+  func holdsSubmodules(_ cwd: String) throws -> Bool {
     let admin = try gitOutput(cwd, ["rev-parse", "--absolute-git-dir"], at: mac)
     if let modules = linkStatus("\(admin)/modules"), isFolder(modules) { return true }
     let index = try gitOutput(cwd, ["ls-files", "--stage", "-z"], at: mac)
@@ -156,19 +156,19 @@ extension Service {
     }
   }
 
-  /// Throws unless `trash` is a folder whose git admin folder names
-  /// `cwd/.git` as its worktree, so the check and the record removal act on
-  /// the same worktree.
-  private func requireTrashHoldsWorktree(_ session: Session, _ trash: String) throws {
-    guard let status = linkStatus(trash), isFolder(status) else { throw APIError("\(trash) is not a folder.") }
-    let admin = try gitOutput(trash, ["rev-parse", "--absolute-git-dir"], at: mac)
+  /// Throws unless `folder`, where the session's worktree moved, is a folder
+  /// whose git admin folder names `cwd/.git` as its worktree, so the check and
+  /// the record removal act on the same worktree.
+  func requireTrashHoldsWorktree(_ session: Session, _ folder: String) throws {
+    guard let status = linkStatus(folder), isFolder(status) else { throw APIError("\(folder) is not a folder.") }
+    let admin = try gitOutput(folder, ["rev-parse", "--absolute-git-dir"], at: mac)
     // `worktree.useRelativePaths` writes the path relative to the admin folder.
     guard let gitdir = mac.machine.text("\(admin)/gitdir")?.trimmingCharacters(in: .whitespacesAndNewlines),
       try mac.samePath(
         URL(fileURLWithPath: gitdir, relativeTo: URL(fileURLWithPath: admin, isDirectory: true)).path,
         "\(session.cwd)/.git")
     else {
-      throw APIError("\(trash) is not the worktree that git lists at \(session.cwd).")
+      throw APIError("\(folder) is not the worktree that git lists at \(session.cwd).")
     }
   }
 
