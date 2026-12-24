@@ -94,6 +94,10 @@ final class MCPStdioTransport: MCPTransport {
       if n > 0 {
         rest = rest.dropFirst(n)
       } else if errno != EAGAIN && errno != EINTR {
+        #if os(Linux)
+          // A program that the deadline ended is gone there before this thread wakes at the deadline.
+          if DispatchTime.now() >= end { throw MCPError.timedOut(timeout) }
+        #endif
         throw MCPError.exited
       }
     }

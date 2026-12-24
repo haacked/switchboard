@@ -98,8 +98,15 @@ private final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
   /// Sends the request and waits for the answer until the request's timeout.
   static func send(_ request: URLRequest, maxBytes: Int) throws -> Answer {
     let exchange = BoundedRequest(origin: origin(request.url), maxBytes: maxBytes)
-    let task = URLSession.shared.dataTask(with: request)
-    task.delegate = exchange
+    #if os(Linux)
+      // Foundation on Linux calls only the session's delegate, never the task's own.
+      let session = URLSession(configuration: .default, delegate: exchange, delegateQueue: nil)
+      defer { session.finishTasksAndInvalidate() }
+      let task = session.dataTask(with: request)
+    #else
+      let task = URLSession.shared.dataTask(with: request)
+      task.delegate = exchange
+    #endif
     task.resume()
     if exchange.done.wait(timeout: .now() + request.timeoutInterval) == .timedOut {
       task.cancel()

@@ -69,7 +69,10 @@ jobs:
           sudo make install
           tmux -V
       # Part 5 would hold the unit tests, which stay on macOS.
+      # The step has its own limit, so the log of a test that hangs still
+      # uploads.
       - name: Test
+        timeout-minutes: 35
         shell: bash
         run: bin/test --shards 4 --part ${{ matrix.part }}/5 2>&1 | tee "$RUNNER_TEMP/test.log"
       # GitHub's API cuts a job's log at about 1 MiB.

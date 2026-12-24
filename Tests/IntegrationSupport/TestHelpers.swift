@@ -28,6 +28,16 @@ func signAdHoc(_ path: String) throws {
   #endif
 }
 
+/// A shell command that sends its stdin to the Unix socket and prints what comes back until the other end closes. Linux's
+/// nc closes its own end after stdin ends only with -N.
+func ncCommand(to socket: String) -> String {
+  #if os(Linux)
+    "/usr/bin/nc -N -U \(shellQuote(socket))"
+  #else
+    "/usr/bin/nc -U \(shellQuote(socket))"
+  #endif
+}
+
 /// The arguments that make /usr/bin/script run `command` on a terminal that it opens, without a transcript.
 func scriptArguments(_ command: [String]) -> [String] {
   #if os(Linux)
@@ -38,6 +48,9 @@ func scriptArguments(_ command: [String]) -> [String] {
 }
 
 extension Trait where Self == ConditionTrait {
+  /// sbd stops a detached process only when it can read who uses the process's terminals and sockets.
+  static var stopsOrphans: Self { needsMacOS("proc_pidfdinfo, which names the other end of a process's sockets") }
+
   /// Skips a test on Linux. The text names what it needs from macOS.
   static func needsMacOS(_ what: Comment) -> Self {
     #if os(Linux)
