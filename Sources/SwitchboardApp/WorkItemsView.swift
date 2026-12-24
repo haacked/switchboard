@@ -14,6 +14,11 @@ struct WorkItemsView: View {
     if let source = model.itemSource(sourceID) {
       WorkItemsPane(source: source, content: model.itemsContent(of: source))
         .onAppear { model.refreshItems(sourceID, olderThan: 60) }
+        .onChange(of: model.signInProgress(of: source)) { old, new in
+          if let text = SignInProgress.announcement(from: old, to: new, source: source.title) {
+            AccessibilityNotification.Announcement(text).post()
+          }
+        }
     }
   }
 }
@@ -24,7 +29,7 @@ private struct WorkItemsPane: View {
   let content: WorkItemsContent
 
   var body: some View {
-    if let notice = WorkItemsNotice(content, source: source.title, id: source.id) {
+    if let notice = model.itemsNotice(content, of: source) {
       VStack(alignment: .leading, spacing: 0) {
         if notice.offersViews, source.views.count > 1 {
           WorkItemViewPicker(source: source)
@@ -37,8 +42,14 @@ private struct WorkItemsPane: View {
         } description: {
           Text(verbatim: notice.text).lineLimit(8).textSelection(.enabled)
         } actions: {
-          Button("Try Again") { model.refreshItems(source.id, olderThan: 0) }
-            .disabled(model.isRefreshingItems(source.id))
+          HStack(spacing: Spacing.small) {
+            ForEach(notice.buttons, id: \.self) { button in
+              Button(button.title) { press(button) }
+                .disabled(button == .tryAgain && model.isRefreshingItems(source.id))
+            }
+          }
+          // The actions' own layout cuts "Open Again" to "Open A…".
+          .fixedSize()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clickAnchor("items-notice")
@@ -74,23 +85,48 @@ private struct WorkItemsPane: View {
       }
     }
   }
+
+  private func press(_ button: WorkItemsNotice.Action) {
+    switch button {
+    case .tryAgain: model.refreshItems(source.id, olderThan: 0)
+    case .signIn, .openAgain, .signInAgain: model.signIn(to: source.id)
+    case .cancel: model.cancelSignIn(of: source.id)
+    }
+  }
 }
 
 /// What the tab says in place of a list that it can't show.
 struct WorkItemsNotice: Equatable {
+  enum Action: Hashable {
+    case tryAgain, signIn, openAgain, cancel, signInAgain
+
+    var title: String {
+      switch self {
+      case .tryAgain: "Try Again"
+      case .signIn: "Sign In"
+      case .openAgain: "Open Again"
+      case .cancel: "Cancel"
+      case .signInAgain: "Sign In Again"
+      }
+    }
+  }
+
   var title: String
   var symbol: String
   var text: String
   /// Whether the notice is about one view of the source, so the tab still offers the other views.
   var offersViews = false
+  var buttons: [Action] = [.tryAgain]
 
-  /// `id` is the source's id, which the `sb ext` commands take.
-  init?(_ content: WorkItemsContent, source: String, id: String) {
+  /// `id` is the source's id, which the `sb ext` commands take. `signIn` is nil for a source without a sign-in in the
+  /// browser.
+  init?(_ content: WorkItemsContent, source: String, id: String, signIn: SignInProgress? = nil) {
     switch content {
     case .needsSignIn:
       title = "\(source) needs a sign-in"
       symbol = "person.crop.circle.badge.questionmark"
-      text = "Switchboard can't read its items until you sign in."
+      text = signIn?.error ?? "Switchboard can't read its items until you sign in."
+      if signIn != nil { buttons = [.signIn] }
     case .needsSettings:
       title = "\(source) needs settings"
       symbol = "gearshape"
@@ -104,10 +140,40 @@ struct WorkItemsNotice: Equatable {
     case .failed(let why):
       title = "Couldn't read \(source)"
       symbol = "exclamationmark.triangle"
-      text = why
+      text = [signIn?.error, why].compactMap { $0 }.joined(separator: "\n\n")
       offersViews = true
+      if signIn != nil { buttons = [.tryAgain, .signInAgain] }
     case .loading, .empty, .noMatch, .sections: return nil
     }
+    // sbd refuses a sign-in to a source that needs an approval first, so its notice stays as it is.
+    guard let signIn, signIn.waiting, buttons != [.tryAgain] else { return }
+    title = SignInProgress.waitingText
+    symbol = "safari"
+    text = signIn.error ?? "Sign in to \(source) on the page that opens there."
+    buttons = [.openAgain, .cancel]
+  }
+}
+
+extension SignInProgress {
+  static let waitingText = "Waiting for your browser…"
+
+  /// What VoiceOver says when a source's sign-in goes from `old` to `new`, or nil for a change that needs no word, such
+  /// as a cancel.
+  static func announcement(from old: Self?, to new: Self?, source: String) -> String? {
+    guard let new else { return nil }
+    let waited = old?.waiting == true
+    if let error = new.error, error != old?.error { return error }
+    if new.waiting { return waited ? nil : waitingText }
+    return new.signedIn && (waited || old?.signedIn == false) ? "You're signed in to \(source)" : nil
+  }
+}
+
+extension SourceDescriptor {
+  /// What Start says about the source's MCP server, or nil when a session doesn't get it.
+  var sessionServerCaption: String? {
+    guard sessionMcp == true else { return nil }
+    let signsIn = signIn == nil ? "" : " and signs in to it itself"
+    return "The session gets \(title)'s MCP server\(signsIn). A session on a remote host doesn't get it."
   }
 }
 
@@ -326,7 +392,7 @@ struct WorkItemDetailPane: View {
         if let holder = model.itemHolder(item) {
           Text(verbatim: Self.holderLine(holder, now: nowMs())).font(.caption).textSelection(.enabled)
         }
-        WorkItemStart(item: item)
+        WorkItemStart(source: source, item: item)
         if !source.actions.isEmpty { WorkItemActions(source: source, item: item) }
       }
       .padding(Spacing.medium)
@@ -441,6 +507,7 @@ private struct WorkItemActions: View {
 /// someone holds the item in its tracker.
 private struct WorkItemStart: View {
   @EnvironmentObject var model: BoardModel
+  let source: SourceDescriptor
   let item: WorkItem
 
   var body: some View {
@@ -469,6 +536,7 @@ private struct WorkItemStart: View {
             : "Starts in manual mode, because the item's text comes from outside."
         )
         .secondaryCaption()
+        if let caption = source.sessionServerCaption { Text(verbatim: caption).secondaryCaption() }
       }
       if let error = state.startError {
         StartRefusal(error: error, repo: item.repo) {

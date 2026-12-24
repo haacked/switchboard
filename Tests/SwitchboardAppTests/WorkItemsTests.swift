@@ -18,11 +18,12 @@ private func list(_ items: [WorkItem], error: String? = nil, polledAt: Int64? = 
 private func source(
   _ id: String = "fixture", title: String = "Fixture", symbol: String = "shippingbox",
   views: [String] = ["open", "mine"],
-  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil
+  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil, signIn: SignInProgress? = nil,
+  sessionMcp: Bool? = nil
 ) -> SourceDescriptor {
   SourceDescriptor(
     id: id, title: title, symbol: symbol, kind: .extension, views: views.map { .init(id: $0, title: $0.capitalized) },
-    state: state, ownPrompt: ownPrompt)
+    state: state, ownPrompt: ownPrompt, signIn: signIn, sessionMcp: sessionMcp)
 }
 
 private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
@@ -87,6 +88,391 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
       as [(WorkItemsContent, String)])
   func aNoticeNamesTheCommandThatHelps(_ content: WorkItemsContent, _ command: String) throws {
     #expect(try #require(WorkItemsNotice(content, source: "Tickets", id: "acme.tickets")).text.contains(command))
+  }
+}
+
+@Suite struct WorkItemsSignInNoticeTests {
+  private static let idle = SignInProgress(signedIn: false, waiting: false)
+  private static let signedIn = SignInProgress(signedIn: true, waiting: false)
+  private static let refused = SignInProgress(signedIn: false, waiting: false, error: "the user refused")
+  private static let waiting = SignInProgress(signedIn: false, waiting: true)
+  private static let waitingAgain = SignInProgress(signedIn: true, waiting: true)
+  private static let browser = "Waiting for your browser…"
+
+  private func notice(_ content: WorkItemsContent, _ signIn: SignInProgress?) -> WorkItemsNotice? {
+    WorkItemsNotice(content, source: "Tickets", id: "acme.tickets", signIn: signIn)
+  }
+
+  /// What the tab shows in place of the list, how far the sign-in is, the notice's buttons, and what its text says.
+  @Test(
+    arguments: [
+      (.needsApproval, idle, ["Try Again"], "sb ext approve acme.tickets"),
+      (.needsSignIn, idle, ["Sign In"], "sign in"),
+      (.needsSignIn, waiting, ["Open Again", "Cancel"], browser),
+      (.needsSignIn, refused, ["Sign In"], "the user refused"),
+      (.failed("the Keychain is locked"), idle, ["Try Again", "Sign In Again"], "the Keychain is locked"),
+      (.failed("no answer"), signedIn, ["Try Again", "Sign In Again"], "no answer"),
+      (.failed("no answer"), nil, ["Try Again"], "no answer"),
+      (.failed("no answer"), waitingAgain, ["Open Again", "Cancel"], browser),
+    ] as [(WorkItemsContent, SignInProgress?, [String], String)])
+  func aNoticeOffersWhatHelpsNow(
+    _ content: WorkItemsContent, _ signIn: SignInProgress?, _ buttons: [String], _ text: String
+  ) throws {
+    let notice = try #require(notice(content, signIn))
+
+    #expect(notice.buttons.map(\.title) == buttons)
+    #expect("\(notice.title)\n\(notice.text)".contains(text), "\(notice)")
+  }
+
+  /// sbd refuses a sign-in to an extension that isn't approved, whatever the last sign-in did.
+  @Test(arguments: [.needsApproval, .needsSettings] as [WorkItemsContent], [idle, refused, waiting, signedIn])
+  func aSourceThatNeedsSomethingElseFirstOffersNoSignIn(_ content: WorkItemsContent, _ signIn: SignInProgress) throws {
+    #expect(try #require(notice(content, signIn)).buttons.map(\.title) == ["Try Again"])
+  }
+
+  @Test(arguments: [.loading, .empty, .noMatch, .sections([])] as [WorkItemsContent])
+  func aSignedInSourceThatShowsItsListHasNoNotice(_ content: WorkItemsContent) {
+    #expect(notice(content, Self.signedIn) == nil)
+  }
+
+  /// A failed Sign In Again says why beside the read's own error.
+  @Test func aFailedReadsNoticeShowsBothErrors() throws {
+    let text = try #require(notice(.failed("the Keychain is locked"), Self.refused)).text
+
+    #expect(text.contains("the user refused") && text.contains("the Keychain is locked"))
+  }
+
+  /// An sbd or a source that says nothing about a sign-in in the browser gets no button for one.
+  @Test func aNeededSignInWithoutProgressOffersOnlyTryAgain() throws {
+    #expect(try #require(notice(.needsSignIn, nil)).buttons.map(\.title) == ["Try Again"])
+  }
+
+  @Test func theWaitingNoticeSaysThatTheBrowserDidNotOpen() throws {
+    let signIn = SignInProgress(signedIn: false, waiting: true, error: "no browser")
+
+    #expect(try #require(notice(.needsSignIn, signIn)).text == "no browser")
+  }
+
+  /// What VoiceOver says when the first progress turns into the second.
+  @Test(
+    arguments: [
+      (idle, waiting, browser),
+      (waiting, signedIn, "You're signed in to Tickets"),
+      (waitingAgain, signedIn, "You're signed in to Tickets"),
+      (idle, signedIn, "You're signed in to Tickets"),
+      (waiting, refused, "the user refused"),
+      (signedIn, refused, "the user refused"),
+      (waiting, SignInProgress(signedIn: false, waiting: true, error: "no browser"), "no browser"),
+      (waiting, idle, nil), (refused, idle, nil), (signedIn, idle, nil), (nil, signedIn, nil), (signedIn, nil, nil),
+    ] as [(SignInProgress?, SignInProgress?, String?)])
+  func voiceOverHearsHowTheSignInGoes(_ old: SignInProgress?, _ new: SignInProgress?, _ text: String?) {
+    #expect(SignInProgress.announcement(from: old, to: new, source: "Tickets") == text)
+  }
+
+  @Test(
+    arguments: [
+      (nil, nil, nil), (false, idle, nil),
+      (true, nil, "The session gets Tickets's MCP server. A session on a remote host doesn't get it."),
+      (
+        true, idle,
+        "The session gets Tickets's MCP server and signs in to it itself. A session on a remote host doesn't get it."
+      ),
+    ] as [(Bool?, SignInProgress?, String?)])
+  func startSaysThatTheSessionGetsTheServer(_ sessionMcp: Bool?, _ signIn: SignInProgress?, _ caption: String?) {
+    #expect(source(title: "Tickets", signIn: signIn, sessionMcp: sessionMcp).sessionServerCaption == caption)
+  }
+
+  @Test func aDescriptorOfAnOlderSbdHasNoSignIn() throws {
+    let text = """
+      {"id": "fixture", "title": "Fixture", "symbol": "tray", "kind": "extension", "actions": [],
+       "views": [{"id": "open", "title": "Open"}], "state": {"kind": "ready"}, "runsCode": false}
+      """
+
+    let source = try JSONCoding.decode(SourceDescriptor.self, from: text)
+
+    #expect(source.id == "fixture" && source.state == .ready)
+    #expect(source.signIn == nil && source.sessionMcp == nil)
+  }
+}
+
+@MainActor
+@Suite struct BoardModelSignInTests {
+  private static let idle = SignInProgress(signedIn: false, waiting: false)
+
+  /// A model on the tab of a source that needs a sign-in, whose `send` never opens a browser. sbd refuses a sign-in
+  /// with `refusal` while it holds text.
+  private func signInModel(
+    refusal: OSAllocatedUnfairLock<String?> = .init(initialState: nil)
+  ) throws -> (BoardModel, SentRequests) {
+    let model = offlineModel()
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.show(.source("fixture"))
+    let sent = SentRequests()
+    let start = try JSON(
+      encoding: SignInStart(
+        attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: true))
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      if let refusal = refusal.withLock({ $0 }) { throw Refusal(description: refusal) }
+      return start
+    }
+    return (model, sent)
+  }
+
+  private func signInRequests(_ sent: SentRequests) -> [String] { sent.ops.filter { $0.hasPrefix("extension-") } }
+
+  /// The 5 second poll shows how the sign-in goes, so the app doesn't wait for its end.
+  @Test func signInSendsOneRequestAndNoWait() async throws {
+    let (model, sent) = try signInModel()
+
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(signInRequests(sent) == ["extension-signin"])
+    #expect(sent.value.first { $0.op == "extension-signin" }?.args == ["id": "fixture"])
+    #expect(model.actionError == nil)
+  }
+
+  /// sbd answers a sign-in only after it asked two servers for their metadata, which can take 30 seconds.
+  @Test func aCancelReachesSbdWhileTheSignInRequestIsOnItsWay() async throws {
+    let (model, sent) = try signInModel()
+    let release = DispatchSemaphore(value: 0)
+    let answered = Counter()
+    defer { release.signal() }
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      release.wait()
+      answered.increment()
+      return .null
+    }
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+
+    model.cancelSignIn(of: "fixture")
+    await sent.wait(for: "extension-signin-cancel")
+
+    #expect(signInRequests(sent) == ["extension-signin", "extension-signin-cancel"])
+    #expect(sent.value.last { $0.op == "extension-signin-cancel" }?.args == ["id": "fixture"])
+    #expect(answered.value == 0)
+  }
+
+  /// sbd fails the request of a sign-in that a cancel or a newer sign-in ended. That is no news to the user.
+  @Test(arguments: [true, false]) func theLateFailureOfAnEndedSignInShowsNothing(_ cancels: Bool) async throws {
+    let (model, sent) = try signInModel()
+    let release = DispatchSemaphore(value: 0)
+    let held = Counter()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      held.increment()
+      guard held.value == 1 else { return .null }
+      release.wait()
+      throw Refusal(description: "a newer sign-in replaced this one")
+    }
+    func notice() -> WorkItemsNotice? { model.itemSource("fixture").flatMap(model.itemsNotice(of:)) }
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+    #expect(notice()?.buttons.map(\.title) == ["Open Again", "Cancel"])
+
+    if cancels {
+      model.cancelSignIn(of: "fixture")
+      await sent.wait(for: "extension-signin-cancel")
+    } else {
+      model.signIn(to: "fixture")
+      await settle { model.work.signIns["fixture"]?.isSending == false }
+    }
+    let shown = notice()
+    #expect(shown?.buttons.map(\.title) == (cancels ? ["Sign In"] : ["Open Again", "Cancel"]))
+    release.signal()
+    try await Task.sleep(for: .milliseconds(200))
+
+    #expect(notice() == shown)
+  }
+
+  /// The sign-in still waits, so the user can visit the page another way or open it again.
+  @Test func aBrowserThatDidNotOpenShowsWhileTheSignInWaits() async throws {
+    let (model, _) = try signInModel()
+    let start = try JSON(
+      encoding: SignInStart(
+        attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: false,
+        openError: "no browser"))
+    model.send = { op, _ in op == "extension-signin" ? start : .null }
+    func notice() -> WorkItemsNotice? { model.itemSource("fixture").flatMap(model.itemsNotice(of:)) }
+
+    model.signIn(to: "fixture")
+    await settle { notice()?.text.contains("no browser") == true }
+    #expect(notice()?.text.contains("no browser") == true)
+    #expect(notice()?.buttons.map(\.title) == ["Open Again", "Cancel"])
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: true))])
+    #expect(notice()?.text.contains("no browser") == false)
+  }
+
+  /// What the polls list after sbd refused a click, with one more poll that lists the source as it was at the click.
+  enum Fix: String, CaseIterable, Sendable {
+    case newManifest, approval, removal
+
+    func polls(_ error: String) -> [[SourceDescriptor]] {
+      func needsSignIn(_ error: String? = nil) -> [SourceDescriptor] {
+        [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: false, error: error))]
+      }
+      switch self {
+      case .newManifest: return [needsSignIn(error), needsSignIn()]
+      case .approval:
+        return [[source(state: .needsApproval, signIn: .init(signedIn: false, waiting: false))], needsSignIn()]
+      case .removal: return [[], needsSignIn()]
+      }
+    }
+  }
+
+  private func refusedModel(_ error: String) async throws -> (BoardModel, () -> String?) {
+    let (model, _) = try signInModel(refusal: .init(initialState: error))
+    let text = { model.itemSource("fixture").flatMap(model.itemsNotice(of:))?.text }
+    model.signIn(to: "fixture")
+    await settle { model.work.signIns["fixture"]?.problem != nil }
+    #expect(text() == error)
+    return (model, text)
+  }
+
+  @Test(arguments: Fix.allCases) func anErrorGoesOnceItsCauseIsFixed(_ fix: Fix) async throws {
+    let (model, text) = try await refusedModel("no client")
+
+    for poll in fix.polls("no client") { model.apply(itemSources: poll) }
+
+    #expect(text()?.contains("no client") == false)
+  }
+
+  /// sbd keeps no error of a request that it never got, so only the app can show it.
+  @Test func anErrorThatSbdDoesNotKnowStaysWhileNothingChanges() async throws {
+    let (model, text) = try await refusedModel("no answer from sbd")
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+
+    #expect(text() == "no answer from sbd")
+  }
+
+  /// The answer to an older request must not count for a source that left the list and came back.
+  @Test func aRemovedSourcesRequestDoesNotAnswerForTheNewSource() async throws {
+    let (model, sent) = try signInModel()
+    let release = DispatchSemaphore(value: 0)
+    let calls = Counter()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      calls.increment()
+      guard calls.value == 1 else { return .null }
+      release.wait()
+      throw Refusal(description: "the old one failed")
+    }
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+    model.apply(itemSources: [])
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.signIn(to: "fixture")
+    await settle { model.work.signIns["fixture"]?.isSending == false }
+
+    release.signal()
+    try await Task.sleep(for: .milliseconds(200))
+
+    #expect(model.work.signIns["fixture"]?.problem == nil)
+  }
+
+  /// A poll that read the sources before the sign-in began can arrive after its answer.
+  @Test func anOlderPollDoesNotHideThatTheBrowserDidNotOpen() async throws {
+    let (model, _) = try signInModel()
+    let start = try JSON(
+      encoding: SignInStart(
+        attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: false,
+        openError: "no browser"))
+    model.send = { op, _ in op == "extension-signin" ? start : .null }
+    model.signIn(to: "fixture")
+    await settle { model.work.signIns["fixture"]?.problem != nil }
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)], askedAt: 0)
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: true))])
+
+    let notice = try #require(model.itemSource("fixture").flatMap(model.itemsNotice(of:)))
+    #expect(notice.text.contains("no browser"))
+  }
+
+  /// The error of each request can quote text that a server chose.
+  @Test(arguments: ["refused", "unopened", "cancel"]) func anErrorShowsNoTerminalCode(_ kind: String) async throws {
+    let (model, _) = try signInModel()
+    let bad = "no\u{1B}[31m answer\u{7}\nhere"
+    let start = try JSON(
+      encoding: SignInStart(attempt: "a1", url: "u", timeoutSeconds: 300, opened: false, openError: bad))
+    model.send = { op, _ in
+      guard op.hasPrefix("extension-") else { return .null }
+      if kind == "unopened" { return start }
+      throw Refusal(description: bad)
+    }
+    if kind == "cancel" {
+      model.apply(itemSources: [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: true))])
+      model.cancelSignIn(of: "fixture")
+    } else {
+      model.signIn(to: "fixture")
+    }
+    await settle { model.work.signIns["fixture"]?.problem != nil }
+
+    let notice = try #require(model.itemSource("fixture").flatMap(model.itemsNotice(of:)))
+    #expect(notice.text.hasSuffix("no answer here"), "\(notice.text.debugDescription)")
+  }
+
+  @Test func aRefusedCancelShowsWhileTheSignInWaits() async throws {
+    let (model, _) = try signInModel()
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: true))])
+    model.send = { op, _ in
+      if op == "extension-signin-cancel" { throw Refusal(description: "no answer from sbd") }
+      return .null
+    }
+    func notice() -> WorkItemsNotice? { model.itemSource("fixture").flatMap(model.itemsNotice(of:)) }
+
+    model.cancelSignIn(of: "fixture")
+    await settle { notice()?.text == "no answer from sbd" }
+
+    #expect(notice()?.text == "no answer from sbd")
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aRefusedSignInShowsInTheNoticeUntilTheNextOne() async throws {
+    let refusal = OSAllocatedUnfairLock<String?>(initialState: "no answer from the server")
+    let (model, sent) = try signInModel(refusal: refusal)
+    let descriptor = try #require(model.itemSource("fixture"))
+    let shown = { model.itemsNotice(of: descriptor)?.text.contains("no answer from the server") == true }
+    #expect(!shown())
+
+    model.signIn(to: "fixture")
+    await settle { shown() }
+
+    #expect(shown())
+    #expect(model.itemsNotice(of: descriptor)?.buttons.map(\.title) == ["Sign In"])
+    #expect(model.actionError == nil)
+
+    refusal.withLock { $0 = nil }
+    model.signIn(to: "fixture")
+    await settle { sent.ops.count { $0 == "extension-signin" } == 2 && !shown() }
+
+    #expect(!shown())
+  }
+
+  @Test func theNoticeFollowsTheSourceThatEachPollLists() throws {
+    let (model, _) = try signInModel()
+    func buttons() -> [String]? {
+      model.itemSource("fixture").flatMap(model.itemsNotice(of:))?.buttons.map(\.title)
+    }
+    #expect(buttons() == ["Sign In"])
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: true))])
+    #expect(buttons() == ["Open Again", "Cancel"])
+
+    model.apply(itemSources: [source(signIn: SignInProgress(signedIn: true, waiting: false))])
+    model.apply(itemList: list([item("A")]), for: openPage)
+    #expect(buttons() == nil)
+    #expect(model.shownItems(of: "fixture").map(\.id) == ["A"])
   }
 }
 

@@ -450,6 +450,7 @@ import Testing
       #expect(!FileManager.default.fileExists(atPath: b.itemsFile))
     }
     #expect(other.requests.isEmpty)
+    #expect(b.accounts.isEmpty, "a late write")
   }
 
   /// A refresh that ends after the change must reach the source that the change made.

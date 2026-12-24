@@ -386,13 +386,15 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       return try http.send(request)
     } catch OperationHTTP.Failure.timedOut(let seconds) {
       problem = MCPError.timedOut(seconds).message(server: server)
+    } catch OperationHTTP.Failure.failed(URLError.timedOut) {
+      problem = MCPError.timedOut(http.deadline).message(server: server)
     } catch OperationHTTP.Failure.failed(let error as MCPError) {
       problem = error.message(server: server)
     } catch OperationHTTP.Failure.failed(let error) {
       problem = MCPError.transport(error.localizedDescription).message(server: server)
     }
-    // The error of a redirect names the origin that the server chose.
-    throw APIError(oneLine(OAuth.redacting(problem, secrets), max: 500))
+    // The error of a redirect names the origin that the server chose, whose host can hold any character.
+    throw APIError(OAuthCallback.clean(problem, secrets))
   }
 
   /// Posts the grant to the token endpoint. It throws `Refused` for an answer that ends a sign-in.

@@ -1,11 +1,11 @@
 import Foundation
 import SwitchboardCore
 
-/// A stub of /usr/bin/security for config.json's `argocd.security` and `extensions.security`, so no test reads or writes the login Keychain. Each
-/// run appends its arguments to a log. With `-i` it reads one line from stdin, takes
-/// `add-generic-password -U -s S -a A -w V`, and keeps V in a file named for S and A.
-/// `find-generic-password -s S -a A -w` prints V, or exits 44 when there is none, as `security` does.
-/// `delete-generic-password -s S` deletes one item of S, or exits 44 when there is none.
+/// A stub of /usr/bin/security for config.json's `argocd.security` and `extensions.security`, so no test reads or
+/// writes the login Keychain. Each run appends its arguments to a log. With `-i` it reads one line from stdin, takes
+/// `add-generic-password -U -s S -a A -w V`, and keeps V in a file named for S and A. `find-generic-password -s S -a A
+/// -w` prints V, or exits 44 when there is none, as `security` does. `delete-generic-password -s S` deletes one item of
+/// S, or exits 44 when there is none.
 ///
 /// A line that `security -i` would split fails as the real one does: the stub prints the overflow to stderr as an
 /// unknown command and exits 1. So a test that searches every output for a token finds a guard that lets a long line

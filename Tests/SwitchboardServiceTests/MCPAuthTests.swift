@@ -1104,6 +1104,17 @@ extension MCPAuthTests {
       #expect(try failureText { try auth.header() }?.contains("sb ext signin acme.tickets") == true)
     }
 
+    @Test func aServerThatAnswersTooLateIsNamedWithTheTimeLimit() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      try b.seed()
+      b.server.answer(.refresh) { _ in throw URLError(.timedOut) }
+      let auth = try b.loadedAuth()
+      b.clock.advance(seconds: 7200)
+
+      #expect(try failureText { try auth.header() }?.contains("the sign-in server did not answer within 30 s") == true)
+    }
+
     @Test(arguments: InconclusiveRefresh.allCases)
     func anInconclusiveAnswerKeepsTheSignIn(_ answer: InconclusiveRefresh) throws {
       let b = try SignInBench()
@@ -1661,6 +1672,29 @@ extension MCPAuthTests {
       let text = try #require(try failureText { try b.beginDirectly(auth) })
 
       #expect(text.contains("redirected") && text.count < 1_000, "\(text.prefix(200))")
+    }
+
+    /// `URL.host` decodes the percent-encoded host of a redirect, so the host can hold any character.
+    @Test func anErrorOfARedirectHoldsNoTerminalCodeAndNoSplitSecret() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      let seeded = try b.seed()
+      let refresh = try #require(seeded.refreshToken)
+      let code = "\u{1B}[31m"
+      let auth = try b.loadedAuth()
+      b.server.answer(.refresh) { _ in
+        throw MCPError.redirected(
+          to: "https://\(code)red\u{7}.example.com/\(refresh.prefix(4))\(code)\(refresh.dropFirst(4))")
+      }
+      b.server.answer(.initialize) { _ in throw MCPError.redirected(to: "https://\(code)red\u{7}.example.com:443") }
+
+      let texts = [try failureText { try auth.header() }, try failureText { try b.beginDirectly(auth) }]
+        .compactMap { $0 }
+
+      #expect(texts.count == 2 && texts.allSatisfy { $0.contains("https://red.example.com") }, "\(texts)")
+      let shown = texts + b.shownTexts(auth)
+      #expect(!shown.contains { $0.unicodeScalars.contains { $0.properties.generalCategory == .control } }, "\(shown)")
+      try expectNone(of: [refresh], in: shown)
     }
 
     @Test func aBasicHeaderThatComesBackShowsNoSecret() throws {

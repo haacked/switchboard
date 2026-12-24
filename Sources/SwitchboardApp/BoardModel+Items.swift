@@ -55,6 +55,29 @@ struct WorkItemsState {
     var askedAt: Int64
   }
 
+  /// The app's own requests about a source's browser sign-in.
+  struct SignInRequest {
+    struct Problem {
+      let text: String
+      /// Whether the sign-in went on: only the browser didn't open, or sbd refused the cancel.
+      let isWaiting: Bool
+      /// In ms.
+      let answeredAt = nowMs()
+
+      /// The text can quote what a server chose, so it is cleaned as the errors in sbd's list are.
+      init(_ text: String, isWaiting: Bool) {
+        self.text = WorkItems.cleanedError(text)
+        self.isWaiting = isWaiting
+      }
+    }
+
+    /// Differs for each request, so the model drops the answer to a sign-in that a newer one or a cancel ended.
+    var number: Int
+    /// Whether the last sign-in is on its way to sbd, which answers once it opened the browser.
+    var isSending: Bool
+    var problem: Problem?
+  }
+
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
   var sources: [SourceDescriptor] = []
   var lists: [Page: WorkItemList] = [:]
@@ -66,6 +89,10 @@ struct WorkItemsState {
   var refreshes: [String: Int] = [:]
   /// Why the last refresh of each source failed, by source.
   var refusals: [String: Refusal] = [:]
+  /// By source.
+  var signIns: [String: SignInRequest] = [:]
+  /// How many sign-ins and cancels the app sent for all sources.
+  var signInRequests = 0
   /// The view that the user picked for each source.
   var viewPicks: [String: String] = [:]
   var queries: [String: String] = [:]
@@ -176,8 +203,8 @@ extension BoardModel {
 
   /// Publishes sbd's sources when they differ from the shown ones. When the shown source is gone, the main view moves
   /// to the Inbox. A source that sbd never read lists only its default views, so it keeps the views that the app last
-  /// listed for it, and the tab keeps showing their items.
-  func apply(itemSources sources: [SourceDescriptor]) {
+  /// listed for it, and the tab keeps showing their items. `askedAt` is when the poll asked sbd, in ms.
+  func apply(itemSources sources: [SourceDescriptor], askedAt: Int64 = nowMs()) {
     let drawable = sources.map { source in
       var source = source
       if case .failed = source.state, let last = itemSource(source.id) { source.views = last.views }
@@ -186,8 +213,82 @@ extension BoardModel {
       if !hasSymbol { source.symbol = MainView.source(source.id).symbol }
       return source
     }
+    forgetOldSignIns(drawable, askedAt: askedAt)
     if work.sources != drawable { work.sources = drawable }
     leaveHiddenMainView()
+  }
+
+  // MARK: The sign-in
+
+  /// How far the source's sign-in is: what sbd last said, with the app's own request over it. nil for a source without
+  /// a sign-in in the browser.
+  func signInProgress(of source: SourceDescriptor) -> SignInProgress? {
+    guard var progress = source.signIn, let request = work.signIns[source.id] else { return source.signIn }
+    if request.isSending { progress = .init(signedIn: progress.signedIn, waiting: true) }
+    if let problem = request.problem, problem.isWaiting == progress.waiting { progress.error = problem.text }
+    return progress
+  }
+
+  /// Opens the source's sign-in page. sbd ends an earlier sign-in that still waits. The polls show how this one ends.
+  func signIn(to source: String) {
+    let number = nextSignInRequest(of: source, isSending: true)
+    perform(
+      "extension-signin", ["id": .string(source)], on: itemWork,
+      then: { reply in
+        guard self.work.signIns[source]?.number == number else { return }
+        self.work.signIns[source]?.isSending = false
+        if let i = self.work.sources.firstIndex(where: { $0.id == source }), self.work.sources[i].signIn != nil {
+          self.work.sources[i].signIn?.waiting = true
+          self.work.sources[i].signIn?.error = nil
+        }
+        let start = try? JSONCoding.convert(reply, to: SignInStart.self)
+        if let error = start?.openError {
+          self.work.signIns[source]?.problem = .init("The browser didn't open: \(error)", isWaiting: true)
+        }
+      },
+      failed: { error in
+        guard self.work.signIns[source]?.number == number else { return }
+        self.work.signIns[source]?.isSending = false
+        self.work.signIns[source]?.problem = .init("\(error)", isWaiting: false)
+      })
+  }
+
+  /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
+  func cancelSignIn(of source: String) {
+    let number = nextSignInRequest(of: source, isSending: false)
+    perform(
+      "extension-signin-cancel", ["id": .string(source)], on: itemWork,
+      failed: { error in
+        guard self.work.signIns[source]?.number == number else { return }
+        self.work.signIns[source]?.problem = .init("\(error)", isWaiting: true)
+      })
+  }
+
+  private func nextSignInRequest(of source: String, isSending: Bool) -> Int {
+    work.signInRequests += 1
+    work.signIns[source] = .init(number: work.signInRequests, isSending: isSending)
+    return work.signInRequests
+  }
+
+  /// Forgets the request of each source that left the list, and each problem that sbd's newer answer replaces. sbd keeps
+  /// the error of a sign-in that it began, so the app keeps only the ones that sbd doesn't list, until the source changes.
+  /// A poll that began at `askedAt`, before the answer that gave the problem, says nothing about it.
+  private func forgetOldSignIns(_ sources: [SourceDescriptor], askedAt: Int64) {
+    for (id, request) in work.signIns {
+      guard let source = sources.first(where: { $0.id == id }) else {
+        work.signIns[id] = nil
+        continue
+      }
+      guard let problem = request.problem, askedAt >= problem.answeredAt else { continue }
+      let isOver =
+        if problem.isWaiting {
+          source.signIn?.waiting != true
+        } else {
+          source.signIn?.error != nil || source.state == .ready || source.signIn != itemSource(id)?.signIn
+            || source.state != itemSource(id)?.state
+        }
+      if isOver { work.signIns[id]?.problem = nil }
+    }
   }
 
   // MARK: The list
@@ -206,6 +307,14 @@ extension BoardModel {
     .of(
       source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id),
       query: work.queries[source.id] ?? "")
+  }
+
+  func itemsNotice(of source: SourceDescriptor) -> WorkItemsNotice? {
+    itemsNotice(itemsContent(of: source), of: source)
+  }
+
+  func itemsNotice(_ content: WorkItemsContent, of source: SourceDescriptor) -> WorkItemsNotice? {
+    WorkItemsNotice(content, source: source.title, id: source.id, signIn: signInProgress(of: source))
   }
 
   /// Why the items on screen can be out of date: the last read failed after an earlier one worked.

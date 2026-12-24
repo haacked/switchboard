@@ -76,6 +76,10 @@ sb deny <session> Use the Makefile instead.
 sb answer <session> cherry "red, blue"
 sb mcp                       # the shared MCP servers
 sb mcp-server [--project <project>]  # the MCP server for Claude, on stdin and stdout
+sb ext                       # the installed extensions, each with its state, its sign-in, and its settings
+sb ext add <file> [--yes]    # installs an extension from its manifest, or replaces it, and asks for your approval; see "Work items from an extension" in develop.md
+sb ext signin <id>           # signs sbd in to the extension's MCP server in the browser, prints the page's URL, and waits until the sign-in ends
+sb ext signout <id>          # deletes sbd's tokens for the extension and its cached items; the server can still list the sign-in
 sb host                      # the remote hosts in config.json, each host's ssh link, a hogli host's devbox as coder list shows it, and the count of a perSession host's boxes
 sb host connect <host>       # opens the host's ssh link, keeps it open, and sets up ~/.sb there (needs tmux, git, python3); an open link keeps a devbox running, and a hogli host's stopped devbox starts first. sbd closes a hogli host's link once nothing has used it for the host's linkIdleSeconds, after a connect too
 sb host disconnect <host>    # closes the host's ssh link

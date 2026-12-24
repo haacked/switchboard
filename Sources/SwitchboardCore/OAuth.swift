@@ -171,7 +171,7 @@ public enum OAuthCallback: Equatable, Sendable {
   }
 
   /// The text on one line without terminal codes and without any of the secrets, cut to `OAuth.Limit`.
-  static func clean(_ text: String, _ secrets: [String] = []) -> String {
+  public static func clean(_ text: String, _ secrets: [String] = []) -> String {
     // The second pass finds a secret that a terminal code split. A cut before it could leave a part of a secret.
     let line = oneLine(
       OAuth.redacting(stripTerminalCodes(OAuth.redacting(text, secrets)), secrets), max: OAuth.Limit.shownCharacters)

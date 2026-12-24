@@ -994,6 +994,7 @@ final class BoardModel: ObservableObject {
       let proposals = readFollowups ? try? client.call("plan-proposals", as: [PlanProposal].self) : nil
       let issues = readFollowups ? try? client.call("issues", as: IssueList.self) : nil
       let selfDriving = readFollowups ? try? client.call("selfdriving", as: SelfDrivingList.self) : nil
+      let sourcesAskedAt = nowMs()
       let itemSources = readFollowups ? try? client.call("items-sources", as: [SourceDescriptor].self) : nil
       let itemRead = page.map { page in
         Result {
@@ -1012,7 +1013,7 @@ final class BoardModel: ObservableObject {
         if let proposals, self.planProposals != proposals { self.planProposals = proposals }
         if let issues, self.issueList != issues { self.issueList = issues }
         if let selfDriving { self.apply(selfDrivingList: selfDriving) }
-        if let itemSources { self.apply(itemSources: itemSources) }
+        if let itemSources { self.apply(itemSources: itemSources, askedAt: sourcesAskedAt) }
         if let page, let itemRead { self.apply(itemRead: itemRead, for: page) }
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }

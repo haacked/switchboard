@@ -117,6 +117,8 @@ private func signIn(_ id: String, _ a: Args) -> JSON {
   // With --json, stdout holds only the answer, so the URL goes to stderr.
   let say: (String) -> Void = a.json ? warn : { print($0) }
   say("Opening your browser to sign in. If it doesn't open, visit:\n  \(start.url)")
+  // A pipe gets the URL now, and not once the sign-in ends.
+  fflush(stdout)
   if let error = start.openError { warn("The browser didn't open: \(error)") }
   return call(
     "extension-signin-wait", ["id": .string(id), "attempt": .string(start.attempt)],
