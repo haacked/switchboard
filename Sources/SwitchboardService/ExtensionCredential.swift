@@ -13,8 +13,8 @@ protocol ExtensionCredential: Sendable {
   var signIn: SignInProgress? { get }
   /// Reads the credential from the Keychain unless an earlier read found it.
   func load()
-  /// The header that signs in a request, and the secret in its value, or nil without a credential.
-  func header() throws -> (name: String, value: String, secret: String)?
+  /// The header that signs in a request, and the secret in its value. It throws without a credential.
+  func header() throws -> (name: String, value: String, secret: String)
   /// Takes note that the server refused the secret. It answers whether the caller may try again with a new `header`.
   /// `afterRetry` says that the refused request was such a second try.
   func rejected(_ secret: String, afterRetry: Bool) throws -> Bool
@@ -63,8 +63,9 @@ final class APIKeyCredential: ExtensionCredential {
     key.withLock { $0 = read }
   }
 
-  func header() -> (name: String, value: String, secret: String)? {
-    found.map { (apiKey.header, apiKey.prefix + $0, $0) }
+  func header() throws -> (name: String, value: String, secret: String) {
+    guard let key = found else { throw APIError("sbd has no value for the setting \(apiKey.setting)") }
+    return (apiKey.header, apiKey.prefix + key, key)
   }
 
   func rejected(_ secret: String, afterRetry: Bool) -> Bool { false }

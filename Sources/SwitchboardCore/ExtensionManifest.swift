@@ -17,7 +17,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     }
 
     /// A sign-in in the browser. Both values are nil when the manifest names no client.
-    public struct SignIn: Equatable, Sendable {
+    public struct SignIn: Codable, Equatable, Sendable {
       public let clientId: String?
       /// The port of the redirect URI, for a server that matches it exactly.
       public let callbackPort: Int?
@@ -309,9 +309,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     return Server.SignIn(clientId: clientId, callbackPort: port)
   }
 
-  private static func server(
-    _ r: inout ManifestReader, allowLoopback: Bool
-  ) throws -> Server {
+  private static func server(_ r: inout ManifestReader, allowLoopback: Bool) throws -> Server {
     let transport = try r.text("transport")
     guard transport == "http" else {
       throw APIError("server.transport \(transport) isn't \(transport == "stdio" ? "supported yet" : "http")")
@@ -547,7 +545,7 @@ extension ExtensionManifest {
         .init(use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args)
       },
       prompt: prompt,
-      signIn: server.oauth.map { .init(clientId: $0.clientId, callbackPort: $0.callbackPort) },
+      signIn: server.oauth,
       sessionServer: sessionMcp ? true : nil)
   }
 }
@@ -578,12 +576,6 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     public var args: JSON
   }
 
-  /// The browser sign-in, as the manifest writes it.
-  public struct SignIn: Codable, Equatable, Sendable {
-    public var clientId: String?
-    public var callbackPort: Int?
-  }
-
   public var server: String
   /// The header that holds the API key, or nil for a server without one.
   public var keyHeader: String?
@@ -592,7 +584,7 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   /// The first message of a session that starts from the extension.
   public var prompt: String?
   /// nil for a server without a sign-in in the browser. An empty value still tells the auth `oauth` from `none`.
-  public var signIn: SignIn?
+  public var signIn: ExtensionManifest.Server.SignIn?
   /// true when a session gets the server, else nil. A false would change the hash of every stored approval.
   public var sessionServer: Bool?
 

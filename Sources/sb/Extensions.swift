@@ -114,12 +114,7 @@ private func approved(_ result: JSON, _ a: Args) -> JSON {
 /// Signs in to the extension in the browser, and returns the extension as it is then. It ends `sb` when that fails.
 private func signIn(_ id: String, _ a: Args) -> JSON {
   let start = decode(call("extension-signin", ["id": .string(id)], timeout: 120), as: SignInStart.self)
-  // With --json, stdout holds only the answer, so the URL goes to stderr.
-  let say: (String) -> Void = a.json ? warn : { print($0) }
-  say("Opening your browser to sign in. If it doesn't open, visit:\n  \(start.url)")
-  // A pipe gets the URL now, and not once the sign-in ends.
-  fflush(stdout)
-  if let error = start.openError { warn("The browser didn't open: \(error)") }
+  sayPage(start.url, to: "sign in", openError: start.openError, a)
   return call(
     "extension-signin-wait", ["id": .string(id), "attempt": .string(start.attempt)],
     // The exchange of the code and the Keychain come after the browser's time limit.

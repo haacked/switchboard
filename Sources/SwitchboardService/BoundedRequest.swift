@@ -2,17 +2,18 @@ import Foundation
 import SwitchboardCore
 import os
 
-/// One HTTP request whose answer has a size limit and whose redirects never leave the request's origin. A data task with
-/// a completion handler buffers the whole answer first, so this one counts the bytes as they arrive.
+/// One HTTP request whose answer has a size limit and whose redirects never leave the request's origin. A data task
+/// with a completion handler buffers the whole answer first, so this one counts the bytes as they arrive.
 final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
   typealias Answer = (Int, [String: String], Data)
 
-  enum Redirects {
-    /// Follows a redirect on the request's origin.
-    case sameOrigin
+  /// Which redirects a request follows, and what it shares with other requests.
+  enum Policy {
+    /// Follows a redirect on the request's origin, and uses the cookies and the cache that every such request shares.
+    case shared
     /// Follows no redirect. The request also shares no cookie, cached answer, or stored credential with any other
     /// one, because the next sign-in can be another person's.
-    case refused
+    case isolated
   }
 
   private static let unshared = URLSession(configuration: unsharedConfiguration())
@@ -30,31 +31,32 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
 
   private let origin: String
   private let maxBytes: Int
-  private let redirects: Redirects
+  private let policy: Policy
   private let done = DispatchSemaphore(value: 0)
   private let state = OSAllocatedUnfairLock(initialState: (body: Data(), result: Result<Answer, Error>?.none))
 
-  private init(origin: String, maxBytes: Int, redirects: Redirects) {
+  private init(origin: String, maxBytes: Int, policy: Policy) {
     self.origin = origin
     self.maxBytes = maxBytes
-    self.redirects = redirects
+    self.policy = policy
   }
 
   /// Sends the request and waits for the answer until the request's timeout.
-  static func send(_ request: URLRequest, maxBytes: Int, redirects: Redirects) throws -> Answer {
-    let exchange = BoundedRequest(origin: origin(request.url), maxBytes: maxBytes, redirects: redirects)
+  static func send(_ request: URLRequest, maxBytes: Int, policy: Policy) throws -> Answer {
+    let exchange = BoundedRequest(origin: origin(request.url), maxBytes: maxBytes, policy: policy)
     #if os(Linux)
       // Foundation on Linux calls only the session's delegate, never the task's own.
       let session = URLSession(
-        configuration: redirects == .refused ? unsharedConfiguration() : .default, delegate: exchange,
+        configuration: policy == .isolated ? unsharedConfiguration() : .default, delegate: exchange,
         delegateQueue: nil)
       defer { session.finishTasksAndInvalidate() }
-      // It also cuts a timeout to whole seconds, so the last second would get none. The wait below keeps the exact one.
+      // Foundation on Linux also cuts a timeout to whole seconds, which would end a request up to a second early. The
+      // wait below keeps the exact timeout.
       var whole = request
       whole.timeoutInterval = request.timeoutInterval.rounded(.up)
       let task = session.dataTask(with: whole)
     #else
-      let session = redirects == .refused ? unshared : URLSession.shared
+      let session = policy == .isolated ? unshared : URLSession.shared
       let task = session.dataTask(with: request)
       task.delegate = exchange
     #endif
@@ -88,7 +90,7 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
   ) {
     let target = Self.origin(request.url)
-    guard target == origin, redirects == .sameOrigin else {
+    guard target == origin, policy == .shared else {
       finish(
         .failure(
           target == origin

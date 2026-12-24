@@ -18,19 +18,6 @@ private func record(_ b: SignInBench, _ tokens: Fake.Tokens) -> MCPOAuth.Record 
     accessToken: tokens.access, expiresAtMs: b.clock.nowMs + 3_600_000, renewAtMs: b.clock.nowMs + 3_540_000)
 }
 
-/// Whether a new socket can bind the port within the seconds.
-private func portFrees(_ port: Int, within seconds: Double) -> Bool {
-  let deadline = Date().addingTimeInterval(seconds)
-  repeat {
-    if let fd = try? LocalPort.listen(port) {
-      close(fd)
-      return true
-    }
-    usleep(20_000)
-  } while Date() < deadline
-  return false
-}
-
 // MARK: - A fresh sign-in
 
 extension MCPAuthTests {
@@ -118,9 +105,9 @@ extension MCPAuthTests {
       #expect(b.keychain.items == [SignInKeychain.item()])
       #expect(b.keychain.record() == record(b, tokens))
       let header = try bounded { try auth.header() }
-      #expect(header?.name == "Authorization")
-      #expect(header?.value == "Bearer \(tokens.access)")
-      #expect(header?.secret == tokens.access)
+      #expect(header.name == "Authorization")
+      #expect(header.value == "Bearer \(tokens.access)")
+      #expect(header.secret == tokens.access)
     }
 
     @Test func aSignInOutlivesSbd() throws {
@@ -289,7 +276,6 @@ extension MCPAuthTests {
       #expect(b.server.requests(.serverMetadata).count == 1)
     }
 
-    /// R4: a URL that breaks the rule gets no request.
     @Test func aPlainHTTPMetadataURLGetsNoRequest() throws {
       let b = try SignInBench()
       defer { b.remove() }
@@ -593,7 +579,6 @@ enum SignInPhase: String, CaseIterable, Sendable, CustomTestStringConvertible {
   case discovery, wait, exchange, save
 }
 
-/// What ends a sign-in before it is done.
 enum SignInEnder: String, CaseIterable, Sendable, CustomTestStringConvertible {
   case cancel, signOut, close, newer
 }
@@ -646,7 +631,8 @@ extension MCPAuthTests {
       } else {
         #expect(try failureText { try begin.get() } != nil)
       }
-      // A `finish` that the attempt still gets has ended here, and with it the write that this test forbids.
+      // If MCPAuth still calls `finish` for the ended attempt, this waits for that call. The checks below then see the
+      // write that this test forbids.
       let ended = b.finishes.reaches(newer == nil ? 1 : 2, within: 0.5)
       #expect(ended || phase != .save)
       #expect(
@@ -700,8 +686,10 @@ extension MCPAuthTests {
       defer { b.remove() }
       let auth = try b.auth()
       let good = try b.begin(auth)
-      try b.approve(good)
+      let code = try b.approve(good)
       try #require(b.finishes.reaches(1, within: 10))
+      // Nobody waited yet, and the tokens are saved.
+      #expect(b.keychain.record()?.accessToken == b.server.tokens(of: code)?.access)
       #expect(try b.failure(auth, good) == nil)
       #expect(try b.failure(auth, good) == nil)
 
@@ -806,18 +794,6 @@ extension MCPAuthTests {
       #expect(b.server.requests.isEmpty)
     }
 
-    /// Nobody waits here, and the tokens are still saved.
-    @Test func aSignInNeedsNoWaiter() throws {
-      let b = try SignInBench()
-      defer { b.remove() }
-      let auth = try b.auth()
-
-      let code = try b.approve(try b.begin(auth))
-
-      try #require(b.finishes.reaches(1, within: 10))
-      #expect(b.keychain.record()?.accessToken == b.server.tokens(of: code)?.access)
-    }
-
     @Test func aCancelledSecondSignInKeepsTheFirst() throws {
       let b = try SignInBench()
       defer { b.remove() }
@@ -871,7 +847,7 @@ extension MCPAuthTests {
       try b.seed()
       let auth = try b.loadedAuth()
 
-      let tokens = try tenAtOnce(b) { try auth.header()?.secret }
+      let tokens = try tenAtOnce(b) { try auth.header().secret }
 
       #expect(tokens.allSatisfy { $0 == b.server.issued.last?.access })
       try expectOneRefresh(b, auth)
@@ -908,7 +884,7 @@ extension MCPAuthTests {
       let old = try #require(try b.seed(expiresIn: 3600).accessToken)
       let auth = try b.loadedAuth()
       #expect(try bounded { try auth.rejected(old, afterRetry: false) })
-      let new = try #require(try b.token(auth))
+      let new = try b.token(auth)
 
       #expect(try !bounded { try auth.rejected(new, afterRetry: true) })
 
@@ -958,7 +934,7 @@ extension MCPAuthTests {
       try b.seed()
       let auth = try b.loadedAuth()
 
-      let (token, stored) = try bounded { (try auth.header()?.secret, b.keychain.record()) }
+      let (token, stored) = try bounded { (try auth.header().secret, b.keychain.record()) }
 
       let issued = try #require(b.server.issued.last)
       #expect(token == issued.access)
@@ -995,7 +971,7 @@ extension MCPAuthTests {
       #expect(token == b.server.issued.last?.access)
     }
 
-    /// R2: metadata that names another endpoint can't send the refresh token there.
+    /// Metadata that names another endpoint can't send the refresh token there.
     @Test func aRefreshAsksOnlyTheStoredEndpoint() throws {
       let b = try SignInBench()
       defer { b.remove() }
@@ -1007,7 +983,7 @@ extension MCPAuthTests {
       #expect(b.server.requests.map(\.url) == [Fake.token])
     }
 
-    /// R1: tokens stay with the exact server and client that the user signed in for.
+    /// Tokens stay with the exact server and client that the user signed in for.
     @Test(
       arguments: [
         (Fake.mcp + "/v2", nil), ("https://tickets.example.com/other", nil), (Fake.mcp, "switchboard-desktop"),
@@ -1041,7 +1017,7 @@ enum InconclusiveRefresh: String, CaseIterable, Sendable, CustomTestStringConver
     case .redirected: throw MCPError.redirected(to: "https://other.example.com:443")
     case .redirectedOnItsOrigin: throw MCPError.transport("the server redirected it, and sbd follows no redirect here")
     case .status302: return (302, ["location": "https://other.example.com/token"], Data())
-    // An error of the table counts only with the table's statuses.
+    // MCPAuth takes `invalid_grant` as a refusal only with a 400, a 401, or a 403.
     case .status404: return Fake.json(404, refused)
     case .status429: return Fake.json(429, refused)
     case .status500: return Fake.json(500, refused)
@@ -1164,9 +1140,9 @@ extension MCPAuthTests {
       let auth = try b.loadedAuth()
       let first = try b.token(auth)
 
-      let tokens = try (0..<10).map { _ in Worker { try auth.header()?.secret } }.map { try $0.get() }
+      let tokens = try (0..<10).map { _ in Worker { try auth.header().secret } }.map { try $0.get() }
 
-      #expect(first != nil && tokens.allSatisfy { $0 == first })
+      #expect(tokens.allSatisfy { $0 == first })
       #expect(b.server.requests(.refresh).count == 1)
       b.clock.advance(seconds: 14)
       #expect(try b.token(auth) == first)
@@ -1248,7 +1224,7 @@ extension MCPAuthTests {
       let auth = try b.loadedAuth()
       let gate = b.server.hold(.refresh)
       defer { gate.open() }
-      let refresh = Worker { try auth.header()?.secret }
+      let refresh = Worker { try auth.header().secret }
       try gate.waitForEntry()
 
       let signOut = Worker<Void> { try auth.signOut() }
@@ -1271,7 +1247,7 @@ extension MCPAuthTests {
       let auth = try b.loadedAuth()
       let gate = b.server.hold(.refresh)
       defer { gate.open() }
-      let refresh = Worker { try auth.header()?.secret }
+      let refresh = Worker { try auth.header().secret }
       try gate.waitForEntry()
 
       let closing = Worker {
@@ -1570,7 +1546,7 @@ extension MCPAuthTests {
       let auth = try b.loadedAuth()
       let gate = b.server.hold(.refresh)
       defer { gate.open() }
-      let refresh = Worker { try auth.header()?.secret }
+      let refresh = Worker { try auth.header().secret }
       try gate.waitForEntry()
       let calls = b.keychain.calls.count
 

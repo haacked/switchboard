@@ -68,14 +68,15 @@ final class ExtensionLibrary: Sendable {
     switch entry.source {
     case .success(let found): source = found
     case .failure(let error):
-      return ExtensionInfo(id: id, name: id, enabled: entry.installed.enabled, state: .failed("\(error)"))
+      return ExtensionInfo(
+        id: id, name: id, enabled: entry.installed.enabled, state: .failed(WorkItems.cleanedError("\(error)")))
     }
     let manifest = source.manifest
-    let descriptor = source.descriptor
+    let descriptor = WorkItems.cleaned(source.descriptor)
     return ExtensionInfo(
       id: id, name: manifest.name, version: manifest.version, description: manifest.description,
       enabled: entry.installed.enabled, approved: source.isApproved, state: descriptor.state,
-      signIn: WorkItems.cleaned(descriptor).signIn, permissions: manifest.permissions,
+      signIn: descriptor.signIn, permissions: manifest.permissions,
       settings: manifest.settings.map {
         let value = $0.secret ? nil : entry.installed.settings[$0.key]
         return .init(
@@ -262,29 +263,32 @@ final class ExtensionLibrary: Sendable {
     }
   }
 
-  /// Throws unless the user can sign in to the extension now, and through `auth` when it isn't nil. The caller holds
-  /// `changing`.
-  @discardableResult
-  private func requireSignIn(_ id: String, _ auth: MCPAuth? = nil) throws -> Entry {
+  /// Throws unless the user can sign in to the extension now. The caller holds `changing`.
+  private func requireSignIn(_ id: String) throws -> (auth: MCPAuth, installed: InstalledExtension) {
     let entry = try entry(id)
     if let problem = Self.signInProblem(id, entry) { throw problem }
-    if let auth, entry.auth !== auth { throw APIError("\(id) changed, so sbd stopped this sign-in") }
-    return entry
+    return (try Self.signIn(id, entry), entry.installed)
   }
 
-  private func signIn(_ id: String) throws -> MCPAuth {
-    guard let auth = try entry(id).auth else { throw APIError("\(id) has no sign-in in the browser") }
+  /// Throws unless the user can still sign in to the extension through `auth`. The caller holds `changing`.
+  private func requireSignIn(_ id: String, through auth: MCPAuth) throws -> InstalledExtension {
+    let current = try requireSignIn(id)
+    guard current.auth === auth else { throw APIError("\(id) changed, so sbd stopped this sign-in") }
+    return current.installed
+  }
+
+  private func signIn(_ id: String) throws -> MCPAuth { try Self.signIn(id, try entry(id)) }
+
+  private static func signIn(_ id: String, _ entry: Entry) throws -> MCPAuth {
+    guard let auth = entry.auth else { throw APIError("\(id) has no sign-in in the browser") }
     return auth
   }
 
   /// Opens the sign-in page. The sign-in goes on after this returns.
   func beginSignIn(_ id: String) throws -> SignInStart {
-    let auth = try changing.withLock {
-      try requireSignIn(id)
-      return try signIn(id)
-    }
+    let auth = try changing.withLock { try requireSignIn(id).auth }
     return try auth.begin(
-      check: { _ = try changing.withLock { try requireSignIn(id, auth) } },
+      check: { _ = try changing.withLock { try requireSignIn(id, through: auth) } },
       finish: { [self] in try finishSignIn(id, auth, $0, $1) })
   }
 
@@ -292,7 +296,7 @@ final class ExtensionLibrary: Sendable {
   /// that ended changes nothing, because `store` comes first and throws.
   private func finishSignIn(_ id: String, _ auth: MCPAuth, _ attempt: String, _ tokens: MCPOAuth.Record) throws {
     try changing.withLock {
-      let installed = try requireSignIn(id, auth).installed
+      let installed = try requireSignIn(id, through: auth)
       try auth.store(tokens, attempt)
       dropItems(id)
       put(id, installed)

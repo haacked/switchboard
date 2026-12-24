@@ -13,7 +13,6 @@ private func request(_ port: Int, _ target: String, method: String = "GET") thro
   return try httpRequest(r, limit: 5).0
 }
 
-/// Callbacks whose state isn't the login's.
 private let wrongStates = [
   "/callback?code=c&state=wrong", "/callback?code=c", "/callback?code=c&state=",
   "/callback?code=c&state=\(state)&state=\(state)", "/callback?state&state=\(state)&code=c",
@@ -26,19 +25,6 @@ private func listen(seconds: Double = 10) throws -> (OAuthCallbackListener, Int)
     port: port, expectedState: state, rules: ArgoCDAuth.callbackRules,
     deadline: Date().addingTimeInterval(seconds))
   return (listener, port)
-}
-
-/// Whether a new listener can bind the port within the seconds.
-private func portFrees(_ port: Int, within seconds: Double) -> Bool {
-  let deadline = Date().addingTimeInterval(seconds)
-  repeat {
-    if let fd = try? LocalPort.listen(port) {
-      close(fd)
-      return true
-    }
-    Thread.sleep(forTimeInterval: 0.02)
-  } while Date() < deadline
-  return false
 }
 
 extension ArgoCDAuthTests {
@@ -226,7 +212,6 @@ private let wrongIssuers = [
       port: 0, expectedState: state, rules: rules, deadline: Date().addingTimeInterval(10))
   }
 
-  /// The status and the page of one callback.
   private func page(_ listener: OAuthCallbackListener, _ target: String) throws -> (status: Int, text: String) {
     let url = try #require(URL(string: "http://127.0.0.1:\(listener.port)\(target)"))
     let (status, _, body) = try httpRequest(URLRequest(url: url, timeoutInterval: 5), limit: 5)
@@ -296,9 +281,9 @@ private let wrongIssuers = [
     #expect(addresses.allSatisfy { $0.sin_addr.s_addr == inet_addr("127.0.0.1") })
   }
 
-  /// The addresses of this process's sockets that are bound to the port. macOS doesn't answer SO_ACCEPTCONN, so it takes
-  /// every socket. `sockaddr_in6` keeps its port at the same offset as `sockaddr_in`, so a socket of either family shows
-  /// up.
+  /// The addresses of this process's sockets that are bound to the port. macOS doesn't answer SO_ACCEPTCONN, so it
+  /// takes every socket. `sockaddr_in6` keeps its port at the same offset as `sockaddr_in`, so a socket of either
+  /// family shows up.
   private func boundAddresses(port: Int) -> [sockaddr_in] {
     (0..<getdtablesize()).compactMap { fd in boundPort(fd) == port ? boundAddress(fd) : nil }
   }
@@ -320,7 +305,8 @@ private let wrongIssuers = [
     #expect(try listener.result() == "sbtest-got")
   }
 
-  /// The state is checked before the issuer. A page without the right state then can't end the wait with a wrong `iss`.
+  /// The listener checks the state before the issuer. A page without the right state then can't end the wait with a
+  /// wrong `iss`.
   @Test(arguments: ["iss=https://other.example.com", "iss=\(issuer)", ""])
   func aWrongStateGoesOnWhateverTheIssuerIs(_ iss: String) throws {
     let listener = try listen(issuer: .init(issuer: issuer, required: true))

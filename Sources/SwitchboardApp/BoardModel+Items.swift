@@ -64,7 +64,7 @@ struct WorkItemsState {
       /// In ms.
       let answeredAt = nowMs()
 
-      /// The text can quote what a server chose, so it is cleaned as the errors in sbd's list are.
+      /// The text can quote what a server chose, so this cleans it as sbd cleans the errors in its list.
       init(_ text: String, isWaiting: Bool) {
         self.text = WorkItems.cleanedError(text)
         self.isWaiting = isWaiting
@@ -72,7 +72,7 @@ struct WorkItemsState {
     }
 
     /// Differs for each request, so the model drops the answer to a sign-in that a newer one or a cancel ended.
-    var number: Int
+    let id = UUID()
     /// Whether the last sign-in is on its way to sbd, which answers once it opened the browser.
     var isSending: Bool
     var problem: Problem?
@@ -91,8 +91,6 @@ struct WorkItemsState {
   var refusals: [String: Refusal] = [:]
   /// By source.
   var signIns: [String: SignInRequest] = [:]
-  /// How many sign-ins and cancels the app sent for all sources.
-  var signInRequests = 0
   /// The view that the user picked for each source.
   var viewPicks: [String: String] = [:]
   var queries: [String: String] = [:]
@@ -133,6 +131,15 @@ enum WorkItemsContent: Equatable {
   static func failure(_ state: SourceDescriptor.State, list: WorkItemList?, refusal: String?) -> String? {
     if case .failed(let message) = state { return message }
     return refusal ?? list?.error
+  }
+
+  /// Whether the user can sign in from the notice of this content. sbd refuses a sign-in to a source that needs an
+  /// approval first.
+  var offersSignIn: Bool {
+    switch self {
+    case .needsSignIn, .failed: true
+    case .loading, .needsSettings, .needsApproval, .empty, .noMatch, .sections: false
+    }
   }
 
   var sections: [WorkItemSection] {
@@ -233,11 +240,12 @@ extension BoardModel {
 
   /// Opens the source's sign-in page. sbd ends an earlier sign-in that still waits. The polls show how this one ends.
   func signIn(to source: String) {
-    let number = nextSignInRequest(of: source, isSending: true)
+    let request = WorkItemsState.SignInRequest(isSending: true)
+    work.signIns[source] = request
     perform(
       "extension-signin", ["id": .string(source)], on: itemWork,
       then: { reply in
-        guard self.work.signIns[source]?.number == number else { return }
+        guard self.work.signIns[source]?.id == request.id else { return }
         self.work.signIns[source]?.isSending = false
         if let i = self.work.sources.firstIndex(where: { $0.id == source }), self.work.sources[i].signIn != nil {
           self.work.sources[i].signIn?.waiting = true
@@ -249,7 +257,7 @@ extension BoardModel {
         }
       },
       failed: { error in
-        guard self.work.signIns[source]?.number == number else { return }
+        guard self.work.signIns[source]?.id == request.id else { return }
         self.work.signIns[source]?.isSending = false
         self.work.signIns[source]?.problem = .init("\(error)", isWaiting: false)
       })
@@ -257,24 +265,19 @@ extension BoardModel {
 
   /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
   func cancelSignIn(of source: String) {
-    let number = nextSignInRequest(of: source, isSending: false)
+    let request = WorkItemsState.SignInRequest(isSending: false)
+    work.signIns[source] = request
     perform(
       "extension-signin-cancel", ["id": .string(source)], on: itemWork,
       failed: { error in
-        guard self.work.signIns[source]?.number == number else { return }
+        guard self.work.signIns[source]?.id == request.id else { return }
         self.work.signIns[source]?.problem = .init("\(error)", isWaiting: true)
       })
   }
 
-  private func nextSignInRequest(of source: String, isSending: Bool) -> Int {
-    work.signInRequests += 1
-    work.signIns[source] = .init(number: work.signInRequests, isSending: isSending)
-    return work.signInRequests
-  }
-
-  /// Forgets the request of each source that left the list, and each problem that sbd's newer answer replaces. sbd keeps
-  /// the error of a sign-in that it began, so the app keeps only the ones that sbd doesn't list, until the source changes.
-  /// A poll that began at `askedAt`, before the answer that gave the problem, says nothing about it.
+  /// Forgets the request of each source that left the list, and each problem that sbd's newer answer replaces. sbd
+  /// keeps the error of a sign-in that it began, so the app keeps only the ones that sbd doesn't list, until the source
+  /// changes. A poll that began at `askedAt`, before the answer that gave the problem, says nothing about it.
   private func forgetOldSignIns(_ sources: [SourceDescriptor], askedAt: Int64) {
     for (id, request) in work.signIns {
       guard let source = sources.first(where: { $0.id == id }) else {
@@ -309,10 +312,6 @@ extension BoardModel {
     .of(
       source.state, list: itemList(of: source.id), refusal: itemsRefusal(of: source.id),
       query: work.queries[source.id] ?? "")
-  }
-
-  func itemsNotice(of source: SourceDescriptor) -> WorkItemsNotice? {
-    itemsNotice(itemsContent(of: source), of: source)
   }
 
   func itemsNotice(_ content: WorkItemsContent, of source: SourceDescriptor) -> WorkItemsNotice? {

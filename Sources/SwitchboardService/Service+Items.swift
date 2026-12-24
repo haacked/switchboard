@@ -43,7 +43,7 @@ extension Service {
       guard let action = descriptor.actions.first(where: { $0.id == asked })?.id else {
         throw APIError("\(descriptor.id) has no action \(asked)")
       }
-      return try source.perform(action: action, id: id)
+      return try cleaningError { try source.perform(action: action, id: id) }
     case "items-release":
       try requireApp(args, caller: caller, Self.itemsAppOnly)
       // sbd claims no item in its tracker yet, so there is never a claim to release. The session's `item` stays,
@@ -150,11 +150,16 @@ extension Service {
   /// decides which session works on it.
   private func itemDetail(_ id: String, of source: any WorkItemSource) throws -> WorkItemDetail {
     let sourceId = source.id
-    let answer = try source.detail(id: id)
+    let answer = try cleaningError { try source.detail(id: id) }
     guard let detail = WorkItems.cleaned(answer), detail.item.ref.names(sourceId, id) else {
       throw APIError("\(sourceId) answered another item for \(id)")
     }
     return detail
+  }
+
+  /// Runs a call to a source. The error of such a call can quote the tracker's text, so this cleans it.
+  private func cleaningError<T>(_ call: () throws -> T) throws -> T {
+    do { return try call() } catch { throw APIError(WorkItems.cleanedError("\(error)")) }
   }
 
   // MARK: Start

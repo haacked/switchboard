@@ -5,13 +5,13 @@ import Testing
 @testable import SwitchboardService
 
 @Suite struct ManifestSourceTests {
-  /// A credential that says it works and has no header.
-  private struct Empty: ExtensionCredential {
+  /// A credential that says it works and gives no header.
+  private struct Broken: ExtensionCredential {
     var blocked: SourceDescriptor.State? { nil }
     var isSet: Bool { true }
     var signIn: SignInProgress? { nil }
     func load() {}
-    func header() -> (name: String, value: String, secret: String)? { nil }
+    func header() throws -> (name: String, value: String, secret: String) { throw APIError("sbtest no header") }
     func rejected(_ secret: String, afterRetry: Bool) -> Bool { true }
   }
 
@@ -29,7 +29,7 @@ import Testing
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("source-\(UUID().uuidString)").path
     let source = ManifestSource(
       manifest, InstalledExtension(approved: manifest.permissions.hash), folder: folder,
-      credential: hasCredential ? Empty() : nil)
+      credential: hasCredential ? Broken() : nil)
 
     var errors = [
       #expect(throws: APIError.self) { try source.detail(id: "T-1") },
@@ -38,6 +38,26 @@ import Testing
     source.refresh(olderThan: 0)
     errors.append(source.list(view: "open").error)
 
-    #expect(errors.allSatisfy { $0 == "Tickets needs you to sign in. Run sb ext signin acme.tickets" }, "\(errors)")
+    let why = hasCredential ? "sbtest no header" : "Tickets needs you to sign in. Run sb ext signin acme.tickets"
+    #expect(errors.allSatisfy { $0 == why }, "\(errors)")
+  }
+
+  /// The error names the manifest's unknown key as the file spells it.
+  @Test func theErrorOfABadManifestIsCleaned() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("extensions-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    try FileManager.default.createDirectory(atPath: "\(root)/acme.tickets", withIntermediateDirectories: true)
+    let manifest: JSON = [
+      "schema": 1, "id": "acme.tickets", "name": "Tickets", "version": "1.0.0",
+      "server": ["transport": "http", "url": "https://tickets.example.com/mcp", "auth": "none"],
+      "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]],
+      "item": ["id": "$.key", "title": "$.name"], "sb\n\u{1B}[31mtest": 1,
+    ]
+    try manifest.text.write(toFile: "\(root)/acme.tickets/manifest.json", atomically: true, encoding: .utf8)
+    let library = ExtensionLibrary(root: root, settings: ExtensionSettings())
+
+    library.load(["acme.tickets": InstalledExtension()])
+
+    #expect(library.infos().map(\.state) == [.failed("unknown key sb test")])
   }
 }

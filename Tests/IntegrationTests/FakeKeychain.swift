@@ -126,7 +126,6 @@ struct FakeKeychain {
     }
   }
 
-  /// The accounts that hold an item of the service.
   func accounts(service: String) -> [String] {
     let prefix = "item-\(service)-"
     return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasPrefix(prefix) }

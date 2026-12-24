@@ -85,7 +85,7 @@ final class ArgoCDAuth: @unchecked Sendable {
     transport: @escaping Transport = { try httpRequest($0, limit: $0.timeoutInterval) },
     keychain: ArgoCDKeychain? = nil,
     open: ((String) throws -> Void)? = nil,
-    random: @escaping (Int) -> Data = ArgoCDAuth.secureRandom,
+    random: @escaping (Int) -> Data = OAuth.secureRandom,
     nowMs: @escaping () -> Int64 = { SwitchboardCore.nowMs() },
     log: @escaping (String) -> Void = { logLine($0) }
   ) {
@@ -97,18 +97,6 @@ final class ArgoCDAuth: @unchecked Sendable {
     self.random = random
     self.nowMs = nowMs
     self.log = log
-  }
-
-  static func secureRandom(_ count: Int) -> Data {
-    #if os(Linux)
-      return Data((0..<count).map { _ in UInt8.random(in: .min ... .max) })
-    #else
-      var bytes = [UInt8](repeating: 0, count: count)
-      guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
-        fatalError("SecRandomCopyBytes failed")
-      }
-      return Data(bytes)
-    #endif
   }
 
   // MARK: Login

@@ -89,6 +89,18 @@ import Testing
     #expect(JSON.parse(args[1]) == ["mcpServers": ["ext_acme_tickets": .object(entry)]])
   }
 
+  /// `URL` writes the braces of a path and of a query as %7B and %7D, which Claude Code doesn't replace. A host name
+  /// and a client id can't hold them.
+  @Test(arguments: ["/${HOME}", "?home=${HOME}"])
+  func noEntryHoldsAVariableOfTheSession(_ end: String) throws {
+    let args = try args(server: ["auth": "none", "url": .string(Self.url + end)])
+
+    #expect(!args.contains { $0.contains("${") }, "\(args)")
+    try #require(args.count == 2 && args[0] == "--mcp-config", "\(args)")
+    let encoded = Self.url + end.replacingOccurrences(of: "${HOME}", with: "$%7BHOME%7D")
+    #expect(JSON.parse(args[1])?["mcpServers"]?["ext_acme_tickets"]?["url"]?.string == encoded, "\(args)")
+  }
+
   /// Claude Code would replace `${HOME}` with the session's variable. No manifest is known to reach this rule, because
   /// `URL` encodes the braces and a client id can't hold them.
   @Test func anEntryWithAVariableIsLeftOut() {

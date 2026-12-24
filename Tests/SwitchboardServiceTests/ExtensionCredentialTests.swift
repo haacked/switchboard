@@ -4,14 +4,14 @@ import Testing
 @testable import SwitchboardService
 
 @Suite struct ExtensionCredentialTests {
-  @Test(arguments: [true, false]) func aRejectedAPIKeyAllowsNoSecondTry(_ afterRetry: Bool) {
+  @Test(arguments: [true, false]) func aRejectedAPIKeyAllowsNoSecondTry(_ afterRetry: Bool) throws {
     let credential = APIKeyCredential(.init(header: "Authorization", prefix: "Bearer ", setting: "token")) {
       "sbtest-key"
     }
     credential.load()
 
     #expect(!credential.rejected("sbtest-key", afterRetry: afterRetry))
-    #expect(credential.header()?.value == "Bearer sbtest-key")
+    #expect(try credential.header().value == "Bearer sbtest-key")
   }
 
   @Test func aLaterLoadFindsTheKeyAfterAFailedRead() {
@@ -20,7 +20,7 @@ import Testing
 
     credential.load()
     #expect(credential.blocked == .failed("sbtest locked"))
-    #expect(credential.header() == nil)
+    #expect(throws: APIError.self) { try credential.header() }
 
     credential.load()
     #expect(credential.blocked == .needsSettings)

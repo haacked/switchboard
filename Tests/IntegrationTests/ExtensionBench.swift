@@ -190,13 +190,11 @@ final class ExtensionBench {
 
   /// The extension's `signIn` in `sb ext --json`.
   func progress() throws -> SignInProgress? {
-    let info = JSON.parse(try sbd.sb("ext", "--json"))?.array?.first { $0["id"]?.string == Self.id }
-    return try info?["signIn"].map { try JSONCoding.convert($0, to: SignInProgress.self) }
+    try infos().first { $0.id == Self.id }?.signIn
   }
 
   static let service = "switchboard-ext-\(id)"
 
-  /// The accounts of the extension's Keychain items.
   var accounts: [String] { keychain.accounts(service: Self.service) }
 
   /// The sign-in that the Keychain holds for `fake`.

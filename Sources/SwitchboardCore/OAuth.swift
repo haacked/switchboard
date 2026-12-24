@@ -55,8 +55,8 @@ public enum OAuth {
   static func failure(of server: String, status: Int, body: Data, secrets: [String] = []) -> String {
     let json = JSON.parse(body)
     var text = "\(server) answered \(status)"
-    if let error = json?["error"]?.string { text += ": \(OAuthCallback.clean(error, secrets))" }
-    if let detail = json?["error_description"]?.string { text += " (\(OAuthCallback.clean(detail, secrets)))" }
+    if let error = json?["error"]?.string { text += ": \(clean(error, secrets))" }
+    if let detail = json?["error_description"]?.string { text += " (\(clean(detail, secrets)))" }
     return text
   }
 
@@ -83,6 +83,13 @@ public enum OAuth {
       return regex.stringByReplacingMatches(
         in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "[key]")
     }
+  }
+
+  /// The text on one line without terminal codes and without any of the secrets, cut to `Limit`.
+  public static func clean(_ text: String, _ secrets: [String] = []) -> String {
+    // The second pass finds a secret that a terminal code split. A cut before it could leave a part of a secret.
+    let line = oneLine(redacting(stripTerminalCodes(redacting(text, secrets)), secrets), max: Limit.shownCharacters)
+    return cappedScalars(line, max: Limit.shownScalars)
   }
 }
 
@@ -139,8 +146,8 @@ public enum OAuthCallback: Equatable, Sendable {
   /// doesn't know the state gets `stateMismatch` whatever its `iss` is. An `idpError` calls the sign-in server `server`
   /// and holds neither the code nor any of the secrets.
   public static func parse(
-    target: String, expectedState: String, path: String = path, issuer rule: IssuerRule? = nil,
-    server: String = "the IdP", secrets: [String] = []
+    target: String, expectedState: String, issuer rule: IssuerRule? = nil, server: String = "the IdP",
+    secrets: [String] = []
   ) -> OAuthCallback {
     guard let components = URLComponents(string: "http://127.0.0.1" + target),
       components.path == path
@@ -163,18 +170,10 @@ public enum OAuthCallback: Equatable, Sendable {
     func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
     if let error = value("error") {
       let secrets = secrets + values("code")
-      let detail = value("error_description").map { ": \(clean($0, secrets))" } ?? ""
-      return .idpError("\(server) refused the login: \(clean(error, secrets))\(detail)")
+      let detail = value("error_description").map { ": \(OAuth.clean($0, secrets))" } ?? ""
+      return .idpError("\(server) refused the login: \(OAuth.clean(error, secrets))\(detail)")
     }
     guard let code = value("code"), !code.isEmpty else { return .idpError("\(server)'s answer has no code") }
     return .code(code)
-  }
-
-  /// The text on one line without terminal codes and without any of the secrets, cut to `OAuth.Limit`.
-  public static func clean(_ text: String, _ secrets: [String] = []) -> String {
-    // The second pass finds a secret that a terminal code split. A cut before it could leave a part of a secret.
-    let line = oneLine(
-      OAuth.redacting(stripTerminalCodes(OAuth.redacting(text, secrets)), secrets), max: OAuth.Limit.shownCharacters)
-    return cappedScalars(line, max: OAuth.Limit.shownScalars)
   }
 }

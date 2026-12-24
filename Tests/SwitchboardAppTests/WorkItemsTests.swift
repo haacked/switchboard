@@ -40,6 +40,10 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   return model
 }
 
+@MainActor private func shownNotice(_ model: BoardModel) -> WorkItemsNotice? {
+  model.itemSource("fixture").flatMap { model.itemsNotice(model.itemsContent(of: $0), of: $0) }
+}
+
 @Suite struct WorkItemsContentTests {
   @Test(
     arguments: [
@@ -272,7 +276,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
       release.wait()
       throw Refusal(description: "a newer sign-in replaced this one")
     }
-    func notice() -> WorkItemsNotice? { model.itemSource("fixture").flatMap(model.itemsNotice(of:)) }
+    func notice() -> WorkItemsNotice? { shownNotice(model) }
     model.signIn(to: "fixture")
     await sent.wait(for: "extension-signin")
     #expect(notice()?.buttons.map(\.title) == ["Open Again", "Cancel"])
@@ -300,7 +304,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
         attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: false,
         openError: "no browser"))
     model.send = { op, _ in op == "extension-signin" ? start : .null }
-    func notice() -> WorkItemsNotice? { model.itemSource("fixture").flatMap(model.itemsNotice(of:)) }
+    func notice() -> WorkItemsNotice? { shownNotice(model) }
 
     model.signIn(to: "fixture")
     await settle { notice()?.text.contains("no browser") == true }
@@ -331,7 +335,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
 
   private func refusedModel(_ error: String) async throws -> (BoardModel, () -> String?) {
     let (model, _) = try signInModel(refusal: .init(initialState: error))
-    let text = { model.itemSource("fixture").flatMap(model.itemsNotice(of:))?.text }
+    let text = { shownNotice(model)?.text }
     model.signIn(to: "fixture")
     await settle { model.work.signIns["fixture"]?.problem != nil }
     #expect(text() == error)
@@ -395,7 +399,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)], askedAt: 0)
     model.apply(itemSources: [source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: true))])
 
-    let notice = try #require(model.itemSource("fixture").flatMap(model.itemsNotice(of:)))
+    let notice = try #require(shownNotice(model))
     #expect(notice.text.contains("no browser"))
   }
 
@@ -418,7 +422,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     }
     await settle { model.work.signIns["fixture"]?.problem != nil }
 
-    let notice = try #require(model.itemSource("fixture").flatMap(model.itemsNotice(of:)))
+    let notice = try #require(shownNotice(model))
     #expect(notice.text.hasSuffix("no answer here"), "\(notice.text.debugDescription)")
   }
 
@@ -429,7 +433,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
       if op == "extension-signin-cancel" { throw Refusal(description: "no answer from sbd") }
       return .null
     }
-    func notice() -> WorkItemsNotice? { model.itemSource("fixture").flatMap(model.itemsNotice(of:)) }
+    func notice() -> WorkItemsNotice? { shownNotice(model) }
 
     model.cancelSignIn(of: "fixture")
     await settle { notice()?.text == "no answer from sbd" }
@@ -441,15 +445,14 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   @Test func aRefusedSignInShowsInTheNoticeUntilTheNextOne() async throws {
     let refusal = OSAllocatedUnfairLock<String?>(initialState: "no answer from the server")
     let (model, sent) = try signInModel(refusal: refusal)
-    let descriptor = try #require(model.itemSource("fixture"))
-    let shown = { model.itemsNotice(of: descriptor)?.text.contains("no answer from the server") == true }
+    let shown = { shownNotice(model)?.text.contains("no answer from the server") == true }
     #expect(!shown())
 
     model.signIn(to: "fixture")
     await settle { shown() }
 
     #expect(shown())
-    #expect(model.itemsNotice(of: descriptor)?.buttons.map(\.title) == ["Sign In"])
+    #expect(shownNotice(model)?.buttons.map(\.title) == ["Sign In"])
     #expect(model.actionError == nil)
 
     refusal.withLock { $0 = nil }
@@ -462,7 +465,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   @Test func theNoticeFollowsTheSourceThatEachPollLists() throws {
     let (model, _) = try signInModel()
     func buttons() -> [String]? {
-      model.itemSource("fixture").flatMap(model.itemsNotice(of:))?.buttons.map(\.title)
+      shownNotice(model)?.buttons.map(\.title)
     }
     #expect(buttons() == ["Sign In"])
 

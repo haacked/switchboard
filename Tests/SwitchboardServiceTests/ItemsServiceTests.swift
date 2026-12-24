@@ -53,13 +53,15 @@ private final class CountingSource: WorkItemSource {
   private let listSource: String
   private let total: Int?
   let id: String
+  /// The error of every action, or nil when each one works.
+  private let actionError: String?
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
     items: [WorkItem], onlyView: String? = nil, title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
-    total: Int? = nil, id: String = fixtureId,
+    total: Int? = nil, id: String = fixtureId, actionError: String? = nil,
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
@@ -72,6 +74,7 @@ private final class CountingSource: WorkItemSource {
     self.listSource = listSource
     self.total = total
     self.id = id
+    self.actionError = actionError
     self.answer = answer
   }
 
@@ -101,6 +104,7 @@ private final class CountingSource: WorkItemSource {
 
   func perform(action: String, id: String) throws -> JSON {
     log.withLock { $0.perform += 1 }
+    if let actionError { throw APIError(actionError) }
     return ["action": .string(action), "id": .string(id)]
   }
 }
@@ -896,6 +900,18 @@ enum StartLeftover: CaseIterable, Sendable {
       let title = try #require(item["title"]?.string)
       #expect(title.hasSuffix("tate") && !title.unicodeScalars.contains { $0.value < 0x20 }, "\(title)")
       if op == "item" { #expect(result["body"] == "onetwo", "\(result.text)") }
+    }
+  }
+
+  /// An error can quote the tracker's text too.
+  @Test(arguments: ["item", "items-do"])
+  func theErrorOfASourceIsCleaned(_ op: String) throws {
+    let raw = "HTTP 500:\n\u{1B}[31mbad\u{0}"
+    let source = CountingSource(items: [], actionError: raw) { _ in throw APIError(raw) }
+    try withItems(source) { service, _ in
+      let answer = ask(service, op, ["source": "fixture", "id": "SEC-12", "action": "snooze"])
+
+      #expect(answer.error == "HTTP 500: bad", "\(answer.result?.text ?? "")")
     }
   }
 

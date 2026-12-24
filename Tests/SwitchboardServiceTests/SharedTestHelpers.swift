@@ -50,6 +50,25 @@ func idleConnection(_ port: Int) throws -> Int32 {
   return fd
 }
 
+/// Whether a new socket can bind the port within the seconds.
+func portFrees(_ port: Int, within seconds: Double) -> Bool {
+  let deadline = Date().addingTimeInterval(seconds)
+  repeat {
+    if let fd = try? LocalPort.listen(port) {
+      close(fd)
+      return true
+    }
+    Thread.sleep(forTimeInterval: 0.02)
+  } while Date() < deadline
+  return false
+}
+
+/// base64url without padding, computed apart from the code under test.
+func base64URL(_ data: Data) -> String {
+  data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    .replacingOccurrences(of: "=", with: "")
+}
+
 /// One case of a parameterized test, described by the name of the test it stands for.
 struct Named<Value: Sendable>: Sendable, CustomTestStringConvertible {
   let testDescription: String

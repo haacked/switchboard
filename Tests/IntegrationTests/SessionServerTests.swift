@@ -8,10 +8,10 @@ import Testing
   private static let name = "ext_acme_tickets"
   private let conversations = ManagerConversationsTests()
 
-  /// A session that `items-start` made on the item, after its first turn ended.
-  private func start(_ b: ExtensionBench, _ item: String = "T-1") throws -> SessionSummary {
+  /// A session that `items-start` made on the item T-1, after its first turn ended.
+  private func start(_ b: ExtensionBench) throws -> SessionSummary {
     let answer = try b.sbd.appCall(
-      "items-start", ["source": .string(ExtensionBench.id), "id": .string(item)], as: ItemStart.self)
+      "items-start", ["source": .string(ExtensionBench.id), "id": "T-1"], as: ItemStart.self)
     return try b.sbd.waitForReply(try #require(answer.started))
   }
 
@@ -125,21 +125,5 @@ import Testing
     #expect(count(args) == 1, "\(args)")
     let named = b.log.split(separator: "\n").filter { $0.contains(Self.name) && $0.contains(ExtensionBench.id) }
     #expect(!named.isEmpty, "\(b.log)")
-  }
-
-  /// Claude Code replaces `${HOME}` in a server's URL with the variable. `URL` writes the braces of a path and of a
-  /// query as %7B and %7D, which Claude Code doesn't replace. A host name and a client id can't hold them.
-  @Test func noEntryHoldsAVariableOfTheSession() throws {
-    let b = try ExtensionBench(besideApp: true)
-    for (item, end) in [("T-1", "/${HOME}"), ("T-2", "?home=${HOME}")] {
-      let url = b.fake.url.absoluteString + end
-      try b.add(["sessionMcp": true, "server": ["transport": "http", "url": .string(url), "auth": "none"]])
-
-      let args = try conversations.scriptArgs(b.sbd, try start(b, item).id)
-
-      #expect(!args.contains { $0.contains("${") }, "\(args)")
-      let encoded = url.replacingOccurrences(of: "${HOME}", with: "$%7BHOME%7D")
-      #expect(entries(args).allSatisfy { $0["url"]?.string == encoded }, "\(args)")
-    }
   }
 }

@@ -48,13 +48,11 @@ final class FakeOAuth: @unchecked Sendable {
   /// Knows the client without a registration, as one whose id a manifest holds.
   func allow(client: String) { lock.withLock { clients[client] = .some(nil) } }
 
-  /// Whether the access token works.
   func takes(_ accessToken: String) -> Bool { lock.withLock { liveAccess.contains(accessToken) } }
 
   /// Ends every access token before its expiry. The refresh tokens still work.
   func revokeAccess() { lock.withLock { liveAccess = [] } }
 
-  /// Ends every token.
   func revokeEverything() {
     lock.withLock {
       liveAccess = []
@@ -217,9 +215,7 @@ final class FakeOAuth: @unchecked Sendable {
       gate.withLock { while isHolding, gate.wait(until: deadline) {} }
     }
     let (status, headers, body) = route(request)
-    var head = "HTTP/1.1 \(status) Fake\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n"
-    for (name, value) in headers { head += "\(name): \(value)\r\n" }
-    try? UnixSocket.write(client, Data((head + "\r\n" + body).utf8))
+    HTTPMessage.respond(to: client, status, headers, body)
     if isToken { lock.withLock { answered += 1 } }
   }
 }

@@ -122,7 +122,7 @@ final class ManifestSource: WorkItemSource {
         let connection = try MCPConnection(
           over: MCPHTTPTransport(
             url: manifest.server.url, headers: header.map { [$0.name: $0.value] } ?? [:], secret: header?.secret ?? "",
-            sendsVersion: true, transport: signsIn ? Self.withoutRedirects : MCPHTTPTransport.live))
+            sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live))
         isOpen = true
         return try body(connection)
       } catch let error as MCPError {
@@ -135,12 +135,6 @@ final class ManifestSource: WorkItemSource {
         isRetry = true
       }
     }
-  }
-
-  /// A redirect would take the access token to a URL that the user didn't sign in for. `.refused` also keeps the
-  /// cookies of one sign-in out of the next.
-  private static let withoutRedirects: OperationHTTP.Transport = {
-    try BoundedRequest.send($0, maxBytes: MCPConnection.maxAnswerBytes, redirects: .refused)
   }
 
   private var signInNeeded: APIError {

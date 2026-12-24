@@ -3,8 +3,8 @@ import SwitchboardCore
 
 /// The MCP server of an extension with `sessionMcp`, in the launches of the sessions that start from its items.
 extension Service {
-  /// The arguments that give the session its item's server, or none. The entry never holds a credential, and the session
-  /// signs in itself. sbd's state queue can call this, so it must not wait for a sign-in or for the Keychain.
+  /// The arguments that give the session its item's server, or none. The entry never holds a credential, and the
+  /// session signs in itself. sbd's state queue can call this, so it must not wait for a sign-in or for the Keychain.
   func sessionServerArgs(_ session: Session) -> [String] {
     guard session.kind == .work, session.host == nil, let id = session.item?.value.source,
       let source = extensions.sources[id], source.isApproved, source.manifest.sessionMcp

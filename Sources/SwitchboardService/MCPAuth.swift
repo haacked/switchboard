@@ -10,7 +10,6 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
   /// Gets the tokens of a sign-in. It passes them to `store`, or throws to end the sign-in without them.
   typealias Finish = (_ attempt: String, _ tokens: MCPOAuth.Record) throws -> Void
 
-  /// The most bytes that one answer may hold.
   private static let maxAnswerBytes = 256 * 1024
   /// The limit for the discovery and the registration together, and for each token request.
   private static let deadline: TimeInterval = 30
@@ -91,10 +90,10 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
     id: String, name: String, server: ExtensionManifest.Server, security: String,
     open: @escaping (String) throws -> Void, seconds: Int, allowLoopback: Bool,
     transport: @escaping OperationHTTP.Transport = {
-      try BoundedRequest.send($0, maxBytes: MCPAuth.maxAnswerBytes, redirects: .refused)
+      try BoundedRequest.send($0, maxBytes: MCPAuth.maxAnswerBytes, policy: .isolated)
     },
     nowMs: @escaping () -> Int64 = { SwitchboardCore.nowMs() },
-    random: @escaping (Int) -> Data = ArgoCDAuth.secureRandom,
+    random: @escaping (Int) -> Data = OAuth.secureRandom,
     log: @escaping (String) -> Void = { logLine($0) }
   ) {
     self.id = id
@@ -171,17 +170,13 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
             let code = try listener.result()
             try requireCurrent(attempt)
             let grant = MCPOAuth.Grant.code(code, verifier: pkce.verifier, redirectURI: redirectURI)
-            let endpoint = found.server.tokenEndpoint.absoluteString
-            let tokens = try requestTokens(
-              grant, at: endpoint, resource: found.resource.resource, client: client, secrets: [code] + secrets)
-            try finish(
-              attempt.id,
-              MCPOAuth.Record(
-                server: server.url.absoluteString, manifestClientId: server.oauth?.clientId,
-                resource: found.resource.resource, issuer: found.server.issuer, clientId: client.id,
-                clientSecret: client.secret, clientAuth: client.auth, tokenEndpoint: endpoint,
-                refreshToken: tokens.refreshToken, accessToken: tokens.accessToken, expiresAtMs: tokens.expiresAtMs,
-                renewAtMs: tokens.renewAtMs))
+            var record = MCPOAuth.Record(
+              server: server.url.absoluteString, manifestClientId: server.oauth?.clientId,
+              resource: found.resource.resource, issuer: found.server.issuer, clientId: client.id,
+              clientSecret: client.secret, clientAuth: client.auth,
+              tokenEndpoint: found.server.tokenEndpoint.absoluteString)
+            record.take(try requestTokens(grant, for: record, secrets: [code] + secrets))
+            try finish(attempt.id, record)
           })
       }
       thread.name = "mcp-signin"
@@ -300,20 +295,16 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
   private func discover(_ http: OperationHTTP) throws -> (
     resource: MCPOAuth.ResourceMetadata, server: MCPOAuth.ServerMetadata, scope: String?
   ) {
-    var request = URLRequest(url: server.url)
-    request.httpMethod = "POST"
-    request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = Data(
-      MCPClient.request(id: 1, method: "initialize", params: MCPClient.initializeParams).text.utf8)
+    let message = MCPClient.request(id: 1, method: "initialize", params: MCPClient.initializeParams)
+    let request = post(
+      Data(message.text.utf8), "application/json", to: server.url, accept: "application/json, text/event-stream")
     let (status, headers, _) = try send(request, over: http, to: name)
     guard status == 401 || (200..<300).contains(status) else {
       throw APIError("\(name) answered HTTP \(status), so sbd can't tell how to sign in")
     }
     let challenge = status == 401 ? headers["www-authenticate"].flatMap(MCPOAuth.challenge) : nil
     let resource = try resourceMetadata(challenge, http)
-    let issuer = try MCPOAuth.url(resource.issuer, allowLoopback: allowLoopback, at: "authorization_servers")
-    for url in MCPOAuth.serverMetadataURLs(issuer: issuer) {
+    for url in MCPOAuth.serverMetadataURLs(issuer: resource.issuerURL) {
       guard let json = try metadata(at: url, of: "the sign-in server", http) else { continue }
       let server = try MCPOAuth.serverMetadata(json, issuer: resource.issuer, allowLoopback: allowLoopback)
       return (resource, server, MCPOAuth.scope(challenge: challenge?.scope, resource: resource, server: server))
@@ -358,11 +349,8 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       throw APIError(
         "\(name)'s sign-in server doesn't register apps by itself, so its manifest needs server.oauth.clientId")
     }
-    var request = URLRequest(url: endpoint)
-    request.httpMethod = "POST"
-    request.setValue("application/json", forHTTPHeaderField: "Accept")
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = Data(try MCPOAuth.registration(redirectURI: redirectURI, server: metadata).text.utf8)
+    let registration = try MCPOAuth.registration(redirectURI: redirectURI, server: metadata)
+    let request = post(Data(registration.text.utf8), "application/json", to: endpoint)
     let (status, _, body) = try send(request, over: http, to: "the sign-in server")
     guard (200..<300).contains(status) else { throw APIError(MCPOAuth.failure(status: status, body: body)) }
     guard let json = JSON.parse(body) else { throw APIError("the registration's answer isn't JSON") }
@@ -374,6 +362,15 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
 
   // MARK: Requests
 
+  private func post(_ body: Data, _ type: String, to url: URL, accept: String = "application/json") -> URLRequest {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue(accept, forHTTPHeaderField: "Accept")
+    request.setValue(type, forHTTPHeaderField: "Content-Type")
+    request.httpBody = body
+    return request
+  }
+
   /// Every request of the sign-in and of a refresh goes through here. The error holds none of the secrets.
   private func send(
     _ request: URLRequest, over http: OperationHTTP, to server: String, secrets: [String] = []
@@ -381,36 +378,29 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
     var request = request
     request.httpShouldHandleCookies = false
     request.cachePolicy = .reloadIgnoringLocalCacheData
-    let problem: String
+    let problem: MCPError
     do {
       return try http.send(request)
-    } catch OperationHTTP.Failure.timedOut(let seconds) {
-      problem = MCPError.timedOut(seconds).message(server: server)
     } catch OperationHTTP.Failure.failed(URLError.timedOut) {
-      problem = MCPError.timedOut(http.deadline).message(server: server)
-    } catch OperationHTTP.Failure.failed(let error as MCPError) {
-      problem = error.message(server: server)
-    } catch OperationHTTP.Failure.failed(let error) {
-      problem = MCPError.transport(error.localizedDescription).message(server: server)
+      problem = .timedOut(http.deadline)
+    } catch let failure as OperationHTTP.Failure {
+      problem = failure.mcpError
     }
     // The error of a redirect names the origin that the server chose, whose host can hold any character.
-    throw APIError(OAuthCallback.clean(problem, secrets))
+    throw APIError(OAuth.clean(problem.message(server: server), secrets))
   }
 
-  /// Posts the grant to the token endpoint. It throws `Refused` for an answer that ends a sign-in.
+  /// Posts the grant to the record's token endpoint. It throws `Refused` for an answer that ends a sign-in.
   private func requestTokens(
-    _ grant: MCPOAuth.Grant, at endpoint: String, resource: String, client: MCPOAuth.Client, secrets: [String]
+    _ grant: MCPOAuth.Grant, for record: MCPOAuth.Record, secrets: [String]
   ) throws -> MCPOAuth.Tokens {
-    let form = MCPOAuth.tokenRequest(grant, resource: resource, client: client)
-    var request = URLRequest(url: try MCPOAuth.url(endpoint, allowLoopback: allowLoopback, at: "token_endpoint"))
-    request.httpMethod = "POST"
-    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    let form = MCPOAuth.tokenRequest(grant, resource: record.resource, client: record.client)
+    let endpoint = try MCPOAuth.url(record.tokenEndpoint, allowLoopback: allowLoopback, at: "token_endpoint")
+    var request = post(form.body, "application/x-www-form-urlencoded", to: endpoint)
     if let header = form.authorization { request.setValue(header, forHTTPHeaderField: "Authorization") }
-    request.httpBody = form.body
     // A server can repeat the client's Basic credentials without their padding.
     let basic = form.authorization.map { String($0.dropFirst("Basic ".count).prefix { $0 != "=" }) }
-    let secrets = secrets + [client.secret, basic].compactMap { $0 }
+    let secrets = secrets + [record.clientSecret, basic].compactMap { $0 }
     let sentAtMs = nowMs()
     let http = OperationHTTP(transport: transport, deadline: Self.deadline)
     let (status, _, body) = try send(request, over: http, to: "the sign-in server", secrets: secrets)
@@ -433,7 +423,7 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
     tokenLock.withLock { if !isClosed { read() } }
   }
 
-  func header() throws -> (name: String, value: String, secret: String)? {
+  func header() throws -> (name: String, value: String, secret: String) {
     let seen = state.withLockUnchecked { $0.failedRefreshes }
     let token = try tokenLock.withLock {
       let record = try current()
@@ -562,9 +552,7 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
     let tokens: MCPOAuth.Tokens
     do {
       tokens = try requestTokens(
-        .refresh(refreshToken), at: record.tokenEndpoint, resource: record.resource,
-        client: MCPOAuth.Client(id: record.clientId, secret: record.clientSecret, auth: record.clientAuth),
-        secrets: [refreshToken, record.accessToken].compactMap { $0 })
+        .refresh(refreshToken), for: record, secrets: [refreshToken, record.accessToken].compactMap { $0 })
     } catch let refused as Refused {
       forget(refused.description)
       throw needsSignIn(refused.description)
@@ -579,10 +567,7 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       throw failure
     }
     var renewed = record
-    renewed.accessToken = tokens.accessToken
-    renewed.refreshToken = tokens.refreshToken ?? refreshToken
-    renewed.expiresAtMs = tokens.expiresAtMs
-    renewed.renewAtMs = tokens.renewAtMs
+    renewed.take(tokens)
     self.record = renewed
     save()
     return tokens.accessToken

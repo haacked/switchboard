@@ -7,7 +7,13 @@ final class MCPHTTPTransport: MCPTransport {
   /// The real network. It cancels a request at the request's timeout, at an answer over
   /// `MCPConnection.maxAnswerBytes`, and at a redirect to another origin.
   static let live: OperationHTTP.Transport = {
-    try BoundedRequest.send($0, maxBytes: MCPConnection.maxAnswerBytes, redirects: .sameOrigin)
+    try BoundedRequest.send($0, maxBytes: MCPConnection.maxAnswerBytes, policy: .shared)
+  }
+
+  /// The real network for a server with a browser sign-in. A redirect would take the access token to a URL that the
+  /// user didn't sign in for. `.isolated` also keeps the cookies of one sign-in out of the next.
+  static let isolated: OperationHTTP.Transport = {
+    try BoundedRequest.send($0, maxBytes: MCPConnection.maxAnswerBytes, policy: .isolated)
   }
 
   private let url: URL
@@ -69,14 +75,12 @@ final class MCPHTTPTransport: MCPTransport {
     do {
       let (status, headers, data) = try http.send(request)
       return (status, headers, String(decoding: data, as: UTF8.self).redacting(secret))
-    } catch OperationHTTP.Failure.timedOut(let seconds) {
-      throw MCPError.timedOut(seconds)
-    } catch OperationHTTP.Failure.failed(MCPError.redirected(let origin)) {
-      throw MCPError.redirected(to: origin.redacting(secret))
-    } catch OperationHTTP.Failure.failed(let error as MCPError) {
-      throw error
-    } catch OperationHTTP.Failure.failed(let error) {
-      throw MCPError.transport(error.localizedDescription.redacting(secret))
+    } catch let failure as OperationHTTP.Failure {
+      switch failure.mcpError {
+      case .redirected(let origin): throw MCPError.redirected(to: origin.redacting(secret))
+      case .transport(let text): throw MCPError.transport(text.redacting(secret))
+      case let error: throw error
+      }
     }
   }
 }

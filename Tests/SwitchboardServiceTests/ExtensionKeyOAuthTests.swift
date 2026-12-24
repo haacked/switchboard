@@ -13,8 +13,7 @@ import Testing
     let record = MCPOAuth.Record(
       server: "https://tickets.example.com/mcp", manifestClientId: nil, resource: "https://tickets.example.com/mcp",
       issuer: "https://auth.example.com", clientId: "c-1", clientSecret: nil, clientAuth: .none,
-      tokenEndpoint: "https://auth.example.com/token", refreshToken: "sbtest-refresh", accessToken: "sbtest-access",
-      expiresAtMs: nil, renewAtMs: nil)
+      tokenEndpoint: "https://auth.example.com/token", refreshToken: "sbtest-refresh", accessToken: "sbtest-access")
     let service = ExtensionKey.service(Self.id)
     let account = "oauth:\(Self.origin)"
 

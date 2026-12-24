@@ -145,8 +145,7 @@ struct WorkItemsNotice: Equatable {
       if signIn != nil { buttons = [.tryAgain, .signInAgain] }
     case .loading, .empty, .noMatch, .sections: return nil
     }
-    // sbd refuses a sign-in to a source that needs an approval first, so its notice stays as it is.
-    guard let signIn, signIn.waiting, buttons != [.tryAgain] else { return }
+    guard content.offersSignIn, let signIn, signIn.waiting else { return }
     title = SignInProgress.waitingText
     symbol = "safari"
     text = signIn.error ?? "Sign in to \(source) on the page that opens there."

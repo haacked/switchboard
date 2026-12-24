@@ -52,7 +52,7 @@ struct BrowserStub {
     return r.status == 0 && r.stdout == "200"
   }
 
-  /// The URL of each run, one per run.
+  /// The URL of each run, oldest first.
   var calls: [String] {
     ((try? String(contentsOfFile: callsFile, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
   }

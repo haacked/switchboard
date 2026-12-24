@@ -7,7 +7,6 @@ import os
 final class OAuthCallbackListener: @unchecked Sendable {
   /// How one kind of login reads its callback, and the texts that name it.
   struct Rules: Sendable {
-    var path = OAuthCallback.path
     /// Whether a callback with a wrong state ends the login. Otherwise the listener refuses it and goes on waiting.
     var endsOnWrongState: Bool
     var issuer: OAuthCallback.IssuerRule?
@@ -121,8 +120,8 @@ final class OAuthCallbackListener: @unchecked Sendable {
     guard parts.count >= 2 else { return reply(client, 400, "Switchboard couldn't read that request.") }
     guard parts[0] == "GET" else { return reply(client, 405, "Switchboard's login takes only GET.") }
     switch OAuthCallback.parse(
-      target: String(parts[1]), expectedState: expectedState, path: rules.path, issuer: rules.issuer,
-      server: rules.server, secrets: rules.secrets())
+      target: String(parts[1]), expectedState: expectedState, issuer: rules.issuer, server: rules.server,
+      secrets: rules.secrets())
     {
     case .notCallback:
       reply(client, 404, "Not found.")
@@ -159,5 +158,19 @@ final class OAuthCallbackListener: @unchecked Sendable {
     let response =
       "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
     try? UnixSocket.write(client, Data(response.utf8))
+  }
+}
+
+extension OAuth {
+  static func secureRandom(_ count: Int) -> Data {
+    #if os(Linux)
+      return Data((0..<count).map { _ in UInt8.random(in: .min ... .max) })
+    #else
+      var bytes = [UInt8](repeating: 0, count: count)
+      guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
+        fatalError("SecRandomCopyBytes failed")
+      }
+      return Data(bytes)
+    #endif
   }
 }

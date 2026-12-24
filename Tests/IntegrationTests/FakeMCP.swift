@@ -198,10 +198,8 @@ final class FakeMCP: @unchecked Sendable {
   private func write(
     _ client: Int32, _ status: Int, _ headers: [String: String], _ body: String, length: Bool = true
   ) {
-    var head = "HTTP/1.1 \(status) Fake\r\nConnection: close\r\n"
-    if let cookie = lock.withLock({ cookie }) { head += "Set-Cookie: \(cookie)\r\n" }
-    for (name, value) in headers { head += "\(name): \(value)\r\n" }
-    if length { head += "Content-Length: \(body.utf8.count)\r\n" }
-    try? UnixSocket.write(client, Data((head + "\r\n" + body).utf8))
+    var headers = headers
+    if let cookie = lock.withLock({ cookie }) { headers["Set-Cookie"] = cookie }
+    HTTPMessage.respond(to: client, status, headers, body, length: length)
   }
 }

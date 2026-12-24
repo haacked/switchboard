@@ -64,7 +64,6 @@ struct HTTPMessage {
   /// The path without its query.
   var route: String { String(path.prefix { $0 != "?" }) }
   var query: [String: String] { Self.fields(String(path.drop { $0 != "?" }.dropFirst())) }
-  /// The fields of a form body.
   var form: [String: String] { Self.fields(String(decoding: data, as: UTF8.self)) }
 
   /// The first value of each field, where a raw + is a space.
@@ -104,5 +103,15 @@ struct HTTPMessage {
     self.headers = headers
     self.data = headerEnd.map { Data(data[$0.upperBound...]) } ?? Data()
     body = JSON.parse(self.data)
+  }
+
+  /// Sends the answer to a request that `client` made, with a Content-Length unless `length` is false.
+  static func respond(
+    to client: Int32, _ status: Int, _ headers: [String: String], _ body: String, length: Bool = true
+  ) {
+    var head = "HTTP/1.1 \(status) Fake\r\nConnection: close\r\n"
+    for (name, value) in headers { head += "\(name): \(value)\r\n" }
+    if length { head += "Content-Length: \(body.utf8.count)\r\n" }
+    try? UnixSocket.write(client, Data((head + "\r\n" + body).utf8))
   }
 }

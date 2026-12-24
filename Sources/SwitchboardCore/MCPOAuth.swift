@@ -12,11 +12,11 @@ public enum MCPOAuth {
       parts.user == nil, parts.password == nil, parts.fragment == nil
     else {
       throw APIError(
-        "\(place) \(OAuthCallback.clean(text)) isn't a plain URL with a lowercase host name, without a user, a password, or a fragment"
+        "\(place) \(OAuth.clean(text)) isn't a plain URL with a lowercase host name, without a user, a password, or a fragment"
       )
     }
     guard parts.scheme == "https" || (parts.scheme == "http" && host == "127.0.0.1" && allowLoopback) else {
-      throw APIError("\(place) \(OAuthCallback.clean(text)) isn't an https URL")
+      throw APIError("\(place) \(OAuth.clean(text)) isn't an https URL")
     }
     return url
   }
@@ -95,13 +95,15 @@ public enum MCPOAuth {
 
     /// The document's own text, for the `resource` parameter of each request.
     public let resource: String
-    /// The first authorization server.
+    /// The document's own text for the first authorization server.
     public let issuer: String
+    /// `issuer` as a URL that passed the URL rule.
+    public let issuerURL: URL
     public let scopesSupported: [String]
   }
 
-  /// The well-known URLs to try in order, when the challenge names none. RFC 9728 section 3.1 puts the server's path and
-  /// query after the well-known path, and drops only a slash that follows the host.
+  /// The well-known URLs to try in order, when the challenge names none. RFC 9728 section 3.1 puts the server's path
+  /// and query after the well-known path, and drops only a slash that follows the host.
   public static func resourceMetadataURLs(server: URL) -> [(source: ResourceMetadata.Source, url: URL)] {
     let parts = components(server)
     let path = parts.percentEncodedPath == "/" ? "" : parts.percentEncodedPath
@@ -125,17 +127,18 @@ public enum MCPOAuth {
     if source == .wellKnownRoot { allowed.append(origin(server)) }
     guard allowed.contains(where: { isSame(withPath($0, of: server), withPath(resource, of: server)) }) else {
       throw APIError(
-        "the server's sign-in metadata is for the resource \(OAuthCallback.clean(resource)), not \(OAuthCallback.clean(server.absoluteString))"
+        "the server's sign-in metadata is for the resource \(OAuth.clean(resource)), not \(OAuth.clean(server.absoluteString))"
       )
     }
     let place = "authorization_servers"
     guard let issuer = json[place]?.array?.first?.string else {
       throw APIError("the server's sign-in metadata names no server in \(place)")
     }
-    guard try url(issuer, allowLoopback: allowLoopback, at: place).query == nil else {
-      throw APIError("\(place) \(OAuthCallback.clean(issuer)) has a query, which an issuer can't have")
+    let issuerURL = try url(issuer, allowLoopback: allowLoopback, at: place)
+    guard issuerURL.query == nil else {
+      throw APIError("\(place) \(OAuth.clean(issuer)) has a query, which an issuer can't have")
     }
-    return ResourceMetadata(resource: resource, issuer: issuer, scopesSupported: scopes(json))
+    return ResourceMetadata(resource: resource, issuer: issuer, issuerURL: issuerURL, scopesSupported: scopes(json))
   }
 
   private static func scopes(_ json: JSON) -> [String] {
@@ -182,8 +185,8 @@ public enum MCPOAuth {
     let clientAuth: ClientAuth?
   }
 
-  /// The URLs to try, in the order of the MCP authorization spec. Both RFC 8414 section 3.1 and OpenID Connect Discovery
-  /// section 4 drop the slash at the end of the issuer's path.
+  /// The URLs to try, in the order of the MCP authorization spec. Both RFC 8414 section 3.1 and OpenID Connect
+  /// Discovery section 4 drop the slash at the end of the issuer's path.
   public static func serverMetadataURLs(issuer: URL) -> [URL] {
     var path = components(issuer).percentEncodedPath
     if path.hasSuffix("/") { path.removeLast() }
@@ -197,7 +200,7 @@ public enum MCPOAuth {
     guard let named = json["issuer"]?.string else { throw APIError("the sign-in server's metadata names no issuer") }
     guard isSame(named, issuer) else {
       throw APIError(
-        "the sign-in server's metadata is for the issuer \(OAuthCallback.clean(named)), not \(OAuthCallback.clean(issuer))"
+        "the sign-in server's metadata is for the issuer \(OAuth.clean(named)), not \(OAuth.clean(issuer))"
       )
     }
     let challenges = json["code_challenge_methods_supported"]?.array ?? []
@@ -281,7 +284,7 @@ public enum MCPOAuth {
     let method = try text("token_endpoint_auth_method")
     guard let auth = method.map(ClientAuth.init(rawValue:)) ?? (secret == nil ? ClientAuth.none : .basic) else {
       throw APIError(
-        "the registration's answer asks for \(OAuthCallback.clean(method ?? "")), which sbd doesn't support")
+        "the registration's answer asks for \(OAuth.clean(method ?? "")), which sbd doesn't support")
     }
     if auth != .none, secret == nil {
       throw APIError("the registration's answer asks for \(auth.rawValue) and has no client_secret")
@@ -399,8 +402,8 @@ public enum MCPOAuth {
 
     public init(
       server: String, manifestClientId: String?, resource: String, issuer: String, clientId: String,
-      clientSecret: String?, clientAuth: ClientAuth, tokenEndpoint: String, refreshToken: String?,
-      accessToken: String?, expiresAtMs: Int64?, renewAtMs: Int64?
+      clientSecret: String?, clientAuth: ClientAuth, tokenEndpoint: String, refreshToken: String? = nil,
+      accessToken: String? = nil, expiresAtMs: Int64? = nil, renewAtMs: Int64? = nil
     ) {
       self.server = server
       self.manifestClientId = manifestClientId
@@ -414,6 +417,16 @@ public enum MCPOAuth {
       self.accessToken = accessToken
       self.expiresAtMs = expiresAtMs
       self.renewAtMs = renewAtMs
+    }
+
+    public var client: Client { Client(id: clientId, secret: clientSecret, auth: clientAuth) }
+
+    /// Replaces the tokens. An answer without a refresh token keeps the earlier one.
+    public mutating func take(_ tokens: Tokens) {
+      refreshToken = tokens.refreshToken ?? refreshToken
+      accessToken = tokens.accessToken
+      expiresAtMs = tokens.expiresAtMs
+      renewAtMs = tokens.renewAtMs
     }
 
     /// The record as base64 JSON.

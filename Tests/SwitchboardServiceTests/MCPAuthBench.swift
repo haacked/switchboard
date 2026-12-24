@@ -324,8 +324,7 @@ final class FakeSignInServer: @unchecked Sendable {
 
 /// The S256 challenge of the verifier, computed apart from the code under test.
 func s256(_ verifier: String) -> String {
-  Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString().replacingOccurrences(of: "+", with: "-")
-    .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+  base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
 }
 
 /// Every value of each field of a form, where a raw + is a space.
@@ -604,7 +603,6 @@ struct SignInBench {
 
   func begin(_ auth: MCPAuth) throws -> StartedSignIn { try bounded { try beginDirectly(auth) } }
 
-  /// Waits for the attempt to end, and throws why it failed.
   func outcome(_ auth: MCPAuth, _ start: StartedSignIn) throws { try bounded { try auth.outcome(start.attempt) } }
 
   /// Why the attempt failed, or nil when it signed in.
@@ -638,10 +636,10 @@ struct SignInBench {
 
   // MARK: The tokens
 
-  /// The token of a request that sbd would send now, or nil when it would send none.
-  func token(_ auth: MCPAuth) throws -> String? { try bounded { try auth.header()?.secret } }
+  /// The token of a request that sbd would send now.
+  func token(_ auth: MCPAuth) throws -> String { try bounded { try auth.header().secret } }
 
-  /// Whether `header` throws. An answer of nil would send the request without a credential, so it counts as a fault.
+  /// Whether `header` throws.
   func hasNoToken(_ auth: MCPAuth) throws -> Bool {
     switch try Worker({ try auth.header() }).result() {
     case .success: return false
@@ -665,7 +663,6 @@ struct SignInBench {
     return record
   }
 
-  /// An MCPAuth that has read the Keychain.
   func loadedAuth() throws -> MCPAuth {
     let auth = try auth()
     try bounded { auth.load() }
