@@ -669,7 +669,7 @@ import Testing
     let ops = ["extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout"]
     let args: [String: JSON] = ["id": .string(Self.id), "attempt": .string(start.attempt)]
     let raw = ops.map {
-      "printf '%s\\n' \(shellQuote(Instance.requestLine($0, args))) | /usr/bin/nc -U \(shellQuote(b.sbd.home.socket));"
+      "printf '%s\\n' \(shellQuote(Instance.requestLine($0, args))) | \(ncCommand(to: b.sbd.home.socket));"
     }
     let commands = ["signin", "signout"].map {
       "env -u CLAUDECODE -u SB_SESSION_ID \(shellQuote("\(Instance.bin)/sb")) ext \($0) \(Self.id) 2>&1; echo \"status $?\";"
