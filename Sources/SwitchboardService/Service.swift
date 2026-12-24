@@ -387,6 +387,10 @@ public final class Service {
   /// How long a write of an answer on a host's socket may wait for the client to read before sbd drops the
   /// connection. Only tests change it.
   var hostSendTimeoutSeconds: Double = 30
+  /// How long `slash-commands` waits for its reads. A host with many skills needs one command for each skill's file,
+  /// so this is longer than `Config.hostReadSeconds`. It stays below the 60 s that `sb slash` waits. Only tests
+  /// change it.
+  var slashReadSeconds: Double = 50
   /// When sbd last pruned the recorded ids of the hosts' events.
   var hostEventsPruned: Int64 = 0
   let triageJobs = jobQueue("sbd.triage", width: 2)

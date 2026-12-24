@@ -245,48 +245,88 @@ extension Service {
   }
 
   /// The session's last assistant reply from its transcript, which is read
-  /// off the state queue, else the one its Stop hook reported.
+  /// off the state queue, else the one its Stop hook reported. The Stop
+  /// hook's reply also answers when the read takes longer than
+  /// `Config.hostReadSeconds`.
   private func reply(_ request: Request, origin: RequestOrigin) throws -> JSON {
-    let (id, findTranscript, hooked, turnRunning) = try queue.sync {
-      () -> (String, () -> (any Conversation)?, String?, Bool) in
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
+    let (id, findTranscript, held) = try queue.sync { () -> (String, () -> (any Conversation)?, HookReply) in
       try requireOnHost(request, origin: origin)
       let id = try lookup(request.args)
-      let facts = entries[id]!.facts
-      return (id, transcriptFinder(id), facts.lastReply, facts.turnRunning)
+      return (id, transcriptFinder(id, within: limit), HookReply(entries[id]!.facts))
     }
-    let last = try Self.lastReply(of: id, findTranscript(), hooked: hooked)
-    return [
-      "session": .string(id), "reply": .string(last.text),
-      "source": .string(last.fromTranscript ? "transcript" : "hook"), "turnRunning": .bool(turnRunning),
-    ]
+    return try reply(of: id, held: held, within: limit, findTranscript: findTranscript)
+  }
+
+  /// With `Config.hostReadSeconds`, it stays below the 30 s that the MCP `read_reply` tool waits.
+  private static let heldReplyWaitSeconds: Double = 2
+
+  /// What sbd holds of a session's last turn.
+  struct HookReply: Sendable {
+    var text: String?
+    var turnRunning: Bool
+
+    init(_ facts: SessionFacts) {
+      text = facts.lastReply
+      turnRunning = facts.turnRunning
+    }
+  }
+
+  /// The answer of `reply` for the session, where `held` is what sbd held before the read. A reply from the transcript
+  /// goes with `held.turnRunning`, because the turn can write more after the read. Without one, the answer takes what
+  /// sbd holds after the read ended or was cut off, so a Stop hook that arrives during the read counts. The state
+  /// queue can be busy with another request's tmux command. After `heldReplyWaitSeconds` the answer is `held`.
+  func reply(
+    of id: String, held: HookReply, within limit: HostReadLimit, findTranscript: @escaping () -> (any Conversation)?
+  ) throws -> JSON {
+    func answer(_ reply: String, source: String, turnRunning: Bool) -> JSON {
+      [
+        "session": .string(id), "reply": .string(reply), "source": .string(source), "turnRunning": .bool(turnRunning),
+      ]
+    }
+    let read = Result { try limit.run("the read of \(id)'s transcript") { findTranscript()?.tail().lastReply } }
+    if let text = try? read.get() { return answer(text, source: "transcript", turnRunning: held.turnRunning) }
+    let current = LargeStackThread.run(until: .now() + Self.heldReplyWaitSeconds) { [self] in
+      queue.sync { entries[id].map { HookReply($0.facts) } }
+    }
+    guard let hook = current ?? held else { throw APIError("no session \(id)") }
+    guard let reply = hook.text else {
+      _ = try read.get()
+      throw APIError("\(id) has no reply yet")
+    }
+    return answer(reply, source: "hook", turnRunning: hook.turnRunning)
   }
 
   /// The last reply in the conversation of session `id`, else `hooked`, the one that its Stop hook reported. It reads
   /// the transcript, so it runs off the state queue.
   static func lastReply(
     of id: String, _ conversation: (any Conversation)?, hooked: String?
-  ) throws -> (text: String, fromTranscript: Bool) {
-    if let text = conversation?.tail().lastReply { return (text, true) }
+  ) throws -> String {
+    if let text = conversation?.tail().lastReply { return text }
     guard let hooked else { throw APIError("\(id) has no reply yet") }
-    return (hooked, false)
+    return hooked
   }
 
   /// The `item-context` request: the transcript steps that lead up to the
   /// session's current item, as `ItemContext`. `steps` counts the steps
   /// before the anchor, from 1 to `ItemContext.maxSteps`. Like `chatLog`'s
   /// assistant-only read, it returns only Claude's steps, so it serves any
-  /// session. It reads the transcript off the state queue.
+  /// session. It reads the transcript off the state queue, and fails when
+  /// the read takes longer than `Config.hostReadSeconds`.
   private func itemContext(_ args: JSON) throws -> JSON {
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let (id, ref, anchor, findTranscript) = try queue.sync {
       () -> (String, String?, TranscriptAnchor, () -> (any Conversation)?) in
       let id = try lookup(args)
       let item = summary(id).triage
       let facts = entries[id]!.facts
       let anchor = TranscriptAnchor.of(item: item, facts: facts)
-      return (id, item?.ref, anchor, transcriptFinder(id))
+      return (id, item?.ref, anchor, transcriptFinder(id, within: limit))
     }
     let steps = min(max(args["steps"]?.int ?? ItemContext.defaultSteps, 1), ItemContext.maxSteps)
-    let read = findTranscript()?.context(anchor: anchor, steps: steps)
+    let read = try limit.run("the read of \(id)'s transcript") {
+      findTranscript()?.context(anchor: anchor, steps: steps)
+    }
     return try JSON(
       encoding: ItemContext(
         session: id, ref: ref, anchor: anchor.kind, anchored: read?.anchored ?? false, more: read?.more ?? false,
@@ -295,12 +335,14 @@ extension Service {
 
   /// Runs on the state queue. It returns a function that finds the session's
   /// transcript, so that the file checks and the folder search run off the queue.
-  func transcriptFinder(_ id: String) -> () -> (any Conversation)? {
+  /// With a `limit`, it gives the transcript the machine that `limit.gate` returns.
+  func transcriptFinder(_ id: String, within limit: HostReadLimit? = nil) -> () -> (any Conversation)? {
     let e = entries[id]!
     let session = e.session
     // A host whose site is not ready has no known folder, so the finder searches nothing.
     let account = try? conversationAccount(of: session)
-    let machine = site(for: session).machine
+    let base = site(for: session).machine
+    let machine = limit?.gate(base) ?? base
     let conversation = adapter(for: session).conversation
     let known = e.facts.transcriptPath.map { conversation.init(path: $0, machine: machine) }
     return {

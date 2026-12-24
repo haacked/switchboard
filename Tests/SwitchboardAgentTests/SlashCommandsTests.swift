@@ -691,14 +691,27 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(state == SkillListing.State())
   }
 
-  @Test func readFromTheOffsetWhoseSizeFailsLeavesNoListing() throws {
+  @Test func readFromTheOffsetWhoseSizeFailsKeepsTheStateAndTheOffset() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let (path, _) = try farListing(in: dir)
     var state = freshRead(path)
+    let before = state
     #expect(state.commands != nil)
 
     let succeeded = SkillListing.read(path, from: state.offset, into: &state, on: FailingMachine(failsSize: true))
+
+    #expect(!succeeded)
+    #expect(state == before)
+  }
+
+  @Test func readWithoutAnOffsetWhoseSizeFailsLeavesNoListing() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, _) = try farListing(in: dir)
+    var state = freshRead(path)
+
+    let succeeded = SkillListing.read(path, into: &state, on: FailingMachine(failsSize: true))
 
     #expect(!succeeded)
     #expect(state == SkillListing.State())
