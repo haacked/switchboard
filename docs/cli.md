@@ -81,6 +81,10 @@ sb mcp                       # the shared MCP servers
 sb mcp-server [--project <project>]  # the MCP server for Claude, on stdin and stdout
 sb ext                       # the installed extensions, each with its state, its sign-in, and its settings
 sb ext add <file> [--yes]    # installs an extension from its manifest, or replaces it, and asks for your approval; see "Work items from an extension" in develop.md
+sb ext approve <id> [--yes]  # shows what the extension can do and asks for your approval, unless you already approved it
+sb ext set <id> <key>=<value>  # sets one of its settings; <key>= clears it, and only <key> reads an API key from stdin
+sb ext on|off <id>           # turns the extension on or off
+sb ext rm <id>               # removes the extension and its sign-in or API key
 sb ext signin <id>           # signs sbd in to the extension's MCP server in the browser, prints the page's URL, and waits until the sign-in ends
 sb ext signout <id>          # deletes sbd's tokens for the extension and its cached items; the server can still list the sign-in
 sb host                      # the remote hosts in config.json, each host's ssh link, a hogli host's devbox as coder list shows it, and the count of a perSession host's boxes

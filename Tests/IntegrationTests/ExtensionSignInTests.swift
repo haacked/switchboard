@@ -28,15 +28,17 @@ import Testing
     #expect(try b.add(b.withSignIn()).state == .needsSignIn)
     #expect(try b.sources().first?.state == .needsSignIn)
     #expect(try b.progress() == SignInProgress(signedIn: false, waiting: false))
-    #expect(try b.sbd.sb("ext").contains(Self.command))
+    let before = try b.sbd.sb("ext")
+    #expect(before.contains(Self.command) && before.contains("sign-in: not signed in"), "\(before)")
     #expect(b.fake.requests.isEmpty && b.oauth.requests.isEmpty)
 
-    let r = try b.signin("--json")
+    let r = try b.runSignIn("--json")
     try #require(r.status == 0, "\(text(r))")
     let url = try #require(b.browser.calls.first)
     #expect(try decode(ExtensionInfo.self, r.stdout).state == .ready)
     #expect(r.stderr.contains(url), "\(text(r))")
     #expect(try b.progress() == SignInProgress(signedIn: true, waiting: false))
+    #expect(try b.sbd.sb("ext").contains("sign-in: signed in"))
 
     let list = try b.list("--refresh")
     #expect(list.error == nil)
@@ -59,7 +61,7 @@ import Testing
     try b.browser.become(.idle)
     try b.add(b.withSignIn())
 
-    let r = try b.signin()
+    let r = try b.runSignIn()
 
     #expect(r.status == 1, "\(text(r))")
     #expect(r.stdout.contains(try #require(b.browser.calls.first)), "\(text(r))")
@@ -187,7 +189,7 @@ import Testing
     #expect(try b.list("--refresh").error?.contains("redirect") == true)
     #expect(b.oauth.refreshes.count == 1)
     #expect(b.record?.refreshToken == b.oauth.refreshTokens.first, "a redirect ends no sign-in")
-    let again = try b.signin()
+    let again = try b.runSignIn()
     #expect(again.status == 1 && again.stderr.contains("redirect"), "\(text(again))")
     #expect(b.oauth.codeGrants.count == 2)
 
@@ -516,6 +518,8 @@ import Testing
     b.keychain.failDeletes()
     #expect(try b.sbd.run("ext", "signout", Self.id).status != 0)
     #expect(try b.list("--refresh").error == nil, "a sign-out that failed keeps the sign-in")
+    #expect(try b.sbd.run("ext", "rm", Self.id).status != 0)
+    #expect(try b.infos().count == 1 && b.accounts.count == 1, "a removal that failed keeps the extension")
     b.keychain.recover()
     #expect(FileManager.default.fileExists(atPath: b.itemsFile))
 
@@ -565,10 +569,47 @@ import Testing
       b.sbd.stopSbd()
       try b.sbd.startSbd()
     }
-    _ = try b.list("--refresh")
+    let list = try b.list("--refresh")
+    if !keychainRecovers {
+      #expect(added.status != 0, "\(text(added))")
+      #expect(list.error == nil, "the old manifest and the second sign-in stay")
+      #expect(b.fake.requests.dropFirst(sent).contains { header($0).hasSuffix(b.oauth.accessTokens[1]) })
+    }
     #expect(!b.fake.requests.dropFirst(sent).contains { header($0).hasSuffix(b.oauth.accessTokens[0]) })
     #expect(!b.oauth.refreshes.contains(b.oauth.refreshTokens[0]))
     if keychainRecovers { try expectNoSignIn(b, "after a restart") }
+  }
+
+  @Test(arguments: ["off", "not approved"])
+  func aSignOutWorksWhileTheExtensionCanNotRun(_ why: String) throws {
+    let b = try ExtensionBench(signIn: true)
+    try b.add(b.withSignIn())
+    try b.signIn()
+    if why == "off" {
+      _ = try b.ext(["off", Self.id])
+    } else {
+      let asksForMore = b.withSignIn().merging(["sessionMcp": true]) { $1 }
+      try #require(try !b.add(asksForMore, approve: false).approved)
+    }
+    try #require(b.accounts.count == 1)
+
+    try b.sbd.sb("ext", "signout", Self.id)
+
+    #expect(b.accounts.isEmpty)
+  }
+
+  /// `sb ext add` deletes the sign-in before it writes the new manifest, and here nothing did.
+  @Test func aManifestThatMovesInTheFolderEndsTheSignIn() throws {
+    let b = try ExtensionBench(signIn: true)
+    try b.add(b.withSignIn())
+    try b.signIn()
+
+    try b.manifest(b.withSignIn(url: "\(b.fake.origin)/mcp2")).text
+      .write(toFile: "\(b.folder)/manifest.json", atomically: true, encoding: .utf8)
+    _ = try b.ext(["on", Self.id])
+
+    #expect(b.accounts.isEmpty)
+    #expect(try b.progress()?.signedIn == false)
   }
 
   // MARK: Another kind of sign-in
@@ -609,7 +650,7 @@ import Testing
     try b.sbd.startSbd()
     try #require(b.accounts.count == 1)
 
-    try b.sbd.sb("ext", "rm", Self.id)
+    #expect(try b.sbd.sb("ext", "rm", Self.id).contains("its sign-in"))
 
     #expect(b.accounts.isEmpty)
     #expect(try b.infos().isEmpty)
@@ -658,10 +699,10 @@ import Testing
     try b.add(b.withSignIn())
 
     b.oauth.tokenAnswer = .echo(status: 400)
-    let failed = try b.signin()
+    let failed = try b.runSignIn()
     #expect(failed.status == 1 && failed.stderr.contains("[key]"), "\(text(failed))")
     b.oauth.tokenAnswer = nil
-    let signedIn = [try b.signin(), try b.signin("--json")]
+    let signedIn = [try b.runSignIn(), try b.runSignIn("--json")]
     #expect(signedIn.allSatisfy { $0.status == 0 }, "\(signedIn.map(text))")
     #expect(try b.list("--refresh").items.map(\.title) == ["has [key]"])
     b.oauth.tokenAnswer = .echo(status: 503)

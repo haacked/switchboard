@@ -421,12 +421,7 @@ struct SignInKeychain {
   func releaseWrites() { try? FileManager.default.removeItem(atPath: "\(dir)/hold-add") }
   /// Whether a write began to wait within the seconds.
   func holdsWrite(within seconds: Double) -> Bool {
-    let deadline = Date().addingTimeInterval(seconds)
-    while Date() < deadline {
-      if FileManager.default.fileExists(atPath: "\(dir)/holding") { return true }
-      usleep(5_000)
-    }
-    return false
+    waitUntil(seconds: seconds) { FileManager.default.fileExists(atPath: "\(dir)/holding") }
   }
 
   private func lines(_ file: String) -> [String] {

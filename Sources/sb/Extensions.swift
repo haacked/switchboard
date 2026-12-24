@@ -4,7 +4,7 @@ import SwitchboardCore
 private let extensionsUsage =
   "usage: sb ext [--json] | add <file> [--yes] | approve <id> [--yes] | rm <id> | on <id> | off <id> | signin <id> | signout <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
 
-/// sbd ends a refresh of the sign-in, which can take 30 seconds, and then runs `security`.
+/// sbd first waits for a running refresh of the sign-in, which can take 30 seconds. It then runs `security`.
 private let signOutTimeout: TimeInterval = 120
 
 /// `sb ext`: the installed extensions, each of which is a manifest that maps an MCP server to a source of work items.
@@ -36,13 +36,12 @@ func ext(_ a: Args) {
     show(approved(installed(words[0]), a))
   case "rm":
     takes(1)
-    let signsIn = !a.json && decode(installed(words[0]), as: ExtensionInfo.self).signIn != nil
     let result = call("extension-rm", ["id": .string(words[0])], timeout: signOutTimeout)
     if a.json { return printJSON(result) }
     let links = result["links"]?.int ?? 0
     let left = links == 1 ? " 1 item stays as it is" : " \(links) items stay as they are"
     print(
-      "Removed \(words[0]) and its \(signsIn ? "sign-in" : "API key").\(links > 0 ? "\(left) in its tracker." : "")"
+      "Removed \(words[0]) and its sign-in or API key.\(links > 0 ? "\(left) in its tracker." : "")"
         .printable)
   case "on", "off":
     takes(1)

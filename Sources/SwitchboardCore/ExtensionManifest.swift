@@ -637,7 +637,8 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     lines += writes.map(call)
     if sessionServer == true {
       lines.append(
-        "sessions: each session that you start from it on this Mac gets this server, with every tool that it has, and signs in itself"
+        "sessions: each session that you start from it on this Mac gets this server, with every tool that it has"
+          + (signIn == nil ? "" : ", and signs in itself")
       )
     }
     if let startToken {

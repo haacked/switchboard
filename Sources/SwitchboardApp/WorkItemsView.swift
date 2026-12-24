@@ -20,7 +20,8 @@ struct WorkItemsView: View {
       WorkItemsPane(source: source, content: model.itemsContent(of: source))
         .onAppear { model.refreshItems(sourceID, olderThan: 60) }
         .onChange(of: model.signInProgress(of: source)) { old, new in
-          if let text = SignInProgress.announcement(from: old, to: new, source: source.title) {
+          let cancelled = model.work.signIns[sourceID]?.isCancel == true
+          if let text = SignInProgress.announcement(from: old, to: new, source: source.title, cancelled: cancelled) {
             AccessibilityNotification.Announcement(text).post()
           }
         }
@@ -175,13 +176,13 @@ extension SignInProgress {
   static let waitingText = "Waiting for your browser…"
 
   /// What VoiceOver says when a source's sign-in goes from `old` to `new`, or nil for a change that needs no word, such
-  /// as a cancel.
-  static func announcement(from old: Self?, to new: Self?, source: String) -> String? {
+  /// as a cancel. `cancelled` tells a cancelled Sign In Again from one that worked, because both end signed in.
+  static func announcement(from old: Self?, to new: Self?, source: String, cancelled: Bool = false) -> String? {
     guard let new else { return nil }
     let waited = old?.waiting == true
     if let error = new.error, error != old?.error { return error }
     if new.waiting { return waited ? nil : waitingText }
-    return new.signedIn && (waited || old?.signedIn == false) ? "You're signed in to \(source)" : nil
+    return new.signedIn && (old?.signedIn == false || (waited && !cancelled)) ? "You're signed in to \(source)" : nil
   }
 }
 

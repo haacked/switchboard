@@ -430,8 +430,9 @@ extension MCPOAuthTests {
       #expect(metadata.registrationEndpoint?.absoluteString == "https://auth.example.com/tenant1/register")
     }
 
-    @Test func aServerWithoutARegistrationEndpointIsAccepted() throws {
-      #expect(try metadata(serverJSON.with("registration_endpoint", nil)).registrationEndpoint == nil)
+    @Test(arguments: [nil, .null] as [JSON?])
+    func aServerWithoutARegistrationEndpointIsAccepted(_ value: JSON?) throws {
+      #expect(try metadata(serverJSON.with("registration_endpoint", value)).registrationEndpoint == nil)
     }
 
     static let wrongIssuers: [Named<JSON?>] = [
@@ -557,6 +558,9 @@ extension MCPOAuthTests {
       "http://127.0.0.1@auth.example.com/x", "http://127.0.0.1:80@auth.example.com/x",
       "http://auth.example.com/127.0.0.1", "https://", "https:///x", "//auth.example.com/x", "auth.example.com/x", "/x",
       "https://AUTH.example.com/x",
+      // `URL.host` answers the decoded host, so each of these reads as a plain name there.
+      "http://%31%32%37.0.0.1/", "http://127.0.0.%31/", "http://%31%32%37.0.0.1:8080/x",
+      "https://%61uth.example.com/", "https://auth%2Eexample.com/",
     ]
 
     @Test(arguments: OAuthURLKind.allCases, refused)

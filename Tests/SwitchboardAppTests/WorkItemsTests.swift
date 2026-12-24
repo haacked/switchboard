@@ -173,6 +173,16 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(SignInProgress.announcement(from: old, to: new, source: "Tickets") == text)
   }
 
+  /// A cancelled Sign In Again keeps the earlier sign-in, so it ends as one that worked does.
+  @Test func voiceOverSaysNothingForACancelledSignInAgain() {
+    func text(from old: SignInProgress) -> String? {
+      SignInProgress.announcement(from: old, to: Self.signedIn, source: "Tickets", cancelled: true)
+    }
+
+    #expect(text(from: Self.waitingAgain) == nil)
+    #expect(text(from: Self.waiting) == "You're signed in to Tickets", "sbd was already saving the tokens")
+  }
+
   @Test(
     arguments: [
       (nil, nil, nil), (false, idle, nil),
@@ -224,6 +234,22 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     return (model, sent)
   }
 
+  /// Holds the first sign-in request until the semaphore's signal and then fails it. Later ones succeed at once.
+  private func holdFirstSignIn(
+    _ model: BoardModel, _ sent: SentRequests, thenFail error: String
+  ) -> DispatchSemaphore {
+    let release = DispatchSemaphore(value: 0)
+    let calls = Counter()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      guard calls.increment() == 1 else { return .null }
+      release.wait()
+      throw Refusal(description: error)
+    }
+    return release
+  }
+
   private func signInRequests(_ sent: SentRequests) -> [String] { sent.ops.filter { $0.hasPrefix("extension-") } }
 
   /// The 5 second poll shows how the sign-in goes, so the app doesn't wait for its end.
@@ -263,19 +289,44 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(answered.value == 0)
   }
 
+  @Test func onlyANewerSignInMakesTheModelForgetACancel() async throws {
+    let (model, sent) = try signInModel()
+    func poll(waiting: Bool, askedAt: Int64) {
+      let signIn = SignInProgress(signedIn: true, waiting: waiting)
+      model.apply(itemSources: [source(signIn: signIn)], askedAt: askedAt)
+    }
+    func isCancel() -> Bool? { model.work.signIns["fixture"]?.isCancel }
+    poll(waiting: true, askedAt: nowMs())
+
+    model.cancelSignIn(of: "fixture")
+    await sent.wait(for: "extension-signin-cancel")
+    #expect(isCancel() == true)
+    poll(waiting: false, askedAt: nowMs())
+    #expect(isCancel() == true)
+    poll(waiting: true, askedAt: 0)
+    #expect(isCancel() == true, "the poll began before the cancel")
+
+    poll(waiting: false, askedAt: nowMs())
+    poll(waiting: true, askedAt: nowMs())
+    #expect(isCancel() == false)
+  }
+
+  /// The next sign-in can be another person's. sbd answers no items until its first read with that sign-in.
+  @Test func theItemsOfAnEarlierSignInDoNotComeBack() throws {
+    let model = itemsModel([item("A")])
+    try #require(model.work.lists[openPage]?.items.count == 1)
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.apply(itemSources: [source(signIn: SignInProgress(signedIn: true, waiting: false))])
+    model.apply(itemList: list([], error: "no answer", polledAt: nil), for: openPage)
+
+    #expect(model.work.lists[openPage]?.items.isEmpty == true)
+  }
+
   /// sbd fails the request of a sign-in that a cancel or a newer sign-in ended. That is no news to the user.
   @Test(arguments: [true, false]) func theLateFailureOfAnEndedSignInShowsNothing(_ cancels: Bool) async throws {
     let (model, sent) = try signInModel()
-    let release = DispatchSemaphore(value: 0)
-    let held = Counter()
-    model.send = { op, args in
-      sent.append(op, args)
-      guard op == "extension-signin" else { return .null }
-      held.increment()
-      guard held.value == 1 else { return .null }
-      release.wait()
-      throw Refusal(description: "a newer sign-in replaced this one")
-    }
+    let release = holdFirstSignIn(model, sent, thenFail: "a newer sign-in replaced this one")
     func notice() -> WorkItemsNotice? { shownNotice(model) }
     model.signIn(to: "fixture")
     await sent.wait(for: "extension-signin")
@@ -362,16 +413,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   /// The answer to an older request must not count for a source that left the list and came back.
   @Test func aRemovedSourcesRequestDoesNotAnswerForTheNewSource() async throws {
     let (model, sent) = try signInModel()
-    let release = DispatchSemaphore(value: 0)
-    let calls = Counter()
-    model.send = { op, args in
-      sent.append(op, args)
-      guard op == "extension-signin" else { return .null }
-      calls.increment()
-      guard calls.value == 1 else { return .null }
-      release.wait()
-      throw Refusal(description: "the old one failed")
-    }
+    let release = holdFirstSignIn(model, sent, thenFail: "the old one failed")
     model.signIn(to: "fixture")
     await sent.wait(for: "extension-signin")
     model.apply(itemSources: [])

@@ -135,7 +135,7 @@ import os
 
   /// How the first start call fails.
   enum FirstCall: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case toolError, rpcError, dropped, http503, timedOut, unreadable
+    case toolError, rpcError, dropped, http401, http503, timedOut, unreadable
 
     /// Whether the server's answer shows that the tool didn't run.
     var isRefusal: Bool { self == .toolError || self == .rpcError }
@@ -145,6 +145,7 @@ import os
       case .toolError: b.refuse("take_ticket", "T-1 is locked")
       case .rpcError: break
       case .dropped: b.fake.answer(tool: "take_ticket", .drop)
+      case .http401: b.fake.answer(tool: "take_ticket", FakeMCP.badToken)
       case .http503: b.fake.answer(tool: "take_ticket", .http(status: 503, body: "busy"))
       case .timedOut: b.fake.answer(tool: "take_ticket", .stall)
       case .unreadable: b.fake.answer(tool: "take_ticket", .http(status: 200, body: "<html>"))
@@ -1495,6 +1496,19 @@ import os
     _ = try b.started()
     #expect(b.calls("take_ticket").count == 2)
     #expect(b.oauth.refreshes.count == 1)
+  }
+
+  @Test func aStartCallWhoseTokenCanNotBeRenewedStillCountsAsSent() throws {
+    let b = try signedInBench()
+    b.fake.answer(tool: "take_ticket", FakeMCP.badToken)
+    b.oauth.tokenAnswer = .http(status: 503)
+
+    let error = b.startFailure()
+
+    #expect(error.contains("can't tell whether take_ticket ran"), "\(error)")
+    #expect(b.calls("take_ticket").count == 1)
+    #expect(b.oauth.refreshes.count == 1)
+    #expect(try b.records().isEmpty)
   }
 
   /// The mark after a start is a read, so sbd repeats it with the new token. Without a mark, sbd would never give the

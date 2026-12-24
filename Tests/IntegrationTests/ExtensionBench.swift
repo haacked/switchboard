@@ -245,13 +245,13 @@ final class ExtensionBench {
   // MARK: The sign-in
 
   /// Runs `sb ext signin`, which waits until the sign-in ends.
-  func signin(_ flags: String...) throws -> CommandResult {
+  func runSignIn(_ flags: String...) throws -> CommandResult {
     try sbd.run(["ext", "signin", Self.id] + flags, timeout: 60)
   }
 
   /// Signs in through the browser stub, and fails the test when that doesn't work.
   func signIn() throws {
-    let r = try signin("--json")
+    let r = try runSignIn("--json")
     try #require(r.status == 0, "\(text(r))\n\(log)")
   }
 

@@ -86,7 +86,6 @@ final class FakeOAuth: @unchecked Sendable {
 
   var requests: [HTTPMessage] { lock.withLock { log } }
   var registrations: [JSON] { requests.filter { $0.route == "/register" }.compactMap(\.body) }
-  var authorizations: [[String: String]] { requests.filter { $0.route == "/authorize" }.map(\.query) }
   private func grants(_ type: String) -> [[String: String]] {
     requests.filter { $0.route == "/token" }.map(\.form).filter { $0["grant_type"] == type }
   }

@@ -95,6 +95,22 @@ extension MCPAuthTests {
       }
     }
 
+    @Test func discoveryAndRegistrationShareOneTimeLimit() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.answer(.initialize) { _ in
+        Thread.sleep(forTimeInterval: 0.3)
+        return (401, [:], Data())
+      }
+
+      _ = try b.begin(try b.auth())
+
+      for endpoint in [Fake.Endpoint.resourceMetadata, .serverMetadata, .registration] {
+        let sent = try #require(b.server.requests(endpoint).first)
+        #expect(sent.request.timeoutInterval <= 29.75, "\(endpoint)")
+      }
+    }
+
     @Test func aSignInIsStoredUnderItsOwnAccountAndGivesTheHeader() throws {
       let b = try SignInBench()
       defer { b.remove() }
@@ -303,17 +319,6 @@ extension MCPAuthTests {
       #expect(b.server.requests.allSatisfy { $0.url.hasPrefix("https://") })
       #expect(b.server.requests(.registration).isEmpty)
     }
-
-    /// `URL.host` answers the decoded host, so each of these reads as a plain name there.
-    @Test(arguments: [
-      "http://%31%32%37.0.0.1/", "http://127.0.0.%31/", "http://%31%32%37.0.0.1:8080/x", "https://%61uth.example.com/",
-      "https://auth%2Eexample.com/",
-    ])
-    func aPercentEncodedHostIsRefused(_ url: String) {
-      for allowLoopback in [true, false] {
-        #expect(throws: APIError.self) { try MCPOAuth.url(url, allowLoopback: allowLoopback, at: "issuer") }
-      }
-    }
   }
 }
 
@@ -324,7 +329,7 @@ extension MCPAuthTests {
     @Test func aManifestsClientRegistersNothingAndUsesItsPort() throws {
       let b = try SignInBench()
       defer { b.remove() }
-      let port = try #require(LocalPort.free())
+      let port = try reservedPort()
       b.server.setServerMetadata(["token_endpoint_auth_methods_supported": ["client_secret_basic"]])
       let auth = try b.auth(clientId: "switchboard-desktop", callbackPort: port)
 
@@ -412,6 +417,20 @@ extension MCPAuthTests {
       #expect(b.browser.opened.isEmpty)
     }
 
+    @Test(arguments: ["refused", "not JSON"])
+    func aRegistrationThatFailsOpensNoBrowser(_ answer: String) throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.answer(.registration) { _ in
+        answer == "refused" ? Fake.json(400, ["error": "invalid_redirect_uri"]) : Fake.html(200)
+      }
+      let auth = try b.auth()
+
+      #expect(try failureText { try b.beginDirectly(auth) } != nil)
+      #expect(b.server.requests(.registration).count == 1)
+      #expect(b.browser.opened.isEmpty)
+    }
+
     @Test func aRegistrationThatNamesNoRedirectsWorks() throws {
       let b = try SignInBench()
       defer { b.remove() }
@@ -465,6 +484,7 @@ extension MCPAuthTests {
 
       #expect(!start.opened)
       #expect(start.openError?.contains("sbtest no browser") == true)
+      #expect(start.openError?.contains(start.url) == false)
       #expect(auth.progress.waiting)
       let code = try b.approve(start)
       #expect(try b.failure(auth, start) == nil)
@@ -766,7 +786,7 @@ extension MCPAuthTests {
     @Test func aReplacedAttemptLeavesTheCallbackPort() throws {
       let b = try SignInBench()
       defer { b.remove() }
-      let port = try #require(LocalPort.free())
+      let port = try reservedPort()
       let auth = try b.auth(clientId: "switchboard-desktop", callbackPort: port)
       let gate = b.server.hold(.serverMetadata)
       defer { gate.open() }
@@ -1205,14 +1225,9 @@ extension MCPAuthTests {
   @Suite struct DeletionTests {
     /// Whether the sign-out ended or ran a deletion within the seconds.
     private func deletes(_ b: SignInBench, _ signOut: Worker<Void>, within seconds: Double) -> Bool {
-      let deadline = Date().addingTimeInterval(seconds)
-      repeat {
-        if signOut.isDone || b.keychain.calls.contains(where: { $0.hasPrefix("delete-generic-password") }) {
-          return true
-        }
-        usleep(5_000)
-      } while Date() < deadline
-      return false
+      waitUntil(seconds: seconds) {
+        signOut.isDone || b.keychain.calls.contains { $0.hasPrefix("delete-generic-password") }
+      }
     }
 
     /// Without the lock, the sign-out deletes while the refresh is held, and the refresh can then write the record
@@ -1260,6 +1275,8 @@ extension MCPAuthTests {
       _ = try refresh.result()
 
       #expect(b.keychain.writes.count == writesAtClose)
+      let issued = try #require(b.server.issued.last)
+      #expect(b.keychain.record()?.refreshToken == issued.refresh, "a replacement reads the new token")
     }
 
     /// A closed MCPAuth has a replacement, which reads the same Keychain item.
@@ -1786,7 +1803,7 @@ extension MCPAuthTests {
       server.answer(metadata, status: "200 OK", headers: ["Content-Type": "application/json"], body: json.text)
       let auth = try b.liveAuth(url: server.base + "/mcp")
 
-      #expect(try failureText { try b.beginDirectly(auth) } != nil)
+      #expect(try failureText { try b.beginDirectly(auth) }?.contains("over 256 KB") == true)
 
       #expect(server.paths == ["/mcp", metadata])
     }

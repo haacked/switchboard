@@ -10,15 +10,7 @@ import Testing
   private static let id = "acme.tickets"
   private static let url = "https://tickets.example.com/mcp"
 
-  struct Shape: Sendable, CustomTestStringConvertible {
-    var testDescription: String
-    var change: @Sendable (inout Session) -> Void
-
-    init(_ description: String, _ change: @escaping @Sendable (inout Session) -> Void) {
-      testDescription = description
-      self.change = change
-    }
-  }
+  typealias Change = @Sendable (inout Session) -> Void
 
   private func manifest(id: String, server: [String: JSON]) -> JSON {
     [
@@ -131,19 +123,21 @@ import Testing
     }
   }
 
-  @Test(arguments: [
-    Shape("no item") { $0.item = nil },
-    Shape("an item of another source") { $0.item = Box(WorkItemRef(source: "acme.other", id: "T-1")) },
-    Shape("on a host") { $0.host = "mini" },
-    Shape("an empty server list") { $0.mcp = [] },
-    Shape("a server list that names the extension's server") { $0.mcp = ["ext_acme_tickets"] },
-    Shape("a Manager conversation") { $0.manager = true },
-    Shape("the operator") { ($0.manager, $0.isOperator) = (true, true) },
-    Shape("the Operator chat") { ($0.manager, $0.operatorChat) = (true, true) },
-    Shape("a group's chat") { $0.chat = "g1" },
-  ])
-  func anotherSessionGetsNoServer(_ shape: Shape) throws {
-    let args = try args(shape.change)
+  static let otherSessions: [Named<Change>] = [
+    Named("no item") { $0.item = nil },
+    Named("an item of another source") { $0.item = Box(WorkItemRef(source: "acme.other", id: "T-1")) },
+    Named("on a host") { $0.host = "mini" },
+    Named("an empty server list") { $0.mcp = [] },
+    Named("a server list that names the extension's server") { $0.mcp = ["ext_acme_tickets"] },
+    Named("a Manager conversation") { $0.manager = true },
+    Named("the operator") { ($0.manager, $0.isOperator) = (true, true) },
+    Named("the Operator chat") { ($0.manager, $0.operatorChat) = (true, true) },
+    Named("a group's chat") { $0.chat = "g1" },
+  ]
+
+  @Test(arguments: otherSessions)
+  func anotherSessionGetsNoServer(_ change: Named<Change>) throws {
+    let args = try args(change.value)
 
     #expect(!args.joined(separator: " ").contains("tickets"), "\(args)")
   }

@@ -105,7 +105,7 @@ final class ExtensionLibrary: Sendable {
     do {
       let manifest = try readManifest(manifestFile(id), "\(id)'s manifest")
       guard manifest.id == id else { throw APIError("the manifest in \(folder(id)) has the id \(manifest.id)") }
-      if auth?.server != manifest.server { auth = signIn(of: manifest) }
+      if auth?.server != manifest.server { auth = makeAuth(for: manifest) }
       let origin = manifest.server.origin
       let security = security
       let key = manifest.server.apiKey.map {
@@ -128,7 +128,7 @@ final class ExtensionLibrary: Sendable {
   }
 
   /// nil for a manifest without a browser sign-in.
-  private func signIn(of manifest: ExtensionManifest) -> MCPAuth? {
+  private func makeAuth(for manifest: ExtensionManifest) -> MCPAuth? {
     guard manifest.server.oauth != nil else { return nil }
     let open = open
     return MCPAuth(
@@ -281,7 +281,7 @@ final class ExtensionLibrary: Sendable {
   private func requireSignIn(_ id: String) throws -> (auth: MCPAuth, installed: InstalledExtension) {
     let entry = try entry(id)
     if let problem = Self.signInProblem(id, entry) { throw problem }
-    return (try Self.signIn(id, entry), entry.installed)
+    return (try Self.auth(of: id, entry), entry.installed)
   }
 
   /// Throws unless the user can still sign in to the extension through `auth`. The caller holds `changing`.
@@ -291,9 +291,9 @@ final class ExtensionLibrary: Sendable {
     return current.installed
   }
 
-  private func signIn(_ id: String) throws -> MCPAuth { try Self.signIn(id, try entry(id)) }
+  private func auth(of id: String) throws -> MCPAuth { try Self.auth(of: id, try entry(id)) }
 
-  private static func signIn(_ id: String, _ entry: Entry) throws -> MCPAuth {
+  private static func auth(of id: String, _ entry: Entry) throws -> MCPAuth {
     guard let auth = entry.auth else { throw APIError("\(id) has no sign-in in the browser") }
     return auth
   }
@@ -323,20 +323,20 @@ final class ExtensionLibrary: Sendable {
 
   /// Waits until the sign-in ends, and throws why it failed.
   func waitForSignIn(_ id: String, _ attempt: String) throws -> ExtensionInfo {
-    try signIn(id).outcome(attempt)
+    try auth(of: id).outcome(attempt)
     return try info(id)
   }
 
   /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
   func cancelSignIn(_ id: String) throws -> ExtensionInfo {
-    try signIn(id).cancel("you cancelled the sign-in")
+    try auth(of: id).cancel("you cancelled the sign-in")
     return try info(id)
   }
 
   /// Deletes the sign-in and the cached items. It also works while the extension is off or not approved.
   func signOut(_ id: String) throws -> ExtensionInfo {
     try changing.withLock {
-      try signIn(id).signOut()
+      try auth(of: id).signOut()
       dropItems(id)
       put(id, try entry(id).installed)
       return try info(id)

@@ -438,7 +438,7 @@ public enum MCPOAuth {
         .flatMap { try? JSONCoding.decoder.decode(Record.self, from: $0) }
     }
 
-    /// Whether the tokens belong to this exact server and client, and the refresh token still has a safe place to go.
+    /// Whether the tokens belong to this exact server and client, and the token endpoint still passes the URL rule.
     public func usable(for current: ExtensionManifest.Server, allowLoopback: Bool) -> Bool {
       guard let signIn = current.oauth else { return false }
       return isSame(server, current.url.absoluteString) && manifestClientId == signIn.clientId

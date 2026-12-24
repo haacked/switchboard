@@ -77,6 +77,10 @@ struct WorkItemsState {
     let id = UUID()
     /// Whether the last sign-in is on its way to sbd, which answers once it opened the browser.
     var isSending: Bool
+    /// Whether the user's last request was a cancel, and no newer sign-in has begun outside the app.
+    var isCancel = false
+    /// In ms.
+    let askedAt = nowMs()
     var problem: Problem?
   }
 
@@ -225,6 +229,7 @@ extension BoardModel {
       return source
     }
     forgetOldSignIns(drawable, askedAt: askedAt)
+    forgetItemsWithoutASignIn(drawable)
     if work.sources != drawable { work.sources = drawable }
     leaveHiddenMainView()
   }
@@ -267,12 +272,13 @@ extension BoardModel {
 
   /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
   func cancelSignIn(of source: String) {
-    let request = WorkItemsState.SignInRequest(isSending: false)
+    let request = WorkItemsState.SignInRequest(isSending: false, isCancel: true)
     work.signIns[source] = request
     perform(
       "extension-signin-cancel", ["id": .string(source)], on: itemWork,
       failed: { error in
         guard self.work.signIns[source]?.id == request.id else { return }
+        self.work.signIns[source]?.isCancel = false
         self.work.signIns[source]?.problem = .init("\(error)", isWaiting: true)
       })
   }
@@ -286,6 +292,10 @@ extension BoardModel {
         work.signIns[id] = nil
         continue
       }
+      // `sb ext signin` began another sign-in after the cancel.
+      if askedAt >= request.askedAt, source.signIn?.waiting == true, itemSource(id)?.signIn?.waiting != true {
+        work.signIns[id]?.isCancel = false
+      }
       guard let problem = request.problem, askedAt >= problem.answeredAt else { continue }
       let isOver =
         if problem.isWaiting {
@@ -295,6 +305,15 @@ extension BoardModel {
             || source.state != itemSource(id)?.state
         }
       if isOver { work.signIns[id]?.problem = nil }
+    }
+  }
+
+  /// Drops the items that sbd read for a source that now needs a sign-in, because the next one can be another person's.
+  /// Without this, `apply(itemList:)` would show them again until the first read of the new sign-in.
+  private func forgetItemsWithoutASignIn(_ sources: [SourceDescriptor]) {
+    let signedOut = Set(sources.filter { $0.state == .needsSignIn }.map(\.id))
+    for (page, list) in work.lists where signedOut.contains(page.source) && list.polledAt != nil {
+      work.lists[page] = nil
     }
   }
 

@@ -110,9 +110,7 @@ private let row: JSON = [
   "changed": "2026-12-02T10:00:00Z", "labels": ["hinge", "paint"], "priority": "high",
 ]
 
-private func decode(
-  _ json: JSON, allowLoopback: Bool = false
-) throws -> ExtensionManifest {
+private func decode(_ json: JSON, allowLoopback: Bool = false) throws -> ExtensionManifest {
   try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
 }
 
@@ -185,8 +183,7 @@ struct ManifestChange: Sendable, CustomTestStringConvertible {
 
 /// Checks that the manifest is refused with an error that holds each text.
 private func expectRefused(
-  _ json: JSON, naming texts: [String], allowLoopback: Bool = false,
-  sourceLocation: SourceLocation = #_sourceLocation
+  _ json: JSON, naming texts: [String], allowLoopback: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
 ) {
   let error = #expect(throws: APIError.self, sourceLocation: sourceLocation) {
     _ = try decode(json, allowLoopback: allowLoopback)
@@ -1033,9 +1030,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 // MARK: Permissions
 
 @Suite struct ExtensionPermissionsTests {
-  private func hash(_ json: JSON) throws -> String {
-    try decode(json).permissions.hash
-  }
+  private func hash(_ json: JSON) throws -> String { try decode(json).permissions.hash }
 
   @Test func theHashIs64HexDigits() throws {
     #expect(try hash(fullManifest).wholeMatch(of: #/[0-9a-f]{64}/#) != nil)
@@ -1223,13 +1218,14 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(lines.contains { $0.hasPrefix("sign-in: ") && $0.contains("port 8765") }, "\(lines)")
   }
 
-  @Test(arguments: [true, false])
-  func theLinesSayWhenASessionGetsTheServer(_ sessionMcp: Bool) throws {
-    let json = smallManifest.replacing(["sessionMcp"], with: .bool(sessionMcp))
+  @Test(arguments: [true, false], [true, false])
+  func theLinesSayWhenASessionGetsTheServer(_ sessionMcp: Bool, _ signsIn: Bool) throws {
+    let json = (signsIn ? bareOAuthManifest : smallManifest).replacing(["sessionMcp"], with: .bool(sessionMcp))
     let line =
-      "sessions: each session that you start from it on this Mac gets this server, with every tool that it has, and signs in itself"
+      "sessions: each session that you start from it on this Mac gets this server, with every tool that it has"
+      + (signsIn ? ", and signs in itself" : "")
 
-    #expect(try decode(json).permissions.lines.contains(line) == sessionMcp)
+    #expect(try decode(json).permissions.lines.filter { $0.hasPrefix("sessions: ") } == (sessionMcp ? [line] : []))
   }
 
   @Test(arguments: [
