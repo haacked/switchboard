@@ -198,6 +198,9 @@ public struct Config: Codable, Equatable, Sendable {
   /// How many days a work session stays Done before sbd removes it, or 0 for never. `sb auto-remove` changes it.
   public var removeDoneAfterDays = 0
   public static let maxRemoveDoneAfterDays = 365
+  /// Whether sbd removes the worktree of a session that is marked Done. `Service.doneWorktreeSettings` reads it from
+  /// the file, because this value is also the default of a config.json that sbd couldn't read.
+  public var doneWorktrees = DoneWorktreeSettings()
   /// The context size in tokens at which a Manager conversation's header suggests ending it. 0 turns that hint off.
   public var conversationHintTokens = 120_000
   public static let maxConversationHintTokens = 10_000_000
@@ -258,7 +261,8 @@ public struct Config: Codable, Equatable, Sendable {
     case testClock, machineLog, hostWaitSeconds, pasteSettleSeconds, stopWaitSeconds, reviewTimeoutSeconds,
       gitTimeoutSeconds, mcpServers,
       ssh, coder, hogli, hosts, repos, repoRoots, branchPrefix, followupsFile,
-      cleanupDeletes, supacode, removalDelaySeconds, removeDoneAfterDays, conversationHintTokens
+      cleanupDeletes, supacode, removalDelaySeconds, removeDoneAfterDays, doneWorktrees,
+      conversationHintTokens
     case claudeConfigDirs, codexHomes, github, gitlab, depot, argocd, trunk, snapshotEvery, triage, autoContinue, usage,
       docket,
       slack, planUpdates,
@@ -364,6 +368,7 @@ public struct Config: Codable, Equatable, Sendable {
     removeDoneAfterDays =
       try Self.decodeBounded(c, .removeDoneAfterDays, upTo: Self.maxRemoveDoneAfterDays, unit: "days")
       ?? d.removeDoneAfterDays
+    doneWorktrees = try c.decodeIfPresent(DoneWorktreeSettings.self, forKey: .doneWorktrees) ?? d.doneWorktrees
     conversationHintTokens =
       try Self.decodeBounded(c, .conversationHintTokens, upTo: Self.maxConversationHintTokens, unit: "tokens")
       ?? d.conversationHintTokens

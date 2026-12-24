@@ -805,6 +805,12 @@ let usage = """
                                   does, and the last sweep's skips. Off by
                                   default. Settings in the Switchboard app
                                   changes it
+    done-worktree                 show whether sbd removes a session's worktree
+                                  when the session is marked Done, and each
+                                  repository with its own setting. On by
+                                  default. Settings in the Switchboard app
+                                  changes it, and doneWorktrees in config.json
+                                  also holds the repositories
     autocontinue [on|off|status]  send "Claude can continue" sessions their
                                   next step on their own, or show what holds
                                   each one back. Off by default
@@ -1646,6 +1652,8 @@ case "open-shell":
   openShell(a)
 case "auto-remove":
   autoRemove(a)
+case "done-worktree":
+  doneWorktree(a)
 case "activity":
   activity(a)
 case "profile":

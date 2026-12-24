@@ -297,6 +297,8 @@ public final class Service {
   /// config.json didn't decode.
   /// The lock guards it, because the follow-through and top-up queues read the settings too.
   let configRead = OSAllocatedUnfairLock<(stamp: Date?, config: Config?)?>(initialState: nil)
+  /// Whether this sbd ever found config.json. The lock guards it, because `doneWorktreeSettings` runs on any queue.
+  let configSeen = OSAllocatedUnfairLock(initialState: false)
   /// Runs the CI reader, one read at a time, off the state queue. A judge call there never delays a due merge on
   /// `followThroughQueue`.
   let ciReaderQueue = DispatchQueue(label: "sbd.ci-reader")
@@ -562,6 +564,7 @@ public final class Service {
       guard let destination = host.sshDestination else { continue }
       sites.add(key: .host(name), config: host, destination: destination)
     }
+    _ = configExists()
   }
 
   public var tickSeconds: Double { config.tickSeconds }
@@ -1215,6 +1218,14 @@ public final class Service {
         try requireUser(args, "only you can change when Done sessions are removed, from the Switchboard app")
       }
       return try autoRemoveRequest(args)
+    case "done-worktree":
+      if args["remove"] != nil {
+        try requireUser(
+          args,
+          "only you can change whether sbd removes a Done session's worktree, from the Switchboard app or in config.json"
+        )
+      }
+      return try doneWorktreeRequest(args)
     case "rename":
       let id = try lookup(args)
       guard let name = args["name"]?.string, !name.isEmpty else { throw APIError("rename needs a name") }
@@ -3714,6 +3725,7 @@ public final class Service {
   /// Records each claude that exited or started without a hook, and stops
   /// idle sessions. sbd calls it every `tickSeconds`.
   public func tick() {
+    _ = configExists()
     let fresh = buildSnapshot()
     queue.sync {
       install(fresh)

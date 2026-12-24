@@ -134,6 +134,8 @@ final class Instance {
       // The removal job starts a queued session at once, so a test that waits for a removal does not wait out the
       // undo window. A test that checks the undo window sets it.
       "removalDelaySeconds": 0,
+      // A session that a test marks done keeps its worktree. DoneWorktreeCommandTests turn the setting on.
+      "doneWorktrees": ["remove": false],
       // The stub draws its prompt box once, right after SessionStart, and never redraws it. So a message that waits
       // for claude's SessionStart does not wait out 1.5 s.
       "pasteSettleSeconds": .number(Instance.pasteSettleSeconds),

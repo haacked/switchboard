@@ -40,15 +40,15 @@ import Testing
   }
 
   @Test func aWriteMergesFieldsAndAnEmptyOneClears() throws {
-    try withService { service, home in
-      // The first setting that a new install saves has no config.json to read.
-      try FileManager.default.removeItem(atPath: home.config)
-      #expect(call(service, "profile", ["profile": ["name": "Sam", "role": "engineer"]]).ok)
-      let r = call(service, "profile", ["profile": ["role": "", "pronouns": "they/them"]])
+    // The first setting that a new install saves has no config.json to read.
+    let home = Home(path: try makeShortTempFolder())
+    defer { try? FileManager.default.removeItem(atPath: home.path) }
+    let service = try Service(home: home, sbPath: "/usr/bin/true")
+    #expect(call(service, "profile", ["profile": ["name": "Sam", "role": "engineer"]]).ok)
+    let r = call(service, "profile", ["profile": ["role": "", "pronouns": "they/them"]])
 
-      #expect(r.result == ["name": "Sam", "pronouns": "they/them"])
-      #expect(service.profile == UserProfile(name: "Sam", pronouns: "they/them"))
-    }
+    #expect(r.result == ["name": "Sam", "pronouns": "they/them"])
+    #expect(service.profile == UserProfile(name: "Sam", pronouns: "they/them"))
   }
 
   @Test(arguments: [

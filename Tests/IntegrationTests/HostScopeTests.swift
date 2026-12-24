@@ -395,7 +395,7 @@ private let otherDestination = "haacked@other.local"
     "usage", "mcp",
     "hosts",
     "host-connect", "host-disconnect", "host-setup", "host-doctor", "live", "auto-mode", "open-shell", "auto-remove",
-    "reclaim", "restore",
+    "done-worktree", "reclaim", "restore",
     "autocontinue", "snapshots",
     "poll", "poll-health",
     "sources", "repos",
@@ -506,6 +506,8 @@ private let otherDestination = "haacked@other.local"
     add("open-shell", ["openShell": false])
     add("auto-remove")
     add("auto-remove", ["days": 0])
+    add("done-worktree")
+    add("done-worktree", ["remove": false])
     add("poll")
     add("importable")
     add("import", ["refs": [text]])

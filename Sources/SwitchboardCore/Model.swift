@@ -783,7 +783,8 @@ private let timestamp = ISO8601DateFormatter()
 
 /// Writes a timestamped line to stderr, which launchd sends to sbd.log.
 public func logLine(_ message: String) {
-  FileHandle.standardError.write(Data("\(timestamp.string(from: Date())) \(message)\n".utf8))
+  // `write(_:)` would end the process when the write fails, such as on a full disk.
+  try? FileHandle.standardError.write(contentsOf: Data("\(timestamp.string(from: Date())) \(message)\n".utf8))
 }
 
 public enum Version {
