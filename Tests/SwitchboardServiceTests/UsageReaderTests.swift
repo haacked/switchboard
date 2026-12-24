@@ -1,7 +1,7 @@
 import Foundation
-import SwitchboardCore
 import Testing
 
+@testable import SwitchboardCore
 @testable import SwitchboardService
 
 @Suite struct UsageReaderFailures {
@@ -113,5 +113,173 @@ import Testing
     #expect(failed.source == .rollout)
     #expect(failed.reported() != nil)
     withExtendedLifetime(service) {}
+  }
+}
+
+/// The variables of config.env reach both commands that a Codex read runs.
+@Suite struct UsageReaderCodexCommands {
+  @Test(.timeLimit(.minutes(1))) func bothCommandsGetConfigEnv() throws {
+    let home = Home(path: try makeShortTempFolder())
+    defer { try? FileManager.default.removeItem(atPath: home.path) }
+    let cx = "\(home.path)/cx"
+    try FileManager.default.createDirectory(atPath: cx, withIntermediateDirectories: true)
+    let codex = "\(home.path)/codex"
+    try "#!/bin/sh\necho \"$1 $SB_TEST_PROXY\" >> \"$CODEX_HOME/calls\"\n"
+      .write(toFile: codex, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex)
+    let config: [String: JSON] = [
+      "claude": "/usr/bin/false", "codex": .string(codex), "tmux": "/usr/bin/true",
+      "sessionNames": ["enabled": false], "claudeConfigDirs": [], "codexHomes": [.string(cx)],
+      "env": ["SB_TEST_PROXY": "http://proxy"],
+    ]
+    try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
+    var settings = UsageSettings()
+    settings.keychain = false
+    let service = try Service(home: home, sbPath: "/usr/bin/true")
+
+    _ = UsageReader(service: service, settings: settings).read(.codex(CodexAccount(folder: cx)))
+
+    let calls = try String(contentsOfFile: "\(cx)/calls", encoding: .utf8)
+    #expect(calls == "login http://proxy\napp-server http://proxy\n")
+    withExtendedLifetime(service) {}
+  }
+}
+
+/// Which reading `UsageReader.kept` stores when a fresh reading follows the account's last one.
+@Suite struct UsageReaderKeptReading {
+  static func limit(_ percent: Double) -> [UsageLimit] { [UsageLimit(kind: "session", label: "5h", percent: percent)] }
+
+  static func live(_ checked: Int64, agent: Agent = .codex) -> AccountUsage {
+    AccountUsage(name: "cx", folder: "/cx", limits: limit(100), checked: checked, agent: agent)
+  }
+
+  static func rollout(_ checked: Int64) -> AccountUsage {
+    AccountUsage(name: "cx", folder: "/cx", limits: limit(29), checked: checked, agent: .codex, source: .rollout)
+  }
+
+  /// A read that did not fail and found no live limits and no rollout.
+  static let noLimits = AccountUsage(name: "cx", folder: "/cx", agent: .codex)
+
+  static func failed(signedOut: Bool? = nil, keeping kept: AccountUsage? = nil) -> AccountUsage {
+    var usage = AccountUsage(name: "cx", folder: "/cx", error: "failed", signedOut: signedOut, agent: .codex)
+    if let kept {
+      usage.limits = kept.limits
+      usage.checked = kept.checked
+      usage.source = kept.source
+    }
+    return usage
+  }
+
+  struct Row: CustomTestStringConvertible, Sendable {
+    var name: String
+    var old: AccountUsage?
+    var fresh: AccountUsage
+    var keepsOld: Bool
+    var testDescription: String { name }
+  }
+
+  static let rows: [Row] = [
+    Row(name: "live, then a live read with an earlier clock", old: live(1000), fresh: live(900), keepsOld: false),
+    Row(name: "live, then a live read at the same time", old: live(1000), fresh: live(1000), keepsOld: false),
+    Row(name: "live, then a later live read", old: live(1000), fresh: live(2000), keepsOld: false),
+    Row(name: "live, then an older rollout", old: live(1000), fresh: rollout(900), keepsOld: true),
+    Row(name: "live, then a rollout of the same time", old: live(1000), fresh: rollout(1000), keepsOld: true),
+    Row(name: "live, then a newer rollout", old: live(1000), fresh: rollout(2000), keepsOld: false),
+    Row(name: "live, then no limits", old: live(1000), fresh: noLimits, keepsOld: true),
+    Row(name: "live, then a failed read", old: live(1000), fresh: failed(), keepsOld: true),
+    Row(name: "rollout, then a live read with an earlier clock", old: rollout(1000), fresh: live(900), keepsOld: false),
+    Row(name: "rollout, then an older rollout", old: rollout(1000), fresh: rollout(900), keepsOld: true),
+    Row(name: "rollout, then a newer rollout", old: rollout(1000), fresh: rollout(2000), keepsOld: false),
+    Row(name: "rollout, then no limits", old: rollout(1000), fresh: noLimits, keepsOld: true),
+    Row(name: "rollout, then a failed read", old: rollout(1000), fresh: failed(), keepsOld: true),
+    Row(
+      name: "signed out, then no limits", old: failed(signedOut: true, keeping: live(1000)), fresh: noLimits,
+      keepsOld: false),
+    Row(
+      name: "signed out, then an older rollout", old: failed(signedOut: true, keeping: live(1000)), fresh: rollout(900),
+      keepsOld: false),
+    Row(
+      name: "signed out, then a live read", old: failed(signedOut: true, keeping: live(1000)), fresh: live(2000),
+      keepsOld: false),
+    Row(
+      name: "signed out, then a failed read", old: failed(signedOut: true, keeping: live(1000)), fresh: failed(),
+      keepsOld: true),
+    Row(name: "failed, then no limits", old: failed(keeping: live(1000)), fresh: noLimits, keepsOld: true),
+    Row(name: "failed, then an older rollout", old: failed(keeping: live(1000)), fresh: rollout(900), keepsOld: true),
+    Row(name: "failed, then a newer rollout", old: failed(keeping: live(1000)), fresh: rollout(2000), keepsOld: false),
+    Row(name: "failed, then a failed read", old: failed(keeping: live(1000)), fresh: failed(), keepsOld: true),
+    Row(name: "no reading, then a live read", old: nil, fresh: live(1000), keepsOld: false),
+    Row(name: "no reading, then a failed read", old: nil, fresh: failed(), keepsOld: false),
+    Row(
+      name: "Claude, then a read with an earlier clock", old: live(1000, agent: .claude),
+      fresh: AccountUsage(name: "cx", folder: "/cx", limits: limit(3), checked: 900), keepsOld: false),
+  ]
+
+  @Test(arguments: rows) func theStoredReading(_ row: Row) {
+    var expected = row.fresh
+    if row.keepsOld, let old = row.old {
+      expected.limits = old.limits
+      expected.checked = old.checked
+      expected.source = old.source
+    }
+
+    let last = row.old.map { UsageReader.Last(usage: $0, signedOutSince: $0.signedOut == true) }
+
+    #expect(UsageReader.kept(row.fresh, over: last).usage == expected)
+  }
+
+  /// The limits of one login don't pass to the next login in the folder through a signed-out read, even when a read
+  /// that failed for another reason comes between them.
+  @Test(arguments: [
+    [failed(signedOut: true)], [failed(signedOut: true), failed()], [failed(signedOut: true), failed(), failed()],
+  ])
+  func aLoginAfterASignOutStartsWithoutTheLastLoginsLimits(_ between: [AccountUsage]) {
+    for next in [Self.noLimits, Self.rollout(900)] {
+      let last = ([Self.live(1000)] + between + [next]).reduce(nil) { UsageReader.kept($1, over: $0) }
+
+      #expect(last == UsageReader.Last(usage: next))
+    }
+  }
+
+  /// A sign-out counts until a read succeeds, so a later failure keeps the new login's limits.
+  @Test func aReadAfterASignOutEndsItsEffect() {
+    let readings = [Self.live(1000), Self.failed(signedOut: true), Self.live(2000), Self.failed(), Self.rollout(900)]
+
+    let last = readings.reduce(nil) { UsageReader.kept($1, over: $0) }
+
+    #expect(last == UsageReader.Last(usage: Self.live(2000)))
+  }
+}
+
+/// The environment of the codex that the usage reader runs for an account.
+@Suite struct UsageReaderCodexEnvironment {
+  static let account = CodexAccount(folder: "/accounts/cx")
+
+  @Test(arguments: [
+    (base: "http://sbd" as String?, configured: nil as String?, expected: "http://sbd" as String?),
+    (base: nil, configured: "http://config", expected: "http://config"),
+    (base: "http://sbd", configured: "http://config", expected: "http://config"),
+    (base: nil, configured: nil, expected: nil),
+    (base: nil, configured: "~/proxy", expected: "~/proxy".expandingTilde),
+  ])
+  func aVariableComesFromConfigEnvThenFromSbd(base: String?, configured: String?, expected: String?) {
+    let env = UsageReader.codexEnvironment(
+      Self.account, base: base.map { ["HTTPS_PROXY": $0] } ?? [:],
+      configured: configured.map { ["HTTPS_PROXY": $0] } ?? [:])
+
+    #expect(env["HTTPS_PROXY"] == expected)
+    #expect(env["CODEX_HOME"] == "/accounts/cx")
+  }
+
+  @Test(arguments: [
+    (base: "/sbd/cx" as String?, configured: nil as String?), (base: nil, configured: "/config/cx"),
+    (base: "/sbd/cx", configured: "/config/cx"),
+  ])
+  func theAccountsFolderWinsOverAnyOtherCodexHome(base: String?, configured: String?) {
+    let env = UsageReader.codexEnvironment(
+      Self.account, base: base.map { ["CODEX_HOME": $0] } ?? [:],
+      configured: configured.map { ["CODEX_HOME": $0] } ?? [:])
+
+    #expect(env["CODEX_HOME"] == "/accounts/cx")
   }
 }

@@ -348,6 +348,35 @@ import Testing
     #expect(second.checked == reported)
   }
 
+  /// The stub's app-server answers the read only while its stdin is open, as the real app-server does. A client
+  /// that closes stdin before it reads the answer gets none.
+  @Test(arguments: [(holdsStdinOpen: false, answers: false), (holdsStdinOpen: true, answers: true)])
+  func theStubAppServerAnswersTheReadOnlyWhileStdinIsOpen(holdsStdinOpen: Bool, answers: Bool) throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-stub-\(UUID().uuidString)").path
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    try String(contentsOfFile: Instance.codexRateLimits, encoding: .utf8)
+      .write(toFile: "\(folder)/stub-rate-limits.json", atomically: true, encoding: .utf8)
+    let requests = [
+      #"{"id":1,"method":"initialize","params":{}}"#, #"{"method":"initialized"}"#,
+      #"{"id":2,"method":"account/rateLimits/read","params":{}}"#,
+    ]
+    let hold = holdsStdinOpen ? #"until grep -qs '"id":2' "$OUT"; do sleep 0.1; done; "# : ""
+    var env = ProcessInfo.processInfo.environment
+    env["CODEX_HOME"] = folder
+    env["SB_HOME"] = nil
+    env["STUB"] = Instance.codexStub
+    env["OUT"] = "\(folder)/out"
+
+    let r = try runCommand(
+      "/bin/sh", ["-c", #"{ printf '%s\n' "$@"; \#(hold)} | "$STUB" app-server | tee "$OUT""#, "sh"] + requests,
+      env: env,
+      timeout: 60)
+
+    #expect(r.stdout.contains(#""id":1"#), "\(r.stdout) \(r.stderr)")
+    #expect(r.stdout.contains(#""id":2"#) == answers, "\(r.stdout) \(r.stderr)")
+  }
+
   /// An app-server that ignores SIGTERM and never answers costs the read sbd's 15 s timeout and the signals'
   /// grace, and the reading is the rollout's. A child of the stub keeps stdout and stderr open after SIGKILL ends the
   /// stub.

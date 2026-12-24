@@ -14,7 +14,10 @@
 #                        It skips a message without an id, such as the
 #                        `initialized` notification. It answers `initialize`
 #                        with a result object. It answers
-#                        `account/rateLimits/read` with the contents of
+#                        `account/rateLimits/read` only while stdin is still
+#                        open, and exits 0 without an answer once the client
+#                        closed it, as the real app-server does. It answers
+#                        with the contents of
 #                        $CODEX_HOME/stub-rate-limits.json as the result when
 #                        that file exists, else with an error. Before an
 #                        `initialize` it answers that method with the error
@@ -24,8 +27,9 @@
 #                        SIGTERM, writes its pid to stub-app-server.pid, and
 #                        on `account/rateLimits/read` sleeps 60 s without
 #                        answering or reading stdin, so only SIGKILL ends it
-#                        sooner. It also starts `sleep 40`, which keeps stdout
-#                        and stderr open after the stub ends, and writes that
+#                        sooner. It also starts `sleep 40` in a process group
+#                        of its own, which keeps stdout and stderr open after
+#                        the stub and its group end, and writes that
 #                        pid to stub-app-server-child.pid.
 #   Any other subcommand, such as the interactive `codex login`, prints a
 #   message and exits 2.
@@ -157,7 +161,10 @@ app-server)
   if [ -e "$slow" ]; then
     trap '' TERM
     echo $$ >"$CODEX_HOME/stub-app-server.pid"
+    # Job control gives the child a process group of its own, so a signal to the stub's group misses it.
+    set -m
     sleep 40 &
+    set +m
     echo $! >"$CODEX_HOME/stub-app-server-child.pid"
   fi
   initialized=
@@ -171,6 +178,10 @@ app-server)
       jq -cn --argjson id "$id" '{id: $id, result: {userAgent: "codex-stub"}}'
       ;;
     account/rateLimits/read)
+      # A read of no bytes means that the client closed stdin. No client sends another request before the answer.
+      if perl -e 'vec($r = "", 0, 1) = 1; exit(select($r, undef, undef, 0) && !sysread(STDIN, $b, 1) ? 0 : 1)'; then
+        exit 0
+      fi
       if [ -z "$initialized" ]; then
         jq -cn --argjson id "$id" '{id: $id, error: {code: -32600, message: "Not initialized"}}'
       elif [ -e "$slow" ]; then

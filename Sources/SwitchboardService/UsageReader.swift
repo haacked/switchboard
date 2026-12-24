@@ -13,7 +13,7 @@ final class UsageReader: @unchecked Sendable {
   let queue = DispatchQueue(label: "sbd.usage")
   private var timer: DispatchSourceTimer?
   private let lock = NSLock()
-  private var readings: [String: AccountUsage] = [:]
+  private var readings: [String: Last] = [:]
   /// The folders of the Codex accounts whose last live read failed. `lock` guards it.
   private var failingLiveReads: Set<String> = []
 
@@ -43,13 +43,13 @@ final class UsageReader: @unchecked Sendable {
   func latest() -> [AccountUsage] {
     let accounts = service.queue.sync { service.listedAccounts() }
     return lock.withLock {
-      accounts.map { readings[$0.folder] ?? AccountUsage(name: $0.name, folder: $0.folder, agent: $0.agent) }
+      accounts.map { readings[$0.folder]?.usage ?? AccountUsage(name: $0.name, folder: $0.folder, agent: $0.agent) }
     }
   }
 
   /// The last reading of one account, from any thread.
   func latest(_ folder: String) -> AccountUsage? {
-    lock.withLock { readings[ClaudeAccount.normalize(folder)] }
+    lock.withLock { readings[ClaudeAccount.normalize(folder)]?.usage }
   }
 
   /// Whether the account in the config folder may spend more, from the last
@@ -78,24 +78,40 @@ final class UsageReader: @unchecked Sendable {
     return keep(concurrentMap(accounts) { reading($0) })
   }
 
-  /// Stores the fresh readings. A failed read keeps the limits, `checked`, and `source` of the last reading. A
-  /// read without an error keeps them too when the last reading's `checked` is later, as when a failed live Codex
-  /// read falls back to an older rollout. A reading without `checked` counts as the oldest.
   private func keep(_ fresh: [AccountUsage]) -> [AccountUsage] {
     lock.withLock {
       fresh.map { reading in
-        var reading = reading
-        if let old = readings[reading.folder],
-          reading.error != nil || (old.checked ?? .min) > (reading.checked ?? .min)
-        {
-          reading.limits = old.limits
-          reading.checked = old.checked
-          reading.source = old.source
-        }
-        readings[reading.folder] = reading
-        return reading
+        let kept = Self.kept(reading, over: readings[reading.folder])
+        readings[reading.folder] = kept
+        return kept.usage
       }
     }
+  }
+
+  /// The reading that sbd stores for `fresh` when `old` is the account's last reading. A failed read keeps the
+  /// limits, `checked`, and `source` of the last reading. A fallback, which is a rollout reading or a reading without
+  /// limits, keeps them too when the last reading's `checked` is not earlier, as when a failed live Codex read falls
+  /// back to an older rollout. After a sign-out the folder may hold another login, so a fallback then keeps nothing.
+  /// A reading that sbd fetched is stored as read, whatever the clock says.
+  static func kept(_ fresh: AccountUsage, over last: Last?) -> Last {
+    let signedOut = fresh.signedOut == true || (fresh.error != nil && last?.signedOutSince == true)
+    guard let last else { return Last(usage: fresh, signedOutSince: signedOut) }
+    let old = last.usage
+    let isFallback = fresh.source == .rollout || fresh.checked == nil
+    let lastIsNoOlder = !last.signedOutSince && old.checked.map { $0 >= (fresh.checked ?? .min) } == true
+    guard fresh.error != nil || (isFallback && lastIsNoOlder) else { return Last(usage: fresh, signedOutSince: false) }
+    var kept = fresh
+    kept.limits = old.limits
+    kept.checked = old.checked
+    kept.source = old.source
+    return Last(usage: kept, signedOutSince: signedOut)
+  }
+
+  /// An account's last reading.
+  struct Last: Equatable {
+    var usage: AccountUsage
+    /// Whether a read found the account signed out and every read since then failed.
+    var signedOutSince = false
   }
 
   private func reading(_ account: Account) -> AccountUsage {
@@ -222,11 +238,23 @@ final class UsageReader: @unchecked Sendable {
     guard let codex = findExecutable(program) else {
       throw APIError("can't find \(program). Set \"codex\" in \(service.home.config) to its path")
     }
-    var env = ProcessInfo.processInfo.environment
-    account.apply(to: &env)
+    let env = Self.codexEnvironment(
+      account, base: ProcessInfo.processInfo.environment, configured: service.config.env)
     try Self.checkCodexLogin(
       runCommand(codex, ["login", "status"], env: env, timeout: Self.codexLoginTimeout), login: account.loginCommand)
     return (codex, env)
+  }
+
+  /// The environment of the codex that reads `account`: `base`, then `configured`, which is config.env, then the
+  /// account's folder. A proxy that config.env sets for the panes reaches the live read too. Only a value that
+  /// starts with a tilde is expanded, because `expandingTilde` turns the `//` of a URL into `/`.
+  static func codexEnvironment(
+    _ account: CodexAccount, base: [String: String], configured: [String: String]
+  ) -> [String: String] {
+    var env = base
+    for (key, value) in configured { env[key] = value.hasPrefix("~") ? value.expandingTilde : value }
+    account.apply(to: &env)
+    return env
   }
 
   /// The account's limits from `codex app-server`, or nil when the read fails. It logs the first failure and no

@@ -20,8 +20,10 @@ final class StdioRPC {
   }
 
   /// Runs `executable` with `args` and `env` and passes the client to `body`.
-  /// The program gets SIGTERM after `timeout` seconds, which fails the call
-  /// that waits, and SIGKILL `killGrace` seconds later. The run stops
+  /// The program's process group gets SIGTERM after `timeout` seconds, which
+  /// fails the call that waits, and SIGKILL `killGrace` seconds later if any
+  /// process of the group still runs. A program that already exited gets no
+  /// signal, and neither does a child it left. The run stops
   /// waiting for the program's output and exit `3 * killGrace` seconds after
   /// the timeout, because a child of the program can keep the pipes open. A
   /// `Failure` from `body` stops the program with the same signals at once,
@@ -53,7 +55,8 @@ final class StdioRPC {
     // the pipe's write end open and the read would never end.
     let errDone = DispatchGroup()
     let errData = Drain(stderr, label: "\(name).stderr", errDone)
-    let kill = DispatchWorkItem { exit.stop(pid) }
+    let stop = { stopGroup(pid, exit) }
+    let kill = DispatchWorkItem(block: stop)
     DispatchQueue(label: "\(name).timeout").asyncAfter(deadline: .now() + timeout, execute: kill)
     // A write to a program that exited fails with EPIPE instead of raising SIGPIPE, which ends a process that
     // doesn't ignore it, such as a test runner.
@@ -72,10 +75,26 @@ final class StdioRPC {
       return try body(client)
     } catch let failure as Failure {
       try? stdin.fileHandleForWriting.close()
-      exit.stop(pid)
+      stop()
       _ = errDone.wait(timeout: limit)
       let err = String(decoding: errData.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
       throw err.isEmpty ? failure : Failure(description: "\(failure.description): \(oneLine(err, max: 300))")
+    }
+  }
+
+  /// Ends the program and its process group. `Process` starts the program as the leader of a group of its own. A
+  /// child can outlive the program, so the wait before SIGKILL is for the whole group. After the program exited, the
+  /// system can give its pid to another group, so this sends nothing then.
+  private static func stopGroup(_ pid: pid_t, _ exit: ExitWait) {
+    guard !exit.wait(until: .now()) else { return }
+    guard killpg(pid, SIGTERM) == 0 else { return exit.stop(pid) }
+    let deadline = DispatchTime.now() + killGrace
+    while killpg(pid, 0) == 0 {
+      guard .now() < deadline else {
+        killpg(pid, SIGKILL)
+        return
+      }
+      usleep(20_000)
     }
   }
 
