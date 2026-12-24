@@ -2,8 +2,8 @@ import Foundation
 import SwitchboardCore
 
 /// The processes that still run below a session's panes or in its folder after the panes close, sorted into the
-/// session's own and the rest. sbd stops the session's own processes before it deletes the folder. It sends no
-/// signal while any other process remains, because the user may want to keep that process.
+/// ones that sbd may stop and the rest. sbd stops the first before it deletes the folder. It sends no signal while any
+/// other process remains, because the user may want to keep that process.
 struct SessionProcesses {
   /// Why a process is not the session's own.
   enum Reason: Equatable, Sendable, CustomStringConvertible {
@@ -18,20 +18,26 @@ struct SessionProcesses {
     case onlyThrough(FolderUse)
     case liveParent(Int)
     case startedDuringRead
+    case connected
+    case app
+    case unreadableFiles
 
     var description: String {
       switch self {
       case .sentThisRequest: "it sent this request"
       case .spared: "a Switchboard pane or tmux server"
-      case .terminal: "it or a process below it has a terminal"
-      case .sshMaster: "an ssh master that other connections share"
-      case .otherSession(let id): "started by \(id)"
+      case .terminal: "it or a process below it uses a terminal"
+      case .sshMaster: "it or a process below it is an ssh master that other connections share"
+      case .otherSession(let id): "it or a process below it was started by \(id)"
       case .startedBefore: "started before the session"
       case .notStartedBySession: "not started by the session"
       case .unreadable: "sbd can't read its arguments or its start time"
       case .onlyThrough(let use): "uses the folder only as its \(use.rawValue)"
       case .liveParent(let pid): "its parent \(pid) still runs"
       case .startedDuringRead: "it started while sbd read the folder"
+      case .connected: "it is connected to a process that has a terminal or that sbd can't find"
+      case .app: "it or a process below it is an app that can show windows"
+      case .unreadableFiles: "sbd can't read the open files or the terminal of it or a process below it"
       }
     }
   }
@@ -43,7 +49,8 @@ struct SessionProcesses {
     var reason: Reason
   }
 
-  /// The start time of each of the session's own processes, in microseconds since the epoch.
+  /// The start time of each of the session's own processes, in microseconds since the epoch. With `orphans`, it also
+  /// holds the processes of the trees that `OrphanTrees` finds stoppable, whoever started them.
   var own: [Int: Int64] = [:]
   /// Every other process, in pid order.
   var foreign: [ForeignProcess] = []
@@ -72,9 +79,14 @@ struct SessionProcesses {
   /// list with the start time that `table` holds is never the session's own either, because its pid may have named
   /// another process when sbd saw it use the folder. A failed read gives an empty table, so with an empty `table`
   /// every process in `users` and `recorded` is foreign.
+  ///
+  /// Only a delete of the session's folder passes `orphans`. A process of a tree that `OrphanTrees` finds stoppable is
+  /// then the session's own whatever the rules above say, because `OrphanTrees` checked every process of that tree. A
+  /// tree that it refuses is never the session's own while `OrphanTrees.user` finds somebody who uses it.
   static func classify(
     users: [FolderUser], before: ProcessTable? = nil, table: ProcessTable, recorded: [Int: Int64], sessionId: String,
     startedSince since: Int64, sparing: Set<Int> = [], caller: Set<Int> = [],
+    orphans rule: OrphanTrees.Rule? = nil,
     environment: (Int) -> ProcessTable.Environment = { ProcessTable.environment(of: pid_t($0)) },
     argv: (Int) -> [String] = { ProcessTable.argv(of: pid_t($0)) }
   ) -> SessionProcesses {
@@ -84,7 +96,6 @@ struct SessionProcesses {
       let pids = Set(first.keys).union(recorded.keys).sorted()
       return SessionProcesses(foreign: pids.map { ForeignProcess(pid: $0, user: first[$0], reason: .unreadable) })
     }
-    let marker = "SB_SESSION_ID=\(sessionId)"
     let earliest = since * 1000
     let live = { (pid: Int) -> ProcessRow? in table.row(pid).flatMap { $0.isZombie ? nil : $0 } }
     var uses: [Int: FolderUser] = [:]
@@ -102,19 +113,20 @@ struct SessionProcesses {
       guard let use = uses[pid]?.use else { return .unreadable }
       if row.startTime < earliest { return .startedBefore }
       let env = environment(pid)
-      if env.variables.contains(marker) { return nil }
+      if env.sessionIds.contains(sessionId) { return nil }
       if !row.isOrphan { return .liveParent(row.ppid) }
       switch env {
-      case .readable(let variables):
-        guard let other = variables.first(where: { $0.hasPrefix("SB_SESSION_ID=") }) else {
-          return .notStartedBySession
-        }
-        return .otherSession(String(other.dropFirst("SB_SESSION_ID=".count)))
+      case .readable: return env.sessionIds.first.map { .otherSession($0) } ?? .notStartedBySession
       case .unreadable: return .unreadable
       case .hidden: return use == .workingFolder ? nil : .onlyThrough(use)
       }
     }
 
+    var orphans = rule.map {
+      OrphanTrees(
+        uses: uses, before: before, table: table, startedSince: earliest, sparing: sparing, caller: caller, rule: $0,
+        environment: environment, argv: argv)
+    }
     let running = recorded.keys.filter { pid in
       guard let row = live(pid), let start = recorded[pid] else { return false }
       return start == 0 || row.startTime == start
@@ -122,8 +134,15 @@ struct SessionProcesses {
     var reasons: [Int: Reason] = [:]
     var roots: [Int] = []
     for pid in Set(uses.keys).union(running).sorted() {
-      guard let row = live(pid) else { continue }
-      if let reason = notRoot(pid, row) { reasons[pid] = reason } else { roots.append(pid) }
+      guard let row = live(pid), orphans?.stoppable[pid] == nil else { continue }
+      let refused = orphans?.refused[pid]
+      if let reason = notRoot(pid, row) {
+        reasons[pid] = refused ?? reason
+      } else if refused != nil, let user = orphans?.user(of: pid, environment: environment) {
+        reasons[pid] = user
+      } else {
+        roots.append(pid)
+      }
     }
 
     var own: [Int: Int64] = [:]
@@ -143,11 +162,24 @@ struct SessionProcesses {
     }
 
     var result = SessionProcesses()
-    result.own = own.filter { held[$0.key] == nil }
+    result.own = own.filter { held[$0.key] == nil }.merging(orphans?.stoppable ?? [:]) { $1 }
     result.foreign = Set(reasons.keys).union(held.keys).subtracting(result.own.keys).sorted().map { pid in
       ForeignProcess(pid: pid, user: uses[pid], reason: held[pid] ?? reasons[pid]!)
     }
     return result
+  }
+
+  /// The session's own processes that no other live program waits on: each one that `recorded` holds or that launchd
+  /// adopted, and the own processes below those.
+  func detached(in table: ProcessTable, recorded: [Int: Int64]) -> [Int: Int64] {
+    own.filter { pid, _ in
+      var next = pid
+      while own[next] != nil, let row = table.row(next) {
+        if recorded[next] != nil || row.isOrphan { return true }
+        next = row.ppid
+      }
+      return false
+    }
   }
 
   /// The refusal for foreign processes in the session's folder `cwd`. `again` is the clause, in lower case, that

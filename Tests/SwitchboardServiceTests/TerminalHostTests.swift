@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 @testable import SwitchboardService
@@ -40,14 +41,11 @@ import Testing
 
 @Suite struct TerminalHostCreateTests {
   private func host() throws -> TerminalHost {
-    var template = Array("/tmp/sbh.XXXXXX".utf8CString)
-    let dir = String(cString: try #require(mkdtemp(&template)))
-    return try TerminalHost(home: Home(path: dir), config: Config())
+    try TerminalHost(home: Home(path: try TestHome.make()), config: Config())
   }
 
   private func stop(_ host: TerminalHost) {
-    _ = try? host.run(["kill-server"])
-    try? FileManager.default.removeItem(atPath: (host.socket as NSString).deletingLastPathComponent)
+    _ = try? TestHome.reap((host.socket as NSString).deletingLastPathComponent)
   }
 
   private func waitUntil(_ what: String, _ ok: () -> Bool) throws {
@@ -73,8 +71,7 @@ import Testing
   @Test(.enabled(if: findExecutable("tmux") != nil), .timeLimit(.minutes(1)))
   func startingAgainAddsHyperlinksToARunningServerOnce() throws {
     let tmux = try #require(findExecutable("tmux"))
-    var template = Array("/tmp/sbh.XXXXXX".utf8CString)
-    let dir = String(cString: try #require(mkdtemp(&template)))
+    let dir = try TestHome.make()
     let first = try TerminalHost(home: Home(path: dir), config: Config())
     defer { stop(first) }
     let old = try runCommand(tmux, ["-S", first.socket, "-f", "/dev/null", "new-session", "-d", "sleep 60"])
@@ -154,12 +151,10 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   @Test(.enabled(if: findExecutable("tmux") != nil))
   func theConfigPassesOSC8LinksThrough() throws {
     let tmux = try #require(findExecutable("tmux"))
-    let dir = "/tmp/sb-\(getpid())-links"
-    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let dir = try TestHome.make()
+    defer { _ = try? TestHome.reap(dir) }
     try TerminalHost.configText.write(toFile: "\(dir)/c", atomically: true, encoding: .utf8)
     let socket = "\(dir)/s"
-    defer { _ = try? runCommand(tmux, ["-S", socket, "kill-server"]) }
     let started = try runCommand(tmux, ["-S", socket, "-f", "\(dir)/c", "new-session", "-d", "sleep 30"])
     #expect(started.status == 0, "\(started.stderr)")
     let features = try runCommand(tmux, ["-S", socket, "show-options", "-s", "terminal-features"])

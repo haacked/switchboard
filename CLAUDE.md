@@ -2,9 +2,15 @@
 
 A macOS app and background service that run many Claude Code sessions and show which ones need the user. See README.md for the user-facing description.
 
-## Plan
+## What to read first
 
-The design plan is `~/dev/haacked/notes/Dev/repositories/haacked/switchboard/plans/switchboard.md`. Read it before starting work. It records the decisions, the measurements behind them, and the phases. Work starts with its Phase 0 tests.
+Start from the task's brief or issue and the code it touches. Read more only when one of these applies, and then read only the part you need:
+
+- **You need to know how a feature behaves now:** search the file for its area in `docs/`, such as `docs/inbox.md` or `docs/sessions.md`, with `grep -n <term> docs/<area>.md | cut -c1-200`, then read the lines that match. Don't read a whole file, because some are over 40 KB. `docs/how-it-works.md` is short and covers how `sbd`, `sb`, and the app fit together.
+- **The task names a plan:** read that plan. Plans are in `~/dev/haacked/notes/Dev/repositories/haacked/switchboard/plans/`, and finished ones are in `archive/` there.
+- **The change alters the architecture or reverses a design decision, or the code and docs don't say why something works as it does:** read the matching section of the design plan, `switchboard.md` in that plans folder. List its sections with `grep -n '^#'`, then read one by its line numbers. Never read the whole file, which is 90 KB.
+
+The design plan is history. It was last updated on 2026-11-12, and its phases are not a to-do list. Where it disagrees with the code or `docs/`, follow the code and `docs/`.
 
 ## Names
 
@@ -17,6 +23,7 @@ The design plan is `~/dev/haacked/notes/Dev/repositories/haacked/switchboard/pla
 
 - Swift for the app and the service.
 - Sessions run the unmodified `claude` CLI under the user's Claude subscription. Never call the Claude API with a subscription login.
+- Try a change against a private `sbd` with its own short `SB_HOME`, such as `/tmp/sb-try`. Never test against the user's running `sbd`, whose state is in `~/.sb`.
 - This Mac builds with Xcode 27.2 (Swift 6.4), which xcode-select selects. The Command Line Tools alone can't build the app, because the SwiftUI macros in the macOS 27 SDK need a plugin that only Xcode ships. The service, the CLI, and the app bundle build with SwiftPM.
 
 ## Building and testing
@@ -33,10 +40,14 @@ A waiting script prints `waiting for a build slot (N ahead)`. That line means th
 
 ## Tests
 
-CI runs in the `swift-test` and `gui-test` jobs. A draft PR runs no macOS job. Marking a PR ready, and each push to a ready PR, runs the `swift-test` parts and `gui-test` that its changed files can affect (`bin/lib/ci-jobs`), and each push to main runs all of them. About 15 sessions share this Mac, so a local full run repeats CI's work and slows the other sessions.
+CI runs in the `swift-test` and `gui-test` jobs. A draft PR runs no macOS job. Marking a PR ready, and each push to a ready PR, runs the last `swift-test` part, which holds the unit tests and MacOnlyTests, unless only Markdown files at the root changed. It also runs `gui-test` when the changed files can affect it (`bin/lib/ci-jobs`). A PR never runs IntegrationTests, and only the `linux-build` job compiles it. A merge to main starts no macOS run. All of the jobs run on main twice a day. Don't start a run on main unless the user asks, because it holds all of the account's macOS runners. About 15 sessions share this Mac, so a local full run repeats CI's work and slows the other sessions.
 
-- Before you push, run `bin/test`. With no arguments it runs only the tests that your changes against `origin/main` can affect, and it prints what it picked and why. It never runs all of IntegrationTests, which takes about an hour here. A change to `Sources/` leaves IntegrationTests to CI. A changed IntegrationTests helper, stub, or fixture runs the suites that name it, or the smoke suites in `Tests/smoke-suites` when more than 10 files do. A change it can't map, such as `Package.swift` or a `bin/` script, runs the unit tests, the smoke suites, and the integration suites that name the changed path.
+- `SwitchboardCore`, `SwitchboardService`, `sb`, `sbd`, and IntegrationTests must also compile on Linux without warnings. The `linux-build` job checks that on each PR that changes them, drafts included. Its log names the call that Linux lacks. Put a replacement in a file named `…+Linux.swift` or behind `#if os(Linux)`, leave the macOS code as it is, and make the Linux code refuse when it can't make a check.
+- Before you push, run `bin/test`. With no arguments it runs only the tests that your changes against `origin/main` can affect, and it prints what it picked and why. It never runs all of IntegrationTests, which takes about an hour here, or all of MacOnlyTests. A change to `Sources/` leaves both to CI. A changed helper, stub, or fixture runs the suites that name it, or the smoke suites in `Tests/smoke-suites` when more than 10 files do. A change it can't map, such as `Package.swift` or a `bin/` script, runs the unit tests, the smoke suites, and the integration suites that name the changed path.
 - After you mark the PR ready or push to a ready PR, wait for `swift-test` and `gui-test`, then fix what they report in a follow-up commit. The `ci-monitor` step of `/go` does the waiting. A change that breaks CI and gets fixed after the push costs less than an hour-long local run in every session.
+- A test that needs macOS, such as its sandbox or the Mac tools that a `bin/` script runs, goes in `Tests/MacOnlyTests`. Every other test that runs `sbd` goes in `Tests/IntegrationTests`. Helpers that both use go in `Tests/IntegrationSupport`, with no `public` and no import (`docs/develop.md`).
+- A helper that several unit test targets use goes in `Tests/SwitchboardTestSupport`, marked `public`. A target that uses it lists the library as a dependency in `Package.swift` and re-exports it in one file, as `Tests/SwitchboardCoreTests/TestSupport.swift` does, so its test files need no import.
+- A new SwitchboardCore test file goes in the target that matches its area, which `docs/develop.md` lists. Keep each of those seven targets under 2,000 tests, because an edit to one test file rebuilds its whole target's module file. No suite's name may be part of a test target's name, because `--filter` with that suite would then run the whole target. So don't name a suite `InboxTests` or `AgentTests`.
 - Run `bin/test --all` only to reproduce a CI failure. A local run never needs the full integration suite.
 
 ## Design before adding code

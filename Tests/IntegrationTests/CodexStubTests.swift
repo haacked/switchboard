@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 @testable import SwitchboardService
@@ -362,7 +363,8 @@ import Testing
   // MARK: The sandbox
 
   /// The model's shell reaches sbd.sock only with the socket-only permission profile.
-  @Test(arguments: [true, false]) func theModelsShellReachesSbdOnlyWithTheSocketProfile(_ profile: Bool) throws {
+  @Test(.needsMacOS("sandbox-exec, which blocks the socket"), arguments: [true, false])
+  func theModelsShellReachesSbdOnlyWithTheSocketProfile(_ profile: Bool) throws {
     let c = try StubPane()
     try #"nc -U -w1 "$SB_HOME/sbd.sock" </dev/null && echo connected || echo blocked"#
       .write(toFile: "\(c.base)/probe.sh", atomically: true, encoding: .utf8)
@@ -381,6 +383,8 @@ import Testing
 /// of its own. Each hook runs hook.sh, which appends its payload to hooks.jsonl. A PermissionRequest hook waits for
 /// `answer(_:)`. The folder is short, because a Unix socket path can't pass 104 bytes.
 final class StubPane {
+  /// The folder that `TestHome` made. `base` is its path without symlinks.
+  private let root: String
   let base: String
   let home: String
   let repo: String
@@ -389,11 +393,8 @@ final class StubPane {
 
   init() throws {
     Blocking.requireSlot()
-    var template = Array("/tmp/sbcs.XXXXXX".utf8CString)
-    guard let made = mkdtemp(&template), let real = realPath(String(cString: made)) else {
-      throw TestError(description: "mkdtemp failed")
-    }
-    base = real
+    root = try TestHome.make()
+    base = real(root)
     home = "\(base)/home"
     repo = "\(base)/repo"
     try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
@@ -416,8 +417,7 @@ final class StubPane {
   }
 
   deinit {
-    host.kill("codex")
-    try? FileManager.default.removeItem(atPath: base)
+    _ = try? TestHome.reap(root)
   }
 
   var hooks: [CodexHook] { CodexHook.switchboard(command: { "\(self.base)/hook.sh \($0)" }, permissionTimeout: 600) }

@@ -259,7 +259,8 @@ extension Instance {
     }
     #expect(second.restarts == 1)
     #expect(second.url == first.url)
-    #expect(second.lastExit == "signal kill")
+    // tmux on Linux gives a signal's number.
+    #expect(["signal kill", "signal 9"].contains(second.lastExit))
     let s = try sbd.new(prompt: "mcp grafana")
     try sbd.waitFor(s.id, "the call to the restarted server") { $0.lastReply == "MCP grafana: grafana \(second.pid!)" }
   }

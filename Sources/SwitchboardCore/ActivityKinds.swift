@@ -21,9 +21,9 @@ public enum ActivityField: Sendable {
 /// and every field it has passes that field's rule, so the log can't hold message text, search queries, paths,
 /// or error messages.
 public enum ActivityKinds {
-  public static let places: Set<String> = [
-    "session", "manager", "chat", "operator", "operator-chat", "inbox", "board", "issues", "loops", "self-driving",
-  ]
+  /// The places that show one session.
+  public static let sessionPlaces: Set<String> = ["session", "manager", "chat", "operator", "operator-chat"]
+  public static let places = sessionPlaces.union(["inbox", "board", "issues", "loops", "self-driving", "source"])
   /// How the user reached a place. `list` is a sidebar, Inbox, or Board selection by mouse or arrow key.
   /// `launch` is a launch hook such as SB_SELECT. `auto` is a place that the app showed on its own, as when the
   /// selected session goes away or the log turns on.
@@ -48,6 +48,9 @@ public enum ActivityKinds {
     ],
     "terminal.ready": ["ms": .number, "wasLive": .bool, "left": .bool, "timedOut": .bool],
     "command": ["name": .oneOf(commands), "via": .oneOf(inputs)],
+    // The Inbox showed the session's item for a second while the app was in front. `terminal` says whether the
+    // Inbox's right pane showed claude's terminal.
+    "inbox.shown": ["terminal": .bool],
     "window": ["width": .number, "height": .number, "fullScreen": .bool],
     "error": ["where": .oneOf(requests.union(["other"])), "code": .oneOf(errorCodes)],
   ]
@@ -63,7 +66,7 @@ public enum ActivityKinds {
 
   /// The requests that the app sends sbd, which an `error` event names.
   public static let requests: Set<String> = [
-    "account-move", "account-use", "ack", "answer", "chat", "choose", "cleanup", "done", "followup-start",
+    "account-move", "account-use", "ack", "answer", "brief", "chat", "choose", "cleanup", "done", "followup-start",
     "group-account", "group-add", "group-describe", "group-describe-approve", "group-link-approve", "group-move",
     "group-rm", "manager", "merge", "new", "note", "open", "plan-followup", "repo-add", "repos", "resolve-note",
     "resume", "rm", "rm-done", "send",
@@ -83,10 +86,10 @@ public enum ActivityKinds {
 /// The app's commands that the activity log names.
 public enum ActivityCommand: String, CaseIterable, Sendable {
   case newSession, newSessionInGroup, newConversation, importSessions, newGroup, newLoop
-  case showInbox, showBoard, showIssues, showLoops, showSelfDriving, filterSessions
+  case showInbox, showBoard, showIssues, showLoops, showSelfDriving, showSource, filterSessions
   case back, forward, recentPlaces, nextNeedingYou, nextSession, previousSession, nextInboxItem, previousInboxItem,
     openOperator, openManager, searchSessions, askSwitchboard, focusList, focusTerminal
-  case stop, resume, toggleShell, toggleDone, acknowledge
+  case stop, resume, toggleShell, toggleDone, acknowledge, explainReply
 
   /// How a navigation that the command starts is named. A command that doesn't navigate never reads it.
   public var navVia: String {

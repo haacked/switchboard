@@ -9,7 +9,7 @@ import Testing
 @Suite struct ReplySubmit {
 
   private func submit(_ field: Field, to model: BoardModel) {
-    ReplyOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, to: model)
+    TextOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, action: .reply, to: model)
   }
 
   @Test func failedChooseKeepsTheTypedText() async {
@@ -99,5 +99,108 @@ import Testing
 
     #expect(requests.value == 1)
     #expect(sent.value == 0)
+  }
+}
+
+/// The field of a pause option that has no link. The app checks the text before it sends `choose`, because sbd would
+/// otherwise be the first to refuse a text such as `2h`.
+@MainActor
+@Suite struct PauseOptionSubmit {
+  private let root = "https://example.slack.com/archives/C0EXAMPLE01/p1794965000000100"
+
+  /// Submits the field and returns the refusal that shows under it.
+  private func submit(_ field: Field, to model: BoardModel) -> String? {
+    TextOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, action: .pause, to: model)
+  }
+
+  @Test func theFieldSendsChooseWithTheCleanedLink() async throws {
+    let (model, sent) = recordingModel()
+
+    let refusal = submit(Field("  \(root)\n"), to: model)
+    await sent.wait(for: "choose")
+
+    let args = try #require(sent.value.first { $0.op == "choose" }?.args)
+    #expect(refusal == nil)
+    #expect(args["action"] == "pause")
+    #expect(args["option"] == "2")
+    #expect(args["text"] == .string(root))
+  }
+
+  @Test func anAcceptedPauseClearsTheField() async {
+    let (model, _) = recordingModel()
+    let field = Field("  \(root)\n")
+
+    _ = submit(field, to: model)
+    await settle { field.text.isEmpty }
+
+    #expect(field.text.isEmpty)
+  }
+
+  @Test(arguments: [
+    "2h", "#12", "https://github.com/acme/widgets/pull/12", "https://example.slack.com/archives/C0EXAMPLE01",
+  ])
+  func aTextThatIsNotASlackThreadLinkSendsNothingAndStays(_ text: String) {
+    let (model, sent) = recordingModel()
+    let field = Field(text)
+
+    let refusal = submit(field, to: model)
+
+    #expect(refusal?.contains("Copy link") == true, "\(String(describing: refusal))")
+    #expect(model.choosing.isEmpty)
+    model.slowWork.sync(flags: .barrier) {}
+    #expect(!sent.ops.contains("choose"))
+    #expect(field.text == text)
+  }
+
+  @Test func sbdsRefusalKeepsTheText() async {
+    let (model, _) = recordingModel(refuse: { _, _ in "can't read the Slack thread" })
+    let field = Field(root)
+
+    _ = submit(field, to: model)
+    await settle { model.actionError != nil && model.choosing.isEmpty }
+
+    #expect(model.actionError?.contains("can't read the Slack thread") == true)
+    #expect(field.text == root)
+  }
+
+  /// A later card can offer another option with the same number while the first choice still runs.
+  @Test func aRunningChoiceShowsProgressOnlyOnTheClickedItem() async {
+    let model = offlineModel()
+    let release = DispatchSemaphore(value: 0)
+    model.send = { op, _ in
+      if op == "choose" { release.wait() }
+      return .null
+    }
+
+    model.choose("a", ref: "summary:1", option: 2, action: .pause)
+
+    #expect(model.isChoosing("a", option: 2))
+    #expect(model.isChoosing("a", option: 2, on: "summary:1"))
+    #expect(!model.isChoosing("a", option: 2, on: "summary:2"))
+    release.signal()
+    await settle { model.choosing.isEmpty }
+    #expect(!model.isChoosing("a", option: 2, on: "summary:1"))
+  }
+
+  /// Both actions can read a Slack thread for minutes.
+  @Test(arguments: [TriageAction.pause, .wait])
+  func anotherActionCompletesWhileTheChoiceRuns(_ action: TriageAction) async {
+    let model = offlineModel()
+    let sent = SentRequests()
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    model.send = { op, args in
+      sent.append(op, args)
+      if op == "choose" { release.wait() }
+      return .null
+    }
+    model.choose("a", ref: "summary:1", option: 2, action: action)
+    await sent.wait(for: "choose")
+
+    model.stop("b")
+    await sent.wait(for: "stop")
+
+    #expect(sent.ops.contains("stop"))
+    #expect(model.choosing.contains("a/2"))
   }
 }

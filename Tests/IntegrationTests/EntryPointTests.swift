@@ -119,7 +119,8 @@ import Testing
     #expect(log.split(separator: "\n").filter { $0.hasPrefix("print ") }.count == 4, "\(log)")
   }
 
-  @Test func serviceInstallKeepsWaitingWhenPrintCannotRun() throws {
+  @Test(.needsMacOS("launchd, without which sb service refuses at once"))
+  func serviceInstallKeepsWaitingWhenPrintCannotRun() throws {
     let sbd = try Instance()
     let fakeHome = sbd.home.path
     let started = Date()

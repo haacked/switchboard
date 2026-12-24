@@ -67,7 +67,7 @@ extension Service {
     var out: [String: JSON] = [:]
     if let url { out["url"] = .string(url) }
     if let e = entries[id],
-      let draft = Triage.sessionDrafts(e.facts, evaluate(e.session, e.facts, now: nowMs())).first(where: {
+      let draft = Triage.sessionDrafts(e.facts, itemVerdict(e, now: nowMs())).first(where: {
         $0.number == number
       })
     {

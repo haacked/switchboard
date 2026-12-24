@@ -9,45 +9,14 @@ import os
 /// What sbd answers a quick ask with.
 private func answered(_ text: String) -> JSON { ["answer": .string(text), "model": "sonnet"] }
 
-/// A stand-in for the model's `ask`. It records each question and token. A held stub waits for `release` before it
-/// answers, and it ignores a cancel, as a call whose cancel lost the race does.
-private final class AskStub: Sendable {
-  private let calls = OSAllocatedUnfairLock<[(question: String, token: CallCancel)]>(initialState: [])
-  private let finished = Counter()
-  private let release = DispatchSemaphore(value: 0)
-  private let answer: @Sendable (String) throws -> JSON
-  private let holds: @Sendable (Int) -> Bool
+private typealias AskStub = CallStub<String>
 
-  /// `holds` gets the call's number, from 1, and says whether that call waits for `release`.
-  init(
+extension CallStub where Request == String {
+  fileprivate convenience init(
     holds: @escaping @Sendable (Int) -> Bool = { _ in false },
     answer: @escaping @Sendable (String) throws -> JSON = { answered("Answer to \($0)") }
   ) {
-    self.holds = holds
-    self.answer = answer
-  }
-
-  var questions: [String] { calls.withLock { $0.map(\.question) } }
-  var tokens: [CallCancel] { calls.withLock { $0.map(\.token) } }
-  /// How many calls have returned or thrown.
-  var returned: Int { finished.value }
-
-  /// Lets one held call answer.
-  func releaseOne() { release.signal() }
-
-  /// Lets every held call answer, so no queue thread stays blocked after a test.
-  func releaseAll() { for _ in 0..<8 { release.signal() } }
-
-  var call: @Sendable (String, CallCancel) throws -> JSON {
-    { [self] question, token in
-      let number = calls.withLock { calls in
-        calls.append((question, token))
-        return calls.count
-      }
-      defer { finished.increment() }
-      if holds(number) { release.wait() }
-      return try answer(question)
-    }
+    self.init(holding: holds, answering: answer)
   }
 }
 
@@ -135,7 +104,7 @@ private func workSession(_ id: String) -> SessionSummary {
     model.submitQuickAsk(question)
     await pause()
 
-    #expect(stub.questions.isEmpty)
+    #expect(stub.requests.isEmpty)
     #expect(model.quickAsk?.phase == .editing)
   }
 
@@ -146,7 +115,7 @@ private func workSession(_ id: String) -> SessionSummary {
     model.submitQuickAsk("  what needs me?\n")
     await settle { model.quickAsk?.phase != .asking && model.quickAsk?.phase != .editing }
 
-    #expect(stub.questions == ["what needs me?"])
+    #expect(stub.requests == ["what needs me?"])
   }
 
   @Test func submitShowsTheAnswer() async {
@@ -165,7 +134,7 @@ private func workSession(_ id: String) -> SessionSummary {
     let model = model(stub)
 
     model.submitQuickAsk("what needs me?")
-    await settle { stub.questions.count == 1 }
+    await settle { stub.requests.count == 1 }
 
     #expect(model.quickAsk?.phase == .asking)
   }
@@ -206,7 +175,7 @@ private func workSession(_ id: String) -> SessionSummary {
     model.submitQuickAsk("which account is active?")
     await settle { model.quickAsk?.phase == .answered("Answer to which account is active?") }
 
-    #expect(stub.questions == ["what needs me?", "which account is active?"])
+    #expect(stub.requests == ["what needs me?", "which account is active?"])
     #expect(model.quickAsk?.phase == .answered("Answer to which account is active?"))
   }
 
@@ -322,7 +291,7 @@ private func workSession(_ id: String) -> SessionSummary {
     await settle { model.quickAsk?.phase == .answered("Answer to second") }
     await pause()
 
-    #expect(stub.questions == ["first", "second"])
+    #expect(stub.requests == ["first", "second"])
     #expect(model.quickAsk?.phase == .answered("Answer to second"))
   }
 

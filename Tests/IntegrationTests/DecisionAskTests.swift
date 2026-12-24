@@ -297,6 +297,7 @@ enum InsideClaudeCode: String, CaseIterable, CustomStringConvertible {
     #expect(sent.count == 1)
     #expect(sent.first?.data["text"]?.string == expected)
     #expect(sent.first?.data["by"]?.string == "sbd")
+    #expect(sent.first?.data[MessageAuthor.userWroteKey] == true, "the user wrote it, so it is an intervention")
     #expect(try sbd.askedMessage(s.id) == expected)
   }
 

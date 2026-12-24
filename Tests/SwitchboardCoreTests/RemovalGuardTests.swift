@@ -9,7 +9,7 @@ import Testing
   static func removable(worktree: Bool = true) -> RemovalGuard.Input {
     RemovalGuard.Input(
       name: "fix-cache", exists: true, busy: false, host: nil, worktree: worktree, pr: samplePR(state: .merged),
-      turnRunning: false, messageWaiting: false)
+      turnRunning: false, messageWaiting: false, paused: false)
   }
 
   static func check(worktree: Bool = true, _ edit: (inout RemovalGuard.Input) -> Void) -> RemovalGuard.Verdict {
@@ -42,6 +42,11 @@ import Testing
   @Test(arguments: [true, false])
   func aBusySessionHolds(_ worktree: Bool) {
     #expect(Self.holds(Self.check(worktree: worktree) { $0.busy = true }))
+  }
+
+  @Test(arguments: [true, false])
+  func aPausedSessionHolds(_ worktree: Bool) {
+    #expect(Self.holds(Self.check(worktree: worktree) { $0.paused = true }))
   }
 
   @Test(arguments: [true, false])

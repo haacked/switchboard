@@ -622,6 +622,22 @@ enum NestedCheckout: String, CaseIterable {
     #expect(f.service.queue.sync { f.service.restoreQueue.isEmpty })
   }
 
+  /// A session that stayed `restoring` with no command running would refuse every restore until sbd restarts.
+  @Test func aRestoreWhoseStartCantBeSavedFails() throws {
+    let f = try Fixture(repos: ["acme/widgets": ["restore": "sleep 600"]])
+    try f.record(reclaimRecord(.restoring, launch: .resume))
+    try refuseSessionSaves(f.home)
+
+    f.service.queue.sync {
+      f.service.restoreQueue.append(f.id)
+      f.service.startQueuedRestores()
+    }
+
+    #expect(f.reclaim?.state == .failed)
+    #expect(f.reclaim?.failure?.contains(refusedSave) == true, "\(String(describing: f.reclaim))")
+    #expect(f.service.queue.sync { f.service.restoresInFlight.isEmpty })
+  }
+
   /// The pause put the queued restore off. The resume starts it.
   @Test func theResumeStartsTheRestoreThatThePausePutOff() throws {
     let f = try Fixture(repos: ["acme/widgets": ["restore": "sleep 600"]])

@@ -68,7 +68,7 @@ extension Attention {
     case .unknown: return .mergeabilityUnknown
     case nil: return .mergeabilityUnread
     }
-    switch pr.checks {
+    switch pr.ciChecks {
     case "SUCCESS": break
     case nil: return .noChecks
     case let checks?: return .unrecognizedChecks(checks)

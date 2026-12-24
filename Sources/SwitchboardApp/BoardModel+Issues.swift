@@ -1,26 +1,6 @@
 import AppKit
 import SwitchboardCore
 
-/// Which buckets the Issues list shows.
-enum IssueScope: String, CaseIterable {
-  /// Assigned to me.
-  case mine
-  /// Mine, the team's, and the ones being worked on.
-  case team
-  /// Every bucket.
-  case all
-
-  var title: String { rawValue.capitalized }
-
-  var buckets: [IssueBucket] {
-    switch self {
-    case .mine: [.mine]
-    case .team: [.mine, .teamUnassigned, .teamAssigned, .workedOn]
-    case .all: IssueBucket.allCases
-    }
-  }
-}
-
 /// One heading of the Issues list and its issues.
 struct IssueSection: Identifiable, Equatable {
   /// A bucket's raw value, `repo:<owner/name>`, `repo:<host>/<project>` for a GitLab project, or `backlogID`.
@@ -58,9 +38,10 @@ extension BoardModel {
     let inScope = issues.filter { issueScope.buckets.contains($0.bucket) }
     let shown = inScope.filter { !$0.backlog }
     let backlog = inScope.filter(\.backlog)
-    let sorted = { (rows: [ListedIssue]) in rows.sorted { self.issueSort.inOrder($0.issue, $1.issue) } }
+    let sort = issueSort
     let section = { (bucket: IssueBucket) in
-      IssueSection(id: bucket.rawValue, title: bucket.title, issues: sorted(shown.filter { $0.bucket == bucket }))
+      IssueSection(
+        id: bucket.rawValue, title: bucket.title, issues: sort.sorted(shown.filter { $0.bucket == bucket }))
     }
     var sections: [IssueSection]
     if issuesByRepo {
@@ -70,7 +51,7 @@ extension BoardModel {
       }
       sections = Dictionary(grouping: shown.filter { $0.bucket != .workedOn }, by: place)
         .sorted { $0.key.lowercased() < $1.key.lowercased() }
-        .map { IssueSection(id: "repo:\($0.key)", title: $0.key, issues: sorted($0.value)) }
+        .map { IssueSection(id: "repo:\($0.key)", title: $0.key, issues: sort.sorted($0.value)) }
       sections.append(section(.workedOn))
     } else {
       sections = issueScope.buckets.map(section)
@@ -79,7 +60,8 @@ extension BoardModel {
     if !backlog.isEmpty {
       sections.append(
         IssueSection(
-          id: IssueSection.backlogID, title: "Backlog", issues: hidesBacklog ? [] : sorted(backlog),
+          id: IssueSection.backlogID, title: IssueInbox.backlogTitle,
+          issues: hidesBacklog ? [] : sort.sorted(backlog),
           hiddenCount: hidesBacklog ? backlog.count : nil))
     }
     return sections
@@ -164,7 +146,7 @@ extension BoardModel {
     guard row.bucket != .workedOn, let preset = preset ?? issuePreset, startsOnGitHub(row), beginStart(row.id) else {
       return
     }
-    UserDefaults.standard.set(preset.name, forKey: Self.lastIssuePresetKey)
+    rememberPreset(preset)
     sendStart(row, preset: preset.name, path: path)
   }
 
@@ -186,6 +168,11 @@ extension BoardModel {
     guard row.issue.host != nil else { return true }
     issueErrors[row.id] = Issues.gitlabStartRefusal
     return false
+  }
+
+  /// Makes the preset the one that the next Start uses, in Issues and in every work item source.
+  func rememberPreset(_ preset: IssuePreset) {
+    UserDefaults.standard.set(preset.name, forKey: Self.lastIssuePresetKey)
   }
 
   /// Marks the issue as starting and clears its last error, or returns false while a Start of it is on its way.
@@ -222,14 +209,9 @@ extension BoardModel {
   /// Being worked on once the follow-up starts.
   func followUpIssue(_ row: ListedIssue) {
     guard startsOnGitHub(row) else { return }
-    let issue = row.issue
-    var args: [String: JSON] = [
-      "prompt": .string(IssuePreset.followup.prompt(for: issue)),
-      "title": .string(issue.title), "repository": .string(issue.repo),
-      "branch": .string(issue.branch(prefix: issueList?.branchPrefix ?? "")),
-    ]
-    if !trustsIssue(row) { args["manualMode"] = .bool(true) }
-    perform("followup-add", args)
+    perform(
+      "followup-add",
+      row.issue.followupArgs(branchPrefix: issueList?.branchPrefix ?? "", trusted: trustsIssue(row)))
   }
 
   /// Whether the viewer or a teammate wrote the issue. Any other issue's session starts in manual mode. sbd's Start

@@ -29,7 +29,7 @@ extension Instance {
 }
 
 /// Whether the text names the pid as a whole number.
-private func names(_ text: String, _ pid: pid_t) -> Bool {
+func names(_ text: String, _ pid: pid_t) -> Bool {
   text.contains(try! Regex("\\b\(pid)\\b"))
 }
 
@@ -37,57 +37,6 @@ private func names(_ text: String, _ pid: pid_t) -> Bool {
 /// at the pid and its parenthesis, and the reason follows the command and the use.
 private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool {
   text.contains(try! Regex("\\b\(pid) \\(.*\\b\(word)\\b"))
-}
-
-/// Copies /bin/sleep to the path, and creates the path's folder first. macOS kills a copy of a system program that
-/// keeps Apple's signature, so the copy gets an ad hoc signature.
-private func copySleep(to path: String) throws {
-  try FileManager.default.createDirectory(
-    atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-  try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: path)
-  try signAdHoc(path)
-}
-
-/// The processes that a test starts. Fixtures/reap finds a process only by a home path in its arguments, and
-/// `sleep 100` has none, so a test calls `killAll` in a `defer`.
-private final class Strays {
-  let sbd: Instance
-  /// Files in SB_HOME that each hold the pid of a process that the stub or the shell pane started.
-  var pidFiles: [String] = []
-  var spawned: [Process] = []
-  /// Processes that a started process started in turn.
-  var others: [pid_t] = []
-
-  init(_ sbd: Instance) { self.sbd = sbd }
-
-  /// Every pid, or nil while a pid file is missing.
-  func pids() -> [pid_t]? {
-    let fromFiles = pidFiles.map(sbd.stubPid)
-    guard !fromFiles.contains(nil) else { return nil }
-    return fromFiles.compactMap { $0 } + spawned.map(\.processIdentifier)
-  }
-
-  /// Starts the program in the folder, outside every pane, with the test's environment and `environment` over it.
-  func spawn(_ path: String, _ args: [String], cwd: String, environment: [String: String] = [:]) throws {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: path)
-    p.arguments = args
-    p.currentDirectoryURL = URL(fileURLWithPath: cwd)
-    p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
-    p.standardInput = FileHandle.nullDevice
-    p.standardOutput = FileHandle.nullDevice
-    p.standardError = FileHandle.nullDevice
-    try p.run()
-    spawned.append(p)
-  }
-
-  func killAll() {
-    for pid in pidFiles.compactMap(sbd.stubPid) + others where Processes.exists(Int(pid)) { kill(pid, SIGKILL) }
-    for p in spawned where p.isRunning {
-      kill(p.processIdentifier, SIGKILL)
-      p.waitUntilExit()
-    }
-  }
 }
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct RemovalWaitTests {
@@ -185,15 +134,6 @@ private final class Strays {
     try expectStopped(sbd, pids)
   }
 
-  /// Waits up to 3 s for each pid to exit, and expects sbd's log to show a SIGTERM to each.
-  private func expectStopped(_ sbd: Instance, _ pids: [pid_t]) throws {
-    try sbd.waitFor("sbd to end \(pids)", timeout: 3) { pids.allSatisfy { !Processes.exists(Int($0)) } }
-    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
-    for pid in pids {
-      #expect(log.contains("sending signal \(SIGTERM) to leftover \(pid) "), Comment(rawValue: log))
-    }
-  }
-
   /// Runs `start`, which starts processes, registers them with the strays, and returns the check that tells when
   /// each has reached the state the test needs. The removal must succeed and leave each process running.
   private func expectRemovalWhileTheyRun(
@@ -213,37 +153,6 @@ private final class Strays {
     #expect(r.status == 0, Comment(rawValue: r.stderr))
     try expectRemoved(how, sbd, s)
     for pid in pids { #expect(Processes.exists(Int(pid)), "sbd ended \(pid)") }
-  }
-
-  /// Runs the script under sh in the session's folder, with the pid file's path as `$1`, a copy of sleep outside
-  /// the worktree as `$2`, and `arguments` after them, and waits for sh to exit. The script starts a background
-  /// process and writes its pid to `$1`. sh's environment holds `SB_SESSION_ID` set to `sessionId`, which is the
-  /// session's id unless given. The result is that process, once `ready` holds for it. macOS can hide the
-  /// environment of /bin/sleep, so the copy stands in for a dev watcher such as python.
-  ///
-  /// sh runs in a new POSIX session, as each command of Claude's Bash tool does. A child of the test runner would
-  /// otherwise keep the runner's controlling terminal when a person runs the tests in a terminal, and sbd never
-  /// stops a process that has a terminal. perl forks before setsid, because setsid fails in a process group leader.
-  private func startOrphan(
-    _ s: SessionSummary, _ strays: Strays, sessionId: String? = nil, arguments: [String] = [],
-    until ready: (pid_t) -> Bool = runsSleep,
-    _ script: String = "\"$2\" 100 </dev/null >/dev/null 2>&1 & echo $! > \"$1\""
-  ) throws -> pid_t {
-    let file = "orphan.pid"
-    strays.pidFiles.append(file)
-    let path = "\(strays.sbd.home.path)/\(file)"
-    let sleep = "\(strays.sbd.home.path)/orphan-bin/sleep"
-    if !FileManager.default.fileExists(atPath: sleep) { try copySleep(to: sleep) }
-    let newSession = "if (my $p = fork) { waitpid($p, 0); exit($? >> 8) } POSIX::setsid(); exec @ARGV"
-    try strays.spawn(
-      "/usr/bin/perl", ["-MPOSIX", "-e", newSession, "/bin/sh", "-c", script, "sh", path, sleep] + arguments,
-      cwd: s.cwd, environment: ["SB_SESSION_ID": sessionId ?? s.id])
-    strays.spawned.last?.waitUntilExit()
-    let pid = try #require(strays.sbd.stubPid(file), "sh wrote no pid to \(path)")
-    let ppid = ProcessTable.readLocal().row(Int(pid))?.ppid
-    try #require(ppid == 1, "the parent of \(pid) is \(String(describing: ppid)), not launchd")
-    try strays.sbd.waitFor("\(pid) to be ready") { ready(pid) }
-    return pid
   }
 
   // MARK: claude that has not exited
@@ -301,7 +210,7 @@ private final class Strays {
   // MARK: Processes of the session that outlive claude
 
   /// The job descends from claude when the stop begins, and its folder is the worktree.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func stopsClaudesBackgroundJob(_ how: WorktreeRemoval) throws {
     try expectStopAndRemoval(how) { sbd, s, _, strays in
       strays.pidFiles = ["job.pid"]
@@ -310,7 +219,7 @@ private final class Strays {
     }
   }
 
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func stopsEachBackgroundJobThatOutlivesClaude(_ how: WorktreeRemoval) throws {
     try expectStopAndRemoval(how) { sbd, s, _, strays in
       strays.pidFiles = ["job.pid", "job2.pid"]
@@ -321,7 +230,7 @@ private final class Strays {
 
   /// A plain `&` job dies from the SIGHUP that closing the pane sends, so the shell starts it with nohup. The job
   /// had the pane's terminal until the pane closed.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func stopsAProcessFromTheShellPane(_ how: WorktreeRemoval) throws {
     try expectStopAndRemoval(how) { sbd, _, terminals, strays in
       strays.pidFiles = ["shell.pid"]
@@ -445,7 +354,7 @@ private final class Strays {
   /// The process works in the worktree, launchd is its parent, it started after the session, and its environment
   /// holds the session's id, so the removal stops it and goes ahead. launchd reaps it after the removal, so the test
   /// waits a short time for it to go.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func removesAfterItStopsAnOrphanThatWorksInTheFolder(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
@@ -464,7 +373,7 @@ private final class Strays {
   /// folder in the worktree finds it. nc ships with macOS, so this Mac hides its environment and a CI runner shows
   /// it. sh gives it the session's id either way, and the test doesn't depend on which rule makes it the session's
   /// own. A Unix socket path must fit in 104 bytes, and the home is under /tmp so that it does.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func removesAfterItStopsAStrayListenerInTheWorktree(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
@@ -486,7 +395,7 @@ private final class Strays {
 
   /// The orphan is a subshell that waits on its child, a copy of sleep. The subshell's parent is launchd, and the
   /// child's parent is the subshell. Both work in the worktree and both have the session's id.
-  @Test(arguments: WorktreeRemoval.allCases)
+  @Test(.stopsOrphans, arguments: WorktreeRemoval.allCases)
   func removesAfterItStopsAnOrphanAndItsChild(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
@@ -529,7 +438,7 @@ private final class Strays {
 
   /// The subshell ignores SIGTERM before it execs sleep, and sleep keeps that disposition. Only the SIGKILL after
   /// the stop wait can end it. The test sends its own SIGTERM first to show that the fixture ignores it.
-  @Test func rmStopsAnOrphanThatIgnoresSIGTERM() throws {
+  @Test(.stopsOrphans) func rmStopsAnOrphanThatIgnoresSIGTERM() throws {
     let github = try FakeGitHub()
     let (sbd, _, s) = try finishedSession(github, config: Instance.shortStopWait)
     let strays = Strays(sbd)
@@ -576,22 +485,24 @@ private final class Strays {
     try expectKept(sbd, repo, s)
   }
 
-  /// The orphan's environment holds another session's id, as a process that another session started in this
-  /// worktree would. launchd is its parent and it started after the session, but sbd refuses and sends it no signal.
+  /// The orphan's environment holds the id of another session of this sbd, whose own worktree is elsewhere. launchd is
+  /// its parent and it started after the session, but sbd refuses and sends it no signal.
   @Test(arguments: WorktreeRemoval.allCases)
   func refusesAndSparesAnOrphanThatAnotherSessionStarted(_ how: WorktreeRemoval) throws {
     let github = try FakeGitHub()
     let (sbd, repo, s) = try finishedSession(github, config: Instance.shortStopWait)
     let strays = Strays(sbd)
     defer { strays.killAll() }
-    let orphan = try startOrphan(s, strays, sessionId: "swb_other")
+    let other = try sbd.worktreeSession(repo, branch: "haacked/other")
+    try #require(other.cwd != s.cwd)
+    let orphan = try startOrphan(s, strays, sessionId: other.id)
 
     let r = try sbd.removeWorktree(how, s.id)
 
     try #require(r.status != 0, Comment(rawValue: r.stderr))
     #expect(names(r.stderr, orphan), Comment(rawValue: "\(orphan) is not in: \(r.stderr)"))
     #expect(
-      namesInReason(r.stderr, orphan, "swb_other"),
+      namesInReason(r.stderr, orphan, other.id),
       Comment(rawValue: "no other session for \(orphan): \(r.stderr)"))
     #expect(runsSleep(orphan), "sbd ended \(orphan)")
     try expectKept(sbd, repo, s)
@@ -689,37 +600,21 @@ private final class Strays {
 
   // MARK: removal from inside the session
 
-  /// Runs the script that `writeScript` wrote from the pane. In the Claude pane, sb is a grandchild of the stub
-  /// through the tool call's `sh`. In the shell pane, sb is a grandchild of the pane's shell through `sh`.
-  private func runFrom(_ pane: Pane, _ sbd: Instance, _ id: String, _ t: Terminals, _ name: String) throws
-    -> CommandResult
-  {
-    switch pane {
-    case .claude: try sbd.sb("send", id, "run \(name)")
-    case .shell: try sbd.typeInShell(t, "sh \"$SB_HOME/\(name).sh\"")
-    }
-    return try sbd.scriptResult(name)
-  }
-
   /// A stop would close the shell pane and send SIGTERM to claude, then wait for the sb that sent the request,
-  /// which waits for sbd. The refusal must come before anything stops. claude can run `sb cleanup` as a background
-  /// command after its turn ends, so the turn check does not cover it. The shell pane runs it with no turn
-  /// running, which leaves the guard as the only refusal.
-  @Test(arguments: [
-    (Pane.claude, "sb rm --worktree"), (.shell, "sb rm --worktree"), (.shell, "sb cleanup"),
-  ])
-  func refusesAStopFromInsideTheSession(_ pane: Pane, _ command: String) throws {
+  /// which waits for sbd. The refusal must come before anything stops. The shell pane runs `sb cleanup` with no turn
+  /// running, which leaves the guard as the only refusal. `SelfRemovalTests` covers `sb rm --worktree`.
+  @Test func refusesAStopFromInsideTheSession() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s) = try finishedSession(github)
     let terminals = try sbd.client.terminals(s.id)
     let claude = try #require(try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }.claudePid)
-    let args = command == "sb cleanup" ? ["cleanup", s.id, "--json"] : ["rm", s.id, "--worktree", "--json"]
-    try sbd.writeSbScript("self-stop", args)
+    try sbd.writeSbScript("self-stop", ["cleanup", s.id, "--json"])
 
-    let r = try runFrom(pane, sbd, s.id, terminals, "self-stop")
+    try sbd.typeInShell(terminals, "sh \"$SB_HOME/self-stop.sh\"")
+    let r = try sbd.scriptResult("self-stop")
 
     #expect(r.status != 0, Comment(rawValue: r.stdout))
-    #expect(r.stderr.contains(insideRefusal(command, s)), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains(insideRefusal("sb cleanup", s)), Comment(rawValue: r.stderr))
     #expect(try paneExists(terminals, terminals.claude))
     #expect(try paneExists(terminals, terminals.shell))
     #expect(Processes.exists(claude), "sbd ended claude")

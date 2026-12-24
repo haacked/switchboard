@@ -155,7 +155,7 @@ extension Service {
   /// the list would otherwise come from. `decision_asked` saves the verdict and the item from before the
   /// send, so the clarifying turn changes neither.
   private func askDecision(_ args: JSON) -> Response {
-    sendDecisions(by: .sbd) {
+    sendDecisions(by: .sbd, extra: [MessageAuthor.userWroteKey: true]) {
       let id = try lookup(args)
       return (id, try askable(id, args).message)
     } body: { id, _, send in
@@ -163,7 +163,8 @@ extension Service {
       let (list, decision, text, message) = try askable(id, args)
       let e = entries[id]!
       let askId = shortId("q", taken: list.exchanges.map(\.askId))
-      let verdict = evaluate(e.session, e.facts, now: nowMs())
+      let now = nowMs()
+      let verdict = verdictAtAsk(id, now: now)
       guard let item = Triage.item(e.facts, verdict, kind: e.session.kind) else {
         throw APIError("\(e.session.name) shows no item to ask about")
       }
@@ -173,11 +174,31 @@ extension Service {
       }
       let ask = DecisionAsk(
         ref: list.ref, number: decision.number, askId: askId, text: text, message: message,
-        verdict: .init(state: e.facts.lastState ?? verdict.state, reason: verdict.reason), item: item)
+        verdict: savedVerdict(id, verdict, now: now), item: item)
       try recordStored(id, "decision_asked", try JSON(encoding: ask))
       _ = try send()
       return ["askId": .string(askId)]
     }
+  }
+
+  /// The verdict whose item the session's decision list comes from: `evaluate`'s, unless the turn's ask shows because
+  /// the user acknowledged that verdict.
+  func verdictAtAsk(_ id: String, now: Int64) -> Verdict {
+    let e = entries[id]!
+    let evaluated = evaluate(e.session, e.facts, now: now)
+    let seen = shown(id, evaluated, now: now)
+    // After the acknowledgment's recheck time the ask shows with the rule beside it, and only its source tells.
+    return seen.replacesAcknowledged || seen.source != evaluated.source ? seen : evaluated
+  }
+
+  /// What `decision_asked` saves of the verdict that `verdictAtAsk` gave. sbd's own waits and merges keep reading the
+  /// tracked state, and the Inbox shows the state of the ask that shows in place of an acknowledged verdict.
+  func savedVerdict(_ id: String, _ verdict: Verdict, now: Int64) -> DecisionAsk.SavedVerdict {
+    let e = entries[id]!
+    let evaluated = evaluate(e.session, e.facts, now: now)
+    return .init(
+      state: e.facts.lastState ?? evaluated.state, reason: verdict.reason,
+      shown: verdict.source == evaluated.source ? nil : verdict.state)
   }
 
   /// The list, the decision, the trimmed question, and the message for an ask that sbd takes now. It throws the
@@ -209,6 +230,16 @@ extension Service {
     return (list, decision, text, DecisionAsk.message(about: decision, text))
   }
 
+  /// Puts the session's state in memory back to `before`, after a store transaction that kept none of its writes.
+  /// A paste that began in between still releases its count, and the attempt to send still cancels a removal that
+  /// the session asked for.
+  func restoreEntry(_ id: String, to before: Entry?) {
+    let pastesOpen = entries[id]?.pastesOpen ?? 0
+    entries[id] = before
+    entries[id]?.pastesOpen = pastesOpen
+    dropSelfRemoval(id, because: "a new message arrived")
+  }
+
   /// Runs `check` and claims the session's send in one block of the state queue. `check` returns the session and
   /// the message, or throws the reason that sbd refuses the request. The session stays in `sendingAboutDecisions`
   /// from that block until the send ends, so no change to the list comes between the check and the send.
@@ -217,9 +248,9 @@ extension Service {
   /// it gets to send the message as `deliver` does, and records what goes with the send, before or after it. No other
   /// request comes between those events, and the log keeps all of them or none. A stopped claude starts without
   /// the message as its prompt, so nothing reaches claude before the transaction commits. The response is what
-  /// `body` returns.
+  /// `body` returns. `extra` adds fields to the `sent` event.
   private func sendDecisions(
-    by: MessageAuthor, _ check: () throws -> (id: String, message: String),
+    by: MessageAuthor, extra: [String: JSON] = [:], _ check: () throws -> (id: String, message: String),
     body: (_ id: String, _ message: String, _ send: () throws -> Delivery) throws -> JSON
   ) -> Response {
     let id: String
@@ -241,7 +272,7 @@ extension Service {
           do {
             let result = try store.transaction {
               try body(id, message) {
-                try deliver(id, message, by: by, launchesWithPrompt: false, trigger: .decision).delivery
+                try deliver(id, message, by: by, launchesWithPrompt: false, trigger: .decision, extra: extra).delivery
               }
             }
             sendingAboutDecisions.remove(id)
@@ -249,7 +280,7 @@ extension Service {
           } catch {
             // The log kept none of the writes, so the session's state goes back to match it.
             // A paste that the send started finds no `sent` event, and drops the message.
-            entries[id] = before
+            restoreEntry(id, to: before)
             throw error
           }
         })

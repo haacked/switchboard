@@ -17,7 +17,8 @@ source bin/lib/mermaid.sh
 commit=$(git rev-parse HEAD)
 dirty=false
 if [ -n "$(git status --porcelain)" ]; then dirty=true; fi
-bin/lib/swiftpm build -c release
+# SwitchboardTestSupport does not compile in release mode, so a build without --product fails.
+for product in Switchboard sbd sb; do bin/lib/swiftpm build -c release --product "$product"; done
 bin=$(swift build -c release --show-bin-path)
 version=$("$bin/sb" version | awk '{print $2}')
 app=build/Switchboard.app

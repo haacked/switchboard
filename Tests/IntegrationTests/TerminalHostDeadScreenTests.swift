@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 @testable import SwitchboardService
@@ -14,17 +15,14 @@ private final class DeadPaneBench {
   let pane = "s1-claude"
 
   init() throws {
-    var template = Array("/tmp/sbds.XXXXXX".utf8CString)
-    guard let made = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
-    dir = String(cString: made)
+    dir = try TestHome.make()
     let mac = try MacSite(home: Home(path: dir), config: Config())
     site = mac
     terminals = mac.terminals()
   }
 
   deinit {
-    _ = try? terminals.run(["kill-server"])
-    try? FileManager.default.removeItem(atPath: dir)
+    _ = try? TestHome.reap(dir)
   }
 
   /// Writes `body` as a script in the home and returns the pane command that runs it with plain `sh`, so no shell

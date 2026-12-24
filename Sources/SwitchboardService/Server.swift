@@ -101,9 +101,8 @@ public final class Server {
   /// closes the connection. It drops the answer that it couldn't send. A write to a closed client fails with EPIPE
   /// instead of raising SIGPIPE.
   static func limitSends(_ fd: Int32, seconds: Double) {
-    var tv = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - floor(seconds)) * 1_000_000))
+    var tv = timeval(tv_sec: Int(seconds), tv_usec: suseconds_t((seconds - floor(seconds)) * 1_000_000))
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    var one: Int32 = 1
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    SIGPIPEGuard.set(onSocket: fd)
   }
 }

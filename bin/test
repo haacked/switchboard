@@ -8,13 +8,15 @@
 # those are, and with any other arguments, swift test builds every bundle.
 # With --all, runs every unit and integration test. With --claude first, it
 # also runs the tests that drive the installed claude with Haiku, which take
-# minutes and use some of your Claude quota. With --shards N, it splits the
-# integration tests across N swift test processes and runs the other tests in
-# one more, all at once, then runs MeasureTests alone. With --part K/P after
-# the count, it splits the tests into P parts for P machines, such as the jobs
-# of a CI matrix, and runs part K. With more than one part, the last part runs
-# only the other tests and MeasureTests (bin/lib/shard-plan). --shards is for
-# CI. It prints a warning elsewhere unless --force-shards follows the count.
+# minutes and use some of your Claude quota. With --shards N, it splits
+# IntegrationTests and MacOnlyTests across N swift test processes and runs the
+# unit tests in one more, all at once, then runs MeasureTests alone. With
+# --part K/P after the count, it splits the tests into P parts for P machines,
+# such as the jobs of a CI matrix, and runs part K. With more than one part,
+# the last part builds and runs the unit tests and MacOnlyTests, and the parts
+# before it build and run only IntegrationTests (bin/lib/shard-plan). --shards
+# is for CI. It prints a warning elsewhere unless --force-shards follows the
+# count.
 # bin/lib/swift-testing.sh sets the flags that swift needs to find Swift
 # Testing.
 # A run without --shards holds one machine-wide build slot (bin/lib/build-slot)
@@ -26,7 +28,7 @@
 # SB_TEST_SLOTS sets how many integration tests, each with its own sbd, run at
 # once in one swift test process. The default is 4, or one less than the CPU
 # count when that is lower, and a value above one less than the CPU count
-# counts as that (Tests/IntegrationTests/Blocking.swift). The cap applies to
+# counts as that (Tests/IntegrationSupport/Blocking.swift). The cap applies to
 # each process, so --shards N runs up to N times as many at once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -71,7 +73,7 @@ warn_if_tests_start_at_once
 # out in 8 of 8 CI runs. Swift Testing reads the variable from Swift 6.3. The
 # one in Xcode 26.0, Swift 6.2, ignores it and starts every test at once, so
 # the integration suites also limit how many of their tests run at once
-# (Tests/IntegrationTests/Blocking.swift). The other suites' time limits still
+# (Tests/IntegrationSupport/Blocking.swift). The other suites' time limits still
 # fail under load there. bin/test warns about that Swift Testing
 # (warn_if_tests_start_at_once). An existing value of the variable wins.
 export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-2}"
@@ -90,6 +92,7 @@ shards() {
     exit 2
   fi
   local part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
+  use_part_targets "$part" "$parts"
   build_tests
   local list total p i pattern plan patterns=()
   list=$(list_tests)
@@ -97,8 +100,9 @@ shards() {
   while read -r p i pattern; do
     if [ "$p" -eq "$part" ]; then patterns[i]=$pattern; fi
   done <<<"$plan"
-  # shard-plan can leave a part with no suite. It has already checked that
-  # every test matches one filter, so the other parts run every test.
+  # shard-plan can leave an integration part with no suite. It has already
+  # checked that every listed test matches one filter, so the other parts run
+  # those tests.
   if [ "${#patterns[@]}" -eq 0 ]; then
     echo "bin/test: part $part of $parts has no tests to run" >&2
     exit 0
@@ -114,14 +118,16 @@ shards() {
   # A running swift test writes temporary files into its build folder. cp fails
   # when one of them disappears during the copy. So every clone exists before
   # the first shard starts.
-  local scratch=()
+  local scratch=() clone=(cp -c -R)
+  # ext4 can't clone, so the copies on Linux share the files as hard links.
+  if [ "$(uname)" = Linux ]; then clone=(cp -a -l); fi
   for i in "${!patterns[@]}"; do
     [ "$i" -le "$n" ] || continue
     if [ "${#scratch[@]}" -eq 0 ]; then
       scratch[i]=.build
     else
       scratch[i]=$clones/$i
-      cp -c -R .build "${scratch[i]}"
+      "${clone[@]}" .build "${scratch[i]}"
     fi
   done
   local pids=()
@@ -199,8 +205,8 @@ build_bundles() {
 
 # Builds the bundles of the tests it selects and sets `run` to the swift test
 # arguments that filter them to the selection. It never selects all of a
-# ci-only target (bin/lib/test-selection.sh), which CI runs once the PR is
-# ready. Exits when no test can read a changed file.
+# ci-only target (bin/lib/test-selection.sh), which CI runs.
+# Exits when no test can read a changed file.
 # A bundle that it does not build keeps its last build, which can predate the
 # change, so every --filter must name a target whose bundle it built. The
 # selection names every test target that depends on a changed target.
@@ -212,7 +218,7 @@ targeted() {
   local base changed json test_targets selection filters filter target built missing
   if ! read_package; then
     for target in $ci_only_targets; do
-      echo "bin/test: could not read the package's targets, so every test outside $target runs. CI runs $target once the PR is ready for review." >&2
+      echo "bin/test: could not read the package's targets, so every test outside $target runs. CI runs all of $target." >&2
       run+=(--skip "^$target\\.")
     done
     return
@@ -237,7 +243,7 @@ targeted() {
     echo "bin/test: runs the tests that match $filter" >&2
     run+=(--filter "$filter")
   done <<<"$filters"
-  echo "bin/test: CI runs every other test that the change can affect once the PR is ready for review, so a local run does not need them" >&2
+  echo "bin/test: CI runs every unit test and MacOnlyTests once the PR is ready for review, and every test of IntegrationTests on main twice a day, so a local run does not need the rest" >&2
 }
 
 # filter_bundles <arg>…

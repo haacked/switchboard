@@ -10,7 +10,7 @@ enum MCPToolServerTests {
     "move_to_project", "add_project_note", "add_project_artifact", "remove_project_artifact", "suggest_projects",
     "plan_artifact", "report", "approve",
     "add_schedule", "list_schedules", "remove_schedule", "edit_schedule", "run_schedule", "request_mcp_server", "pause",
-    "resume", "highlight", "set_parent",
+    "resume", "highlight", "set_parent", "project_history",
   ]
   /// The tools that a scoped server leaves out.
   static let unscopedOnly: Set<String> = ["add_project", "remove_project", "suggest_projects"]

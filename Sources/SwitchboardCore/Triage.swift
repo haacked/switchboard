@@ -40,6 +40,8 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   case requestReview
   /// Sets the option's wait on the session.
   case wait
+  /// Pauses the session until someone answers in a Slack thread, as `sb pause --until` with the thread's link does.
+  case pause
   /// Marks the session done.
   case done
   /// Allows the session's held permission prompt.
@@ -62,13 +64,13 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   /// Whether the action is one of the two review thread options that `Triage.item` offers.
   public var isReviewThreads: Bool { self == .evaluateThreads || self == .addressThreads }
 
-  /// Whether a click waits on gh for up to two minutes, so the app runs it
+  /// Whether a click can wait minutes on another service, so the app runs it
   /// apart from its other actions. The switch has no default, so a new
-  /// action must state whether it waits on gh.
-  public var waitsOnGh: Bool {
+  /// action must state whether it is slow.
+  public var isSlow: Bool {
     switch self {
-    case .merge, .requestReview: true
-    case .send, .reply, .dismiss, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+    case .merge, .requestReview, .wait, .pause: true
+    case .send, .reply, .dismiss, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
       .addressThreads:
       false
     }
@@ -80,13 +82,26 @@ public enum TriageAction: String, Codable, Sendable, CaseIterable {
   public var needsClick: Bool {
     switch self {
     case .merge, .dismiss, .requestReview: true
-    case .send, .reply, .wait, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads, .addressThreads: false
+    case .send, .reply, .wait, .pause, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+      .addressThreads:
+      false
+    }
+  }
+
+  /// Whether sbd refuses the action while the session is paused. The switch has no default, so a new action must state
+  /// whether it waits for the resume.
+  public var waitsForResume: Bool {
+    switch self {
+    case .merge, .requestReview: true
+    case .send, .reply, .dismiss, .wait, .pause, .done, .allow, .deny, .allowAutoMode, .answer, .evaluateThreads,
+      .addressThreads:
+      false
     }
   }
 
   /// The actions that a card from a session or the model may name. sbd adds
   /// the others to the cards that it builds from a held prompt or a PR.
-  public static let writable: [TriageAction] = [.send, .reply, .merge, .wait, .done]
+  public static let writable: [TriageAction] = [.send, .reply, .merge, .wait, .pause, .done]
 }
 
 /// A choice that the user clicks.
@@ -100,6 +115,10 @@ public struct TriageOption: Codable, Equatable, Sendable {
   public var recommended: Bool
   /// The wait that a `wait` option sets.
   public var wait: WaitRequest?
+  /// The link of the Slack thread that a `pause` option waits on. Without one, the user gives the link.
+  public var until: String?
+  /// What a `pause` option waits to hear. It becomes the pause's reason, which the judge of the replies reads.
+  public var reason: String?
   /// The hint in a `reply` option's empty text field.
   public var placeholder: String?
   /// What sbd's facts say against the option, such as "#12: review required" for an option that merges #12.
@@ -109,9 +128,13 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
   public var byRule: Bool?
 
+  /// Whether the user gives the link of the Slack thread, because a `pause` option has none.
+  public var needsThreadLink: Bool { action == .pause && until == nil }
+
   public init(
     label: String, detail: String? = nil, action: TriageAction = .send, message: String? = nil,
-    recommended: Bool = false, wait: WaitRequest? = nil, placeholder: String? = nil, caution: String? = nil
+    recommended: Bool = false, wait: WaitRequest? = nil, until: String? = nil, reason: String? = nil,
+    placeholder: String? = nil, caution: String? = nil
   ) {
     self.label = label
     self.detail = detail
@@ -119,6 +142,8 @@ public struct TriageOption: Codable, Equatable, Sendable {
     self.message = message
     self.recommended = recommended
     self.wait = wait
+    self.until = until
+    self.reason = reason
     self.placeholder = placeholder
     self.caution = caution
   }
@@ -134,6 +159,9 @@ public struct TriageOption: Codable, Equatable, Sendable {
     case .dismiss: return "Hides the merge card until the PR gets a new commit or a new turn starts"
     case .requestReview: return "Requests a review from the reviewers you pick"
     case .wait: return "Waits on \(wait?.kind ?? "manual")\(wait?.target.map { " \($0)" } ?? "")"
+    case .pause:
+      let thread = until.flatMap { SlackThreadRef.link($0)?.target.title } ?? "the Slack thread that you link"
+      return "Pauses the session until someone answers in \(thread). Only later replies count"
     case .done: return "Marks the session done"
     case .allow: return "Allows the prompt"
     case .allowAutoMode: return "Allows the prompt and switches the session to auto mode"
@@ -158,6 +186,9 @@ public struct TriageOption: Codable, Equatable, Sendable {
     message = try c.decodeIfPresent(String.self, forKey: .message)
     recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
     wait = try c.decodeIfPresent(WaitRequest.self, forKey: .wait)
+    // A blank link is no link, as `TriageCard.clean` reads it.
+    until = try c.decodeIfPresent(String.self, forKey: .until).flatMap { $0.isBlank ? nil : $0 }
+    reason = try c.decodeIfPresent(String.self, forKey: .reason)
     placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     caution = try c.decodeIfPresent(String.self, forKey: .caution)
     byRule = try c.decodeIfPresent(Bool.self, forKey: .byRule)
@@ -281,6 +312,11 @@ public struct TriageItem: Codable, Equatable, Sendable {
   public var seen: TriageSeen?
   /// Whether the item shows rules beside the reply's ask. Acknowledging the item hides them with the ask.
   public var besideAsk = false
+  /// Whether a rule leads the item while the turn's summary asks something. Acknowledging the item puts the ask in
+  /// its place.
+  public var askBehind = false
+  /// What Acknowledge does on an item with `askBehind`.
+  public static let askBehindDetail = "The session's question takes the item's place in the Inbox."
 
   public init(
     title: String, kind: TriageKind, summary: String, options: [TriageOption] = [], callouts: [Callout] = [],
@@ -310,7 +346,8 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, besideAsk, message
+    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, besideAsk, askBehind,
+      message
   }
 
   private struct Sections: Decodable {
@@ -342,6 +379,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     ref = try c.decode(String.self, forKey: .ref)
     seen = try c.decodeIfPresent(TriageSeen.self, forKey: .seen)
     besideAsk = try c.decodeIfPresent(Bool.self, forKey: .besideAsk) ?? false
+    askBehind = try c.decodeIfPresent(Bool.self, forKey: .askBehind) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -357,6 +395,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     try c.encode(ref, forKey: .ref)
     try c.encodeIfPresent(seen, forKey: .seen)
     if besideAsk { try c.encode(besideAsk, forKey: .besideAsk) }
+    if askBehind { try c.encode(askBehind, forKey: .askBehind) }
     try c.encode(message, forKey: .message)
   }
 
@@ -566,7 +605,7 @@ public enum Triage {
   /// wait for the user's decision.
   static func blocks(_ kind: Card.Kind) -> Bool {
     switch kind {
-    case .permission, .question, .trust, .mcp, .script: true
+    case .permission, .question, .trust, .mcp, .script, .account: true
     case .send: false
     }
   }
@@ -685,7 +724,7 @@ public enum Triage {
   /// card, an open permission, or an open question gives the item instead.
   static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
     guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
-    return "summary:\(facts.sessionSummaryId)"
+    return summaryRef(facts.sessionSummaryId)
   }
 
   /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of
@@ -720,6 +759,13 @@ public enum Triage {
       addHolds(rulesBesideAsk(facts, verdict), to: &item)
     } else {
       item = ruleItem(verdict)
+      item.askBehind = Attention.askBehind(verdict, facts)
+      // A Ready to merge item offers Acknowledge as an option, so it has no Acknowledge box to say this.
+      if item.askBehind {
+        for i in item.options.indices where item.options[i].action == .dismiss {
+          item.options[i].detail = TriageItem.askBehindDetail
+        }
+      }
       addLastReply(facts, verdict, to: &item)
     }
     return item
@@ -739,7 +785,7 @@ public enum Triage {
       item =
         facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
     }
-    item.ref = "stop:\(stop)"
+    item.ref = stopRef(stop)
     addPRChange(to: &item, pr: facts.pr)
     return item
   }
@@ -829,14 +875,14 @@ public enum Triage {
   }
 
   /// Adds what a rule found after the session wrote its card. The rule's
-  /// reason and callouts come before the card's callouts. The rule's options
+  /// reason, with its summary as the body, and its callouts come before the card's callouts. The rule's options
   /// come after the card's options, except an action the card already offers.
   /// The card's main option stays the main option, except a merge option of
   /// the card while the rule's review has an amber row. The rule's review
   /// becomes the item's.
   static func addRule(_ verdict: Verdict, to item: inout TriageItem) {
     if let review = verdict.review { item.review = review }
-    item.callouts.insert(contentsOf: [ruleCallout(verdict)] + verdict.callouts, at: 0)
+    item.callouts.insert(contentsOf: [ruleCallout(verdict, body: verdict.summary ?? "")] + verdict.callouts, at: 0)
     item.details.overdueWaits = verdict.overdueWaits
     let lead = item.primary
     let added = verdict.options.filter { !item.offers($0) }
@@ -902,22 +948,27 @@ public enum Triage {
   /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
   /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    mayNeedSummary(facts) && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict)
+      && !verdict.savedAtAsk && !verdict.fromOperator && verdict.pauseDue == nil
+  }
+
+  /// The part of `needsSummary` that reads no verdict. A caller that must evaluate the session first can check it
+  /// before that cost.
+  public static func mayNeedSummary(_ facts: SessionFacts) -> Bool {
     facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
-      && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict) && !verdict.savedAtAsk
-      && !verdict.fromOperator && verdict.pauseDue == nil
   }
 
   /// `brief` is the model's TL;DR of the card's plan, from `SessionFacts.planBrief(for:)`.
   static func cardItem(_ card: Card, brief: PlanBrief? = nil) -> TriageItem {
     func approval(
       _ summary: String, title itemTitle: String? = nil, allow: String = "Allow", deny: String = "Deny",
-      recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
+      detail: String? = nil, recommended: Bool, extra: [TriageOption] = [], details: TriageDetails = TriageDetails()
     ) -> TriageItem {
       TriageItem(
         title: itemTitle ?? title(card.reason), kind: .approval, summary: summary,
         options: [
-          TriageOption(label: allow, action: .allow, recommended: recommended),
-          TriageOption(label: deny, action: .deny),
+          TriageOption(label: allow, detail: detail, action: .allow, recommended: recommended),
+          TriageOption(label: deny, detail: detail, action: .deny),
         ] + extra, source: .card, ref: card.ref, details: details)
     }
     switch card.kind {
@@ -930,8 +981,24 @@ public enum Triage {
           targets: (card.send?.targets ?? []).map { sessionMention(name: $0.name, id: $0.id) }))
     case .trust:
       return approval(
-        "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there. Exit stops it and keeps your message for the next start.",
-        allow: "Trust", deny: "Exit", recommended: true)
+        [
+          "Claude Code asks whether you trust \(codeSpan(card.summary)) before it starts. Trust lets it read, edit, and run files there.",
+          card.trustNote(path: codeSpan), "Exit stops it and keeps your message for the next start.",
+        ].compactMap(\.self).joined(separator: " "),
+        allow: "Trust", deny: "Exit", detail: card.trustNeedsTerminal ? "Answer it in the terminal" : nil,
+        recommended: !card.trustNeedsTerminal)
+    case .account:
+      let dialog = card.accountDialog
+      // sbd picks nothing in a menu that it can't read, so such a card offers only the terminal.
+      let options =
+        dialog?.canPick == true
+        ? [
+          TriageOption(label: "Copy and continue", action: .allow, recommended: true),
+          TriageOption(label: "Exit", action: .deny),
+        ] : []
+      return TriageItem(
+        title: title(card.reason), kind: .approval, summary: dialog.map(accountSummary) ?? "", options: options,
+        source: .card, ref: card.ref)
     case .mcp:
       return approval(
         card.mcpRequest?.effect ?? "", recommended: true,
@@ -967,6 +1034,40 @@ public enum Triage {
         summary: card.questions.map(\.question).joined(separator: " "), options: options,
         multiSelect: only?.multiSelect ?? false, source: .card, ref: card.ref)
     }
+  }
+
+  /// The Summary of an account card: why Claude Code asks, what each option does, and the usage limit that led to the
+  /// move. It says that Exit keeps a message only when the card holds one. A card whose menu sbd can't read names
+  /// no option and sends the user to the terminal. The login and Claude's message are screen
+  /// text, so they are escaped.
+  static func accountSummary(_ dialog: AccountDialogCard) -> String {
+    let login = codeSpan(dialog.loggedInAs)
+    let started = dialog.from.map { "the \(TurnFailure.accountName($0)) account" } ?? "another account"
+    let moved =
+      dialog.to.map {
+        " Switchboard moved it to the \(TurnFailure.accountName($0)) account, where claude runs as \(login)."
+      }
+      ?? " Claude runs as \(login) now."
+    var parts = [
+      "Claude Code stopped at a prompt that asks which account continues this session. It started under \(started).\(moved)"
+    ]
+    if let account = dialog.limitAccount {
+      let said = dialog.limitMessage.map { " with \u{201C}\(MarkdownText.escaped($0))\u{201D}" } ?? ""
+      parts.append("Its last turn stopped on the \(TurnFailure.accountName(account)) account's usage limit\(said).")
+    }
+    guard dialog.canPick else {
+      parts.append(
+        "Switchboard can't read the prompt's menu, as when the terminal is too narrow for it. Answer it in the terminal."
+      )
+      return parts.joined(separator: " ")
+    }
+    parts.append(
+      "Copy and continue copies the session to \(login) and goes on there. The original stays with the account that started it."
+    )
+    let exit =
+      dialog.keepsMessage ? "Exit stops claude and keeps your message for the next start." : "Exit stops claude."
+    parts.append("\(exit) To sign in as another account, choose Change login in the terminal.")
+    return parts.joined(separator: " ")
   }
 
   /// The title of a plan's approval, which names the plan's file when the call writes one.
@@ -1100,6 +1201,15 @@ public enum Triage {
   /// The ref of a rule item with this title.
   static func ruleRef(_ title: String) -> String { "rule:\(title)" }
 
+  /// The ref of the rule item that `verdict` gives.
+  public static func ruleRef(_ verdict: Verdict) -> String { ruleItem(verdict).ref }
+
+  /// The ref of the item of the turn that ended at the Stop with this id.
+  static func stopRef(_ stop: Int64) -> String { "stop:\(stop)" }
+
+  /// The ref of the item of the session's card that the `summary` event with this id recorded.
+  static func summaryRef(_ id: Int64) -> String { "summary:\(id)" }
+
   private static let reportPrefix = "report:"
   private static let heldPrefix = "held:"
 
@@ -1184,11 +1294,26 @@ public enum Triage {
   /// a notification, or Next Needing You. The app checks this itself, so a
   /// summary from an older sbd cannot add an item that this rule leaves out.
   public static func inInbox(_ s: SessionSummary) -> Bool {
-    // A due pause's item is the reminder or the answer that the pause asked for, so it reaches the Inbox on every kind.
-    if s.pauseDue != nil, s.triage != nil { return true }
-    return itemSourceAllowed(
-      kind: s.kind, source: s.triage?.source,
+    isListed(
+      kind: s.kind, source: s.triage?.source, pauseDue: s.pauseDue != nil && s.triage != nil,
       blocking: hasBlockingPrompt(cards: s.cards, openPrompt: s.openPrompt) || showsBlockedClaude(s))
+  }
+
+  /// The item that the Inbox lists for the session, or nil for none. It builds no summary, which takes too much stack
+  /// for each tick.
+  public static func inboxItem(_ facts: SessionFacts, _ verdict: Verdict, kind: SessionKind) -> TriageItem? {
+    guard AttentionState.inbox.contains(verdict.state) else { return nil }
+    let shown = itemAndDecisions(facts, verdict, kind: kind)
+    guard let item = shown.item else { return nil }
+    let blocked = shown.claudeBlocked && item.source == .rule
+    return isListed(
+      kind: kind, source: item.source, pauseDue: verdict.pauseDue != nil,
+      blocking: facts.hasBlockingPrompt || blocked) ? item : nil
+  }
+
+  /// A due pause's item is the reminder or the answer that the pause asked for, so it reaches the Inbox on every kind.
+  private static func isListed(kind: SessionKind, source: TriageSource?, pauseDue: Bool, blocking: Bool) -> Bool {
+    pauseDue || itemSourceAllowed(kind: kind, source: source, blocking: blocking)
   }
 
   /// Whether the session's item is the rule item of a claude that can't go on until the user fixes something, as

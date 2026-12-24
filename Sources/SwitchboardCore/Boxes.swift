@@ -339,7 +339,7 @@ public struct BoxFact: Codable, Equatable, Sendable {
         }
         ?? "\(workspace) is stopped, and autoStart is off. Run `sb host connect \(host)`"
     case .retrying:
-      let at = retryAt.map { SnoozePresets.shortTime(until: $0, now: now, zone: .current) } ?? "a later tick"
+      let at = retryAt.map { TimePresets.shortTime(until: $0, now: now, zone: .current) } ?? "a later tick"
       text = "\(failure). Tries again at \(at)"
     case .failed:
       text = perSession ? failure : fix(host: host) ?? "\(failure). Run `sb host connect \(host)` to try again."

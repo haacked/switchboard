@@ -38,7 +38,7 @@ enum HostScope {
   static let rules: [String: Rule] = [
     "ping": Rule(keys: []),
     "ls": Rule(keys: []),
-    "get": session, "reply": session, "terminals": session, "stop": session,
+    "get": session, "reply": session, "terminals": session, "stop": session, "brief": session,
     "screen": Rule(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Rule(keys: ["session", "open"], refs: ["session"]),
     "open": Rule(keys: ["session", "terminals"], refs: ["session"]),
@@ -57,8 +57,12 @@ enum HostScope {
     "events": Rule(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"], refLists: ["sessions"]
     ),
-    // No `images`, so the path that reads image files never runs.
-    "send": Rule(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    // No `images`, so the path that reads image files never runs. `sb` inside Claude sends `insideClaude`, which
+    // `attributed` sets on every host's request anyway.
+    "send": Rule(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
+    "items-sources": Rule(keys: []),
+    "items": Rule(keys: ["source", "view"]),
+    "item": Rule(keys: ["source", "id"]),
     "summary-set": Rule(keys: ["session", "card"], refs: ["session"]),
     // From a host, the op refuses every group but the one of the session that `session` names.
     "group-show": Rule(keys: ["session", "group"], refs: ["session"]),
@@ -94,6 +98,8 @@ enum HostScope {
       "manager-ls", "manager-hint",
       "manager-mcp", "manager-skills", "chat", "chat-log", "chat-ls",
       "parent",
+      // The records hold replies from sessions on this Mac.
+      "project-history", "project-history-forget", "project-history-backfill",
     ] {
       refused[op] = reaches
     }
@@ -104,7 +110,7 @@ enum HostScope {
       "item-context", "manager-mcp-request", "operator", "operator-chat",
       "operator-report", "operator-reports", "operator-tasks", "finish-task", "wait-approve", "wait-check", "quick-ask",
       "ref-details", "pause",
-      "pause-reminder", "pause-keep-waiting", "snooze", "unsnooze",
+      "pause-reminder", "pause-keep-waiting",
       "highlight",
       "schedule",
       "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
@@ -124,7 +130,8 @@ enum HostScope {
       "plan-artifact-apply", "plan-artifact-reject", "plan-artifact-report", "plan-followup", "plan-ls", "plan-get",
       "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
       "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
-      "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "headless-usage",
+      "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "activity-metrics",
+      "headless-usage", "session-tokens",
       "stats", "draft-post", "draft-check", "issues",
       "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm", "issues-settings",
       "issues-dismiss", "link-open",
@@ -133,6 +140,11 @@ enum HostScope {
       // this Mac.
       "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
       "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+      "selfdriving-wait",
+      // The source runs on this Mac with this Mac's login, and a start makes a session here.
+      "items-refresh", "items-start", "items-do", "items-release",
+      // An extension's server and its API key are this Mac's.
+      "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     ] {
       refused[op] = actsHere
     }
@@ -142,6 +154,7 @@ enum HostScope {
     refused["answer"] = "only you can answer a card, from the Switchboard app"
     // A terminal on this Mac can't clear the chat either, so the refusal names the app.
     refused["operator-clear"] = Service.operatorClearRefusal
+    refused["explain"] = "sbd can explain only a session on this Mac"
     refused["profile"] = "only this Mac's user reads or changes the profile"
     return refused
   }()
@@ -249,7 +262,7 @@ extension Service {
   /// The event kinds whose data comes from this Mac's GitHub login, or from a model call whose input held it. The
   /// data of `decision_asked` holds a copy of the session's verdict and Inbox item, which can come from either.
   static let gitHubEventKinds: Set<String> = [
-    "pr", "dependencies", "merge", "cleanup", "worktree", "triage", "digest", "decision_asked", MergeBrief.event,
+    "pr", "dependencies", "merge", "cleanup", "worktree", "triage", "digest", "decision_asked", PRBrief.event,
     ReviewRequestAttempt.event, AutoContinue.eventKind, DraftReplies.targetEvent, DraftReplies.postingEvent,
     DraftReplies.postedEvent, DraftReplies.failedEvent, DraftReplies.unknownEvent,
   ]
@@ -280,8 +293,11 @@ extension Service {
 
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
-  /// repo that the host may read. A `wait-resolved` keeps its wait. It runs on the state queue.
+  /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
+  /// or its failed call wrote. A `session-name` loses its goal unless `showsGitHub` holds, and
+  /// its error, which can quote the model's answer. It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
+    let event = event.withoutJudgeNote
     let fromGitHub =
       Self.gitHubEventKinds.contains(event.kind)
       || (event.kind == "wait-resolved"
@@ -292,8 +308,14 @@ extension Service {
       shown.data = .object((event.data.object ?? [:]).filter { $0.key != "seen" })
       return shown
     }
+    if event.kind == SessionNamer.event, !showsGitHub(event.session, to: .remote(key)) {
+      var shown = event
+      shown.data = .object((event.data.object ?? [:]).filter { $0.key != "goal" && $0.key != "error" })
+      return shown
+    }
     guard fromGitHub else { return event }
-    let named = event.data["pr"]?["repo"]
+    // The `pr` of a brief is a number, so the brief names its repo itself.
+    let named = event.data["pr"]?["repo"] ?? (event.kind == PRBrief.event ? event.data["repo"] : nil)
     if showsGitHub(event.session, to: .remote(key)), named == nil || hostMayRead(named?.string, on: key.host) {
       return event
     }
@@ -323,14 +345,38 @@ extension Service {
   }
 }
 
+extension Event {
+  /// The event without what the Slack judge or its failed call wrote. A `pause-judged` keeps only the reply's ts and
+  /// the count of failed calls. A pause or an answer that doesn't decode is left out.
+  fileprivate var withoutJudgeNote: Event {
+    var event = self
+    switch kind {
+    case "pause-judged":
+      event.data = .object((data.object ?? [:]).filter { ["ts", "failures"].contains($0.key) })
+    case "pause-answer":
+      let answer = try? JSONCoding.convert(data, to: Pause.Answer.self).withoutJudgeNote
+      event.data = answer.flatMap { try? JSON(encoding: $0) } ?? [:]
+    case "unpaused":
+      guard var fields = data.object, let raw = fields["pause"] else { break }
+      let pause = try? JSONCoding.convert(raw, to: Pause.self).withoutJudgeNote
+      fields["pause"] = pause.flatMap { try? JSON(encoding: $0) }
+      event.data = .object(fields)
+    default: break
+    }
+    return event
+  }
+}
+
 extension SessionFacts {
   /// The facts without what this Mac's GitHub login read, and without what sbd derived from it: the PR, its
   /// comments, dependencies, merge and review-request attempts, the model's briefs, the drafts' targets, the
-  /// cleanup checks, the board moves, and the outcome of a wait that the GitHub poller resolved. The turn summary
+  /// cleanup checks, the board moves, a pause's wake for the PR, and the outcome of a wait that the GitHub poller
+  /// resolved. The turn summary
   /// and the last ask's summary go too, because their model calls read the session's summary with its PR. The
   /// last ask's reply stays, so the host's item of a kept ask falls back to that reply. The hold of a question about a
   /// decision goes too, because its saved verdict and item can come from the PR. The host then sees the verdict and
-  /// the item of the clarifying turn.
+  /// the item of the clarifying turn. The session's goal goes too, because a host reads it only where it may read the
+  /// PR's brief.
   var withoutGitHub: SessionFacts {
     var f = self
     f.pr = nil
@@ -338,7 +384,9 @@ extension SessionFacts {
     f.prComments = []
     f.readySince = nil
     f.dependencies = []
+    f.goal = nil
     f.mergeBrief = nil
+    f.briefAttempts = nil
     f.merge = nil
     f.reviewRequest = nil
     f.draftReplies = DraftReplyFacts()
@@ -348,6 +396,7 @@ extension SessionFacts {
     f.boardBack = nil
     f.triage = nil
     f.heldAsk = nil
+    f.pauseWatch = f.pauseWatch.map { Box($0.withoutGitHub) }
     if var ask = f.lastAsk?.value, ask.triage != nil {
       ask.triage = nil
       f.lastAsk = Box(ask)

@@ -170,7 +170,7 @@ extension PullRequest {
   /// when sbd knows of nothing.
   public var blockers: [String] {
     PRCrossCheck.blockers(
-      status: status, mergeable: mergeable, base: base, checks: checks, failedChecks: failedChecks?.value,
+      status: status, mergeable: mergeable, base: base, checks: ciChecks, failedChecks: failedChecks?.value,
       mergeStatus: mergeStatus)
   }
 }

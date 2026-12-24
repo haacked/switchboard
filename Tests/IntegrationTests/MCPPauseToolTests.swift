@@ -111,18 +111,24 @@ import Testing
     #expect(try sbd.get(s.id).live)
   }
 
-  /// The pause would stop the claude that runs the tool call.
-  @Test func theCallerPausingItselfIsAnError() throws {
+  /// The pause waits for the turn's end, because it stops the claude that runs the tool call.
+  @Test func theCallerPausingItselfGetsANoteAndPausesWhenItsTurnEnds() throws {
     let sbd = try Instance()
-    let s = try sbd.liveIdle()
+    let s = try sbd.midTurn()
     let mcp = try MCPClient(sbd, env: inside(s.id))
 
-    let result = try mcp.call("pause", ["session": .string(s.id)])
+    let result = try mcp.call("pause", ["session": .string(s.id), "reason": "wait for Alex"])
 
-    #expect(result.isError, "\(result.text)")
-    #expect(result.text.contains("can't pause itself"), "\(result.text)")
+    #expect(!result.isError, "\(result.text)")
+    let note = try #require(result.json?["note"]?.string, "\(result.text)")
+    #expect(note.contains("The pause applies when this turn ends"), "\(note)")
+    #expect(note.contains("sb resume \(s.id)"), "\(note)")
+    #expect(result.json?["atTurnEnd"]?["pause"]?["reason"] == "wait for Alex", "\(result.text)")
     #expect(try sbd.pauseField(s.id) == nil)
     #expect(try sbd.get(s.id).live)
+    sbd.hold("report")
+    try sbd.waitFor(s.id, "the pause after the turn") { $0.pause != nil && !$0.live && $0.claudePid == nil }
+    #expect(try sbd.get(s.id).reason == "Paused by itself: wait for Alex")
   }
 
   /// The server sends `by: claude`. Only the user pauses a group chat.
@@ -187,6 +193,18 @@ import Testing
     #expect(text.lowercased().contains("hold"), "\(text)")
     #expect(text.contains("session:"), "\(text)")
     #expect(text.contains("#"), "\(text)")
+  }
+
+  @Test func theDescriptionsSayThatASessionMayPauseItselfAndHowToCancel() throws {
+    let sbd = try Instance()
+    let tools = try MCPClient(sbd).tools()
+
+    let pause = try #require(tools.first { $0["name"] == "pause" }?["description"]?.string)
+    let resume = try #require(tools.first { $0["name"] == "resume" }?["description"]?.string)
+
+    #expect(pause.contains("itself"), "\(pause)")
+    #expect(pause.contains("turn ends"), "\(pause)")
+    #expect(resume.contains("cancel"), "\(resume)")
   }
 }
 

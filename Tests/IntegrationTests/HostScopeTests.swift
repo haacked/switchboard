@@ -211,7 +211,7 @@ private let otherDestination = "haacked@other.local"
     "send_pending", "send_decided", "sent", "delivered", "delivery_unknown", "answered", "card_closed", "dialog_closed",
     "stopped", "exited", "running", "idle", "job", "pr", "branch", "worktree", "cleanup", "triage", "merge", "docket",
     "dependencies", "created", "imported", "started", "resumed", "followup", "followup-started", "wait", "wait-cleared",
-    "note", "done", "undone", "ack", "snooze", "unsnooze", "highlighted", "unhighlighted", "account-moved", "digest",
+    "note", "done", "undone", "ack", "highlighted", "unhighlighted", "account-moved", "digest",
     "link_down", "link_up", "box", "link-added", "link-removed", "link-hidden", "link-unhidden",
     "reconciled", "unknown",
   ]
@@ -383,7 +383,7 @@ private let otherDestination = "haacked@other.local"
     "manager-model", "manager-skills", "chat",
     "chat-log", "chat-ls", "slash-commands", "removed-ls", "manager-pin", "manager-end", "manager-hint", "item-context",
     "manager-mcp-request", "operator", "operator-chat",
-    "operator-report", "operator-reports", "quick-ask", "ref-details", "pause", "snooze", "unsnooze", "highlight",
+    "operator-report", "operator-reports", "quick-ask", "explain", "ref-details", "pause", "highlight",
     "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
     "schedule-pending", "rm-plan",
@@ -409,7 +409,8 @@ private let otherDestination = "haacked@other.local"
     "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos",
     "dependency-resolved", "activity", "activity-report", "activity-clear", "live-next", "draft-post", "draft-check",
     "issues", "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm",
-    "issues-settings", "issues-dismiss",
+    "issues-settings", "issues-dismiss", "items-refresh", "items-start", "items-do", "items-release",
+    "project-history", "project-history-forget", "project-history-backfill",
   ]
 
   /// The keys that the requests below carry and their ops do not read.
@@ -614,33 +615,31 @@ private let otherDestination = "haacked@other.local"
     #expect(!sbd.stubInput().contains { $0.contains(marker) }, "the send reached a local pane")
   }
 
-  /// A host's Claude passes the own-session check only for a session on that host, because the scope table
-  /// resolves `caller` among the host's sessions.
-  @Test func aHostsClaudeAddsALinkOnlyToItsOwnSession() throws {
+  /// A client that writes to a host's socket itself runs as no session, so the `caller` that it names never passes
+  /// the own-session check. A `caller` or a session elsewhere fails the scope check first.
+  @Test func aClientOnAHostsSocketAddsNoLinkAsTheCallerItNames() throws {
     let sbd = try Instance.remote(config: Instance.shortHostWait)
     let mini = try sbd.startOnHost()
     let local = try sbd.new(name: "local-probe")
     let (m, l) = (JSON.string(mini.id), JSON.string(local.id))
-    let own = "https://example.com/rfcs/own-\(UUID().uuidString)"
     let request = { (session: JSON, url: String, caller: JSON) throws -> JSON? in
       try sbd.sendLine(
         Instance.requestLine("link-add", ["session": session, "url": .string(url), "by": "claude", "caller": caller]),
         to: sbd.boxSocket)
     }
 
-    let added = try request(m, own, m)
+    let own = try request(m, "https://example.com/rfcs/own-\(UUID().uuidString)", m)
     let localCaller = try request(m, "https://example.com/rfcs/local-caller", l)
     let localTarget = try request(l, "https://example.com/rfcs/local-target", l)
 
-    #expect(added?["ok"] == true, "\(added?.text ?? "no answer")")
-    #expect(added?["result"]?["links"]?.array?.compactMap { $0["url"]?.string } == [own])
+    #expect(refused(own), "\(own?.text ?? "no answer")")
+    #expect(
+      own?["error"]?.string?.contains("only from inside its own session") == true, "\(own?.text ?? "no answer")")
     for (label, answer) in [("a local caller", localCaller), ("a local session", localTarget)] {
       #expect(refused(answer), "\(label): \(answer?.text ?? "no answer")")
       #expect(answer?["error"]?.string?.contains("not on mini") == true, "\(label): \(answer?.text ?? "no answer")")
     }
-    let links = try #require(try sbd.sessionLinks(mini.id))
-    #expect(links.compactMap { $0["url"]?.string } == [own])
-    #expect(links.first?["by"]?.string == "claude")
+    #expect(try sbd.sessionLinks(mini.id) == nil)
     #expect(try sbd.sessionLinks(local.id) == nil)
   }
 

@@ -84,8 +84,9 @@ extension Service {
   /// that the delete runs. A session with artifacts whose artifact group
   /// exists adds them to that group's kept rows. A session with a PostHog
   /// claim marks the claim's record for release with the session's PR, so a
-  /// store that can't save the record refuses the delete. It throws as
-  /// `checkTodos` does. It runs on the state queue.
+  /// store that can't save the record refuses the delete. A work session
+  /// also gets its closing record, and a failed read of its events throws. It
+  /// throws as `checkTodos` does. It runs on the state queue.
   func removal(_ id: String, resolving: Set<String>) throws -> SessionRemoval {
     let todos = try checkTodos(id, resolving: resolving)
     guard let entry = entries[id] else { throw APIError("no session \(id)") }
@@ -94,8 +95,21 @@ extension Service {
       entry.facts.artifacts.isEmpty
       ? nil : artifactGroup(of: session).flatMap { groups[$0] }.map { keepingArtifacts(of: [entry], in: $0) }
     let claim = try selfDrivingClaims?.removalClaim(id, pr: entry.facts.pr?.url)
-    return SessionRemoval(
-      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim)
+    return try SessionRemoval(
+      id: id, name: session.name, todos: todos, host: session.siteKey?.folder, group: group, claim: claim,
+      record: closingRecord(of: entry, resolving: todos), tokens: tokenSession(entry, removed: nowMs()),
+      readsTranscripts: readsTokens(of: session))
+  }
+
+  /// The closing record of a work session with `todos` resolved, or nil for a session of any other kind.
+  private func closingRecord(of entry: Entry, resolving todos: [ResolvedTodo]) throws -> SessionRecord? {
+    let session = entry.session
+    guard session.kind == .work else { return nil }
+    var record = SessionRecord(
+      session, facts: entry.facts, branch: entry.branch, group: session.group.flatMap { groups[$0] },
+      events: try store.events(session: session.id, kinds: SessionRecord.eventKinds), removed: nowMs())
+    record.resolve(todos)
+    return record
   }
 
   /// Deletes a session record. It refuses unless `resolving` names exactly
@@ -121,6 +135,9 @@ extension Service {
     let removed = entries[id]?.facts.pr?.state == .merged ? summary(id) : nil
     let record = try removal(id, resolving: resolving)
     try store.delete(session: record)
+    // A removal leaves the transcripts, so sbd reads their last lines after it. The next start repeats a read that
+    // a restart cut off.
+    if record.readsTranscripts { tokenReader.read(session: id) }
     waitAtGate("hold-selfdriving-removed")
     if let group = record.group { groups[group.id] = group }
     removedNames[id] = session.name
@@ -162,11 +179,12 @@ extension Service {
 
   /// The `resolved_todos` rows, newest first. `limit` defaults to 50.
   func resolvedTodos(_ args: JSON) throws -> JSON {
-    var limit = 50
-    if let value = args["limit"] {
-      guard let n = value.int, n > 0 else { throw APIError("limit is a positive whole number") }
-      limit = n
-    }
-    return try JSON(encoding: store.resolvedTodos(limit: limit))
+    try JSON(encoding: store.resolvedTodos(limit: Self.limitArgument(args, default: 50)))
+  }
+
+  static func limitArgument(_ args: JSON, default standard: Int) throws -> Int {
+    guard let value = args["limit"] else { return standard }
+    guard let n = value.int, n > 0 else { throw APIError("limit is a positive whole number") }
+    return n
   }
 }

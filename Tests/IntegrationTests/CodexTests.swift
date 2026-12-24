@@ -112,7 +112,9 @@ struct CodexHomeGuardTests {
     #expect(CodexTier.isWithin(folder, folder))
     #expect(CodexTier.isWithin("\(folder)/inside", folder))
     #expect(CodexTier.isWithin("\(s.base)/link", folder))
-    #expect(CodexTier.isWithin("/System/Volumes/Data\(folder)", folder))
+    #if !os(Linux)
+      #expect(CodexTier.isWithin("/System/Volumes/Data\(folder)", folder))
+    #endif
     #expect(!CodexTier.isWithin("\(folder)-sibling", folder))
     #expect(!CodexTier.isWithin(s.base, folder))
     #expect(!CodexTier.isWithin(folder, "\(s.base)/missing"))
