@@ -83,7 +83,7 @@ extension ExtensionManifest {
   var linkSources: ExtensionPermissions.LinkSources? {
     guard let link else { return nil }
     var used = link.calls.values.joined().reduce(into: Set<String>()) {
-      $0.formUnion(ManifestTemplate.placeholders(in: $1.args))
+      $0.formUnion($1.placeholders)
     }
     var values = ["list.rows": list.rows.text, "item.id": item.id.text]
     if used.contains("session.branch"), let branch {

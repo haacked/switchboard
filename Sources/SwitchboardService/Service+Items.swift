@@ -64,12 +64,12 @@ extension Service {
     WorkItems.cleaned(source.descriptor)
   }
 
-  /// The source's descriptor with its links. The count is about sessions on this Mac, so a host gets 0.
+  /// The source's descriptor with the count of its waiting links. The count is about sessions on this Mac, so a host
+  /// gets 0.
   private func describe(_ source: any WorkItemSource, for origin: RequestOrigin) -> SourceDescriptor {
     var descriptor = cleanDescriptor(source)
-    descriptor.links = source.links
     if descriptor.links != nil, origin == .mac {
-      descriptor.links?.waiting = queue.sync { links(of: descriptor.id)?.waiting() ?? 0 }
+      descriptor.links?.waiting = queue.sync { links(of: source.id)?.waiting() ?? 0 }
     }
     return descriptor
   }
@@ -250,7 +250,7 @@ extension Service {
     if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
     let takeover = try args["takeover"].map(Self.seenHolder)
     let (source, id) = try itemNamed(args, for: origin)
-    if takeover != nil, source.links?.takesOver != true {
+    if takeover != nil, source.descriptor.links?.takesOver != true {
       throw APIError("\(source.id) can't take an item over from its holder")
     }
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.

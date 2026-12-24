@@ -43,8 +43,6 @@ protocol WorkItemSource: ItemLinkSource {
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
-  /// What the source's tracker hears about sessions, with `waiting` 0, or nil when it hears nothing.
-  var links: SourceDescriptor.Links? { get }
   /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
   /// the item lacks a value that a later step needs.
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink?
@@ -140,8 +138,6 @@ extension ItemLinkSource {
 }
 
 extension WorkItemSource {
-  var links: SourceDescriptor.Links? { nil }
-
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
 
   var hostsMayRead: Bool { true }
@@ -156,5 +152,7 @@ extension WorkItemSource {
     )
   }
 
-  func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome { .done() }
+  func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome {
+    throw LinkRefused(underlying: APIError("\(id) has no link steps"))
+  }
 }

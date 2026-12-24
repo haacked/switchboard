@@ -6,10 +6,6 @@ import SwitchboardCore
 extension ManifestSource {
   private typealias Call = ExtensionManifest.Call
 
-  var links: SourceDescriptor.Links? {
-    manifest.link == nil ? nil : .init(takesOver: manifest.takesOver)
-  }
-
   func refreshLater() {
     DispatchQueue.global(qos: .utility).async { [self] in
       if !isRetired { refresh(olderThan: 0) }

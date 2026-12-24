@@ -320,9 +320,15 @@ final class ItemLinks: @unchecked Sendable {
     case release(ItemLink)
   }
 
-  /// Settles each record in one pass. It runs on `queue`.
+  /// Settles each record that needs something, in one pass. One state-queue step finds them, because the tick calls
+  /// this every second and most records need nothing. It runs on `queue`.
   private func settleAll() {
-    let items = service.queue.sync { ((try? service.store.links(source: setup.source)) ?? []).map(\.itemId) }
+    let items = service.queue.sync {
+      ((try? service.store.links(source: setup.source)) ?? []).filter {
+        if case .none = next(for: $0, due: isDue($0.itemId)) { false } else { true }
+      }.map(\.itemId)
+    }
+    guard !items.isEmpty else { return }
     let pass = LinkPass()
     for item in items { settle(item, pass) }
   }
@@ -331,8 +337,13 @@ final class ItemLinks: @unchecked Sendable {
   /// stays as it is in the tracker. It runs on `queue`.
   @discardableResult
   private func settle(_ item: String, _ pass: LinkPass) -> String? {
-    let due = backoffs.withLock { $0[item] }.map { nowMs() >= $0.at } ?? true
-    switch next(item, due: due) {
+    let due = isDue(item)
+    // One state-queue step reads the record, the item's slot, and the sessions, so a start that ends meanwhile is never
+    // read half done.
+    let step = service.queue.sync {
+      (try? service.store.link(source: setup.source, item: item)).map { next(for: $0, due: due) } ?? .none
+    }
+    switch step {
     case .none: return nil
     case .reconcile(let link): return reconcile(link, pass)
     case .sendPR(let link, let url):
@@ -342,34 +353,35 @@ final class ItemLinks: @unchecked Sendable {
     }
   }
 
-  /// What the record needs next. One state-queue step reads the record, the item's slot, and the sessions, so a
-  /// start that ends meanwhile is never read half done.
-  private func next(_ item: String, due: Bool) -> Next {
-    service.queue.sync {
-      guard var link = try? service.store.link(source: setup.source, item: item) else { return .none }
-      switch link.state {
-      case .starting:
-        guard !setup.holdsSlot(item) else { return .none }
-        // A start that made the session and stopped before it recorded the session leaves a session on the item.
-        if let session = setup.session(item) {
-          link.session = session
-          link.state = .held
-          logFailure("can't save \(claim(of: link))") { try service.store.save(link: link) }
-          return .none
-        }
-        return due ? .reconcile(link) : .none
-      case .held:
-        guard let session = link.session, let entry = service.entries[session] else {
-          link.finish(with: nil)
-          logFailure("can't save \(claim(of: link))") { try service.store.save(link: link) }
-          return due ? .release(link) : .none
-        }
-        guard let url = entry.facts.pr?.url, link.needsSending(url), due || !setup.waitsAfterFailedPR
-        else { return .none }
-        return .sendPR(link, url)
-      case .ending:
+  private func isDue(_ item: String) -> Bool {
+    backoffs.withLock { $0[item] }.map { nowMs() >= $0.at } ?? true
+  }
+
+  /// What the record needs next. It saves a record that the sessions show to be out of date. It runs on the state queue.
+  private func next(for link: ItemLink, due: Bool) -> Next {
+    var link = link
+    switch link.state {
+    case .starting:
+      guard !setup.holdsSlot(link.itemId) else { return .none }
+      // A start that made the session and stopped before it recorded the session leaves a session on the item.
+      if let session = setup.session(link.itemId) {
+        link.session = session
+        link.state = .held
+        logFailure("can't save \(claim(of: link))") { try service.store.save(link: link) }
+        return .none
+      }
+      return due ? .reconcile(link) : .none
+    case .held:
+      guard let session = link.session, let entry = service.entries[session] else {
+        link.finish(with: nil)
+        logFailure("can't save \(claim(of: link))") { try service.store.save(link: link) }
         return due ? .release(link) : .none
       }
+      guard let url = entry.facts.pr?.url, link.needsSending(url), due || !setup.waitsAfterFailedPR
+      else { return .none }
+      return .sendPR(link, url)
+    case .ending:
+      return due ? .release(link) : .none
     }
   }
 

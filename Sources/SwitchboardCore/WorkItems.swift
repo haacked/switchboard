@@ -228,7 +228,8 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
 
   public init(
     id: String, title: String, symbol: String, kind: Kind, views: [View], actions: [Action] = [],
-    state: State = .ready, count: Int? = nil, runsCode: Bool = false, ownPrompt: Bool? = nil
+    state: State = .ready, count: Int? = nil, runsCode: Bool = false, ownPrompt: Bool? = nil,
+    links: Links? = nil
   ) {
     self.id = id
     self.title = title
@@ -240,6 +241,7 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
     self.count = count
     self.runsCode = runsCode
     self.ownPrompt = ownPrompt
+    self.links = links
   }
 }
 

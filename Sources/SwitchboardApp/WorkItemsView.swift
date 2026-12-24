@@ -412,8 +412,7 @@ private struct WorkItemHolderRow: View {
     // The question is about the holder that it names, so another holder closes it.
     .onChange(of: holder) { asking = nil }
     .confirmationDialog(
-      "Take over this item?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-      titleVisibility: .visible, presenting: asking
+      "Take over this item?", isPresented: Binding(isPresent: $asking), titleVisibility: .visible, presenting: asking
     ) { asked in
       Button("Take Over") { model.startItem(item, takeover: asked, chooseFolder: chooseCheckout) }
     } message: { asked in

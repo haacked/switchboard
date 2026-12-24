@@ -161,7 +161,8 @@ final class ManifestSource: WorkItemSource {
       views: views.map { .init(id: $0.id, title: $0.title) },
       actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
       state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
-      ownPrompt: manifest.preset != nil)
+      ownPrompt: manifest.preset != nil,
+      links: manifest.link.map { _ in .init(takesOver: manifest.takesOver) })
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's

@@ -180,17 +180,16 @@ import os
     let end = ["endWithoutPullRequest": Self.plainDrop]
     let b = try bench(old.merging(end) { $1 })
     b.fake.add("label_ticket") { _ in ["ok": true] }
-    b.fake.add("take_ticket") { _ in
-      usleep(6_000_000)
-      return ["claim": ["id": "C-1"]]
-    }
-    let start = try b.backgroundStart()
-    try b.sbd.waitFor("the start's record", timeout: 30) { try !b.records().isEmpty }
     var update = b.linked(new.merging(end) { $1 })
     if change == "no link" { update["link"] = nil }
-    try b.add(update)
+    var start: BackgroundSb?
+    try during("take_ticket", of: b, answering: ["claim": ["id": "C-1"]]) {
+      start = try b.backgroundStart()
+    } _: {
+      try b.add(update)
+    }
 
-    let r = try start.finish(within: 60)
+    let r = try #require(start).finish(within: 60)
 
     #expect(r.status != 0 && r.stderr.contains("changed during the start"), "\(text(r))")
     #expect(b.calls("take_ticket").count == 1)
@@ -507,13 +506,7 @@ import os
   }
 
   @Test func aRetryGoesOnAfterTheCallsThatWorked() throws {
-    let b = try bench(
-      [
-        "endWithPullRequest": [
-          ["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "REVIEW"]],
-          ["tool": "label_ticket", "args": ["key": "{item.id}"]],
-        ]
-      ], github: true)
+    let b = try bench(["endWithPullRequest": Self.twoEndCalls], github: true)
     b.refuse("label_ticket", "no such label")
     let s = try linked(b)
     try b.givePR(s)
@@ -1188,18 +1181,17 @@ import os
     let b = try ExtensionBench()
     try Block.missingKey.install(b)
     let s = try linked(b)
-    func reads() -> Int { b.keychain.calls.filter { $0.hasPrefix("find-generic-password") }.count }
     _ = try b.ext(["set", ExtensionBench.id, "token="])
-    let before = reads()
+    let before = keyReads(b)
 
     try b.sbd.sb("rm", s.id)
     try b.waitForBlock()
     try tick(b.sbd)
-    let blocked = reads()
+    let blocked = keyReads(b)
     for _ in 0..<60 { try b.sbd.advanceClock(1_000) }
 
     #expect(blocked - before <= 2)
-    #expect(reads() == blocked, "the link waits 5 minutes")
+    #expect(keyReads(b) == blocked, "the link waits 5 minutes")
     #expect(try b.records().map { $0["state"] } == ["ending"])
   }
 
@@ -1207,19 +1199,18 @@ import os
     let b = try ExtensionBench()
     try Block.missingKey.install(b)
     let sessions = [try linked(b), try b.started("T-2")]
-    func reads() -> Int { b.keychain.calls.filter { $0.hasPrefix("find-generic-password") }.count }
     _ = try b.ext(["set", ExtensionBench.id, "token="])
     for s in sessions { try b.sbd.sb("rm", s.id) }
     try b.sbd.waitFor("both links to wait") {
       try b.records().allSatisfy { $0["state"] == "ending" } && b.waits(of: 300) >= 2
     }
     try tick(b.sbd)
-    let (waits, before) = (b.waits(of: 300), reads())
+    let (waits, before) = (b.waits(of: 300), keyReads(b))
 
     try b.sbd.advanceClock(301_000)
     try b.sbd.waitFor("both links to wait again") { b.waits(of: 300) == waits + 2 }
 
-    #expect(reads() == before + 1)
+    #expect(keyReads(b) == before + 1)
   }
 
   /// The key comes back without a request, as from a Keychain that the user unlocks. The first failed call after that
@@ -1259,6 +1250,12 @@ import os
 
     try b.sbd.waitFor("the PR to be sent", timeout: 30) { try b.records().first?["sentPRs"] == [.string(url)] }
     #expect(b.calls("add_ticket_link").count == 1)
+  }
+
+  private func status(_ b: ExtensionBench) throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
+
+  private func keyReads(_ b: ExtensionBench) -> Int {
+    b.keychain.calls.filter { $0.hasPrefix("find-generic-password") }.count
   }
 
   /// Runs `change` while the tool's first call runs. The fake holds its lock during the call, so `change` can't read
@@ -1660,37 +1657,34 @@ import os
   @Test func theListShowsTheItemsNewStateAfterAnEnd() throws {
     let b = try bench()
     let s = try linked(b)
-    func status() throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
     _ = try b.list("--refresh")
-    try #require(try status() == "TAKEN")
+    try #require(try status(b) == "TAKEN")
 
     try b.sbd.sb("rm", s.id)
 
-    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "OPEN" }
+    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status(b) == "OPEN" }
   }
 
   @Test func theListShowsTheItemsNewStateAfterAStart() throws {
     let b = try bench()
-    func status() throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
     _ = try b.list("--refresh")
-    try #require(try status() == "OPEN")
+    try #require(try status(b) == "OPEN")
 
     _ = try linked(b)
 
-    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "TAKEN" }
+    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status(b) == "TAKEN" }
   }
 
   @Test func theListShowsTheItemsNewStateAfterAPullRequest() throws {
     let calls: JSON = [["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "REVIEW"]]]
     let b = try bench(["pullRequest": calls], github: true)
     let s = try linked(b)
-    func status() throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
     _ = try b.list("--refresh")
-    try #require(try status() == "TAKEN")
+    try #require(try status(b) == "TAKEN")
 
     try b.givePR(s)
 
-    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "REVIEW" }
+    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status(b) == "REVIEW" }
   }
 
   /// The release of the PostHog claim ends while the extension's server still holds its call.
