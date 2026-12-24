@@ -27,9 +27,6 @@ extension Instance {
 
   /// Runs tmux on this instance's tmux server.
   @discardableResult
-  func tmux(_ args: String...) throws -> CommandResult {
-    try runCommand(try #require(findExecutable("tmux")), ["-S", home.tmuxSocket] + args)
-  }
 
   /// Stops the session's claude and waits for tmux to show its pane dead,
   /// which comes a moment after the session stops being live.

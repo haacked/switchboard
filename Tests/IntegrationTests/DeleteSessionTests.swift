@@ -3,22 +3,6 @@ import SwitchboardCore
 import Testing
 
 extension Instance {
-  /// A repo whose origin is a bare repo in the home, with main pushed.
-  func repoWithOrigin() throws -> String {
-    let repo = try makeRepo()
-    let origin = "\(home.path)/origin.git"
-    try git(home.path, "init", "-q", "--bare", origin)
-    try git(repo, "remote", "add", "origin", origin)
-    try git(repo, "push", "-q", "origin", "main")
-    return repo
-  }
-
-  /// A session in a worktree that sbd made, after its first reply.
-  func worktreeSession(_ repo: String, branch: String = "haacked/feature") throws -> SessionSummary {
-    let s = try client.call(
-      "new", ["path": .string(repo), "branch": .string(branch), "prompt": "hello"], as: SessionSummary.self)
-    return try waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
-  }
 
   /// Sets a session's stored repo to a folder that no longer exists, as older sbd versions stored a removed linked worktree.
   func storeGoneRepo(_ id: String) throws {
@@ -30,8 +14,6 @@ extension Instance {
     try store.save(session)
     try startSbd()
   }
-
-  func deleteSession(_ id: String) throws -> CommandResult { try run(["rm", id, "--worktree"]) }
 
   func deleteSessionAndBranch(_ id: String) throws -> CommandResult {
     try run(["rm", id, "--worktree", "--delete-branch"])
@@ -57,10 +39,6 @@ extension Instance {
     stopSbd()
     sbdEnvironment["PATH"] = "\(dir):" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
     try startSbd()
-  }
-
-  func intact(_ s: SessionSummary) throws -> Bool {
-    try FileManager.default.fileExists(atPath: s.cwd) && client.sessions().map(\.id).contains(s.id)
   }
 
   /// Makes every `statement`, such as `DELETE` or `INSERT`, on `table` abort, as a constraint on the store would.

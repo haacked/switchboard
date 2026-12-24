@@ -1558,3 +1558,24 @@ final class FakeGitHub {
     }
   }
 }
+
+extension Instance {
+  /// A private sbd whose poller asks `github`, with the stub gh. Polls run
+  /// only when a test asks, unless `pollSeconds` starts the poller's timer.
+  /// `events` is the Event Streams mode. In the default shadow mode, sbd
+  /// asks `github` for event subscriptions, which it refuses with 403 unless
+  /// the test sets `eventsEnabled`. `extra` adds other config keys.
+  static func withGitHub(
+    _ github: FakeGitHub, pollSeconds: Double = 0, events: String = "shadow",
+    approvalChecks: [String: [String]] = [:], config extra: [String: JSON] = [:], besideApp: Bool = false
+  ) throws -> Instance {
+    let config: [String: JSON] = [
+      "github": [
+        "gh": .string("\(FakeGitHub.fixtures)/gh-stub"), "url": .string(github.url),
+        "pollSeconds": .number(pollSeconds), "events": ["mode": .string(events)],
+        "approvalChecks": .object(approvalChecks.mapValues { .array($0.map(JSON.string)) }),
+      ]
+    ]
+    return try Instance(config: config.merging(extra) { $1 }, besideApp: besideApp)
+  }
+}

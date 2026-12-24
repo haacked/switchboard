@@ -92,3 +92,10 @@ func startOrphan(
   try strays.sbd.waitFor("\(pid) to be ready") { ready(pid) }
   return pid
 }
+
+/// Whether the process has exec'd sleep. Each process that a test starts opens its files and changes its folder
+/// before that exec.
+func runsSleep(_ pid: pid_t) -> Bool {
+  guard let r = try? runCommand("/bin/ps", ["-o", "comm=", "-p", String(pid)]) else { return false }
+  return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("sleep")
+}

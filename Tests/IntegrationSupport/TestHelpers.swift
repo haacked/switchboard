@@ -47,20 +47,6 @@ func scriptArguments(_ command: [String]) -> [String] {
   #endif
 }
 
-extension Trait where Self == ConditionTrait {
-  /// sbd stops a detached process only when it can read who uses the process's terminals and sockets.
-  static var stopsOrphans: Self { needsMacOS("proc_pidfdinfo, which names the other end of a process's sockets") }
-
-  /// Skips a test on Linux. The text names what it needs from macOS.
-  static func needsMacOS(_ what: Comment) -> Self {
-    #if os(Linux)
-      .disabled(what)
-    #else
-      .enabled(if: true)
-    #endif
-  }
-}
-
 /// The environment of a command that Claude runs inside the session.
 func inside(_ id: String) -> [String: String] { ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
 

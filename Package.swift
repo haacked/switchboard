@@ -57,8 +57,8 @@ let package = Package(
     .target(name: "TestHomes", dependencies: ["SwitchboardCore"], path: "Tests/TestHomes", swiftSettings: swift5),
     // The private sbd, the fakes, and the helpers that IntegrationTests and MacOnlyTests share.
     .target(
-      name: "IntegrationSupport", dependencies: ["SwitchboardCore", "TestHomes"], path: "Tests/IntegrationSupport",
-      swiftSettings: swift5),
+      name: "IntegrationSupport", dependencies: ["SwitchboardCore", "SwitchboardService", "TestHomes"],
+      path: "Tests/IntegrationSupport", swiftSettings: swift5),
     .testTarget(
       name: "SwitchboardCoreTests", dependencies: ["SwitchboardCore", "SwitchboardTestSupport"], exclude: ["Fixtures"],
       swiftSettings: swift5),
