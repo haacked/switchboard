@@ -263,7 +263,7 @@ extension Service {
     case .refusedStop:
       try refuseEvents("Stop", home)
       try service.chatHook("Stop")
-      try sqlite(home, "DROP TRIGGER refuse_event;")
+      try changeSchema(home, "DROP TRIGGER refuse_event;")
       #expect(try service.store.events(session: chat, kinds: ["Stop"]).isEmpty)
     }
   }
@@ -287,7 +287,7 @@ extension Service {
       if row.promptRefused {
         try refuseEvents("UserPromptSubmit", home)
         try service.chatHook("UserPromptSubmit", ["prompt": "go"])
-        try sqlite(home, "DROP TRIGGER refuse_event;")
+        try changeSchema(home, "DROP TRIGGER refuse_event;")
       } else {
         var prompt: [String: JSON] = ["prompt": "go"]
         if let id = row.promptID { prompt["prompt_id"] = .string(id) }
@@ -308,7 +308,7 @@ extension Service {
       service.addSession(kid, name: "kid", at: turnStart + 10)
       try refuseEvents("UserPromptSubmit", home)
       try service.chatHook("UserPromptSubmit", ["prompt": "lost"])
-      try sqlite(home, "DROP TRIGGER refuse_event;")
+      try changeSchema(home, "DROP TRIGGER refuse_event;")
       try service.chatHook("Stop")
       try service.chatHook("UserPromptSubmit", ["prompt": "go"])
       #expect(try service.store.events(session: chat, kinds: ["UserPromptSubmit"]).count == 1)
@@ -514,15 +514,10 @@ extension Service {
 
   /// Makes the store refuse each event of `kind` and keep every other write.
   private func refuseEvents(_ kind: String, _ home: Home) throws {
-    try sqlite(
+    try changeSchema(
       home,
       "CREATE TRIGGER refuse_event BEFORE INSERT ON events WHEN NEW.kind = '\(kind)' "
         + "BEGIN SELECT RAISE(ABORT, 'refused'); END;")
-  }
-
-  private func sqlite(_ home: Home, _ sql: String) throws {
-    let made = try runCommand("/usr/bin/sqlite3", [home.database, sql])
-    try #require(made.status == 0, "sqlite3 failed: \(made.stderr)")
   }
 
   /// A clear either stores the new conversation or leaves the old one. A request of the user's that clears or
@@ -648,7 +643,7 @@ extension Service {
         }
       }
       let shown = try #require(service.chatConversation)
-      // One second on, neither the idle limit nor the stale limit has passed, so only the user's request can clear.
+      // The idle and stale clears are off by default, so only the user's request can clear.
       let now = t0 + (seconds + 1) * 1000
       service.queue.sync { service.clearOperatorChatIfDue(now: now) }
 

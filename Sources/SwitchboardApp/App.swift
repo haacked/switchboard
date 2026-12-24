@@ -55,9 +55,9 @@ struct SwitchboardApp: App {
           .disabled(model.presentingSheet)
       }
       CommandGroup(after: .sidebar) {
-        ForEach(model.shownMainViews, id: \.self) { view in
-          Button("Show \(view.title)") { model.track(view.activityCommand) { model.show(view) } }
-            .shortcut(view.shortcut)
+        ForEach(model.tabs) { tab in
+          Button(tab.menuTitle) { model.track(tab.view.activityCommand) { model.show(tab.view) } }
+            .shortcut(tab.shortcut)
         }
         Button("Filter Sessions…") { model.track(.filterSessions) { model.showingFilter.toggle() } }
           .shortcut(.filterSessions)
@@ -124,7 +124,7 @@ struct SwitchboardApp: App {
             .disabled(model.selected?.live != true)
           Button("Resume Claude") { model.track(.resume) { _ = model.selection.map(model.resume) } }
             .shortcut(.resumeClaude)
-            .disabled(model.selected == nil || model.selected?.live == true || model.selected?.runsClaude == false)
+            .disabled(model.selected.map { !$0.runsClaude || ($0.live && $0.pause == nil) } ?? true)
           Button(model.selected?.shellClosed == true ? "Open Shell" : "Close Shell") {
             model.track(.toggleShell) { if let s = model.selected { model.setShellOpen(s.id, s.shellClosed == true) } }
           }
@@ -141,6 +141,9 @@ struct SwitchboardApp: App {
           }
           .shortcut(.acknowledge)
           .disabled(acknowledgeTarget?.canAcknowledge != true)
+          Button("Explain Last Reply…") { model.track(.explainReply) { model.openExplain() } }
+            .shortcut(.explainReply)
+            .disabled(model.presentingSheet || model.explainTarget == nil)
           CopyLinkMenuItem(session: model.selected)
         }
         .disabled(model.showsMultiSelection)

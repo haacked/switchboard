@@ -9,6 +9,7 @@ struct NavLocation: Hashable {
     case issues
     case loops
     case selfDriving
+    case source(String)
     case session(String)
 
     /// The list view that the place shows, or nil for a session.
@@ -19,6 +20,7 @@ struct NavLocation: Hashable {
       case .issues: .issues
       case .loops: .loops
       case .selfDriving: .selfDriving
+      case .source(let id): .source(id)
       case .session: nil
       }
     }
@@ -49,6 +51,7 @@ extension BoardModel {
     case .issues: return NavLocation(place: .issues, terminal: false)
     case .loops: return NavLocation(place: .loops, terminal: false)
     case .selfDriving: return NavLocation(place: .selfDriving, terminal: false)
+    case .source(let id): return NavLocation(place: .source(id), terminal: false)
     case .inbox: return NavLocation(place: .inbox(currentInboxItem), terminal: showingTerminal)
     }
   }
@@ -68,7 +71,7 @@ extension BoardModel {
     return { location in
       if let view = location.place.mainView, !views.contains(view) { return nil }
       switch location.place {
-      case .board, .issues, .loops, .selfDriving:
+      case .board, .issues, .loops, .selfDriving, .source:
         return NavLocation(place: location.place, terminal: false)
       case .inbox(let item):
         let current = item.flatMap { inbox.contains($0) ? $0 : nil } ?? first
@@ -109,7 +112,7 @@ extension BoardModel {
     if updated != history { history = updated }
     if let opened = inboxOpenedFromBoard, location.place != .inbox(opened) { inboxOpenedFromBoard = nil }
     if let answered = inboxAnsweredLast, location.place != .inbox(answered) { inboxAnsweredLast = nil }
-    noteNavigation(mode)
+    noteLocationChange(mode)
   }
 
   var canGoBack: Bool { history.canGo(.back, resolve: resolver()) }
@@ -151,7 +154,7 @@ extension BoardModel {
       inboxFocus = item
       showingTerminal = location.terminal
       inboxJumps += 1
-    case .board, .issues, .loops, .selfDriving:
+    case .board, .issues, .loops, .selfDriving, .source:
       break
     }
   }
@@ -161,9 +164,11 @@ extension BoardModel {
     let name: (String?) -> String? = { self.summary($0)?.name }
     let text: String
     switch location.place {
-    case .inbox(let item): text = name(item).map { "\(MainView.inbox.title): \($0)" } ?? MainView.inbox.title
+    case .inbox(let item):
+      let title = tab(.inbox).title
+      text = name(item).map { "\(title): \($0)" } ?? title
     case .session(let id): text = name(id) ?? id
-    case .board, .issues, .loops, .selfDriving: text = location.place.mainView?.title ?? ""
+    case .board, .issues, .loops, .selfDriving, .source: text = location.place.mainView.map { tab($0).title } ?? ""
     }
     return location.terminal ? "\(text) (terminal)" : text
   }

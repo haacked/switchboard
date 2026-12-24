@@ -14,17 +14,22 @@ extension HeadlessPrompt {
   }
 }
 
-/// A one-shot `claude -p` turn that can only answer: no tools, no MCP
-/// servers, no settings, and no saved session. Its answer is JSON that a
-/// schema shapes.
+/// A one-shot `claude -p` turn that can only answer: no MCP servers, no
+/// settings, no saved session, and no tools, or only tools that read named
+/// folders. Its answer is JSON that a schema shapes.
 public enum Headless {
-  /// The arguments of the `claude` command, after the program.
-  public static func arguments(model: String, schema: JSON, system: String) -> [String] {
+  /// The arguments of the `claude` command, after the program. With `folders`, the turn can also read: Read, Grep, and
+  /// Glob work in its working folder and in `folders`. `--restricted` makes claude refuse a path that resolves outside
+  /// them. A claude that doesn't know the flag exits with an error, so no turn reads without the limit.
+  public static func arguments(
+    model: String, schema: JSON, system: String, reading folders: [String]? = nil
+  ) -> [String] {
     [
-      "-p", "--model", model, "--output-format", "json", "--json-schema", schema.text, "--tools", "",
+      "-p", "--model", model, "--output-format", "json", "--json-schema", schema.text, "--tools",
+      folders == nil ? "" : "Read,Grep,Glob",
       "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--disable-slash-commands",
       "--system-prompt", system,
-    ]
+    ] + (folders.map { ["--restricted", "--permission-mode", "dontAsk"] + $0.flatMap { ["--add-dir", $0] } } ?? [])
   }
 
   /// Runs `claude` with the arguments and the input on stdin, in the folder,
@@ -53,8 +58,8 @@ public enum Headless {
     p.standardOutput = stdout
     p.standardError = FileHandle.nullDevice
     // A process that ends before it reads all of its input makes the write fail with EPIPE.
-    // Without this flag, that write raises SIGPIPE, which ends a process that doesn't ignore it.
-    _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    // Without this guard, that write raises SIGPIPE, which ends a process that doesn't ignore it.
+    SIGPIPEGuard.set(onPipe: stdin.fileHandleForWriting.fileDescriptor)
     do { try p.run() } catch { throw NotStarted(reason: "\(error)") }
     let ending = OSAllocatedUnfairLock<RunEnd?>(initialState: nil)
     let deadline = DispatchTime.now() + timeout
@@ -83,7 +88,7 @@ public enum Headless {
       }
       try? stdout.fileHandleForReading.close()
       // A process can ignore SIGTERM. A refused claude must not reach its first model turn.
-      let kill = DispatchWorkItem { if p.isRunning { Darwin.kill(p.processIdentifier, SIGKILL) } }
+      let kill = DispatchWorkItem { if p.isRunning { Foundation.kill(p.processIdentifier, SIGKILL) } }
       DispatchQueue(label: "Headless.kill").asyncAfter(deadline: .now() + 1, execute: kill)
       escalation = kill
     }
@@ -179,16 +184,16 @@ public enum Headless {
     guard let envelope else { return HeadlessReply(output: output) }
     if let models = envelope["modelUsage"]?.object, !models.isEmpty {
       let usage = models.values.map {
-        HeadlessUsage(
+        TokenCounts(
           input: $0["inputTokens"]?.int ?? 0, output: $0["outputTokens"]?.int ?? 0,
           cacheRead: $0["cacheReadInputTokens"]?.int ?? 0, cacheWrite: $0["cacheCreationInputTokens"]?.int ?? 0)
-      }.reduce(HeadlessUsage(), +)
+      }.reduce(TokenCounts(), +)
       return HeadlessReply(output: output, usage: usage, model: models.keys.sorted().joined(separator: "+"))
     }
     guard let usage = envelope["usage"]?.object else { return HeadlessReply(output: output) }
     return HeadlessReply(
       output: output,
-      usage: HeadlessUsage(
+      usage: TokenCounts(
         input: usage["input_tokens"]?.int ?? 0, output: usage["output_tokens"]?.int ?? 0,
         cacheRead: usage["cache_read_input_tokens"]?.int ?? 0,
         cacheWrite: usage["cache_creation_input_tokens"]?.int ?? 0))
@@ -219,11 +224,9 @@ public enum Headless {
     "required": ["summary"],
   ]
 
-  /// The `summary` of a brief's answer as plain text on one line, cut to `max` characters. Throws when it is empty.
-  /// `what` names the summary in the error.
-  static func summaryText(_ output: String, max: Int, what: String) throws -> String {
-    let plain = MarkdownBlock.parse(try summary(output)).map(\.plainText).joined(separator: " ")
-    return try summaryLine(plain, max: max, what: what)
+  /// The Markdown `text` as plain text on one line, cut to `max` characters.
+  static func plainLine(_ text: String, max: Int) -> String {
+    oneLine(collapsingWhitespace(MarkdownBlock.parse(text).map(\.plainText).joined(separator: " ")), max: max)
   }
 
   /// The `summary` field of a brief's answer.
@@ -268,28 +271,14 @@ public enum Headless {
   }
 }
 
-/// The tokens of one `claude -p` call. `cacheWrite` counts the input tokens that the call wrote to the cache.
-public struct HeadlessUsage: Codable, Equatable, Sendable {
-  public var input = 0
-  public var output = 0
-  public var cacheRead = 0
-  public var cacheWrite = 0
-
-  public static func + (a: HeadlessUsage, b: HeadlessUsage) -> HeadlessUsage {
-    HeadlessUsage(
-      input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead,
-      cacheWrite: a.cacheWrite + b.cacheWrite)
-  }
-}
-
 /// What a `claude -p` call printed, with the tokens and the model that its envelope reports. A model that ran
 /// alongside another one, as when claude hands part of the turn to a smaller model, joins the name with `+`.
 public struct HeadlessReply: Sendable {
   public var output: String
-  public var usage: HeadlessUsage?
+  public var usage: TokenCounts?
   public var model: String?
 
-  public init(output: String, usage: HeadlessUsage? = nil, model: String? = nil) {
+  public init(output: String, usage: TokenCounts? = nil, model: String? = nil) {
     self.output = output
     self.usage = usage
     self.model = model

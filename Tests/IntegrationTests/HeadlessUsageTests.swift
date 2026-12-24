@@ -4,7 +4,7 @@ import Testing
 @testable import SwitchboardCore
 
 /// The counts that the stub's `claude -p` envelope reports for every call.
-let stubUsage = HeadlessUsage(input: 100, output: 20, cacheRead: 300, cacheWrite: 40)
+let stubUsage = TokenCounts(input: 100, output: 20, cacheRead: 300, cacheWrite: 40)
 
 extension Instance {
   /// The rows of `sb usage headless --json`.
@@ -31,9 +31,9 @@ extension Instance {
   }
 }
 
-/// The usage of a JSON value that encodes a `HeadlessUsage`, or nil.
-func headlessUsage(_ json: JSON?) -> HeadlessUsage? {
-  json.flatMap { try? JSONCoding.decode(HeadlessUsage.self, from: $0.text) }
+/// The usage of a JSON value that encodes a `TokenCounts`, or nil.
+func headlessUsage(_ json: JSON?) -> TokenCounts? {
+  json.flatMap { try? JSONCoding.decode(TokenCounts.self, from: $0.text) }
 }
 
 /// sbd records the model and the tokens of each one-shot `claude -p` call, and `sb usage headless` sums them by day

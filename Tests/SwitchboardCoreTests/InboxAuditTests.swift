@@ -3,30 +3,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// The summary that sbd builds for a work session, as far as `InboxAudit` reads it.
-func auditSummary(_ f: SessionFacts, session s: Session = session(), now: Int64 = 10) -> SessionSummary {
-  let verdict = Attention.shown(
-    Attention.evaluate(s, f, now: now), f, now: now, acknowledgedMs: RecheckSettings().acknowledgedMs)
-  var out = SessionSummary(
-    id: s.id, name: s.name, cwd: s.cwd, repo: nil, branch: nil, claudeSessionId: s.claudeSessionId,
-    state: verdict.state, reason: verdict.reason, since: f.stateSince, lastActivity: f.lastActivity, live: f.live,
-    claudePid: nil, attached: false, lastReply: f.shownReply, waits: s.waits ?? [], notes: [], cards: f.cards,
-    openPrompt: f.openPermission != nil || f.openQuestion != nil, pr: f.pr.map(PRSummary.init), markedDone: s.done)
-  out.triage = Triage.item(f, verdict, kind: s.kind)
-  if !f.dependencies.isEmpty { out.dependencies = f.dependencies }
-  if verdict.acknowledged { out.acknowledged = true }
-  if verdict.requested { out.requested = true }
-  if verdict.busyHold == .ended { out.busyHoldEnded = true }
-  if f.userPromptSinceReply == true { out.replyAnswered = true }
-  if f.jobs > 0 { out.backgroundJobs = f.jobs }
-  if f.subagentsRunning(now: now) { out.subagents = f.subagents.count }
-  out.pause = s.pause
-  out.board = BoardColumn.place(
-    state: verdict.state, setAside: verdict.setAside, stateSince: f.stateSince, waits: s.waits ?? [], facts: f,
-    created: s.created, pause: s.pause)
-  return out
-}
-
 func auditChecks(_ f: SessionFacts, session s: Session = session(), now: Int64 = 10) -> [InboxAudit.Check] {
   InboxAudit.check(auditSummary(f, session: s, now: now)).map(\.check)
 }
@@ -76,7 +52,6 @@ private func checks(_ s: SessionSummary) -> [InboxAudit.Check] { InboxAudit.chec
     #expect(checks(summary(state: .waiting, reply: question)) == [.unansweredQuestion])
     #expect(checks(summary(state: .readyForReview, reply: question)) == [.unansweredQuestion])
     #expect(checks(summary(state: .waiting, reply: question) { $0.acknowledged = true }).isEmpty)
-    #expect(checks(summary(state: .waiting, reply: question) { $0.snoozedUntil = 5 }).isEmpty)
     #expect(checks(summary(state: .waiting, reply: question) { $0.pause = pauseOf() }).isEmpty)
     #expect(checks(summary(state: .waiting, reply: question) { $0.requested = true }).isEmpty)
     #expect(checks(summary(state: .waiting, reply: question) { $0.replyAnswered = true }).isEmpty)

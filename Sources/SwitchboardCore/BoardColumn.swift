@@ -35,25 +35,24 @@ public enum BoardColumn: String, Codable, CaseIterable, Sendable {
 
   /// The session's column, from its attention state, its open waits, and its
   /// facts. The first rule that matches wins: Done, Merging, In progress,
-  /// Approved, In review, and Waiting. `setAside` is true when
-  /// `Attention.shown` moved an Inbox verdict to Waiting because the user set
-  /// it aside. It decides only a Waiting card's holder. `stateSince` is when the session
-  /// entered `state`. A session that no `pr` event has placed counts its PR
+  /// Approved, In review, and Waiting. `acknowledged` is the verdict's
+  /// value. It decides only a Waiting card's holder. `stateSince` is when the
+  /// session entered `state`. A session that no `pr` event has placed counts its PR
   /// column from `created`. A paused card that lands in Waiting shows the pause's line for `pauseDue`, the verdict's
   /// value. It waits on you when you paused it or when the pause is due.
   public static func place(
-    state: AttentionState, setAside: Bool = false, stateSince: Int64, waits: [Wait], facts: SessionFacts,
+    state: AttentionState, acknowledged: Bool = false, stateSince: Int64, waits: [Wait], facts: SessionFacts,
     created: Int64, pause: Pause? = nil, pauseDue: PauseDue? = nil
   ) -> BoardPlacement {
     var placement = column(
-      state: state, setAside: setAside, stateSince: stateSince, waits: waits, facts: facts, created: created,
+      state: state, acknowledged: acknowledged, stateSince: stateSince, waits: waits, facts: facts, created: created,
       pause: pause, pauseDue: pauseDue)
     placement.back = facts.boardBack
     return placement
   }
 
   private static func column(
-    state: AttentionState, setAside: Bool, stateSince: Int64, waits: [Wait], facts: SessionFacts, created: Int64,
+    state: AttentionState, acknowledged: Bool, stateSince: Int64, waits: [Wait], facts: SessionFacts, created: Int64,
     pause: Pause?, pauseDue: PauseDue?
   ) -> BoardPlacement {
     let pr = facts.pr
@@ -84,7 +83,7 @@ public enum BoardColumn: String, Codable, CaseIterable, Sendable {
     // The Board reads only each hold's line and holder, which depend neither on the time, other sessions, nor the
     // session's kind.
     let on = waitingOn(Attention.holds(kind: .work, waits: waits, facts, now: stateSince, stateOf: { _ in nil }))
-    let yours = setAside || [.needsYou, .readyToMerge, .canContinue, .stale].contains(state)
+    let yours = acknowledged || [.needsYou, .readyToMerge, .canContinue, .stale].contains(state)
     return BoardPlacement(
       column: .waiting, since: oldest?.created ?? stateSince, line: on?.line, holder: yours ? .you : on?.holder)
   }

@@ -39,7 +39,7 @@ extension Service {
 
   /// Saves the finding and the summary it came from. Returns the file's path, or nil when the write failed.
   private func saveAudit(_ s: SessionSummary, _ finding: InboxAudit.Finding, now: Int64) -> String? {
-    let path = "\(home.audit)/\(s.id)-\(finding.check.rawValue)-\(now).json"
+    let path = "\(home.audit)/\(Self.auditName(s.id, finding.check, at: now))"
     do {
       let json: JSON = ["finding": try JSON(encoding: finding), "summary": try JSON(encoding: s)]
       try FileManager.default.createDirectory(atPath: home.audit, withIntermediateDirectories: true)
@@ -49,5 +49,27 @@ extension Service {
       logLine("can't save the audit of \(s.id): \(error)")
       return nil
     }
+  }
+
+  /// The name of the file that `saveAudit` writes: `<id>-<check>-<time>.json`.
+  static func auditName(_ id: String, _ check: InboxAudit.Check, at t: Int64) -> String {
+    "\(id)-\(check.rawValue)-\(t).json"
+  }
+
+  /// The session's id and the time in a name that `auditName` made, or nil for another name.
+  static func parseAuditName(_ name: String) -> (id: String, t: Int64)? {
+    guard name.hasSuffix(".json") else { return nil }
+    // A check has dashes, and an id has none.
+    let parts = name.dropLast(".json".count).split(separator: "-")
+    guard parts.count > 2, let t = Int64(parts.last!) else { return nil }
+    return (String(parts[0]), t)
+  }
+
+  /// The summary in the audit file, or nil when the file doesn't decode or is about another session.
+  static func auditedSummary(_ path: String, of id: String) -> SessionSummary? {
+    guard let data = FileManager.default.contents(atPath: path),
+      let summary = JSON.parse(data)?["summary"].flatMap({ try? JSONCoding.convert($0, to: SessionSummary.self) })
+    else { return nil }
+    return summary.id == id ? summary : nil
   }
 }

@@ -209,11 +209,14 @@ struct OptionList: View {
     VStack(alignment: .leading, spacing: 8) {
       ForEach(indices, id: \.self) { i in
         let option = item.options[i]
-        if option.action == .reply {
+        if option.takesText {
           let key = "\(item.ref)/\(i)"
-          ReplyOption(
+          TextOption(
             session: session, ref: item.ref, number: i + 1, option: option,
-            text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }))
+            text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }),
+            shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut)
+          )
+          .id(key)
         } else if item.isTickable(option) {
           tickBox(i, option)
         } else if option.action == .requestReview {
@@ -275,25 +278,29 @@ struct OptionButton: View {
 
   var body: some View {
     let effect = option.effect(mergeMethod: session.pr?.mergeMethod)
-    Button {
-      if let onClick {
-        onClick()
-      } else {
-        model.choose(session.id, ref: ref, option: number, action: option.action, label: option.label)
+    VStack(alignment: .leading, spacing: 4) {
+      Button {
+        if let onClick {
+          onClick()
+        } else {
+          model.choose(session.id, ref: ref, option: number, action: option.action, label: option.label)
+        }
+      } label: {
+        OptionCardLabel(
+          mark: .go, title: option.label, description: option.detail,
+          note: option.showsEffect ? effect : nil, shortcut: shortcut)
       }
-    } label: {
-      OptionCardLabel(
-        mark: .go, title: option.label, description: option.detail,
-        note: option.showsEffect ? effect : nil, shortcut: shortcut)
+      .buttonStyle(OptionCardStyle(prominent: primary))
+      .modifier(OptionControl(session: session, number: number, option: option))
+      .primaryShortcut(shortcut)
+      if option.action == .pause, model.isChoosing(session.id, option: number, on: ref) { SlackCheckProgress() }
     }
-    .buttonStyle(OptionCardStyle(prominent: primary))
-    .modifier(OptionControl(session: session, number: number, option: option))
-    .primaryShortcut(shortcut)
   }
 }
 
 /// The state and the descriptions that every button that runs an option shares. The modifier disables the button
-/// while its option runs. It also disables a merge option's button while the session merges.
+/// while its option runs. It also disables a merge option's button while the session merges, and the options that sbd
+/// refuses while the session is paused.
 struct OptionControl: ViewModifier {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -303,8 +310,9 @@ struct OptionControl: ViewModifier {
   func body(content: Content) -> some View {
     content
       .disabled(
-        model.choosing.contains("\(session.id)/\(number)")
+        model.isChoosing(session.id, option: number)
           || (option.action.isMerge && model.merging.contains(session.id))
+          || (session.pause != nil && option.action.waitsForResume)
       )
       .help(option.effect(mergeMethod: session.pr?.mergeMethod))
       .accessibilityLabel(option.accessibilityLabel(pr: session.pr?.number))
@@ -312,38 +320,60 @@ struct OptionControl: ViewModifier {
   }
 }
 
+extension TriageOption {
+  /// Whether the option's box holds a field: a reply, or a pause without a link.
+  var takesText: Bool { action == .reply || needsThreadLink }
+}
+
 /// A choice that needs typing: the option's box holds its title, its
-/// description, a field, and a Send button.
-struct ReplyOption: View {
+/// description, a field, and a button that sends the reply or pauses the session.
+struct TextOption: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   let ref: String
   let number: Int
   let option: TriageOption
   @Binding var text: String
+  var shortcut = false
+  /// Why the app refused the text.
+  @State private var refusal: String?
 
-  private var trimmed: String { Self.trimmed(text) }
+  private var pauses: Bool { option.action == .pause }
 
   var body: some View {
+    let effect = option.effect(mergeMethod: nil)
+    let running = model.isChoosing(session.id, option: number)
+    let verb = pauses ? "Pause" : "Send"
     OptionCardChrome(interactive: false) {
       VStack(alignment: .leading, spacing: 8) {
         // The text field reads the whole label.
-        OptionCardLabel(mark: .none, title: option.label, description: option.detail).accessibilityHidden(true)
+        OptionCardLabel(
+          mark: .none, title: option.label, description: option.detail, note: pauses ? effect : nil,
+          tag: option.recommended ? "Recommended" : nil, shortcut: shortcut
+        )
+        .accessibilityHidden(true)
         HStack {
-          TextField(option.placeholder ?? option.label, text: $text, axis: .vertical)
-            .textFieldStyle(.roundedBorder)
-            .sendsOnReturn(send)
-            .accessibilityLabel(option.label)
-            .accessibilityHint(option.detail ?? "")
-          Button("Send", action: send)
-            .disabled(trimmed.isEmpty || model.choosing.contains("\(session.id)/\(number)"))
-            .accessibilityLabel("Send: \(option.label)")
+          TextField(
+            pauses ? "Slack message link" : option.placeholder ?? option.label, text: $text, axis: .vertical
+          )
+          .textFieldStyle(.roundedBorder)
+          .sendsOnReturn(send)
+          .accessibilityLabel(pauses ? "\(option.label), Slack message link" : option.label)
+          .accessibilityHint(pauses ? option.accessibilityHint(mergeMethod: nil) : option.detail ?? "")
+          Button(verb, action: send)
+            .disabled(text.isBlank || running)
+            .primaryShortcut(shortcut)
+            .accessibilityLabel("\(verb): \(option.label)")
         }
+        if pauses, model.isChoosing(session.id, option: number, on: ref) { SlackCheckProgress() }
+        RefusalLabel(refusal: refusal)
       }
     }
+    .announcesRefusal(refusal)
+    .onChange(of: text) { refusal = nil }
   }
 
   private func send() {
-    Self.submit($text, session: session.id, ref: ref, option: number, to: model)
+    refusal = Self.submit($text, session: session.id, ref: ref, option: number, action: option.action, to: model)
   }
 }

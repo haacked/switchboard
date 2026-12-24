@@ -25,12 +25,14 @@ extension Service {
     let (id, pr, dismissed) = try queue.sync { () -> (String, PullRequest, JSON?) in
       let id = try sessionByPR(args)
       let e = entries[id]!
-      let verdict = evaluate(e.session, e.facts, now: nowMs())
+      let now = nowMs()
+      // An acknowledgment takes a woken item too. A review request needs a session that isn't paused.
+      let verdict = dismiss ? itemVerdict(e, now: now) : evaluate(e.session, e.facts, now: now)
       guard verdict.options.contains(where: { $0.action == .requestReview }), let pr = e.facts.pr else {
         throw APIError("\(e.session.name) isn't ready for a review request: \(verdict.reason)")
       }
       if dismiss {
-        try acknowledge(id, verdict)
+        try self.dismiss(id, verdict, args)
         return (id, pr, try JSON(encoding: summary(id)))
       }
       if reviewers != nil, !requestingReview.insert(id).inserted {

@@ -250,11 +250,11 @@ extension Service {
   }
 
   /// Stores `check` as the CI state of the wait, and changes nothing else on it. It returns false when the store
-  /// failed. It runs on the state queue.
+  /// failed. Memory then keeps `check`, so no later tick asks the same question again. It runs on the state queue.
   @discardableResult
   private func setCICheck(_ holder: String, _ waitId: String, _ check: CICheck?) -> Bool {
     logFailure("can't record the CI state of wait \(waitId) of \(holder)") {
-      try updateWait(holder, waitId) { $0.ciCheck = check }
+      try updateWait(holder, waitId, keepUnsaved: true) { $0.ciCheck = check }
     }
   }
 }

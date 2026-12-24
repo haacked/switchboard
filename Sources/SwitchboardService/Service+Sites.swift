@@ -328,7 +328,7 @@ extension Service {
         } catch {
           if !(error is HostUnread) { logLine("host \(key.folder): \(error)") }
         }
-        queue.async { [self] in
+        queue.async { [self, snapshot] in
           siteStates[key]?.reading = false
           install(snapshot, onSite: key)
         }

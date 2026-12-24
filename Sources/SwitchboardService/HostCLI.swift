@@ -2,15 +2,16 @@ import Foundation
 import SwitchboardCore
 
 /// A `cli` request from a host's `sb`: the argv to run this Mac's `sb` with, the folder on the box that `sb` ran
-/// in, and the box's `SB_SESSION_ID`, `CLAUDECODE`, and stdin.
+/// in, the box's `SB_SESSION_ID`, `CLAUDECODE`, and stdin, and the place that `HostPlacement` looks up.
 struct HostCLIRequest: Equatable {
   var argv: [String]
   var cwd: String
   var session: String?
   var claudecode: String?
   var stdin: Data
+  var place: String?
 
-  static let keys: Set<String> = ["argv", "cwd", "session", "claudecode", "stdin"]
+  static let keys: Set<String> = ["argv", "cwd", "session", "claudecode", "stdin", "place"]
   static let maxWords = 1_000
   static let maxArgvBytes = 1024 * 1024
   static let maxCwdBytes = 4_096
@@ -21,8 +22,8 @@ struct HostCLIRequest: Equatable {
   /// The request in `args`. It throws for a key outside `keys`, an argv that is empty, holds more than
   /// `maxWords` words or more than `maxArgvBytes` bytes, or holds a NUL, a `cwd` that is not absolute, holds a NUL
   /// or a newline, or passes `maxCwdBytes` bytes, a `session` that is not 1 to 64 of `[A-Za-z0-9_-]`, a
-  /// `claudecode` over `maxClaudecodeBytes` bytes or with a control character, and a `stdin` that is not base64
-  /// or decodes to more than `maxStdinBytes` bytes.
+  /// `claudecode` over `maxClaudecodeBytes` bytes or with a control character, a `stdin` that is not base64
+  /// or decodes to more than `maxStdinBytes` bytes, and a `place` that `HostPlacement.isPlace` refuses.
   static func parse(_ args: JSON) throws -> HostCLIRequest {
     guard let fields = args.object else { throw APIError("cli takes an object of arguments") }
     let unread = Set(fields.keys).subtracting(keys)
@@ -67,7 +68,13 @@ struct HostCLIRequest: Equatable {
       else { throw APIError("cli's stdin is base64 of at most \(maxStdinBytes) bytes") }
       stdin = decoded
     }
-    return HostCLIRequest(argv: argv, cwd: cwd, session: session, claudecode: claudecode, stdin: stdin)
+
+    let place = try optionalString(fields, "place")
+    if let place, !HostPlacement.isPlace(place) {
+      throw APIError("cli's place is \(HostPlacement.placeHexDigits) lowercase hex digits")
+    }
+    return HostCLIRequest(
+      argv: argv, cwd: cwd, session: session, claudecode: claudecode, stdin: stdin, place: place)
   }
 
   private static func optionalString(_ fields: [String: JSON], _ key: String) throws -> String? {
@@ -182,6 +189,9 @@ final class HostCLIRunner: @unchecked Sendable {
   let deadline: TimeInterval
   private let lock = NSLock()
   private var running: [String: Int] = [:]
+  /// The client of each run, by the pid of its program, from its start until `unregister`. `isRunning` says
+  /// whether the program still runs.
+  private var clients: [Int: (client: HostCLIClient, isRunning: () -> Bool)] = [:]
 
   init(program: String, sandboxExec: String = "/usr/bin/sandbox-exec", deadline: TimeInterval = defaultDeadline) {
     self.program = program
@@ -189,30 +199,61 @@ final class HostCLIRunner: @unchecked Sendable {
     self.deadline = deadline
   }
 
-  /// Runs the program under the profile with exactly `environment`, in `cwd`, with `stdin`. It throws, and runs
-  /// nothing, when the host's slots are taken. It throws when `sandbox-exec` is missing, can't read the profile
-  /// (exit 65), or can't run the program (exit 71 with nothing on stdout), so the program never runs without
-  /// its sandbox. It passes the output to `finish` while the run still holds its slot. A caller that sends the
-  /// output in `finish` keeps the slot until the send ends, so a client that never reads its answers holds at
-  /// most `slotsPerHost` of them.
+  /// The client of the run whose program has the pid, while the program runs. A program that exited has no
+  /// client, because the OS can give its pid to another process before the run ends.
+  func client(pid: Int) -> HostCLIClient? {
+    lock.withLock { clients[pid].flatMap { $0.isRunning() ? $0.client : nil } }
+  }
+
+  /// Makes `client` the client of the program that `start` starts and returns the pid of, while `isRunning`
+  /// answers true and until `unregister`. `client(pid:)` waits while `start` runs, so the program's first request
+  /// can't miss its client.
+  func register(_ client: HostCLIClient, isRunning: @escaping () -> Bool, start: () throws -> Int) rethrows -> Int {
+    try lock.withLock {
+      let pid = try start()
+      clients[pid] = (client, isRunning)
+      return pid
+    }
+  }
+
+  /// Ends `client`'s hold of the pid. It leaves the pid to a later run that the OS gave the same pid.
+  func unregister(_ client: HostCLIClient, pid: Int) {
+    lock.withLock { if clients[pid]?.client === client { clients[pid] = nil } }
+  }
+
+  /// Runs the program under the profile with exactly `environment`, in `cwd`, with `stdin`, and makes `client`
+  /// the run's client while the program runs. It throws, and runs nothing, when the host's slots are taken. It
+  /// throws when `sandbox-exec` is missing, can't read the profile (exit 65), or can't run the program (exit 71 with
+  /// nothing on stdout), so the program never runs without its sandbox. It passes the output to `finish` while the
+  /// run still holds its slot. A caller that sends the output in `finish` keeps the slot until the send ends, so a
+  /// client that never reads its answers holds at most `slotsPerHost` of them.
   func run<T>(
-    host: String, profile: String, argv: [String], environment: [String: String], cwd: String, stdin: Data,
-    cancelled: @escaping () -> Bool, finish: (HostCLIOutput) throws -> T
+    host: String, client: HostCLIClient, profile: String, argv: [String], environment: [String: String],
+    cwd: String, stdin: Data, cancelled: @escaping () -> Bool, finish: (HostCLIOutput) throws -> T
   ) throws -> T {
     try takeSlot(host)
     defer { freeSlot(host) }
     return try finish(
       try output(
-        host: host, profile: profile, argv: argv, environment: environment, cwd: cwd, stdin: stdin, cancelled: cancelled
-      ))
+        host: host, client: client, profile: profile, argv: argv, environment: environment, cwd: cwd, stdin: stdin,
+        cancelled: cancelled))
+  }
+
+  /// Whether `sandboxExec` can sandbox a program. No file at that path does on Linux.
+  private var hasSandbox: Bool {
+    #if os(Linux)
+      false
+    #else
+      FileManager.default.isExecutableFile(atPath: sandboxExec)
+    #endif
   }
 
   private func output(
-    host: String, profile: String, argv: [String], environment: [String: String], cwd: String, stdin: Data,
-    cancelled: @escaping () -> Bool
+    host: String, client: HostCLIClient, profile: String, argv: [String], environment: [String: String],
+    cwd: String, stdin: Data, cancelled: @escaping () -> Bool
   ) throws -> HostCLIOutput {
     let noSandbox = APIError("sbd can't run sb for \(host) without its sandbox")
-    guard FileManager.default.isExecutableFile(atPath: sandboxExec) else { throw noSandbox }
+    guard hasSandbox else { throw noSandbox }
     // The profile allows the exec of the real path only. An exec through a link reads the link, which it denies.
     let arguments = ["-p", profile, HostCLI.resolvedPath(program) ?? program] + argv
     // Process raises an Objective-C exception for a NUL, which would end sbd.
@@ -230,7 +271,12 @@ final class HostCLIRunner: @unchecked Sendable {
     process.standardInput = input
     process.standardOutput = output
     process.standardError = errors
-    do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
+    // sandbox-exec execs sb, so sb keeps this pid.
+    let pid = try register(client, isRunning: { process.isRunning }) {
+      do { try process.run() } catch { throw APIError("sbd can't run sb for \(host): \(error)") }
+      return Int(process.processIdentifier)
+    }
+    defer { unregister(client, pid: pid) }
     var run = Run(process: process, stdin: stdin, input: input, output: output, errors: errors)
     let reason = run.wait(seconds: deadline, cancelled: cancelled, host: host)
     if let reason {
@@ -276,7 +322,7 @@ final class HostCLIRunner: @unchecked Sendable {
         try? handle.close()
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         // A write to a program that exited fails with EPIPE instead of raising SIGPIPE.
-        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        SIGPIPEGuard.set(onPipe: fd)
         return fd
       }
       if stdin.isEmpty { closeFD(2) }
@@ -354,7 +400,7 @@ final class HostCLIRunner: @unchecked Sendable {
     private mutating func read(_ index: Int) -> Bool {
       var buffer = [UInt8](repeating: 0, count: 65_536)
       while true {
-        let n = Darwin.read(fds[index], &buffer, buffer.count)
+        let n = Foundation.read(fds[index], &buffer, buffer.count)
         if n < 0 && errno == EINTR { continue }
         if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { return true }
         if n <= 0 {
@@ -374,7 +420,7 @@ final class HostCLIRunner: @unchecked Sendable {
     private mutating func writeInput() {
       while written < stdin.count {
         let n = stdin.withUnsafeBytes { raw in
-          Darwin.write(fds[2], raw.baseAddress! + written, min(raw.count - written, 65_536))
+          Foundation.write(fds[2], raw.baseAddress! + written, min(raw.count - written, 65_536))
         }
         if n < 0 && errno == EINTR { continue }
         if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { return }

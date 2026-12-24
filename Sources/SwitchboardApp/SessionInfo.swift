@@ -6,7 +6,7 @@ struct SessionInfo {
   let session: SessionSummary
 
   struct Fact: Equatable {
-    enum Kind: Hashable { case repo, pr, issue, branch, folder, commits }
+    enum Kind: Hashable { case repo, pr, issue, item, branch, folder, commits }
     var kind: Kind
     var text: String
     var help: String
@@ -31,9 +31,9 @@ struct SessionInfo {
     var url: URL?
   }
 
-  /// The repo, the PR, the issue, the branch, and the branch's commit counts, in that order. The folder shows in place
-  /// of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https has no link, so
-  /// it is left out.
+  /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
+  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https
+  /// has no link, so it is left out.
   var facts: [Fact] {
     var facts: [Fact] = []
     if let repo = RepoLabels.label(for: session) {
@@ -54,6 +54,10 @@ struct SessionInfo {
         Fact(
           kind: .issue, text: IssueBadge.label(for: issues, prRepo: session.pr?.repo, prHost: session.pr?.gitlabHost),
           help: IssueBadge.tooltip(for: issues, prRepo: session.pr?.repo, prHost: session.pr?.gitlabHost)))
+    }
+    if let work = session.item?.value {
+      let help = ["Work item \(work.id)", work.title].compactMap { $0 }.joined(separator: ": ")
+      facts.append(Fact(kind: .item, text: work.id, help: help, url: work.url.flatMap { URL(httpsOnly: $0) }))
     }
     if let branch = session.branch {
       facts.append(Fact(kind: .branch, text: branch, help: "Folder: \(session.cwd)"))

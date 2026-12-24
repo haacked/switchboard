@@ -10,13 +10,16 @@ extension Service {
     let id = try lookupOther(args, refusing: "acknowledge itself out of the Inbox")
     let e = entries[id]!
     let now = nowMs()
-    let verdict = evaluate(e.session, e.facts, now: now)
+    let verdict = itemVerdict(e, now: now)
     if args["undo"]?.bool == true {
       // The operator's reports reopen even while a wait or a prompt gives it an item that hides Undo Acknowledge.
       let reopensReports = e.session.kind == .operator && !e.facts.acknowledgedReports.isEmpty
       // An acknowledgment that finished a session without a PR shows as Done, not as acknowledged.
       let finished = Attention.finishedWithoutPR(kind: e.session.kind, e.facts, now: now) != nil
-      guard shown(id, verdict, now: now).acknowledged || verdict.requested || reopensReports || finished else {
+      let shown = shown(id, verdict, now: now)
+      guard
+        shown.acknowledged || shown.replacesAcknowledged || verdict.requested || reopensReports || finished
+      else {
         throw APIError("\(e.session.name) isn't acknowledged")
       }
       record(id, "unack")
@@ -34,7 +37,7 @@ extension Service {
       if closesReports, !AttentionState.inbox.contains(verdict.state) {
         record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts)))
       } else {
-        try acknowledge(id, verdict)
+        try acknowledge(id, verdict, for: args["ref"]?.string)
       }
     }
     return try JSON(encoding: summary(id))
@@ -49,11 +52,13 @@ extension Service {
     try recordStored(op, SessionFacts.reportClosedEvent, ["reports": .array(ids)])
   }
 
-  /// Records the acknowledgment of the Inbox verdict that `evaluate` gave,
-  /// unless the user already acknowledged it.
-  func acknowledge(_ id: String, _ verdict: Verdict) throws {
+  /// Records the acknowledgment of the Inbox item that the session shows, unless the user already acknowledged it.
+  /// `verdict` is the one that `itemVerdict` gave. A request that names `ref` acknowledges only the item with that
+  /// ref, so sbd refuses it once the session shows another item. sbd also refuses a session that shows no Inbox item.
+  func acknowledge(_ id: String, _ verdict: Verdict, for ref: String? = nil) throws {
     let e = entries[id]!
-    guard !shown(id, verdict, now: nowMs()).acknowledged else { return }
+    let shown = shown(id, verdict, now: nowMs())
+    guard !shown.acknowledged else { return }
     if verdict.loginFailed {
       throw APIError(
         "\(e.session.name) stays in Needs you until its Claude login works again. Run /login in it, send it a message, or mark it done"
@@ -62,7 +67,21 @@ extension Service {
     guard AttentionState.inbox.contains(verdict.state) else {
       throw APIError("\(e.session.name) isn't in the Inbox: \(verdict.reason)")
     }
-    record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts)))
+    guard AttentionState.inbox.contains(shown.state) else {
+      throw APIError("\(e.session.name) isn't in the Inbox while a queued message is about to start its turn")
+    }
+    let item = Triage.item(e.facts, shown, kind: e.session.kind)
+    if let ref, ref != item?.ref {
+      throw APIError("\(e.session.name) has a new item since you looked. Look again")
+    }
+    record(id, "ack", try JSON(encoding: Acknowledgment(verdict, e.facts, item: item)))
+  }
+
+  /// The dismissal that a `merge` or a `review` request asks for, where `rule` is the verdict that the request
+  /// checked. It acknowledges the item that the request's `ref` names. A request without a ref stands for the rule's
+  /// own item, whose ref follows the reason that the session shows.
+  func dismiss(_ id: String, _ rule: Verdict, _ args: JSON) throws {
+    try acknowledge(id, rule, for: args["ref"]?.string ?? Triage.ruleRef(shown(id, rule, now: nowMs())))
   }
 
   /// The request that a message sent with `ref` makes, or nil when `ref`
@@ -98,8 +117,10 @@ extension Service {
   /// acknowledgment rules read the same settings everywhere. `facts` replaces the session's facts, as for a host's view.
   func shown(_ id: String, _ verdict: Verdict, now: Int64, facts: SessionFacts? = nil) -> Verdict {
     let e = entries[id]!
+    let facts = facts ?? e.facts
     return Attention.shown(
-      verdict, facts ?? e.facts, now: now, acknowledgedMs: config.recheck.acknowledgedMs, kind: e.session.kind,
-      messageStartsTurn: messageStartsTurn(e, now: now))
+      verdict, facts, now: now, acknowledgedMs: config.recheck.acknowledgedMs, kind: e.session.kind,
+      messageStartsTurn: messageStartsTurn(e, now: now),
+      pausedBase: wokenVerdict(e.session, facts, verdict, now: now))
   }
 }

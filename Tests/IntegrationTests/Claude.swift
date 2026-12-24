@@ -137,7 +137,8 @@ final class ClaudeInstance {
     var item: String
 
     /// The trust dialog highlights "No, exit" first.
-    static let trust = Dialog(title: "Accessing workspace", item: "^Yes, I trust this folder")
+    static let trust = Dialog(
+      title: "Accessing workspace|Trust this (folder|repository)", item: "^Yes, I trust this (folder|repository)")
     static let proceed = Dialog(title: "Do you want to proceed", item: "^(1\\. )?Yes")
   }
 

@@ -5,13 +5,20 @@ import SwitchboardCore
 import UserNotifications
 
 /// The views that the detail pane shows while no session is selected.
-enum MainView: CaseIterable {
+enum MainView: Hashable, CaseIterable {
   case inbox
   case board
   case issues
   case loops
   /// PostHog's self-driving inbox reports. It shows only while sbd's `selfdriving` answer says so.
   case selfDriving
+  /// The tab of the work item source with this id. It shows while sbd lists the source.
+  case source(String)
+
+  /// The built-in views in tab order. Sources are known only at run time, so they are not here.
+  static let allCases: [MainView] = [.inbox, .board, .issues, .loops, .selfDriving]
+
+  private static let sourcePrefix = "source:".unicodeScalars
 
   /// The main view that `SB_HISTORY` names, or nil for any other name, which is a session id.
   init?(historyName name: String) {
@@ -21,7 +28,11 @@ enum MainView: CaseIterable {
     case "issues": self = .issues
     case "loops": self = .loops
     case "selfdriving": self = .selfDriving
-    default: return nil
+    default:
+      // A combining scalar after the colon joins the colon into one Character, so `hasPrefix` would miss the prefix.
+      let id = name.unicodeScalars.dropFirst(Self.sourcePrefix.count)
+      guard name.unicodeScalars.starts(with: Self.sourcePrefix), !id.isEmpty else { return nil }
+      self = .source(String(id))
     }
   }
 
@@ -29,9 +40,10 @@ enum MainView: CaseIterable {
     switch self {
     case .inbox: "Inbox"
     case .board: "Board"
-    case .issues: "Issues"
+    case .issues: Issues.sourceTitle
     case .loops: "Loops"
     case .selfDriving: "Self-driving"
+    case .source(let id): id
     }
   }
 
@@ -39,20 +51,10 @@ enum MainView: CaseIterable {
     switch self {
     case .inbox: "tray"
     case .board: "square.grid.3x3"
-    case .issues: "smallcircle.filled.circle"
+    case .issues: Issues.sourceSymbol
     case .loops: "clock.arrow.circlepath"
     case .selfDriving: "sparkles"
-    }
-  }
-
-  /// The View menu's shortcut that shows the view.
-  var shortcut: AppShortcut {
-    switch self {
-    case .inbox: .showInbox
-    case .board: .showBoard
-    case .issues: .showIssues
-    case .loops: .showLoops
-    case .selfDriving: .showSelfDriving
+    case .source: "puzzlepiece.extension"
     }
   }
 }
@@ -101,6 +103,8 @@ final class BoardModel: ObservableObject {
   @Published var showingFilter = false
   /// Decides when a session tile's hover card shows. Tests replace it.
   var hoverCard: HoverCard<String>?
+  /// Decides when the brief of a session's PR shows below the PR link in the session's header.
+  var briefCard: HoverCard<String>?
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
@@ -160,7 +164,8 @@ final class BoardModel: ObservableObject {
   @Published var answeringRemovals: Set<String> = []
   var showingDoneRemoval: Bool { doneRemoval != nil }
   /// The quick-ask panel's state, or nil while it is closed.
-  @Published var quickAsk: QuickAskState?
+  @Published var quickAsk: AskState?
+  @Published var explain: ExplainState?
   /// The New Loop… or Edit… sheet's opening, or nil while it is closed. A save closes it once sbd accepts the loop.
   @Published var loopEditor: LoopEditorRequest? {
     didSet {
@@ -180,8 +185,9 @@ final class BoardModel: ObservableObject {
   @Published var shortcutsOverlay: ShortcutsOverlayRequest?
   var presentingSheet: Bool {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
-      || pickingSnoozeTime != nil || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
-      || loopEditor != nil
+      || explain != nil
+      || pickingPauseTime != nil || pickingReminderTime != nil || editingNotes != nil
+      || pausingUntilReply != nil || loopEditor != nil
       || renaming != nil || shortcutsOverlay != nil || loopOutput != nil || switchingAccount != nil
   }
   func openNewSession(group: String? = nil, parent: String? = nil) {
@@ -263,6 +269,8 @@ final class BoardModel: ObservableObject {
   @Published var slashCommands: [String: [SlashCommand]] = [:]
   /// Options whose click is on its way to sbd, as "<session>/<number>".
   @Published var choosing: Set<String> = []
+  /// The clicked item's ref for each option in `choosing`.
+  private var choosingRefs: [String: String] = [:]
   /// Cards whose answer is on its way to sbd. Their views stay disabled
   /// until sbd replies, so a second click can't answer again.
   @Published var answering: Set<Int64> = []
@@ -273,12 +281,20 @@ final class BoardModel: ObservableObject {
   @Published var merging: Set<String> = []
   /// Sessions whose acknowledgment or its undo is on its way to sbd.
   @Published var acknowledging: Set<String> = []
-  /// Sessions whose snooze or unsnooze is on its way to sbd.
-  @Published var snoozing: Set<String> = []
-  /// The session whose snooze end the Pick a Time… sheet asks for.
-  @Published var pickingSnoozeTime: String?
+  /// Sessions whose pause is on its way to sbd.
+  @Published var pausing: Set<String> = []
   /// The session whose pause end the Pick a Time… sheet of the Pause menu asks for.
   @Published var pickingPauseTime: String?
+  /// The open Until a Slack Reply… sheet of the Pause menu. Closing it cancels its request.
+  @Published var pausingUntilReply: PauseUntilReplyState? {
+    didSet {
+      guard pausingUntilReply == nil else { return }
+      pauseUntilReplyCancel?.cancel()
+      pauseUntilReplyCancel = nil
+    }
+  }
+  /// Cancels the sheet's request in flight. Only the request that holds this token may change the sheet.
+  var pauseUntilReplyCancel: CallCancel?
   /// The session whose next reminder the Pick a Time… sheet of the Remind Me Again menu asks for.
   @Published var pickingReminderTime: String?
   /// The session whose notes the Notes… sheet of a session row's context menu shows.
@@ -333,7 +349,7 @@ final class BoardModel: ObservableObject {
   @Published var shownChatArchives: Set<String> = []
   /// The sidebar sections that the user collapsed. Follow-ups that haven't
   /// started can number in the hundreds, so their section starts collapsed.
-  @Published var collapsed: Set<AttentionState> = [.notStarted]
+  @Published var collapsed: Set<SidebarGroup.Key> = [.state(.notStarted)]
   /// Follow-ups that wait to start, from `followup-ls`. `ls` also lists the
   /// ones whose trigger fired. They change only through actions and
   /// triggers, so the app reads them every 5 s.
@@ -427,6 +443,10 @@ final class BoardModel: ObservableObject {
   var reportPaths: [String: String] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?
+  /// The work item sources, their lists, and what the user picked in their tabs.
+  @Published var work = WorkItemsState()
+  /// Counts moves in the work item lists. Each one scrolls to the current item.
+  @Published var itemJumps = 0
   /// The issues whose Start is on its way to sbd.
   @Published var startingIssues: Set<String> = []
   /// sbd's refusal of the last Start, by issue id. The issue's pane shows it.
@@ -505,6 +525,11 @@ final class BoardModel: ObservableObject {
   lazy var send: @Sendable (String, [String: JSON]) throws -> JSON = { [client = self.client] op, args in
     try client.call(op, args, timeout: 300)
   }
+  /// Sends one request to sbd that a cancel can end. Tests replace it.
+  lazy var sendCancellable: @Sendable (String, [String: JSON], CallCancel) throws -> JSON = {
+    [client = self.client] op, args, cancel in
+    try client.call(op, args, timeout: 300, cancel: cancel)
+  }
   /// Sends one request to sbd as the app quits. It gives up after 1 s, so a busy sbd can't hold the quit. Tests
   /// replace it.
   lazy var sendAtQuit: @Sendable (String, [String: JSON]) throws -> JSON = { [client = self.client] op, args in
@@ -520,16 +545,22 @@ final class BoardModel: ObservableObject {
   lazy var ask: @Sendable (String, CallCancel) throws -> JSON = { [client = self.client] question, cancel in
     try client.call("quick-ask", ["question": .string(question)], timeout: QuickAsk.clientTimeout, cancel: cancel)
   }
-  /// Quick asks run apart from `worker`, because one can take a minute and `worker` runs one action at a time.
-  let quickAskWork = DispatchQueue(label: "switchboard.quick-ask")
-  /// Cancels the running quick ask. Only the ask that holds this token may show its result.
-  var quickAskCancel: CallCancel?
+  let quickAskRunner = AskRunner(label: "switchboard.quick-ask")
+  /// Sends an `explain` request to sbd. Tests replace it.
+  lazy var explainCall: @Sendable ([String: JSON], CallCancel) throws -> JSON = { [client = self.client] args, cancel in
+    try client.call("explain", args, timeout: Explain.clientTimeout, cancel: cancel)
+  }
+  /// The clipboard's text. Tests replace it.
+  var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+  let explainRunner = AskRunner(label: "switchboard.explain")
   /// Polls run apart from actions, because an action such as `open` or `new`
   /// can take seconds.
   private let poller = DispatchQueue(label: "switchboard.poll")
   /// Issue reads and Starts, which wait on GitHub, gh, or git. They run here so the session list and other
   /// actions do not wait behind them.
   let issueWork = DispatchQueue(label: "switchboard.issues", attributes: .concurrent)
+  /// Work item reads, actions, and Starts, which wait on a source's tracker or on git.
+  let itemWork = DispatchQueue(label: "switchboard.items", attributes: .concurrent)
   /// Self-driving list reads and Runs, which wait on PostHog. A Run can take about 70 s, so they run apart from
   /// `worker` and from each other.
   let selfDrivingWork = DispatchQueue(label: "switchboard.selfdriving", attributes: .concurrent)
@@ -548,18 +579,22 @@ final class BoardModel: ObservableObject {
   /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
   /// on `worker`, such as the header's `rm --worktree`.
   let undos = DispatchQueue(label: "switchboard.undo")
-  /// Merges wait on gh for up to 120 s, and review requests for up to 60 s.
+  /// Actions that can wait minutes on another service, such as a merge, which waits on gh for up to 120 s.
   /// They run apart from other actions and from each other.
-  private let merges = DispatchQueue(label: "switchboard.merges", attributes: .concurrent)
+  let slowWork = DispatchQueue(label: "switchboard.slow", attributes: .concurrent)
   /// A plan apply waits for sbd's GitHub poll and then writes to GitHub, so
   /// it runs apart from other actions too. An artifact attach runs here because
   /// it can wait for the group's chat to start.
   private let planWrites = DispatchQueue(label: "switchboard.plan-writes", attributes: .concurrent)
   private var timer: Timer?
   /// Whether Switchboard is the active app. A chat's replies count as read only while it is. Tests replace it.
-  var isAppActive: () -> Bool = { NSApp.isActive }
+  var isAppActive: () -> Bool = { NSApp?.isActive ?? false }
+  /// Whether the main window is open. The app can be active with only its Settings window open.
+  var showsMainWindow: () -> Bool = { NSApp?.switchboardWindow != nil }
   /// The last `chat-read` sent, so each refresh doesn't send it again.
   var lastChatRead: (session: String, replies: Int)?
+  /// The session that the user looks at now. Only `BoardModel+Brief` changes it.
+  var look: SessionLook?
   /// Each session as the last refresh listed it.
   private var lastSeen: [String: SessionSummary] = [:]
   /// The session that `create` or `openManager` selected before a refresh
@@ -573,7 +608,7 @@ final class BoardModel: ObservableObject {
   var pendingFocus: SessionLink.Target? { focusWait?.target }
   private static let focusRefreshLimit = 3
   private var loaded = false
-  private var followupsRead = Date.distantPast
+  private(set) var followupsRead = Date.distantPast
   /// Whether the next refresh reads `followup-ls` and the other lists that it reads every 5 s.
   var followupsDue: Bool { Date().timeIntervalSince(followupsRead) >= 5 }
   /// sbd reads the usage every few minutes, so the app asks once a minute.
@@ -636,6 +671,7 @@ final class BoardModel: ObservableObject {
       }
     }
     hoverCard?.sessionsChanged(shown: listed)
+    briefCard?.sessionsChanged(shown: listed)
     if NSApp != nil { NSApp.dockTile.badgeLabel = needsUser.isEmpty ? nil : "\(needsUser.count)" }
   }
 
@@ -795,11 +831,32 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// A state's sessions in the sidebar, each one followed by its children.
+  /// A section of sessions in the sidebar, each one followed by its children.
   struct SidebarGroup: Identifiable {
-    var state: AttentionState
+    enum Key: Hashable {
+      case state(AttentionState)
+      /// The paused sessions that show no state of their own, as `SessionSummary.inPausedGroup` says.
+      case paused
+
+      var title: String {
+        switch self {
+        case .state(let state): state.title
+        case .paused: "Paused"
+        }
+      }
+
+      /// The section that lists the work session.
+      init(_ session: SessionSummary) { self = session.inPausedGroup ? .paused : .state(session.state) }
+
+      /// Every section in the sidebar's order: the states, with Paused before Done.
+      static let ordered: [Key] = AttentionState.allCases.flatMap { state -> [Key] in
+        state == .done ? [.paused, .state(state)] : [.state(state)]
+      }
+    }
+
+    var key: Key
     var rows: [SessionTree.Row]
-    var id: AttentionState { state }
+    var id: Key { key }
   }
 
   /// The board without the Manager and the group chats, which belong to no
@@ -840,17 +897,17 @@ final class BoardModel: ObservableObject {
   /// How the Inbox, the menu bar, and a notification name the session.
   func inboxName(_ s: SessionSummary) -> String { Triage.inboxName(s, groupName: groupName(of: s)) }
 
-  /// The sidebar's groups, in state order, without empty ones. The Manager has
+  /// The sidebar's groups, in the order of `SidebarGroup.Key.ordered`, without empty ones. The Manager has
   /// its own row above the groups, so a session it started is top level, like
   /// one with no parent. A session whose parent is another session nests under
   /// that parent while both are in the same group. It lists only the work sessions that `sidebarQuery` matches.
   var sidebarGroups: [SidebarGroup] { Self.sidebarGroups(sidebarSessions) }
 
-  /// `listed` grouped by state, as the sidebar groups its rows.
+  /// `listed` grouped as the sidebar groups its rows.
   static func sidebarGroups(_ listed: [SessionSummary]) -> [SidebarGroup] {
-    AttentionState.allCases.compactMap { state in
-      let group = listed.filter { $0.state == state }
-      return group.isEmpty ? nil : SidebarGroup(state: state, rows: SessionTree.rows(group))
+    let groups = Dictionary(grouping: listed, by: SidebarGroup.Key.init)
+    return SidebarGroup.Key.ordered.compactMap { key in
+      groups[key].map { SidebarGroup(key: key, rows: SessionTree.rows($0)) }
     }
   }
 
@@ -880,6 +937,7 @@ final class BoardModel: ObservableObject {
     case .issues: issueCount
     case .loops: loopAttentionCount(now: now)
     case .selfDriving: shownReports.count
+    case .source(let id): itemSource(id)?.count ?? 0
     }
   }
 
@@ -891,12 +949,21 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// The main views that the view picker and the View menu offer, in picker order. Self-driving shows only while
-  /// sbd's last `selfdriving` answer shows it.
-  var shownMainViews: [MainView] {
+  /// The tabs that the view picker and the View menu offer, in picker order. Self-driving shows only while
+  /// sbd's last `selfdriving` answer shows it. The sources come last, so the built-in views keep their number keys.
+  var tabs: [TabDescriptor] {
     let showsSelfDriving = selfDrivingList?.shown == true
-    return MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }
+    return TabDescriptor.withShortcuts(
+      MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }.map { TabDescriptor($0) } + sourceTabs)
   }
+
+  /// The tab of `view`. A view that the picker doesn't offer gets a tab without a shortcut.
+  func tab(_ view: MainView) -> TabDescriptor {
+    tabs.first { $0.view == view } ?? TabDescriptor(view)
+  }
+
+  /// The main views of `tabs`.
+  var shownMainViews: [MainView] { tabs.map(\.view) }
 
   /// The repo label of each session in the sidebar. The Inbox uses the same
   /// labels. A session therefore shows the same repo in both lists.
@@ -920,6 +987,7 @@ final class BoardModel: ObservableObject {
   func start() {
     guard timer == nil else { return }
     hoverCard?.closeOnEvents()
+    briefCard?.closeOnEvents()
     referenceCard?.closeOnEvents()
     if Bundle.main.bundleIdentifier != nil {
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -939,6 +1007,7 @@ final class BoardModel: ObservableObject {
     let readPollHealth = Self.due(&pollHealthRead, every: 10)
     let readNotices = readFollowups || !removalNotices.isEmpty || allSessions.contains(where: \.isBeingRemoved)
     let readRemoved = takeRemovedRead()
+    let page = readFollowups ? shownItems : nil
     poller.async {
       let (result, more) = Self.read(
         sessions: client.sessions,
@@ -950,6 +1019,12 @@ final class BoardModel: ObservableObject {
       let proposals = readFollowups ? try? client.call("plan-proposals", as: [PlanProposal].self) : nil
       let issues = readFollowups ? try? client.call("issues", as: IssueList.self) : nil
       let selfDriving = readFollowups ? try? client.call("selfdriving", as: SelfDrivingList.self) : nil
+      let itemSources = readFollowups ? try? client.call("items-sources", as: [SourceDescriptor].self) : nil
+      let itemRead = page.map { page in
+        Result {
+          try client.call("items", ["source": .string(page.source), "view": .string(page.view)], as: WorkItemList.self)
+        }
+      }
       let usage = readUsage ? try? client.usage() : nil
       let pollHealth = readPollHealth ? try? client.call("poll-health", as: PollHealth.self) : nil
       let removed = readRemoved ? try? client.call("removed-ls", as: [RemovedSession].self) : nil
@@ -962,10 +1037,13 @@ final class BoardModel: ObservableObject {
         if let proposals, self.planProposals != proposals { self.planProposals = proposals }
         if let issues, self.issueList != issues { self.issueList = issues }
         if let selfDriving { self.apply(selfDrivingList: selfDriving) }
+        if let itemSources { self.apply(itemSources: itemSources) }
+        if let page, let itemRead { self.apply(itemRead: itemRead, for: page) }
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
         if let notices, self.removalNotices != notices { self.removalNotices = notices }
         self.apply(result, followups: more, groups: groups, removed: removed, readRemoved: readRemoved)
+        self.noteFront()
       }
     }
   }
@@ -1053,6 +1131,7 @@ final class BoardModel: ObservableObject {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
       }
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
+      forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }
@@ -1141,12 +1220,15 @@ final class BoardModel: ObservableObject {
 
   /// Runs a request off the main thread, then refreshes. `finally` runs
   /// whether the request succeeds or fails. `failed` takes sbd's refusal in
-  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts.
+  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts. A request that
+  /// changes nothing the app lists passes false for `refreshes`.
   func perform(
     _ op: String, _ args: [String: JSON], on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil,
-    failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil, advance: InboxAdvance? = nil
+    failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil, advance: InboxAdvance? = nil,
+    place: ActionPlace? = nil, refreshes: Bool = true
   ) {
     let send = send
+    let args = addingPlace(op, args, place)
     (queue ?? worker).async {
       let result = Result { try send(op, args) }
       Task { @MainActor in
@@ -1157,11 +1239,11 @@ final class BoardModel: ObservableObject {
           then?(value)
           if let advance { self.advanceInbox(advance, record: .push) }
         case .failure(let error):
-          self.recordError(op, error)
+          self.recordError(op, error, session: args["session"]?.string)
           if let failed { failed(error) } else { self.actionError = "\(op): \(error)" }
         }
         finally?()
-        self.refresh(followups: true)
+        if refreshes { self.refresh(followups: true) }
       }
     }
   }
@@ -1317,10 +1399,13 @@ final class BoardModel: ObservableObject {
     perform("shell", ["session": .string(id), "open": .bool(open)])
   }
   func stop(_ id: String) { perform("stop", ["session": .string(id)]) }
-  /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't.
+  /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't. The end of
+  /// a pause can put the session's item back in the Inbox at once, so sbd's reply counts as seen.
   func resume(_ id: String) {
     let due = sessions.first { $0.id == id }?.pauseDue != nil
-    perform("resume", ["session": .string(id)], advance: inboxAdvance(for: id, finishes: due))
+    perform(
+      "resume", ["session": .string(id)], then: { self.storeLastSeen(id, reply: $0) },
+      advance: inboxAdvance(for: id, finishes: due))
   }
   /// Starts claude in a stopped session after a key or a click in its terminal. It sends `open`, not `resume`.
   /// sbd launches on `open` only while claude is stopped, so the keys that arrive before the summary shows
@@ -1461,12 +1546,12 @@ final class BoardModel: ObservableObject {
   func performOnce<Key: Hashable>(
     _ key: Key, in pending: ReferenceWritableKeyPath<BoardModel, Set<Key>>, _ op: String, _ args: [String: JSON],
     on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil, failed: ((Error) -> Void)? = nil,
-    advance: InboxAdvance? = nil
+    advance: InboxAdvance? = nil, place: ActionPlace? = nil
   ) {
     guard self[keyPath: pending].insert(key).inserted else { return }
     perform(
       op, args, on: queue, then: then, failed: failed, finally: { self[keyPath: pending].remove(key) },
-      advance: advance)
+      advance: advance, place: place)
   }
   func applyProposal(_ id: String) { answerProposal(id, "plan-apply", on: planWrites) }
   func rejectProposal(_ id: String) { answerProposal(id, "plan-reject") }
@@ -1545,7 +1630,9 @@ final class BoardModel: ObservableObject {
   ) {
     // The images' base64 text is large. A repeat press returns before the send builds it.
     guard !sending.contains(id) else { return }
-    var args: [String: JSON] = ["session": .string(id), "text": .string(text), "via": "field"]
+    var args: [String: JSON] = [
+      "session": .string(id), "text": .string(text), "via": .string(actionPlace(id).isInbox ? "inbox" : "field"),
+    ]
     if let ref { args["ref"] = .string(ref) }
     if !images.isEmpty { args["images"] = .array(images.map { Attachments.json(name: $0.name, data: $0.data) }) }
     // A slash command runs a Claude Code command, such as /compact, and doesn't answer the item.
@@ -1604,13 +1691,14 @@ final class BoardModel: ObservableObject {
     focus(target)
   }
 
-  /// Closes the search panel, the quick-ask panel, and Recent Places, then shows the session as a
+  /// Closes the search, quick-ask, and Explain panels and Recent Places, then shows the session as a
   /// sidebar click does. A session that no refresh has listed yet, such as one
   /// that `sb new` just made or any session at a cold launch, is focused when
   /// a refresh lists it.
   func focus(_ target: SessionLink.Target) {
     showingSearch = false
     closeQuickAsk()
+    closeExplain()
     showingRecentPlaces = false
     focusWait = nil
     if !settleFocus(target) {
@@ -1720,6 +1808,8 @@ final class BoardModel: ObservableObject {
     let shown = currentInboxItem.flatMap { id in sessions.first { $0.id == id } }
     let item = shown.flatMap { s in Card.inbox(s, all: sessions).contains { $0.id == card.id } ? s.id : nil }
     let owner = item ?? card.session
+    // The item can be another session's, so `perform` could not tell that the Inbox shows the card.
+    let place = actionPlace(owner)
     // A batch moves the Inbox on once, from its last card. sbd answers in order, so a refusal of an earlier card
     // lands first and keeps the Inbox on the item.
     let own = (sessions.first { $0.id == owner }?.cards ?? []).map(\.id)
@@ -1748,11 +1838,13 @@ final class BoardModel: ObservableObject {
         if !failed.isEmpty { self.actionError = "send: \(failed.joined(separator: "; "))" }
       },
       failed: { self.cardErrors[card.id] = "\($0)" },
-      finally: { self.answering.remove(card.id) }, advance: advance)
+      finally: { self.answering.remove(card.id) }, advance: advance, place: place)
   }
 
-  func merge(_ id: String) {
-    performOnce(id, in: \.merging, "merge", ["session": .string(id)], on: merges, advance: inboxAdvance(for: id))
+  /// `place` is for a batch, whose other sessions are not on screen.
+  func merge(_ id: String, place: ActionPlace? = nil) {
+    performOnce(
+      id, in: \.merging, "merge", ["session": .string(id)], on: slowWork, advance: inboxAdvance(for: id), place: place)
   }
 
   /// Takes the session's item out of the Inbox, or with `undo` puts it back.
@@ -1760,15 +1852,12 @@ final class BoardModel: ObservableObject {
   func acknowledge(_ id: String, undo: Bool = false) {
     guard acknowledging.insert(id).inserted else { return }
     var args: [String: JSON] = ["session": .string(id)]
-    if undo {
-      args["undo"] = true
-    } else {
-      stepInboxPast(id)
-    }
+    if undo { args["undo"] = true }
     perform(
       "ack", args,
       then: { if undo { self.storeLastSeen(id, reply: $0) } },
       finally: { self.acknowledging.remove(id) })
+    if !undo { stepInboxPast(id) }
   }
 
   /// Stores sbd's reply to a request by which the user put the session's item
@@ -1792,6 +1881,7 @@ final class BoardModel: ObservableObject {
     let merge = action.isMerge
     if merge, merging.contains(session) { return }
     guard choosing.insert(key).inserted else { return }
+    choosingRefs[key] = ref
     var args: [String: JSON] = [
       "session": .string(session), "option": .string(String(number)), "ref": .string(ref),
       "action": .string(action.rawValue),
@@ -1802,11 +1892,19 @@ final class BoardModel: ObservableObject {
     if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
     perform(
-      "choose", args, on: action.waitsOnGh ? merges : nil, then: { _ in sent?() },
+      "choose", args, on: action.isSlow ? slowWork : nil, then: { _ in sent?() },
       finally: {
         self.choosing.remove(key)
+        self.choosingRefs[key] = nil
         if merge { self.merging.remove(session) }
       }, advance: inboxAdvance(for: session))
+  }
+
+  /// Whether the session's option with the number runs. With `ref`, it counts only when the user clicked it on that
+  /// item. Without `ref`, a later item's option with the same number counts too.
+  func isChoosing(_ session: String, option number: Int, on ref: String? = nil) -> Bool {
+    let key = "\(session)/\(number)"
+    return choosing.contains(key) && (ref == nil || choosingRefs[key] == ref)
   }
 
   /// Review thread root ids as sbd reads them: sorted strings, because event JSON can't hold every Int64 exactly.
@@ -2113,7 +2211,8 @@ final class BoardModel: ObservableObject {
       "clear-wait", ["session": .string(session), "wait": .string(wait)], session: session,
       // sbd lists the wait as overdue until the next refresh. A listed wait keeps the next Clear wait from moving on.
       cleared: { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } },
-      finally: { self.clearingWaits.remove(key) }, advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item)))
+      finally: { self.clearingWaits.remove(key) }, advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item)),
+      place: actionPlace(item))
   }
 
   /// Asks sbd to read a reply wait's thread first at its next Slack poll. A refusal shows in the wait panel, not in
@@ -2127,14 +2226,14 @@ final class BoardModel: ObservableObject {
   /// Sends a request about one of the session's waits. Its refusal goes to the session's wait panel.
   private func performWaitRequest(
     _ op: String, _ args: [String: JSON], session: String, cleared: (() -> Void)? = nil,
-    finally: (() -> Void)? = nil, advance: InboxAdvance? = nil
+    finally: (() -> Void)? = nil, advance: InboxAdvance? = nil, place: ActionPlace? = nil
   ) {
     perform(
       op, args,
       then: { _ in
         self.waitErrors[session] = nil
         cleared?()
-      }, failed: { self.waitErrors[session] = "\($0)" }, finally: finally, advance: advance)
+      }, failed: { self.waitErrors[session] = "\($0)" }, finally: finally, advance: advance, place: place)
   }
 
   /// Whether sbd has not yet answered the Clear wait of this wait.
@@ -2210,7 +2309,7 @@ final class BoardModel: ObservableObject {
       .subtracting([key]).intersection(postingDrafts)
     let advance = inboxAdvance(for: session, finishes: inboxItemFinishes(session, posting: number), drafts: posting)
     performOnce(
-      key, in: \.postingDrafts, "draft-post", args, on: merges,
+      key, in: \.postingDrafts, "draft-post", args, on: slowWork,
       then: { _ in
         self.draftErrors[key] = nil
         let field = self.replyField(session: session, ref: ref, number: number)
@@ -2234,7 +2333,7 @@ final class BoardModel: ObservableObject {
     let key = MessageDrafts.replyKey(session: session, ref: ref, number: number)
     performOnce(
       key, in: \.checkingDrafts, "draft-check", ["session": .string(session), "draft": .number(Double(number))],
-      on: merges, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
+      on: slowWork, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
   }
 
   func draft(for card: Card) -> CardView.Draft {

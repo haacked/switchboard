@@ -8,10 +8,13 @@ public struct FailedChecks: Codable, Equatable, Sendable {
   /// Whether at least one check run was cancelled and nothing else failed: no check run ended another way that
   /// fails the rollup, and no status failed. GitHub's rollup counts a cancelled run as a failure.
   public var onlyCancelled: Bool
+  /// Set when only approval checks, which `github.approvalChecks` names, fail the rollup.
+  public var approval: ApprovalGap?
 
-  public init(failed: [FailedCheck], onlyCancelled: Bool) {
+  public init(failed: [FailedCheck], onlyCancelled: Bool, approval: ApprovalGap? = nil) {
     self.failed = failed
     self.onlyCancelled = onlyCancelled
+    self.approval = approval
   }
 
   /// The failed checks that the base branch requires to pass.
@@ -32,15 +35,39 @@ public struct FailedCheck: Codable, Equatable, Sendable {
   }
 }
 
+/// The approval checks that alone fail a PR's rollup. The PR then waits on a review and not on its author.
+public struct ApprovalGap: Codable, Equatable, Sendable {
+  /// The names of the failed approval checks, sorted, once each.
+  public var checks: [String]
+  /// The rollup state of the other checks: SUCCESS or PENDING. nil when the commit has no other check.
+  public var others: String?
+  /// true when sbd read the open PR's status after this, so the other checks can have changed since. nil otherwise.
+  public var isOld: Bool?
+
+  public init(checks: [String], others: String?, isOld: Bool? = nil) {
+    self.checks = checks
+    self.others = others
+    self.isOld = isOld
+  }
+
+  /// "Team sign-off", or the names joined as an English list.
+  public var names: String { englishList(checks) }
+}
+
 extension GitHub {
   /// The check run conclusions other than CANCELLED that make GitHub's rollup fail.
   static let failingConclusions = ["ACTION_REQUIRED", "FAILURE", "STALE", "STARTUP_FAILURE", "TIMED_OUT"]
+  /// The check run conclusions that pass.
+  static let passingConclusions = ["NEUTRAL", "SKIPPED", "SUCCESS"]
+  /// The commit status states that make GitHub's rollup fail.
+  static let failingStatuses = ["ERROR", "FAILURE"]
 
   /// The checks of a PR's head commit that did not pass. `isRequired` needs the PR, so a request reads one PR:
   /// `$ids` holds only `$id`. The counts cover every check run and status. The suites list names only the failed
   /// runs, up to 100 in each suite. A PostHog/posthog commit has about 60 to 100 suites and about 300 check runs.
+  /// `$approval` adds what `ApprovalGap` needs: the failed statuses' names, and every run with its suite's workflow.
   public static let failedChecksQuery = """
-    query FailedChecks($ids: [ID!]!, $id: ID!) {
+    query FailedChecks($ids: [ID!]!, $id: ID!, $approval: Boolean!) {
       rateLimit { cost }
       nodes(ids: $ids) {
         ... on PullRequest {
@@ -49,6 +76,7 @@ extension GitHub {
             nodes {
               commit {
                 oid
+                status @include(if: $approval) { contexts { context state } }
                 statusCheckRollup {
                   state
                   contexts(first: 1) {
@@ -57,7 +85,15 @@ extension GitHub {
                   }
                 }
                 checkSuites(first: 100) {
+                  pageInfo @include(if: $approval) { hasNextPage }
                   nodes {
+                    databaseId @include(if: $approval)
+                    app @include(if: $approval) { databaseId }
+                    workflowRun @include(if: $approval) { workflow { databaseId } }
+                    all: checkRuns(first: 100) @include(if: $approval) {
+                      pageInfo { hasNextPage }
+                      nodes { name conclusion }
+                    }
                     checkRuns(first: 100, filterBy: {conclusions: [\(failingConclusions.joined(separator: ", "))]}) {
                       nodes { name conclusion isRequired(pullRequestId: $id) }
                     }
@@ -72,8 +108,10 @@ extension GitHub {
     """
 
   /// One node of a failed checks response: the head commit and rollup state that the read saw, and the checks. nil
-  /// when the node isn't a PR or lacks the counts.
-  public static func parseFailedChecks(_ node: JSON) -> (head: String, checks: String?, read: FailedChecks)? {
+  /// when the node isn't a PR or lacks the counts. `approvalChecks` names the repo's approval checks.
+  public static func parseFailedChecks(
+    _ node: JSON, approvalChecks: [String] = []
+  ) -> (head: String, checks: String?, read: FailedChecks)? {
     guard node["id"]?.string != nil, let commit = nodes(node["commits"]).first?["commit"],
       let head = commit["oid"]?.string, let contexts = commit["statusCheckRollup"]?["contexts"],
       let runs = contexts["checkRunCountsByState"]?.array, let statuses = contexts["statusContextCountsByState"]?.array
@@ -81,15 +119,127 @@ extension GitHub {
     func count(_ counts: [JSON], _ states: [String]) -> Int {
       counts.filter { states.contains($0["state"]?.string ?? "") }.reduce(0) { $0 + ($1["count"]?.int ?? 0) }
     }
-    let failed = nodes(commit["checkSuites"]).flatMap { nodes($0["checkRuns"]) }.compactMap { run -> FailedCheck? in
+    let listed = nodes(commit["checkSuites"]).flatMap { nodes($0["checkRuns"]) }
+    let failed = listed.compactMap { run -> FailedCheck? in
       guard let name = run["name"]?.string, let conclusion = run["conclusion"]?.string else { return nil }
       return FailedCheck(name: name, conclusion: conclusion, required: run["isRequired"]?.bool == true)
     }
     let onlyCancelled =
       count(runs, ["CANCELLED"]) > 0 && count(runs, failingConclusions) == 0
-      && count(statuses, ["ERROR", "FAILURE"]) == 0
-    return (
-      head, commit["statusCheckRollup"]?["state"]?.string, FailedChecks(failed: failed, onlyCancelled: onlyCancelled)
-    )
+      && count(statuses, failingStatuses) == 0
+    let checks = commit["statusCheckRollup"]?["state"]?.string
+    let approval = ApprovalGap(
+      commit, rollup: checks, listed: listed.count, failed: failed, approvalChecks: approvalChecks)
+    return (head, checks, FailedChecks(failed: failed, onlyCancelled: onlyCancelled, approval: approval))
+  }
+}
+
+extension ApprovalGap {
+  /// The conclusions of an approval check that say an approval is missing. With another one, such as TIMED_OUT, the
+  /// check broke.
+  private static let missingConclusions = ["ACTION_REQUIRED", "FAILURE"]
+  private static let runningStates = ["EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "WAITING"]
+
+  /// The gap of `commit`, a head commit of a failed checks response, or nil unless the response proves that only
+  /// checks in `approvalChecks` fail its rollup. The response lists `listed` failed check runs, and `failed` holds those
+  /// that sbd could read. The response's counts cover every check run and status, so a count above what the response
+  /// lists gives nil, as does a state that sbd does not know. The gap leaves out an approval check that passed again,
+  /// and it is nil when no other approval check failed.
+  init?(_ commit: JSON, rollup: String?, listed: Int, failed: [FailedCheck], approvalChecks: [String]) {
+    guard ChecksRollup(rollup) == .failed, let contexts = commit["statusCheckRollup"]?["contexts"],
+      let runs = Self.counts(contexts["checkRunCountsByState"]),
+      let statuses = Self.counts(contexts["statusContextCountsByState"])
+    else { return nil }
+    let failedStatuses = (commit["status"]?["contexts"]?.array ?? []).filter {
+      GitHub.failingStatuses.contains($0["state"]?.string ?? "")
+    }
+    func total(_ counts: [String: Int], _ states: [String]) -> Int { states.reduce(0) { $0 + counts[$1, default: 0] } }
+    let statusNames = failedStatuses.compactMap { $0["context"]?.string }
+    let names = failed.map(\.name) + statusNames
+    guard !names.isEmpty, names.allSatisfy(approvalChecks.contains),
+      failed.allSatisfy({ Self.missingConclusions.contains($0.conclusion) }),
+      failedStatuses.allSatisfy({ $0["state"]?.string == "FAILURE" && $0["context"]?.string != nil }),
+      failed.count == listed, listed == total(runs, GitHub.failingConclusions),
+      failedStatuses.count == total(statuses, GitHub.failingStatuses),
+      let listing = Self.runs(commit), Self.replacedCancelledRuns(listing) == total(runs, ["CANCELLED"])
+    else { return nil }
+    let missing = Self.unreplacedFailures(listing) + statusNames
+    guard !missing.isEmpty else { return nil }
+    let settled = GitHub.failingConclusions + GitHub.failingStatuses + ["CANCELLED"]
+    let others = Set(runs.keys).union(statuses.keys).subtracting(settled)
+    guard others.allSatisfy({ (GitHub.passingConclusions + Self.runningStates).contains($0) }) else { return nil }
+    self.init(
+      checks: Set(missing).sorted(),
+      others: others.isEmpty ? nil : others.contains(where: Self.runningStates.contains) ? "PENDING" : "SUCCESS")
+  }
+
+  /// The states with a count above 0, or nil when `json` is not a list of counts.
+  private static func counts(_ json: JSON?) -> [String: Int]? {
+    guard let list = json?.array else { return nil }
+    var out: [String: Int] = [:]
+    for item in list {
+      guard let state = item["state"]?.string, let count = item["count"]?.int else { return nil }
+      if count > 0 { out[state, default: 0] += count }
+    }
+    return out
+  }
+
+  /// A check run of the commit. A field is nil when the response lacks it.
+  private struct Run {
+    /// The suite's id. A later suite has a higher id.
+    var suite: Int?
+    var workflow: Int?
+    var app: Int?
+    var name: String?
+    /// nil also while the run hasn't ended.
+    var conclusion: String?
+
+    /// Whether this run is of the same check as `other`, in a later suite of the same workflow. A suite without a
+    /// workflow, as an app other than GitHub Actions makes, compares by its app.
+    func isLater(than other: Run) -> Bool {
+      guard let suite, let otherSuite = other.suite, let name, workflow != nil || app != nil else { return false }
+      return suite > otherSuite && name == other.name && workflow == other.workflow && app == other.app
+    }
+  }
+
+  /// Every check run of the commit, or nil when the response leaves out a suite or a run. A missing one could be the
+  /// later run that passed.
+  private static func runs(_ commit: JSON) -> [Run]? {
+    func isCut(_ connection: JSON?) -> Bool { connection?["pageInfo"]?["hasNextPage"]?.bool == true }
+    guard !isCut(commit["checkSuites"]) else { return nil }
+    var out: [Run] = []
+    for suite in GitHub.nodes(commit["checkSuites"]) {
+      guard !isCut(suite["all"]) else { return nil }
+      let workflow = suite["workflowRun"]?["workflow"]?["databaseId"]?.int
+      let app = suite["app"]?["databaseId"]?.int
+      for run in GitHub.nodes(suite["all"]) {
+        out.append(
+          Run(
+            suite: suite["databaseId"]?.int, workflow: workflow, app: app, name: run["name"]?.string,
+            conclusion: run["conclusion"]?.string))
+      }
+    }
+    return out
+  }
+
+  /// How many of `runs` were cancelled, or nil when one was not replaced. A workflow that starts again on the same
+  /// commit can cancel its earlier run, whose cancelled check runs still fail the rollup. A cancelled run was replaced
+  /// when a later suite has a run of the same check that is not cancelled.
+  private static func replacedCancelledRuns(_ runs: [Run]) -> Int? {
+    let cancelled = runs.filter { $0.conclusion == "CANCELLED" }
+    let allReplaced = cancelled.allSatisfy { run in
+      runs.contains { $0.conclusion != "CANCELLED" && $0.isLater(than: run) }
+    }
+    return allReplaced ? cancelled.count : nil
+  }
+
+  /// The names of the failed `runs` whose check did not succeed in a later suite.
+  /// The rollup keeps counting a failed run after a later suite passes the check. A skipped or neutral run doesn't
+  /// replace a failure, because it doesn't show that anyone approved.
+  private static func unreplacedFailures(_ runs: [Run]) -> [String] {
+    runs.filter { run in
+      missingConclusions.contains(run.conclusion ?? "")
+        && !runs.contains { $0.conclusion == "SUCCESS" && $0.isLater(than: run) }
+    }.compactMap(\.name)
   }
 }

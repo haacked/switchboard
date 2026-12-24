@@ -38,6 +38,16 @@ enum DoneRemovalText {
     session?.state == .working ? "claude is working and stops" : nil
   }
 
+  /// The plan row's note for a paused session and the messages that the delete drops, or nil.
+  static func paused(_ session: SessionSummary?) -> String? {
+    guard let session, session.pause != nil else { return nil }
+    return switch session.heldMessages ?? 0 {
+    case 0: "Paused"
+    case 1: "Paused, and 1 message that waits for the resume is lost"
+    case let n: "Paused, and \(n) messages that wait for the resume are lost"
+    }
+  }
+
   static func removing(_ count: Int) -> String { count == 1 ? "Removing 1 session…" : "Removing \(count) sessions…" }
 
   static func notices(_ count: Int) -> String { count == 1 ? "1 delete notice" : "\(count) delete notices" }
@@ -229,11 +239,15 @@ struct DoneRemovalSheet: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(plan.remove, id: \.id) { item in
+            let session = model.summary(item.id)
             VStack(alignment: .leading, spacing: 2) {
               Text(item.name + (item.pr.map { "  #\($0)" } ?? "")).fontWeight(.medium)
               Text("Deletes the \(DoneRemovalText.deletes(item))").font(.caption).foregroundStyle(.secondary)
-              if let working = DoneRemovalText.working(model.summary(item.id)) {
+              if let working = DoneRemovalText.working(session) {
                 Text(working).font(.caption).foregroundStyle(.orange)
+              }
+              if let paused = DoneRemovalText.paused(session) {
+                Text(paused).font(.caption).foregroundStyle(.orange)
               }
               if let worktree = item.worktree {
                 Text(worktree).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)

@@ -4,6 +4,48 @@ import Testing
 
 @testable import SwitchboardApp
 
+/// The shapes that a session with a pause can have in sbd's summary, and the sidebar group of each.
+private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
+  case hidden, pausing, dueReminder, dueAnswer, wokenNeedsYou, wokenReadyToMerge, wokenCanContinue
+  case wokenReadyForReview, wokenWaiting, wokenWorking, wokenMerged, markedDone
+
+  var session: SessionSummary {
+    switch self {
+    case .hidden: return pausedItem("a")
+    case .pausing:
+      var s = pausedItem("a")
+      s.claudePid = 42
+      return s
+    case .dueReminder: return pausedItem("a", state: .needsYou, due: .reminder)
+    case .dueAnswer: return pausedItem("a", state: .needsYou, due: .answer)
+    case .wokenNeedsYou: return pausedItem("a", state: .needsYou, woke: "CI failed")
+    case .wokenReadyToMerge: return pausedItem("a", state: .readyToMerge, woke: "CI failed")
+    case .wokenCanContinue: return pausedItem("a", state: .canContinue, woke: "CI failed")
+    case .wokenReadyForReview: return pausedItem("a", state: .readyForReview, woke: "CI failed")
+    case .wokenWaiting: return pausedItem("a", state: .waiting, woke: "CI failed")
+    case .wokenWorking: return pausedItem("a", state: .working, woke: "CI failed")
+    case .wokenMerged: return pausedItem("a", state: .done, woke: "the PR merged")
+    case .markedDone:
+      var s = pausedItem("a", state: .done)
+      s.markedDone = true
+      return s
+    }
+  }
+
+  var group: BoardModel.SidebarGroup.Key {
+    switch self {
+    case .hidden, .pausing: .paused
+    case .dueReminder, .dueAnswer, .wokenNeedsYou: .state(.needsYou)
+    case .wokenReadyToMerge: .state(.readyToMerge)
+    case .wokenCanContinue: .state(.canContinue)
+    case .wokenReadyForReview: .state(.readyForReview)
+    case .wokenWaiting: .state(.waiting)
+    case .wokenWorking: .state(.working)
+    case .wokenMerged, .markedDone: .state(.done)
+    }
+  }
+}
+
 @MainActor
 @Suite struct BoardModelSidebar {
   func summary(_ id: String, parent: String? = nil, manager: Bool = false, state: AttentionState = .working)
@@ -104,6 +146,48 @@ import Testing
       summary("w", state: .waiting), summary("r", state: .readyForReview), summary("c", state: .canContinue),
     ])
     #expect(shown(model) == ["canContinue: c", "readyForReview: r", "waiting: w"])
+  }
+
+  // MARK: The Paused group
+
+  @Test func thePausedGroupComesAfterWorkingAndBeforeDone() {
+    let others = AttentionState.allCases.map { summary($0.rawValue, state: $0) }
+
+    let keys = model([pausedItem("p")] + others).sidebarGroups.map(\.key)
+
+    #expect(
+      keys == [
+        .state(.needsYou), .state(.readyToMerge), .state(.canContinue), .state(.readyForReview), .state(.waiting),
+        .state(.working), .paused, .state(.done), .state(.stale), .state(.notStarted),
+      ])
+  }
+
+  @Test func thePausedGroupsHeaderReadsPaused() {
+    #expect(model([pausedItem("p")]).sidebarGroups.map(\.key.title) == ["Paused"])
+  }
+
+  @Test(arguments: PauseShape.allCases)
+  private func aSessionWithAPauseIsOnlyInTheGroupOfItsShape(_ shape: PauseShape) {
+    let groups = model([shape.session]).sidebarGroups
+
+    #expect(groups.map(\.key) == [shape.group])
+    #expect(groups.flatMap { $0.rows.map(\.id) } == ["a"])
+  }
+
+  @Test func collapsingThePausedGroupHidesItsRowsFromNavigation() {
+    let model = model([pausedItem("p"), summary("w", state: .waiting)])
+
+    model.collapsed = [.paused]
+
+    #expect(model.sidebarOrder == ["w"])
+  }
+
+  @Test func collapsingWaitingKeepsThePausedRowsInNavigation() {
+    let model = model([pausedItem("p"), summary("w", state: .waiting)])
+
+    model.collapsed = [.state(.waiting)]
+
+    #expect(model.sidebarOrder == ["p"])
   }
 
   // MARK: The Operator (#410)

@@ -271,7 +271,7 @@ extension FakeGitHub {
     #expect(lines.filter { $0.hasSuffix(":") && !$0.hasPrefix(" ") } == ["day:", "week:", "month:"])
     let rows = lines.filter { $0.hasPrefix("  ") && !$0.contains("sessions") }
     #expect(rows.count == 14 + 8 + 6, "\(r.stdout)")
-    #expect(rows.allSatisfy { $0.split(separator: " ").suffix(2) == ["-", "-"] }, "\(r.stdout)")
+    #expect(rows.allSatisfy { $0.split(separator: " ")[2...3] == ["-", "-"] }, "\(r.stdout)")
     #expect(lines.contains("streak: 0 days"))
     #expect(lines.contains { $0.hasPrefix("no PR counts: ") })
   }

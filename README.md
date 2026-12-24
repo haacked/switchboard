@@ -46,11 +46,11 @@ See [Accounts](docs/accounts.md).
 
 ### Waits and notes
 
-A wait says what a session is waiting on: CI, a review, a merge, a deploy, another session, or a time. Switchboard resolves most waits on its own and then resumes the session with what happened. Notes and to-dos stay with the session. The session view lists its waits, schedules, notes, artifacts, and links in a panel beside its terminals.
+A wait says what a session is waiting on: CI, a review, a merge, a deploy, another session, or a time. Switchboard resolves most waits on its own and then resumes the session with what happened. Notes and to-dos stay with the session. The session view lists its waits, schedules, notes, artifacts, and links in a panel beside its terminals. At the top of the panel, a brief says what the session's PR is for, what could break, and how to undo it.
 
-<img src="docs/images/session-panel.png" width="240" alt="A session's side panel, with a wait on CI, a manual wait, an hourly schedule, a to-do, and a note">
+<img src="docs/images/session-panel.png" width="240" alt="A session's side panel, with a brief of its PR, a wait on CI, a manual wait, an hourly schedule, a to-do, and a note">
 
-See [Waits, pauses, schedules, and notes](docs/waits-and-notes.md).
+See [Waits, pauses, schedules, and notes](docs/waits-and-notes.md) and [The PR brief](docs/sessions.md#the-pr-brief).
 
 ### Live cap and fast switching
 
@@ -87,7 +87,7 @@ See [Live cap and auto-continue](docs/live-cap.md).
 
 Once the feature is on, the toolbar's Self-driving view (⌘5) lists the reports, highest priority first. Its flags button keeps only the reports with one of the configured tags. Select a report to read its summary, and Run in PostHog starts PostHog's cloud agent on a report that no one has claimed. Each Run makes a new cloud task, so the button turns into Open Run once the task exists. `sb self-driving` lists the reports, `sb self-driving show <id>` prints one, and `sb self-driving refresh` reads the list again. For another PostHog region, set `url` (the MCP endpoint) and `appURL` in the section. `appURL` is the app that links open and the REST API that setup sends the key to, so it must be a PostHog host you trust.
 
-Start Session, beside Run in PostHog, starts a local session on a report that no one has claimed, in the project that its picker names. A report that names no repository offers Start Session in… instead, which asks for the folder. When someone else holds the report, the pane names them and since when, and Take Over… asks before it takes the claim, because PostHog notifies the person who held it. `sb self-driving start <id> [--path <folder>] [--project <project>]` does the same from a terminal, except that it never takes a report over: when someone else holds the report, it prints who and fails. `sbd` claims the report in PostHog for you, so teammates see it held by "<your first name>'s Switchboard", and starts the session on a worktree of the report's repository. It finds the checkout in `repos`, else under `repoRoots`. `--path` picks the folder instead, and it is required when the report names no repository. `sbd` refuses a folder whose remotes don't include the report's repository on github.com. The session starts in manual mode, because PostHog writes reports from collected signals. `sbd` attaches the session's GitHub PR to the claim and releases the claim when you remove the session. `sb self-driving release <session>` releases the claim and keeps the session. A release that fails is retried, waiting up to 30 minutes between tries, until PostHog releases the claim or says that it is no longer active, and `sb self-driving` says how many claims wait to be released.
+Start Session, beside Run in PostHog, starts a local session on a report that no one has claimed, in the project that its picker names. A report that names no repository offers Start Session in… instead, which asks for the folder. When someone else holds the report, the pane names them and since when, and Take Over… asks before it takes the claim, because PostHog notifies the person who held it. `sb self-driving start <id> [--path <folder>] [--project <project>]` does the same from a terminal, except that it never takes a report over: when someone else holds the report, it prints who and fails. `sbd` claims the report in PostHog for you, so teammates see it held by "<your first name>'s Switchboard", and starts the session on a worktree of the report's repository. It finds the checkout in `repos`, else under `repoRoots`. `--path` picks the folder instead, and it is required when the report names no repository. `sbd` refuses a folder whose remotes don't include the report's repository on github.com. The session starts in manual mode, because PostHog writes reports from collected signals. It launches without `claudeArgs`, and `sbd` refuses a start in a project on a Codex account before it claims the report. `sbd` attaches the session's GitHub PR to the claim and releases the claim when you remove the session. `sb self-driving release <session>` releases the claim and keeps the session. A release that fails is retried, waiting up to 30 minutes between tries, until PostHog releases the claim or says that it is no longer active, and `sb self-driving` says how many claims wait to be released.
 
 ## Quick start
 
@@ -133,6 +133,7 @@ Most of what the app does also works from `sb`, and every command takes `--json`
 - [Follow-ups, issues, and docket reviews](docs/follow-ups-and-issues.md)
 - [sb on a remote host](docs/remote-hosts.md)
 - [Settings](docs/settings.md)
+- [Usage metrics](docs/metrics.md): weekly metrics on the Inbox, navigation, and failed opens
 - [How it works](docs/how-it-works.md)
 - [Develop](docs/develop.md)
 

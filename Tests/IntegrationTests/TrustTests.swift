@@ -482,9 +482,7 @@ private func canonicalJSON(_ value: Any) throws -> String {
 
     try sbd.press(s.id, "Up")
 
-    try sbd.waitFor("the dialog to show the other folder") {
-      ClaudeScreen.dialog(try sbd.screen(s.id)).flatMap(ClaudeScreen.trustFolder) == other
-    }
+    try sbd.waitFor("the dialog to show the other folder") { try sbd.trustDialog(s.id)?.folder == other }
     let result = try sbd.run("allow", s.id)
     #expect(result.status != 0)
     #expect(result.stderr.contains("Answer it in the terminal"))
@@ -495,6 +493,120 @@ private func canonicalJSON(_ value: Any) throws -> String {
     #expect(try sbd.get(s.id).cards.map(\.id) == [card.id])
   }
 
+  private func showRepository(_ sbd: Instance, _ path: String) throws {
+    try path.write(toFile: "\(sbd.home.path)/trust-repository", atomically: true, encoding: .utf8)
+  }
+
+  @Test func allowTrustsTheRepositoryThatTheCardNames() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "/Users/me/dev/repo")
+
+    let s = try newWork(sbd)
+
+    let card = try waitForTrustCard(sbd, s.id)
+    #expect(try sbd.get(s.id).state == .needsYou)
+    #expect(card.cwd == real(sbd.work))
+    #expect(card.trustRepository == .named("/Users/me/dev/repo"))
+    #expect(try sbd.sb("cards").contains("the whole repository at /Users/me/dev/repo"))
+    _ = try answer(sbd, "allow", s.id)
+    try sbd.waitFor(s.id, "the launch prompt's reply") { $0.lastReply == "Done: hello" }
+  }
+
+  @Test func denyExitsWithTheHighlightOnYes() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "/Users/me/dev/repo")
+    let s = try newWork(sbd)
+    try waitForTrustCard(sbd, s.id)
+    try sbd.press(s.id, "Down")
+    try sbd.waitFor("the highlight on Yes") { try sbd.highlighted(s.id) == "Yes, I trust this repository" }
+
+    _ = try answer(sbd, "deny", s.id)
+
+    try sbd.waitFor(s.id, "claude to exit") { $0.claudePid == nil }
+    #expect(try prompts(sbd, s.id).isEmpty)
+  }
+
+  @Test func allowRefusesWhenTheDialogShowsAnotherRepository() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "/Users/me/dev/repo")
+    let s = try newWork(sbd)
+    try waitForTrustCard(sbd, s.id)
+    try showRepository(sbd, "/Users/me/dev/other")
+    try sbd.press(s.id, "Up")
+    try sbd.waitFor("the dialog to show the other repository") {
+      try sbd.trustDialog(s.id)?.repository == .named("/Users/me/dev/other")
+    }
+
+    let result = try sbd.run("allow", s.id)
+
+    #expect(result.status != 0)
+    #expect(result.stderr.contains("Answer it in the terminal"))
+    #expect(try sbd.highlighted(s.id) == "No, exit")
+    #expect(try events(sbd, s.id, "answered").isEmpty)
+  }
+
+  /// The stub draws the repository as a path that sbd can't read.
+  @Test func aTrustDialogThatSbdCannotReadOpensACardThatOnlyTheTerminalAnswers() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "~/dev/repo")
+
+    let s = try newWork(sbd)
+
+    let card = try waitForTrustCard(sbd, s.id)
+    #expect(card.cwd == s.cwd)
+    #expect(card.trustNeedsTerminal)
+    let result = try sbd.run("allow", s.id)
+    #expect(result.status != 0)
+    #expect(result.stderr.contains("Answer it in the terminal"))
+    #expect(try events(sbd, s.id, "answered").isEmpty)
+  }
+
+  /// A path that a narrow pane wrapped can be read once the pane is wider.
+  @Test func aDialogThatSbdCanReadLaterReplacesTheCard() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "~/dev/repo")
+    let s = try newWork(sbd)
+    #expect(try waitForTrustCard(sbd, s.id).trustNeedsTerminal)
+    try showRepository(sbd, "/Users/me/dev/repo")
+
+    try sbd.press(s.id, "Up")
+
+    let after = try sbd.waitFor(s.id, "the card that names the repository") {
+      $0.cards.map(\.trustRepository) == [.named("/Users/me/dev/repo")]
+    }
+    #expect(after.cards.first?.cwd == real(sbd.work))
+    _ = try answer(sbd, "allow", s.id)
+    try sbd.waitFor(s.id, "the launch prompt's reply") { $0.lastReply == "Done: hello" }
+  }
+
+  /// sbd keeps the id of the launch prompt's `sent` event in memory, which a restart forgets. The card that
+  /// replaces the first one keeps the id that the first one holds.
+  @Test func aCardReplacedAfterARestartOfSbdKeepsTheLaunchPromptsSentEvent() throws {
+    let sbd = try instance()
+    try showRepository(sbd, "~/dev/repo")
+    let s = try decode(SessionSummary.self, sbd.sb("new", "--json", sbd.work))
+    try waitForTrustCard(sbd, s.id)
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "the stop") { $0.claudePid == nil && $0.cards.isEmpty }
+    try #require(try sbd.sb("send", s.id, "hello").contains("resumed"))
+    let first = try #require(
+      try sbd.waitFor(s.id, "the resume's trust card") { $0.cards.contains { $0.input["sent"] != nil } }.cards.first)
+    try #require(first.trustNeedsTerminal)
+    let sent = try #require(try events(sbd, s.id, "sent").last?.id)
+    try #require(first.input["sent"]?.int.map(Int64.init) == sent)
+
+    sbd.stopSbd()
+    try sbd.startSbd()
+    try showRepository(sbd, "/Users/me/dev/repo")
+    try sbd.press(s.id, "Up")
+
+    let after = try sbd.waitFor(s.id, "the card that names the repository") {
+      $0.cards.map(\.trustRepository) == [.named("/Users/me/dev/repo")]
+    }
+    #expect(after.cards.first?.input["prompt"] == "hello")
+    #expect(after.cards.first?.input["sent"] == first.input["sent"])
+  }
+
   /// Exit has the same guard: a dialog for another folder takes no keys.
   @Test func denyRefusesWhenTheDialogShowsAnotherFolder() throws {
     let sbd = try instance()
@@ -503,9 +615,7 @@ private func canonicalJSON(_ value: Any) throws -> String {
     let other = "/Users/me/dev/other"
     try other.write(toFile: "\(sbd.home.path)/trust-folder", atomically: true, encoding: .utf8)
     try sbd.press(s.id, "Up")
-    try sbd.waitFor("the dialog to show the other folder") {
-      ClaudeScreen.dialog(try sbd.screen(s.id)).flatMap(ClaudeScreen.trustFolder) == other
-    }
+    try sbd.waitFor("the dialog to show the other folder") { try sbd.trustDialog(s.id)?.folder == other }
 
     let result = try sbd.run("deny", s.id)
 

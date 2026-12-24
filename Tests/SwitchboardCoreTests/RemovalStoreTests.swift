@@ -22,8 +22,8 @@ import Testing
     #expect(try JSONCoding.decode(SessionSummary.self, from: JSON.object(fields).text).removal == nil)
   }
 
-  /// A row that an earlier build of the removal job stored without `released`, `notBefore`, or `resolve` still
-  /// loads, because one row that fails to decode stops sbd from loading every session.
+  /// A row that an earlier build of the removal job stored without `released`, `notBefore`, `resolve`, or `prompts`
+  /// still loads, because one row that fails to decode stops sbd from loading every session.
   @Test func aRemovalStoredWithoutTheLaterFieldsLoads() throws {
     let json: JSON = [
       "id": "s1", "name": "one", "cwd": "/a", "claudeSessionId": "u1", "created": 5, "started": true, "done": true,
@@ -35,6 +35,7 @@ import Testing
     #expect(!removal.released)
     #expect(removal.notBefore == 1000)
     #expect(removal.resolve.isEmpty)
+    #expect(removal.prompts == nil)
   }
 
   /// Every field of a removal survives the store's JSON, so a restart resumes the removal with the
@@ -45,6 +46,7 @@ import Testing
       "removal": [
         "state": "running", "requested": 1000, "notBefore": 6000, "worktree": true, "branch": true,
         "remoteBranch": true, "trash": "/sb/trash/s1", "released": true, "resolve": ["n1", "n2"],
+        "prompts": 3,
       ],
     ]
     let session = try JSONCoding.decode(Session.self, from: json.text)
@@ -56,6 +58,7 @@ import Testing
     expected.state = .running
     expected.trash = "/sb/trash/s1"
     expected.released = true
+    expected.prompts = 3
     #expect(session.removal == expected)
     #expect(again == session)
     let stored = try #require(try JSON(encoding: again)["removal"])
@@ -64,5 +67,6 @@ import Testing
     #expect(stored["trash"] == "/sb/trash/s1")
     #expect(stored["released"] == true)
     #expect(stored["resolve"] == ["n1", "n2"])
+    #expect(stored["prompts"] == 3)
   }
 }

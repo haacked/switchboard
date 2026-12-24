@@ -61,21 +61,36 @@ struct SessionHeader: View {
     .clickAnchor("session-header")
   }
 
-  /// The branch or folder truncates first, then the PR's line. The repo, the issue, and the commit counts never
-  /// truncate.
+  /// The branch, the folder, and the work item truncate first, then the PR's line. The repo, the issue, and the commit
+  /// counts never truncate.
   @ViewBuilder private func link(_ fact: SessionInfo.Fact) -> some View {
     switch fact.kind {
     case .repo:
       Text(fact.text).fontWeight(.medium).lineLimit(1).fixedSize().help(fact.help).textSelection(.enabled)
     case .pr:
       HStack(spacing: 4) {
-        if let url = fact.url { Link(fact.text, destination: url).lineLimit(1).help(fact.help) }
+        if let url = fact.url {
+          Link(fact.text, destination: url).lineLimit(1).prBriefPopover(session, help: fact.help)
+        }
         if let stack = session.stack { StackChip(stack: stack).fixedSize() }
         if let owners = session.pr?.codeOwners { CodeOwnerShield(status: owners).fixedSize() }
       }
       .layoutPriority(1)
     case .issue:
       IssueBadge(session: session).fixedSize()
+    case .item:
+      Group {
+        if let url = fact.url {
+          Link(destination: url) { Text(verbatim: fact.text) }
+        } else {
+          Text(verbatim: fact.text).textSelection(.enabled)
+        }
+      }
+      .lineLimit(1)
+      .truncationMode(.middle)
+      .help(fact.help)
+      .accessibilityLabel("Work item \(fact.text)")
+      .clickAnchor("session-item")
     case .branch, .folder:
       HStack(spacing: 3) {
         if fact.kind == .branch {

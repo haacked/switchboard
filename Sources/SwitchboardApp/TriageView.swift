@@ -48,6 +48,7 @@ struct TriageDetail: View {
                 Label("From background follow-through", systemImage: "gearshape.2")
                   .font(.caption).foregroundStyle(.secondary)
               }
+              PauseBanner(session: session)
               DecisionCard(session: session, item: item, step: step)
             } else {
               working

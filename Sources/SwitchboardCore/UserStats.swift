@@ -22,6 +22,45 @@ public enum StatsPeriod: String, Codable, CaseIterable, Sendable {
   }
 }
 
+/// A work session whose PR merged, and what it took from its creation until then.
+public struct MergedSession: Equatable, Sendable {
+  public var merged: Int64
+  public var cost: SessionCost
+
+  public init(merged: Int64, cost: SessionCost) {
+    self.merged = merged
+    self.cost = cost
+  }
+}
+
+/// What the sessions whose PRs merged in one bucket took from their creation until the merge, also before the bucket.
+public struct MergedSessionStats: Codable, Equatable, Sendable {
+  public var sessions: Int
+  /// The sessions that merged without an intervention.
+  public var unattended: Int
+  public var interventions: Int
+  /// The sessions with recorded tokens. A Codex session and a session on a host have none.
+  public var sessionsWithTokens: Int
+  public var usage: TokenCounts
+
+  /// Nil when no session merged.
+  public init?(_ merged: [MergedSession]) {
+    guard !merged.isEmpty else { return nil }
+    sessions = merged.count
+    unattended = merged.count { $0.cost.interventions.total == 0 }
+    interventions = merged.reduce(0) { $0 + $1.cost.interventions.total }
+    sessionsWithTokens = merged.count { $0.cost.requests > 0 }
+    usage = merged.reduce(TokenCounts()) { $0 + $1.cost.usage }
+  }
+
+  public var interventionsPerSession: Double { Double(interventions) / Double(sessions) }
+
+  /// Nil when no session has recorded tokens.
+  public var tokensPerSession: Double? {
+    sessionsWithTokens == 0 ? nil : Double(usage.total) / Double(sessionsWithTokens)
+  }
+}
+
 /// One bucket's counts. `merged` and `reviewed` are nil when sbd couldn't read GitHub.
 public struct StatsBucket: Codable, Equatable, Sendable {
   /// Milliseconds since the epoch. The bucket holds the times from `start` up to but not including `end`.
@@ -30,13 +69,19 @@ public struct StatsBucket: Codable, Equatable, Sendable {
   public var sessions: Int
   public var merged: Int?
   public var reviewed: Int?
+  /// Nil when no work session's PR merged in the bucket.
+  public var mergedSessions: MergedSessionStats?
 
-  public init(start: Int64, end: Int64, sessions: Int, merged: Int? = nil, reviewed: Int? = nil) {
+  public init(
+    start: Int64, end: Int64, sessions: Int, merged: Int? = nil, reviewed: Int? = nil,
+    mergedSessions: MergedSessionStats? = nil
+  ) {
     self.start = start
     self.end = end
     self.sessions = sessions
     self.merged = merged
     self.reviewed = reviewed
+    self.mergedSessions = mergedSessions
   }
 
   var active: Bool { sessions > 0 || (merged ?? 0) > 0 || (reviewed ?? 0) > 0 }
@@ -139,20 +184,26 @@ public struct UserStats: Codable, Equatable, Sendable {
   public var periods: [String: [StatsBucket]]
   /// Why the buckets have no GitHub counts.
   public var githubError: String?
+  /// Whether sbd is still reading transcripts for the first time since it started, so the tokens can be too low.
+  public var readingTokens: Bool?
 
-  public init(since: Int64?, periods: [String: [StatsBucket]], githubError: String?) {
+  public init(
+    since: Int64?, periods: [String: [StatsBucket]], githubError: String?, readingTokens: Bool? = nil
+  ) {
     self.since = since
     self.periods = periods
     self.githubError = githubError
+    self.readingTokens = readingTokens
   }
 
   public subscript(period: StatsPeriod) -> [StatsBucket] { periods[period.rawValue] ?? [] }
 
   /// Counts `sessionStarts` into each period's `buckets` and adds `github`'s counts, which list each period's buckets
-  /// in the same order. A period that `github` lacks gets nil counts.
+  /// in the same order. A period that `github` lacks gets nil counts. `mergedSessions` count in the bucket of their
+  /// merge.
   public static func build(
     buckets: [StatsPeriod: [DateInterval]], sessionStarts: [Int64], github: [StatsPeriod: [PRCounts]]?,
-    githubError: String?, since: Int64?
+    githubError: String?, since: Int64?, mergedSessions: [MergedSession] = [], readingTokens: Bool? = nil
   ) -> UserStats {
     var periods: [String: [StatsBucket]] = [:]
     for (period, intervals) in buckets {
@@ -163,10 +214,11 @@ public struct UserStats: Codable, Equatable, Sendable {
         let gh = counts.flatMap { $0.indices.contains(i) ? $0[i] : nil }
         return StatsBucket(
           start: start, end: end, sessions: sessionStarts.count(where: { $0 >= start && $0 < end }), merged: gh?.merged,
-          reviewed: gh?.reviewed)
+          reviewed: gh?.reviewed,
+          mergedSessions: MergedSessionStats(mergedSessions.filter { $0.merged >= start && $0.merged < end }))
       }
     }
-    return UserStats(since: since, periods: periods, githubError: githubError)
+    return UserStats(since: since, periods: periods, githubError: githubError, readingTokens: readingTokens)
   }
 
   /// The run of days, ending today or yesterday, with at least one session started, PR merged, or PR reviewed. A
@@ -184,5 +236,20 @@ public struct UserStats: Codable, Equatable, Sendable {
     return days
   }
 
-  private static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+  static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+}
+
+/// How the You panel and `sb stats` write an average.
+public enum StatsFormat {
+  private static let locale = Locale(identifier: "en_US_POSIX")
+
+  /// With one decimal, such as 2.5.
+  public static func average(_ value: Double) -> String {
+    value.formatted(.number.precision(.fractionLength(1)).locale(locale))
+  }
+
+  /// In short form, such as 1.2M.
+  public static func tokens(_ value: Double) -> String {
+    value.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).locale(locale))
+  }
 }

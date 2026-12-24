@@ -196,12 +196,11 @@ private final class Harness {
     let gh = "\(home.path)/gh"
     try fakeGh.write(toFile: gh, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh)
-    let config: JSON = [
-      "claude": "/usr/bin/false", "github": ["gh": .string(gh), "url": .string(api.url), "pollSeconds": 0],
+    let config: [String: JSON] = [
+      "github": ["gh": .string(gh), "url": .string(api.url), "pollSeconds": 0],
       "depot": ["enabled": false], "trunk": ["path": .string("\(home.path)/trunk")],
     ]
-    try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-    service = try Service(home: home, sbPath: "/usr/bin/true")
+    service = try makeService(home: home, config: config)
     if poller {
       service.github = GitHubPoller(
         service: service, settings: service.config.github, depot: service.config.depot, trunk: service.config.trunk)

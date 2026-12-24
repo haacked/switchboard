@@ -79,6 +79,9 @@ let usage = """
                                   weekly limits, and when each resets
     usage headless [--since 7d]   sum the tokens of sbd's own claude -p calls
                                   per day and kind
+    usage sessions [--since 7d]   sum the tokens of each session's claude and its
+                                  subagents, removed sessions included. --json
+                                  splits them by day, model, and subagent
     manager [<conv>] [<text>]     open a Manager conversation, a session that manages
                                   the others: the one named by id or name, else the
                                   most recent, starting one the first time. With
@@ -186,6 +189,10 @@ let usage = """
                                   \(Event.defaultLimit)
     get <session> [--brief]       show one session. --brief shows only its id,
                                   name, state, reason, PR, open waits, and url
+    brief <session>               print the model's brief of the session's PR: its goal, what it
+                                  touches, what could break, how to undo it, and what was
+                                  not checked. From the Switchboard app, it also starts a
+                                  new one when the brief is missing or out of date
     focus <session>               show the session in the Switchboard app, launching
                                   the app if it isn't running
     slash <session>               the commands that the session's claude takes
@@ -218,9 +225,12 @@ let usage = """
                                   for it to exit
     pause <session|project> [--until WHEN] [--reason R] [--message M]
           [--remind-after WHEN]
-                                  stop the session's claude and keep it stopped.
-                                  Nothing starts it or types into it, and every
-                                  message waits until the resume. --message sets
+                                  stop the session's claude once its current
+                                  tool call finishes (on a host or for Codex,
+                                  once its turn ends), and keep it stopped.
+                                  sb stop stops it at once. Nothing starts it
+                                  or types into it, and every message waits
+                                  until the resume. --message sets
                                   the text that the resume sends. --until resumes
                                   it on its own at a time (2h, 2026-11-15 09:00),
                                   when a PR merges (#123, pr:owner/name#123, a PR
@@ -252,6 +262,10 @@ let usage = """
                                   A project resumes each paused session in it
     pause|resume --project P ...  name the project when a session has its name
     done <session>, undone <session>
+                                  mark it done, or not. done also stops the
+                                  detached processes that the session left in
+                                  its worktree on this Mac. claude and its jobs
+                                  keep running
     wait <session> <note>         wait on something by hand
     wait [<session>] --kind K [--target T] [--who W] [--env E] [--service S]
          [--state S] [--until WHEN] [--since WHEN] [--note N]
@@ -386,8 +400,10 @@ let usage = """
                                   account, host, and waits stay. Refuses the
                                   session that runs it
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
-                                  remove the session, and its worktree with --worktree, which refuses
-                                  uncommitted files, unpushed commits, and a folder sbd didn't make.
+                                  remove the session and stop the processes that it started. --worktree
+                                  also removes its worktree and stops every detached process left in it,
+                                  whoever started it. It refuses uncommitted files, unpushed
+                                  commits, and a folder sbd didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
                                   --delete-remote-branch also deletes the branch on its remote, and keeps
@@ -398,6 +414,7 @@ let usage = """
     rm --done [--worktree [--delete-remote-branch]] [--yes] [--no-wait]
                                   remove every Done session the same way, after listing
                                   them and the ones whose checks fail, which it skips.
+                                  It leaves out a paused session that isn't marked done.
                                   --worktree also deletes each branch whose PR merged.
                                   sbd's removal job waits 5 s by default, while the app's
                                   Undo can bring them back, then deletes them one at a time,
@@ -409,7 +426,8 @@ let usage = """
                                   and clear the delete. Refuses a session whose delete didn't fail,
                                   whose folder can't move back, or whose worktree git dropped
     cleanup <session>             remove the worktree and the local branch of a session whose PR merged,
-                                  and keep the session in Done. Refuses uncommitted files, commits
+                                  and keep the session in Done. It also stops every detached process left
+                                  in the worktree, whoever started it. Refuses uncommitted files, commits
                                   after the merge, a running turn, and a folder sbd didn't make.
     reclaim <session> [--dry-run] free disk space: delete the ignored files of a stopped session's worktree
                                   that a tool makes again, such as node_modules, and keep the checkout,
@@ -434,16 +452,12 @@ let usage = """
                                   or @copilot with gh. --dismiss acknowledges the card, as ack
                                   does. sbd takes it only from the Switchboard app
     ack <session> [--undo]        acknowledge the session's Inbox item: it moves to Waiting until its
-                                  reason or its PR's head commit changes or a new turn starts. Nothing
-                                  else about the session changes. --undo puts it back in the Inbox.
+                                  reason or its PR's head commit changes or a new turn starts. A
+                                  question behind a PR problem or another rule takes the item's
+                                  place, and a second ack covers it. Nothing else about the session
+                                  changes. --undo puts it back in the Inbox.
                                   On a background follow-through question it closes the question
                                   instead, and --undo refuses. Refuses the session that runs it
-    snooze <session> [--until WHEN | --for DURATION]
-                                  take the session's Inbox item out of the Inbox until WHEN (as
-                                  wait --until reads it) or for DURATION, 1 hour by default. A new
-                                  prompt, a failed CI run, or the PR's merge ends it early. The
-                                  session keeps working. Refuses the session that runs it
-    unsnooze <session>            end the session's snooze and put its item back in the Inbox
     highlight <session> [--clear] ring the session in the app and put its Inbox item first. --clear
                                   removes it. Done clears it. sb ls marks it with *. Refuses the
                                   session that runs it
@@ -487,10 +501,12 @@ let usage = """
                                   such as send its message or merge. A reply option
                                   sends T. On a pick-any card, options separated by
                                   commas (1,3) go as one reply. Request review requests
-                                  the reviewers in T. Address review comments fixes the
-                                  threads whose ids --threads lists, or else the legit
-                                  ones. sbd takes card, report, merge, and review
-                                  options only from the Switchboard app
+                                  the reviewers in T. A pause option without a link
+                                  takes T as the Slack message link. Address review
+                                  comments fixes the threads whose ids --threads lists,
+                                  or else the legit ones. sbd takes card, report,
+                                  merge, and review options only from the Switchboard
+                                  app
     decide <session>              the decisions of the session's item, each with its
                                   options and its answer so far. sbd takes an answer,
                                   --submit, --discard, --resend, and --ask only from
@@ -512,6 +528,12 @@ let usage = """
                                   answers in a turn that keeps its Inbox item. --no-wait
                                   prints the question's id
     reply <session>               the session's last reply, as Markdown
+    explain <session> [question]  answer a question about the session's last
+                                  reply, or explain it in plain words. The
+                                  answer comes from a separate claude that can
+                                  only read the transcript and the worktree, so
+                                  nothing enters the session. Ctrl-C ends it.
+                                  --json goes before the question
     context <session> [--steps N] Claude's last steps up to the session's Inbox item, with
                                   N steps before it (5 by default)
     summary set [<session>]       record the session's Inbox card for this turn, as JSON
@@ -536,7 +558,8 @@ let usage = """
                                   the rules that the prompt suggests, as cards
                                   describes them. Some save to a settings
                                   file. On a folder trust prompt, it trusts the
-                                  folder
+                                  folder, and the whole repository when cards
+                                  names one
     deny [--card N] <session> [message]
                                   deny it. With a message, Claude reads it and
                                   goes on. Without one, the turn stops. On a
@@ -553,6 +576,22 @@ let usage = """
     project show [<project>]      show one project with its links, every note in
                                   full, its artifacts, and its plans. The project
                                   defaults to the one of $SB_SESSION_ID
+    project history [<project> | --no-project] [--search TEXT] [--since WHEN]
+        [--limit N]               list the closing records of the project's removed
+                                  sessions, newest first, one line each. sbd saves
+                                  a record when it removes a session. The project
+                                  can be a removed one, and defaults to the one of
+                                  $SB_SESSION_ID. --search needs every word, in any
+                                  case. --since takes a date or time, or a duration
+                                  such as 7d. --limit defaults to \(ProjectHistory.defaultLimit)
+    project history --show <session>
+                                  print the full record of a removed session, by
+                                  its exact id
+    project history --forget <session>
+                                  delete that record's text for good
+    project history --backfill    add records for sessions removed before sbd kept
+                                  records, from the summaries in ~/.sb/audit. A
+                                  session without a summary there gets none
     project add <name> [<session>...] [--note N] [--description D]
     project rm <project>          remove the project; its sessions move to No Project
     project move <session>... --to <project> | --no-project
@@ -653,6 +692,33 @@ let usage = """
                                   the cached issues first, else GitHub. #N needs
                                   --repo
 
+  Work items, from Issues and the sources that config.json's extensions sets up:
+    items                         list the sources and their views
+    items <source> [--view V] [--refresh]
+                                  list a view's items. --refresh reads them again
+    items show <source> <item>    show one item: its fields, holder, and body
+    items start <source> <item> [--preset P] [--project <project>] [--path FOLDER]
+                                  start a session on the item in a worktree, in
+                                  manual mode. An item of issues starts as with
+                                  issues start. sbd takes start, do, and release
+                                  only from the Switchboard app
+    items do <source> <item> <action>
+                                  run one of the source's actions on the item
+    items release <session>       release the session's claim on its item
+
+  Extensions, each a JSON manifest that maps an MCP server to a source of work
+  items. sbd refuses every command but the list from inside a session:
+    ext                           list the installed extensions and their
+                                  settings
+    ext add <file> [--yes]        install a manifest, or replace the one with
+                                  its id. It prints what the extension can do
+                                  and asks for your approval
+    ext approve <id> [--yes]      ask for the approval again
+    ext rm <id>                   remove it and its API key
+    ext on|off <id>               show or hide its source
+    ext set <id> <key>=<value>    set one setting. <key>= clears it
+    ext set <id> <key>            set the API key, which it reads from stdin
+
   Self-driving, PostHog's self-driving inbox reports for your reviewers:
     self-driving                  list the cached reports by priority, then age
     self-driving show <id>        read one report from PostHog: its state and
@@ -751,10 +817,14 @@ let usage = """
                                   each message you send, in a local log that sbd
                                   keeps \(ActivityLog.retentionMs / Attention.dayMs) days. Off by default
     activity report [--since 3d]  summarize the activity log
-    activity clear                delete the activity log
+    activity metrics [--weeks 8]  show weekly metrics, such as the share of Inbox
+                                  items you resolved without opening the session
+    activity clear                delete the activity log, its daily counts, and
+                                  the Inbox items
     profile                       print what you told Switchboard about yourself,
                                   which every session's prompt ends with
-    stats [--refresh]             sessions started, PRs merged, and PRs reviewed
+    stats [--refresh]             sessions started, PRs merged, PRs reviewed, and the
+                                  interventions and tokens of merged sessions,
                                   by day, week, and month
     live [--set N | --unlimited | --next <session>]
                                   list the sessions whose claude runs and the
@@ -806,7 +876,8 @@ let usage = """
   operator.mergeRepos in config.json. review, bot-review, and queue take --since WHEN, a past time
   after which a review or a change in Trunk's queue counts, instead of the
   time the wait was set. A wait still open past its recheck time
-  (recheckSeconds in config.json) moves the session to Needs you.
+  (recheckSeconds in config.json) moves the session to Needs you, once no
+  background job or subagent of the session runs.
   """
 
 struct Args {
@@ -826,15 +897,16 @@ struct Args {
   init(_ argv: ArraySlice<String>, literalAfter: Int = .max) {
     let valued = Set([
       "--branch", "--base", "--name", "--prompt", "--model", "--account", "--until", "--timeout", "--session",
-      "--since", "--host", "--every",
+      "--since", "--weeks", "--host", "--every",
       "--id", "--resolve", "--rm", "--card",
       "--title", "--repo", "--on", "--after", "--link", "--parent", "--path", "--file",
       "--to", "--note", "--accept", "--decline", "--undecline", "--existing", "--send", "--pending",
       "--plan", "--text", "--threads", "--wait",
       "--set", "--description", "--artifact", "--kind", "--version", "--limit", "--org", "--next",
-      "--preset", "--label", "--person", "--backlog", "--steps", "--for",
+      "--preset", "--label", "--person", "--backlog", "--steps",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
-      "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again",
+      "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
+      "--search", "--show", "--forget",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -855,6 +927,13 @@ struct Args {
   }
 
   var json: Bool { switches.contains("--json") }
+
+  /// The value of --limit. It ends `sb` with an error when the value is no positive number.
+  var limit: Int? {
+    guard let value = values["--limit"] else { return nil }
+    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
+    return limit
+  }
 
   func session(_ command: String) -> String {
     guard let s = positional.first else { die("\(command) needs a session") }
@@ -973,7 +1052,6 @@ func printSession(_ s: SessionSummary) {
   print("\(s.id)  \(s.name)".printable)
   print("  state:   \(s.state.title): \(s.reasonLine) (\(ago(s.since)))".printable)
   if s.isHighlighted { print("  highlighted: yes") }
-  if let until = s.snoozedUntil { print("  snoozed: until \(Wait.formatTime(until))") }
   if s.waitsToStart {
     printFollowup(s)
     return printWaitsAndNotes(s)
@@ -997,7 +1075,10 @@ func printSession(_ s: SessionSummary) {
   if let mode = s.permissionMode { print("  mode:    \(PermissionMode.title(mode))".printable) }
   if let b = s.branch { print("  branch:  \(b)") }
   if let note = s.branchSwitchNote { print("  warning: \(note)".printable) }
+  // printPRBrief prints the PR's goal.
+  if let goal = s.goal, s.prBrief?.value.goal == nil { print("  goal:    \(goal)".printable) }
   if let pr = s.pr { print("  pr:      \(pr.line)\(pr.sourceSuffix)  \(pr.url)") }
+  if let brief = s.prBrief { printPRBrief(brief.value) }
   if let earlier = s.earlierPRs { print("  earlier PRs: " + earlier.map { "#\($0)" }.joined(separator: ", ")) }
   for issue in s.issues ?? [] {
     print(
@@ -1034,6 +1115,7 @@ func printSession(_ s: SessionSummary) {
   }
   if let r = s.lastReply { print("  last reply: \(oneLine(r, max: 200))".printable) }
   printPause(s)
+  printAtTurnEnd(s)
   printQueue(s)
   printWaitsAndNotes(s)
   printSchedules(s)
@@ -1149,10 +1231,7 @@ func events(_ a: Args) -> Never {
   var cursor = EventCursor(
     since: a.values["--since"].flatMap(Int64.init), session: a.values["--session"], kinds: a.allValues["--kind"],
     full: a.switches.contains("--full"), all: a.switches.contains("--all"))
-  let limit = a.values["--limit"].map { value -> Int in
-    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
-    return limit
-  }
+  let limit = a.limit
   if cursor.all, limit != nil { die("pass --all or --limit, not both") }
   while true {
     let list: [Event]
@@ -1170,6 +1249,10 @@ func events(_ a: Args) -> Never {
     }
     if !a.switches.contains("--follow") { exit(0) }
     fflush(stdout)
+    #if os(Linux)
+      // sb ignores SIGPIPE on Linux, so a write to a closed stdout fails there instead of ending sb.
+      if ferror(stdout) != 0 { exit(1) }
+    #endif
     usleep(500_000)
   }
 }
@@ -1184,6 +1267,11 @@ func service(_ a: Args) {
   let uid = getuid()
   // SB_LAUNCHCTL lets a test keep `service` away from the real launchd.
   let launchctl = ProcessInfo.processInfo.environment["SB_LAUNCHCTL"] ?? "/bin/launchctl"
+  #if os(Linux)
+    if ["install", "uninstall"].contains(a.positional.first), !FileManager.default.isExecutableFile(atPath: launchctl) {
+      die("sb service needs launchd, which Linux doesn't have. Run sbd instead")
+    }
+  #endif
   func launch(_ args: [String]) { _ = try? runCommand(launchctl, args) }
   switch a.positional.first {
   case "install":
@@ -1279,13 +1367,19 @@ if let host = cliHost, ["attach", "hook", "mcp-server", "service"].contains(comm
 if ["new", "spawn"].contains(command), argv.contains("--plan") {
   die("use --plan-mode to start in plan mode. --plan names a plan document")
 }
+// Scripts and running sessions can still call the removed commands with flags that `Args` doesn't know.
+if ["snooze", "unsnooze"].contains(command) {
+  die("sb \(command) is gone. Use sb pause <session> --until WHEN, and sb resume <session>")
+}
 // The text of these commands is everything after the session. All but
-// `send` and `rename` read flags instead when the word after the session is
-// one. `send` reads its leading --image pairs itself, in Send.swift.
+// `send`, `rename`, and `explain` read flags instead when the word after the
+// session is one. `send` reads its leading --image pairs itself, in Send.swift,
+// and `explain` its leading --json, in Ask.swift.
 let flagsAfterSession = ["wait", "note", "deny", "answer", "schedule"]
 // `group` and `groups` are the old words. A running session's system prompt still tells Claude to run sb group show.
 let projectCommands = ["project", "projects", "group", "groups"]
-var a = Args(argv, literalAfter: (["send", "rename", "choose"] + flagsAfterSession).contains(command) ? 1 : .max)
+var a = Args(
+  argv, literalAfter: (["send", "rename", "choose", "explain"] + flagsAfterSession).contains(command) ? 1 : .max)
 // The text of `sb project note` and `sb project describe` is everything after the
 // project. `describe` reads flags instead when the word after the project is
 // `--clear` or `--json`.
@@ -1388,6 +1482,8 @@ case "get", "show":
   } else {
     sessionCommand("get", a)
   }
+case "brief":
+  briefCommand(a)
 case "focus":
   focus(a)
 case "open":
@@ -1460,6 +1556,8 @@ case "rm":
   let result = call("rm", args, timeout: max(180, t.coderSeconds + t.slackSeconds))
   if a.json {
     printJSON(result)
+  } else if result["removes_at_turn_end"] != nil {
+    print((result["note"]?.string ?? "").printable)
   } else {
     print("removed \(result["removed"]?.string ?? "")")
     if let box = result["box"]?.string { print(box) }
@@ -1470,10 +1568,6 @@ case "review":
   review(a)
 case "ack":
   acknowledge(a)
-case "snooze":
-  snoozeCommand(a)
-case "unsnooze":
-  sessionCommand("unsnooze", a, extra: callerArg)
 case "highlight":
   highlightCommand(a)
 case "cleanup":
@@ -1533,6 +1627,8 @@ case "decide":
   decide(a)
 case "reply":
   replyCommand(a)
+case "explain":
+  explainCommand(a)
 case "context":
   contextCommand(a)
 case "slash":
@@ -1581,6 +1677,10 @@ case "issues":
   issues(a)
 case "self-driving":
   selfDriving(a)
+case "items":
+  items(a)
+case "ext":
+  ext(a)
 case "argocd":
   argoCD(a)
 case "ref":

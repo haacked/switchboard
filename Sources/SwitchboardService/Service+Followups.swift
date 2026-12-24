@@ -72,8 +72,7 @@ extension Service {
   }
 
   private func save(_ session: Session) throws {
-    entries[session.id] = Entry(session: session)
-    try store.save(session)
+    try addEntry(session)
     record(session.id, "followup", try JSON(encoding: session.followup))
   }
 
@@ -159,15 +158,15 @@ extension Service {
     }
     let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac) {
       cwd in
-      self.queue.sync { self.reclaimedFolderRefusal(folder: cwd, site: nil) }?.description
+      self.queue.sync { self.startRefusal(folder: cwd) }?.description
         ?? codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }
     }
     rememberRepo(folder.cwd, used: nowMs())
     awaitMCPServers()
     return try queue.sync {
-      // A reclaim can start in the folder while the servers start. The launch would refuse only after this saves the
-      // follow-up as started.
-      if let refusal = reclaimedFolderRefusal(folder: folder.cwd, site: nil) { throw refusal }
+      // A reclaim or a recreate can start in the folder while the servers start. The launch would refuse only after
+      // this saves the follow-up as started.
+      if let refusal = startRefusal(folder: folder.cwd) { throw refusal }
       try update(session.id) { s in
         s.cwd = folder.cwd
         s.branch = folder.branch
@@ -182,6 +181,7 @@ extension Service {
       try launch(
         session.id, prompt: session.followup?.prompt, by: session.followup?.by ?? .you, from: session.followup?.from,
         trigger: .followup)
+      queueSessionName(session.id, prompt: session.followup?.prompt, worktree: true, named: true)
       return summary(session.id)
     }
   }

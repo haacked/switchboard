@@ -1,6 +1,10 @@
 import Foundation
 import SwitchboardCore
 
+#if os(Linux)
+  import CLinux
+#endif
+
 /// The removal job's fast release of a worktree. The job renames the
 /// worktree's folder to `<sb home>/trash/<session id>`, runs the lossless
 /// check on it there, and drops git's record of the worktree through the old
@@ -100,22 +104,29 @@ extension Service {
   /// Records `trash` in the session's removal, then renames `cwd` to it, so a
   /// restart after the rename finds the folder. Returns false, with the
   /// folder at `cwd`, when the rename finds the trash on another volume. Any
-  /// other failure throws, with the folder at `cwd`. A failed rename clears
-  /// `trash`, so that Keep and the purge don't take what is at that path for
-  /// the worktree's folder.
+  /// other failure throws, with the folder at `cwd`, and so does a removal that `requireStillRemovable` refuses. A
+  /// failed rename clears `trash`, so that Keep and the purge don't take what is at that path for the worktree's
+  /// folder.
   private func moveToTrash(_ session: Session, _ trash: String) throws -> Bool {
     guard linkStatus(trash) == nil else {
       throw APIError("sbd couldn't move \(session.cwd) to the trash, because \(trash) exists.")
     }
     try queue.sync { try update(session.id) { $0.removal?.trash = trash } }
     waitAtGate("hold-removal-rename")
-    let failure = rename(session.cwd, to: trash)
-    guard failure != 0 else { return true }
-    queue.sync {
-      _ = logFailure("can't clear the trash path of \(session.id)'s removal") {
-        try update(session.id) { $0.removal?.trash = nil }
+    // The check and the rename run in one block of the state queue, so nothing cancels the removal between them.
+    let moved = Result {
+      try queue.sync {
+        try requireStillRemovable(session)
+        return rename(session.cwd, to: trash)
       }
     }
+    if case .success(0) = moved { return true }
+    queue.sync {
+      _ = logFailure("can't clear the trash path of \(session.id)'s removal") {
+        try update(session.id, keepUnsaved: true) { $0.removal?.trash = nil }
+      }
+    }
+    let failure = try moved.get()
     if failure == EXDEV { return false }
     throw APIError("sbd couldn't move \(session.cwd) to the trash at \(trash): \(UnixSocket.errnoText(failure)).")
   }
@@ -171,7 +182,7 @@ extension Service {
       )
     }
     try releaseWorktree(session, repo: repo, folderGone: true, at: mac)
-    try queue.sync { try update(session.id) { $0.removal?.released = true } }
+    try queue.sync { try update(session.id, keepUnsaved: true) { $0.removal?.released = true } }
     waitAtGate("hold-removal-released")
   }
 
@@ -259,5 +270,9 @@ private func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFD
 
 /// Renames `from` to `to`, and refuses when `to` exists. Returns 0, or the errno of the failure.
 func rename(_ from: String, to: String) -> Int32 {
-  renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+  #if os(Linux)
+    return linux_rename_exclusive(from, to) == 0 ? 0 : errno
+  #else
+    return renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+  #endif
 }

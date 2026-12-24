@@ -128,22 +128,22 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(AppShortcut.entry(menuTitle: title) == nil)
   }
 
-  /// The View menu's ForEach binds each MainView through `MainView.shortcut`, under the title "Show <title>".
+  /// The View menu's ForEach binds each tab through `TabDescriptor.shortcut`, under the title "Show <title>".
   @Test func theViewMenuForEachBindsTheShowEntries() {
     #expect(
-      MainView.allCases.map(\.shortcut) == [.showInbox, .showBoard, .showIssues, .showLoops, .showSelfDriving])
+      TabDescriptor.builtIn.map(\.shortcut) == [.showView(1), .showView(2), .showView(3), .showView(4), .showView(5)])
   }
 
   /// ⌘5 shows Self-driving. A second menu item on ⌘5 would take the key from it.
   @Test func onlyShowSelfDrivingBindsCommandFive() {
     let bound = menuEntries.filter { entry in entry.keys.contains { Exact($0) == Exact("5", .command) } }
 
-    #expect(bound == [.showSelfDriving])
+    #expect(bound == [.showView(5)])
   }
 
-  @Test(arguments: MainView.allCases)
-  func eachMainViewsEntryCarriesItsShowTitle(_ view: MainView) {
-    #expect(view.shortcut.menuTitles.contains("Show \(view.title)"))
+  @Test(arguments: TabDescriptor.builtIn)
+  func eachMainViewsEntryCarriesItsShowTitle(_ tab: TabDescriptor) throws {
+    #expect(try #require(tab.shortcut).menuTitles.contains("Show \(tab.title)"))
   }
 
   #if DEBUG
@@ -178,7 +178,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
   /// The tables in the plan's inventory assign each shortcut to one area.
   static let areas: [ShortcutArea: Set<AppShortcut>] = [
     .navigation: [
-      .showInbox, .showBoard, .showIssues, .showLoops, .showSelfDriving, .filterSessions, .back, .forward,
+      .showView(1), .showView(2), .showView(3), .showView(4), .showView(5), .showView(6), .showView(7), .showView(8),
+      .showView(9), .filterSessions, .back, .forward,
       .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
       .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose,
@@ -186,8 +187,8 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     .sessions: [
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
-      .stopClaude, .resumeClaude, .markDone, .acknowledge, .deleteSelection, .startIssueSession, .startFollowup,
-      .reloadImport,
+      .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection, .startIssueSession,
+      .startFollowup, .reloadImport,
     ],
     .inboxDecisions: [
       .primaryAction, .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk,
@@ -409,13 +410,6 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(
       AppShortcut.Press(AppShortcut.newConversation.keys[0]) != AppShortcut.Press(AppShortcut.focusTerminal.keys[0]))
     #expect(AppShortcut.Press(AppShortcut.quickAsk.keys[0]) != AppShortcut.Press(AppShortcut.searchSessions.keys[0]))
-  }
-
-  /// The session view has no message field to show, so no entry takes ⇧⌘E.
-  @Test func noEntryTakesShiftCommandE() {
-    let press = AppShortcut.Press(KeyboardShortcut("e", modifiers: [.command, .shift]))
-
-    #expect(!AppShortcut.allCases.contains { $0.keys.contains { AppShortcut.Press($0) == press } })
   }
 }
 

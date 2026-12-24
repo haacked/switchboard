@@ -25,6 +25,8 @@ extension Service {
       if let session = entries[id]?.session, !supports(.images, session) {
         throw APIError(agentRefusal(session, "and sbd can't paste an image into it yet. Send the text alone"))
       }
+      // Reading the images takes time, in which the session's removal of itself could finish.
+      dropSelfRemoval(id, because: "a message with an image arrived")
       return id
     }
     guard let images = request.args["images"]?.array, !images.isEmpty else {

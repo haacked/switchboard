@@ -6,7 +6,7 @@ extension BoardModel {
   /// rows. A collapsed section's rows are left out, because the sidebar hides them. So are the archived
   /// conversations while the archive is closed. The Operator chat is left out before sbd creates it.
   var sidebarOrder: [String] {
-    let rows = sidebarGroups.filter { !collapsed.contains($0.state) }.flatMap { $0.rows.map(\.id) }
+    let rows = sidebarGroups.filter { !collapsed.contains($0.key) }.flatMap { $0.rows.map(\.id) }
     return (operatorChatSession.map { [$0.id] } ?? []) + conversationOrder.map(\.id) + rows
   }
 
@@ -18,7 +18,14 @@ extension BoardModel {
     case .issues: return .issues
     case .loops: return .loops
     case .selfDriving: return .selfDriving
+    case .source(let id): return .source(id)
     }
+  }
+
+  /// Moves the main view to the Inbox when no tab shows it any more. A selected session stays selected.
+  func leaveHiddenMainView() {
+    guard !shownMainViews.contains(mainView) else { return }
+    withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
   }
 
   /// Asks the list that `listFocusTarget` names to take keyboard focus.
@@ -36,7 +43,7 @@ extension BoardModel {
   /// section opens, and the search field clears when its query hides the session. The archive opens for an
   /// archived conversation.
   func showInSidebar(_ session: SessionSummary) {
-    if session.kind == .work { collapsed.remove(session.state) }
+    if session.kind == .work { collapsed.remove(SidebarGroup.Key(session)) }
     openArchive(of: session)
     selection = session.id
     // Setting `selection` widens a filter that hides the session. The query check has to read the widened filter.
@@ -86,12 +93,14 @@ extension BoardModel {
       moveLoop(by: step)
     case .selfDriving:
       moveReport(by: step)
+    case .source(let id):
+      moveItem(of: id, by: step)
     }
     requestListFocus()
   }
 
   /// The session whose Claude terminal ⌘T and Return go into: the selected session, else the current Inbox
-  /// item or Board card. The Issues, Loops, and Self-driving views draw no terminal.
+  /// item or Board card. The Issues, Loops, Self-driving, and source views draw no terminal.
   var terminalTarget: SessionSummary? {
     switch visibleView {
     case nil: return selected
@@ -101,7 +110,7 @@ extension BoardModel {
     case .board:
       let id = currentBoardCard
       return board.first { $0.id == id }
-    case .issues, .loops, .selfDriving: return nil
+    case .issues, .loops, .selfDriving, .source: return nil
     }
   }
 
@@ -147,7 +156,7 @@ extension BoardModel {
     switch visibleView {
     case nil: return target
     case .inbox: return inboxShowsTerminal(target) ? target : nil
-    case .board, .issues, .loops, .selfDriving: return nil
+    case .board, .issues, .loops, .selfDriving, .source: return nil
     }
   }
 

@@ -54,7 +54,7 @@ extension Service {
     status.kind = .running
     status.retryAt = nil
     if let approval { status.approval = approval }
-    try setActionStatus(holder, wait.id, status)
+    try updateWait(holder, wait.id) { $0.actionStatus = status }
     followThroughQueue.async { [self] in runAction(holder, wait.id) }
   }
 
@@ -94,13 +94,18 @@ extension Service {
     }
   }
 
+  /// Records how a run of the action went. Memory keeps the status when the save fails, so the wait never stays
+  /// running.
   private func setActionStatus(_ holder: String, _ waitId: String, _ status: ActionStatus?) throws {
-    try updateWait(holder, waitId) { $0.actionStatus = status }
+    try updateWait(holder, waitId, keepUnsaved: true) { $0.actionStatus = status }
   }
 
-  /// Applies `change` to the stored wait `waitId` of `holder`, and changes nothing else. It runs on the state queue.
-  func updateWait(_ holder: String, _ waitId: String, _ change: (inout Wait) -> Void) throws {
-    try update(holder) {
+  /// Applies `change` to the stored wait `waitId` of `holder`, and changes nothing else. `keepUnsaved` is `update`'s.
+  /// It runs on the state queue.
+  func updateWait(
+    _ holder: String, _ waitId: String, keepUnsaved: Bool = false, _ change: (inout Wait) -> Void
+  ) throws {
+    try update(holder, keepUnsaved: keepUnsaved) {
       $0.waits = $0.waits?.map { w in
         guard w.id == waitId else { return w }
         var w = w
@@ -218,11 +223,9 @@ extension Service {
     status.retryAt = nil
     status.asked = status.judged
     status.subjectSince = since
-    do {
+    // Memory keeps the park when the save fails. A hold in its place would run the judge and report again.
+    logFailure("can't save the park of wait \(waitId) of \(holder) after the judge asked") {
       try setActionStatus(holder, waitId, status)
-    } catch {
-      logLine("can't park wait \(waitId) of \(holder) after the judge asked: \(error)")
-      holdAfterFailure(holder, waitId, "sbd could not record the judge's question")
     }
   }
 
@@ -253,7 +256,7 @@ extension Service {
           data["commit"] = merged.commit.map(JSON.string) ?? .null
           lastSbdMerges[merged.repo.lowercased()] = merged
         }
-        try closeWait(holder, wait, extra: ["outcome": .string(detail), "action": .object(data)])
+        try closeWait(holder, wait, acted: true, extra: ["outcome": .string(detail), "action": .object(data)])
         if let subject, entries[subject] != nil {
           var event: [String: JSON] = [
             "wait": .string(waitId), "action": .string(action.kind.rawValue), "result": .string(result),
@@ -266,7 +269,7 @@ extension Service {
           try recordReport(detail, needsYou: false, about: about, on: try ensureOperator(), wait: waitId)
         }
         if action.kind == .merge, let repo = subject.flatMap({ entries[$0]?.facts.pr?.repo }) {
-          try retryHeldMerges(in: repo)
+          retryHeldMerges(in: repo)
         }
       case .hold(let reason, let message, let key):
         var status = old
@@ -341,7 +344,7 @@ extension Service {
   }
 
   /// Makes the held merges in `repo` due now, because a merge that one of them held behind just finished.
-  private func retryHeldMerges(in repo: String) throws {
+  private func retryHeldMerges(in repo: String) {
     let now = nowMs()
     for id in entries.keys.sorted() {
       for wait in entries[id]?.session.waits ?? [] {
@@ -349,7 +352,7 @@ extension Service {
           let pr = wait.session.flatMap({ entries[$0.id]?.facts.pr }), Dependencies.sameRepo(pr.repo, repo)
         else { continue }
         status.retryAt = now
-        try setActionStatus(id, wait.id, status)
+        logFailure("can't save that wait \(wait.id) of \(id) is due") { try setActionStatus(id, wait.id, status) }
       }
     }
   }
@@ -565,7 +568,7 @@ extension Service {
   // MARK: Live reads
 
   /// gh's output as JSON, or nil when gh failed or printed something else.
-  private func ghJSON(_ args: [String]) -> JSON? {
+  func ghJSON(_ args: [String]) -> JSON? {
     (try? runGh(args, timeout: 30)).flatMap(JSON.parse)
   }
 
@@ -632,16 +635,22 @@ extension Service {
 
   // MARK: Removal and report
 
-  /// `remove`'s refusal, with `whileIdle`, of a session whose turn runs or whose message is on its way after
-  /// `RemovalGuard` passed.
-  struct TurnRunsError: Error, CustomStringConvertible {
-    var name: String
-    var description: String { "the turn of \(name) runs" }
+  /// `remove`'s refusal, with `whileIdle`, of a session whose turn runs, whose message is on its way, or that was
+  /// paused after `RemovalGuard` passed.
+  struct NotIdleError: Error, CustomStringConvertible {
+    var description: String
   }
 
   /// Whether the session's turn runs or a message is on its way to it, either of which a removal would stop. It runs
   /// on the state queue.
   func turnRuns(_ e: Entry) -> Bool { e.facts.turnRunning || messageWaiting(e, now: nowMs()) }
+
+  /// Why a removal that the user didn't ask for must not stop the session now, or nil. A paused session would lose its
+  /// held messages. It runs on the state queue.
+  func notIdle(_ e: Entry) -> NotIdleError? {
+    if e.session.isPausedNotDone { return NotIdleError(description: "\(e.session.name) is paused") }
+    return turnRuns(e) ? NotIdleError(description: "the turn of \(e.session.name) runs") : nil
+  }
 
   /// What `RemovalGuard` reads about the session. `name` is the session's name when the session no longer exists. It
   /// runs on the state queue.
@@ -650,12 +659,13 @@ extension Service {
     return RemovalGuard.Input(
       name: e?.session.name ?? name, exists: e != nil, busy: beingDeletedRefusal(id) != nil || busyRefusal(id) != nil,
       host: e?.session.host, worktree: worktree, pr: e?.facts.pr, turnRunning: e?.facts.turnRunning ?? false,
-      messageWaiting: e.map { messageWaiting($0, now: nowMs()) } ?? false)
+      messageWaiting: e.map { messageWaiting($0, now: nowMs()) } ?? false,
+      paused: e?.session.isPausedNotDone ?? false)
   }
 
   /// Removes the subject as `sb rm` does, with its worktree for `rm-worktree`, when `RemovalGuard` allows it. A turn
-  /// that starts during `remove`'s checks holds the removal. Each other refusal of `remove` becomes a question that
-  /// quotes it. It runs on `followThroughQueue`.
+  /// that starts during `remove`'s checks holds the removal, and so does a pause made between `RemovalGuard` and
+  /// `remove`. Each other refusal of `remove` becomes a question that quotes it. It runs on `followThroughQueue`.
   private func runRemoval(_ wait: Wait, worktree: Bool) throws -> ActionOutcome {
     guard let target = wait.actionSubject else {
       return .judgment(question: "the wait names no session to remove")
@@ -679,7 +689,7 @@ extension Service {
     }
     do {
       _ = try remove(["session": .string(subject), "worktree": .bool(worktree)], caller: .inProcess, whileIdle: true)
-    } catch let error as TurnRunsError {
+    } catch let error as NotIdleError {
       return .hold(reason: error.description)
     } catch {
       return .judgment(question: "sbd could not remove \(target.name): \(error)")

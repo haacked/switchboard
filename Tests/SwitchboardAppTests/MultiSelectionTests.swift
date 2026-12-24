@@ -767,4 +767,25 @@ private func boardSessions() -> BoardModel {
   @Test func anUnlistedSessionSaysNothingAboutItsClaude() {
     #expect(DoneRemovalText.working(nil) == nil)
   }
+
+  @Test(arguments: [
+    (nil, "Paused"),
+    (1, "Paused, and 1 message that waits for the resume is lost"),
+    (2, "Paused, and 2 messages that wait for the resume are lost"),
+  ])
+  func aPausedSessionSaysWhichMessagesTheDeleteDrops(_ held: Int?, _ expected: String) {
+    var s = needsItem("p")
+    s.pause = Pause(by: .you, since: 0)
+    s.heldMessages = held
+
+    #expect(DoneRemovalText.paused(s) == expected)
+  }
+
+  @Test func aSessionThatIsNotPausedSaysNothingAboutAPause() {
+    var s = needsItem("s")
+    s.heldMessages = 2
+
+    #expect(DoneRemovalText.paused(s) == nil)
+    #expect(DoneRemovalText.paused(nil) == nil)
+  }
 }

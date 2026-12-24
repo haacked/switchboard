@@ -98,10 +98,11 @@ extension Service {
         ? SessionModel.launch(
           kind: session.kind, stored: session.model, coordinatorModel: managerModel,
           operatorModel: operatorSettings.model, operatorChatModel: operatorChatSettings.model) : nil)
+    let claudeArgs = launchClaudeArgs(session, session.launchSettings)
     let argv = ScheduleRun.headlessArguments(
       claude: claude, kind: session.kind, model: model,
       permissionMode: PermissionMode.forLaunch(session, resume: false, lastReported: nil),
-      mcpArgs: launchMCPArgs(id, session), claudeArgs: session.launchSettings.args(current: config.claudeArgs),
+      mcpArgs: launchMCPArgs(id, session), claudeArgs: claudeArgs,
       prompt: schedule.prompt)
     return (argv, env)
   }
@@ -136,7 +137,7 @@ extension Service {
     let envelope = Headless.envelope(output)
     let result = envelope?["result"]?.string
     if let result {
-      FileManager.default.createFile(
+      _ = FileManager.default.createFile(
         atPath: log, contents: DetachedRun.capped(Data((result + "\n\n").utf8) + data),
         attributes: [.posixPermissions: 0o600])
       run.tail = DetachedRun.firstLine(result)
@@ -218,7 +219,7 @@ extension Service {
       }
     }
     guard !markers.isEmpty else { return }
-    scheduleRunQueue.async { [self] in stopOrphanedRuns(markers) }
+    scheduleRunQueue.async { [self, markers] in stopOrphanedRuns(markers) }
   }
 
   /// Stops each process whose parent is launchd and whose environment holds one of `markers`, which maps each run's
