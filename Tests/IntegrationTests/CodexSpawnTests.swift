@@ -497,13 +497,17 @@ extension Instance {
     #expect(try shown(sbd).account == nil)
   }
 
-  /// `/private` + the folder is another spelling of the folder under /tmp.
   @Test func aGroupOfCodexSessionsTakesTheirCodexAccount() throws {
     let sbd = try Instance.codexInstance()
+    #if os(Linux)
+      let otherSpelling = "/tmp/.." + sbd.codexHome
+    #else
+      let otherSpelling = "/private" + sbd.codexHome
+    #endif
     let member = try sbd.newCodex(try sbd.makeRepo(), name: "cxm")
     _ = try addGroup(sbd, member.id)
 
-    for ref in guards.refs(sbd) + ["/private" + sbd.codexHome] {
+    for ref in guards.refs(sbd) + [otherSpelling] {
       try sbd.sb("group", "account", "--json", "Flags", "--clear")
       try bind(sbd, to: ref)
       #expect(try shown(sbd).account.map(real) == real(sbd.codexHome), "\(ref)")

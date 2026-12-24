@@ -171,11 +171,29 @@ final class TerminalHost {
   /// which leaves the panes unknown.
   func checkedPanes() throws -> [String: PaneRow] {
     do {
-      return PaneRow.parse(try run(["list-panes", "-a", "-F", TerminalHost.paneFormat]))
+      return PaneRow.parse(try paneList())
     } catch {
       if TerminalHost.isNoServer(error) { return [:] }
       throw error
     }
+  }
+
+  private func paneList() throws -> String {
+    let list = { try run(["list-panes", "-a", "-F", TerminalHost.paneFormat]) }
+    #if os(Linux)
+      // The server exits after its last pane closes. A read during the exit fails with one of these errors, and so can
+      // a read of a server that crashed. A later read says whether the server is gone. macOS needs this too (#946).
+      for _ in 0..<10 {
+        do {
+          return try list()
+        } catch let error as APIError
+          where ["server exited unexpectedly", "no current target"].contains(where: error.description.contains)
+        {
+          usleep(20_000)
+        }
+      }
+    #endif
+    return try list()
   }
 
   /// Whether the error is tmux's own report that no server runs: it says "no
