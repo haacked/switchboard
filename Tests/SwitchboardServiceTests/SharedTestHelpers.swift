@@ -1,6 +1,7 @@
 import Foundation
 import SwitchboardCore
 import Testing
+import os
 
 @testable import SwitchboardService
 
@@ -254,3 +255,19 @@ extension Store {
       .sorted { $0.removed > $1.removed }
   }
 }
+
+/// A port on 127.0.0.1 for a test that binds it later. The OS gives no socket a port below 49152 by itself, so nothing
+/// else in this process takes the port first. Each call answers another port.
+func reservedPort() throws -> Int {
+  for _ in 0..<1000 {
+    let port = nextPort.withLock { next in
+      next = next < 29_999 ? next + 1 : 10_000
+      return next
+    }
+    if LocalPort.canBind(port) { return port }
+  }
+  throw CocoaError(.featureUnsupported)
+}
+
+/// It begins at a random port, because the test processes of other sessions run at the same time.
+private let nextPort = OSAllocatedUnfairLock(initialState: Int.random(in: 10_000..<30_000))

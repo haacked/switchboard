@@ -20,7 +20,7 @@ private let wrongStates = [
 
 /// A listener on a free port whose login ends after the seconds unless a callback ends it sooner.
 private func listen(seconds: Double = 10) throws -> (OAuthCallbackListener, Int) {
-  let port = try #require(LocalPort.free())
+  let port = try reservedPort()
   let listener = try OAuthCallbackListener(
     port: port, expectedState: state, rules: ArgoCDAuth.callbackRules,
     deadline: Date().addingTimeInterval(seconds))

@@ -306,7 +306,7 @@ private struct Bench {
   init(timeoutSeconds: Int = 10) throws {
     var s = ArgoCDSettings()
     s.url = argoURL
-    s.callbackPort = try #require(LocalPort.free())
+    s.callbackPort = try reservedPort()
     s.loginTimeoutSeconds = timeoutSeconds
     // Neither runs: the keychain and the opener are fakes.
     s.security = "/usr/bin/false"
