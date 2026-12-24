@@ -122,6 +122,15 @@ final class HoverCard<ID: Hashable & Sendable> {
     if shown == nil { cancel() } else if !onCard { closeAfterGrace() }
   }
 
+  /// The view under the pointer no longer shows `id`. Closes the card of `id` at once, also under the pointer, and
+  /// opens none that is pending for it.
+  func targetGone(_ id: ID) {
+    if suppressed == id { suppressed = nil }
+    if hovered?.id == id { hovered = nil }
+    if hovered == nil { cancel() }
+    if shown == id { close() }
+  }
+
   func enteredCard() {
     onCard = true
     if shown != nil { cancel() }

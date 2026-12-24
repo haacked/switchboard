@@ -53,14 +53,14 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
     @Test func aCollapsedSectionsRowsAreLeftOut() {
       let model = appliedModel([needsItem("a", state: .working)], followups: [followupWaitingToStart("f")])
 
-      #expect(model.collapsed.contains(.notStarted))
+      #expect(model.collapsed.contains(.state(.notStarted)))
       #expect(model.sidebarOrder == ["a"])
     }
 
     @Test func anExpandedNotStartedSectionsRowsAreIn() {
       let model = appliedModel([needsItem("a", state: .working)], followups: [followupWaitingToStart("f")])
 
-      model.collapsed.remove(.notStarted)
+      model.collapsed.remove(.state(.notStarted))
 
       #expect(model.sidebarOrder == ["a", "f"])
     }
@@ -69,7 +69,7 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
     @Test func theManagerStaysWhenTheSectionOfItsStateIsCollapsed() {
       let model = appliedModel([needsItem("m", manager: true, state: .working), needsItem("a", state: .working)])
 
-      model.collapsed = [.working]
+      model.collapsed = [.state(.working)]
 
       #expect(model.sidebarOrder == ["m"])
     }

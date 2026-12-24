@@ -70,15 +70,20 @@ public enum AlwaysAllow {
 
   /// The categories of characters that break a sentence apart, reorder it, or
   /// hide in it, as a newline, a right-to-left override, or a zero-width space do.
-  private static let misleading: Set<Unicode.GeneralCategory> = [
+  static let misleading: Set<Unicode.GeneralCategory> = [
     .control, .format, .lineSeparator, .paragraphSeparator,
   ]
+
+  /// Whether the text holds a scalar of `misleading`.
+  static func misleads(_ text: some StringProtocol) -> Bool {
+    text.unicodeScalars.contains { misleading.contains($0.properties.generalCategory) }
+  }
 
   /// A string that reads the same in every place the description shows. An
   /// empty or blank string names nothing.
   private static func text(_ value: JSON?) -> String? {
     guard let string = value?.string, !string.trimmingCharacters(in: .whitespaces).isEmpty,
-      !string.unicodeScalars.contains(where: { misleading.contains($0.properties.generalCategory) })
+      !misleads(string)
     else { return nil }
     return string
   }

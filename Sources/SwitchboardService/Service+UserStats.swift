@@ -29,17 +29,19 @@ extension Service {
     return try JSON(encoding: profile)
   }
 
-  /// The `stats` request: each period's sessions started, PRs merged, and PRs reviewed, in the caller's time zone and
-  /// week. It runs off the state queue. The session counts come from `session_starts` on the state queue, and the
-  /// PR counts from GitHub off it. A GitHub failure leaves the PR counts nil and says why in `githubError`.
+  /// The `stats` request: each period's sessions started, PRs merged, PRs reviewed, and the interventions and tokens of
+  /// its merged sessions, in the caller's time zone and week. It runs off the state queue. The session counts come from
+  /// `session_starts` on the state queue, and the PR counts from GitHub off it. A GitHub failure leaves the PR counts
+  /// nil and says why in `githubError`.
   func userStats(_ args: JSON) throws -> UserStats {
     let calendar = StatsBuckets.calendar(timeZone: args["timeZone"]?.string, firstWeekday: args["firstWeekday"]?.int)
     let now = Date(timeIntervalSince1970: Double(nowMs()) / 1000)
     let buckets = StatsBuckets.all(calendar: calendar, now: now)
     let earliest = buckets.values.compactMap(\.first?.start).min() ?? now
+    let earliestMs = Int64(earliest.timeIntervalSince1970 * 1000)
     let (starts, since) = try queue.sync {
       (
-        try store.sessionStarts(since: Int64(earliest.timeIntervalSince1970 * 1000), kind: .work),
+        try store.sessionStarts(since: earliestMs, kind: .work),
         try store.oldestSessionStart(kind: .work)
       )
     }
@@ -60,7 +62,8 @@ extension Service {
       githubError = "GitHub polling is off, so sbd can't count PRs"
     }
     return UserStats.build(
-      buckets: buckets, sessionStarts: starts, github: counts, githubError: githubError, since: since)
+      buckets: buckets, sessionStarts: starts, github: counts, githubError: githubError, since: since,
+      mergedSessions: try mergedSessions(since: earliestMs), readingTokens: !tokenReader.hasReadAll)
   }
 }
 

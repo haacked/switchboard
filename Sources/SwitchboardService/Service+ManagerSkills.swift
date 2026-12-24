@@ -258,6 +258,15 @@ extension Service {
     return nil
   }
 
+  /// What sbd answers a PreToolUse hook with to deny the call. The model reads `reason`.
+  static func toolDenial(_ reason: String) -> JSON {
+    [
+      "hookSpecificOutput": [
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": .string(reason),
+      ]
+    ]
+  }
+
   /// The PreToolUse gate of a manager-kind session and its subagents. It returns the deny answer for a Skill or
   /// SlashCommand call of a work skill, which a run-here turn lets through. Runs on the state queue.
   func managerSkillToolGate(_ id: String, _ payload: JSON, stamp: HostEventStamp?) -> JSON? {
@@ -268,13 +277,13 @@ extension Service {
     let bypass = entries[id]?.skillBypass == .turn ? SkillBypass.turn : nil
     switch skillDecision(name, account: account, bypass: bypass) {
     case .blocked(let by):
-      record(id, "skill_blocked", ["skill": .string(name), "via": "tool", "by": .string(by.rawValue)])
-      return [
-        "hookSpecificOutput": [
-          "hookEventName": "PreToolUse", "permissionDecision": "deny",
-          "permissionDecisionReason": .string(ManagerSkillGate.toolReason(skill: name)),
-        ]
-      ]
+      record(
+        id, "skill_blocked",
+        [
+          "skill": .string(name), "via": "tool", "by": .string(by.rawValue),
+          "tool_use_id": payload["tool_use_id"] ?? .null,
+        ])
+      return Self.toolDenial(ManagerSkillGate.toolReason(skill: name))
     case .unchecked(let failure):
       recordSkillUnchecked(id, name, account: account, failure)
     case .ignored, .allowed, .bypassed:
@@ -326,11 +335,6 @@ extension Service {
     var data: [String: JSON] = ["skill": .string(name), "why": .string(why)]
     if let failure { data["error"] = .string(failure.message) }
     record(id, "skill_unchecked", .object(data))
-  }
-
-  /// Whether an event ends the turn of a run-here message, whose Skill calls the bypass lets through until then.
-  static func endsSkillBypass(_ event: Event) -> Bool {
-    ["Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited"].contains(event.kind) && !event.fromSubagent
   }
 
   // MARK: Run here

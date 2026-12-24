@@ -102,17 +102,17 @@ func runCommand(
   defer { escalate.cancel() }
   if let deadline { DispatchQueue(label: "runCommand.timeout").asyncAfter(deadline: deadline, execute: escalate) }
   if let stdin, let input {
-    // A program can exit before it reads all of its input. F_SETNOSIGPIPE makes the write fail with EPIPE instead of
+    // A program can exit before it reads all of its input. The guard makes the write fail with EPIPE instead of
     // raising SIGPIPE. `write(contentsOf:)` throws that error, where `write(_:)` raises an Objective-C exception.
     let writer = stdin.fileHandleForWriting
-    _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+    SIGPIPEGuard.set(onPipe: writer.fileDescriptor)
     try? writer.write(contentsOf: input)
     try? writer.close()
   }
   // Reads both pipes while the program runs, so a full pipe can't stall it.
   let group = DispatchGroup()
-  let outData = Drain(out, label: "runCommand.stdout", group)
-  let errData = Drain(err, label: "runCommand.stderr", group)
+  let outData = PipeDrain(out, label: "runCommand.stdout", group)
+  let errData = PipeDrain(err, label: "runCommand.stderr", group)
   guard exit.wait(until: deadline.map { $0 + 3 * killGrace } ?? .distantFuture) else {
     // `terminationStatus` raises an exception that Swift can't catch while the program runs.
     exit.keep(p)
@@ -169,10 +169,11 @@ private final class ExitWait: @unchecked Sendable {
 
 /// Reads a pipe to its end on a queue of its own. A global queue gets no thread while a caller waits in
 /// `runCommand` on every thread of Swift's cooperative pool, as parallel tests do.
-private final class Drain: Sendable {
+public final class PipeDrain: Sendable {
   private let state = OSAllocatedUnfairLock(initialState: (bytes: Data(), stopped: false))
 
-  init(_ pipe: Pipe, label: String, _ group: DispatchGroup) {
+  /// Starts to read. `group` holds one more entry until the pipe ends.
+  public init(_ pipe: Pipe, label: String, _ group: DispatchGroup) {
     group.enter()
     DispatchQueue(label: label).async { [state] in
       let reader = pipe.fileHandleForReading
@@ -190,10 +191,11 @@ private final class Drain: Sendable {
     }
   }
 
-  var bytes: Data { state.withLock { $0.bytes } }
+  /// What has arrived so far.
+  public var bytes: Data { state.withLock { $0.bytes } }
 
   /// Stops collecting. The reader drops the chunk it waits for and closes the pipe when that chunk arrives.
-  func stop() { state.withLock { $0.stopped = true } }
+  public func stop() { state.withLock { $0.stopped = true } }
 }
 
 /// The text in single quotes, for a command that a POSIX shell runs. It is correct for every
@@ -281,22 +283,12 @@ public enum Processes {
   /// process has the pid. A pid that exited and was reused names a process with another start time.
   public static func startTime(of pid: Int) -> Int64? {
     guard isValidPid(pid) else { return nil }
-    return info(of: pid_t(pid)).map(ProcessTable.startTime)
+    return entry(of: pid_t(pid))?.row.startTime
   }
 
-  /// The parent pid from sysctl, which reads processes of every user, as `ps` does.
+  /// The parent pid from the kernel, which answers for processes of every user, as `ps` does.
   private static func parent(of pid: Int) -> Int? {
-    info(of: pid_t(pid)).map { Int($0.kp_eproc.e_ppid) }
-  }
-
-  /// The process's entry in the kernel's process table, which `sysctl` reads for every user's process. It is nil when
-  /// no process has the pid.
-  static func info(of pid: pid_t) -> kinfo_proc? {
-    var info = kinfo_proc()
-    var size = MemoryLayout<kinfo_proc>.stride
-    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-    guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
-    return info
+    entry(of: pid_t(pid))?.row.ppid
   }
 
   /// Waits up to `seconds` for every pid to exit. Returns the pids that still exist.

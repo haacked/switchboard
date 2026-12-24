@@ -78,8 +78,7 @@ extension BoardModel {
       selfDrivingList = list
       rereadClaimedDetails(of: list.reports)
     }
-    guard !shownMainViews.contains(mainView) else { return }
-    withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
+    leaveHiddenMainView()
   }
 
   /// Reads the list off the main thread. sbd reads PostHog first when its last read is older than `seconds`.

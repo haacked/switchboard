@@ -132,7 +132,7 @@ extension Service {
   /// It runs on the state queue.
   private func recordTopupStart(_ id: String, _ scheduleID: String, session: String, holder: String) {
     logFailure("can't save \(session) as started by the top-up of schedule \(scheduleID)") {
-      try changeSchedule(id, scheduleID) { s in
+      try changeSchedule(id, scheduleID, keepUnsaved: true) { s in
         // The exclusivity check refuses a read of `s.gate` inside an optional-chained assignment to it.
         let ids = (s.gate?.started ?? []) + [session]
         s.gate?.started = ids
@@ -257,7 +257,7 @@ extension Service {
     let check = Schedule.Gate.Check(
       .started, status: status, now: nowMs(), started: started.map(\.session.id), skipped: skips)
     logFailure("can't save the top-up check of schedule \(scheduleID) of \(id)") {
-      try changeSchedule(id, scheduleID) { $0.gate?.last = check }
+      try changeSchedule(id, scheduleID, keepUnsaved: true) { $0.gate?.last = check }
     }
     let schedule = entries[id]?.session.schedule(scheduleID)
     let data = gateEventData(
@@ -303,7 +303,7 @@ extension Service {
       if let blocker = pasteBlocker(id, e, now: now) {
         logLine("not sending the fallback of schedule \(scheduleID) of \(id), because \(blocker)")
         logFailure("can't save the failed check of schedule \(scheduleID) of \(id)") {
-          try changeSchedule(id, scheduleID) { $0.gate?.last = check }
+          try changeSchedule(id, scheduleID, keepUnsaved: true) { $0.gate?.last = check }
         }
         return
       }
@@ -350,7 +350,7 @@ extension Service {
         continue
       }
       logFailure("can't drop \(c.subject) from the started sessions of schedule \(c.scheduleID)") {
-        try changeSchedule(c.id, c.scheduleID) { s in
+        try changeSchedule(c.id, c.scheduleID, keepUnsaved: true) { s in
           let rest = (s.gate?.started ?? []).filter { $0 != c.subject }
           s.gate?.started = rest.isEmpty ? nil : rest
         }

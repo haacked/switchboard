@@ -404,7 +404,7 @@ extension Instance {
     #expect(drafts.first?["post"]?["state"]?.string == "copyOnly", "\(drafts)")
     #expect(drafts.first?["post"]?["reason"] == nil, "\(drafts)")
     Thread.sleep(forTimeInterval: 3)
-    #expect(sbd.ghCalls("api").isEmpty, "\(sbd.ghCalls())")
+    #expect(sbd.ghCalls("api").allSatisfy(Instance.isBriefRead), "\(sbd.ghCalls())")
   }
 
   // MARK: Guard (b): the URL parses to one kind and id
@@ -429,7 +429,7 @@ extension Instance {
     let reason = post["reason"]?.string ?? ""
     #expect(!reason.isEmpty, "\(post)")
     Thread.sleep(forTimeInterval: 2)
-    #expect(sbd.ghCalls("api").isEmpty, "\(sbd.ghCalls())")
+    #expect(sbd.ghCalls("api").allSatisfy(Instance.isBriefRead), "\(sbd.ghCalls())")
   }
 
   // MARK: Guard (c): the target names the session's current PR
@@ -449,7 +449,7 @@ extension Instance {
     #expect(
       post["reason"]?.string == "it replies on \(named), and the session's PR is PostHog/charts#18303", "\(post)")
     Thread.sleep(forTimeInterval: 2)
-    #expect(sbd.ghCalls("api").isEmpty, "\(sbd.ghCalls())")
+    #expect(sbd.ghCalls("api").allSatisfy(Instance.isBriefRead), "\(sbd.ghCalls())")
   }
 
   // MARK: Guard (d): GitHub places the comment on the session's PR

@@ -490,15 +490,12 @@ public enum SelfDriving {
       + preset.prompt(values: values, title: r.title, body: detail.summary, tags: .report)
   }
 
-  /// The report's page for a session: `posthogURL` when it is an http or https URL with a host, of printable ASCII
-  /// with no quote, angle bracket, brace, or backslash, else the page that the settings name.
+  /// The report's page for a session: `posthogURL` when it is a plain http or https URL, else the page that the
+  /// settings name.
   public static func reportPage(_ report: InboxReport, appURL: String, projectId: Int) -> String {
     let url = report.posthogURL
-    let safe =
-      (url.hasPrefix("https://") || url.hasPrefix("http://"))
-      && url.unicodeScalars.allSatisfy { (0x21...0x7E).contains($0.value) && !"\"'<>{}\\`".unicodeScalars.contains($0) }
-      && !(URL(string: url)?.host ?? "").isEmpty
-    return safe ? url : reportURL(appURL: appURL, projectId: projectId, id: report.id)
+    return ExternalLink.isPlain(url, schemes: ["http", "https"])
+      ? url : reportURL(appURL: appURL, projectId: projectId, id: report.id)
   }
 
   /// The branch of a session on the report: `<prefix>report-<last 12 hex digits of the id>-<slug of the plain title>`.

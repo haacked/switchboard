@@ -59,7 +59,15 @@ func selfDriving(_ a: Args) {
       die("usage: sb self-driving key [--check] [--json], with the key on stdin")
     }
     let check = a.switches.contains("--check")
-    let result = call("selfdriving-key", ["key": .string(readKey()), "save": .bool(!check)], timeout: 90)
+    let result = call(
+      "selfdriving-key",
+      [
+        "key": .string(
+          readSecret(
+            "PostHog personal API key: ",
+            missing: "no key: paste a PostHog personal API key, or pipe it to sb self-driving key")),
+        "save": .bool(!check),
+      ], timeout: 90)
     let answer = decode(result, as: SelfDrivingKeyResult.self)
     if a.json {
       printJSON(result)
@@ -159,21 +167,26 @@ private func printSetup(_ setup: SelfDrivingSetup) {
   }
 }
 
-/// The key from stdin. A terminal gets a prompt without echo, so the key stays off the screen and out of shell history.
-private func readKey() -> String {
+/// A key from stdin. A terminal gets the prompt without echo, so the key stays off the screen and out of shell history.
+/// `missing` is the error for an empty key.
+func readSecret(_ prompt: String, missing: String) -> String {
   var text: String
   if isatty(STDIN_FILENO) != 0 {
-    var buffer = [CChar](repeating: 0, count: 512)
-    guard readpassphrase("PostHog personal API key: ", &buffer, buffer.count, RPP_ECHO_OFF) != nil else {
-      die("couldn't read the key")
-    }
-    text = String(cString: buffer)
-    buffer.withUnsafeMutableBufferPointer { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    #if os(Linux)
+      die("sb can't hide a typed key on Linux. Pipe the key to sb")
+    #else
+      var buffer = [CChar](repeating: 0, count: 4096)
+      guard readpassphrase(prompt, &buffer, buffer.count, RPP_ECHO_OFF) != nil else {
+        die("couldn't read the key")
+      }
+      text = String(cString: buffer)
+      buffer.withUnsafeMutableBufferPointer { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
+    #endif
   } else {
     text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
   }
   text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !text.isEmpty else { die("no key: paste a PostHog personal API key, or pipe it to sb self-driving key") }
+  guard !text.isEmpty else { die(missing) }
   return text
 }
 

@@ -48,9 +48,9 @@ import Testing
     -> CommandResult
   {
     let env = sbd.environment(["ANSWER": answer].merging(extra) { $1 })
-    let pipeline = #"(sleep 0.5; printf '%s\n' "$ANSWER"; sleep 3) | /usr/bin/script -q /dev/null "$@""#
+    let pipeline = #"(sleep 0.5; printf '%s\n' "$ANSWER"; sleep 3) | /usr/bin/script "$@""#
     return try runCommand(
-      "/bin/sh", ["-c", pipeline, "sh", "\(Instance.bin)/sb"] + args, env: env, timeout: 30)
+      "/bin/sh", ["-c", pipeline, "sh"] + scriptArguments(["\(Instance.bin)/sb"] + args), env: env, timeout: 30)
   }
 
   // MARK: add, ls, note

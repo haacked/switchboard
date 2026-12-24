@@ -39,7 +39,10 @@ extension Service {
   /// The requests that wait on PostHog. They run off the state queue.
   func selfDrivingWorkRequest(_ op: String, _ args: JSON, caller: Caller) throws -> JSON {
     if op == "selfdriving-start", args["takeoverClaimId"]?.string != nil {
-      try requireUserTakeover(args, caller: caller)
+      // PostHog tells the holder about a takeover, so neither a session nor sbd's own code sends one.
+      try requireApp(
+        args, caller: caller,
+        "only you can take over a report's claim, from the Switchboard app, so sbd took nothing over")
     }
     let poller = try requireSelfDriving()
     switch op {
@@ -56,6 +59,9 @@ extension Service {
       return try JSON(encoding: requireClaims().start(args))
     case "selfdriving-release":
       return try requireClaims().release(args)
+    case "selfdriving-wait":
+      try requireClaims().waitForReleases(of: idList(args, key: "sessions", op: op))
+      return [:]
     case "selfdriving-key":
       guard let key = args["key"]?.string else { throw APIError("selfdriving-key needs the key") }
       // The error leaves out the value, because a client that misplaces the key would see it echoed.
@@ -63,14 +69,6 @@ extension Service {
       return try JSON(encoding: poller.checkKey(key, save: args["save"]?.bool ?? false))
     default:
       throw APIError("unknown request \(op)")
-    }
-  }
-
-  /// Throws unless the app sent the takeover. PostHog tells the holder about a takeover, so neither a session nor
-  /// sbd's own code sends one.
-  private func requireUserTakeover(_ args: JSON, caller: Caller) throws {
-    guard case .client = caller, Self.isUser(args) else {
-      throw APIError("only you can take over a report's claim, from the Switchboard app, so sbd took nothing over")
     }
   }
 

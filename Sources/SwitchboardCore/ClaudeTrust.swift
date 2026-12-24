@@ -188,7 +188,12 @@ public enum ClaudeTrust {
   /// NSNumber that also converts to true.
   private static func isTrue(_ value: Any?) -> Bool {
     guard let number = value as? NSNumber else { return false }
-    return CFGetTypeID(number) == CFBooleanGetTypeID() && number.boolValue
+    #if os(Linux)
+      // JSONSerialization gives the type "c" to a boolean and to no number.
+      return String(cString: number.objCType) == "c" && number.boolValue
+    #else
+      return CFGetTypeID(number) == CFBooleanGetTypeID() && number.boolValue
+    #endif
   }
 
   /// Takes Claude's lock. It returns nil once it holds the lock, or the

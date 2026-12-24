@@ -624,7 +624,7 @@ import Testing
         return service.paneAncestry()
       }
 
-      #expect(spared.isSuperset(of: [300, 250, 500]))
+      #expect(spared.isSuperset(of: [300, 250, 500, Int(getpid())]))
       #expect(!spared.contains(400))
     }
   }

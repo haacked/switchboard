@@ -85,8 +85,7 @@ extension GitHubPoller {
     let paused = client.graphQLPausedUntil
     poll.pausedUntil = paused > poll.ended ? paused : nil
     service.queue.sync { service.applyIssuePoll(poll) }
-    let problems = poll.sourceErrors.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
-    return ([poll.error].compactMap { $0 } + problems).nonEmptyJoined
+    return [poll.error, IssueList.sourceErrorText(poll.sourceErrors)].compactMap { $0 }.nonEmptyJoined
   }
 
   private static let isoFormatter = ISO8601DateFormatter()
@@ -97,5 +96,5 @@ extension GitHubPoller {
 }
 
 extension Array where Element == String {
-  fileprivate var nonEmptyJoined: String? { isEmpty ? nil : joined(separator: " ") }
+  var nonEmptyJoined: String? { isEmpty ? nil : joined(separator: " ") }
 }

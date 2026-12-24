@@ -4,20 +4,6 @@ import Testing
 
 @testable import SwitchboardService
 
-/// SplitMix64. Two generators with one seed draw one sequence, so they make `newSessionID(using:)` try the same
-/// candidate ids in the same order.
-private struct SeededGenerator: RandomNumberGenerator {
-  var state: UInt64
-
-  mutating func next() -> UInt64 {
-    state &+= 0x9E37_79B9_7F4A_7C15
-    var z = state
-    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-    return z ^ (z >> 31)
-  }
-}
-
 private let seed: UInt64 = 20_261_113
 
 extension Service {
@@ -155,10 +141,8 @@ extension Service {
   @Test func aForgetThatTheStoreRefusesRecordsNoName() throws {
     try withService { service, home in
       try service.addLive("sgcctv", name: "zsh-startup-for-switchboard")
-      let r = try runCommand(
-        "/usr/bin/sqlite3",
-        [home.database, "CREATE TRIGGER block BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'blocked'); END;"])
-      try #require(r.status == 0, Comment(rawValue: r.stderr))
+      try changeSchema(
+        home, "CREATE TRIGGER block BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'blocked'); END;")
 
       #expect(throws: (any Error).self) {
         try service.queue.sync { try service.forgetSession("sgcctv", resolving: []) }

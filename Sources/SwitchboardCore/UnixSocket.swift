@@ -1,14 +1,19 @@
 import Foundation
 
+#if os(Linux)
+  import CLinux
+#endif
+
 /// Blocking Unix domain socket calls for sbd's line protocol.
 public enum UnixSocket {
   public static func connect(path: String, timeout: TimeInterval) throws -> Int32 {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw APIError("socket: \(errnoText())") }
+    // macOS refuses SO_NOSIGPIPE once the peer has closed, and a server can close as soon as it accepts.
+    configure(fd, timeout: timeout)
     do {
-      let rc = try withAddress(path) { Darwin.connect(fd, $0, $1) }
+      let rc = try withAddress(path) { Foundation.connect(fd, $0, $1) }
       guard rc == 0 else { throw APIError("can't reach sbd at \(path): \(errnoText())") }
-      configure(fd, timeout: timeout)
       return fd
     } catch {
       close(fd)
@@ -26,7 +31,7 @@ public enum UnixSocket {
         throw APIError("can't bind \(path): \(errnoText())")
       }
       chmod(path, 0o600)
-      guard Darwin.listen(fd, 64) == 0 else { throw APIError("can't listen on \(path): \(errnoText())") }
+      guard Foundation.listen(fd, 64) == 0 else { throw APIError("can't listen on \(path): \(errnoText())") }
       return fd
     } catch {
       close(fd)
@@ -36,30 +41,42 @@ public enum UnixSocket {
 
   /// The pid of the process that connected the socket, as the kernel recorded it at connect.
   public static func peerPid(_ fd: Int32) -> Int? {
-    var pid: pid_t = 0
-    var length = socklen_t(MemoryLayout<pid_t>.size)
-    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0 else { return nil }
-    return Int(pid)
+    #if os(Linux)
+      let pid = linux_peer_pid(fd)
+      return pid > 0 ? Int(pid) : nil
+    #else
+      var pid: pid_t = 0
+      var length = socklen_t(MemoryLayout<pid_t>.size)
+      guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0 else { return nil }
+      return Int(pid)
+    #endif
   }
 
-  /// The audit token of the process that connected the socket, as the kernel recorded it at connect.
+  /// The audit token of the process that connected the socket, as the kernel recorded it at connect. On Linux the
+  /// kernel records only the pid, so a process that took over the pid before this call passes for the client.
   public static func peerToken(_ fd: Int32) -> audit_token_t? {
-    var token = audit_token_t()
-    var length = socklen_t(MemoryLayout<audit_token_t>.size)
-    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
-      length == socklen_t(MemoryLayout<audit_token_t>.size)
-    else { return nil }
-    return token
+    #if os(Linux)
+      guard let pid = peerPid(fd), let startTime = Processes.startTime(of: pid) else { return nil }
+      return audit_token_t(pid: Int32(pid), startTime: startTime)
+    #else
+      var token = audit_token_t()
+      var length = socklen_t(MemoryLayout<audit_token_t>.size)
+      guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
+        length == socklen_t(MemoryLayout<audit_token_t>.size)
+      else { return nil }
+      return token
+    #endif
   }
 
   /// Sets the read and write timeout, and makes a write to a closed peer
   /// fail with EPIPE instead of raising SIGPIPE.
   public static func configure(_ fd: Int32, timeout: TimeInterval) {
-    var tv = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1_000_000))
+    // Int traps on NaN and on a value outside its range. A timeval of 0 sets no timeout.
+    let seconds = timeout > 0 ? min(timeout, Double(Int32.max)) : 0
+    var tv = timeval(tv_sec: Int(seconds), tv_usec: suseconds_t((seconds - floor(seconds)) * 1_000_000))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    var one: Int32 = 1
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    SIGPIPEGuard.set(onSocket: fd)
   }
 
   /// Whether the peer closed its end of the connection. It doesn't block.
@@ -73,7 +90,7 @@ public enum UnixSocket {
     try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
       var offset = 0
       while offset < raw.count {
-        let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+        let n = Foundation.write(fd, raw.baseAddress! + offset, raw.count - offset)
         if n < 0 {
           if errno == EINTR { continue }
           throw APIError("write: \(errnoText())")
@@ -81,6 +98,15 @@ public enum UnixSocket {
         offset += n
       }
     }
+  }
+
+  /// `LineReader.next(until:)` throws it when no whole line arrived in time.
+  public struct LineTimedOut: Error {}
+
+  /// `LineReader.next(until:)` throws it for a line over `maxLineBytes`.
+  public struct LineTooLong: Error, CustomStringConvertible {
+    let maxLineBytes: Int
+    public var description: String { "a line holds more than \(maxLineBytes) bytes" }
   }
 
   /// Reads newline-terminated lines from a socket.
@@ -99,17 +125,20 @@ public enum UnixSocket {
       self.maxLineBytes = maxLineBytes
     }
 
-    /// The next line, without its newline, or nil at the end of the stream.
-    public mutating func next() throws -> Data? {
+    /// The next line, without its newline, or nil at the end of the stream. With `end`, it stops waiting for the
+    /// line at that time.
+    public mutating func next(until end: DispatchTime? = nil) throws -> Data? {
       while true {
-        if let i = buffer[(buffer.startIndex + scanned)...].firstIndex(of: UInt8(ascii: "\n")) {
-          let line = Data(buffer[buffer.startIndex..<i])
-          buffer = Data(buffer[(i + 1)...])
+        let newline = buffer[(buffer.startIndex + scanned)...].firstIndex(of: UInt8(ascii: "\n"))
+        scanned = (newline ?? buffer.endIndex) - buffer.startIndex
+        if let maxLineBytes, scanned > maxLineBytes { throw LineTooLong(maxLineBytes: maxLineBytes) }
+        if let newline {
+          let line = Data(buffer[buffer.startIndex..<newline])
+          buffer = Data(buffer[(newline + 1)...])
           scanned = 0
           return line
         }
-        scanned = buffer.count
-        if let maxLineBytes, scanned > maxLineBytes { throw APIError("a line holds more than \(maxLineBytes) bytes") }
+        if let end, !UnixSocket.waitReady(fd, POLLIN, until: end) { throw LineTimedOut() }
         let n = read(fd, &chunk, chunk.count)
         if n == 0 {
           guard !buffer.isEmpty else { return nil }
@@ -125,6 +154,19 @@ public enum UnixSocket {
         }
         buffer.append(contentsOf: chunk[0..<n])
       }
+    }
+  }
+
+  /// Waits until `fd` is ready for `events` or its other end closed, and returns false when `end` passes first. The
+  /// clock of `end` stops while the Mac sleeps.
+  public static func waitReady(_ fd: Int32, _ events: Int32, until end: DispatchTime) -> Bool {
+    while true {
+      let now = DispatchTime.now()
+      guard now < end else { return false }
+      let leftMs = Double(end.uptimeNanoseconds - now.uptimeNanoseconds) / 1e6
+      var waiting = pollfd(fd: fd, events: Int16(events), revents: 0)
+      let n = poll(&waiting, 1, Int32(min(leftMs + 1, 60_000)))
+      if n > 0 || (n < 0 && errno != EINTR) { return true }
     }
   }
 

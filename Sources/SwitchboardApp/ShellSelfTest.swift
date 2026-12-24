@@ -51,8 +51,8 @@ import SwitchboardCore
   /// posts a ? press to the main window, or to its sheet, through the app's event queue, so the press passes through the
   /// app's key monitors as a typed ? does. `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
   /// commas. `toolbar` reports the window toolbar's titled items in order, each followed by `:in` when the toolbar shows
-  /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the button of the
-  /// toolbar item with that title and reports `pressed <title>`. `frame <anchor>` reports the width and height of the
+  /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the toolbar
+  /// item with that title and reports `pressed <title>`. `frame <anchor>` reports the width and height of the
   /// view with that click anchor in the main window, as `<width>x<height>`, or `none`. `stack` reports `none` when the
   /// selected session's PR has no stack, else the stack chip's text and the popover's PR numbers, top first, as in
   /// `2 of 4 | 104,103,102,101`. `context-menu <anchor>|<item>[|<item>…]` runs the item at that path in the context
@@ -250,14 +250,9 @@ import SwitchboardCore
         return StackChip.text(for: stack) + " | "
           + stack.entries.reversed().map { "\($0.number)" }.joined(separator: ",")
       case "toolbar-segments":
-        guard
-          let control = window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) })
-            .first
-        else { return "none" }
-        return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
+        return toolbarSegments()
       case "frame":
-        guard let anchor = windowAnchor(rest) else { return "none" }
-        return size(anchor.bounds)
+        return frame(of: rest)
       case "rect":
         guard let anchor = windowAnchor(rest) else { return "none" }
         let rect = anchor.convert(anchor.bounds, to: nil)
@@ -294,24 +289,43 @@ import SwitchboardCore
     ]
 
     private static func menuShortcutMismatches(_ model: BoardModel) -> [String] {
-      let entries = AppShortcut.available(showing: model.shownMainViews).filter {
-        $0.kind == .menu || $0.kind == .menuAlternate
+      let menus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu.map { refreshedMenu($0.title) ?? $0 } }
+      let items = menus.flatMap(\.items).compactMap { item -> MenuKey? in
+        guard let key = item.keyEquivalent.first, !(item.action.map(systemActions.contains) ?? false) else {
+          return nil
+        }
+        let mask = item.keyEquivalentModifierMask
+        let modifiers = EventModifiers(Self.modifierPairs.filter { mask.contains($0.0) }.map(\.1))
+        return MenuKey(title: item.title, press: AppShortcut.Press(key, modifiers))
       }
+      return menuShortcutMismatches(items, in: model.tabs)
+    }
+
+    /// A menu item that has a key.
+    struct MenuKey {
+      var title: String
+      var press: AppShortcut.Press
+    }
+
+    /// How the keys of the menu `items` differ from the shortcuts of the app that offers `tabs`.
+    static func menuShortcutMismatches(_ items: [MenuKey], in tabs: [TabDescriptor]) -> [String] {
+      let entries = AppShortcut.available(in: tabs).filter { $0.kind == .menu || $0.kind == .menuAlternate }
       var found: [String] = []
       var carried: Set<AppShortcut> = []
-      let menus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu.map { refreshedMenu($0.title) ?? $0 } }
-      for item in menus.flatMap(\.items) {
-        guard let key = item.keyEquivalent.first, !(item.action.map(systemActions.contains) ?? false) else { continue }
-        let mask = item.keyEquivalentModifierMask
-        let press = AppShortcut.Press(key, EventModifiers(Self.modifierPairs.filter { mask.contains($0.0) }.map(\.1)))
+      for item in items {
+        let press = item.press
         let keys = AppShortcut.glyphs(KeyboardShortcut(KeyEquivalent(press.key), modifiers: press.modifiers))
-        guard let entry = AppShortcut.entry(menuTitle: item.title) else {
-          if !AppShortcut.systemPresses.contains(press) { found.append("unlisted \(item.title) \(keys)") }
+        let named = AppShortcut.entries(menuTitle: item.title, in: tabs)
+        if let entry = named.first(where: { AppShortcut.Press($0.keys[0]) == press }) {
+          carried.insert(entry)
+        } else if AppShortcut.systemPresses.contains(press) {
+          // macOS adds the item. An entry of the same title still needs an item with its own key.
           continue
-        }
-        carried.insert(entry)
-        if press != AppShortcut.Press(entry.keys[0]) {
+        } else if let entry = named.first {
+          carried.insert(entry)
           found.append("wrong \(item.title) \(keys) want \(AppShortcut.glyphs(entry.keys[0]))")
+        } else {
+          found.append("unlisted \(item.title) \(keys)")
         }
       }
       return found + entries.filter { !carried.contains($0) }.map { "missing \($0)" }
@@ -513,7 +527,7 @@ import SwitchboardCore
     /// its window key. A sidebar row needs the window, because the window's handling of the mouse-down selects the row.
     /// With `firstMouse`, the hit view's class takes a first click. On macOS 26 a bordered Button in a scroll view or a
     /// sheet is not an AppKit button, so a mouse-down sent to the hit view does nothing. The click needs the window.
-    private static func click(anchor name: String, throughWindow: Bool, firstMouse: Bool = false) -> String {
+    static func click(anchor name: String, throughWindow: Bool, firstMouse: Bool = false) -> String {
       let (window, point, hit): (NSWindow, NSPoint, NSView)
       do { (window, point, hit) = try target(anchor: name) } catch { return error.reason }
       if firstMouse { acceptFirstMouse(hit) }
@@ -525,7 +539,7 @@ import SwitchboardCore
 
     /// Types `text` into the text field whose placeholder is `placeholder`, in any of the app's windows, as an input
     /// method inserts it. With `submit`, it then presses Return in the field.
-    private static func fill(placeholder: String, with text: String, submit: Bool) -> String {
+    static func fill(placeholder: String, with text: String, submit: Bool) -> String {
       guard let field = roots.lazy.compactMap({ TerminalSelfTest.textField(placeholder: placeholder, in: $0) }).first
       else { return "no field \(placeholder)" }
       guard field.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() as? NSTextView else {
@@ -536,6 +550,15 @@ import SwitchboardCore
       // The field editor ends editing on a new line, and the field then runs its SwiftUI onSubmit.
       editor.insertNewline(nil)
       return "submitted"
+    }
+
+    /// Chooses `title` in the pop-up button that offers it, in any of the app's windows, as a click on its menu item
+    /// does.
+    static func pick(_ title: String) -> String {
+      let offers = { (popup: NSPopUpButton) in refreshed(popup.menu ?? NSMenu()).indexOfItem(withTitle: title) >= 0 }
+      guard let menu = roots.lazy.compactMap({ $0.firstDescendant(NSPopUpButton.self, where: offers)?.menu }).first
+      else { return "no pop-up button offers \(title)" }
+      return run(title, in: menu)
     }
 
     /// Moves the sidebar's edge to `arg` points from the window's leading edge, or only reads it when `arg` is empty.
@@ -565,7 +588,7 @@ import SwitchboardCore
       return "sidebar \(Int(sidebar.frame.width.rounded()))"
     }
 
-    private static func setWidth(_ arg: String) -> String {
+    static func setWidth(_ arg: String) -> String {
       guard let window else { return "no window" }
       if arg == "restore" {
         guard let saved = savedFrame else { return "restored" }
@@ -589,8 +612,10 @@ import SwitchboardCore
       return "width \(Int(window.contentView?.frame.width ?? 0))"
     }
 
-    private static func anchors(prefix: String, container: String?) -> String {
-      var found: [String] = []
+    /// The anchors whose names start with `prefix`, each with whether it lies inside the window and `container`. They
+    /// go by name, or with `drawnOrder` from the top of the window down.
+    static func anchors(prefix: String, container: String?, drawnOrder: Bool = false) -> String {
+      var found: [(text: String, anchor: ClickAnchorView)] = []
       for root in roots {
         // The frame view is the window's whole area. A content view can be larger than it, and a click outside it
         // hits nothing.
@@ -605,11 +630,38 @@ import SwitchboardCore
           let inside =
             (container == nil || box != nil)
             && anchorIsInside(frame, window: bounds, container: box.map { $0.convert($0.bounds, to: nil) })
-          found.append("\(anchor.name):\(inside ? "in" : "out")")
+          found.append(("\(anchor.name):\(inside ? "in" : "out")", anchor))
         }
       }
-      return found.isEmpty ? "none" : found.sorted().joined(separator: ",")
+      // The loop scrolls, so each anchor's place is read after it.
+      let top = { (anchor: ClickAnchorView) in anchor.convert(anchor.bounds, to: nil).maxY }
+      let ordered = drawnOrder ? found.sorted { top($0.anchor) > top($1.anchor) } : found.sorted { $0.text < $1.text }
+      return found.isEmpty ? "none" : ordered.map(\.text).joined(separator: ",")
     }
+
+    static func anchorNames(prefix: String) -> [String] {
+      roots.flatMap { ClickAnchorView.all(prefix: prefix, in: $0) }.map(\.name)
+    }
+
+    private static var viewPicker: NSSegmentedControl? {
+      window?.toolbar?.items.lazy.compactMap({ $0.view?.firstDescendant(NSSegmentedControl.self) }).first
+    }
+
+    /// The labels of the view picker's segments.
+    static func toolbarSegments() -> String {
+      guard let control = viewPicker else { return "none" }
+      return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
+    }
+
+    /// Selects the view picker's segment at `index` and sends the picker's action, as a click on the segment does.
+    static func pressToolbarSegment(_ index: Int) -> String {
+      guard let control = viewPicker, index < control.segmentCount else { return "no segment \(index)" }
+      control.selectedSegment = index
+      return control.sendAction(control.action, to: control.target) ? "pressed" : "no action"
+    }
+
+    /// The width and height of the anchor.
+    static func frame(of anchor: String) -> String { windowAnchor(anchor).map { size($0.bounds) } ?? "none" }
 
     static func toolbarReport(_ items: [(title: String?, visible: Bool)]) -> String {
       items.compactMap { item in
@@ -619,12 +671,21 @@ import SwitchboardCore
     }
 
     /// Clicks the button of the toolbar item whose title is `label`. A button in a SwiftUI `ToolbarItemGroup` lies
-    /// outside the views that a click anchor can reach.
+    /// outside the views that a click anchor can reach. On macOS 26 the item's view holds no AppKit button, so the click
+    /// goes through the window to the middle of that view.
     private static func pressToolbarItem(_ label: String) -> String {
-      guard let item = window?.toolbar?.items.first(where: { title(of: $0) == label }) else { return "no \(label)" }
-      guard let button = item.view?.firstDescendant(NSButton.self) else { return "no button in \(label)" }
-      button.performClick(nil)
-      return "pressed \(label)"
+      guard let window, let item = window.toolbar?.items.first(where: { title(of: $0) == label }) else {
+        return "no \(label)"
+      }
+      if let button = item.view?.firstDescendant(NSButton.self) {
+        button.performClick(nil)
+        return "pressed \(label)"
+      }
+      guard let view = item.view else { return "no view in \(label)" }
+      guard view.window === window else { return "the view of \(label) is not in the window" }
+      let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+      let result = press(at: point)
+      return result.hasPrefix("posted on ") ? "pressed \(label)" : result
     }
 
     /// SwiftUI leaves some items' labels empty, and then only the hosted view's accessibility label or a click anchor
@@ -735,7 +796,7 @@ import SwitchboardCore
       return NSPoint(x: buttonX + offset, y: frame.maxY + 9)
     }
 
-    private static var window: NSWindow? { TerminalSelfTest.window }
+    static var window: NSWindow? { TerminalSelfTest.window }
 
     /// The content views of the main window and the app's other visible windows, the main window's first. A popover
     /// draws in a window of its own. A closed popover's window stays in `NSApp.windows` with its content, ordered out.

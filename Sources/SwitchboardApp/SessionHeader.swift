@@ -61,21 +61,36 @@ struct SessionHeader: View {
     .clickAnchor("session-header")
   }
 
-  /// The branch or folder truncates first, then the PR's line. The repo, the issue, and the commit counts never
-  /// truncate.
+  /// The branch, the folder, and the work item truncate first, then the PR's line. The repo, the issue, and the commit
+  /// counts never truncate.
   @ViewBuilder private func link(_ item: SessionHeaderLine.Item) -> some View {
     switch item.kind {
     case .repo:
       Text(item.text).fontWeight(.medium).lineLimit(1).fixedSize().help(item.help).textSelection(.enabled)
     case .pr:
       HStack(spacing: 4) {
-        if let url = item.url { Link(item.text, destination: url).lineLimit(1).help(item.help) }
+        if let url = item.url {
+          Link(item.text, destination: url).lineLimit(1).prBriefPopover(session, help: item.help)
+        }
         if let stack = session.stack { StackChip(stack: stack).fixedSize() }
         if let owners = session.pr?.codeOwners { CodeOwnerShield(status: owners).fixedSize() }
       }
       .layoutPriority(1)
     case .issue:
       IssueBadge(session: session).fixedSize()
+    case .item:
+      Group {
+        if let url = item.url {
+          Link(destination: url) { Text(verbatim: item.text) }
+        } else {
+          Text(verbatim: item.text).textSelection(.enabled)
+        }
+      }
+      .lineLimit(1)
+      .truncationMode(.middle)
+      .help(item.help)
+      .accessibilityLabel("Work item \(item.text)")
+      .clickAnchor("session-item")
     case .branch, .folder:
       HStack(spacing: 3) {
         if item.kind == .branch {
@@ -93,7 +108,7 @@ struct SessionHeader: View {
 /// What the header shows beside the name and on its line of links.
 enum SessionHeaderLine {
   struct Item: Equatable {
-    enum Kind: Hashable { case repo, pr, issue, branch, folder, commits }
+    enum Kind: Hashable { case repo, pr, issue, item, branch, folder, commits }
     var kind: Kind
     var text: String
     var help: String
@@ -106,9 +121,9 @@ enum SessionHeaderLine {
     return s.permissionMode.map { "\(run) · \(PermissionMode.title($0)) mode" } ?? run
   }
 
-  /// The repo, the PR, the issue, the branch, and the branch's commit counts, in that order. The folder shows in place
-  /// of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https has no link, so
-  /// it is left out.
+  /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
+  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https
+  /// has no link, so it is left out.
   static func links(for s: SessionSummary) -> [Item] {
     var items: [Item] = []
     if let repo = RepoLabels.label(for: s) {
@@ -129,6 +144,10 @@ enum SessionHeaderLine {
         Item(
           kind: .issue, text: IssueBadge.label(for: issues, prRepo: s.pr?.repo, prHost: s.pr?.gitlabHost),
           help: IssueBadge.tooltip(for: issues, prRepo: s.pr?.repo, prHost: s.pr?.gitlabHost)))
+    }
+    if let work = s.item?.value {
+      let help = ["Work item \(work.id)", work.title].compactMap { $0 }.joined(separator: ": ")
+      items.append(Item(kind: .item, text: work.id, help: help, url: work.url.flatMap { URL(httpsOnly: $0) }))
     }
     if let branch = s.branch {
       items.append(Item(kind: .branch, text: branch, help: "Folder: \(s.cwd)"))

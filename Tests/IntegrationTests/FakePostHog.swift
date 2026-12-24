@@ -206,8 +206,8 @@ final class FakePostHog: @unchecked Sendable {
   /// Where a reply body holds this text, the fake puts the request's Authorization header.
   static let echoAuthorization = "{authorization}"
 
-  private let fd: Int32
-  let port: Int
+  private let listener: LoopbackListener
+  var port: Int { listener.port }
   private let lock = NSLock()
   private var log: [Request] = []
   private var sessions = 0
@@ -253,47 +253,11 @@ final class FakePostHog: @unchecked Sendable {
       throw TestError(description: "report-unclaimed.json is not JSON")
     }
     unclaimed = detail
-    let listener = socket(AF_INET, SOCK_STREAM, 0)
-    var addr = sockaddr_in()
-    addr.sin_family = sa_family_t(AF_INET)
-    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-    addr.sin_port = 0
-    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-    let bound = withUnsafeMutablePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in
-        bind(listener, p, len) == 0 && listen(listener, 16) == 0 && getsockname(listener, p, &len) == 0
-      }
-    }
-    guard bound else {
-      close(listener)
-      throw TestError(description: "can't listen on 127.0.0.1")
-    }
-    fd = listener
-    port = Int(UInt16(bigEndian: addr.sin_port))
-    _ = FakePostHog.ignoreSIGPIPE
-    // The thread holds the fake weakly, so deinit closes the socket, which ends the thread's accept.
-    Thread.detachNewThread { [weak self] in
-      while true {
-        let client = accept(listener, nil, nil)
-        if client < 0 {
-          if errno == EINTR { continue }
-          return
-        }
-        Thread.detachNewThread { [weak self] in
-          defer { close(client) }
-          self?.handle(client)
-        }
-      }
-    }
+    listener = try LoopbackListener()
+    listener.serve { [weak self] in self?.handle($0) }
   }
 
-  deinit {
-    close(fd)
-    release()
-  }
-
-  /// A held answer to an sbd that a test killed fails with EPIPE instead of ending the test process.
-  private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
+  deinit { release() }
 
   /// The URL for config.json's `selfDriving.url`.
   var url: String { "http://127.0.0.1:\(port)/mcp" }
@@ -448,7 +412,9 @@ final class FakePostHog: @unchecked Sendable {
   // MARK: HTTP
 
   private func handle(_ client: Int32) {
-    guard var request = read(client) else { return }
+    guard let read = HTTPMessage(from: client) else { return }
+    var request = Request(
+      method: read.method, path: read.path, headers: read.headers, body: read.body, answeredSession: nil)
     let id = request.body?["id"] ?? .null
     var sessionHeader: String?
     let (answer, hold, drop) = lock.withLock { () -> (Reply?, Bool, Bool) in
@@ -646,37 +612,6 @@ final class FakePostHog: @unchecked Sendable {
 
   private func message(_ id: JSON, result: JSON) -> String {
     JSON.object(["jsonrpc": "2.0", "id": id, "result": result]).text
-  }
-
-  private func read(_ client: Int32) -> Request? {
-    var data = Data()
-    var buffer = [UInt8](repeating: 0, count: 65536)
-    let separator = Data("\r\n\r\n".utf8)
-    var headerEnd: Range<Data.Index>?
-    var headers: [String: String] = [:]
-    var requestLine = ""
-    var length = 0
-    while true {
-      let n = recv(client, &buffer, buffer.count, 0)
-      if n <= 0 { return nil }
-      data.append(buffer, count: n)
-      if headerEnd == nil, let range = data.range(of: separator) {
-        headerEnd = range
-        let lines = String(decoding: data[..<range.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
-        requestLine = lines.first ?? ""
-        for line in lines.dropFirst() {
-          guard let colon = line.firstIndex(of: ":") else { continue }
-          headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
-        length = Int(headers["content-length"] ?? "0") ?? 0
-      }
-      if let end = headerEnd, data.count - end.upperBound >= length { break }
-    }
-    let parts = requestLine.split(separator: " ").map(String.init)
-    let body = headerEnd.flatMap { JSON.parse(Data(data[$0.upperBound...])) }
-    return Request(
-      method: parts.first ?? "", path: parts.count > 1 ? parts[1] : "", headers: headers, body: body,
-      answeredSession: nil)
   }
 
   private func write(_ client: Int32, _ status: Int, body: String, session: String?) {

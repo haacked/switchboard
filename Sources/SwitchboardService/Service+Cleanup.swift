@@ -147,9 +147,11 @@ extension Service {
   /// folder is gone. tmux starts a pane whose folder is missing in the home
   /// folder. For a session on a host, it throws `HostUnread` unless the host answered the check, so a folder
   /// is reported gone only when the host said so. It throws `FolderGone` only when the site confirms that the
-  /// folder does not exist. A folder that the site can't read throws an error that a later retry can pass.
+  /// folder does not exist. A folder that the site can't read throws an error that a later retry can pass, and so does
+  /// a folder whose worktree `resume` is recreating.
   func requireFolder(_ session: Session) throws {
     try refuseNotStarted(session)
+    if let refusal = recreatingRefusal(session.id) { throw refusal }
     let site = site(for: session)
     let exists = try site.confirmed("the folder of \(session.id)") { $0.exists(session.cwd) }
     guard !exists else { return }
@@ -159,7 +161,10 @@ extension Service {
     if entries[session.id]?.facts.cleanedUp != nil {
       throw FolderGone(description: "\(session.mention) was cleaned up, and its worktree is gone.")
     }
-    throw FolderGone(description: "\(session.cwd) is gone, so \(session.mention) can't start there.")
+    let recreate =
+      entries[session.id].map(canRecreateWorktree) == true
+      ? " Resume the session to recreate its worktree: sb resume \(session.id)" : ""
+    throw FolderGone(description: "\(session.cwd) is gone, so \(session.mention) can't start there.\(recreate)")
   }
 
   private func requireNoTurn(_ e: Entry) throws {

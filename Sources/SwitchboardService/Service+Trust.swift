@@ -26,40 +26,53 @@ extension Service {
 
   /// Records `trust_dialog` for each claude that shows the trust dialog,
   /// which opens a trust card. It checks a claude that runs with no hook
-  /// since its launch, once per launch. It captures the screens off the
-  /// state queue.
+  /// since its launch, once per launch. While the open card can only be
+  /// answered in the terminal, it checks again, because a wider pane shows a
+  /// path that a narrow one wrapped. It captures the screens off the state
+  /// queue.
   func noteTrustDialogs() {
-    let due: [(id: String, pane: String, launch: Int64?, site: any SessionSite)] = queue.sync {
-      entries.keys.sorted().compactMap { id in
-        guard let e = entries[id], !e.facts.hookSinceLaunch, e.facts.trustLaunch != e.facts.lastLaunch,
-          supports(.trustDialog, e.session), case .running = claudeState(id), let site = try? site(of: id)
-        else { return nil }
-        return (id, paneName(id, .claude), e.facts.lastLaunch, site)
-      }
+    let screens = claudeScreens { e in
+      !e.facts.hookSinceLaunch
+        && (e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true)
+        && supports(.trustDialog, e.session)
     }
-    guard !due.isEmpty else { return }
-    let screens = due.map { ($0, try? $0.site.screen($0.pane)) }
+    guard !screens.isEmpty else { return }
     queue.sync {
-      for case (let s, let screen?) in screens {
-        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, f.trustLaunch != s.launch, !f.hookSinceLaunch,
-          let folder = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustFolder)
+      for s in screens {
+        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, !f.hookSinceLaunch,
+          let cwd = entries[s.id]?.session.cwd,
+          let trust = ClaudeScreen.dialog(s.screen).flatMap(ClaudeScreen.trustDialog),
+          f.trustLaunch != s.launch || (f.trustCard?.trustNeedsTerminal == true && trust.repository != .unnamed)
         else { continue }
-        var data: [String: JSON] = ["folder": .string(folder)]
-        data["prompt"] = f.lastLaunchPrompt.map(JSON.string)
-        data["sent"] = entries[s.id]?.launchSent.map { .number(Double($0)) }
-        data["launch"] = s.launch.map { .number(Double($0)) }
+        var data = launchPromptData(s.id, f)
+        // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
+        data["folder"] = .string(trust.folder ?? cwd)
+        data["repository"] = trust.repository.recorded.map(JSON.string)
+        // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
+        if data["sent"] == nil, f.trustLaunch == s.launch { data["sent"] = f.trustCard?.input["sent"] }
         record(s.id, "trust_dialog", .object(data))
       }
     }
   }
 
-  /// Ends a trust card whose claude exited at the dialog. The launch's prompt,
-  /// which claude never read, goes back to the queue.
-  func closeTrust(_ card: Card) {
+  /// The launch fields of a startup dialog's event: the launch, its prompt, and the id of the prompt's `sent` event.
+  /// `closeStartupDialog` reads the prompt and the `sent` id back from the card.
+  func launchPromptData(_ id: String, _ f: SessionFacts) -> [String: JSON] {
+    var data: [String: JSON] = [:]
+    data["launch"] = f.lastLaunch.map { .number(Double($0)) }
+    data["prompt"] = f.lastLaunchPrompt.map(JSON.string)
+    data["sent"] = entries[id]?.launchSent.map { .number(Double($0)) }
+    return data
+  }
+
+  /// Ends a startup dialog's card whose claude exited at the dialog with its kind's `closedEvent`. The launch's
+  /// prompt, which claude never read, goes back to the queue.
+  func closeStartupDialog(_ card: Card) {
+    guard let event = card.kind.closedEvent else { return }
     var data: [String: JSON] = ["card": .number(Double(card.id))]
     let sent = card.input["sent"]?.int.map(Int64.init)
     data["prompt"] = requeueLaunchPrompt(card.session, card.input["prompt"]?.string, sent: sent).map(JSON.string)
-    record(card.session, "trust_closed", .object(data))
+    record(card.session, event, .object(data))
   }
 
   /// Puts a launch's prompt that claude never read at the front of the queue, so the next start delivers it before

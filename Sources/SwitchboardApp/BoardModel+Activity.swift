@@ -21,6 +21,19 @@ struct ActivityState {
   /// The timer that settles `pendingNav`. A newer navigation cancels it.
   var settleTimer: Task<Void, Never>?
   var terminalWaits: [String: TerminalWait] = [:]
+  /// Whether the app was active with its main window open at the last `noteFront`, or nil before the first one.
+  var front: Bool?
+  /// The item and the pane that the Inbox shows, and since when. `recorded` says whether an `inbox.shown` event
+  /// names them.
+  var inboxShown: InboxShown?
+
+  struct InboxShown {
+    var session: String
+    var ref: String
+    var terminal: Bool
+    var t: Int64
+    var recorded = false
+  }
 
   struct PendingNav {
     var place: ActivityPlace
@@ -106,7 +119,10 @@ extension BoardModel {
   }
 
   nonisolated static func post(_ batch: [ActivityEvent], _ send: (String, [String: JSON]) throws -> JSON) -> Bool {
-    (try? send("activity-record", ["events": try JSON(encoding: batch)])) != nil
+    guard let events = try? JSON(encoding: batch) else { return false }
+    var args: [String: JSON] = ["events": events]
+    if let build = BuildInfo.current { args["build"] = .string(build) }
+    return (try? send("activity-record", args)) != nil
   }
 
   // MARK: Commands
@@ -144,14 +160,20 @@ extension BoardModel {
 
   /// `navigate` calls this each time it records a location. A push is the user's navigation. A replace that no
   /// user entry point named is the app's own, such as a refresh that drops the selected session, and records
-  /// `auto`. The place counts once it stays on screen for `settleMs`.
-  func noteNavigation(_ mode: NavRecord) {
+  /// `auto`. The place counts once it stays on screen for `settleMs` from the time at which the user entered it.
+  /// A click in the place that is settling changes only `via`, and a refresh, which replaces the location every
+  /// second, changes nothing.
+  func noteNavigation(_ mode: NavRecord, at t: Int64 = nowMs()) {
     guard activity.enabled != false else { return }
     let via = activity.navVia ?? (mode == .push ? "list" : "auto")
     let place = activityPlace(location)
-    // A refresh replaces the location every second, and it must not restart a place that is still settling.
-    if mode == .replace, activity.navVia == nil, let pending = activity.pendingNav, place.isSame(as: pending.place) {
-      return
+    if let pending = activity.pendingNav {
+      if place.isSame(as: pending.place) {
+        if mode == .push || activity.navVia != nil { activity.pendingNav?.via = via }
+        return
+      }
+      // The timer can run after the call that leaves the place.
+      if t - pending.t >= Self.settleMs { recordNavigation(pending) }
     }
     if let recorded = activity.place, place.isSame(as: recorded) {
       activity.pendingNav = nil
@@ -159,7 +181,7 @@ extension BoardModel {
     }
     activity.navTokens += 1
     let token = activity.navTokens
-    activity.pendingNav = ActivityState.PendingNav(place: place, via: via, t: nowMs(), token: token)
+    activity.pendingNav = ActivityState.PendingNav(place: place, via: via, t: t, token: token)
     activity.settleTimer?.cancel()
     activity.settleTimer = Task { @MainActor in
       try? await Task.sleep(nanoseconds: UInt64(Self.settleMs) * 1_000_000)
@@ -167,11 +189,25 @@ extension BoardModel {
     }
   }
 
+  /// `navigate` calls this for every change of the place, the Inbox item, or the Inbox's pane.
+  /// Both calls read one time, so the call that records an item's stay has recorded the move into the Inbox.
+  func noteLocationChange(_ mode: NavRecord) {
+    let t = nowMs()
+    noteNavigation(mode, at: t)
+    noteInboxShown(at: t)
+    noteLook()
+  }
+
   func settleNavigation(_ token: Int) {
     guard let pending = activity.pendingNav, pending.token == token else { return }
     activity.pendingNav = nil
-    let place = activityPlace(location)
-    guard place.isSame(as: pending.place) else { return }
+    if activityPlace(location).isSame(as: pending.place) { recordNavigation(pending) }
+  }
+
+  /// Reads the kind of the pending session again, because a session that sbd just made has no kind until a refresh
+  /// lists it.
+  private func recordNavigation(_ pending: ActivityState.PendingNav) {
+    let place = pending.place.session.map(activityPlace(session:)) ?? pending.place
     var data: [String: JSON] = ["to": .string(place.kind), "via": .string(pending.via)]
     if let from = activity.place { data["from"] = .string(from.kind) }
     if let state = place.session.flatMap(summary)?.state { data["state"] = .string(state.rawValue) }
@@ -186,15 +222,82 @@ extension BoardModel {
     case .issues: return ActivityPlace(kind: "issues")
     case .loops: return ActivityPlace(kind: "loops")
     case .selfDriving: return ActivityPlace(kind: "self-driving")
-    case .session(let id):
-      switch summary(id)?.kind {
-      case .manager: return ActivityPlace(kind: "manager", session: id)
-      case .chat: return ActivityPlace(kind: "chat", session: id)
-      case .operator: return ActivityPlace(kind: "operator", session: id)
-      case .operatorChat: return ActivityPlace(kind: "operator-chat", session: id)
-      case .work, nil: return ActivityPlace(kind: "session", session: id)
-      }
+    case .source: return ActivityPlace(kind: "source")
+    case .session(let id): return activityPlace(session: id)
     }
+  }
+
+  private func activityPlace(session id: String) -> ActivityPlace {
+    switch summary(id)?.kind {
+    case .manager: return ActivityPlace(kind: "manager", session: id)
+    case .chat: return ActivityPlace(kind: "chat", session: id)
+    case .operator: return ActivityPlace(kind: "operator", session: id)
+    case .operatorChat: return ActivityPlace(kind: "operator-chat", session: id)
+    case .work, nil: return ActivityPlace(kind: "session", session: id)
+    }
+  }
+
+  // MARK: The Inbox
+
+  /// Records that the Inbox showed an item in one pane, once that stayed on screen for `settleMs` with the app in
+  /// front and the main window open. Each refresh calls it, and so does each change of the location and each
+  /// `noteFront`, so the time is one unbroken stay. The call that ends a stay records it too. An item or a pane
+  /// that comes back on screen records again. sbd reads the first event for when the item was shown, and the last
+  /// for its pane.
+  func noteInboxShown(at t: Int64 = nowMs()) {
+    var current: ActivityState.InboxShown?
+    if activity.enabled == true, isAppActive(), showsMainWindow(), visibleView == .inbox, !showsMultiSelectionPane,
+      let id = currentInboxItem, let session = sessions.first(where: { $0.id == id }), let ref = session.triage?.ref
+    {
+      let terminal = TriageDetail.pane(for: session, showingTerminal: showingTerminal) == .terminal
+      current = ActivityState.InboxShown(session: id, ref: ref, terminal: terminal, t: t)
+    }
+    let shown = activity.inboxShown
+    if let shown, !shown.recorded, t - shown.t >= Self.settleMs {
+      activity.inboxShown?.recorded = true
+      recordActivity("inbox.shown", session: shown.session, at: shown.t, ["terminal": .bool(shown.terminal)])
+    }
+    if let shown, let current, shown.session == current.session, shown.ref == current.ref,
+      shown.terminal == current.terminal
+    {
+      return
+    }
+    activity.inboxShown = current
+  }
+
+  /// Records `activate` when the app's main window comes in front, and `deactivate` when it stops being there: the
+  /// app goes to the background, or the window closes while another window keeps the app active. Each refresh calls
+  /// it, and so does each notification of `observeActivity`.
+  func noteFront() {
+    let front = isAppActive() && showsMainWindow()
+    if activity.enabled != false, activity.front != front {
+      activity.front = front
+      recordActivity("app", ["event": front ? "activate" : "deactivate"])
+    }
+    noteInboxShown()
+    noteLook()
+  }
+
+  /// Where the user is when they act on the session's item, or with no session, on a project. An act on a session
+  /// that the view doesn't show, as from the sidebar's menu, is `other`.
+  func actionPlace(_ id: String?) -> ActionPlace {
+    switch visibleView {
+    case .inbox where id != nil && currentInboxItem == id && !showsMultiSelectionPane:
+      guard let session = sessions.first(where: { $0.id == id }) else { return .inbox }
+      return TriageDetail.pane(for: session, showingTerminal: showingTerminal) == .terminal ? .inboxTerminal : .inbox
+    case .board: return .board
+    case nil where id != nil && selection == id: return .session
+    default: return .other
+    }
+  }
+
+  /// The request's arguments with the user's place, when the request can resolve an Inbox item and the log is on.
+  /// `place` is for a caller that acts on another session's item. A request that names no session, such as a
+  /// project's pause, takes the place of the view.
+  func addingPlace(_ op: String, _ args: [String: JSON], _ place: ActionPlace?) -> [String: JSON] {
+    guard activity.enabled == true, InboxOutcome(op: op, args: .object(args)) != nil else { return args }
+    let place = place ?? actionPlace(args["session"]?.string)
+    return args.merging(["place": .string(place.rawValue)]) { $1 }
   }
 
   // MARK: Terminal waits
@@ -229,7 +332,7 @@ extension BoardModel {
     TerminalConnection.Observer(
       opening: { [weak self] in self?.beginTerminalWait(id) },
       opened: { [weak self] in self?.terminalsAttached(id) },
-      failed: { [weak self] in self?.recordError("open", $0) })
+      failed: { [weak self] in self?.recordError("open", $0, session: id) })
   }
 
   func terminalsAttached(_ id: String) {
@@ -273,25 +376,29 @@ extension BoardModel {
 
   // MARK: App and window
 
-  /// Records the app's launch, its moves to and from the background, its quit, and the main window's size
-  /// after each resize and full-screen change.
+  /// Records the app's launch, each time its main window comes in front or stops being there, its quit, and the
+  /// main window's size after each resize and full-screen change.
   func observeActivity() {
     recordActivity("app", ["event": "launch"])
     withNavVia("launch") { noteNavigation(.replace) }
     recordWindow(NSApp?.switchboardWindow)
     let center = NotificationCenter.default
-    let app: [(Notification.Name, String)] = [
-      (NSApplication.didBecomeActiveNotification, "activate"),
-      (NSApplication.didResignActiveNotification, "deactivate"),
-    ]
-    for (name, event) in app {
+    for name in [
+      NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+      NSWindow.didBecomeMainNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+    ] {
       center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.recordActivity("app", ["event": .string(event)]) }
+        MainActor.assumeIsolated { self?.noteFront() }
       }
+    }
+    // The window is still open while AppKit posts this.
+    center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
+      DispatchQueue.main.async { self?.noteFront() }
     }
     center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) {
       [weak self] _ in
       MainActor.assumeIsolated {
+        self?.noteInboxShown()
         self?.recordActivity("app", ["event": "quit"])
         self?.flushActivityNow()
       }
@@ -322,9 +429,10 @@ extension BoardModel {
   }
 
   /// Records a failed request by its name and the kind of failure. The error's message stays out of the log.
-  func recordError(_ op: String, _ error: Error) {
+  func recordError(_ op: String, _ error: Error, session: String? = nil) {
     let place = ActivityKinds.requests.contains(op) ? op : "other"
-    recordActivity("error", ["where": .string(place), "code": .string(ActivityKinds.errorCode(error))])
+    recordActivity(
+      "error", session: session, ["where": .string(place), "code": .string(ActivityKinds.errorCode(error))])
   }
 }
 
@@ -337,6 +445,7 @@ extension MainView {
     case .issues: .showIssues
     case .loops: .showLoops
     case .selfDriving: .showSelfDriving
+    case .source: .showSource
     }
   }
 }

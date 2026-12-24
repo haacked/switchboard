@@ -60,6 +60,47 @@ private func withSessions(
   }
 }
 
+/// A request on mini's socket from a client with this test's pid, and what sbd answers. `isRun` says whether a
+/// `cli` run that sbd placed in `m1` has that pid, and `exits` when the run's `sb` exits. A nil `refusal` is a
+/// request that succeeds.
+struct SenderCase: Sendable, CustomTestStringConvertible {
+  enum Exit: Sendable { case never, beforeTheRequest, afterSbdFoundTheSender }
+
+  var testDescription: String
+  var isRun = true
+  var exits = Exit.never
+  var op = "link-add"
+  var args: [String: JSON] = ["session": "m1", "url": "https://example.com/a"]
+  var refusal: String?
+}
+
+private let senderCases = [
+  SenderCase(testDescription: "a run that keeps running adds a link to its session"),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session adds a link", exits: .afterSbdFoundTheSender),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session can't name another session as its caller",
+    exits: .afterSbdFoundTheSender, args: ["session": "m2", "url": "https://example.com/a", "caller": "m2"],
+    refusal: "the request names m2 as its caller, but it runs inside"),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session can't send as another session",
+    exits: .afterSbdFoundTheSender, op: "send", args: ["session": "m1", "text": "hi", "from": "m2"],
+    refusal: "the request names m2 as its from, but it runs inside"),
+  SenderCase(
+    testDescription: "a run that keeps running can't send as another session",
+    op: "send", args: ["session": "m1", "text": "hi", "from": "m2"],
+    refusal: "the request names m2 as its from, but it runs inside"),
+  SenderCase(
+    testDescription: "a run that exits after sbd found its session lists the host's sessions",
+    exits: .afterSbdFoundTheSender, op: "ls", args: [:]),
+  SenderCase(
+    testDescription: "a run that exited before its request arrived runs as no session",
+    exits: .beforeTheRequest, refusal: "Claude can add or remove links only from inside its own session"),
+  SenderCase(
+    testDescription: "a client that is no run runs as no session", isRun: false,
+    refusal: "Claude can add or remove links only from inside its own session"),
+]
+
 /// A service that holds the sessions of `withSessions` and three sessions on the perSession host boxes: `b1` and
 /// `b2`, which have box records, and `p1`, which has none and so runs at the host itself.
 private func withBoxSessions(_ body: (Service) throws -> Void) throws {
@@ -682,6 +723,134 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  // MARK: Pauses
+
+  /// Where text from the Slack judge can sit: the note of an answer that the judge accepted, the note of a reply that
+  /// sbd surfaced after the judge's calls failed, the reason of a "not an answer" judgment, and a failed call's error.
+  enum JudgeText: String, CaseIterable, Sendable { case judgedNote, unjudgedNote, judgedReason, failedError }
+
+  struct JudgeTextRow: Sendable, CustomTestStringConvertible {
+    var op: String
+    var text: JudgeText
+    var testDescription: String { "\(op) \(text.rawValue)" }
+  }
+
+  /// `ls` and `get` hold no `pause-judged` event, so only an answer's note can reach them.
+  static let judgeTextRows =
+    JudgeText.allCases.map { JudgeTextRow(op: "events", text: $0) }
+    + ["ls", "get"].flatMap { op in
+      [JudgeText.judgedNote, .unjudgedNote].map { JudgeTextRow(op: op, text: $0) }
+    }
+
+  private static let judgeMark = "ZQJX"
+
+  /// Pauses the session with an answer whose note is the mark, and records the events of that answer.
+  private static func answer(_ service: Service, _ id: String, judged: Bool) throws {
+    let answer = Pause.Answer(
+      ts: "1794965246.462679", user: "U1", name: "Ana", link: "https://example.slack.com/x", judged: judged,
+      note: judgeMark)
+    var pause = Pause(by: .you, since: 5)
+    pause.answer = answer
+    try service.queue.sync {
+      service.entries[id]?.session.pause = pause
+      _ = service.record(id, "pause-answer", try JSON(encoding: answer))
+      _ = service.record(id, "unpaused", ["pause": try JSON(encoding: pause)])
+    }
+  }
+
+  /// A card from the host can name any Slack thread, so what the judge or its failed call wrote stays on this Mac.
+  /// The host still reads who replied, and the ts of the reply that sbd judged.
+  @Test(.timeLimit(.minutes(1)), arguments: judgeTextRows)
+  func whatTheSlackJudgeWroteReachesThisMacAndNotTheHost(_ row: JudgeTextRow) throws {
+    try withSessions { service in
+      var kept = "Ana"
+      switch row.text {
+      case .judgedNote: try Self.answer(service, "m1", judged: true)
+      case .unjudgedNote: try Self.answer(service, "m1", judged: false)
+      case .judgedReason:
+        kept = "1794965246.462679"
+        service.queue.sync {
+          _ = service.record("m1", "pause-judged", ["ts": .string(kept), "reason": .string(Self.judgeMark)])
+        }
+      case .failedError:
+        kept = "1794965246.462679"
+        service.queue.sync {
+          _ = service.record(
+            "m1", "pause-judged", ["ts": .string(kept), "error": .string(Self.judgeMark), "failures": 2])
+        }
+      }
+      let request = Request(op: row.op, args: row.op == "get" ? ["session": "m1"] : [:])
+
+      let mac = service.handleOnLargeStack(request, origin: .mac)
+      let host = service.handleOnLargeStack(request, origin: .remote(.host("mini")))
+
+      #expect(mac.result?.text.contains(Self.judgeMark) == true, "\(mac)")
+      #expect(host.ok, "\(host.error ?? "")")
+      #expect(host.result?.text.contains(Self.judgeMark) == false, "\(host)")
+      #expect(host.result?.text.contains(kept) == true, "\(host)")
+    }
+  }
+
+  /// The acknowledgment keeps the reason that the item showed, and the host reads the `ack` event.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func anAcknowledgedAnswerKeepsItsNoteOutOfTheHostsEvents(judged: Bool) throws {
+    try withSessions { service in
+      try Self.answer(service, "m1", judged: judged)
+      let ack = service.handleOnLargeStack(Request(op: "ack", args: ["session": "m1"]), origin: .mac)
+      #expect(ack.ok, "\(ack.error ?? "")")
+
+      let host = service.handleOnLargeStack(Request(op: "events", args: [:]), origin: .remote(.host("mini")))
+      let events = try #require(host.result?.text)
+
+      #expect(events.contains("\"ack\""), "\(events)")
+      #expect(!events.contains(Self.judgeMark), "\(events)")
+    }
+  }
+
+  /// The host's `get` shows the same state and reason as this Mac's. Only the note is missing.
+  @Test(.timeLimit(.minutes(1)))
+  func theHostReadsAnUnjudgedAnswerWithoutItsNote() throws {
+    try withSessions { service in
+      try Self.answer(service, "m1", judged: false)
+      let request = Request(op: "get", args: ["session": "m1"])
+
+      let mac = try #require(service.handleOnLargeStack(request, origin: .mac).result)
+      let host = try #require(service.handleOnLargeStack(request, origin: .remote(.host("mini"))).result)
+
+      #expect(host["state"]?.string == AttentionState.needsYou.rawValue)
+      #expect(host["state"] == mac["state"])
+      #expect(host["reason"] == mac["reason"])
+      #expect(
+        host["reason"]?.string?.hasPrefix(
+          "Ana replied in Slack, and sbd couldn't check whether it answers: https://example.slack.com/x") == true,
+        "\(host["reason"]?.text ?? "")")
+      #expect(mac["pause"]?["answer"]?["note"]?.string == Self.judgeMark)
+      #expect(host["pause"]?["answer"]?["note"] == nil)
+    }
+  }
+
+  /// The digest leaves out a paused child until it is marked done, so the answer's note reaches no parent.
+  @Test(.timeLimit(.minutes(1)), arguments: [("m1", "mini"), ("l1", nil)] as [(String, String?)])
+  func aParentHearsNothingOfItsPausedChildsAnswer(parent: String, host: String?) throws {
+    try withSessions { service in
+      service.queue.sync {
+        var child = session("c1", host: host)
+        child.parent = parent
+        var entry = Service.Entry(session: child)
+        entry.facts.prompts = 1
+        service.entries["c1"] = entry
+      }
+      try Self.answer(service, "c1", judged: false)
+
+      let digest = { service.queue.sync { service.digest(parent, now: nowMs()) } }
+
+      #expect(digest() == nil)
+      service.queue.sync { service.entries["c1"]?.session.done = true }
+      let done = try #require(digest())
+      #expect(!done.contains(Self.judgeMark.prefix(3)), "\(done)")
+    }
+  }
+
   // MARK: Cards
 
   /// A host's request never counts as the user's, so it answers no card.
@@ -882,12 +1051,13 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
-  /// The recheck covers every session that the request names, not only `session`. mini's `m2` leaves and a local
-  /// session takes its id after `authorize` checked it.
+  /// The recheck covers every session that the request names, not only `session`, and the `from` that sbd writes for
+  /// a `send` from a run that it placed in `m2`. mini's `m2` leaves and a local session takes its id after `authorize`
+  /// checked it.
   @Test(
     .timeLimit(.minutes(2)),
     arguments: [
-      ("send", ["session": "m1", "text": "hello", "from": "m2"]), ("events", ["sessions": ["m1", "m2"]]),
+      ("send", ["session": "m1", "text": "hello"]), ("events", ["sessions": ["m1", "m2"]]),
       ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
     ] as [(String, [String: JSON])])
   func anOpWhoseOtherSessionLeftTheHostAfterTheCheckFailsAndChangesNothing(op: String, args: [String: JSON]) throws {
@@ -898,7 +1068,12 @@ private func ids(_ answer: Response) -> [String] {
       }
       let before = try service.logged()
 
-      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+      let pid = Int(getpid())
+      let caller: Caller = op == "send" ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
+      let answer = try Self.whileRunning(Self.placed(on: .host("mini"), in: "m2"), pid: pid, in: service) {
+        service.handleOnLargeStack(
+          Request(op: op, args: .object(args)), origin: .remote(.host("mini")), caller: caller)
+      }
       settle(service)
 
       #expect(!answer.ok)
@@ -906,6 +1081,241 @@ private func ids(_ answer: Response) -> [String] {
       #expect(try service.logged() == before)
       #expect(service.queue.sync { service.entries["m1"]!.session.waits ?? [] }.isEmpty)
     }
+  }
+
+  /// A request on a host's socket names its sender only through a `cli` run that sbd started and placed. Any other
+  /// client, such as a process on the host that writes to the forward, runs as no session, so the `caller` and
+  /// `from` that it names are dropped.
+  @Test(.timeLimit(.minutes(1)))
+  func aClientOnAHostsSocketThatIsNoCliRunRunsAsNoSession() throws {
+    try withSessions { service in
+      let origin = RequestOrigin.remote(.host("mini"))
+      let me = Caller.client(pid: Int(getpid()), auditToken: try ownAuditToken())
+      let named = Request(op: "send", args: ["session": "m1", "text": "hi", "from": "m1", "caller": "m1"])
+
+      #expect(try service.sender(of: "send", origin: origin, caller: me) == .unverified)
+      #expect(try service.sender(of: "send", origin: origin, caller: .inProcess) == .unverified)
+      let attributed = try service.attributed(named, by: .unverified)
+      #expect(attributed.args["from"] == nil)
+      #expect(attributed.args["caller"] == nil)
+      #expect(attributed.args["insideClaude"] == true)
+    }
+  }
+
+  /// A `cli` run counts only on its own site's socket, and only while the token from the connect names a live
+  /// process, so a client with the pid of a run elsewhere or a reused pid runs as no session.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunCountsOnlyOnItsSiteAndWithALiveToken() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let live = try ownAuditToken()
+      var dead = live
+      dead.val.7 &+= 1
+      let sender = { (client: HostCLIClient, token: audit_token_t) -> Sender in
+        try Self.whileRunning(client, pid: pid, in: service) {
+          try service.hostSender(
+            .host("mini"), .client(pid: pid, auditToken: token), read: service.readSnapshot(onSite:))
+        }
+      }
+
+      #expect(try sender(Self.placed(on: .host("mini")), live) == .session("m1"))
+      #expect(try sender(Self.placed(on: .host("other")), live) == .unverified)
+      #expect(try sender(Self.placed(on: .host("mini")), dead) == .unverified)
+      #expect(try sender(HostCLIClient(site: .host("mini"), place: nil), live) == .unverified)
+    }
+  }
+
+  /// A run whose host sbd can't read fails its request and names the host, so a session's `send` never goes out
+  /// with no sender. The failure is not kept, so the run's next request reads the host again.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunWhoseHostSbdCantReadFailsItsRequest() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let unread = HostCLIClient(site: .host("mini"), place: Self.place)
+      try Self.whileRunning(unread, pid: pid, in: service) {
+        for _ in 0..<2 {
+          #expect {
+            try service.sender(of: "send", origin: .remote(.host("mini")), caller: me)
+          } throws: { error in
+            "\(error)".contains("sbd couldn't read mini's processes")
+          }
+        }
+        #expect(unread.session { _ in "m1" } == "m1")
+      }
+    }
+  }
+
+  /// sbd places a `cli` run among the site's own sessions only, so a pane named after a session on another site
+  /// places nothing.
+  @Test(.timeLimit(.minutes(1)))
+  func aCliRunIsPlacedAmongTheSitesOwnSessions() throws {
+    try withSessions { service in
+      let place = Self.place
+      let readWithPane = { (pane: String) -> Service.Snapshot in
+        var read = Service.Snapshot()
+        read.processes = ProcessTable.parse(
+          [
+            "1 0 1 /sbin/init", "50 1 50 tmux -S /home/u/.sb/tmux.sock new-session", "100 50 100 -bash",
+            "300 100 300 python3 /home/u/.sb/bin/sb-shim cli send",
+            "301 300 300 /bin/sh -c read line \(HostPlacement.mark(of: place))",
+          ].joined(separator: "\n"))
+        read.panes = [pane: PaneRow(pid: 100, dead: false, clients: 0, server: 50)]
+        return read
+      }
+      #expect(service.installAndPlace(place, in: readWithPane("m1-claude"), on: .host("mini")) == "m1")
+      #expect(service.installAndPlace(place, in: readWithPane("o1-claude"), on: .host("mini")) == nil)
+      #expect(service.installAndPlace(place, in: readWithPane("l1-claude"), on: .host("mini")) == nil)
+    }
+  }
+
+  /// A host's request of an op in `unplacedOps` runs as no session, even from a placed run.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnplacedOpFromAPlacedRunRunsAsNoSession() throws {
+    try withSessions { service in
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let origin = RequestOrigin.remote(.host("mini"))
+      try Self.whileRunning(Self.placed(on: .host("mini")), pid: pid, in: service) { () throws in
+        for op in ["ls", "get", "events", "group-show", "item"] {
+          #expect(try service.sender(of: op, origin: origin, caller: me) == .unverified, "\(op)")
+        }
+        #expect(try service.sender(of: "send", origin: origin, caller: me) == .session("m1"))
+      }
+    }
+  }
+
+  /// sbd decides the sender of a host's request once, before `afterHostAuthorize` runs. A run whose `sb` exits
+  /// there keeps the session that sbd placed it in, so the op runs as that session's or is refused as that
+  /// session's. It never runs as no session's.
+  @Test(.timeLimit(.minutes(2)), arguments: senderCases)
+  func aHostsRequestRunsWithTheSenderThatSbdFoundFirst(row: SenderCase) throws {
+    try withSessions { service in
+      service.queue.sync { service.entries["m2"] = Service.Entry(session: session("m2", host: "mini")) }
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let running = OSAllocatedUnfairLock(initialState: row.exits != .beforeTheRequest)
+      if row.exits == .afterSbdFoundTheSender { service.afterHostAuthorize = { running.withLock { $0 = false } } }
+      let client = Self.placed(on: .host("mini"))
+      if row.isRun { _ = service.hostCLIRunner.register(client, isRunning: { running.withLock { $0 } }) { pid } }
+      defer { service.hostCLIRunner.unregister(client, pid: pid) }
+
+      let answer = service.handleOnLargeStack(
+        Request(op: row.op, args: .object(row.args)), origin: .remote(.host("mini")), caller: me)
+      settle(service)
+
+      if let refusal = row.refusal {
+        #expect(!answer.ok)
+        #expect(answer.error?.contains(refusal) == true, "\(answer.error ?? "")")
+        #expect(try service.logged().isEmpty)
+      } else {
+        #expect(answer.ok, "\(answer.error ?? "")")
+      }
+    }
+  }
+
+  /// The placement read is a use of the site from before it starts until it ends, so the idle check of a hogli
+  /// site never closes the link under it. A run that sbd placed, and a run with no place, read nothing.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "a run with a place whose read answers", "a run with a place whose read throws", "a run that sbd placed",
+      "a run with no place",
+    ])
+  func thePlacementReadIsAUseOfTheSite(row: String) throws {
+    try withSessions { service in
+      let key = SiteKey.host("mini")
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+      let client =
+        switch row {
+        case "a run that sbd placed": Self.placed(on: key)
+        case "a run with no place": HostCLIClient(site: key, place: nil)
+        default: HostCLIClient(site: key, place: Self.place)
+        }
+      let uses = { service.queue.sync { service.siteStates[key]?.uses ?? 0 } }
+      var duringRead: [Int] = []
+
+      let sender = Result {
+        try Self.whileRunning(client, pid: pid, in: service) {
+          try service.hostSender(key, me) { _ in
+            duringRead.append(uses())
+            if row.hasSuffix("throws") { throw APIError("no answer") }
+            return Service.Snapshot()
+          }
+        }
+      }
+
+      #expect(duringRead == (row.hasPrefix("a run with a place") ? [1] : []))
+      #expect(uses() == 0)
+      switch row {
+      case "a run with a place whose read throws":
+        #expect(throws: (any Error).self) { try sender.get() }
+      case "a run that sbd placed": #expect(try sender.get() == .session("m1"))
+      default: #expect(try sender.get() == .unverified)
+      }
+    }
+  }
+
+  /// A removal that forgets a box during the placement read waits for the read's use of the site to end, and then
+  /// drops all that sbd keeps for the site. sbd installs the read inside that use, so the removed box's panes and
+  /// processes don't come back.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "a box that stays, whose read answers", "a box forgotten during a read that answers",
+      "a box forgotten during a read that throws",
+    ])
+  func aBoxForgottenDuringThePlacementReadLeavesNothing(row: String) throws {
+    try withBoxSessions { service in
+      let box = try #require(service.queue.sync { service.entries["b1"]?.session })
+      let key = try #require(box.siteKey)
+      service.sites.add(key: key, config: try #require(service.config.hosts["boxes"]), destination: "tester@box")
+      let pid = Int(getpid())
+      let me = Caller.client(pid: pid, auditToken: try ownAuditToken())
+
+      let sender = Result {
+        try Self.whileRunning(HostCLIClient(site: key, place: Self.place), pid: pid, in: service) {
+          try service.hostSender(key, me) { _ in
+            if row.contains("forgotten") { service.queue.sync { service.forgetBox(box) } }
+            if row.hasSuffix("throws") { throw APIError("no answer") }
+            var read = Service.Snapshot()
+            read.taken = 7
+            return read
+          }
+        }
+      }
+
+      let (kept, taken) = service.queue.sync {
+        (service.siteStates[key] != nil, service.siteStates[key]?.snapshot?.taken)
+      }
+      #expect(kept == !row.contains("forgotten"))
+      #expect(taken == (row.contains("forgotten") ? nil : 7))
+      #expect((service.sites.site(key) != nil) == !row.contains("forgotten"))
+      if row.hasSuffix("throws") {
+        #expect(throws: (any Error).self) { try sender.get() }
+      } else {
+        #expect(try sender.get() == .unverified)
+      }
+    }
+  }
+
+  static let place = "0123456789abcdef0123456789abcdef"
+
+  /// A `cli` run's client on `site` that sbd already placed in `session`.
+  static func placed(on site: SiteKey, in session: String = "m1") -> HostCLIClient {
+    let client = HostCLIClient(site: site, place: place)
+    _ = client.session { _ in session }
+    return client
+  }
+
+  /// `body`'s result while `client` is the client of the run with the pid.
+  static func whileRunning<T>(
+    _ client: HostCLIClient, pid: Int, in service: Service, _ body: () throws -> T
+  ) throws -> T {
+    _ = service.hostCLIRunner.register(client, isRunning: { true }) { pid }
+    defer { service.hostCLIRunner.unregister(client, pid: pid) }
+    return try body()
   }
 
   // MARK: cli

@@ -93,6 +93,10 @@ struct ContentView: View {
     Binding(get: { model.quickAsk != nil }, set: { if !$0 { model.closeQuickAsk() } })
   }
 
+  private var isShowingExplain: Binding<Bool> {
+    Binding(get: { model.explain != nil }, set: { if !$0 { model.closeExplain() } })
+  }
+
   var body: some View {
     let column = model.detailColumn
     let deleteConfirmation = model.confirmingDelete.map(DeleteConfirmation.init)
@@ -121,6 +125,7 @@ struct ContentView: View {
         case .main(.issues): IssuesView()
         case .main(.loops): LoopsView()
         case .main(.selfDriving): SelfDrivingView()
+        case .main(.source(let id)): WorkItemsView(sourceID: id).id(id)
         }
       }
       // The delete dialog is on the split view. Two dialogs on one view can hide each other.
@@ -176,17 +181,17 @@ struct ContentView: View {
     .sheet(isPresented: isShowingQuickAsk) {
       QuickAskView().environmentObject(model)
     }
+    .sheet(isPresented: isShowingExplain) {
+      ExplainView().environmentObject(model)
+    }
     .sheet(isPresented: isShowingDoneRemoval) {
       DoneRemovalSheet().environmentObject(model).inlineLinks(model)
-    }
-    .sheet(model, presenting: \.pickingSnoozeTime) { id in
-      UntilPicker(
-        session: id, verb: "Snooze", apply: { model.snooze(id, until: $0) }, close: { model.pickingSnoozeTime = nil })
     }
     .sheet(model, presenting: \.pickingPauseTime) { id in
       UntilPicker(
         session: id, verb: "Pause", apply: { model.pause(id, until: $0) }, close: { model.pickingPauseTime = nil })
     }
+    .sheet(model, presenting: \.pausingUntilReply) { PauseUntilReplySheet(state: $0) }
     .sheet(model, presenting: \.pickingReminderTime) { id in
       UntilPicker(
         session: id, verb: "Remind Me", apply: { model.remindAgain(id, at: $0) },
@@ -250,8 +255,7 @@ struct Sidebar: View {
       if groups.isEmpty && model.filterHidesAllWork { FilterHidesAll() }
       if groups.isEmpty && model.sidebarQueryHidesAll { ContentUnavailableView.search(text: model.sidebarQuery) }
       ForEach(groups) { group in
-        let state = group.state
-        Section(isExpanded: expanded(state)) {
+        Section(isExpanded: expanded(group.key)) {
           ForEach(group.rows) { row in
             HStack(spacing: 4) {
               SessionRow(
@@ -261,6 +265,7 @@ struct Sidebar: View {
               NotesButton(session: row.session)
               if CleanupOffer.canCleanUp(row.session) { CleanupButton(session: row.session) }
               if row.session.isRemovableDone { DeleteButton(session: row.session) }
+              if group.key == .paused { ResumeButton(session: row.session) }
             }
             .highlightRing(row.session.isHighlighted, cornerRadius: 4, outset: 2)
             .padding(.leading, CGFloat(row.depth) * 14).tag(row.id)
@@ -268,9 +273,9 @@ struct Sidebar: View {
           }
         } header: {
           HStack {
-            Text(state.title)
+            Text(group.key.title)
             Spacer()
-            if state == .done { DeleteAllDoneButton() }
+            if group.key == .state(.done) { DeleteAllDoneButton() }
             Text("\(group.rows.count)").foregroundStyle(.secondary)
           }
         }
@@ -342,10 +347,10 @@ struct Sidebar: View {
     }
   }
 
-  private func expanded(_ state: AttentionState) -> Binding<Bool> {
+  private func expanded(_ key: BoardModel.SidebarGroup.Key) -> Binding<Bool> {
     Binding(
-      get: { !model.collapsed.contains(state) },
-      set: { if $0 { model.collapsed.remove(state) } else { model.collapsed.insert(state) } })
+      get: { !model.collapsed.contains(key) },
+      set: { if $0 { model.collapsed.remove(key) } else { model.collapsed.insert(key) } })
   }
 }
 
@@ -489,7 +494,7 @@ struct SessionRow: View {
         // The sidebar can be too narrow for the badge beside the PR number.
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           if let pr = session.pr { QueueBadge(pr: pr) }
-          if let until = session.snoozedUntil { SnoozeMark(until: until) }
+          if let until = session.pause?.until, until.kind == .date, let end = until.until { PauseEndMark(until: end) }
           subtitle
         }
         CleanupNote(session: session)
@@ -1155,12 +1160,17 @@ struct BoardCard: View {
   /// Gives the Board keyboard focus, so Escape, Return, and Space reach it after a click.
   var activate: () -> Void = {}
 
-  /// A card without a placement shows its state's time instead.
-  private var statusLine: String {
+  /// A card without a placement shows its state's time instead. With `widestAge`, the line holds the widest age that
+  /// has as many digits as the card's age, in a font whose digits share one width: "00m" for every age under 100 days.
+  private func statusLine(widestAge: Bool = false) -> String {
     let s = session
     let process = s.waitsToStart ? "not started" : !s.runsClaude ? "docket review" : s.live ? "running" : "stopped"
+    let age = { (since: Int64) in
+      let age = ago(since)
+      return widestAge ? String(repeating: "0", count: max(2, age.count - 1)) + "m" : age
+    }
     let parts = [
-      s.board.map { "\($0.column.title) \(ago($0.since))" }, process, s.board == nil ? ago(s.since) : nil,
+      s.board.map { "\($0.column.title) \(age($0.since))" }, process, s.board == nil ? age(s.since) : nil,
       s.acknowledged == true ? "acknowledged" : nil, s.requested == true ? "requested" : nil,
     ]
     return parts.compactMap { $0 }.joined(separator: " · ")
@@ -1213,11 +1223,15 @@ struct BoardCard: View {
             if s.hasNewReply { NewReplyMark() }
             if let pr = s.pr { QueueBadge(pr: pr) }
             if let holder = s.holderBadge { HolderBadge(holder: holder) }
-            if let until = s.snoozedUntil { SnoozeMark(until: until) }
             if let pause = s.pause { PausedBadge(pause: pause, due: s.pauseDue) }
             if let reclaim = s.reclaim { ReclaimedBadge(reclaim: reclaim.value) }
-            Text(statusLine)
-              .font(.caption2).foregroundStyle(.secondary)
+            // The hidden copy gives the line the height of its widest age, so the card keeps its height as the age
+            // ticks.
+            ZStack(alignment: .topLeading) {
+              Text(statusLine(widestAge: true)).hidden()
+              Text(statusLine())
+            }
+            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
           }
         }
         .opacity(s.boardCardOpacity)

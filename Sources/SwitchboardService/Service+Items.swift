@@ -1,0 +1,250 @@
+import Foundation
+import SwitchboardCore
+
+/// The work items that every `WorkItemSource` lists, behind one set of requests.
+extension Service {
+  static let itemsAppOnly = "sbd starts, changes, and releases work items only from the Switchboard app"
+
+  /// Issues and the sources that config.json sets up, by id.
+  func workItemSources(_ settings: ExtensionSettings) -> [String: any WorkItemSource] {
+    var sources: [any WorkItemSource] = [IssuesSource(service: self)]
+    if let path = settings.fixture { sources.append(FixtureSource(path: path)) }
+    return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+  }
+
+  /// Runs off the state queue, because a source can wait on its tracker. A request that starts, changes, or releases
+  /// something checks its caller before it reads anything.
+  func itemsRequest(_ op: String, _ args: JSON, origin: RequestOrigin, caller: Caller) throws -> JSON {
+    switch op {
+    case "items-sources":
+      let sources = allItemSources.values.filter { mayRead($0, from: origin) }
+      return try JSON(encoding: sources.map(cleanDescriptor).sorted { $0.id < $1.id })
+    case "items-refresh":
+      // The read can change the source's views, so it comes before the request's view is looked up.
+      try itemSource(args, for: origin).refresh(olderThan: Self.maxAgeMs(args))
+      fallthrough
+    case "items":
+      let (source, view) = try itemView(args, for: origin)
+      return try JSON(encoding: shown(source.list(view: view), of: source, to: origin))
+    case "item":
+      let (source, id) = try itemNamed(args, for: origin)
+      if case .remote = origin { try requireListed(id, by: source, for: origin) }
+      var detail = try itemDetail(id, of: source)
+      detail.item.session = queue.sync { itemSessions(source.id, for: origin)[id] }
+      return try JSON(encoding: detail)
+    case "items-start":
+      try requireApp(args, caller: caller, Self.itemsAppOnly)
+      return try JSON(encoding: startItem(args, for: origin))
+    case "items-do":
+      try requireApp(args, caller: caller, Self.itemsAppOnly)
+      let (source, id) = try itemNamed(args, for: origin)
+      let asked = args["action"]?.string ?? ""
+      let descriptor = cleanDescriptor(source)
+      guard let action = descriptor.actions.first(where: { $0.id == asked })?.id else {
+        throw APIError("\(descriptor.id) has no action \(asked)")
+      }
+      return try source.perform(action: action, id: id)
+    case "items-release":
+      try requireApp(args, caller: caller, Self.itemsAppOnly)
+      // sbd claims no item in its tracker yet, so there is never a claim to release. The session's `item` stays,
+      // because clearing it would let a second session start on the item.
+      let session = try queue.sync { mention(try lookup(args)) }
+      throw APIError("\(session) holds no claim on an item, so sbd released nothing")
+    default:
+      throw APIError("unknown request \(op)")
+    }
+  }
+
+  // MARK: Reads
+
+  /// Issues, the fixture, and the extensions. An extension's id has a dot, so it never is `issues` or `fixture`.
+  private var allItemSources: [String: any WorkItemSource] {
+    itemSources.merging(extensions.sources) { fixed, _ in fixed }
+  }
+
+  /// The source's descriptor as sbd shows and checks it. A source passes on its tracker's text as it is.
+  private func cleanDescriptor(_ source: any WorkItemSource) -> SourceDescriptor {
+    WorkItems.cleaned(source.descriptor)
+  }
+
+  private func mayRead(_ source: any WorkItemSource, from origin: RequestOrigin) -> Bool {
+    origin == .mac || source.hostsMayRead
+  }
+
+  /// The source that the request names. A host gets one error for a source that it may not read and for an unknown one.
+  private func itemSource(_ args: JSON, for origin: RequestOrigin) throws -> any WorkItemSource {
+    let id = args["source"]?.string ?? ""
+    guard let source = allItemSources[id], mayRead(source, from: origin) else {
+      throw APIError("no source \(id). sb items lists the sources")
+    }
+    return source
+  }
+
+  /// The source and the view that the request names, or the source's first view when it names none.
+  private func itemView(_ args: JSON, for origin: RequestOrigin) throws -> (any WorkItemSource, String) {
+    let source = try itemSource(args, for: origin)
+    let descriptor = cleanDescriptor(source)
+    let views = descriptor.views.map(\.id)
+    // Swift compares two spellings of one character as equal, so the source gets its own spelling.
+    guard let asked = args["view"]?.string ?? views.first, let view = views.first(where: { $0 == asked }) else {
+      throw APIError(
+        "\(descriptor.id) has no view \(args["view"]?.string ?? ""). Its views: \(views.joined(separator: ", "))")
+    }
+    return (source, view)
+  }
+
+  /// The source and the id that the request names. Every later comparison of the id relies on `validId`.
+  private func itemNamed(_ args: JSON, for origin: RequestOrigin) throws -> (any WorkItemSource, String) {
+    let source = try itemSource(args, for: origin)
+    guard let id = args["id"]?.string, WorkItems.validId(id) else {
+      throw APIError("name an item by its id, as its source lists it")
+    }
+    return (source, id)
+  }
+
+  /// The session that works on each of the source's items, by the item's id, among the sessions that `origin` may
+  /// read. A host would otherwise learn the ids of sessions on this Mac. It runs on the state queue.
+  private func itemSessions(_ source: String, for origin: RequestOrigin) -> [String: String] {
+    let readable = { (id: String) in self.entries[id].map { origin.reaches($0.session.siteKey) } ?? false }
+    let linked = allItemSources[source]?.sessions { summaries(for: origin).filter { readable($0.id) } } ?? [:]
+    return entries.values.reduce(into: linked) { found, e in
+      guard let item = e.session.item, item.source == source, readable(e.session.id) else { return }
+      found[item.id] = e.session.id
+    }
+  }
+
+  /// The source's list with cleaned items of that source, at most `WorkItems.maxItems` of them, and the sessions that
+  /// `origin` may read. The items go by rank before the cut, so the cut first drops the ones without a rank, then the
+  /// ones with the highest `rank`.
+  private func shown(_ list: WorkItemList, of source: any WorkItemSource, to origin: RequestOrigin) -> WorkItemList {
+    let sourceId = source.id
+    let sessions = queue.sync { itemSessions(sourceId, for: origin) }
+    var list = list
+    list.source = sourceId
+    let given = list.items.count
+    list.items = list.items.filter { $0.source == sourceId && WorkItems.validId($0.id) }
+    let dropped = given - list.items.count
+    list.total = max(max(list.total ?? given, 0) - dropped, list.items.count)
+    list.truncated = list.truncated || list.items.count > WorkItems.maxItems
+    list.items = WorkItems.ranked(list.items).prefix(WorkItems.maxItems).compactMap(WorkItems.cleaned)
+    list.error = list.error.map(WorkItems.cleanedError)
+    for i in list.items.indices {
+      list.items[i].source = sourceId
+      list.items[i].session = sessions[list.items[i].id]
+    }
+    return list
+  }
+
+  /// Throws unless one of the source's views lists the item. A source asks its tracker for a detail with this Mac's
+  /// login, so without this check a host could read every item that the login can.
+  private func requireListed(_ id: String, by source: any WorkItemSource, for origin: RequestOrigin) throws {
+    let descriptor = cleanDescriptor(source)
+    let lists = descriptor.views.map { shown(source.list(view: $0.id), of: source, to: origin) }
+    guard !lists.contains(where: { $0.items.contains { $0.ref.names(descriptor.id, id) } }) else { return }
+    // The source's own error, such as a missing approval, says why the lists lack the item.
+    throw APIError(
+      lists.lazy.compactMap(\.error).first ?? "no view of \(descriptor.id) lists \(id) as of sbd's last read")
+  }
+
+  /// The source's answer for the item, cleaned. It throws when the answer is another item, because the item's id
+  /// decides which session works on it.
+  private func itemDetail(_ id: String, of source: any WorkItemSource) throws -> WorkItemDetail {
+    let sourceId = source.id
+    let answer = try source.detail(id: id)
+    guard let detail = WorkItems.cleaned(answer), detail.item.ref.names(sourceId, id) else {
+      throw APIError("\(sourceId) answered another item for \(id)")
+    }
+    return detail
+  }
+
+  // MARK: Start
+
+  /// The session that works on the item. Any session that sbd still holds counts, also a paused, stopped, or done
+  /// one, because its branch still exists. It runs on the state queue.
+  func sessionWorking(onItem id: String, of source: String) -> String? {
+    itemSessions(source, for: .mac)[id]
+  }
+
+  /// `items-start`: makes a worktree and a session on the item. Unless the source starts its own sessions, the session
+  /// is in manual mode, because an item's text can come from anyone. It answers `heldBy` when someone holds the item
+  /// in its tracker.
+  private func startItem(_ args: JSON, for origin: RequestOrigin) throws -> ItemStart {
+    if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
+    if args["takeover"] != nil { throw APIError("sbd can't take an item over from its holder yet") }
+    let (source, id) = try itemNamed(args, for: origin)
+    // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.
+    return try itemSlots.hold("\(source.id)\n\(id)", busy: "a start of this item is already in flight") {
+      try startItem(id, of: source, args)
+    }
+  }
+
+  private func startItem(_ id: String, of source: any WorkItemSource, _ args: JSON) throws -> ItemStart {
+    let sourceId = source.id
+    let (group, named, usual) = try queue.sync {
+      if let session = sessionWorking(onItem: id, of: sourceId) {
+        throw APIError(
+          "\(mention(session)) already works on this item. Remove the session and its branch to start the item again")
+      }
+      let group = try args["group"]?.string.map { try lookupGroup(["group": .string($0)]) }
+      let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: issueSettings.allPresets) }
+      return (group, preset, issueSettings.startPreset)
+    }
+    if let answer = try source.start(id: id, preset: named ?? usual, group: group, path: args["path"]?.string) {
+      return answer
+    }
+    let detail = try itemDetail(id, of: source)
+    if let holder = detail.holder { return ItemStart(heldBy: holder) }
+    let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
+    let preset = named ?? plan.preset ?? usual
+    let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
+    guard prompt.utf8.count <= WorkItems.maxPrompt else {
+      throw APIError(
+        "\(named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)") gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(WorkItems.maxPrompt)"
+      )
+    }
+    let sourceTitle = cleanDescriptor(source).title
+    // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
+    // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
+    return try itemSlots.hold(
+      "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
+    ) {
+      let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
+      waitAtGate("hold-items-session")
+      do {
+        let session = try newSession(
+          NewSession(
+            path: repo, branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
+            manualMode: true, item: detail.item.ref)
+        ) {
+          guard let url = detail.item.url else { return }
+          _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
+        }
+        return ItemStart(started: session)
+      } catch {
+        throw itemStartFailure(error, id: id, of: sourceId, repo: repo, branch: plan.branch)
+      }
+    }
+  }
+
+  /// The error of a start that failed after `worktreeCheckout` found the branch and its worktree free, with what now
+  /// stops another start. A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves
+  /// the session. A failure between the worktree and the record, such as a project that moved to a Codex account,
+  /// leaves the branch and its worktree. Someone else can have made those two since the check, so the error doesn't
+  /// say to remove them.
+  func itemStartFailure(_ error: Error, id: String, of source: String, repo: String, branch: String) -> Error {
+    if let left = queue.sync(execute: { sessionWorking(onItem: id, of: source).map(mention) }) {
+      return APIError(
+        "sbd made \(left) for the item, but couldn't start it: \(error). Remove the session and its branch to start the item again"
+      )
+    }
+    var taken: [String] = []
+    if (try? branchExists(repo, branch, at: mac)) == true { taken.append("the branch \(branch) of \(repo)") }
+    if let folder = try? worktreeLocation(repo, branch, at: mac).dir, mac.machine.exists(folder) {
+      taken.append("the folder \(folder)")
+    }
+    guard !taken.isEmpty else { return error }
+    return APIError(
+      "\(error). sbd made no session, but \(taken.joined(separator: " and ")) now exists and stops another start of the item. Check what it holds before you remove it"
+    )
+  }
+}

@@ -7,7 +7,7 @@ import os
 /// each stream that drops as down. Every request goes through the poller's `GitHubClient`, so the token, the 401
 /// retry, the REST pause, and the usage counts are shared. Its state lives on its own queue, so a slow request
 /// never holds the poller's queue.
-final class EventStreamsProvider: NSObject, PRChangeProvider, URLSessionDataDelegate {
+final class EventStreamsProvider: NSObject, PRChangeProvider, URLSessionDataDelegate, @unchecked Sendable {
   let id = GitHubEventStream.provider
   /// A check run, a commit status, a comment, a label, and GitHub's merge queue send no event.
   let signals: ChangeSignals = [.head, .checkSuites, .reviews, .state, .conflict]

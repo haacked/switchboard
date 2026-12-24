@@ -7,7 +7,7 @@
 # inherit them. SDKROOT names the Command Line Tools SDK even when swift comes
 # from Xcode, and that swift then fails to compile Package.swift. This script
 # runs the python3 that xcrun finds, which leaves the environment as the
-# caller set it.
+# caller set it. Linux has no xcrun.
 set -euo pipefail
-python=$(xcrun --find python3)
+if command -v xcrun >/dev/null; then python=$(xcrun --find python3); else python=python3; fi
 exec "$python" "$(dirname "$0")/build-slot.py" "$@"

@@ -2,7 +2,11 @@ import Foundation
 import SwitchboardCore
 
 func usageCommand(_ a: Args) {
-  if a.positional.first == "headless" { return headlessUsage(a) }
+  switch a.positional.first {
+  case "headless": return headlessUsage(a)
+  case "sessions": return sessionTokens(a)
+  default: break
+  }
   guard let result = resultUnlessJSON(a, "usage", ["refresh": true], timeout: 90) else { return }
   let readings = decode(result, as: [AccountUsage].self)
   for (i, reading) in readings.enumerated() {
@@ -12,6 +16,7 @@ func usageCommand(_ a: Args) {
       ([reading.name, reading.agent.rawValue, reading.email].compactMap { $0 } + [folder]).joined(separator: " · "))
     if let error = reading.error { print("  ✗ \(error)") }
     for limit in reading.limits { print(usageRow(limit)) }
+    if let credits = reading.credits { print("  \(credits.summary())") }
     if let note = reading.noLimitsNote { print("  \(note)") }
     if let reported = reading.reported() { print("  \(reported)") }
   }
@@ -35,5 +40,15 @@ private func headlessUsage(_ a: Args) {
   guard let result = resultUnlessJSON(a, "headless-usage", sinceArgs(since)) else { return }
   let report = decode(result, as: HeadlessUsageReport.self)
   guard !report.rows.isEmpty else { return print("sbd made no claude -p calls in the last \(since)") }
+  report.table.forEach { print($0) }
+}
+
+/// `sb usage sessions [--since 7d]`: the requests and tokens of each session, removed ones included.
+private func sessionTokens(_ a: Args) {
+  let since = a.values["--since"] ?? "7d"
+  guard let result = resultUnlessJSON(a, "session-tokens", sinceArgs(since), timeout: 60) else { return }
+  let report = decode(result, as: SessionTokensReport.self)
+  if report.reading { print("sbd is still reading transcripts, so these totals can be too low. Run this again later.") }
+  guard !report.sessions.isEmpty else { return print("no session used tokens or needed you in the last \(since)") }
   report.table.forEach { print($0) }
 }

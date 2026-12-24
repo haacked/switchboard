@@ -13,15 +13,21 @@ final class PollerHarness {
   /// The poller doesn't start, so a `pollSeconds` above 0 sets the poll intervals without starting a poll timer.
   init(
     pollSeconds: Double = 0, glabBody: String? = nil, env: [String: String] = [:], hosts: [String: JSON] = [:],
-    mergeRepos: [String] = [], gitlabHosts: [String] = [], glabRoot: String = ""
+    mergeRepos: [String] = [], gitlabHosts: [String] = [], glabRoot: String = "",
+    tmux: String? = nil, approvalChecks: [String: [String]] = [:]
   ) throws {
     home = Home(path: try makeShortTempFolder())
     let gh = "\(home.path)/gh"
     try "#!/bin/sh\necho token\n".write(toFile: gh, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh)
+    var github: [String: JSON] = [
+      "gh": .string(gh), "url": "http://127.0.0.1:9", "pollSeconds": .number(pollSeconds),
+    ]
+    if !approvalChecks.isEmpty {
+      github["approvalChecks"] = .object(approvalChecks.mapValues { .array($0.map(JSON.string)) })
+    }
     var config: [String: JSON] = [
-      "claude": "/usr/bin/false",
-      "github": ["gh": .string(gh), "url": "http://127.0.0.1:9", "pollSeconds": .number(pollSeconds)],
+      "claude": "/usr/bin/false", "github": .object(github),
       "depot": ["enabled": false], "trunk": ["path": .string("\(home.path)/trunk")],
     ]
     if let glabBody {
@@ -32,14 +38,13 @@ final class PollerHarness {
       try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: glab)
       config["gitlab"] = .object(["glab": .string(glab), "hosts": .array(gitlabHosts.map { .string($0) })])
     }
+    if let tmux { config["tmux"] = .string(tmux) }
     if !env.isEmpty { config["env"] = .object(env.mapValues { .string($0) }) }
     if !mergeRepos.isEmpty {
       config["operator"] = .object(["mergeRepos": .array(mergeRepos.map { .string($0) })])
     }
     if !hosts.isEmpty { config["hosts"] = .object(hosts) }
-    let configJSON = JSON.object(config)
-    try configJSON.text.write(toFile: home.config, atomically: true, encoding: .utf8)
-    service = try Service(home: home, sbPath: "/usr/bin/true")
+    service = try makeService(home: home, config: config)
     poller = GitHubPoller(
       service: service, settings: service.config.github, depot: service.config.depot, trunk: service.config.trunk,
       gitlab: service.config.gitlab)

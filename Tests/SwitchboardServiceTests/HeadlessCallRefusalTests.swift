@@ -9,8 +9,7 @@ import Testing
 private func withShellClaude(_ body: (Service, String) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  try JSON.object(["claude": "/bin/sh"]).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  try body(try Service(home: home, sbPath: "/usr/bin/true"), home.path)
+  try body(try makeService(home: home, config: ["claude": "/bin/sh"]), home.path)
 }
 
 /// A result envelope on one line, as the last line of stream-json output prints it.
@@ -72,7 +71,7 @@ extension Service {
 
       let call = try #require(try service.storedCalls().first)
 
-      #expect(call.usage == HeadlessUsage(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
+      #expect(call.usage == TokenCounts(input: 2, output: 124, cacheRead: 0, cacheWrite: 1126))
       #expect(call.model == "claude-haiku-5-5")
     }
   }

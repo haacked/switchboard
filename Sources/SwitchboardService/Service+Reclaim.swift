@@ -42,25 +42,19 @@ extension Service {
   /// `currentConfig` itself, because the section that sbd started with may lack a keep rule that the user added since.
   var reclaimSettings: ReclaimSettings { currentConfig?.reclaim ?? config.reclaim }
 
-  /// Changes the session's reclaim record. `update` changes the session in memory before the store saves it, so a
-  /// save that fails puts the old record back in memory. It runs on the state queue.
-  func updateReclaim(_ id: String, _ change: (inout Reclaim?) -> Void) throws {
-    let old = entries[id]?.session.reclaim
-    do {
-      try update(id) {
-        var reclaim = $0.reclaim?.value
-        change(&reclaim)
-        $0.reclaim = reclaim.map(Box.init)
-      }
-    } catch {
-      entries[id]?.session.reclaim = old
-      throw error
+  /// Changes the session's reclaim record. `keepUnsaved` is `update`'s. It runs on the state queue.
+  func updateReclaim(_ id: String, keepUnsaved: Bool = false, _ change: (inout Reclaim?) -> Void) throws {
+    try update(id, keepUnsaved: keepUnsaved) {
+      var reclaim = $0.reclaim?.value
+      change(&reclaim)
+      $0.reclaim = reclaim.map(Box.init)
     }
   }
 
-  /// The text of a Claude pane that a pause or a reclaim keeps from starting claude, or nil when nothing holds it.
+  /// The text of a Claude pane that a pause, a pause at the turn's end, or a reclaim keeps from starting claude, or
+  /// nil when nothing holds it.
   static func heldPaneMessage(_ session: Session) -> String? {
-    if let pause = session.pause { return pausedPaneMessage(pause) }
+    if let pause = session.pause ?? session.pendingPause { return pausedPaneMessage(pause) }
     return session.reclaim == nil ? nil : reclaimedPaneMessage
   }
 
@@ -99,6 +93,10 @@ extension Service {
     if session.pause != nil {
       throw APIError("\(mention(id)) is paused. Resume it with: sb resume \(id), which restores its files first.")
     }
+    if session.pendingPause != nil {
+      throw APIError("\(mention(id)) pauses itself when its turn ends. Cancel that with: sb resume \(id)")
+    }
+    if let refusal = recreatingRefusal(id) { throw refusal }
     let skip = args["skipCommand"]?.bool == true
     switch reclaim.state {
     case .reclaiming:
@@ -113,7 +111,7 @@ extension Service {
     }
     if skip {
       restoreQueue.removeAll { $0 == id }
-      try completeRestore(id, skipped: true)
+      try skipRestore(id)
       return ["session": .string(id), "restored": true, "skipped": true]
     }
     try updateReclaim(id) {
@@ -377,7 +375,11 @@ extension Service {
     do {
       if let refusal = try folderUseRefusal(session) { throw refusal }
     } catch {
-      queue.sync { _ = logFailure("can't clear the reclaim of \(id)") { try updateReclaim(id) { $0 = nil } } }
+      queue.sync {
+        _ = logFailure("can't clear the reclaim of \(id)") {
+          try updateReclaim(id, keepUnsaved: true) { $0 = nil }
+        }
+      }
       throw error
     }
     let taken = moveReclaimed(id, cwd: session.cwd, paths: plan.deletes)
@@ -428,7 +430,7 @@ extension Service {
     }
     // A restore writes where the in-place deletes run, so the reclaim stays `reclaiming` until they end.
     if inPlace.isEmpty { queue.sync { finishReclaimMoves(id, count: trashed.count, resumed: resumed) } }
-    trashQueue.async { [self] in
+    trashQueue.async { [self, trashed, inPlace] in
       // The queue runs one delete at a time, so no other reclaim's delete falls between the two samples.
       let before = freeBytes(cwd)
       for target in trashed {
@@ -473,14 +475,14 @@ extension Service {
     guard let reclaim = entries[id]?.session.reclaim, reclaim.state == .reclaiming else { return }
     guard count > 0 || resumed else {
       logLine("the reclaim of \(id) moved no path, so it ends with nothing to restore")
-      guard logFailure("can't end the reclaim of \(id)", { try updateReclaim(id) { $0 = nil } }) else { return }
+      logFailure("can't end the reclaim of \(id)") { try updateReclaim(id, keepUnsaved: true) { $0 = nil } }
       refreshClaudeDeadMessage(id)
       logFailure("can't start claude in \(id) after its reclaim") { try launchHeld(id, reclaim.launch) }
       return
     }
     // Only a restart during the moves reads the paths, so the record drops them.
     _ = logFailure("can't record the reclaim of \(id)") {
-      try updateReclaim(id) {
+      try updateReclaim(id, keepUnsaved: true) {
         $0?.state = .reclaimed
         $0?.paths = []
       }
@@ -491,12 +493,56 @@ extension Service {
   }
 
   /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
-  /// folder. The paths match as text, or with their symlinks resolved when both exist on this Mac.
-  static func folder(_ folder: String, isAtOrInside root: String) -> Bool {
+  /// folder. The paths match as text, or with their symlinks resolved on this Mac. Names that are gone match in any
+  /// letter case, because sbd can't read how the volume spells them. Tests pass `resolve` to change a folder between
+  /// two lookups.
+  static func folder(
+    _ folder: String, isAtOrInside root: String,
+    resolve: (String) -> (real: String, gone: [String]) = { resolved($0) }
+  ) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
     if path(folder, isAtOrInside: root) { return true }
-    guard let folder = realPath(folder), let root = realPath(root) else { return false }
-    return path(folder, isAtOrInside: root)
+    var inner = resolve(folder)
+    var outer = resolve(root)
+    // git can make the folder between the two lookups. The answers then describe two states of the disk.
+    for _ in 0..<5 {
+      let again = resolve(folder)
+      if again == inner { break }
+      inner = again
+      outer = resolve(root)
+    }
+    // The whole paths still match when the folder appeared and went away again between the lookups.
+    let whole = { (split: (real: String, gone: [String])) in
+      split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
+    }
+    if path(whole(inner), isAtOrInside: whole(outer)) { return true }
+    guard !outer.gone.isEmpty else { return false }
+    // A folder inside one that is gone has the same deepest folder that exists.
+    return inner.real == outer.real && inner.gone.count >= outer.gone.count
+      && zip(inner.gone, outer.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+  }
+
+  /// The deepest folder of the path that exists on this Mac, with every symlink resolved, and the names below it that
+  /// are gone. A symlink whose target is gone counts as the target's path.
+  static func resolved(_ path: String) -> (real: String, gone: [String]) {
+    guard path.hasPrefix("/") else { return (path, []) }
+    var rest = path
+    var gone: [String] = []
+    var links = 0
+    while true {
+      if let real = realPath(rest) { return (real, gone) }
+      guard rest != "/" else { return (path, []) }
+      let parent = (rest as NSString).deletingLastPathComponent
+      // The kernel follows at most 32 symlinks in one path.
+      if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: rest) {
+        links += 1
+        rest = target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target)
+      } else {
+        let name = (rest as NSString).lastPathComponent
+        if name != "." { gone.insert(name, at: 0) }
+        rest = parent
+      }
+    }
   }
 
   private static func path(_ path: String, isAtOrInside root: String) -> Bool {
@@ -531,6 +577,12 @@ extension Service {
     )
   }
 
+  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied or that `resume` is
+  /// recreating, or nil. It runs on the state queue.
+  func startRefusal(folder: String) -> APIError? {
+    reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
+  }
+
   /// Starts the restore of a reclaimed session that holds a message or a recorded request to start claude. It runs
   /// on the state queue.
   func restoreIfAsked(_ id: String) {
@@ -549,9 +601,15 @@ extension Service {
 
   /// The bytes free to this user on the volume of `path`, or nil when `statfs` fails.
   func freeBytes(_ path: String) -> Int64? {
-    var fs = statfs()
-    guard statfs(path, &fs) == 0 else { return nil }
-    return Int64(fs.f_bavail) * Int64(fs.f_bsize)
+    #if os(Linux)
+      var fs = statvfs()
+      guard statvfs(path, &fs) == 0 else { return nil }
+      return Int64(fs.f_bavail) * Int64(fs.f_frsize)
+    #else
+      var fs = statfs()
+      guard statfs(path, &fs) == 0 else { return nil }
+      return Int64(fs.f_bavail) * Int64(fs.f_bsize)
+    #endif
   }
 
   // MARK: Restoring
@@ -568,11 +626,12 @@ extension Service {
   /// Queues the restore of a reclaimed session and starts it when a slot is free. It changes nothing while the
   /// reclaim still moves its files, because the move's end starts the restore. A restore that runs stays as it is. A
   /// failed restore waits for `sb restore`. A paused session's restore waits for the resume, because the pause would
-  /// refuse the launch at the restore's end. It runs on the state queue.
+  /// refuse the launch at the restore's end. So does the restore of a session that pauses when its turn ends. It runs
+  /// on the state queue.
   func beginRestore(_ id: String) {
-    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil else {
-      return
-    }
+    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil,
+      session.pendingPause == nil
+    else { return }
     guard
       logFailure(
         "can't record the restore of \(id)",
@@ -588,11 +647,13 @@ extension Service {
     startQueuedRestores()
   }
 
-  /// Starts the queued restores while fewer than `maxConcurrentRestores` run. It runs on the state queue.
+  /// Starts the queued restores while fewer than `maxConcurrentRestores` run. A restore keeps its place in the queue
+  /// while `resume` recreates its folder, because the command would run in a half-made folder. `endRecreate` calls
+  /// this again. It runs on the state queue.
   func startQueuedRestores() {
     let slots = reclaimSettings.maxConcurrentRestores
-    while restoresInFlight.count < slots, !restoreQueue.isEmpty {
-      startRestore(restoreQueue.removeFirst())
+    while restoresInFlight.count < slots, let next = restoreQueue.firstIndex(where: { recreatingRefusal($0) == nil }) {
+      startRestore(restoreQueue.remove(at: next))
     }
   }
 
@@ -603,8 +664,10 @@ extension Service {
       return
     }
     // The pause would refuse the launch at the restore's end. The record keeps the request, so the resume restores.
-    if session.pause != nil {
-      logFailure("can't put the restore of paused \(id) off") { try updateReclaim(id) { $0?.state = .reclaimed } }
+    if session.pause != nil || session.pendingPause != nil {
+      logFailure("can't put the restore of paused \(id) off") {
+        try updateReclaim(id, keepUnsaved: true) { $0?.state = .reclaimed }
+      }
       return
     }
     let settings = reclaimSettings
@@ -620,16 +683,14 @@ extension Service {
     let argv = ScheduleRun.scriptArguments(
       command: command, shell: env["SHELL"], fallback: config.shell ?? TerminalHost.loginShell())
     let timeout = settings.restoreTimeoutSeconds
-    guard
-      logFailure(
-        "can't record the start of the restore of \(id)",
-        {
-          try updateReclaim(id) { $0?.restoreSince = nowMs() }
-        })
-    else { return }
+    do {
+      try updateReclaim(id) { $0?.restoreSince = nowMs() }
+    } catch {
+      return failRestore(id, "sbd couldn't record that the restore runs: \(error)")
+    }
     record(id, "restoring", ["log": .string(log)])
     restoresInFlight.insert(id)
-    scheduleRunQueue.async { [self] in
+    scheduleRunQueue.async { [self, env] in
       let result = Result {
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         return try DetachedRun.run(
@@ -668,7 +729,7 @@ extension Service {
     case .success(let run) where run.exit != 0:
       failRestore(id, Self.restoreFailure(run.exit.map { "exited with status \($0)" } ?? "ended", tail: run.tail))
     case .success:
-      logFailure("can't end the reclaim of \(id)") { try completeRestore(id, skipped: false) }
+      completeRestore(id)
     }
   }
 
@@ -695,7 +756,7 @@ extension Service {
   /// Records a failed restore. The session's messages keep waiting. It runs on the state queue.
   func failRestore(_ id: String, _ failure: String) {
     logFailure("can't record the failed restore of \(id)") {
-      try updateReclaim(id) {
+      try updateReclaim(id, keepUnsaved: true) {
         $0?.state = .failed
         $0?.failure = failure
         $0?.endRestoreRun()
@@ -704,22 +765,26 @@ extension Service {
     record(id, "restore-failed", ["error": .string(failure)])
   }
 
-  /// Ends the reclaim, records `restored`, and starts claude when a held message or a recorded request asks for it.
-  /// With `skipped`, the user asked for the start. A launch that fails then puts the reclaim record back and throws,
-  /// and `restored` is recorded only after the launch. Otherwise it logs a failed launch. It runs on the state queue.
-  func completeRestore(_ id: String, skipped: Bool) throws {
+  /// Ends the reclaim after a restore that exited 0, records `restored`, and starts claude when a held message or a
+  /// recorded request asks for it. It logs a failed launch. It runs on the state queue.
+  func completeRestore(_ id: String) {
+    guard let reclaim = entries[id]?.session.reclaim?.value else { return }
+    logFailure("can't end the reclaim of \(id)") { try updateReclaim(id, keepUnsaved: true) { $0 = nil } }
+    refreshClaudeDeadMessage(id)
+    record(id, "restored")
+    logFailure("can't start claude in \(id) after its restore") { try launchHeld(id, reclaim.launch) }
+  }
+
+  /// Ends the reclaim without a restore and starts claude, because the user asked for the start. A launch that fails
+  /// puts the reclaim record back and throws. It records `restored` only after the launch. It runs on the state queue.
+  private func skipRestore(_ id: String) throws {
     guard let reclaim = entries[id]?.session.reclaim?.value else { return }
     try updateReclaim(id) { $0 = nil }
     refreshClaudeDeadMessage(id)
-    guard skipped else {
-      record(id, "restored")
-      logFailure("can't start claude in \(id) after its restore") { try launchHeld(id, reclaim.launch) }
-      return
-    }
     do {
       try launchHeld(id, reclaim.launch ?? .resume)
     } catch {
-      try updateReclaim(id) { $0 = reclaim }
+      logFailure("can't put the reclaim of \(id) back") { try updateReclaim(id, keepUnsaved: true) { $0 = reclaim } }
       refreshClaudeDeadMessage(id)
       throw error
     }
@@ -764,7 +829,7 @@ extension Service {
     asked.forEach(restoreIfAsked)
     startQueuedRestores()
     guard !markers.isEmpty else { return }
-    scheduleRunQueue.async { [self] in
+    scheduleRunQueue.async { [self, markers, leaders] in
       stopOrphanedRuns(markers)
       stopRestoreGroups(leaders)
       // The record names the restore's process until here, so a restart before the stop ends finds the orphan again.

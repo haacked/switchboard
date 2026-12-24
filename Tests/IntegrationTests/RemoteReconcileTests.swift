@@ -421,8 +421,65 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(sbd.boxSpoolProbes(during).isEmpty)
   }
 
-  /// A line that sbd did not record stops the cut. It stays, and so does every line behind it.
-  @Test(arguments: ["garbage", "local", "stranger", "other-kind"])
+  /// The lines of a session that sbd never held come first in the spool. The reconcile moves them to a file beside
+  /// the spool and cuts the lines behind them that it recorded.
+  @Test func theLinesOfASessionThatSbdNeverHeldMoveOutOfTheSpool() throws {
+    let sbd = try Instance.remote()
+    let s = try idle(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
+    // sbd recorded the hooks of the session's start as they arrived, and their lines are still in the spool.
+    try Data().write(to: URL(fileURLWithPath: sbd.boxSpool))
+    let (stranger, behind) = ("stranger-\(UUID().uuidString)", "behind-\(UUID().uuidString)")
+    try sbd.spoolProbe(stranger, session: "zzzzzz")
+    let moved = try #require(sbd.boxSpoolProbes(stranger).first)
+    try sbd.spoolProbe(behind, session: s.id)
+    try #require(sbd.boxSpoolLines().first == moved, "the unknown session's line is not the first line of the spool")
+
+    try reconnect(sbd, s, after: mark)
+    _ = try sbd.settledEvents()
+
+    #expect(sbd.boxSpoolProbes(stranger).isEmpty)
+    #expect(sbd.boxSpoolProbes(behind).isEmpty, "the cut left a recorded line behind the unknown session's line")
+    #expect(try sbd.probes(behind).count == 1)
+    #expect(try sbd.allEvents().filter { $0.data.text.contains(stranger) }.isEmpty)
+    let aside = FileManager.default.contents(atPath: sbd.boxUnknownSpool) ?? Data()
+    let lines = Spool.parse(aside).lines
+    #expect(lines.map(\.id.text) == [moved["id"]?.string])
+    #expect(lines.first?.payload["probe"]?.string == stranger)
+    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+    #expect(log.contains("moving 1 spool lines to"))
+    #expect(log.contains(#""zzzzzz" (1)"#))
+    #expect(log.contains("moved the 1 spool lines to spool-unknown.jsonl\n"))
+  }
+
+  /// The link drops before the cut's answer reaches sbd. The next read of the spool can lack the moved lines, so the
+  /// log names them now.
+  @Test func aCutWithNoAnswerLogsTheLinesThatItMoves() throws {
+    let sbd = try Instance.remoteWithGates()
+    let s = try idle(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
+    try sbd.spoolProbe("stranger-\(UUID().uuidString)", session: "zzzzzz")
+
+    try sbd.holdBoxGate(.spoolDrop)
+    try sbd.restoreLink()
+    try sbd.waitFor("the spool cut to reach the box", timeout: 45) { sbd.boxGateReached(.spoolDrop) }
+    try sbd.dropLinkAndRefuse(refusal)
+    try sbd.releaseBoxGate(.spoolDrop)
+
+    try sbd.waitFor("the log of the lines", timeout: 45) {
+      let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+      return log.contains("moving 1 spool lines to") && log.contains(#""zzzzzz" (1)"#)
+    }
+    // sbd writes the entry of a completed move only after the shim's answer, which never came.
+    _ = try sbd.settledEvents()
+    #expect(try !String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("moved the 1 spool lines to"))
+  }
+
+  /// A line that sbd did not record, of a session that it holds or that sbd can't read, stops the cut. It stays, and
+  /// so does every line behind it.
+  @Test(arguments: ["garbage", "local", "other-kind"])
   func aSpoolLineThatSbdDoesNotRecordStaysInTheSpoolWithEveryLineBehindIt(shape: String) throws {
     let sbd = try Instance.remote()
     let local = try sbd.new()
@@ -440,7 +497,6 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
       switch shape {
       case "garbage": "not a spool line \(forged)\n"
       case "local": spoolLine(session: local.id, payload: Instance.probePayload(forged))
-      case "stranger": spoolLine(session: "zzzzzz", payload: Instance.probePayload(forged))
       // A kind that only sbd records, under a session of this host.
       default:
         spoolLine(

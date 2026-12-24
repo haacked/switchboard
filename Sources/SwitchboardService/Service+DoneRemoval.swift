@@ -91,13 +91,15 @@ extension Service {
 
   /// Records a queued `Removal` on each of `targets` that passes `rm-queue`'s checks, in one store transaction,
   /// and adds them to the job's order. `auto` marks the removals as the `removeDoneAfterDays` sweep's. A store that
-  /// refuses the transaction skips every target. The caller starts the job. It runs on the state queue.
+  /// refuses the transaction skips every target. The user's removal replaces one that the session asked for, so an
+  /// Undo keeps the session. The caller starts the job. It runs on the state queue.
   func enqueueRemovals(_ targets: [String], scope: RemovalScope, _ options: RemovalOptions, auto: Bool = false)
     -> RemovalQueued
   {
     var result = RemovalQueued(queued: [], skipped: [])
     let now = nowMs()
     var removals: [String: Removal] = [:]
+    var replaced: [String: TurnEndAction] = [:]
     var accepted: [String] = []
     for id in targets {
       switch checkedRemovalTarget(id, scope: scope, options) {
@@ -108,14 +110,22 @@ extension Service {
         removals[id] = Removal(
           requested: now, notBefore: now + removalDelayMs, worktree: t.worktree, branch: t.branch,
           remoteBranch: t.remoteBranch, resolve: t.resolve, auto: auto)
+        if !auto, let action = entries[id]?.session.atTurnEnd?.value, action.removal != nil { replaced[id] = action }
       }
     }
     do {
-      try updateOrRestore(accepted) { id, s in s.removal = removals[id] }
+      try updateOrRestore(accepted) { id, s in
+        s.removal = removals[id]
+        if replaced[id] != nil { s.atTurnEnd = nil }
+      }
     } catch {
       result.skipped += accepted.map { .init(id: $0, name: entries[$0]?.session.name ?? $0, reason: "\(error)") }
       return result
     }
+    for (id, action) in replaced {
+      recordTurnEndCancelled(id, action, because: "a queued delete of the session replaced it")
+    }
+    for id in accepted { removalCallers[id] = options.caller }
     result.queued = accepted
     removalOrder += result.queued
     return result
@@ -176,11 +186,12 @@ extension Service {
   }
 
   /// The `rm-done` and `rm-plan` arguments that apply to every target, and
-  /// the caller's process ancestry when the worktree goes.
+  /// the caller's process ancestry.
   struct RemovalOptions {
     var worktree: Bool
     var remoteBranch: Bool
-    var ancestry: Set<Int>?
+    /// It is nil when sbd can't read it, which only a removal that keeps the worktree allows.
+    var caller: Set<Int>? = []
     /// The open to-dos that the removal resolves, across every target.
     var resolve: Set<String> = []
 
@@ -193,7 +204,7 @@ extension Service {
     init(_ args: JSON, caller: Caller) throws {
       worktree = args["worktree"]?.bool == true
       remoteBranch = args["remote_branch"]?.bool == true
-      ancestry = worktree ? try caller.ancestry(command: Service.removalCommand) : nil
+      self.caller = try caller.removalAncestry(worktree: worktree)
     }
   }
 
@@ -240,7 +251,9 @@ extension Service {
     guard scope.admits(summary(id)) else {
       let reason =
         switch scope {
-        case .done: "\(s.name) is no longer in Done"
+        case .done:
+          s.isPausedNotDone
+            ? "\(s.name) is paused. Resume it or mark it done first" : "\(s.name) is no longer in Done"
         case .work:
           s.kind.label.map { "\(s.name) is \($0)" }
             ?? (s.waitsToStart ? "\(s.name) is a follow-up that hasn't started" : "\(s.name) isn't a work session")
@@ -256,7 +269,7 @@ extension Service {
     // A box session has no repo, so `removesWorktree` is false for it and can't gate this refusal.
     if options.worktree, let refusal = boxDeleteRefusal(id) { return skip(s.name, "\(refusal)") }
     let removesWorktree = options.worktree && s.repo != nil
-    if removesWorktree, let refusal = insideRefusal(id, options.ancestry, command: Self.removalCommand) {
+    if removesWorktree, let refusal = insideRefusal(id, options.caller, command: Self.removalCommand) {
       return skip(s.name, "\(refusal)")
     }
     let removesBranch = removesWorktree && s.branch != nil && e.facts.pr?.state == .merged

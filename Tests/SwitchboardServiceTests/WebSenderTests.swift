@@ -59,6 +59,7 @@ private let card: JSON = [
     ["label": "Ship it", "action": "send", "message": "ship it"],
     ["label": "Tell it", "action": "reply"],
     ["label": "Done", "action": "done"],
+    ["label": "Pause until Ana replies", "action": "pause"],
   ],
 ]
 
@@ -229,6 +230,20 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
     }
   }
 
+  /// The send starts the stopped session's claude. The home's removal stops no tmux server, so a real tmux here would
+  /// outlive the test.
+  @Test func aSendThatStartsClaudeStartsNoTmuxServer() throws {
+    try withService { service, home in
+      try service.addLiveWithCard()
+
+      let response = service.choose(try service.choice("s1", 0))
+
+      #expect(response.ok, "\(response.error ?? "sent")")
+      #expect(try !stored(service, "s1", "started").isEmpty)
+      #expect(!FileManager.default.fileExists(atPath: home.tmuxSocket))
+    }
+  }
+
   @Test func thePhonePageCanReply() throws {
     try withService { service, _ in
       try service.addLiveWithCard()
@@ -282,6 +297,17 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
       try service.addLiveWithCard()
       var args = try service.choice("s1", 0)
       args[field] = nil
+
+      #expect(refusesFromThePhone(service.choose(args)))
+    }
+  }
+
+  @Test func thePhonePageCantPickAPause() throws {
+    try withService { service, _ in
+      try service.addLiveWithCard()
+      var args = try service.choice("s1", 3)
+      try #require(args["action"] == "pause")
+      args["text"] = "https://example.slack.com/archives/C0EXAMPLE01/p1794965000000100"
 
       #expect(refusesFromThePhone(service.choose(args)))
     }

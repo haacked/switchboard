@@ -20,12 +20,6 @@ extension Instance {
     return try waitFor(s.id, "the first reply") { $0.lastReply == "Done: hello" }
   }
 
-  func commit(_ dir: String, _ file: String) throws {
-    try "x".write(toFile: "\(dir)/\(file)", atomically: true, encoding: .utf8)
-    try git(dir, "add", file)
-    try git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file)
-  }
-
   /// Sets a session's stored repo to a folder that no longer exists, as older sbd versions stored a removed linked worktree.
   func storeGoneRepo(_ id: String) throws {
     let gone = "\(home.path)/gone-worktree"
@@ -1016,6 +1010,36 @@ extension Instance {
       #expect(r.stderr.contains("can't tell which remote \(branch) tracked"), Comment(rawValue: r.stderr))
       #expect(!r.stderr.contains("s3cr3t"), Comment(rawValue: r.stderr))
     }
+  }
+
+  /// A delete that kept the session recorded the switched branch. A resume then recreated the folder, which switched
+  /// to another branch before it went again. The record no longer says what the folder had checked out, so the next
+  /// delete checks the session's own branch, which has no merged PR.
+  @Test func aRecreatedFolderCancelsTheBranchThatAnEarlierDeleteRecorded() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    sbd.hold("hold-removal-forget")
+    let firstDelete = Outcome.detached { try sbd.run(["rm", s.id, "--worktree"]) }
+    try sbd.waitFor("the first delete to remove the worktree", timeout: 60) {
+      !FileManager.default.fileExists(atPath: s.cwd)
+    }
+    let late = try sbd.addTodo(s.id, "close the incident")
+    try sbd.release("hold-removal-forget")
+    try #require(firstDelete.done.wait(timeout: .now() + 60) == .success)
+    #expect(try sbd.events(s.id, kind: "worktree-removed").last?.data["branch"]?.string == Self.switchedBranch)
+    try sbd.sb("resume", s.id, "--message", "go on")
+    #expect(try sbd.git(s.cwd, "branch", "--show-current") == Self.switchedBranch)
+    try sbd.stop(s.id)
+    try sbd.git(s.cwd, "checkout", "-q", "-b", "haacked/other")
+    try FileManager.default.removeItem(atPath: s.cwd)
+    try sbd.git(repo, "worktree", "prune")
+
+    let r = try sbd.run(["rm", s.id, "--worktree", "--delete-branch", "--resolve", late.id])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("\(Self.mergedBranch) has no merged PR"), Comment(rawValue: r.stderr))
+    #expect(try sbd.localBranch(repo, Self.switchedBranch))
   }
 
   /// The folder went before the first delete: the user removed the worktree, or `sb cleanup` removed one that Supacode
