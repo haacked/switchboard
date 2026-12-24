@@ -896,8 +896,12 @@ extension Service {
       record.state == .waiting || record.holdsFolder
     else { return releaseDoneWorktree(id) }
     settle(id) {
+      // `undone` clears the record, whatever ended the removal.
+      guard e.session.done else {
+        $0 = nil
+        return
+      }
       if case DoneWorktreeStop.cleared? = error { $0 = nil }
-      if !e.session.done { $0 = nil }
       if $0 != nil {
         var fresh = DoneWorktree(marked: record.marked, notBefore: record.notBefore)
         fresh.reason = record.reason
@@ -913,7 +917,7 @@ extension Service {
       case nil: $0?.reason = nil
       case let unanswered as GitUnanswered:
         $0?.notBefore = nowMs() + Self.doneWorktreeRetryMs
-        $0?.reason = "\(DoneWorktree.holdPrefix)\(unanswered)"
+        $0?.reason = "\(unanswered)"
       case DoneWorktreeStop.held(let reason)?: $0?.reason = reason
       case DoneWorktreeStop.cleared?, DoneWorktreeStop.replaced?: break
       case let error?: $0.keep(Wait.sentence("\(error)"), (error as? DoneWorktreeKept)?.cause, now: nowMs())

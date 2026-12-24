@@ -205,8 +205,15 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
 
   // MARK: What git status leaves out
 
-  /// git status names no `.git` entry, in any letter case, so it is clean for each of these.
-  @Test(arguments: ["a repository", "a file", "a repository named .GIT", "an empty folder"])
+  #if os(Linux)
+    static let gitEntries = ["a repository", "a file", "an empty folder"]
+  #else
+    static let gitEntries = ["a repository", "a file", "a repository named .GIT", "an empty folder"]
+  #endif
+
+  /// git status names no `.git` entry, so it is clean for each of these. It leaves out `.GIT` only where
+  /// `core.ignorecase` is on, as `git init` sets it on a Mac.
+  @Test(arguments: gitEntries)
   func aGitEntryInAFolderWithTrackedFilesKeepsTheWorktree(_ kind: String) throws {
     let (sbd, repo, s) = try removable()
     let folder = "\(s.cwd)/library"
@@ -290,6 +297,41 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try sbd.git(s.cwd, "checkout", "-q", "--detach")
     let lost = try Repos.commit(s.cwd, "made without a branch")
     try sbd.git(s.cwd, "checkout", "-q", "haacked/feature")
+
+    try sbd.expectDoneKeeps(repo, s, because: [String(lost.prefix(7))]) { try sbd.git(repo, "branch", "saved", lost) }
+  }
+
+  /// The first rebase made a commit on top of `first`, and only the branch's log and HEAD's still name `first`.
+  @Test func aCommitBelowOneOfAnEarlierRebaseDoesNotKeepTheWorktree() throws {
+    let (sbd, repo, s) = try removable()
+    for (file, message) in [("a", "first"), ("b", "second"), ("c", "third"), ("d", "fixup! second")] {
+      try write(message, to: "\(s.cwd)/\(file)")
+      try sbd.git(s.cwd, "add", file)
+      try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "-m", message])
+    }
+    let rebase = { (args: [String]) in
+      try Repos.git(s.cwd, Repos.identity + ["-c", "sequence.editor=true", "-c", "core.editor=true", "rebase"] + args)
+    }
+    _ = try rebase(["-q", "-i", "--autosquash", "HEAD~4"])
+    _ = try rebase(["-q", "--onto", "main", "HEAD~3"])
+    try sbd.push(s)
+    let tip = try sbd.tip(s)
+
+    try sbd.sb("done", s.id)
+
+    try sbd.expectDoneRemoved(repo, s, at: tip)
+  }
+
+  /// The user rebased a temporary branch, left it, and deleted it, so no ref and no other log has the result.
+  @Test func theResultOfARebaseWhoseBranchIsGoneKeepsTheWorktree() throws {
+    let (sbd, repo, s) = try removable()
+    try sbd.git(s.cwd, "switch", "-q", "-c", "temporary", "main")
+    try sbd.commit(s.cwd, "more.txt")
+    try sbd.git(repo, "branch", "original", "temporary")
+    try Repos.git(s.cwd, Repos.identity + ["rebase", "-q", "haacked/feature"])
+    let lost = try sbd.tip(s)
+    try sbd.git(s.cwd, "switch", "-q", "haacked/feature")
+    try sbd.git(s.cwd, "branch", "-q", "-D", "temporary")
 
     try sbd.expectDoneKeeps(repo, s, because: [String(lost.prefix(7))]) { try sbd.git(repo, "branch", "saved", lost) }
   }
@@ -406,6 +448,27 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try #require(try sbd.git(s.cwd, "status", "--porcelain") == "")
 
     try sbd.expectDoneKeeps(repo, s, because: ["submodule"])
+  }
+
+  /// `git status` starts another git in a submodule, which runs the command that the submodule's config names.
+  @Test func aCommandThatASubmodulesConfigNamesNeverRuns() throws {
+    let (sbd, repo, s) = try removable()
+    let (sub, marker) = ("\(s.cwd)/sub", "\(sbd.home.path)/filter-ran")
+    try sbd.git(sbd.home.path, "clone", "-q", "-b", "haacked/feature", "\(sbd.home.path)/origin.git", sub)
+    try sbd.git(s.cwd, "add", "sub")
+    try Repos.git(s.cwd, Repos.identity + ["commit", "-q", "-m", "submodule"])
+    try sbd.push(s)
+    let attributes = try sbd.git(sub, "rev-parse", "--git-path", "info/attributes")
+    try write("* filter=dep\n", to: "\(sub)/\(attributes)")
+    try sbd.git(sub, "config", "filter.dep.clean", "touch '\(marker)'; cat")
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: "\(sub)/\(workFile)")
+
+    try sbd.expectDoneKeeps(repo, s, because: ["submodule"])
+
+    #expect(!itemExists(at: marker))
+    try sbd.git(s.cwd, "status")
+    #expect(itemExists(at: marker), "git no longer starts another git in a submodule")
   }
 
   @Test func aSubmodulesRepositoryInTheGitFolderKeepsTheWorktree() throws {

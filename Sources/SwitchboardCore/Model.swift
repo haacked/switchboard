@@ -151,8 +151,8 @@ public struct Session: Codable, Equatable, Sendable {
   /// True once sbd put back every saved file of the worktree that it could, while some stay saved. Without it, saved
   /// files keep claude from starting. `doneWorktree` can't hold it, because `done` and `undone` replace that record.
   public var savedFilesSettled: Bool?
-  /// True from when a resume starts to recreate the worktree, whose folder an earlier removal by sbd recorded, until the
-  /// folder is as private as it was. `doneWorktree` can't hold it either.
+  /// True from when a resume starts to recreate a worktree whose folder's mode and group a removal by sbd stored, until
+  /// the new folder is as private as the old one was. `doneWorktree` can't hold it either.
   public var worktreeResuming: Bool?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.

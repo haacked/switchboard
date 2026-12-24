@@ -50,7 +50,7 @@ extension Processes {
   private static func use(
     of pid: pid_t, in root: String, countingFolders: Bool = false, unlisted: () -> Void = {}
   ) -> FolderUser? {
-    firstUse(of: pid, countingFolders: countingFolders, unlisted: unlisted) { $0 == root || $0.hasPrefix(root + "/") }
+    firstUse(of: pid, countingFolders: countingFolders, unlisted: unlisted) { isPath($0, atOrBelow: root) }
       .map {
         FolderUser(pid: Int(pid), use: $0.use, path: $0.path)
       }

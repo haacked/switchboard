@@ -1405,11 +1405,21 @@ final class BoardModel: ObservableObject {
   }
   func stop(_ id: String) { perform("stop", ["session": .string(id)]) }
   /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't. The end of
-  /// a pause can put the session's item back in the Inbox at once, so sbd's reply counts as seen.
+  /// a pause can put the session's item back in the Inbox at once, so sbd's reply counts as seen. A saved file that
+  /// sbd couldn't put back shows as an error, because claude starts without it.
   func resume(_ id: String) {
     let due = sessions.first { $0.id == id }?.pauseDue != nil
     perform(
-      "resume", ["session": .string(id)], then: { self.storeLastSeen(id, reply: $0) },
+      "resume", ["session": .string(id)],
+      then: { reply in
+        self.storeLastSeen(id, reply: reply)
+        guard let files = try? JSONCoding.convert(reply["returned_files"] ?? .null, to: ReturnedFiles.self),
+          !files.kept.isEmpty
+        else { return }
+        var left = ReturnedFiles()
+        left.kept = files.kept
+        self.actionError = left.note
+      },
       advance: inboxAdvance(for: id, finishes: due))
   }
   /// Starts claude in a stopped session after a key or a click in its terminal. It sends `open`, not `resume`.

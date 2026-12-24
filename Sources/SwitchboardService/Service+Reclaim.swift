@@ -248,19 +248,29 @@ extension Service {
   /// Whether the folder, which holds a `.git` entry, has changed, untracked, or ignored files, a tracked file whose
   /// changes `git status` skips, or commits that none of its remotes or tags has. An ignored file counts because no
   /// rule of the session's repository sorts a path inside another checkout. A folder that git can't read as a
-  /// checkout of its own counts, because nothing shows that it holds no work. git runs at `site`, which is this Mac when
-  /// it is nil.
-  func checkoutHoldsWork(_ folder: String, at site: (any SessionSite)? = nil) -> Bool {
+  /// checkout of its own counts, because nothing shows that it holds no work. So does one whose config holds a setting
+  /// that `untrustedGit` refuses.
+  func checkoutHoldsWork(_ folder: String) -> Bool {
+    (try? checkoutHoldsWork(folder, untrustedGit(folder, at: mac))) ?? true
+  }
+
+  /// `checkoutHoldsWork`, except that it throws `GitUnanswered` when git didn't answer. `git` is the one for the folder.
+  func checkoutHoldsWork(_ folder: String, _ git: UntrustedGit) throws -> Bool {
+    let site = git.site
     do {
-      let site = site ?? mac
       let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: site)
       guard try mac.samePath(top, folder) else { return true }
       try requireNoHiddenChanges(folder, naming: folder, strict: true, at: site)
+      // Without `--ignore-submodules=dirty`, git starts another git in each submodule, and the submodule's own config can
+      // name a command. The folder of a submodule has a `.git` entry, so the callers check it by itself.
       let changed = try strictGitOutput(
         folder,
-        ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], at: site)
+        ["status", "--porcelain", "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=dirty"],
+        at: site)
       let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: site)
       return !changed.isEmpty || !unpushed.isEmpty
+    } catch let unanswered as GitUnanswered {
+      throw unanswered
     } catch {
       return true
     }
@@ -493,7 +503,7 @@ extension Service {
     resolve: (String) -> (real: String, gone: [String]) = { resolved($0) }
   ) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
-    if path(folder, isAtOrInside: root) { return true }
+    if isPath(folder, atOrBelow: root) { return true }
     var inner = resolve(folder)
     var outer = resolve(root)
     // git can make the folder between the two lookups. The answers then describe two states of the disk.
@@ -507,7 +517,7 @@ extension Service {
     let whole = { (split: (real: String, gone: [String])) in
       split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
     }
-    if path(whole(inner), isAtOrInside: whole(outer)) { return true }
+    if isPath(whole(inner), atOrBelow: whole(outer)) { return true }
     guard !outer.gone.isEmpty else { return false }
     // A folder inside one that is gone has the same deepest folder that exists.
     return inner.real == outer.real && inner.gone.count >= outer.gone.count
@@ -535,10 +545,6 @@ extension Service {
         rest = parent
       }
     }
-  }
-
-  private static func path(_ path: String, isAtOrInside root: String) -> Bool {
-    path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
   }
 
   /// Another session whose folder is the session's folder or a folder inside it, at the session's site. It runs on
@@ -590,7 +596,7 @@ extension Service {
     guard let resolved = realPath((path as NSString).deletingLastPathComponent), let top = realPath(root) else {
       return false
     }
-    return Self.path(resolved, isAtOrInside: top)
+    return isPath(resolved, atOrBelow: top)
   }
 
   /// The bytes free to this user on the volume of `path`, or nil when `statfs` fails.

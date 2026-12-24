@@ -71,8 +71,7 @@ import Testing
 
   /// The status that `claude agents` lists for the session's claude.
   private func agentStatus(_ m: Marked) throws -> String? {
-    let account = ((try transcriptPath(m) as NSString).deletingLastPathComponent as NSString)
-    let folder = (account.deletingLastPathComponent as NSString).deletingLastPathComponent
+    let folder = claudeConfigFolder(try transcriptPath(m))
     let row = try? String(contentsOfFile: "\(folder)/status/\(m.s.claudeSessionId)", encoding: .utf8)
     return row.flatMap(JSON.parse)?["status"]?.string
   }
@@ -156,6 +155,43 @@ import Testing
     try m.sbd.waitForDoneWorktree(m.s.id, "removed")
   }
 
+  /// Codex has no command that says whether a turn runs, so sbd waits until no hook came for 5 minutes.
+  @Test func aTurnOfACodexSessionThatSbdDidNotSeeHoldsTheRemoval() throws {
+    let config = doneWorktreesOn.merging(["removalDelaySeconds": 60, "idleStopSeconds": 100_000]) {
+      $1
+    }
+    let sbd = try Instance.codexInstance(config: config)
+    let repo = try sbd.repoWithOrigin()
+    let s = try sbd.idleCodex(repo, ["--branch", "haacked/feature"])
+    try sbd.commit(s.cwd, workFile)
+    try sbd.push(s)
+    let pid = try sbd.waitForClaudePid(s.id)
+    let terminals = try sbd.client.terminals(s.id)
+    sbd.killSbd()
+    try sbd.typeLine(terminals, pane: terminals.claude, "slow 300")
+    let command = try sbd.waitFor(
+      "codex to run the command", timeout: 30,
+      fetch: {
+        try ProcessTable.readLocal().descendants(of: [pid]).first {
+          try runCommand("/bin/ps", ["-o", "args=", "-p", "\($0)"]).stdout.hasPrefix("sleep 300")
+        }
+      }, until: { _ in true })
+    try sbd.startSbd()
+    try #require(try sbd.get(s.id).state != .working)
+
+    try sbd.sb("done", s.id)
+    try sbd.advanceClock(61_000)
+
+    let record = try sbd.waitForDoneWorktreeReason(s.id, "runs a turn")
+    #expect(record["state"]?.string == "waiting")
+    #expect(Processes.exists(pid), "sbd ended codex")
+    #expect(itemExists(at: "\(s.cwd)/\(workFile)"))
+    kill(pid_t(command), SIGTERM)
+    try sbd.waitFor(s.id, "the turn to end", timeout: 30) { $0.lastReply == "Slept 300 s." }
+    try sbd.advanceClock(pastDelay)
+    try sbd.waitForDoneWorktree(s.id, "removed")
+  }
+
   /// claude can accept a prompt before it writes the line.
   @Test func aTurnWhosePromptIsNotInTheTranscriptYetHoldsTheRemoval() throws {
     let m = try session()
@@ -176,7 +212,7 @@ import Testing
     let m = try session()
     let next = UUID().uuidString.lowercased()
     try typeWhileDown(m, "one more thing", until: "idle") {
-      let status = (transcriptFolder(try transcriptPath(m)) as NSString).appendingPathComponent("status")
+      let status = (claudeConfigFolder(try transcriptPath(m)) as NSString).appendingPathComponent("status")
       let row = try String(contentsOfFile: "\(status)/\(m.s.claudeSessionId)", encoding: .utf8)
       try row.replacingOccurrences(of: m.s.claudeSessionId, with: next).write(
         toFile: "\(status)/\(next)", atomically: true, encoding: .utf8)
@@ -193,7 +229,8 @@ import Testing
     try expectUntouched(m)
   }
 
-  private func transcriptFolder(_ path: String) -> String {
+  /// The Claude config folder that holds the transcript at `path`.
+  private func claudeConfigFolder(_ path: String) -> String {
     let project = (path as NSString).deletingLastPathComponent as NSString
     return (project.deletingLastPathComponent as NSString).deletingLastPathComponent
   }

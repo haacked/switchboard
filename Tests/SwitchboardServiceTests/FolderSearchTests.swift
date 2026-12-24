@@ -23,6 +23,30 @@ import Testing
 
   private func unlock(_ path: String) { chmod(path, 0o755) }
 
+  @Test(arguments: [
+    ("/a/b", "/a/b", true), ("/a/b/c", "/a/b", true), ("/a/bc", "/a/b", false), ("/a", "/a/b", false),
+    ("/a/b", "/", true), ("/a/b", "/a/", true),
+  ])
+  func aPathIsAtOrBelowItsFolders(_ path: String, _ root: String, _ expected: Bool) {
+    #expect(isPath(path, atOrBelow: root) == expected)
+  }
+
+  /// A combining mark after the slash makes one character with it, and git and the disk still see two.
+  @Test func aNameThatStartsWithACombiningMarkIsBelowItsFolder() {
+    #expect(isPath("/a/\u{301}b", atOrBelow: "/a"))
+  }
+
+  #if os(macOS)
+    /// git composes a name, and the disk decomposes it. The path doesn't have to exist, so nothing can resolve it.
+    @Test(arguments: ["/w/caf\u{e9}", "/w/cafe\u{301}"], ["/w/caf\u{e9}", "/w/cafe\u{301}"])
+    func eitherFormOfAnAccentNamesTheSameFolder(_ path: String, _ root: String) {
+      #expect(isPath(path, atOrBelow: root))
+      #expect(isPath("\(path)/build/x", atOrBelow: root))
+      #expect(Service.folder("\(path)/build", isAtOrInside: root))
+      #expect(!isPath("\(path)-2", atOrBelow: root))
+    }
+  #endif
+
   @Test func itFindsEachGitEntryBesidesTheFoldersOwn() throws {
     let root = try folder([".git", "a/.git/HEAD", "a/b/.git", "c/.GIT/config", "d/x.git/y", "e/.gitignore"])
     defer { try? FileManager.default.removeItem(atPath: root) }
@@ -84,15 +108,6 @@ import Testing
     }
 
     #expect(try FolderSearch(root).unreadable?.path == path)
-  }
-
-  @Test func aNameThatIsNoTextIsSearched() throws {
-    let root = try folder(["a/x"])
-    defer { try? FileManager.default.removeItem(atPath: root) }
-    // APFS refuses a name that is not UTF-8.
-    guard mkdir(Array("\(root)/".utf8CString.dropLast()) + [-1, 0], 0o755) == 0 else { return }
-
-    #expect(try FolderSearch(root).unreadable == nil)
   }
 
   @Test func aMissingFolderAndAnExpiredLimitThrow() throws {

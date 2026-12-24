@@ -138,6 +138,13 @@ extension Service {
     throw GitUnanswered(description: message)
   }
 
+  /// The full name of the branch that the folder on this Mac has checked out. It is empty when HEAD is detached and
+  /// when git can't read the folder. A name can end in a space that is not ASCII, and `gitOutput` would trim it.
+  func headRef(_ folder: String) throws -> String {
+    let printed = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac).stdout
+    return printed.hasSuffix("\n") ? String(printed.dropLast()) : printed
+  }
+
   /// The trimmed output of git in `cwd` at the site, or throws what git printed when it fails. `limit` is as
   /// `runGit` takes it.
   func gitOutput(

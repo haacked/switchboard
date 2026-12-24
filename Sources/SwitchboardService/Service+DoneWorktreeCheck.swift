@@ -47,10 +47,11 @@ extension Service {
         "git's folder of the worktree holds \(entry), which sbd can't bring back. A git operation may be in progress. The folder is \(admin)."
       )
     }
+    let index = try stagedEntries(folder, at: mac)
+    // `git status` starts git in each submodule, and the submodule's own config can name a command.
+    try requireNoSubmodules(index, naming: cwd)
     let ignored = try requireNoChangedFiles(
       folder, naming: cwd, listingIgnored: true, strict: true, at: mac)
-    let index = try stagedEntries(folder, at: mac)
-    try requireNoSubmodules(index, naming: cwd)
     try requireNoHidingAttributes(folder, naming: cwd, at: mac)
     let (head, branch) = try checkedOutHead(folder, naming: cwd, last: last)
     try requireSafeCommit(session, head.commit, on: branch, in: folder)
@@ -279,7 +280,8 @@ extension Service {
   }
 
   /// Throws when the worktree's HEAD log names a commit that git keeps nowhere else, because the log goes with the
-  /// worktree. The branch's own log stays, so a commit that an amend replaced doesn't count.
+  /// worktree. The branch's own log stays, so a commit that it reaches, such as one that an amend replaced, doesn't
+  /// count.
   private func requireNoLostCommits(headLog path: String, on branch: String, in repo: String) throws {
     guard linkStatus(path) != nil else {
       throw APIError("git keeps no log of the worktree's HEAD, so sbd can't tell whether the removal loses a commit.")
@@ -289,16 +291,12 @@ extension Service {
     guard let log = mac.machine.text(path), let named = HeadLog.commits(in: log) else {
       throw APIError("sbd can't read git's log of the worktree at \(path).")
     }
-    let candidates = named.subtracting(branchLog).sorted()
-    var unreachable: Set<String> = []
-    // The chunks keep git's arguments under the kernel's limit. `--ignore-missing` skips a commit that git already
-    // deleted.
-    for start in stride(from: 0, to: candidates.count, by: 500) {
-      let chunk = candidates[start..<min(start + 500, candidates.count)]
-      let found = try gitOutput(
-        repo, ["rev-list", "--ignore-missing"] + chunk + ["--not", "--branches", "--remotes", "--tags"], at: mac)
-      unreachable.formUnion(found.split(separator: "\n").map(String.init))
-    }
+    // `--ignore-missing` skips a commit that git already deleted.
+    let commits = named.subtracting(branchLog).sorted() + branchLog.sorted().map { "^\($0)" }
+    let found = try gitOutput(
+      repo, ["rev-list", "--ignore-missing", "--stdin", "--not", "--branches", "--remotes", "--tags"], at: mac,
+      input: Data(commits.map { "\($0)\n" }.joined().utf8))
+    let unreachable = Set(found.split(separator: "\n").map(String.init))
     guard let lost = HeadLog.lost(in: log, reaches: { !unreachable.contains($0) }) else {
       throw APIError("sbd can't read git's log of the worktree at \(path).")
     }
@@ -382,6 +380,8 @@ extension Service {
       guard isInside(bare, deleted) else { continue }
       do {
         try requireUntouchedMirror("\(folder)/\(bare)", movedFrom: cwd, to: folder)
+      } catch let unanswered as GitUnanswered {
+        throw unanswered
       } catch {
         throw APIError(
           "\(bare) in \(cwd) is a git repository that may have work of its own. \(Wait.sentence("\(error)"))")
@@ -396,6 +396,8 @@ extension Service {
       }
       do {
         try requireUntouchedCheckout("\(folder)/\(checkout)", movedFrom: cwd, to: folder)
+      } catch let unanswered as GitUnanswered {
+        throw unanswered
       } catch {
         throw APIError(
           "\(checkout) in \(cwd) holds a git checkout that may have work of its own. \(Wait.sentence("\(error)"))")

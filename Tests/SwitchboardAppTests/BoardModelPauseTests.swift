@@ -78,6 +78,21 @@ import Testing
     #expect(sent.args["group"] == nil)
   }
 
+  @Test func aResumeThatLeavesASavedFileBehindSaysSoInTheBanner() async throws {
+    var files = ReturnedFiles()
+    files.returned = [".notes"]
+    files.kept = [ReturnedFiles.Kept(path: ".env", saved: "/saved/.env", reason: "its place is taken")]
+    let reply = JSON.object(["returned_files": try JSON(encoding: files)])
+    let model = offlineModel()
+    model.send = { op, _ in op == "resume" ? reply : .null }
+
+    model.resume("s1")
+    await settle { model.actionError != nil }
+
+    #expect(model.actionError?.contains("/saved/.env") == true, "\(model.actionError ?? "nil")")
+    #expect(model.actionError?.contains(".notes") == false)
+  }
+
   @Test func aRefusedPauseShowsSbdsErrorInTheBanner() async {
     let model = offlineModel()
     model.send = { _, _ in throw Refusal(description: "s1 is a follow-up that hasn't started") }

@@ -556,7 +556,15 @@ extension Service {
         entries[id]?.selfRemovalDropped = resumedBy(id)
         if let refusal = removalRefusal(id) { throw refusal }
         if let gone { throw gone }
-        try launch(id, prompt: text, by: author, trigger: .resume)
+        // A session whose claude runs can't launch, so no `resumed` event cancels the removal of its worktree.
+        if session.doneWorktree?.value.state == .waiting, claudeState(id) != .stopped {
+          // The removal can be stopping claude already, and a message would then reach a claude that exits.
+          if let refusal = doneWorktreeRefusal(id) { throw refusal }
+          try update(id) { $0.doneWorktree = nil }
+          if let text { _ = try deliver(id, text, by: author, trigger: .resume, from: from == id ? nil : from) }
+        } else {
+          try launch(id, prompt: text, by: author, trigger: .resume)
+        }
       }
       return try JSON(encoding: summary(id, for: origin))
     case .group(let group):

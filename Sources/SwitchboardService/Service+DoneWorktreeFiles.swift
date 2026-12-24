@@ -383,7 +383,7 @@ extension Service {
     guard let branch, let head = try? runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac), head.status <= 1 else {
       return false
     }
-    return head.stdout.trimmingCharacters(in: .whitespacesAndNewlines) != "refs/heads/\(branch)"
+    return head.stdout != "refs/heads/\(branch)\n"
   }
 
   /// The moves of `putBackDoneFiles`. `branch` is the one that the worktree had when sbd saved the files.
@@ -437,10 +437,7 @@ extension Service {
     guard let repo = session.repo else { throw APIError("sbd doesn't know the repository of \(cwd).") }
     let common = try gitOutput(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
     guard try isWorktree(cwd, common: common) else { throw APIError("\(cwd) is not a worktree of \(repo).") }
-    // git exits with status 1 and prints nothing when HEAD is detached.
-    let head = try runGit(cwd, ["symbolic-ref", "-q", "HEAD"], at: mac).stdout
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard head == "refs/heads/\(branch)" else {
+    guard try headRef(cwd) == "refs/heads/\(branch)" else {
       throw APIError("\(cwd) doesn't have the branch \(branch) checked out, which the files belong to.")
     }
     return try gitOutput(cwd, ["rev-parse", "--absolute-git-dir"], at: mac)

@@ -25,8 +25,9 @@ public enum HeadLog {
   }
 
   /// The commits that the log names and that `reaches` finds nowhere else, oldest first, or nil when a line is not a
-  /// log entry. A finished rebase leaves its intermediate commits in the log, so a commit that only the entries of a
-  /// finished rebase made doesn't count. A rebase that was aborted, or that has no finish, can hold the only copy.
+  /// log entry. A finished rebase leaves its intermediate commits in the log, so a commit that only the entries before
+  /// the last one of a finished rebase made doesn't count. A rebase that was aborted, or that has no finish, can hold
+  /// the only copy, and so can a commit that the user moved away from in the middle of a rebase.
   public static func lost(in text: String, reaches: (String) -> Bool) -> [String]? {
     guard let entries = entries(text) else { return nil }
     let finished = finishedRebases(entries)
@@ -42,19 +43,33 @@ public enum HeadLog {
     return lost
   }
 
-  /// The indexes of the entries that finished rebases made, each from its `(start)`, which git may have
-  /// dropped from the log, to its `(finish)`.
+  /// The indexes of the entries that finished rebases made, each from its `(start)`, which git may have dropped from
+  /// the log, up to its `(finish)`. The finish itself isn't one of them, because it names the result of the rebase.
+  /// `git pull --rebase` writes its own command in place of `rebase`. In the middle of a rebase, a command that builds
+  /// on HEAD keeps the commits before it. Any other command, such as a reset, can move HEAD off them, so they count.
   private static func finishedRebases(_ entries: [Entry]) -> Set<Int> {
     var finished: Set<Int> = []
     var run: [Int] = []
-    for (index, entry) in entries.enumerated() where entry.message.hasPrefix("rebase") {
+    for (index, entry) in entries.enumerated() {
       let step = entry.message.prefix { $0 != ":" }
+      guard step.hasPrefix("rebase") || isRebaseStep(ofPull: step) else {
+        let buildsOnHead = ["commit", "cherry-pick", "revert", "merge"].contains { step.hasPrefix($0) }
+        if entry.old == entry.new { run.append(index) } else if !buildsOnHead { run = [] }
+        continue
+      }
       if step.hasSuffix("(start)") { run = [] }
       run.append(index)
-      if step.hasSuffix("(finish)") { finished.formUnion(run) }
+      if step.hasSuffix("(finish)") { finished.formUnion(run.dropLast()) }
       if step.hasSuffix("(finish)") || step.hasSuffix("(abort)") { run = [] }
     }
     return finished
+  }
+
+  /// Whether `step` is a pull's command with the step of its rebase after it, as in `pull --rebase (pick)`. The
+  /// branch that a plain pull names can also end in a parenthesis.
+  private static func isRebaseStep(ofPull step: Substring) -> Bool {
+    guard step.hasPrefix("pull"), step.hasSuffix(")"), let word = step.split(separator: " ").last else { return false }
+    return word.hasPrefix("(") && word.dropFirst().dropLast().allSatisfy(\.isLetter)
   }
 
   private static func isZero(_ commit: String) -> Bool { commit.allSatisfy { $0 == "0" } }

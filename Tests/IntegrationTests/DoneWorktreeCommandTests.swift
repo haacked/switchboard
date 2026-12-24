@@ -68,9 +68,8 @@ import Testing
     let lines = printed.split(separator: "\n").map(String.init)
     let kept = try #require(lines.first { $0.contains("acme/kept") }, "\(printed)")
     let gone = try #require(lines.first { $0.contains("acme/gone") }, "\(printed)")
-    #expect(
-      kept.replacingOccurrences(of: "acme/kept", with: "") != gone.replacingOccurrences(of: "acme/gone", with: ""),
-      "\(printed)")
+    #expect(kept.contains("keeps the worktree"), "\(printed)")
+    #expect(gone.contains("removes the worktree"), "\(printed)")
     #expect(try bytes(sbd) == before)
   }
 

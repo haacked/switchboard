@@ -1123,7 +1123,7 @@ public final class Service {
       return try JSON(
         encoding: summaries(for: origin).filter {
           $0.state != .notStarted && origin.reaches(entries[$0.id]?.session.siteKey)
-        })
+        }.map(\.withoutDoneWorktreePaths))
     case "removed-ls":
       return try JSON(encoding: store.removedSessions())
     case "get":
@@ -2053,6 +2053,10 @@ public final class Service {
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
     if session.host == nil, let refusal = startRefusal(folder: session.cwd) { throw refusal }
+    // The removal of a Done session's worktree can also have finished by then. A conversation's folder is no worktree.
+    guard session.host != nil || session.kind != .work || mac.machine.isFolder(session.cwd) else {
+      throw APIError("no folder \(session.cwd)")
+    }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
@@ -2891,7 +2895,7 @@ public final class Service {
       let (id, prompts) = try queue.sync {
         let id = try lookup(args)
         if entries[id]?.session.kind.isUserConversation == true { try requireUser(args, Self.conversationEndRefusal) }
-        if let refusal = removalRefusal(id) ?? trashRefusal(id) { throw refusal }
+        if let refusal = removalRefusal(id) ?? doneWorktreeRefusal(id) ?? trashRefusal(id) { throw refusal }
         if let refusal = removingRefusal(id) { throw refusal }
         if args["only_saved_files"]?.bool == true, let session = entries[id]?.session, linkStatus(session.cwd) != nil {
           throw APIError(

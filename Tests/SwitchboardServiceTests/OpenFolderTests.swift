@@ -5,7 +5,7 @@ import Testing
 @testable import SwitchboardService
 
 /// The moves of the user's files out of a worktree and back. None replaces an entry or leaves its folder.
-@Suite struct OpenFolderTests {
+@Suite final class OpenFolderTests {
   private let fm = FileManager.default
   private let root = "\(NSTemporaryDirectory())sb-open-\(UUID().uuidString.prefix(8))"
   private var worktree: String { "\(root)/worktree" }
@@ -17,6 +17,8 @@ import Testing
       try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
     }
   }
+
+  deinit { try? FileManager.default.removeItem(atPath: root) }
 
   private func write(_ text: String, _ path: String) throws {
     try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -42,7 +44,6 @@ import Testing
   }
 
   @Test func aMoveMakesPrivateFoldersOnTheWay() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("mine", "\(worktree)/a/b/.env")
     try fm.createDirectory(atPath: "\(saved)/a", withIntermediateDirectories: false)
     chmod("\(saved)/a", 0o755)
@@ -55,8 +56,21 @@ import Testing
     #expect(!fm.fileExists(atPath: "\(worktree)/a/b/.env"))
   }
 
+  /// The mode `0700` doesn't limit who may open a folder with a list, and the folder gets the list as it is made.
+  @Test func aFolderThatInheritsAnAccessControlListGetsNoFile() throws {
+    try write("mine", "\(worktree)/a/.env")
+    let chmod = try Process.run(
+      URL(fileURLWithPath: "/bin/chmod"), arguments: ["+a", "nobody allow list,search,directory_inherit", saved])
+    chmod.waitUntilExit()
+    try #require(chmod.terminationStatus == 0)
+
+    #expect(throws: APIError.self) { try OpenFolder(worktree).move(path: "a/.env", toPrivate: OpenFolder(saved)) }
+
+    #expect(text("\(worktree)/a/.env") == "mine")
+    #expect(!fm.fileExists(atPath: "\(saved)/a/.env"))
+  }
+
   @Test func aMoveDoesNotReplaceASavedFile() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("new", "\(worktree)/.env")
     try write("old", "\(saved)/.env")
 
@@ -68,7 +82,6 @@ import Testing
 
   @Test(arguments: ["worktree", "saved"])
   func aMoveFollowsNoSymlinkOnTheWay(_ side: String) throws {
-    defer { try? fm.removeItem(atPath: root) }
     if side == "worktree" { try write("theirs", "\(outside)/.env") }
     try write("mine", "\(worktree)/config/.env")
     try fm.createDirectory(atPath: "\(saved)/config", withIntermediateDirectories: false)
@@ -82,7 +95,6 @@ import Testing
 
   /// Swift counts the slash and the mark after it as one character.
   @Test func aNameThatStartsWithACombiningMarkFollowsNoSymlinkEither() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("theirs", "\(outside)/\u{301}x")
     try fm.createSymbolicLink(atPath: "\(worktree)/config", withDestinationPath: outside)
     try fm.createDirectory(atPath: "\(saved)/config", withIntermediateDirectories: true)
@@ -96,7 +108,6 @@ import Testing
 
   @Test(arguments: ["../outside/.env", "a/../../outside/.env", "", "./x"])
   func aPathThatLeavesTheFolderIsRefused(_ path: String) throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("theirs", "\(outside)/.env")
 
     #expect(throws: APIError.self) { try OpenFolder(worktree).move(path: path, toPrivate: OpenFolder(saved)) }
@@ -106,7 +117,6 @@ import Testing
 
   /// The swap comes after the folder was opened, where a path would now lead outside.
   @Test func aParentThatBecomesASymlinkBeforeTheMoveTakesNothingOutside() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("mine", "\(saved)/.env")
     try write("x", "\(worktree)/config/tracked")
     let config = try OpenFolder(worktree).folder("config")
@@ -121,14 +131,12 @@ import Testing
   }
 
   @Test func aSymlinkIsNotOpenedAsAFolder() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try swap(worktree)
 
     #expect(throws: APIError.self) { try OpenFolder(worktree) }
   }
 
   @Test func aSymlinkMovesAsItself() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("theirs", "\(outside)/theirs.txt")
     try fm.createSymbolicLink(atPath: "\(worktree)/link", withDestinationPath: outside)
 
@@ -139,7 +147,6 @@ import Testing
   }
 
   @Test func aPutBackMergesFoldersAndLeavesTakenEntriesSaved() throws {
-    defer { try? fm.removeItem(atPath: root) }
     for path in [".notes/plan.md", ".notes/deep/a", ".notes/deep/b", ".env", "empty/x"] {
       try write("mine", "\(saved)/\(path)")
     }
@@ -160,7 +167,6 @@ import Testing
 
   /// A name that differs only by letter case is the same place on this Mac's volume, and another one on Linux.
   @Test func aPutBackReplacesNoEntryWithAnotherLetterCase() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("mine", "\(saved)/Notes.txt")
     try write("theirs", "\(worktree)/notes.txt")
 
@@ -172,7 +178,6 @@ import Testing
 
   /// Others could read a file of a private folder once it is in one that is open to them.
   @Test func aFolderOnBothSidesKeepsOnlyThePermissionsOfBoth() throws {
-    defer { try? fm.removeItem(atPath: root) }
     for path in ["private/x", "open/x", "mixed/x"] {
       try write("mine", "\(saved)/\(path)")
       try write("theirs", "\(worktree)/\(path).new")
@@ -193,7 +198,6 @@ import Testing
 
   /// `files` holds folders that sbd made private. `access` has the permissions that they had before.
   @Test func aFolderThatSbdMadeGetsItsPermissionsBack() throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("mine", "\(saved)/a/b/x")
     for path in ["a", "a/b"] { chmod("\(saved)/\(path)", 0o700) }
     let group = Int(try #require(linkStatus("\(saved)/a")).st_gid)
@@ -220,7 +224,6 @@ import Testing
   }
 
   @Test func aFolderWithAnAccessControlListOnEitherSideGetsNothing() throws {
-    defer { try? fm.removeItem(atPath: root) }
     for path in ["mine/x", "theirs/x"] {
       try write("mine", "\(saved)/\(path)")
       try write("theirs", "\(worktree)/\(path).new")
@@ -240,7 +243,6 @@ import Testing
 
   /// sbd's limit is 256 open files, and each level of two trees would hold two.
   @Test func aDeepTreeOnBothSidesKeepsFewFoldersOpen() throws {
-    defer { try? fm.removeItem(atPath: root) }
     let deep = Array(repeating: "d", count: 200).joined(separator: "/")
     try write("mine", "\(saved)/\(deep)/x")
     try fm.createDirectory(atPath: "\(worktree)/\(deep)", withIntermediateDirectories: true)
@@ -267,7 +269,6 @@ import Testing
   /// Each kind of entry in the way of a saved folder.
   @Test(arguments: ["file", "symlink", "dangling symlink"])
   func aSavedFolderStaysWhenItsPlaceIsNoFolder(_ kind: String) throws {
-    defer { try? fm.removeItem(atPath: root) }
     try write("mine", "\(saved)/.notes/plan.md")
     switch kind {
     case "file": try write("theirs", "\(worktree)/.notes")
@@ -283,7 +284,6 @@ import Testing
   }
 
   @Test func aPutBackThatFailsContinuesLater() throws {
-    defer { try? fm.removeItem(atPath: root) }
     for path in ["a", "config/app", "z"] { try write("mine", "\(saved)/\(path)") }
     try write("x", "\(worktree)/config/tracked")
     chmod("\(worktree)/config", 0o500)
@@ -299,7 +299,6 @@ import Testing
   }
 
   @Test func itReadsTheUmaskAndLeavesNoFile() throws {
-    defer { try? fm.removeItem(atPath: root) }
     let shell = try runCommand("/bin/sh", ["-c", "umask"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
 
     #expect(try OpenFolder(outside).umask() == Int(shell, radix: 8))

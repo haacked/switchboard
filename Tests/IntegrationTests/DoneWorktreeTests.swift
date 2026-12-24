@@ -253,7 +253,7 @@ import Testing
   func aCommandInsideTheDelayCancelsTheRemoval(_ command: String) throws {
     let (sbd, repo, s) = try waiting()
     let before = try sbd.worktreeState(repo, s)
-    // sbd resumes only a session whose claude is stopped.
+    // `aResumeOfASessionWhoseClaudeRunsCancelsTheRemoval` covers a claude that runs.
     if command == "resume" { try sbd.stop(s.id) }
 
     try sbd.sb(command, s.id)
@@ -262,6 +262,19 @@ import Testing
     try sbd.passTheDoneQueue(repo, advancing: pastDelay)
     #expect(try sbd.doneWorktree(s.id) == nil)
     #expect(try sbd.worktreeState(repo, s).files == before.files)
+  }
+
+  @Test func aResumeOfASessionWhoseClaudeRunsCancelsTheRemoval() throws {
+    let (sbd, repo, s) = try waiting()
+    let claude = try sbd.waitForClaudePid(s.id)
+
+    try sbd.sb("resume", s.id)
+
+    #expect(try sbd.doneWorktree(s.id) == nil)
+    try sbd.passTheDoneQueue(repo, advancing: pastDelay)
+    #expect(try sbd.doneWorktree(s.id) == nil)
+    #expect(itemExists(at: "\(s.cwd)/\(workFile)"))
+    #expect(Processes.exists(claude))
   }
 
   @Test func aPromptAfterTheMarkKeepsTheWorktree() throws {
@@ -738,6 +751,22 @@ import Testing
     try held.expectBackAndResumes()
   }
 
+  /// What stopped the removal is no reason to keep a record once the session is not done.
+  @Test func undoneClearsTheRecordWhenTheRemovalFails() throws {
+    let held = try HeldDoneWorktree(at: DoneGate.aside)
+    let (sbd, s) = (held.sbd, held.s)
+    let strays = Strays(sbd)
+    defer { strays.killAll() }
+    _ = try holdFolder(strays, sbd.asideFolder(s.id))
+    try sbd.sb("undone", s.id)
+
+    try sbd.release(DoneGate.aside)
+
+    try sbd.waitFor("the folder to be back", timeout: 60) { itemExists(at: s.cwd) }
+    try sbd.waitFor("the record to go", timeout: 60) { try sbd.doneWorktree(s.id) == nil }
+    #expect(try sbd.folderNumber(s.cwd) == held.folder)
+  }
+
   @Test func undoneAfterTheReleaseFinishesTheRemoval() throws {
     let held = try HeldDoneWorktree(at: DoneGate.releasing)
     let (sbd, s) = (held.sbd, held.s)
@@ -814,6 +843,70 @@ import Testing
     #expect(r.stderr.contains("removing the worktree"), Comment(rawValue: r.stderr))
     try sbd.release(DoneGate.aside)
     try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
+  }
+
+  /// Each of these would delete the folder, or the session with the files that sbd saved for it.
+  @Test(arguments: [DoneGate.save(3), DoneGate.releasing])
+  func aDeleteDuringTheRemovalIsRefused(_ gate: String) throws {
+    let held =
+      try gate == DoneGate.releasing ? HeldDoneWorktree(withFilesAt: gate) : HeldDoneWorktree(afterSaving: 3)
+    let (sbd, s) = (held.sbd, held.s)
+    let files = try #require(held.files)
+
+    for command in [["rm", s.id], ["rm", s.id, "--worktree"], ["cleanup", s.id]] {
+      let r = try sbd.run(command)
+      #expect(r.status != 0, Comment(rawValue: "\(command)"))
+      #expect(r.stderr.contains("removing the worktree"), Comment(rawValue: "\(command): \(r.stderr)"))
+    }
+    let result = try sbd.queueRemoval([s.id])
+    #expect(queued(result).isEmpty, Comment(rawValue: result.text))
+    #expect(result.text.contains("removing the worktree"), Comment(rawValue: result.text))
+
+    #expect(try sbd.folderNumber(sbd.asideFolder(s.id)) == held.folder)
+    sbd.expectEachFileOnce(files, s)
+    try sbd.release(gate)
+    try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
+    try sbd.expectResumeWorks(s, at: held.tip)
+    sbd.expectFilesInPlace(files, s)
+  }
+
+  /// Each request checks the folder, then waits for a starting MCP server. sbd waits for the server for 10 s, so the
+  /// removal has to reach `gate` in that time. The removal doesn't see a session that isn't stored in the folder yet.
+  @Test(arguments: ["new", "followup-start"], [DoneGate.releasing, nil])
+  func aStartThatWaitedForAnMCPServerSavesNoSessionInARemovedFolder(_ op: String, _ gate: String?) throws {
+    let server = try MCPGate(open: true)
+    let held = try HeldDoneWorktree(
+      at: DoneGate.rename, config: ["mcpServers": ["slow": Instance.stubServer("slow", gate: server)]])
+    let (sbd, repo, s) = (held.sbd, held.repo, held.s)
+    let followup = try add(sbd, ["prompt": "hello"])
+    let sessions = try sbd.listedIds()
+    if let gate { sbd.hold(gate) }
+    try sbd.restartServer(try sbd.waitForRunning("slow"), behind: server)
+    let new = Outcome.detached {
+      do {
+        _ = try Client(home: sbd.home).call(
+          op, ["path": .string(repo), "branch": "haacked/feature", "session": .string(followup.id)])
+        return "no error"
+      } catch {
+        return "\(error)"
+      }
+    }
+    try server.waitForRequest(sbd, new)
+    try sbd.release(DoneGate.rename)
+    if gate == nil {
+      try sbd.expectDoneRemoved(repo, s, at: held.tip)
+    } else {
+      try sbd.waitForDoneWorktree(s.id, "releasing")
+    }
+
+    let error = try server.open(sbd, after: new)
+
+    #expect(error.contains(gate == nil ? "no folder" : "removing the worktree"), "\(error)")
+    #expect(try sbd.listedIds() == sessions)
+    #expect(try sbd.events(followup.id).map(\.kind) == ["followup"])
+    if let gate { try sbd.release(gate) }
+    try sbd.expectDoneRemoved(repo, s, at: held.tip)
+    try sbd.expectResumeWorks(s, at: held.tip)
   }
 
   @Test func aPromptWhileTheFolderIsAsideBringsTheFolderBack() throws {
@@ -932,6 +1025,28 @@ import Testing
     try sbd.expectResumeWorks(s, at: tip)
   }
 
+  /// git takes a branch whose name ends in a space that is not ASCII, and a trim of git's output would cut it off.
+  @Test func aBranchThatEndsInASpaceComesBack() throws {
+    let sbd = try Instance.removingDoneWorktrees()
+    let repo = try sbd.repoWithOrigin()
+    let s = try sbd.pushedSession(repo)
+    let branch = "haacked/other\u{a0}"
+    try sbd.git(s.cwd, "switch", "-q", "-c", branch)
+    try write("MODE=dev", to: "\(s.cwd)/.env")
+    try sbd.ignore(".env", in: repo)
+    try sbd.push(s)
+    let tip = try sbd.tip(s)
+
+    try sbd.sb("done", s.id)
+
+    try sbd.waitForDoneWorktree(s.id, "removed")
+    try sbd.sb("resume", s.id, "--message", "go on")
+    // The helper that runs git trims its output too.
+    #expect(try sbd.git(s.cwd, "rev-parse", "--symbolic-full-name", "HEAD") + "\u{a0}" == "refs/heads/\(branch)")
+    #expect(try sbd.tip(s) == tip)
+    #expect(try String(contentsOfFile: "\(s.cwd)/.env", encoding: .utf8) == "MODE=dev")
+  }
+
   /// A resume leaves the session Done, so the next `sb done` must still start a removal.
   @Test func doneAfterAResumeRemovesTheWorktreeAgain() throws {
     let (sbd, repo, s, tip) = try removed()
@@ -997,12 +1112,18 @@ import Testing
 
   /// A `cleanup` event would stop a later resume from making the worktree again.
   @Test func cleanupLeavesTheSessionAbleToResume() throws {
-    let (sbd, _, s, tip) = try removed()
+    let m = try MergedPRRepo(config: doneWorktreesOn)
+    let sbd = m.sbd
+    let s = try m.merged(.breaker)
+    try m.pollUntilDone(s)
+    let tip = try sbd.tip(s)
+    try sbd.sb("done", s.id)
+    try sbd.expectDoneRemoved(m.repo, s, at: tip)
 
     let r = try sbd.run("cleanup", s.id, "--json")
 
     #expect(r.status != 0, Comment(rawValue: r.stdout))
-    #expect(r.stderr.contains("no merged PR"), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("\(s.cwd) is gone"), Comment(rawValue: r.stderr))
     #expect(try sbd.events(s.id, kind: "cleanup").isEmpty)
     #expect(try sbd.doneWorktreeState(s.id) == "removed")
     try sbd.expectResumeWorks(s, at: tip)

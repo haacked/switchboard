@@ -55,7 +55,12 @@ struct GoneWorktreeView: View {
   static func message(_ s: SessionSummary) -> String {
     if s.cleanup?.state == .removed { return "Cleanup removed this session's worktree, so it has no terminals." }
     if s.worktreeSetAside != nil, let outcome = s.doneWorktreeOutcome { return "Worktree \(outcome)" }
-    if let reason = s.doneWorktree?.reason { return reason }
+    // What holds a waiting removal, and a kept record's reason without a cause, don't say why there are no terminals.
+    if let record = s.doneWorktree?.value, let reason = record.reason, record.state != .waiting,
+      record.state != .kept || record.cause != nil
+    {
+      return reason
+    }
     if s.resumeUnfinished == true {
       return "No resume has finished with this session's worktree yet. Claude and the shell start after one does."
     }

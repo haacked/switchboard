@@ -230,6 +230,20 @@ extension HostedView {
     #expect(GoneWorktreeView.message(doneSession(.removed, reason: Self.reason)).contains(Self.reason))
   }
 
+  /// The user removed the worktree that sbd kept, so the reason why sbd kept it is no longer true.
+  @Test func theTerminalAreaAsksForAResumeWhenAKeptWorktreeIsGone() {
+    var s = doneSession(.kept, reason: Self.reason)
+    s.resumeUnfinished = true
+
+    #expect(GoneWorktreeView.message(s) == GoneWorktreeView.message(unfinishedResume()))
+    var record = DoneWorktree(marked: 1, notBefore: 1)
+    record.state = .kept
+    record.reason = Self.reason
+    record.cause = .savedFiles
+    s.doneWorktree = Box(record)
+    #expect(GoneWorktreeView.message(s).contains(Self.reason))
+  }
+
   @Test func theTerminalAreaNamesTheFolderThatIsSetAsideAndOffersNoResume() {
     var s = doneSession(.kept)
     s.worktreeSetAside = "/home/.sb/done-worktrees/s1/worktree"
@@ -320,7 +334,8 @@ extension HostedView {
     let keeps = DoneWorktreeSettingText.caption(status(["repos": ["PostHog/posthog": ["remove": false]]]))
     let removes = DoneWorktreeSettingText.caption(status(["repos": ["PostHog/posthog": ["remove": true]]]))
 
-    #expect(keeps != removes)
+    #expect(keeps.contains("sbd keeps the worktrees of PostHog/posthog."), "\(keeps)")
+    #expect(removes.contains("sbd removes the worktrees of PostHog/posthog."), "\(removes)")
   }
 
   @Test(arguments: [nil, status([:]), status(["remove": false])])
@@ -375,7 +390,9 @@ extension HostedView {
     let model = recordingModel().0
     model.doneWorktrees = status(["remove": true, "removed": false])
 
-    #expect(try #require(hostedToggle(model)).isOn == false)
+    let toggle = try #require(hostedToggle(model))
+    #expect(toggle.isOn == false)
+    #expect(toggle.isEnabled == false)
   }
 
   @Test func theToggleCantChangeWhileSbdIsOffline() throws {

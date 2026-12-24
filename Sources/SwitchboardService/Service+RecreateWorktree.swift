@@ -266,9 +266,7 @@ extension Service {
       }
       // The repository's list can name a branch that the folder's own `.git` file doesn't lead to.
       let head = try gitOutput(cwd, ["rev-parse", "HEAD"], at: mac)
-      // git exits with status 1 and prints nothing when HEAD is detached.
-      let ref = try runGit(cwd, ["symbolic-ref", "-q", "HEAD"], at: mac).stdout
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let ref = try headRef(cwd)
       guard head == commit, ref == "refs/heads/\(branch)" else {
         // The next resume starts at the new commit, which can be a remote's copy: git makes a branch from one when
         // the local branch goes away just before the add.

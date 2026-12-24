@@ -35,7 +35,7 @@ import Testing
   }
 
   @Test func eachOutcomeHasItsOwnLine() {
-    let texts = [DoneWorktree.State.waiting, .kept, .removed, .returned].map { lines($0) }
+    let texts = [DoneWorktree.State.waiting, .movingAside, .kept, .removed, .returned].map { lines($0) }
 
     #expect(!texts.contains { $0.isEmpty || $0.contains("") }, "\(texts)")
     #expect(Set(texts).count == texts.count, "\(texts)")
@@ -72,8 +72,8 @@ import Testing
     #expect(s.doneWorktreeLines.isEmpty)
   }
 
-  @Test func theReasonOfAWaitingRemovalDoesNotRepeatThatItWaits() {
-    let text = lines(.waiting) { $0.reason = "\(DoneWorktree.holdPrefix)a turn runs" }
+  @Test func aWaitingRemovalSaysWhatHoldsIt() {
+    let text = lines(.waiting) { $0.reason = "a turn runs" }
 
     #expect(text == ["worktree: waiting to be removed: a turn runs"])
   }

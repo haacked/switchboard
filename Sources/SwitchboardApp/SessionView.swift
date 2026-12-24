@@ -389,7 +389,9 @@ struct SessionView: View {
         }
         .disabled(!options.worktreeEnabled)
         .help(
-          "Refuses when the worktree has uncommitted files, or commits that are on no remote branch unless the PR is merged."
+          options.onlySavedFiles
+            ? "Refuses when the worktree is back."
+            : "Refuses when the worktree has uncommitted files, or commits that are on no remote branch unless the PR is merged."
         )
         if let branch = session.branch {
           Toggle(isOn: $ui.deleteBranch) {

@@ -29,25 +29,25 @@ import Testing
 
   private let holder = [FolderUser(pid: late, use: .workingFolder, path: "/w")]
 
-  /// The late process that made `claudesBackgroundJobStopsWithTheRemoval` fail did not use the folder during the scan.
-  /// Its parent was a recorded process with claude's terminal.
-  @Test func aLateProcessBelowARecordedJobIsForeignToTheSortAndBelongsToTheSession() {
+  /// `classify` calls a process with a terminal foreign, also when it doesn't use the folder. A job that claude starts
+  /// after sbd recorded the panes has claude's terminal, so `ownPids` must claim it.
+  @Test func classifyCallsALateProcessBelowARecordedJobForeignButItBelongsToTheSession() {
     let table = table(row(Self.late, ppid: Self.job))
 
-    #expect(sortedReason(table, users: []) == .terminal)
+    #expect(classifiedReason(table, users: []) == .terminal)
     #expect(Self.recorded.ownPids(in: table).contains(Self.late))
   }
 
-  @Test func aLateChildOfClaudeInTheFolderIsForeignToTheSortAndBelongsToTheSession() {
+  @Test func classifyCallsALateChildOfClaudeInTheFolderForeignButItBelongsToTheSession() {
     let table = table(row(Self.late, ppid: Self.claude))
 
-    #expect(sortedReason(table, users: holder) == .startedDuringRead)
+    #expect(classifiedReason(table, users: holder) == .startedDuringRead)
     #expect(Self.recorded.ownPids(in: table).contains(Self.late))
     #expect(Self.recorded.foreign(holder, sorted: [:], in: table).isEmpty)
   }
 
-  /// The reason that the sort gives the late process, which started after the first of the sort's two reads.
-  private func sortedReason(_ table: ProcessTable, users: [FolderUser]) -> SessionProcesses.Reason? {
+  /// The reason that `classify` gives the late process, which started after the first of its two reads.
+  private func classifiedReason(_ table: ProcessTable, users: [FolderUser]) -> SessionProcesses.Reason? {
     SessionProcesses.classify(
       users: users, before: self.table(), table: table, recorded: Self.recorded.processes, sessionId: "swb_a",
       startedSince: 0, sparing: Self.recorded.spared, environment: { _ in .hidden }, argv: { _ in [] }

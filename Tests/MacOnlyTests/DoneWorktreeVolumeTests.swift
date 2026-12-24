@@ -124,6 +124,25 @@ import Testing
     #expect(try mode() == 0o700)
   }
 
+  /// git lists a name in its composed form, and the disk keeps the decomposed one.
+  @Test func aBareRepositoryBelowADecomposedNameKeepsTheWorktree() throws {
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
+    let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
+    let s = try session(sbd, repo)
+    try "build\n".write(toFile: "\(repo)/.git/info/exclude", atomically: true, encoding: .utf8)
+    let bare = "\(s.cwd)/cafe\u{301}/build/cache.git"
+    try #require(mkdir("\(s.cwd)/cafe\u{301}", 0o755) == 0)
+    try FileManager.default.createDirectory(atPath: bare, withIntermediateDirectories: true)
+    let names = try FileManager.default.contentsOfDirectory(atPath: s.cwd)
+    try #require(names.contains { $0.unicodeScalars.contains("\u{301}") })
+    try sbd.git(bare, "init", "-q", "--bare")
+
+    let reason = try keptReason(sbd, s)
+
+    #expect(reason.contains("cache.git"), Comment(rawValue: reason))
+    #expect(FileManager.default.fileExists(atPath: "\(bare)/HEAD"))
+  }
+
   private func session(_ sbd: Instance, _ repo: String) throws -> SessionSummary {
     try sbd.git(repo, "update-ref", "refs/remotes/origin/main", "main")
     return try JSONCoding.decode(

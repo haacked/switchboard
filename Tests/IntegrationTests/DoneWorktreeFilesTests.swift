@@ -328,11 +328,16 @@ import Testing
 
   /// Kills sbd while git recreates the worktree for a resume, and starts it again once git ended.
   private func stopDuringTheCheckout(_ b: Bench) throws {
-    let (begun, ended) = ("\(b.sbd.home.path)/hook-begun", "\(b.sbd.home.path)/hook-ended")
-    try afterCheckout(b, "touch '\(begun)'; sleep 2; touch '\(ended)'")
+    let home = b.sbd.home.path
+    let (begun, go, ended) = ("\(home)/hook-begun", "\(home)/hook-go", "\(home)/hook-ended")
+    try afterCheckout(
+      b,
+      "touch '\(begun)'; i=0; while [ ! -e '\(go)' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; touch '\(ended)'"
+    )
     let resume = try BackgroundSb(b.sbd, ["resume", b.s.id, "--message", "go on"])
     try b.sbd.waitFor("git's hook", timeout: 60) { itemExists(at: begun) }
     b.sbd.killSbd()
+    try write("", to: go)
     _ = try resume.finish()
     try b.sbd.waitFor("the hook to end") { itemExists(at: ended) }
     try b.sbd.startSbd()
@@ -740,13 +745,59 @@ import Testing
   @Test func aCheckoutThatBorrowsTheMirrorsObjectsDoesNotKeepTheWorktree() throws {
     let (sbd, repo, s, mirror) = try removableWithMirror()
     let tip = try sbd.tip(s)
-    _ = try addCheckout(sbd, s, of: mirror)
+    let checkout = try addCheckout(sbd, s, of: mirror)
+    // A package can be pinned to a commit before the tip that the mirror fetched.
+    try sbd.git(checkout, "checkout", "-q", "--detach", "main~1")
 
     try sbd.sb("done", s.id)
 
     try sbd.expectDoneRemoved(repo, s, at: tip)
     try sbd.expectResumeWorks(s, at: tip)
     #expect(!itemExists(at: "\(s.cwd)/.build"))
+  }
+
+  @Test(arguments: [dependencyFile, "patch.txt"])
+  func aVisibleChangeInACheckoutKeepsTheWorktree(_ file: String) throws {
+    let (sbd, repo, s, mirror) = try removableWithMirror()
+    let checkout = try addCheckout(sbd, s, of: mirror)
+    try write("mine", to: "\(checkout)/\(file)")
+
+    try sbd.expectDoneKeeps(repo, s, because: ["a changed, an ignored, or a hidden file"]) {
+      try sbd.git(checkout, "reset", "-q", "--hard")
+      try sbd.git(checkout, "clean", "-fdq")
+    }
+  }
+
+  /// `git status` runs a clean filter on a file whose time changed. A package can bring both the filter and the file.
+  @Test func aFilterThatACheckoutsConfigNamesNeverRuns() throws {
+    let (sbd, repo, s, mirror) = try removableWithMirror()
+    let checkout = try addCheckout(sbd, s, of: mirror) {
+      try write("\(Self.dependencyFile) filter=dep\n", to: "\($0)/.gitattributes")
+      try Repos.git($0, "add", ".gitattributes")
+    }
+    let marker = "\(sbd.home.path)/filter-ran"
+    try sbd.git(checkout, "config", "filter.dep.clean", "touch '\(marker)'; cat")
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: "\(checkout)/\(Self.dependencyFile)")
+
+    try sbd.expectDoneKeeps(repo, s, because: [Self.checkout])
+
+    #expect(!itemExists(at: marker))
+  }
+
+  /// The list of settings that a checkout may have includes `core.fsmonitor`, so the setting alone keeps nothing.
+  @Test func aFileWatcherThatACheckoutsConfigNamesNeverRuns() throws {
+    let (sbd, repo, s, mirror) = try removableWithMirror()
+    let tip = try sbd.tip(s)
+    let checkout = try addCheckout(sbd, s, of: mirror)
+    let (watcher, marker) = ("\(sbd.home.path)/watcher", "\(sbd.home.path)/watcher-ran")
+    try writeScript(watcher, "touch '\(marker)'")
+    try sbd.git(checkout, "config", "core.fsmonitor", watcher)
+
+    try sbd.sb("done", s.id)
+
+    try sbd.expectDoneRemoved(repo, s, at: tip)
+    #expect(!itemExists(at: marker))
   }
 
   /// One property that a mirror clone needs, with the git commands in the mirror that break it and restore it.
@@ -1468,19 +1519,18 @@ import Testing
     let kept = try sbd.waitForDoneWorktree(s.id, "kept")
     #expect(kept["cause"] == "setAside", Comment(rawValue: kept.text))
     let reason = kept["reason"]?.string ?? ""
-    let worktree = aside
     #expect(!itemExists(at: s.cwd))
     #expect(reason.contains(s.cwd), Comment(rawValue: reason))
     #expect(reason.contains(sbd.savedFolder(s.id)), Comment(rawValue: reason))
-    #expect(reason.contains(worktree), Comment(rawValue: reason))
-    #expect(try sbd.folderNumber(worktree) == held.folder)
+    #expect(reason.contains(aside), Comment(rawValue: reason))
+    #expect(try sbd.folderNumber(aside) == held.folder)
     #expect(FileCopy(at: saved) == copy)
-    let left = isTools ? place : "\(worktree)/\(moved)"
+    let left = isTools ? place : "\(aside)/\(moved)"
     #expect(try String(contentsOfFile: left, encoding: .utf8) == "theirs")
     for (path, copy) in files.copies where path != moved && !path.hasPrefix(moved + "/") {
-      #expect(FileCopy(at: "\(worktree)/\(path)") == copy, Comment(rawValue: path))
+      #expect(FileCopy(at: "\(aside)/\(path)") == copy, Comment(rawValue: path))
     }
-    try setMode(0o755, "\(worktree)/\(folder)")
+    try setMode(0o755, "\(aside)/\(folder)")
     // The user does what the reason asks for. No removal finished, so no event names the branch.
     try FileManager.default.removeItem(atPath: left)
     try FileManager.default.moveItem(atPath: aside, toPath: s.cwd)

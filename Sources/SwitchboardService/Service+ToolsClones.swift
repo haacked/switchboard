@@ -9,13 +9,14 @@ extension Service {
   /// have brought the object of each ref and of HEAD. A push from a checkout beside it leaves a ref that no fetch
   /// brought. SwiftPM keeps such clones in `.build/repositories`.
   func requireUntouchedMirror(_ path: String, movedFrom cwd: String, to folder: String) throws {
-    let read = { [self] (args: [String]) in try gitOutput(path, Self.inGitFolder + args, at: mac) }
+    let git = try toolsGit(path, Self.inGitFolder, gitFolder: path, movedFrom: cwd, to: folder)
+    let read = { [self] (args: [String]) in try gitOutput(path, Self.inGitFolder + args, at: git.site) }
     let urls = try read(["remote", "get-url", "--all", "origin"]).split(separator: "\n").map(String.init)
     guard try read(["config", "--type=bool", "--get-all", "remote.origin.mirror"]) == "true",
       try read(["config", "--get-all", "remote.origin.fetch"]) == "+refs/*:refs/*", try read(["remote"]) == "origin",
       !urls.isEmpty, urls.allSatisfy(Self.isNetworkURL)
     else { throw APIError("it is no mirror of one repository on the network.") }
-    let refs = try requireFetchedGitFolder(path, isMirror: true, movedFrom: cwd, to: folder)
+    let refs = try requireFetchedGitFolder(path, git, isMirror: true, movedFrom: cwd, to: folder)
     guard refs.isSubset(of: fetchedIds(path)) else {
       throw APIError("its last fetch from the network didn't bring each of its refs.")
     }
@@ -42,29 +43,40 @@ extension Service {
   /// that the checkout no longer has.
   private static let inGitFolder = ["--no-replace-objects", "--git-dir=.", "--work-tree=."]
 
+  /// git for the repository of the git folder, which it finds in `folder` with `options`. git reads the borrowed objects
+  /// at their new places.
+  private func toolsGit(
+    _ path: String, _ options: [String] = [], gitFolder: String, movedFrom cwd: String, to folder: String
+  ) throws -> UntrustedGit {
+    try untrustedGit(
+      path, options, at: siteForObjects(borrowedObjects(gitFolder, movedFrom: cwd, to: folder)))
+  }
+
   /// Throws unless the checkout at `path` shows that it is as the tool left it: `git status` is clean, no file can
   /// hide a change from git, and its git folder passes `requireFetchedGitFolder`. `git status` shows nothing about a
-  /// file in the folder of a submodule that git didn't clone, so a submodule throws.
+  /// file in the folder of a submodule that git didn't clone, so a submodule throws. It throws `GitUnanswered` when
+  /// git didn't answer.
   func requireUntouchedCheckout(_ path: String, movedFrom cwd: String, to folder: String) throws {
-    let gitFolder = try gitOutput(path, ["rev-parse", "--absolute-git-dir"], at: mac)
-    let site = try siteForObjects(borrowedObjects(gitFolder, movedFrom: cwd, to: folder))
-    guard !checkoutHoldsWork(path, at: site) else {
+    let gitFolder = try gitOutput(path, ["rev-parse", "--absolute-git-dir"], at: untrustedGit(path, at: mac).site)
+    let git = try toolsGit(path, gitFolder: gitFolder, movedFrom: cwd, to: folder)
+    try requireFetchedGitFolder(gitFolder, git, movedFrom: cwd, to: folder)
+    try requireNoSubmodules(stagedEntries(path, at: git.site), naming: path)
+    try requireNoHidingAttributes(path, naming: path, at: git.site)
+    guard try !checkoutHoldsWork(path, git) else {
       throw APIError("git shows a changed, an ignored, or a hidden file in it, or a commit that no remote has.")
     }
-    try requireNoSubmodules(stagedEntries(path, at: site), naming: path)
-    try requireNoHidingAttributes(path, naming: path, at: site)
-    try requireFetchedGitFolder(gitFolder, movedFrom: cwd, to: folder)
   }
 
   /// Throws unless the git folder at `path` holds only what git leaves there while no operation runs, and a fetch from
   /// the network brought every commit that a ref, HEAD, `ORIG_HEAD`, `FETCH_HEAD`, or a log names. A remote-tracking
   /// ref shows nothing, because the URL of its remote can have changed since git wrote it. The same holds for each
   /// repository below `modules`. Unless it is a mirror, HEAD must have a log, and the index must be the one of HEAD.
-  /// Every rule for a git folder belongs here, so that it reaches mirrors, checkouts, and submodules. It returns the
-  /// ids that the refs and HEAD name.
+  /// Every rule for a git folder belongs here, so that it reaches mirrors, checkouts, and submodules. `git` is that
+  /// repository's own. It returns the ids that the refs and HEAD name.
   @discardableResult
   private func requireFetchedGitFolder(
-    _ path: String, isMirror: Bool = false, isModule: Bool = false, movedFrom cwd: String, to folder: String
+    _ path: String, _ git: UntrustedGit, isMirror: Bool = false, isModule: Bool = false, movedFrom cwd: String,
+    to folder: String
   ) throws -> Set<String> {
     let entries = try gitFolderEntries(path)
     if let entry = DoneWorktree.unknownEntry(inToolsGitFolder: entries, isMirror: isMirror) {
@@ -73,22 +85,22 @@ extension Service {
     if let object = try files(below: "\(path)/objects").first(where: { !DoneWorktree.isObjectFile($0) }) {
       throw APIError("its git folder holds objects/\(object), which git doesn't leave there.")
     }
-    try requireToolsText(path, entries, isModule: isModule)
+    let site = git.site
+    try requireToolsText(path, entries, isModule: isModule, at: site)
     guard isMirror || entries["logs"]?.names?.contains("HEAD") == true else {
       throw APIError("git keeps no log of its HEAD.")
     }
 
     let borrowed = try borrowedObjects(path, movedFrom: cwd, to: folder)
-    let site = siteForObjects(borrowed)
-    let git = Self.inGitFolder
-    let refs = try strictGitOutput(path, git + ["for-each-ref", "--format=%(objectname) %(refname)"], at: site)
+    let options = Self.inGitFolder
+    let refs = try strictGitOutput(path, options + ["for-each-ref", "--format=%(objectname) %(refname)"], at: site)
       .split(separator: "\n").map { $0.split(separator: " ", maxSplits: 1).map(String.init) }
     let names = Set(refs.map { $0[1] })
     // git ignores a lock and any other file there that is no ref.
     if let other = try files(below: "\(path)/refs").first(where: { !names.contains("refs/\($0)") }) {
       throw APIError("its git folder holds refs/\(other), which is no ref.")
     }
-    let head = try gitOutput(path, git + ["rev-parse", "--verify", "HEAD"], at: site)
+    let head = try gitOutput(path, options + ["rev-parse", "--verify", "HEAD"], at: site)
     let current = Set(refs.map { $0[0] } + [head])
     var named = current.union(try loggedIds(path))
     if entries["ORIG_HEAD"] != nil {
@@ -104,7 +116,8 @@ extension Service {
       named, from: ([path] + sources).reduce(into: []) { $0.formUnion(fetchedIds($1)) }, in: path, at: site)
 
     if entries["index"] != nil {
-      let r = try runGit(path, git + ["diff-index", "--cached", "--quiet", "HEAD", "--"], at: site)
+      let r = try runGit(
+        path, options + ["diff-index", "--cached", "--quiet", "--no-ext-diff", "HEAD", "--"], at: site)
       guard r.status == 0 else { throw APIError("the index in \(path) has staged changes, or git can't read it.") }
     }
     if entries["modules"] != nil { try requireFetchedModules("\(path)/modules", movedFrom: cwd, to: folder) }
@@ -113,9 +126,11 @@ extension Service {
 
   /// Throws when a text file of the git folder at `path`, which `entries` lists, holds something that neither git nor
   /// the package manager writes there. The error names a setting and never its value.
-  private func requireToolsText(_ path: String, _ entries: [String: GitFolderEntry], isModule: Bool) throws {
+  private func requireToolsText(
+    _ path: String, _ entries: [String: GitFolderEntry], isModule: Bool, at site: any SessionSite
+  ) throws {
     let settings = try strictGitOutput(
-      path, Self.inGitFolder + ["config", "--file", "config", "--no-includes", "--list", "--name-only", "-z"], at: mac)
+      path, Self.inGitFolder + ["config", "--file", "config", "--no-includes", "--list", "--name-only", "-z"], at: site)
     if let setting = ToolsGitText.unknownSetting(
       settings.split(separator: "\0").map(String.init), isModule: isModule)
     {
@@ -142,7 +157,10 @@ extension Service {
     for (name, entry) in try gitFolderEntries(modules).sorted(by: { $0.key < $1.key }) {
       guard let inside = entry.names else { throw APIError("\(modules)/\(name) is no folder of a submodule.") }
       if inside.contains("HEAD") {
-        try requireFetchedGitFolder("\(modules)/\(name)", isModule: true, movedFrom: cwd, to: folder)
+        let module = "\(modules)/\(name)"
+        try requireFetchedGitFolder(
+          module, toolsGit(module, Self.inGitFolder, gitFolder: module, movedFrom: cwd, to: folder), isModule: true,
+          movedFrom: cwd, to: folder)
       } else {
         try requireFetchedModules("\(modules)/\(name)", movedFrom: cwd, to: folder)
       }
@@ -249,7 +267,7 @@ extension Service {
 
 /// This Mac, where git also reads the objects in each of `copies`, by the path that git no longer finds. It drops only
 /// git's message about each such path. Every other message stays, and the strict checks refuse it.
-private struct BorrowingMachine: Machine {
+private struct BorrowingMachine: WrappingMachine {
   let base: any Machine
   let copies: [String: String]
 
@@ -273,13 +291,4 @@ private struct BorrowingMachine: Machine {
       .joined(separator: "\n")
     return result
   }
-
-  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? { base.read(path, from: offset, count: count) }
-  func size(_ path: String) -> UInt64? { base.size(path) }
-  func exists(_ path: String) -> Bool { base.exists(path) }
-  func isFolder(_ path: String) -> Bool { base.isFolder(path) }
-  func modified(_ path: String) -> Date? { base.modified(path) }
-  func list(_ folder: String) -> [String] { base.list(folder) }
-  func createFolder(_ path: String) throws { try base.createFolder(path) }
-  func signal(_ pid: Int, _ signal: Int32) { base.signal(pid, signal) }
 }

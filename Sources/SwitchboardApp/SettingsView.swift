@@ -119,7 +119,7 @@ struct GeneralSettings: View {
           "Remove the worktree of a session marked done",
           isOn: Binding(get: { model.removesDoneWorktrees }, set: { model.setRemoveDoneWorktrees($0) })
         )
-        .disabled(offline || model.doneWorktrees == nil)
+        .disabled(offline || model.doneWorktrees.map { $0.problem != nil } ?? true)
         Text(DoneWorktreeSettingText.caption(model.doneWorktrees, error: model.doneWorktreesError))
           .font(.caption).foregroundStyle(.secondary)
       }

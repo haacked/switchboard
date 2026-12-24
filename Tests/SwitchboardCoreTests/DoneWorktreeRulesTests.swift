@@ -263,23 +263,20 @@ import Testing
   }
 
   static let holds: [Named<@Sendable (inout DoneWorktree.Facts) -> Void>] = [
-    Named("a turn") { $0.turnRunning = true },
-    Named("a subagent") { $0.subagentRunning = true },
-    Named("a message on its way") { $0.messageWaits = true },
-    Named("a start, a merge, or a recreate") { $0.busy = "is merging its PR" },
-    Named("a schedule's run") { $0.scheduleRunning = true },
-    Named("a restore") { $0.restoring = true },
+    Named("a turn runs") { $0.turnRunning = true },
+    Named("a subagent runs") { $0.subagentRunning = true },
+    Named("a message is on its way") { $0.messageWaits = true },
+    Named("is merging its PR") { $0.busy = "is merging its PR" },
+    Named("a schedule's run is in flight") { $0.scheduleRunning = true },
+    Named("a restore is in flight") { $0.restoring = true },
   ]
 
+  /// The name of each case is its reason.
   @Test(arguments: holds)
-  func workInProgressHoldsTheRemovalWithAReason(
+  func workInProgressHoldsTheRemovalWithItsReason(
     _ hold: Named<@Sendable (inout DoneWorktree.Facts) -> Void>
   ) {
-    guard case .hold(let reason) = DoneWorktree.next(facts(hold.value)) else {
-      Issue.record("\(hold) does not hold the removal")
-      return
-    }
-    #expect(!reason.isEmpty)
+    #expect(DoneWorktree.next(facts(hold.value)) == .hold(hold.testDescription))
   }
 
   static let clears: [Named<@Sendable (inout DoneWorktree.Facts) -> Void>] = [
@@ -361,6 +358,61 @@ import Testing
     let lost = HeadLog.lost(in: first + abort + second) { [commit("a"), commit("c"), commit("e")].contains($0) }
 
     #expect(lost == [commit("b")])
+  }
+
+  /// The user left the rebased commits and deleted their branch, so only the log names the result.
+  @Test(arguments: ["rebase", "rebase -i", "pull --rebase origin main"])
+  func theResultOfAFinishedRebaseThatNothingElseReachesIsLost(_ command: String) {
+    let text = log(
+      (commit("a"), commit("c"), "\(command) (start): checkout main"),
+      (commit("c"), commit("b"), "\(command) (pick): Work"), (commit("b"), commit("d"), "\(command) (pick): More"),
+      (commit("d"), commit("d"), "\(command) (finish): returning to refs/heads/temp"),
+      (commit("d"), commit("a"), "checkout: moving from temp to work"))
+
+    #expect(HeadLog.lost(in: text) { [commit("a"), commit("c")].contains($0) } == [commit("d")])
+    #expect(HeadLog.lost(in: text) { [commit("a"), commit("c"), commit("d")].contains($0) } == [])
+  }
+
+  /// A plain pull has no step in parentheses, so its commit counts.
+  @Test func theCommitOfAPullWithoutARebaseIsLost() {
+    let text = log(
+      (commit("a"), commit("b"), "pull: Merge made by the 'ort' strategy."),
+      (commit("b"), commit("a"), "rebase (finish): returning to refs/heads/work"))
+
+    #expect(HeadLog.lost(in: text) { $0 == commit("a") } == [commit("b")])
+  }
+
+  /// A plain pull writes its arguments, and a branch's name can end in a parenthesis.
+  @Test func theCommitOfAPullOfABranchThatEndsInAParenthesisIsLost() {
+    let text = log(
+      (commit("a"), commit("b"), "pull origin feature(x): Merge made by the 'ort' strategy."),
+      (commit("b"), commit("a"), "rebase (finish): returning to refs/heads/work"))
+
+    #expect(HeadLog.lost(in: text) { $0 == commit("a") } == [commit("b")])
+  }
+
+  /// The user moved away from `b` before the rebase went on, so only the log names it. An aborted cherry-pick or
+  /// merge writes a reset, and a bisect writes a checkout.
+  @Test(arguments: ["reset: moving to HEAD~", "checkout: moving from b to c", "am --abort", ""])
+  func aCommitThatTheUserMovedAwayFromInAFinishedRebaseIsLost(_ move: String) {
+    let text = log(
+      (commit("a"), commit("c"), "rebase (start): checkout main"), (commit("c"), commit("b"), "rebase (pick): Work"),
+      (commit("b"), commit("c"), move), (commit("c"), commit("d"), "rebase (continue): More"),
+      (commit("d"), commit("d"), "rebase (finish): returning to refs/heads/work"))
+
+    #expect(HeadLog.lost(in: text) { [commit("a"), commit("c"), commit("d")].contains($0) } == [commit("b")])
+  }
+
+  /// `git stash` writes a reset to the commit that HEAD already names.
+  @Test(arguments: [("reset: moving to HEAD", "b"), ("commit (amend): Work", "e"), ("cherry-pick: Work", "e")])
+  func aCommandThatKeepsHeadInAFinishedRebaseLeavesItsCommitsOut(_ message: String, _ next: Character) {
+    let text = log(
+      (commit("a"), commit("c"), "rebase (start): checkout main"), (commit("c"), commit("b"), "rebase (edit): Work"),
+      (commit("b"), commit(next), message), (commit(next), commit("d"), "rebase (pick): More"),
+      (commit("d"), commit("d"), "rebase (finish): returning to refs/heads/work"))
+
+    let reached = (["a", "c", "d", "e"] as [Character]).map(commit)
+    #expect(HeadLog.lost(in: text) { reached.contains($0) } == [])
   }
 
   /// The commit's own message has the word, but the entry is not a rebase's.

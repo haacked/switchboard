@@ -261,6 +261,40 @@ import Testing
     #expect(!text.contains("both paths") && !text.contains(sbd.asideFolder(s.id)), Comment(rawValue: text))
   }
 
+  /// The copy in the folder can be newer than the saved one.
+  @Test func aSavedFileThatIsAlsoInTheFolderKeepsTheFolderSetAside() throws {
+    let held = try HeldDoneWorktree(withFilesAt: DoneGate.dropped)
+    let (sbd, s) = (held.sbd, held.s)
+    let copy = "\(sbd.asideFolder(s.id))/.env"
+
+    try held.restart(from: DoneGate.dropped) { try write("newer", to: copy) }
+
+    let reason = try sbd.waitForDoneWorktree(s.id, "kept")["reason"]?.string ?? ""
+    #expect(reason.contains(".env is in the folder"), Comment(rawValue: reason))
+    #expect(reason.contains(sbd.asideFolder(s.id)), Comment(rawValue: reason))
+    #expect(try String(contentsOfFile: copy, encoding: .utf8) == "newer")
+    #expect(try sbd.folderNumber(sbd.asideFolder(s.id)) == held.folder)
+    #expect(FileCopy(at: "\(sbd.savedFiles(s.id))/.env") == held.files?.copies[".env"])
+  }
+
+  /// The folder went before sbd stored that the removal ended.
+  @Test func aRemovalThatFinishedOnTheDiskIsRecorded() throws {
+    let held = try HeldDoneWorktree(withFilesAt: DoneGate.dropped)
+    let (sbd, s) = (held.sbd, held.s)
+    let files = try #require(held.files)
+
+    try held.restart(from: DoneGate.dropped, holding: DoneGate.recovery) {
+      try FileManager.default.removeItem(atPath: sbd.asideFolder(s.id))
+    }
+    #expect(try sbd.doneWorktreeState(s.id) == "releasing")
+    try sbd.release(DoneGate.recovery)
+
+    try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
+    sbd.expectFilesSaved(files, s)
+    try sbd.expectResumeWorks(s, at: held.tip)
+    sbd.expectFilesInPlace(files, s)
+  }
+
   @Test func aFolderLeftAfterTheRemovalIsDeletedAtTheNextStart() throws {
     let sbd = try Instance.removingDoneWorktrees()
     let repo = try sbd.repoWithOrigin()
@@ -313,7 +347,7 @@ import Testing
 
   /// A power loss can lose the state that says that the folder is set aside. A new session at the path would then stop
   /// the recovery from moving the folder back.
-  @Test(arguments: [lostStates[0], lostStates[2], lostStates[5]])
+  @Test(arguments: lostStates.filter { ["waiting", "no record", "kept before"].contains($0.testDescription) })
   func aNewSessionBeforeTheRecoveryIsRefusedWhateverTheStoreSays(
     _ lost: Named<@Sendable (inout Session) -> Void>
   ) throws {

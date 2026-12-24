@@ -124,11 +124,8 @@ extension DoneWorktree {
       (facts.messageWaits, "a message is on its way"), (facts.scheduleRunning, "a schedule's run is in flight"),
       (facts.restoring, "a restore is in flight"), (facts.busy != nil, facts.busy ?? ""),
     ]
-    return holds.first(where: \.0).map { .hold("\(holdPrefix)\($0.1)") } ?? .go
+    return holds.first(where: \.0).map { .hold($0.1) } ?? .go
   }
-
-  /// How the reason of a removal that waits starts.
-  public static let holdPrefix = "sbd waits to remove the worktree: "
 
   public static let promptReason = "a prompt or a message came after the session was marked Done"
 }
@@ -232,9 +229,21 @@ extension SessionSummary {
           "Move that folder to another place, because it can hold the only copy of your work, and then resume the session.",
         ].compactMap(\.self).joined(separator: " ")
     }
-    guard var reason = record?.reason else { return outcome }
-    if reason.hasPrefix(DoneWorktree.holdPrefix) { reason.removeFirst(DoneWorktree.holdPrefix.count) }
+    guard let reason = record?.reason else { return outcome }
     return "\(outcome): \(reason)"
+  }
+
+  /// The summary without the paths in `doneWorktree`. A large worktree has over a thousand, and the app reads the
+  /// summary of every session each second.
+  public var withoutDoneWorktreePaths: SessionSummary {
+    guard var record = doneWorktree?.value else { return self }
+    record.deleted = nil
+    record.saved = nil
+    record.savedGitFiles = nil
+    record.folderAccess = nil
+    var summary = self
+    summary.doneWorktree = Box(record)
+    return summary
   }
 
   /// The lines that `sb get` and `sb done` print about the worktree. Each one is `printable`.

@@ -44,7 +44,6 @@ import Testing
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let store = try Store(path: "\(dir)/sb.db")
     let settings = { try ["fullfsync", "synchronous"].map(store.setting) }
-    try store.durably {}
     let before = try settings()
 
     try store.durably {

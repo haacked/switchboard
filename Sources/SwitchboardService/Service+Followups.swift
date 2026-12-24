@@ -164,9 +164,10 @@ extension Service {
     rememberRepo(folder.cwd, used: nowMs())
     awaitMCPServers()
     return try queue.sync {
-      // A reclaim or a recreate can start in the folder while the servers start. The launch would refuse only after
-      // this saves the follow-up as started.
+      // A reclaim or a recreate can start in the folder while the servers start, and the removal of a Done session's
+      // worktree can finish. The launch would refuse only after this saves the follow-up as started.
       if let refusal = startRefusal(folder: folder.cwd) { throw refusal }
+      guard mac.machine.isFolder(folder.cwd) else { throw APIError("no folder \(folder.cwd)") }
       try update(session.id) { s in
         s.cwd = folder.cwd
         s.branch = folder.branch
