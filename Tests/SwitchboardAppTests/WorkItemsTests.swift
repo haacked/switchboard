@@ -122,10 +122,10 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   func aNoticeOffersWhatHelpsNow(
     _ content: WorkItemsContent, _ signIn: SignInProgress?, _ buttons: [String], _ text: String
   ) throws {
-    let notice = try #require(notice(content, signIn))
+    let shown = try #require(notice(content, signIn))
 
-    #expect(notice.buttons.map(\.title) == buttons)
-    #expect("\(notice.title)\n\(notice.text)".contains(text), "\(notice)")
+    #expect(shown.buttons.map(\.title) == buttons)
+    #expect("\(shown.title)\n\(shown.text)".contains(text), "\(shown)")
   }
 
   /// sbd refuses a sign-in to an extension that isn't approved, whatever the last sign-in did.
