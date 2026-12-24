@@ -224,11 +224,9 @@ public enum Headless {
     "required": ["summary"],
   ]
 
-  /// The `summary` of a brief's answer as plain text on one line, cut to `max` characters. Throws when it is empty.
-  /// `what` names the summary in the error.
-  static func summaryText(_ output: String, max: Int, what: String) throws -> String {
-    let plain = MarkdownBlock.parse(try summary(output)).map(\.plainText).joined(separator: " ")
-    return try summaryLine(plain, max: max, what: what)
+  /// The Markdown `text` as plain text on one line, cut to `max` characters.
+  static func plainLine(_ text: String, max: Int) -> String {
+    oneLine(collapsingWhitespace(MarkdownBlock.parse(text).map(\.plainText).joined(separator: " ")), max: max)
   }
 
   /// The `summary` field of a brief's answer.

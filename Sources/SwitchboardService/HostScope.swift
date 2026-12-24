@@ -38,7 +38,7 @@ enum HostScope {
   static let rules: [String: Rule] = [
     "ping": Rule(keys: []),
     "ls": Rule(keys: []),
-    "get": session, "reply": session, "terminals": session, "stop": session,
+    "get": session, "reply": session, "terminals": session, "stop": session, "brief": session,
     "screen": Rule(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Rule(keys: ["session", "open"], refs: ["session"]),
     "open": Rule(keys: ["session", "terminals"], refs: ["session"]),
@@ -262,7 +262,7 @@ extension Service {
   /// The event kinds whose data comes from this Mac's GitHub login, or from a model call whose input held it. The
   /// data of `decision_asked` holds a copy of the session's verdict and Inbox item, which can come from either.
   static let gitHubEventKinds: Set<String> = [
-    "pr", "dependencies", "merge", "cleanup", "worktree", "triage", "digest", "decision_asked", MergeBrief.event,
+    "pr", "dependencies", "merge", "cleanup", "worktree", "triage", "digest", "decision_asked", PRBrief.event,
     ReviewRequestAttempt.event, AutoContinue.eventKind, DraftReplies.targetEvent, DraftReplies.postingEvent,
     DraftReplies.postedEvent, DraftReplies.failedEvent, DraftReplies.unknownEvent,
   ]
@@ -294,7 +294,8 @@ extension Service {
   /// The event as site `key` may read it. An event of `gitHubEventKinds`, or a `wait-resolved` of a wait that
   /// the GitHub poller resolves, loses its data unless `showsGitHub` holds and any PR that the event names is in a
   /// repo that the host may read. A `wait-resolved` keeps its wait. An event of a pause loses what the Slack judge
-  /// or its failed call wrote. It runs on the state queue.
+  /// or its failed call wrote. A `session-name` loses its goal unless `showsGitHub` holds, and
+  /// its error, which can quote the model's answer. It runs on the state queue.
   func event(_ event: Event, shownTo key: SiteKey) -> Event {
     let event = event.withoutJudgeNote
     let fromGitHub =
@@ -307,8 +308,14 @@ extension Service {
       shown.data = .object((event.data.object ?? [:]).filter { $0.key != "seen" })
       return shown
     }
+    if event.kind == SessionNamer.event, !showsGitHub(event.session, to: .remote(key)) {
+      var shown = event
+      shown.data = .object((event.data.object ?? [:]).filter { $0.key != "goal" && $0.key != "error" })
+      return shown
+    }
     guard fromGitHub else { return event }
-    let named = event.data["pr"]?["repo"]
+    // The `pr` of a brief is a number, so the brief names its repo itself.
+    let named = event.data["pr"]?["repo"] ?? (event.kind == PRBrief.event ? event.data["repo"] : nil)
     if showsGitHub(event.session, to: .remote(key)), named == nil || hostMayRead(named?.string, on: key.host) {
       return event
     }
@@ -368,7 +375,8 @@ extension SessionFacts {
   /// and the last ask's summary go too, because their model calls read the session's summary with its PR. The
   /// last ask's reply stays, so the host's item of a kept ask falls back to that reply. The hold of a question about a
   /// decision goes too, because its saved verdict and item can come from the PR. The host then sees the verdict and
-  /// the item of the clarifying turn.
+  /// the item of the clarifying turn. The session's goal goes too, because a host reads it only where it may read the
+  /// PR's brief.
   var withoutGitHub: SessionFacts {
     var f = self
     f.pr = nil
@@ -376,7 +384,9 @@ extension SessionFacts {
     f.prComments = []
     f.readySince = nil
     f.dependencies = []
+    f.goal = nil
     f.mergeBrief = nil
+    f.briefAttempts = nil
     f.merge = nil
     f.reviewRequest = nil
     f.draftReplies = DraftReplyFacts()

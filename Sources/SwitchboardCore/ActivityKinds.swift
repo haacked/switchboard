@@ -66,7 +66,7 @@ public enum ActivityKinds {
 
   /// The requests that the app sends sbd, which an `error` event names.
   public static let requests: Set<String> = [
-    "account-move", "account-use", "ack", "answer", "chat", "choose", "cleanup", "done", "followup-start",
+    "account-move", "account-use", "ack", "answer", "brief", "chat", "choose", "cleanup", "done", "followup-start",
     "group-account", "group-add", "group-describe", "group-describe-approve", "group-link-approve", "group-move",
     "group-rm", "manager", "merge", "new", "note", "open", "plan-followup", "repo-add", "repos", "resolve-note",
     "resume", "rm", "rm-done", "send",
