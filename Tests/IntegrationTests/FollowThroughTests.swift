@@ -105,9 +105,18 @@ extension Instance {
     for (key, json) in live.answers { try serveGh(key, json) }
   }
 
-  /// The live reads that the stub ran, oldest first: `gh pr view` and every `gh api` call but GraphQL.
+  /// The live reads that the stub ran, oldest first: `gh pr view` and every `gh api` call but GraphQL and the reads of
+  /// a PR brief.
   func ghLiveReads() -> [String] {
-    ghCalls().filter { $0.hasPrefix("pr view ") || ($0.hasPrefix("api ") && !$0.hasPrefix("api graphql")) }
+    ghCalls().filter {
+      $0.hasPrefix("pr view ") || ($0.hasPrefix("api ") && !$0.hasPrefix("api graphql") && !Self.isBriefRead($0))
+    }
+  }
+
+  /// Whether the call is one of the two reads that a PR brief makes. The merge action's read of the files has a page
+  /// number, so it is not one.
+  static func isBriefRead(_ call: String) -> Bool {
+    call.wholeMatch(of: #/api repos/[^ ]+/pulls/\d+(/files\?per_page=100)?/#) != nil
   }
 }
 

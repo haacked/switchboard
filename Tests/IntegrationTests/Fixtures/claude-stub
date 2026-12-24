@@ -138,10 +138,10 @@
 # missing, in the same envelope. It appends the arguments to
 # $SB_HOME/plan-brief-calls.log and not to summary-calls.log, and keeps the
 # last prompt in $SB_HOME/plan-brief-input.txt.
-# A `claude -p` prompt that holds <pr-body> is the merge brief call. It
+# A `claude -p` prompt that holds <pr-body> is the PR brief call. It
 # prints $SB_HOME/pr-brief-answer.json, a fixture that the test writes, or
-# {"summary":"It changes the code."} when the file is missing, in the same
-# envelope. A prompt that holds FAIL-BRIEF makes it exit 1. It appends the
+# a brief whose goal is "It changes the code." when the file is missing, in the
+# same envelope. A prompt that holds FAIL-BRIEF makes it exit 1. It appends the
 # arguments to $SB_HOME/pr-brief-calls.log and not to summary-calls.log, and
 # keeps the last prompt in $SB_HOME/pr-brief-input.txt.
 # A `claude -p` prompt whose first line is <session-name-request> is the
@@ -631,7 +631,7 @@ if [ "${1-}" = -p ]; then
     printf '%s\0' "${args[*]}" >>"$SB_HOME/pr-brief-calls.log"
     printf '%s' "$input" >"$SB_HOME/pr-brief-input.txt"
     [[ $input == *FAIL-BRIEF* ]] && echo "brief failed" >&2 && exit 1
-    out=$(cat "$SB_HOME/pr-brief-answer.json" 2>/dev/null) || out='{"summary":"It changes the code."}'
+    out=$(cat "$SB_HOME/pr-brief-answer.json" 2>/dev/null) || out='{"goal":"It changes the code.","touches":"The code.","breaks":[],"undo":"not stated","unchecked":[]}'
     envelope "$out"
     exit 0
   fi

@@ -46,11 +46,11 @@ See [Accounts](docs/accounts.md).
 
 ### Waits and notes
 
-A wait says what a session is waiting on: CI, a review, a merge, a deploy, another session, or a time. Switchboard resolves most waits on its own and then resumes the session with what happened. Notes and to-dos stay with the session. The session view lists its waits, schedules, notes, artifacts, and links in a panel beside its terminals.
+A wait says what a session is waiting on: CI, a review, a merge, a deploy, another session, or a time. Switchboard resolves most waits on its own and then resumes the session with what happened. Notes and to-dos stay with the session. The session view lists its waits, schedules, notes, artifacts, and links in a panel beside its terminals. At the top of the panel, a brief says what the session's PR is for, what could break, and how to undo it.
 
-<img src="docs/images/session-panel.png" width="240" alt="A session's side panel, with a wait on CI, a manual wait, an hourly schedule, a to-do, and a note">
+<img src="docs/images/session-panel.png" width="240" alt="A session's side panel, with a brief of its PR, a wait on CI, a manual wait, an hourly schedule, a to-do, and a note">
 
-See [Waits, pauses, schedules, and notes](docs/waits-and-notes.md).
+See [Waits, pauses, schedules, and notes](docs/waits-and-notes.md) and [The PR brief](docs/sessions.md#the-pr-brief).
 
 ### Live cap and fast switching
 

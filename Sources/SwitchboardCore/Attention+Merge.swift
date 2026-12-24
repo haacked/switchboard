@@ -131,7 +131,7 @@ extension Attention {
     if facts.mergeMethod == .unknown {
       parts.append("sbd can't tell how \(pr.repo) merges, so \(pr.mergeElsewhere).")
     }
-    let prose = facts.currentMergeBrief?.text ?? details?.gist
+    let prose = facts.currentMergeBrief?.shownGoal ?? details?.gist
     return [prose, parts.joined(separator: " ")].compactMap { $0 }.map(MarkdownText.escaped)
       .joined(separator: "\n\n")
   }

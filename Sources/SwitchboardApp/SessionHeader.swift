@@ -69,7 +69,9 @@ struct SessionHeader: View {
       Text(item.text).fontWeight(.medium).lineLimit(1).fixedSize().help(item.help).textSelection(.enabled)
     case .pr:
       HStack(spacing: 4) {
-        if let url = item.url { Link(item.text, destination: url).lineLimit(1).help(item.help) }
+        if let url = item.url {
+          Link(item.text, destination: url).lineLimit(1).prBriefPopover(session, help: item.help)
+        }
         if let stack = session.stack { StackChip(stack: stack).fixedSize() }
         if let owners = session.pr?.codeOwners { CodeOwnerShield(status: owners).fixedSize() }
       }
