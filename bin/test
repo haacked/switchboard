@@ -243,7 +243,7 @@ targeted() {
     echo "bin/test: runs the tests that match $filter" >&2
     run+=(--filter "$filter")
   done <<<"$filters"
-  echo "bin/test: CI runs every unit test and MacOnlyTests once the PR is ready for review, and every test of IntegrationTests on main twice a day, so a local run does not need the rest" >&2
+  echo "bin/test: CI runs every unit test, MacOnlyTests, and IntegrationTests on Linux once the PR is ready for review, so a local run does not need the rest" >&2
 }
 
 # filter_bundles <arg>…

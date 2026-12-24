@@ -25,12 +25,6 @@ extension Instance {
     try waitFor(what, timeout: timeout, fetch: { try mcpServers().first { $0.name == name } }, until: match)
   }
 
-  /// Runs tmux on this instance's tmux server.
-  @discardableResult
-  func tmux(_ args: String...) throws -> CommandResult {
-    try runCommand(try #require(findExecutable("tmux")), ["-S", home.tmuxSocket] + args)
-  }
-
   /// Stops the session's claude and waits for tmux to show its pane dead,
   /// which comes a moment after the session stops being live.
   func stopClaude(_ id: String) throws {

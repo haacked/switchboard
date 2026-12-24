@@ -31,17 +31,6 @@ extension Instance {
     try id(of: try #require(JSON.parse(try sb("chat", group, "--json"))))
   }
 
-  /// Waits until the claude that the pause stopped has exited.
-  @discardableResult
-  func waitForPausedExit(_ id: String) throws -> SessionSummary {
-    try waitFor(id, "claude to exit after the pause") { !$0.live && $0.claudePid == nil }
-  }
-
-  /// The session's `started` and `resumed` events after the mark.
-  func launchEvents(_ id: String, after mark: Int64) throws -> [Event] {
-    try events(id, after: mark).filter { ["started", "resumed"].contains($0.kind) }
-  }
-
   func unpausedEvents(_ id: String, after mark: Int64) throws -> [Event] {
     try events(id, after: mark).filter { $0.kind == "unpaused" }
   }
@@ -72,18 +61,6 @@ extension Instance {
   /// The session's `stopped` events with the reason after the mark.
   fileprivate func stopEvents(_ id: String, reason: String, after mark: Int64 = 0) throws -> [Event] {
     try events(id, after: mark).filter { $0.kind == "stopped" && $0.data["reason"]?.string == reason }
-  }
-
-  /// Advances the clock by three ticks of 6 s each. Each tick passes the 5 s limit between stops of a paused claude.
-  func tickThrice() throws {
-    for _ in 0..<3 { try advanceClock(6_000) }
-    usleep(500_000)
-  }
-
-  /// Runs `sb pause <id> --json` with the extra arguments and returns what it printed.
-  @discardableResult
-  func pauseJSON(_ id: String, _ more: [String] = [], env: [String: String] = [:]) throws -> JSON {
-    try #require(JSON.parse(try sb(["pause", id, "--json"] + more, env: env)))
   }
 
   /// A session whose first turn ended, with its claude still running and its pid known.

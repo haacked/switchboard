@@ -14,15 +14,7 @@ private func fullRunPassed(events: [String]) throws -> CommandResult {
 }
 
 private func fullRunPassed(gh: String) throws -> CommandResult {
-  let repos = try Repos()
-  let stubs = "\(repos.root)/stubs"
-  try writeScript("\(stubs)/gh", gh)
-  var env = ProcessInfo.processInfo.environment
-  env["PATH"] = "\(stubs):\(env["PATH"] ?? "/usr/bin:/bin")"
-  let script = Instance.root.appendingPathComponent("bin/lib/full-run-passed").path
-  return try withExtendedLifetime(repos) {
-    try runCommand("/bin/bash", [script, "o/r", "abc123"], env: env, timeout: 30)
-  }
+  try runWithGh("bin/lib/full-run-passed", ["o/r", "abc123"], gh: gh)
 }
 
 @Suite(.blocking(timeLimit: .seconds(60))) struct FullRunPassedTests {

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Succeeds when a later run of .github/workflows/test.yml tests a PR's commit.
+#
+#   bin/lib/later-pr-run <owner/repo> <pr> <head-sha> <run-id>
+#
+# The later run waits for this one, because a PR's runs share a concurrency
+# group. The runs API lists a run's PR only while that PR is open. The count
+# therefore leaves out a closed PR's runs, such as the closed run, which tests
+# nothing. It also leaves out another PR's runs, and a manual run on the PR's
+# branch, which doesn't test the merge with main.
+#
+# A cancelled run tests nothing, so it doesn't count. GitHub can handle a push
+# after the ready_for_review event that followed it. The push's run then
+# cancels the ready run, whose id is higher, and must run the jobs itself. It
+# starts only once the cancelled run has ended, so it sees the conclusion.
+#
+# It fails when the lookup fails, so the caller runs the jobs. Exits 2 on a bad
+# argument.
+set -euo pipefail
+usage() { echo "usage: bin/lib/later-pr-run <owner/repo> <pr> <head-sha> <run-id>" >&2; exit 2; }
+[ $# -eq 4 ] || usage
+[[ $2 =~ ^[0-9]+$ && $4 =~ ^[0-9]+$ ]] || usage
+later=$(gh api "repos/$1/actions/workflows/test.yml/runs?head_sha=$3" \
+  --jq "[.workflow_runs[] | select(.event == \"pull_request\" and .id > $4 and .conclusion != \"cancelled\" and any(.pull_requests[]; .number == $2))] | length") || exit 1
+[ "$later" -gt 0 ]

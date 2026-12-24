@@ -89,7 +89,7 @@ struct CodexTests {
   @Test func keepsTheUsersTrustForOtherProjects() throws {
     let s = try CodexScratch()
     let other = "\(s.base)/other"
-    try CodexScratch.makeRepo(other)
+    try makeCodexRepo(other)
     try s.write(
       #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/bin/echo other"}]}]}}"#,
       to: "\(other)/.codex/hooks.json")

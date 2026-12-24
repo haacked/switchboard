@@ -1,27 +1,12 @@
 name: Linux integration
 
-# Runs all of IntegrationTests on Linux. Issue #1002 moves these jobs to PRs.
-# Until then a failure here must not block a merge, so no pull_request event
-# starts them, and a run on main shows no check on any PR. A manual run on a
-# PR's branch does show its checks on that PR.
+# Runs all of IntegrationTests on Linux and fails on a warning in Sources or
+# Tests. test.yml calls it for a ready PR whose changes the tests can read
+# (bin/lib/integration-unread). Every merge to main runs it.
 on:
+  workflow_call:
   push:
     branches: [main]
-    paths:
-      - "Sources/**"
-      - "!Sources/SwitchboardApp/**"
-      - "Tests/IntegrationTests/**"
-      - "Tests/IntegrationSupport/**"
-      - "Tests/TestHomes/**"
-      - "Tests/SwitchboardCoreTests/Fixtures/**"
-      - "Tests/shard-weights"
-      - "docs/manager.md"
-      - "prompts/**"
-      - "bin/test"
-      - "bin/lib/**"
-      - "Package.swift"
-      - "Package.resolved"
-      - ".github/workflows/linux-integration.yml"
   workflow_dispatch:
 
 permissions:
@@ -32,6 +17,9 @@ permissions:
 env:
   SB_BUILD_SLOTS: 0
   SB_BUILD_JOBS: 0
+  # The matrix lists every part but the last, which would hold the unit tests
+  # and MacOnlyTests. Those stay on macOS.
+  PARTS: 5
 
 # A run on main finishes even when a newer merge waits. GitHub keeps only the
 # newest waiting run.
@@ -52,6 +40,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
+      # bin/lib/ci-jobs starts no Linux job for a change to only these files. A
+      # test that reads one fails here, which keeps that rule true. xargs runs
+      # rm even when the list is empty, and rm then fails.
+      - name: Delete the files that the tests never read
+        shell: bash
+        run: |
+          swift package dump-package >"$RUNNER_TEMP/package.json"
+          git ls-files | bin/lib/integration-unread "$RUNNER_TEMP/package.json" | xargs -d '\n' rm
       # The tests need bash as /bin/sh, as on macOS.
       - run: |
           sudo apt-get update -q
@@ -69,13 +65,19 @@ jobs:
           make -j4
           sudo make install
           tmux -V
-      # Part 5 would hold the unit tests, which stay on macOS.
+      # Runs bin/test's build command. bin/test then finds the build up to date.
+      - name: Build without warnings in Sources and Tests
+        shell: bash
+        run: |
+          source bin/lib/swift-testing.sh
+          use_part_targets "${{ matrix.part }}" "$PARTS"
+          build_tests_without_warnings "$RUNNER_TEMP/build.log"
       # The step has its own limit, so the log of a test that hangs still
       # uploads.
       - name: Test
         timeout-minutes: 35
         shell: bash
-        run: bin/test --shards 4 --part ${{ matrix.part }}/5 2>&1 | tee "$RUNNER_TEMP/test.log"
+        run: bin/test --shards 4 --part "${{ matrix.part }}/$PARTS" 2>&1 | tee "$RUNNER_TEMP/test.log"
       # GitHub's API cuts a job's log at about 1 MiB.
       - if: failure()
         uses: actions/upload-artifact@v4

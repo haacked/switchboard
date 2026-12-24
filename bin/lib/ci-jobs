@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Decides which macOS jobs of .github/workflows/test.yml a run needs.
+# Decides which jobs of .github/workflows/test.yml a run needs.
 #
-#   bin/lib/ci-jobs <pr|draft|full> <count> <package-json> < changed-paths
+#   bin/lib/ci-jobs <pr|draft|full|none> <count> <package-json> < changed-paths
 #
-# Reads the changed paths on stdin, one per line, and prints two lines for
+# Reads the changed paths on stdin, one per line, and prints three lines for
 # $GITHUB_OUTPUT. parts= is a JSON array of the swift-test parts to run, of
-# the SB_CI_PARTS parts. gui= is true when gui-test runs. It says on stderr
-# why. Run it from the repository root, because it reads the repository's
-# files.
+# the SB_CI_PARTS parts. gui= is true when gui-test runs. linux= is true when
+# the Linux integration jobs run. It says on stderr why. Run it from the
+# repository root, because it reads the repository's files.
 #
-# full mode runs every job. The workflow's scheduled and manual runs use it.
+# full mode runs every macOS job. The workflow's scheduled and manual runs use
+# it. It runs no Linux job, because each merge to main runs them.
 # draft mode runs none, because GitHub does not merge a draft, and marking the
-# PR ready starts a run in pr mode. pr mode never runs the parts before the
-# last, whatever changed. Those parts build and run IntegrationTests
-# (bin/lib/shard-plan), and they would hold 3 of the account's 5 macOS runners.
+# PR ready starts a run in pr mode.
+# none mode runs none, for a run whose commit another run tests.
+# pr mode never runs the parts before the last, whatever changed. Those parts
+# build and run IntegrationTests (bin/lib/shard-plan), and they would hold 3 of
+# the account's 5 macOS runners.
+# The Linux integration jobs run IntegrationTests in their place, unless
+# bin/lib/integration-unread shows that the tests read no changed path.
 # In pr mode, the last part and gui-test run unless these rules show that no
 # changed path can affect them:
 # - A Markdown file at the repository root affects no job, because no build
@@ -30,44 +35,50 @@
 #   or through other targets, as a test target.
 #
 # <count> is the number of changed files that GitHub reports. When the list
-# has a different number of lines, or <count> is 0, both jobs run. A rename
-# lists its old path too, so it runs both. <package-json> is what swift
-# package dump-package prints. When jq cannot read targets from it, both jobs
-# run. Exits 2 on a bad argument.
+# has a different number of lines, or <count> is 0, every job of a PR runs. A
+# rename lists its old path too, so it runs them all. <package-json> is what
+# swift package dump-package prints. When jq cannot read targets from it, they
+# all run too. Exits 2 on a bad argument.
 set -euo pipefail
-usage() { echo "usage: bin/lib/ci-jobs <pr|draft|full> <count> <package-json> < changed-paths" >&2; exit 2; }
+usage() { echo "usage: bin/lib/ci-jobs <pr|draft|full|none> <count> <package-json> < changed-paths" >&2; exit 2; }
 [ $# -eq 3 ] || usage
 mode=$1 count=$2 package=$3
-case $mode in pr | draft | full) ;; *) usage ;; esac
+case $mode in pr | draft | full | none) ;; *) usage ;; esac
 [[ $count =~ ^[0-9]+$ ]] || usage
 parts=${SB_CI_PARTS:-}
 [[ $parts =~ ^[1-9][0-9]*$ ]] || { echo "ci-jobs: SB_CI_PARTS must be a positive whole number, not '$parts'" >&2; exit 2; }
 # shellcheck source=bin/lib/test-selection.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-selection.sh"
 
-# run <parts> <gui>
+# run <parts> <gui> <linux>
 # Prints the outputs. <parts> is a comma-separated list. Then it exits.
 run() {
   echo "parts=[$1]"
   echo "gui=$2"
+  echo "linux=$3"
   exit 0
 }
 
+# The Linux jobs run until integration-unread shows that no test needs them.
+linux=true
+
 # Runs the last part and gui-test, for a PR whose changes the rules cannot map.
+# The Linux jobs run too while `linux` is true.
 fallback() {
-  echo "ci-jobs: $1, so the last part and gui-test run" >&2
-  run "$parts" true
+  echo "ci-jobs: $1, so the last part and gui-test run (linux=$linux)" >&2
+  run "$parts" true "$linux"
 }
 
+if [ "$mode" = none ]; then run '' false false; fi
 if [ "$mode" = draft ]; then
   echo "ci-jobs: a draft PR runs no job. Marking it ready starts the jobs it needs." >&2
-  run '' false
+  run '' false false
 fi
 if [ "$mode" = full ]; then
-  echo "ci-jobs: this is a full run, so every job runs" >&2
-  run "$(seq 1 "$parts" | paste -sd, -)" true
+  echo "ci-jobs: this is a full run, so every macOS job runs" >&2
+  run "$(seq 1 "$parts" | paste -sd, -)" true false
 fi
-echo "ci-jobs: a PR never runs the parts before the last, which test IntegrationTests. Full runs on main do." >&2
+echo "ci-jobs: a PR never runs the parts before the last, which test IntegrationTests on macOS. Full runs on main do." >&2
 paths=$(grep . || true)
 listed=$(grep -c . <<<"$paths" || true)
 if [ "$count" -eq 0 ] || [ "$listed" -ne "$count" ]; then
@@ -79,12 +90,22 @@ done < <(grep -E "$root_markdown" <<<"$paths" || true)
 paths=$(grep -v -E "$root_markdown" <<<"$paths" || true)
 if [ -z "$paths" ]; then
   echo "ci-jobs: only Markdown files at the repository root changed, so no job runs" >&2
-  run '' false
+  run '' false false
 fi
 
 json=$(cat "$package" 2>/dev/null || true)
 if ! graph=$(target_graph "$json" 2>/dev/null) || [ -z "$graph" ]; then
   fallback "jq cannot read the package's targets from $package"
+fi
+unread=$("$(dirname "${BASH_SOURCE[0]}")/integration-unread" "$package" <<<"$paths")
+needs_linux=$(grep -vxFf <(printf '%s\n' "$unread") <<<"$paths" || true)
+if [ -z "$needs_linux" ]; then
+  linux=false
+  echo "ci-jobs: IntegrationTests reads no changed path, so the Linux integration jobs do not run" >&2
+else
+  while IFS= read -r path; do
+    echo "ci-jobs: $path: the Linux integration jobs run, because IntegrationTests can read it" >&2
+  done <<<"$needs_linux"
 fi
 [ -f bin/test-gui ] || fallback "bin/test-gui is missing"
 if grep -qE -- '--build-tests|build_tests|(swift|swiftpm) test' bin/test-gui; then
@@ -92,17 +113,10 @@ if grep -qE -- '--build-tests|build_tests|(swift|swiftpm) test' bin/test-gui; th
 fi
 # The targets of the products, the targets that are neither a library nor a
 # test target, and every target that those use, directly or through others.
-products=$(jq -r '[.products[]?.targets[]] | join(",")' <<<"$json")
-shipped=$(awk -F'\t' -v queued="$products" '
-  { uses[$1] = $5
-    if ($2 != "test" && $2 != "regular") queued = queued "," $1 }
-  END { n = split(queued, queue, ",")
-    for (i = 1; i <= n; i++) {
-      if (queue[i] == "" || seen[queue[i]]++) continue
-      print queue[i]
-      m = split(uses[queue[i]], used, ",")
-      for (j = 1; j <= m; j++) queue[++n] = used[j]
-    } }' <<<"$graph")
+products=$(jq -r '[.products[]?.targets[]] | join(" ")' <<<"$json")
+executables=$(awk -F'\t' '$2 != "test" && $2 != "regular" { print $1 }' <<<"$graph")
+# shellcheck disable=SC2086
+shipped=$(used_targets "$graph" $products $executables)
 
 # gui_reason <path> <target> <type>
 # Prints why gui-test runs for the path. It fails when it need not run.
@@ -134,4 +148,4 @@ while IFS= read -r path; do
   fi
 done <<<"$paths"
 echo "ci-jobs: the last part runs for every change outside root Markdown files" >&2
-run "$parts" "$gui"
+run "$parts" "$gui" "$linux"
