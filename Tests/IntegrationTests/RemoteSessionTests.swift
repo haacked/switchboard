@@ -617,6 +617,7 @@ private struct Lifecycle {
     #expect(r.stderr.contains(s.id) && r.stderr.contains("is a Codex account"), "\(r.stderr)")
     let shown = try decode(GroupSummary.self, sbd.sb("group", "account", "--json", "Flags"))
     #expect(shown.account == nil)
+    #expect(shown.unaffected == nil)
   }
 
   // MARK: Local sessions
