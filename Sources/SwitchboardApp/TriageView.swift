@@ -38,6 +38,7 @@ struct TriageDetail: View {
         DetailPane {
           VStack(alignment: .leading, spacing: 14) {
             if session.removal?.state == .failed {
+              InlineText(plain: session.reason).foregroundStyle(.secondary).textSelection(.enabled)
               FailedRemovalActions(session: session)
               reply
             } else if let due = session.pauseDue {

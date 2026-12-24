@@ -42,7 +42,7 @@ struct SessionInfo {
   var facts: [Fact] {
     var facts: [Fact] = []
     if let repo = RepoLabels.label(for: session) {
-      facts.append(Fact(kind: .repo, text: repo, help: "The repo this session works in"))
+      facts.append(Fact(kind: .repo, text: repo, help: "Repo: \(repo)"))
     }
     facts += pullRequest
     if let issues = session.issues, !issues.isEmpty {
@@ -60,7 +60,7 @@ struct SessionInfo {
       facts.append(Fact(kind: .branch, text: branch, help: "Branch: \(branch)\(folder)"))
       if let commits { facts.append(commits) }
     } else if !session.cwd.isEmpty {
-      facts.append(Fact(kind: .folder, text: session.cwd, help: "The session's folder"))
+      facts.append(Fact(kind: .folder, text: session.cwd, help: "Folder: \(session.cwd)"))
     }
     return facts
   }

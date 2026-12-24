@@ -22,11 +22,14 @@ struct SessionHeader: View {
   }
 
   private static let padding: CGFloat = 12
-  /// The width under which the Inbox header's line one moves its captions out, and under which the repo and the branch
-  /// leave the reason's line.
+  /// The width under which the Inbox header moves the agent's status and the account into the state badge's popover. A
+  /// wider header moves them too when they don't fit. The repo and the branch leave the reason's line under it.
   private static let compactWidth: CGFloat = 620
-  /// The width under which the Inbox header's Open and Terminal move into a menu.
+  /// The width under which the Inbox header's Open and Terminal move into a menu. A wider header moves them too when
+  /// they don't fit.
   private static let menuWidth: CGFloat = 400
+  /// The width that line one keeps for the name when `ViewThatFits` measures it.
+  private static let nameWidth: CGFloat = 90
 
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -44,8 +47,8 @@ struct SessionHeader: View {
         lineOne(.full)
       } else {
         ViewThatFits(in: .horizontal) {
-          fits(from: Self.compactWidth) { lineOne(.full) }
-          fits(from: Self.menuWidth) { lineOne(.compact) }
+          IdealAtLeast(width: Self.compactWidth - 2 * Self.padding) { lineOne(.full) }
+          IdealAtLeast(width: Self.menuWidth - 2 * Self.padding) { lineOne(.compact) }
           lineOne(.menu)
         }
       }
@@ -54,12 +57,14 @@ struct SessionHeader: View {
       } else {
         // Half of a narrow line has no room for a branch, so the place then takes its own line.
         ViewThatFits(in: .horizontal) {
-          fits(from: Self.compactWidth) {
-            ReasonLine {
-              reason
-              HStack(spacing: 6) { items(place) }.secondaryCaption()
-            }
+          HStack(alignment: .firstTextBaseline, spacing: 12) {
+            reason
+            // Without the zero minimum, the stack can shorten the branch while the reason leaves room.
+            HStack(spacing: 6) { items(place) }.secondaryCaption().frame(minWidth: 0, alignment: .leading)
           }
+          // The ideal width makes `ViewThatFits` choose by the header's width, whatever the length of the texts.
+          .frame(
+            minWidth: 0, idealWidth: Self.compactWidth - 2 * Self.padding, maxWidth: .infinity, alignment: .leading)
           VStack(alignment: .leading, spacing: 4) {
             reason
             factLine(place)
@@ -74,11 +79,6 @@ struct SessionHeader: View {
     .padding(.horizontal, Self.padding)
     .padding(.vertical, 8)
     .clickAnchor("session-header")
-  }
-
-  /// Makes `ViewThatFits` pick `content` when the header is at least `width` wide, whatever the length of its texts.
-  private func fits(from width: CGFloat, @ViewBuilder content: () -> some View) -> some View {
-    content().frame(minWidth: 0, idealWidth: width - 2 * Self.padding, maxWidth: .infinity, alignment: .leading)
   }
 
   private var reason: some View {
@@ -98,7 +98,8 @@ struct SessionHeader: View {
         .truncationMode(.tail)
         .help(name)
         .textSelection(.enabled)
-      if room == .full || !session.runsClaude {
+        .frame(idealWidth: Self.nameWidth, alignment: .leading)
+      if room == .full || !(session.runsClaude || session.headerShowsAccount) {
         StateBadge(state: session.state).fixedSize()
       } else {
         StateBadgeButton(session: session).fixedSize()
@@ -111,8 +112,7 @@ struct SessionHeader: View {
       Spacer(minLength: 8)
       // The toolbar has no room for Notes at 1024 pt.
       NotesButton(session: session, always: true).fixedSize()
-      // These controls truncate or drop to an icon before they push the row past the header's width.
-      if session.kind.offersAccountAndServers && room == .full {
+      if session.headerShowsAccount && room == .full {
         SessionAccountControl(session: session).lineLimit(1)
       }
       if placement != .inboxCard { terminalControls }
@@ -162,7 +162,7 @@ struct SessionHeader: View {
       if let url = fact.url {
         Link(fact.text, destination: url).lineLimit(1)
           .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
-          .prBriefPopover(session, help: fact.help)
+          .prBriefPopover(session, help: "\(fact.text)\n\(fact.help)")
       }
     case .head:
       Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)
@@ -199,44 +199,24 @@ struct SessionHeader: View {
   }
 }
 
-/// The reason and the session's place on one line. When both don't fit, the place shrinks first, down to half the
-/// line, and then the reason does.
-struct ReasonLine: Layout {
-  static let spacing: CGFloat = 12
-
-  static func widths(reason: CGFloat, place: CGFloat, line: CGFloat) -> (reason: CGFloat, place: CGFloat) {
-    let room = max(line - spacing, 0)
-    guard reason + place > room else { return (reason, place) }
-    let shrunk = min(place, max(room - reason, room / 2))
-    return (room - shrunk, shrunk)
-  }
-
-  private func sizes(_ subviews: Subviews, width: CGFloat?) -> [ViewDimensions] {
-    let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
-    let widths = Self.widths(reason: ideal[0], place: ideal[1], line: width ?? .infinity)
-    return zip(subviews, [widths.reason, widths.place]).map {
-      $0.dimensions(in: ProposedViewSize(width: $1, height: nil))
-    }
-  }
+/// Reports its content's ideal width, or `width` when that is larger. `ViewThatFits` then picks it only in a room that
+/// is at least `width` wide and that fits the content.
+private struct IdealAtLeast: Layout {
+  let width: CGFloat
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let sizes = sizes(subviews, width: proposal.width)
-    let above = sizes.map { $0[.firstTextBaseline] }.max() ?? 0
-    let below = sizes.map { $0.height - $0[.firstTextBaseline] }.max() ?? 0
-    return CGSize(width: sizes[0].width + Self.spacing + sizes[1].width, height: above + below)
+    let size = subviews[0].sizeThatFits(proposal)
+    return CGSize(width: proposal.width ?? max(size.width, width), height: size.height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let sizes = sizes(subviews, width: proposal.width)
-    let baseline = bounds.minY + (sizes.map { $0[.firstTextBaseline] }.max() ?? 0)
-    var x = bounds.minX
-    for (subview, size) in zip(subviews, sizes) {
-      subview.place(
-        at: CGPoint(x: x, y: baseline - size[.firstTextBaseline]),
-        proposal: ProposedViewSize(width: size.width, height: size.height))
-      x += size.width + Self.spacing
-    }
+    subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
   }
+}
+
+extension SessionSummary {
+  /// Whether `SessionAccountControl` has an account to show in the header.
+  fileprivate var headerShowsAccount: Bool { kind.offersAccountAndServers && account != nil }
 }
 
 /// Whether the session's agent runs, and its permission mode.
@@ -253,6 +233,12 @@ private struct StateBadgeButton: View {
   let session: SessionSummary
   @State private var showing = false
 
+  private var help: String {
+    let caption = session.runsClaude ? SessionHeaderLine.caption(for: session) : nil
+    let account = session.headerShowsAccount ? "Click for the account" : nil
+    return [caption, account].compactMap { $0 }.joined(separator: ". ")
+  }
+
   var body: some View {
     Button {
       showing = true
@@ -260,13 +246,13 @@ private struct StateBadgeButton: View {
       StateBadge(state: session.state)
     }
     .buttonStyle(.plain)
-    .help("\(SessionHeaderLine.caption(for: session)). Click for the account.")
-    .accessibilityHint(SessionHeaderLine.caption(for: session))
+    .help(help)
+    .accessibilityHint(help)
     .clickAnchor("session-state")
     .popover(isPresented: $showing, arrowEdge: .bottom) {
       VStack(alignment: .leading, spacing: Spacing.small) {
-        AgentCaption(session: session)
-        if session.kind.offersAccountAndServers { SessionAccountControl(session: session) }
+        if session.runsClaude { AgentCaption(session: session) }
+        if session.headerShowsAccount { SessionAccountControl(session: session) }
       }
       .padding(Spacing.medium)
     }

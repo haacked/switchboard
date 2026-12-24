@@ -48,10 +48,12 @@ private func factSession() throws -> SessionSummary {
 private struct HostedDetail {
   let hosted: HostedView
 
-  init(_ session: SessionSummary, width: CGFloat) {
+  init(_ session: SessionSummary, width: CGFloat, accounts: [AccountInfo] = []) {
+    let model = offlineModel()
+    model.accounts = accounts
     hosted = HostedView(
       TriageDetail(session: session)
-        .environmentObject(offlineModel())
+        .environmentObject(model)
         .frame(width: width, height: 600)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("pane"))
@@ -107,6 +109,18 @@ private struct HostedDetail {
     }
   }
 
+  @Test func aBranchWiderThanThePaneStaysInsideIt() throws {
+    var session = try factSession()
+    let branch = "haacked/" + String(repeating: "long-branch-", count: 8)
+    session.branch = branch
+    let detail = HostedDetail(session, width: DetailWidth.minimum)
+    let pane = try detail.pane(width: DetailWidth.minimum)
+    try #require(idealWidth(Text(verbatim: branch).font(.caption)) > pane.width)
+
+    let frame = try #require(detail.frame(showing: branch))
+    #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The branch is at \(frame) in \(pane)")
+  }
+
   @Test(arguments: DetailWidth.all)
   func noTwoFactsOverlap(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)
@@ -127,7 +141,7 @@ private struct HostedDetail {
 @MainActor
 @Suite struct InboxTerminalHeaderFacts {
   @Test(arguments: [DetailWidth.regular, 620, 619, DetailWidth.compact, DetailWidth.minimum])
-  func theReasonAndEveryFactShow(width: CGFloat) throws {
+  func theReasonAndThePlaceShow(width: CGFloat) throws {
     var session = try factSession()
     session.reason = String(repeating: "long reason ", count: 12)
     let hosted = HostedView(
@@ -138,6 +152,14 @@ private struct HostedDetail {
       let frame = try #require(hosted.staticTexts(text).first?.frame, "\(text) does not show")
       let readable = min(idealWidth(Text(verbatim: text).font(.caption)), 100)
       #expect(frame.width >= readable - 1, "\(text) is \(frame.width) pt wide")
+    }
+    if width >= 620 {
+      let reasonFrame = try #require(hosted.staticTexts(session.reason).first?.frame)
+      let repoFrame = try #require(hosted.staticTexts(repo).first?.frame)
+      let commitsFrame = try #require(hosted.staticTexts("↑2 ↓3").first?.frame)
+      #expect(reasonFrame.maxX <= repoFrame.minX)
+      // The header has 12 pt of padding on each side.
+      #expect(commitsFrame.maxX - reasonFrame.minX <= width - 24 + 0.5)
     }
   }
 }
@@ -160,6 +182,48 @@ private struct HostedDetail {
     #expect(try detail.onLineOne(detail.controls("Terminal")).count == 1)
   }
 
+  @Test(arguments: [620, 619] as [CGFloat])
+  func theCaptionLeavesLineOneUnder620Points(width: CGFloat) throws {
+    let detail = HostedDetail(try factSession(), width: width)
+
+    #expect(try detail.onLineOne(detail.elements(showing: agentCaption)).isEmpty == (width < 620))
+  }
+
+  @Test(arguments: [400, 399] as [CGFloat])
+  func openAndTerminalMoveIntoAMenuUnder400Points(width: CGFloat) throws {
+    let detail = HostedDetail(try factSession(), width: width)
+
+    #expect(detail.controls("Open").isEmpty == (width < 400))
+    #expect(detail.controls("Terminal").isEmpty == (width < 400))
+  }
+
+  /// The account's menu shows only with two accounts, and it never shortens.
+  @Test(
+    arguments: [DetailWidth.regular, 700, 660, 620, 619],
+    [
+      (state: .canContinue, mode: "acceptEdits"),
+      (state: .readyToMerge, mode: "bypassPermissions"),
+    ] as [(state: AttentionState, mode: String)])
+  func aLongStateAndModeLeaveTheNameReadable(width: CGFloat, badge: (state: AttentionState, mode: String)) throws {
+    let longName = "Typo-tolerant search with fuzzy matching across every field"
+    var session = named(try factSession(), longName)
+    session.state = badge.state
+    session.permissionMode = badge.mode
+    session.account = "/a"
+    let detail = HostedDetail(
+      session, width: width,
+      accounts: [
+        AccountInfo(name: "personal", folder: "/a", active: true, sessions: 1),
+        AccountInfo(name: "work", folder: "/b", active: false, sessions: 0),
+      ])
+    let pane = try detail.pane(width: width)
+
+    let nameFrame = try #require(detail.hosted.staticTexts(longName).first?.frame)
+    #expect(nameFrame.width >= 80, "\(nameFrame.width) pt")
+    let terminal = try #require(detail.controls("Terminal").first?.frame)
+    #expect(terminal.maxX <= pane.maxX - 12 + 0.5)
+  }
+
   @Test(arguments: [DetailWidth.compact, DetailWidth.minimum])
   func aNarrowPaneLeavesTheCaptionOffLineOne(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)
@@ -180,6 +244,13 @@ private struct HostedDetail {
   @Test(arguments: DetailWidth.all)
   func theReasonDoesNotShowWithTheCard(width: CGFloat) throws {
     #expect(HostedDetail(try factSession(), width: width).elements(showing: reason).isEmpty)
+  }
+
+  /// A failed delete's pane has no card, so it shows the reason above Keep and Retry.
+  @Test func aFailedDeleteShowsItsReason() {
+    let session = removalSession("failed", .failed)
+
+    #expect(!HostedDetail(session, width: DetailWidth.regular).elements(showing: session.reason).isEmpty)
   }
 }
 
@@ -208,6 +279,17 @@ private struct HostedDetail {
 
     #expect(!detail.elements(showing: name).isEmpty)
     #expect(detail.elements(showing: "claude stopped").isEmpty)
+  }
+
+  @Test func aNarrowPaneOffersAnUnstartedFollowupsAccountFromItsState() {
+    var session = unstartedFollowup()
+    session.account = "/a"
+    let detail = HostedDetail(session, width: DetailWidth.compact)
+
+    #expect(
+      detail.controls(session.state.title).contains {
+        $0.object.value(forKey: "accessibilityHelp") as? String == "Click for the account"
+      })
   }
 
   @Test func anUnstartedFollowupHasNoFolderFact() {

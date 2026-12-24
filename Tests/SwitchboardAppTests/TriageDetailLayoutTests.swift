@@ -57,31 +57,3 @@ import Testing
     #expect(help.contains("Add typo-tolerant search"))
   }
 }
-
-@MainActor
-@Suite struct ReasonLineWidths {
-  @Test(
-    arguments: [
-      // Both fit in the 400 pt that the gap leaves.
-      (reason: 100, place: 200, expected: (100, 200)),
-      // The place alone shrinks while it keeps more than half the line.
-      (reason: 150, place: 300, expected: (150, 250)),
-      // At half the line the place stops, and the reason shrinks.
-      (reason: 900, place: 300, expected: (200, 200)),
-      // A place under half the line never shrinks.
-      (reason: 900, place: 120, expected: (280, 120)),
-    ] as [(reason: CGFloat, place: CGFloat, expected: (CGFloat, CGFloat))])
-  func thePlaceShrinksToHalfTheLineBeforeTheReason(reason: CGFloat, place: CGFloat, expected: (CGFloat, CGFloat)) {
-    let widths = ReasonLine.widths(reason: reason, place: place, line: 400 + ReasonLine.spacing)
-
-    #expect(widths.reason == expected.0)
-    #expect(widths.place == expected.1)
-  }
-
-  @Test func aLineNarrowerThanTheGapGivesNoNegativeWidth() {
-    let widths = ReasonLine.widths(reason: 100, place: 100, line: 0)
-
-    #expect(widths.reason == 0)
-    #expect(widths.place == 0)
-  }
-}

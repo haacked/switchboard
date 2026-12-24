@@ -61,7 +61,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   @Test func explainsTheRepoInItsHelp() throws {
     let s = try linkedWork()
 
-    #expect(item(.repo, of: s)?.help == "The repo this session works in")
+    #expect(item(.repo, of: s)?.help == "Repo: \(posthog)")
   }
 
   @Test func listsNoRepoForASessionWithNoRepo() {
@@ -176,6 +176,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
 
     #expect(kinds(s) == [.repo, .pr, .issue, .folder])
     #expect(item(.folder, of: s)?.text == "/worktrees/posthog/haacked/fix")
+    #expect(item(.folder, of: s)?.help == "Folder: /worktrees/posthog/haacked/fix")
   }
 
   @Test func showsOnlyTheFolderForABareSession() {
