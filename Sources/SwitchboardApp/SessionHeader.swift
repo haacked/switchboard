@@ -24,12 +24,14 @@ struct SessionHeader: View {
   private static let padding: CGFloat = 12
   /// The width under which the Inbox header moves the agent's status and the account into the state badge's popover. A
   /// wider header moves them too when they don't fit. The repo and the branch leave the reason's line under it.
-  private static let compactWidth: CGFloat = 620
+  private static let compactWidth = SidebarFit.detailComfortWidth
   /// The width under which the Inbox header's Open and Terminal move into a menu. A wider header moves them too when
   /// they don't fit.
   private static let menuWidth: CGFloat = 400
   /// The width that line one keeps for the name when `ViewThatFits` measures it.
   private static let nameWidth: CGFloat = 90
+
+  private static func contentWidth(of header: CGFloat) -> CGFloat { header - 2 * padding }
 
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -47,8 +49,8 @@ struct SessionHeader: View {
         lineOne(.full)
       } else {
         ViewThatFits(in: .horizontal) {
-          IdealAtLeast(width: Self.compactWidth - 2 * Self.padding) { lineOne(.full) }
-          IdealAtLeast(width: Self.menuWidth - 2 * Self.padding) { lineOne(.compact) }
+          IdealAtLeast(width: Self.contentWidth(of: Self.compactWidth)) { lineOne(.full) }
+          IdealAtLeast(width: Self.contentWidth(of: Self.menuWidth)) { lineOne(.compact) }
           lineOne(.menu)
         }
       }
@@ -64,7 +66,7 @@ struct SessionHeader: View {
           }
           // The ideal width makes `ViewThatFits` choose by the header's width, whatever the length of the texts.
           .frame(
-            minWidth: 0, idealWidth: Self.compactWidth - 2 * Self.padding, maxWidth: .infinity, alignment: .leading)
+            minWidth: 0, idealWidth: Self.contentWidth(of: Self.compactWidth), maxWidth: .infinity, alignment: .leading)
           VStack(alignment: .leading, spacing: 4) {
             reason
             factLine(place)
@@ -99,7 +101,7 @@ struct SessionHeader: View {
         .help(name)
         .textSelection(.enabled)
         .frame(idealWidth: Self.nameWidth, alignment: .leading)
-      if room == .full || !(session.runsClaude || session.headerShowsAccount) {
+      if room == .full {
         StateBadge(state: session.state).fixedSize()
       } else {
         StateBadgeButton(session: session).fixedSize()
@@ -228,7 +230,8 @@ private struct AgentCaption: View {
   }
 }
 
-/// The state badge of a narrow header. A click opens a popover with the agent's status and the account.
+/// The state badge of a narrow header. A click opens a popover with the agent's status and the account. A session with
+/// neither has a plain badge.
 private struct StateBadgeButton: View {
   let session: SessionSummary
   @State private var showing = false
@@ -240,6 +243,10 @@ private struct StateBadgeButton: View {
   }
 
   var body: some View {
+    if help.isEmpty { StateBadge(state: session.state) } else { button }
+  }
+
+  private var button: some View {
     Button {
       showing = true
     } label: {

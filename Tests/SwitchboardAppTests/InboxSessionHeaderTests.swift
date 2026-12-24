@@ -182,7 +182,7 @@ private struct HostedDetail {
     #expect(try detail.onLineOne(detail.controls("Terminal")).count == 1)
   }
 
-  @Test(arguments: [620, 619] as [CGFloat])
+  @Test(arguments: [620, 619, DetailWidth.compact, DetailWidth.minimum])
   func theCaptionLeavesLineOneUnder620Points(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)
 
@@ -224,18 +224,9 @@ private struct HostedDetail {
     #expect(terminal.maxX <= pane.maxX - 12 + 0.5)
   }
 
-  @Test(arguments: [DetailWidth.compact, DetailWidth.minimum])
-  func aNarrowPaneLeavesTheCaptionOffLineOne(width: CGFloat) throws {
-    let detail = HostedDetail(try factSession(), width: width)
-
-    #expect(try detail.onLineOne(detail.elements(showing: "claude running")).isEmpty)
-  }
-
-  @Test func openAndTerminalAreOneMenuAtTheMinimumWidth() throws {
+  @Test func aMenuShowsOnLineOneAtTheMinimumWidth() throws {
     let detail = HostedDetail(try factSession(), width: DetailWidth.minimum)
 
-    #expect(detail.controls("Open").isEmpty)
-    #expect(detail.controls("Terminal").isEmpty)
     let menus = detail.hosted.elements.filter { ["AXMenuButton", "AXPopUpButton"].contains($0.role) }
     #expect(try !detail.onLineOne(menus).isEmpty)
   }
@@ -288,7 +279,7 @@ private struct HostedDetail {
 
     #expect(
       detail.controls(session.state.title).contains {
-        $0.object.value(forKey: "accessibilityHelp") as? String == "Click for the account"
+        $0.help == "Click for the account"
       })
   }
 

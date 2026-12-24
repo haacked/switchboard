@@ -53,7 +53,7 @@ import Testing
     let link = try #require(hosted.prLinks.first)
     #expect(link.label == PRLink.accessibilityLabel(line))
     #expect(try #require(link.frame?.width) >= idealWidth(Text(verbatim: line).font(.caption)) - 1)
-    let help = link.object.value(forKey: "accessibilityHelp") as? String ?? ""
+    let help = link.help ?? ""
     #expect(help.contains("Add typo-tolerant search"))
   }
 }
