@@ -146,7 +146,7 @@ struct PRBriefPopover: View {
   init?(_ session: SessionSummary) {
     brief = PRBriefSection(session)
     if session.docket != nil || session.pr == nil || brief.isEmpty { return nil }
-    help = SessionHeaderLine.links(for: session).first { $0.kind == .pr }?.help
+    help = SessionInfo(session: session).facts.first { $0.kind == .pr }?.help
   }
 
   /// A scroll closes a hover card, so a brief that is too tall for the screen is cut instead of scrolled.
