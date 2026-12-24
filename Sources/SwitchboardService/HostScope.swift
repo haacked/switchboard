@@ -98,6 +98,8 @@ enum HostScope {
       "manager-ls", "manager-hint",
       "manager-mcp", "manager-skills", "chat", "chat-log", "chat-ls",
       "parent",
+      // The records hold replies from sessions on this Mac.
+      "project-history", "project-history-forget", "project-history-backfill",
     ] {
       refused[op] = reaches
     }
@@ -108,7 +110,7 @@ enum HostScope {
       "item-context", "manager-mcp-request", "operator", "operator-chat",
       "operator-report", "operator-reports", "operator-tasks", "finish-task", "wait-approve", "wait-check", "quick-ask",
       "ref-details", "pause",
-      "pause-reminder", "pause-keep-waiting", "snooze", "unsnooze",
+      "pause-reminder", "pause-keep-waiting",
       "highlight",
       "schedule",
       "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
@@ -361,7 +363,8 @@ extension Event {
 extension SessionFacts {
   /// The facts without what this Mac's GitHub login read, and without what sbd derived from it: the PR, its
   /// comments, dependencies, merge and review-request attempts, the model's briefs, the drafts' targets, the
-  /// cleanup checks, the board moves, and the outcome of a wait that the GitHub poller resolved. The turn summary
+  /// cleanup checks, the board moves, a pause's wake for the PR, and the outcome of a wait that the GitHub poller
+  /// resolved. The turn summary
   /// and the last ask's summary go too, because their model calls read the session's summary with its PR. The
   /// last ask's reply stays, so the host's item of a kept ask falls back to that reply. The hold of a question about a
   /// decision goes too, because its saved verdict and item can come from the PR. The host then sees the verdict and
@@ -383,6 +386,7 @@ extension SessionFacts {
     f.boardBack = nil
     f.triage = nil
     f.heldAsk = nil
+    f.pauseWatch = f.pauseWatch.map { Box($0.withoutGitHub) }
     if var ask = f.lastAsk?.value, ask.triage != nil {
       ask.triage = nil
       f.lastAsk = Box(ask)

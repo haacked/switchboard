@@ -636,6 +636,11 @@ public struct Wait: Codable, Equatable, Sendable {
     return (ISO8601DateFormatter().date(from: text) ?? local).map { Int64($0.timeIntervalSince1970 * 1000) }
   }
 
+  /// Reads a past time: a duration before `now` (`7d`), or a date or time as `parseTime` reads it.
+  public static func parseSince(_ text: String, now: Int64) -> Int64? {
+    durationMs(text.trimmingCharacters(in: .whitespaces)).map { now - $0 } ?? parseTime(text, now: now)
+  }
+
   /// The time that `parseTime` reads from `text`, or nil when it reads none. It refuses a time that has passed or
   /// that is past 2^53 ms, and its refusal calls the time `name`.
   public static func parseFutureTime(_ text: String, now: Int64, name: String) throws -> Int64? {

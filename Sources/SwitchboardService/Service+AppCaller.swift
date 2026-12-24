@@ -1,6 +1,9 @@
 import Foundation
-import Security
 import SwitchboardCore
+
+#if !os(Linux)
+  import Security
+#endif
 
 /// Finds the program that a client's audit token names, and the app that sbd trusts.
 protocol AppCodeLookup: Sendable {
@@ -23,27 +26,33 @@ struct SecAppCodeLookup: AppCodeLookup {
     self.appPath = appPath
   }
 
-  func isLive(_ token: audit_token_t) -> Bool {
-    let audit = withUnsafeBytes(of: token) { Data($0) }
-    var guest: SecCode?
-    return SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: audit] as CFDictionary, [], &guest)
-      == errSecSuccess && guest != nil
-  }
+  #if os(Linux)
+    // Linux names no process by an audit token, so no client is the app or a session.
+    func isLive(_ token: audit_token_t) -> Bool { false }
+    func codePath(of token: audit_token_t) -> String? { nil }
+  #else
+    func isLive(_ token: audit_token_t) -> Bool {
+      let audit = withUnsafeBytes(of: token) { Data($0) }
+      var guest: SecCode?
+      return SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: audit] as CFDictionary, [], &guest)
+        == errSecSuccess && guest != nil
+    }
 
-  func codePath(of token: audit_token_t) -> String? {
-    let audit = withUnsafeBytes(of: token) { Data($0) }
-    var guest: SecCode?
-    var staticCode: SecStaticCode?
-    var info: CFDictionary?
-    guard
-      SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: audit] as CFDictionary, [], &guest)
-        == errSecSuccess,
-      let guest, SecCodeCopyStaticCode(guest, [], &staticCode) == errSecSuccess, let staticCode,
-      SecCodeCopySigningInformation(staticCode, [], &info) == errSecSuccess
-    else { return nil }
-    // `SecCodeCopyPath` names the bundle of an app. The main executable is the file inside it.
-    return ((info as NSDictionary?)?[kSecCodeInfoMainExecutable] as? URL)?.path
-  }
+    func codePath(of token: audit_token_t) -> String? {
+      let audit = withUnsafeBytes(of: token) { Data($0) }
+      var guest: SecCode?
+      var staticCode: SecStaticCode?
+      var info: CFDictionary?
+      guard
+        SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: audit] as CFDictionary, [], &guest)
+          == errSecSuccess,
+        let guest, SecCodeCopyStaticCode(guest, [], &staticCode) == errSecSuccess, let staticCode,
+        SecCodeCopySigningInformation(staticCode, [], &info) == errSecSuccess
+      else { return nil }
+      // `SecCodeCopyPath` names the bundle of an app. The main executable is the file inside it.
+      return ((info as NSDictionary?)?[kSecCodeInfoMainExecutable] as? URL)?.path
+    }
+  #endif
 }
 
 extension Service {

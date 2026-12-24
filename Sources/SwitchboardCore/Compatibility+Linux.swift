@@ -1,0 +1,61 @@
+#if os(Linux)
+  // Foundation on Linux leaves URLSession out. The export reaches every file of this module.
+  @_exported import FoundationNetworking
+  import Foundation
+  import Glibc
+
+  // Glibc declares these as enums or as Int. These have the types of macOS.
+  public let SOCK_STREAM = Int32(Glibc.SOCK_STREAM.rawValue)
+  public let SOCK_DGRAM = Int32(Glibc.SOCK_DGRAM.rawValue)
+  public let SHUT_WR = Int32(Glibc.SHUT_WR)
+  public let SHUT_RDWR = Int32(Glibc.SHUT_RDWR)
+  let MSG_PEEK = Int32(Glibc.MSG_PEEK)
+  let MSG_DONTWAIT = Int32(Glibc.MSG_DONTWAIT)
+
+  /// Linux has no audit token. No code can make a value, so no check can pass with one.
+  public struct audit_token_t: Sendable {
+    private init() {}
+  }
+
+  extension stat {
+    public var st_mtimespec: timespec { st_mtim }
+  }
+
+  extension sockaddr_in {
+    /// Linux's address has no length field, so a write does nothing.
+    public var sin_len: UInt8 {
+      get { UInt8(MemoryLayout<sockaddr_in>.size) }
+      set {}
+    }
+  }
+
+  /// `memmem` with macOS's optional pointers. An empty buffer has none.
+  func memmem(
+    _ text: UnsafeRawPointer?, _ textCount: Int, _ term: UnsafeRawPointer?, _ termCount: Int
+  ) -> UnsafeMutableRawPointer? {
+    guard let text, let term else { return nil }
+    return Glibc.memmem(text, textCount, term, termCount)
+  }
+
+  /// Linux has no autorelease pools, so Foundation frees each object with its last reference.
+  public func autoreleasepool<T>(invoking body: () throws -> T) rethrows -> T { try body() }
+
+  extension NSString {
+    public var abbreviatingWithTildeInPath: String {
+      let path = self as String
+      let home = NSHomeDirectory()
+      if path == home { return "~" }
+      return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+  }
+
+  extension StringProtocol {
+    /// Splits as macOS does. Foundation on Linux compares by Character, so it doesn't split `\r\n` at `\n`.
+    public func components(separatedBy separator: String) -> [String] {
+      guard !separator.isEmpty else { return [String(self)] }
+      return Array(utf8).split(separator: Array(separator.utf8), omittingEmptySubsequences: false).map {
+        String(decoding: $0, as: UTF8.self)
+      }
+    }
+  }
+#endif

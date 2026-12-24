@@ -211,7 +211,7 @@ private let otherDestination = "haacked@other.local"
     "send_pending", "send_decided", "sent", "delivered", "delivery_unknown", "answered", "card_closed", "dialog_closed",
     "stopped", "exited", "running", "idle", "job", "pr", "branch", "worktree", "cleanup", "triage", "merge", "docket",
     "dependencies", "created", "imported", "started", "resumed", "followup", "followup-started", "wait", "wait-cleared",
-    "note", "done", "undone", "ack", "snooze", "unsnooze", "highlighted", "unhighlighted", "account-moved", "digest",
+    "note", "done", "undone", "ack", "highlighted", "unhighlighted", "account-moved", "digest",
     "link_down", "link_up", "box", "link-added", "link-removed", "link-hidden", "link-unhidden",
     "reconciled", "unknown",
   ]
@@ -383,8 +383,8 @@ private let otherDestination = "haacked@other.local"
     "manager-model", "manager-skills", "chat",
     "chat-log", "chat-ls", "slash-commands", "removed-ls", "manager-pin", "manager-end", "manager-hint", "item-context",
     "manager-mcp-request", "operator", "operator-chat",
-    "operator-report", "operator-reports", "quick-ask", "explain", "ref-details", "pause", "snooze", "unsnooze",
-    "highlight", "parent", "schedule", "wait-approve",
+    "operator-report", "operator-reports", "quick-ask", "explain", "ref-details", "pause", "highlight",
+    "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
     "schedule-pending", "rm-plan",
     "rm-queue",
@@ -410,6 +410,7 @@ private let otherDestination = "haacked@other.local"
     "dependency-resolved", "activity", "activity-report", "activity-clear", "live-next", "draft-post", "draft-check",
     "issues", "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm",
     "issues-settings", "issues-dismiss", "items-refresh", "items-start", "items-do", "items-release",
+    "project-history", "project-history-forget", "project-history-backfill",
   ]
 
   /// The keys that the requests below carry and their ops do not read.

@@ -33,7 +33,7 @@ final class MCPStdioTransport: MCPTransport {
     process.standardError = stderr
     let writer = input.fileHandleForWriting.fileDescriptor
     // A write to a program that exited fails with EPIPE instead of raising SIGPIPE.
-    _ = fcntl(writer, F_SETNOSIGPIPE, 1)
+    SIGPIPEGuard.set(onPipe: writer)
     // A write must be able to stop at the deadline, so it never blocks.
     _ = fcntl(writer, F_SETFL, fcntl(writer, F_GETFL) | O_NONBLOCK)
     let queue = DispatchQueue(label: "mcp.timeout")
@@ -41,7 +41,7 @@ final class MCPStdioTransport: MCPTransport {
       guard process.isRunning else { return }
       process.terminate()
       queue.asyncAfter(deadline: .now() + Self.killGrace) {
-        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
+        if process.isRunning { Foundation.kill(process.processIdentifier, SIGKILL) }
       }
     }
     do {
@@ -90,7 +90,7 @@ final class MCPStdioTransport: MCPTransport {
     var rest = data[...]
     while !rest.isEmpty {
       guard UnixSocket.waitReady(fd, POLLOUT, until: end) else { throw MCPError.timedOut(timeout) }
-      let n = rest.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+      let n = rest.withUnsafeBytes { Foundation.write(fd, $0.baseAddress, $0.count) }
       if n > 0 {
         rest = rest.dropFirst(n)
       } else if errno != EAGAIN && errno != EINTR {

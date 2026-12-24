@@ -1,8 +1,7 @@
-/// The few fields of a session that a caller needs to decide whether to act
-/// on it. `sb get --brief`, `sb ls --brief`, and the `get_session` and
-/// `list_sessions` tools return it. Each key means what the same key means in
-/// `SessionSummary`. The reason and the wait line have length caps, so a long
-/// reply, note, or wait note does not grow it.
+/// The few fields of a session that a caller needs to decide whether to act on it. `sb get --brief`,
+/// `sb ls --brief`, and the `get_session` and `list_sessions` tools return it. `paused` says whether the summary has a
+/// `pause`. Every other key means what the same key means in `SessionSummary`. The reason and the wait line have length
+/// caps, so a long reply, note, or wait note does not grow it.
 public struct SessionBrief: Codable, Equatable, Sendable {
   public struct PR: Codable, Equatable, Sendable {
     public var number: Int
@@ -19,7 +18,8 @@ public struct SessionBrief: Codable, Equatable, Sendable {
   /// The reason on one line, cut to `reasonMax` characters.
   public var reason: String
   public var acknowledged: Bool?
-  public var snoozedUntil: Int64?
+  /// True while the session is paused, and nil otherwise.
+  public var paused: Bool?
   public var pr: PR?
   /// What each open wait waits on, joined with "; ". The line holds at most
   /// `waitLineMax` characters and counts the waits that did not fit.
@@ -36,7 +36,7 @@ public struct SessionBrief: Codable, Equatable, Sendable {
     state = s.state
     reason = oneLine(s.reason, max: Self.reasonMax)
     acknowledged = s.acknowledged
-    snoozedUntil = s.snoozedUntil
+    paused = s.pause == nil ? nil : true
     pr = s.pr.map { PR(number: $0.number, repo: $0.repo, state: $0.state, status: $0.status, checks: $0.checks) }
     waitLine = Self.waitLine(s.waits)
   }

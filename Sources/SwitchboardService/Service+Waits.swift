@@ -294,12 +294,16 @@ extension Service {
   /// Resolves the waits that sbd watches itself: dates, rechecks, other
   /// sessions' states, and Slack replies in the rows that the poll stored.
   /// A reply in the thread of a Slack pause condition sets the pause's answer instead.
+  /// A `session` wait or condition stays open while its target is paused and isn't marked done.
   /// `tick` calls it after it records each session's state.
   func resolveDueWaits(now: Int64) {
     for (session, wait) in waitsToResolve() {
       // A Slack pause condition never resumes the session. Its reply moves the session to Needs you instead.
       if wait.kind.surfacesAnswer, pauseCondition(session.id, wait.id) != nil {
         considerSlackAnswer(session.id, wait, now: now)
+        continue
+      }
+      if wait.kind == .session, let target = wait.session.flatMap({ entries[$0.id]?.session }), target.isPausedNotDone {
         continue
       }
       guard
@@ -328,6 +332,11 @@ extension Service {
         throw APIError("sbd is running the \(action.kind.rawValue) action of wait \(wait.id), which resolves it")
       }
       if met {
+        if removesPausedSubject(wait, action) {
+          // The paused time doesn't count toward `operator.holdLimitSeconds`.
+          if wait.actionStatus?.kind == .held { try updateWait(id, wait.id) { $0.actionStatus = nil } }
+          return
+        }
         if wait.actionStatus?.retries(now: nowMs(), subjectSince: subjectSince(of: wait)) ?? true {
           try startAction(id, wait)
         }
@@ -346,6 +355,13 @@ extension Service {
     }
     if let changedAt { extra["changedAt"] = .number(Double(changedAt)) }
     try closeWait(id, wait, acted: wait.then == .resume, extra: extra)
+  }
+
+  /// Whether the action would remove a session that is paused and not marked done. Its met wait stays open, and the
+  /// next check after the resume runs the action.
+  private func removesPausedSubject(_ wait: Wait, _ action: WaitAction) -> Bool {
+    guard action.kind == .rm || action.kind == .rmWorktree else { return false }
+    return wait.actionSubject.flatMap { entries[$0.id]?.session }?.isPausedNotDone == true
   }
 
   /// Removes the wait from `holder` and records `wait-resolved` with `extra`. `acted` says that sbd sent the

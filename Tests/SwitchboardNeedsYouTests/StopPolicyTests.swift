@@ -100,6 +100,16 @@ import Testing
     #expect(policy.capOrder(claudes, now: 1000 + grace).sorted() == ["deferred", "free", "job"])
   }
 
+  /// The pause stops its claude at a stopping point. After an sbd restart, a paused claude's facts can read quiet while
+  /// a call runs.
+  @Test func theCapSkipsAPausedClaude() {
+    var paused = idle("paused", start: 100)
+    paused.session.pause = Pause(by: .you, since: 200)
+    let claudes = [paused, idle("free", start: 300)]
+
+    #expect(policy.capOrder(claudes, now: 10_000) == ["free"])
+  }
+
   // MARK: Rank and last viewed
 
   @Test func theCapStopsALowerRankBeforeAHigherRankWhateverTheLastView() {

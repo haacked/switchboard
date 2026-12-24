@@ -221,9 +221,12 @@ let usage = """
                                   for it to exit
     pause <session|project> [--until WHEN] [--reason R] [--message M]
           [--remind-after WHEN]
-                                  stop the session's claude and keep it stopped.
-                                  Nothing starts it or types into it, and every
-                                  message waits until the resume. --message sets
+                                  stop the session's claude once its current
+                                  tool call finishes (on a host or for Codex,
+                                  once its turn ends), and keep it stopped.
+                                  sb stop stops it at once. Nothing starts it
+                                  or types into it, and every message waits
+                                  until the resume. --message sets
                                   the text that the resume sends. --until resumes
                                   it on its own at a time (2h, 2026-11-15 09:00),
                                   when a PR merges (#123, pr:owner/name#123, a PR
@@ -407,6 +410,7 @@ let usage = """
     rm --done [--worktree [--delete-remote-branch]] [--yes] [--no-wait]
                                   remove every Done session the same way, after listing
                                   them and the ones whose checks fail, which it skips.
+                                  It leaves out a paused session that isn't marked done.
                                   --worktree also deletes each branch whose PR merged.
                                   sbd's removal job waits 5 s by default, while the app's
                                   Undo can bring them back, then deletes them one at a time,
@@ -450,12 +454,6 @@ let usage = """
                                   changes. --undo puts it back in the Inbox.
                                   On a background follow-through question it closes the question
                                   instead, and --undo refuses. Refuses the session that runs it
-    snooze <session> [--until WHEN | --for DURATION]
-                                  take the session's Inbox item out of the Inbox until WHEN (as
-                                  wait --until reads it) or for DURATION, 1 hour by default. A new
-                                  prompt, a failed CI run, or the PR's merge ends it early. The
-                                  session keeps working. Refuses the session that runs it
-    unsnooze <session>            end the session's snooze and put its item back in the Inbox
     highlight <session> [--clear] ring the session in the app and put its Inbox item first. --clear
                                   removes it. Done clears it. sb ls marks it with *. Refuses the
                                   session that runs it
@@ -574,6 +572,22 @@ let usage = """
     project show [<project>]      show one project with its links, every note in
                                   full, its artifacts, and its plans. The project
                                   defaults to the one of $SB_SESSION_ID
+    project history [<project> | --no-project] [--search TEXT] [--since WHEN]
+        [--limit N]               list the closing records of the project's removed
+                                  sessions, newest first, one line each. sbd saves
+                                  a record when it removes a session. The project
+                                  can be a removed one, and defaults to the one of
+                                  $SB_SESSION_ID. --search needs every word, in any
+                                  case. --since takes a date or time, or a duration
+                                  such as 7d. --limit defaults to \(ProjectHistory.defaultLimit)
+    project history --show <session>
+                                  print the full record of a removed session, by
+                                  its exact id
+    project history --forget <session>
+                                  delete that record's text for good
+    project history --backfill    add records for sessions removed before sbd kept
+                                  records, from the summaries in ~/.sb/audit. A
+                                  session without a summary there gets none
     project add <name> [<session>...] [--note N] [--description D]
     project rm <project>          remove the project; its sessions move to No Project
     project move <session>... --to <project> | --no-project
@@ -674,14 +688,15 @@ let usage = """
                                   the cached issues first, else GitHub. #N needs
                                   --repo
 
-  Work items, from the sources that config.json's extensions sets up:
+  Work items, from Issues and the sources that config.json's extensions sets up:
     items                         list the sources and their views
     items <source> [--view V] [--refresh]
                                   list a view's items. --refresh reads them again
     items show <source> <item>    show one item: its fields, holder, and body
     items start <source> <item> [--preset P] [--project <project>] [--path FOLDER]
                                   start a session on the item in a worktree, in
-                                  manual mode. sbd takes start, do, and release
+                                  manual mode. An item of issues starts as with
+                                  issues start. sbd takes start, do, and release
                                   only from the Switchboard app
     items do <source> <item> <action>
                                   run one of the source's actions on the item
@@ -884,9 +899,10 @@ struct Args {
       "--to", "--note", "--accept", "--decline", "--undecline", "--existing", "--send", "--pending",
       "--plan", "--text", "--threads", "--wait",
       "--set", "--description", "--artifact", "--kind", "--version", "--limit", "--org", "--next",
-      "--preset", "--label", "--person", "--backlog", "--steps", "--for",
+      "--preset", "--label", "--person", "--backlog", "--steps",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
+      "--search", "--show", "--forget",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -907,6 +923,13 @@ struct Args {
   }
 
   var json: Bool { switches.contains("--json") }
+
+  /// The value of --limit. It ends `sb` with an error when the value is no positive number.
+  var limit: Int? {
+    guard let value = values["--limit"] else { return nil }
+    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
+    return limit
+  }
 
   func session(_ command: String) -> String {
     guard let s = positional.first else { die("\(command) needs a session") }
@@ -1025,7 +1048,6 @@ func printSession(_ s: SessionSummary) {
   print("\(s.id)  \(s.name)".printable)
   print("  state:   \(s.state.title): \(s.reasonLine) (\(ago(s.since)))".printable)
   if s.isHighlighted { print("  highlighted: yes") }
-  if let until = s.snoozedUntil { print("  snoozed: until \(Wait.formatTime(until))") }
   if s.waitsToStart {
     printFollowup(s)
     return printWaitsAndNotes(s)
@@ -1202,10 +1224,7 @@ func events(_ a: Args) -> Never {
   var cursor = EventCursor(
     since: a.values["--since"].flatMap(Int64.init), session: a.values["--session"], kinds: a.allValues["--kind"],
     full: a.switches.contains("--full"), all: a.switches.contains("--all"))
-  let limit = a.values["--limit"].map { value -> Int in
-    guard let limit = Int(value), limit > 0 else { die("--limit needs a positive number") }
-    return limit
-  }
+  let limit = a.limit
   if cursor.all, limit != nil { die("pass --all or --limit, not both") }
   while true {
     let list: [Event]
@@ -1223,6 +1242,10 @@ func events(_ a: Args) -> Never {
     }
     if !a.switches.contains("--follow") { exit(0) }
     fflush(stdout)
+    #if os(Linux)
+      // sb ignores SIGPIPE on Linux, so a write to a closed stdout fails there instead of ending sb.
+      if ferror(stdout) != 0 { exit(1) }
+    #endif
     usleep(500_000)
   }
 }
@@ -1237,6 +1260,11 @@ func service(_ a: Args) {
   let uid = getuid()
   // SB_LAUNCHCTL lets a test keep `service` away from the real launchd.
   let launchctl = ProcessInfo.processInfo.environment["SB_LAUNCHCTL"] ?? "/bin/launchctl"
+  #if os(Linux)
+    if ["install", "uninstall"].contains(a.positional.first), !FileManager.default.isExecutableFile(atPath: launchctl) {
+      die("sb service needs launchd, which Linux doesn't have. Run sbd instead")
+    }
+  #endif
   func launch(_ args: [String]) { _ = try? runCommand(launchctl, args) }
   switch a.positional.first {
   case "install":
@@ -1331,6 +1359,10 @@ if let host = cliHost, ["attach", "hook", "mcp-server", "service"].contains(comm
 // `--plan` or swallow the next argument. `new` and `spawn` refuse it here.
 if ["new", "spawn"].contains(command), argv.contains("--plan") {
   die("use --plan-mode to start in plan mode. --plan names a plan document")
+}
+// Scripts and running sessions can still call the removed commands with flags that `Args` doesn't know.
+if ["snooze", "unsnooze"].contains(command) {
+  die("sb \(command) is gone. Use sb pause <session> --until WHEN, and sb resume <session>")
 }
 // The text of these commands is everything after the session. All but
 // `send`, `rename`, and `explain` read flags instead when the word after the
@@ -1527,10 +1559,6 @@ case "review":
   review(a)
 case "ack":
   acknowledge(a)
-case "snooze":
-  snoozeCommand(a)
-case "unsnooze":
-  sessionCommand("unsnooze", a, extra: callerArg)
 case "highlight":
   highlightCommand(a)
 case "cleanup":

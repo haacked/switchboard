@@ -299,7 +299,8 @@ struct OptionButton: View {
 }
 
 /// The state and the descriptions that every button that runs an option shares. The modifier disables the button
-/// while its option runs. It also disables a merge option's button while the session merges.
+/// while its option runs. It also disables a merge option's button while the session merges, and the options that sbd
+/// refuses while the session is paused.
 struct OptionControl: ViewModifier {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -311,6 +312,7 @@ struct OptionControl: ViewModifier {
       .disabled(
         model.isChoosing(session.id, option: number)
           || (option.action.isMerge && model.merging.contains(session.id))
+          || (session.pause != nil && option.action.waitsForResume)
       )
       .help(option.effect(mergeMethod: session.pr?.mergeMethod))
       .accessibilityLabel(option.accessibilityLabel(pr: session.pr?.number))

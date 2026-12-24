@@ -71,3 +71,21 @@ case "integration": package.targets.removeAll { $0.type == .test && $0.name != "
 case "units": package.targets.removeAll { $0.name == "IntegrationTests" }
 default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '\(testTargets)'")
 }
+
+// Linux builds only the sbd and sb products, by name. Every target of macOS stays in the manifest there, because CI
+// reads the package on Linux to pick the macOS jobs (bin/lib/ci-jobs). The modules below stand in for Apple's modules
+// of the same name. None may be named Darwin, because packages test canImport(Darwin).
+#if os(Linux)
+  package.dependencies.append(.package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"))
+  package.targets += [
+    .target(name: "os", path: "Sources/Linux/os", swiftSettings: swift5),
+    .target(
+      name: "CryptoKit", dependencies: [.product(name: "Crypto", package: "swift-crypto")],
+      path: "Sources/Linux/CryptoKit", swiftSettings: swift5),
+    .target(name: "CLinux", path: "Sources/Linux/CLinux"),
+    .systemLibrary(name: "SQLite3", path: "Sources/Linux/SQLite3", providers: [.apt(["libsqlite3-dev"])]),
+  ]
+  for target in package.targets where ["SwitchboardCore", "SwitchboardService"].contains(target.name) {
+    target.dependencies += ["os", "CryptoKit", "CLinux", "SQLite3"]
+  }
+#endif

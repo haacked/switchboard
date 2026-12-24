@@ -59,6 +59,8 @@ final class FixtureSource: WorkItemSource {
     read()
   }
 
+  var id: String { Self.id }
+
   var descriptor: SourceDescriptor {
     let c = cache.withLock { $0 }
     let state = c.polledAt == nil ? c.error.map(SourceDescriptor.State.failed) : nil

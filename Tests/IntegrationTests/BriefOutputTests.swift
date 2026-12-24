@@ -70,9 +70,9 @@ import Testing
       try sbd.sb(
         ["followup", "add", "--json", "--repo", "acme/widgets", "Fix the cache. It reads twice."],
         env: ["SB_SESSION_ID": plain.id]))
-    try sbd.sb("snooze", plain.id, "--for", "2h")
+    try sbd.sb("pause", plain.id, "--until", "2h")
     return [
-      ("ready with a PR and a wait", ready.id), ("plain and snoozed", plain.id), ("grouped", grouped.id),
+      ("ready with a PR and a wait", ready.id), ("plain and paused", plain.id), ("grouped", grouped.id),
       ("group chat", chat), ("Manager conversation", manager.id), ("follow-up", followup.id),
     ]
   }

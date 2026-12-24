@@ -131,33 +131,51 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
 
   @Test func expandsOnlyTheSectionOfTheSession() {
     let model = appliedModel([workSession("a"), workSession("d", state: .done)])
-    model.collapsed = [.notStarted, .done]
+    model.collapsed = [.state(.notStarted), .state(.done)]
 
     model.openFromSearch("d")
 
-    #expect(model.collapsed == [.notStarted])
+    #expect(model.collapsed == [.state(.notStarted)])
+  }
+
+  @Test func expandsOnlyThePausedSectionForAHiddenPausedSession() {
+    let model = appliedModel([pausedItem("p"), workSession("w", state: .waiting)])
+    model.collapsed = [.paused, .state(.waiting)]
+
+    model.openFromSearch("p")
+
+    #expect(model.collapsed == [.state(.waiting)])
+  }
+
+  @Test func expandsTheSectionOfItsStateForAWokenPausedSession() {
+    let model = appliedModel([pausedItem("p", state: .needsYou, woke: "CI failed")])
+    model.collapsed = [.paused, .state(.needsYou)]
+
+    model.openFromSearch("p")
+
+    #expect(model.collapsed == [.paused])
   }
 
   /// The Manager has its own sidebar row, outside the sections, so search leaves the sections as they were.
   @Test func selectsTheManager() {
     let model = appliedModel([needsItem("m", manager: true, state: .working), workSession("a")])
-    model.collapsed = [.notStarted, .working]
+    model.collapsed = [.state(.notStarted), .state(.working)]
 
     model.openFromSearch("m")
 
     #expect(model.selection == "m")
-    #expect(model.collapsed == [.notStarted, .working])
+    #expect(model.collapsed == [.state(.notStarted), .state(.working)])
   }
 
   /// A group chat's row is in Conversations, outside the sections, so search leaves the sections as they were.
   @Test func selectsAGroupChat() {
     let model = appliedModel([chatItem("chat", group: "g1", state: .working), workSession("a")])
-    model.collapsed = [.notStarted, .working]
+    model.collapsed = [.state(.notStarted), .state(.working)]
 
     model.openFromSearch("chat")
 
     #expect(model.selection == "chat")
-    #expect(model.collapsed == [.notStarted, .working])
+    #expect(model.collapsed == [.state(.notStarted), .state(.working)])
   }
 
   @Test func selectsAChildSession() {
@@ -166,7 +184,7 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
     model.openFromSearch("c")
 
     #expect(model.selection == "c")
-    #expect(model.collapsed == [.notStarted])
+    #expect(model.collapsed == [.state(.notStarted)])
     #expect(model.sidebarOrder.contains("c"))
   }
 
@@ -204,13 +222,13 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
 
   @Test func anIdThatIsGoneLeavesTheSectionsAndTheListFocusAlone() {
     let model = appliedModel([workSession("a"), workSession("b")])
-    model.collapsed = [.notStarted, .working]
+    model.collapsed = [.state(.notStarted), .state(.working)]
     model.apply(.success([workSession("a")]), followups: nil)
     let requests = model.listFocusRequests
 
     model.openFromSearch("b")
 
-    #expect(model.collapsed == [.notStarted, .working])
+    #expect(model.collapsed == [.state(.notStarted), .state(.working)])
     #expect(model.listFocusRequests == requests)
   }
 

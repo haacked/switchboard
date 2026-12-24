@@ -308,7 +308,7 @@ extension Service {
       _ = try removeAtSite(
         id, worktree: removal.worktree, branch: removal.branch, remoteBranch: removal.remoteBranch,
         resolving: Set(removal.resolve), caller: queue.sync { removalCallers[id] },
-        mayStop: inTrash == nil && !removal.released ? mayStop(for: removal) : nil, by: .job
+        stopRefusal: inTrash == nil && !removal.released ? stopRefusal(for: removal) : nil, by: .job
       ) { check, checked, site in
         trash = try releaseThroughTrash(check, checked, removal, inTrash: inTrash)
         if trash == nil {
@@ -331,9 +331,9 @@ extension Service {
       }
       if let trash { purge(trash) }
       queue.sync { removalCallers[id] = nil }
-    } catch let error as TurnRunsError where removal.auto {
+    } catch let error as NotIdleError where removal.auto {
       queue.sync { dropAutoRemoval(id, because: error.description) }
-    } catch is TurnRunsError where removal.selfRequest != nil {
+    } catch is NotIdleError where removal.selfRequest != nil {
       queue.sync { settleSelfRemoval(id, removal) }
     } catch {
       queue.sync { if !dropCancelledSelfRemoval(id) { failRemoval(id, error) } }
@@ -375,11 +375,16 @@ extension Service {
     !removal.released && trashedFolder(id) == nil
   }
 
-  /// Whether the job may stop the session when its stop would begin, for a removal that the user didn't queue. The
-  /// user's own removal gives nil, because it stops a turn that runs.
-  private func mayStop(for removal: Removal) -> ((Entry) -> Bool)? {
-    if let prompts = removal.prompts { return { self.selfRemovalMayStop($0, prompts: prompts) } }
-    return removal.auto ? { !self.turnRuns($0) } : nil
+  /// The check that refuses a removal that the user didn't queue when its stop would begin. The user's own removal
+  /// gives nil, because it stops a turn that runs.
+  private func stopRefusal(for removal: Removal) -> ((Entry) -> NotIdleError?)? {
+    if let prompts = removal.prompts {
+      return { e in
+        self.selfRemovalMayStop(e, prompts: prompts)
+          ? nil : NotIdleError(description: "\(e.session.name) isn't idle")
+      }
+    }
+    return removal.auto ? notIdle : nil
   }
 
   /// Records the removal as failed, and pastes the messages that waited

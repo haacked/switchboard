@@ -246,7 +246,9 @@ extension Service {
     guard scope.admits(summary(id)) else {
       let reason =
         switch scope {
-        case .done: "\(s.name) is no longer in Done"
+        case .done:
+          s.isPausedNotDone
+            ? "\(s.name) is paused. Resume it or mark it done first" : "\(s.name) is no longer in Done"
         case .work:
           s.kind.label.map { "\(s.name) is \($0)" }
             ?? (s.waitsToStart ? "\(s.name) is a follow-up that hasn't started" : "\(s.name) isn't a work session")

@@ -18,7 +18,7 @@ public enum InboxAudit {
     case sendWhileBusy = "send-while-busy"
     /// The session has an item outside an Inbox state, or an Inbox state without an item.
     case itemState = "item-state"
-    /// A paused session's Board column comes from its PR.
+    /// A paused session's Board column comes from its PR, and the session hasn't woken.
     case pausedColumn = "paused-column"
     /// The item's writer saw another PR line than the PR's line now, and the item doesn't say that the PR changed.
     case prChanged = "pr-changed"
@@ -41,7 +41,7 @@ public enum InboxAudit {
 
   public static func check(_ s: SessionSummary) -> [Finding] {
     let setAside =
-      s.acknowledged == true || s.requested == true || s.snoozedUntil != nil || s.pause != nil || s.queued == true
+      s.acknowledged == true || s.requested == true || s.pause != nil || s.queued == true
     return questionFindings(s, setAside: setAside) + itemFindings(s) + boardFindings(s, setAside: setAside)
       + prFindings(s)
   }
@@ -125,7 +125,7 @@ public enum InboxAudit {
     {
       out.append(Finding(.boardLine, "the Board says you hold it, and its line is \"\(line)\" (\(s.reason))"))
     }
-    if s.pause != nil, board.column != .waiting, board.column != .done {
+    if s.pause != nil, s.pauseWake == nil, board.column != .waiting, board.column != .done {
       out.append(Finding(.pausedColumn, "is paused and shows in the \(board.column.title) column"))
     }
     return out

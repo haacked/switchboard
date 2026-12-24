@@ -829,9 +829,9 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
-  /// A parent hears its child's reason in its digest.
+  /// The digest leaves out a paused child until it is marked done, so the answer's note reaches no parent.
   @Test(.timeLimit(.minutes(1)), arguments: [("m1", "mini"), ("l1", nil)] as [(String, String?)])
-  func aParentOnTheHostHearsNoJudgeTextInItsDigest(parent: String, host: String?) throws {
+  func aParentHearsNothingOfItsPausedChildsAnswer(parent: String, host: String?) throws {
     try withSessions { service in
       service.queue.sync {
         var child = session("c1", host: host)
@@ -842,10 +842,12 @@ private func ids(_ answer: Response) -> [String] {
       }
       try Self.answer(service, "c1", judged: false)
 
-      let heard = service.queue.sync { service.digest(parent, now: nowMs()) ?? "" }
+      let digest = { service.queue.sync { service.digest(parent, now: nowMs()) } }
 
-      #expect(heard.contains("Ana replied in Slack"), "\(heard)")
-      #expect(!heard.contains(Self.judgeMark.prefix(3)), "\(heard)")
+      #expect(digest() == nil)
+      service.queue.sync { service.entries["c1"]?.session.done = true }
+      let done = try #require(digest())
+      #expect(!done.contains(Self.judgeMark.prefix(3)), "\(done)")
     }
   }
 

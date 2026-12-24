@@ -115,13 +115,6 @@ extension Service {
     Request(op: "ack", args: ["session": "s1", "ref": ref.map(JSON.string) ?? .null])
   }
 
-  fileprivate func snooze() {
-    let until = Double(nowMs() + 3_600_000)
-    queue.sync {
-      entries["s1"]!.facts.apply(Event(session: "s1", t: nowMs(), kind: "snooze", data: ["until": .number(until)]))
-    }
-  }
-
   fileprivate func acks() throws -> Int { try count(of: "ack") }
 }
 
@@ -219,48 +212,6 @@ extension Service {
         #expect(item.source == .summary)
         #expect(item.decisions.map(\.number) == [1, 2])
       }
-    }
-  }
-
-  @Test func aSnoozeDoesNotChangeTheItemThatAnAskSaves() throws {
-    try withService { service, _ in
-      try service.addDecisionsBehind(.merge)
-      try service.send(service.ack)
-      service.snooze()
-
-      let verdict = service.queue.sync { service.verdictAtAsk("s1", now: nowMs()) }
-
-      let facts = try #require(service.queue.sync { service.entries["s1"]?.facts })
-      #expect(Triage.item(facts, verdict, kind: .work)?.decisions.map(\.number) == [1, 2])
-    }
-  }
-
-  /// A snoozed session shows no item, so an `ack` could only cover an item that the user hasn't seen, such as a
-  /// card that the session wrote during the snooze.
-  @Test(arguments: DismissedRule.allCases, [true, false])
-  func sbdRefusesToAcknowledgeASnoozedSession(_ rule: DismissedRule, _ dismissal: Bool) throws {
-    try withService { service, _ in
-      try service.addDecisionsBehind(rule)
-      service.snooze()
-
-      let response = service.handleOnLargeStack(dismissal ? rule.dismissal : service.ack)
-
-      #expect(response.error?.contains("while it is snoozed") == true, "\(response.error ?? "no error")")
-      #expect(try service.acks() == 0)
-    }
-  }
-
-  /// An `ack` from before the snooze stands, so a second one changes nothing.
-  @Test func anAckOfAnAcknowledgedSnoozedSessionRecordsNothing() throws {
-    try withService { service, _ in
-      try service.addDecisionsBehind(.merge)
-      try service.send(service.ack)
-      try service.send(service.ack)
-      service.snooze()
-
-      try service.send(service.ack)
-
-      #expect(try service.acks() == 2)
     }
   }
 
@@ -371,10 +322,9 @@ extension Service {
     }
   }
 
-  private func expectARefusalBehindAQueuedMessage(_ rule: DismissedRule, snoozed: Bool, dismissal: Bool) throws {
+  private func expectARefusalBehindAQueuedMessage(_ rule: DismissedRule, dismissal: Bool) throws {
     try withService { service, _ in
       try service.addRule(rule, decisions: false)
-      if snoozed { service.snooze() }
       service.queueMessage()
       try #require(service.queue.sync { service.summary("s1") }.state == .waiting)
 
@@ -385,15 +335,15 @@ extension Service {
     }
   }
 
-  /// A queued message is about to start a turn, so the session shows no item, with or without a snooze.
-  @Test(arguments: DismissedRule.allCases, [true, false])
-  func sbdRefusesToAcknowledgeBehindAQueuedMessage(_ rule: DismissedRule, _ snoozed: Bool) throws {
-    try expectARefusalBehindAQueuedMessage(rule, snoozed: snoozed, dismissal: false)
+  /// A queued message is about to start a turn, so the session shows no item.
+  @Test(arguments: DismissedRule.allCases)
+  func sbdRefusesToAcknowledgeBehindAQueuedMessage(_ rule: DismissedRule) throws {
+    try expectARefusalBehindAQueuedMessage(rule, dismissal: false)
   }
 
-  @Test(arguments: DismissedRule.allCases, [true, false])
-  func sbdRefusesADismissalBehindAQueuedMessage(_ rule: DismissedRule, _ snoozed: Bool) throws {
-    try expectARefusalBehindAQueuedMessage(rule, snoozed: snoozed, dismissal: true)
+  @Test(arguments: DismissedRule.allCases)
+  func sbdRefusesADismissalBehindAQueuedMessage(_ rule: DismissedRule) throws {
+    try expectARefusalBehindAQueuedMessage(rule, dismissal: true)
   }
 
   /// The times of a transcript's last line, against the last activity besides the `ack` that follows both.
