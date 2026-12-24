@@ -302,7 +302,7 @@ extension Service {
         trash = try releaseThroughTrash(check, checked, removal, inTrash: inTrash)
         if trash == nil, let repo = checked.repo {
           try releaseWorktree(
-            check.session, repo: repo, branchName: checked.branchName, remoteBranch: check.remoteTarget,
+            check.session, repo: repo, branchName: checked.branchName, tracked: check.tracked,
             folderGone: check.folderGone, at: site)
         }
         return releaseBranches(

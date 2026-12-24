@@ -256,11 +256,11 @@ public struct PullRequest: Codable, Equatable, Sendable {
     self.closesIssues = closesIssues
   }
 
-  /// Whether `branch` is the branch that the PR merged into or the repo's default branch. nil when the poll read no
-  /// base branch or no default branch, so the answer is unknown.
+  /// Whether `branch` is the branch that the PR merged into or the repo's default branch. nil when it is neither of
+  /// those that the poll read, and the poll did not read both.
   public func isBase(_ branch: String) -> Bool? {
-    guard let defaultBranch, !defaultBranch.isEmpty, !base.isEmpty else { return nil }
-    return branch == base || branch == defaultBranch
+    if !branch.isEmpty, branch == base || branch == defaultBranch { return true }
+    return base.isEmpty || defaultBranch?.isEmpty != false ? nil : false
   }
 
   /// The PR's `git pr` words. The review decision picks them, or the

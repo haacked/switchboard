@@ -108,14 +108,21 @@ extension Service {
     return try isInMain(session.cwd, branch.tip, at: site) ? branch : nil
   }
 
-  /// Whether `branch` is main, a base branch of `pr`, or the repo's default branch, or sbd can't tell which branch is
-  /// the default. Without a PR that says, git's `origin/HEAD` names the default branch.
+  /// `mayBeBase(_:pr:originHead:)` with the ref that git's `origin/HEAD` names in `dir`.
   private func mayBeBase(_ branch: String, pr: PullRequest?, in dir: String, at site: any SessionSite) throws -> Bool {
-    if branch == "main" { return true }
-    if let isBase = pr?.isBase(branch) { return isBase }
     let head = try runGit(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], at: site)
-    let name = head.stdout.trimmingCharacters(in: .newlines)
-    return head.status != 0 || name == "refs/remotes/origin/\(branch)"
+    return Self.mayBeBase(
+      branch, pr: pr, originHead: head.status == 0 ? head.stdout.trimmingCharacters(in: .newlines) : nil)
+  }
+
+  /// Whether `branch` is main, a base branch of `pr`, or the repo's default branch, or sbd can't tell which branch is
+  /// the default. `originHead` is the ref that `origin/HEAD` names, or nil when git has none. It names the default
+  /// branch. `pr` can be a PR of another repo that the transcript linked, so it never shows that `branch` is no base
+  /// branch.
+  static func mayBeBase(_ branch: String, pr: PullRequest?, originHead: String?) -> Bool {
+    if branch == "main" || pr?.isBase(branch) == true { return true }
+    guard let originHead else { return true }
+    return originHead == "refs/remotes/origin/\(branch)"
   }
 
   /// Deletes the branch that `supacodeBranch` returned, after the worktree is

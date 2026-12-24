@@ -2599,7 +2599,8 @@ public final class Service {
       ) { check, stopped, site in
         try releaseFiles(
           check.session, repo: stopped.repo, branch: stopped.branch, supacode: stopped.supacode, pr: stopped.pr,
-          branchName: stopped.branchName, folderGone: check.folderGone, remoteBranch: check.remoteTarget, at: site)
+          branchName: stopped.branchName, tracked: check.tracked, folderGone: check.folderGone,
+          remoteBranch: check.remoteTarget, at: site)
       }
       if let kept = released.keptMessage(queue.sync { mention(id) }, remoteBranch: removesRemoteBranch) {
         throw APIError(kept)
@@ -2703,6 +2704,9 @@ public final class Service {
     var folderGone = false
     /// The remote branch that `releaseFiles` deletes, or nil when it stays.
     var remoteTarget: RemoteTarget?
+    /// The branch that the worktree has checked out and the remote that it tracks, which `releaseWorktree` records.
+    /// It is nil when sbd couldn't read them.
+    var tracked: RemoteTarget?
   }
 
   /// A branch whose remote branch `rm` deletes, the checkout that git runs in, and the remote that the branch tracks.
@@ -2728,9 +2732,10 @@ public final class Service {
   }
 
   /// `rm`'s checks at the session's site: it runs `checkRemoval`. It reads the
-  /// remote of the branch that `remoteBranch` deletes before anything stops,
+  /// remote that the worktree's branch tracks before anything stops,
   /// because the branch's git config goes with the branch, and the worktree's
-  /// own config goes with the worktree. Only a removal of
+  /// own config goes with the worktree. A removal that keeps the remote branch
+  /// goes on without `tracked` when that read fails. Only a removal of
   /// the worktree reads whether the folder is gone, so a plain rm asks a host
   /// nothing about the folder. It runs off the state queue.
   func checkBeforeRemoval(
@@ -2742,24 +2747,30 @@ public final class Service {
     let checked = try checkRemoval(
       session, pr: entry.pr, sharedWith: entry.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: site)
+    guard worktree else { return check }
     if remoteBranch {
       check.remoteTarget = try remoteTarget(checked, of: session, folderGone: check.folderGone, at: site)
+      check.tracked = check.remoteTarget
+    } else {
+      check.tracked = try? remoteTarget(checked, of: session, folderGone: check.folderGone, at: site)
     }
     return check
   }
 
   /// The remote branch that goes with the checked removal. A local branch that is already gone still has one. git in
   /// the session's folder names the remote that the branch tracks, because a worktree can have its own git config.
-  /// With the folder gone, the remote is the one that sbd recorded as it removed the worktree, else the one that the
-  /// repo's config names. That config can't show what the worktree's own config held, so the remote is then nil when
-  /// the repo keeps config per worktree.
+  /// With the folder gone, the remote is the one that sbd recorded for the branch as it removed the worktree. It is
+  /// nil when that record holds another branch or no remote that sbd could read. Only without a record, or with a
+  /// record that has no `remote` key, the repo's config names the remote. That config can't show what the worktree's
+  /// own config held, so the remote is then nil when the repo keeps config per worktree.
   func remoteTarget(
     _ checked: ReleaseTargets, of session: Session, folderGone: Bool, at site: any SessionSite
   ) throws -> RemoteTarget? {
     guard let repo = checked.repo, let name = checked.branchName else { return nil }
     guard folderGone else { return (repo, try trackedRemote(session.cwd, name, at: site), name) }
-    if let removed = removedBranch(session), removed.name == name, let remote = removed.remote {
-      return (repo, remote.string, name)
+    if let removed = removedBranch(session) {
+      guard removed.name == name else { return (repo, nil, name) }
+      if let remote = removed.remote { return (repo, remote.string, name) }
     }
     let perWorktree = try runGit(repo, ["config", "--type=bool", "extensions.worktreeConfig"], at: site)
     guard perWorktree.stdout.trimmingCharacters(in: .whitespacesAndNewlines) != "true" else { return (repo, nil, name) }
@@ -2767,24 +2778,33 @@ public final class Service {
   }
 
   /// The branch that the session's worktree had checked out when sbd removed the worktree, and what sbd recorded of
-  /// the remote that the branch tracked. `remote` is nil when sbd didn't read it, and `.null` when `remoteRecord`
-  /// refused to store it. It returns nil when the event log holds no removal of the session's folder, or when the
-  /// poller read another branch from the folder after it. It runs off the state queue.
-  private func removedBranch(_ session: Session) -> (name: String, remote: JSON?)? {
+  /// the remote that the branch tracked. `name` is nil when sbd couldn't read the branch. `remote` is nil when the
+  /// event has no `remote` key, and `.null` when sbd couldn't read the remote or `remoteRecord` refused to store it.
+  /// It returns nil when the event log holds no removal of the session's folder, or when the poller read another
+  /// branch from the folder after it. It runs off the state queue.
+  private func removedBranch(_ session: Session) -> (name: String?, remote: JSON?)? {
     queue.sync {
       guard
         let last = try? store.events(
           session: session.id, kinds: ["cleanup", Self.worktreeRemovedEvent, "branch"], limit: 1, newest: true
         ).last,
-        last.kind != "branch", last.data["worktree"]?.string == session.cwd, let name = last.data["branch"]?.string,
-        !name.isEmpty
+        last.kind != "branch", last.data["worktree"]?.string == session.cwd
       else { return nil }
-      return (name, last.data["remote"])
+      return (last.data["branch"]?.string.flatMap { $0.isEmpty ? nil : $0 }, last.data["remote"])
     }
   }
 
   /// The event that records the branch of a worktree that sbd removed, so a removal that stopped after it can finish.
   private static let worktreeRemovedEvent = "worktree-removed"
+
+  /// The data of a `worktree-removed` event. `branch` is null when sbd couldn't read the branch. `remote` is null
+  /// unless `tracked` holds a remote for that branch that `remoteRecord` stores.
+  static func removalRecord(worktree: String, branch: String?, tracked: RemoteTarget?) -> JSON {
+    let remote = tracked.flatMap { $0.branch == branch ? $0.remote : nil }
+    return [
+      "worktree": .string(worktree), "branch": branch.map(JSON.string) ?? .null, "remote": remoteRecord(remote),
+    ]
+  }
 
   /// The `remote` of an event. A remote that is a URL can hold a token, so the event stores null for it. git allows
   /// no colon in a remote's name.
@@ -2865,12 +2885,12 @@ public final class Service {
   /// a merged PR for it. git runs at `site`. It runs off the state queue.
   func releaseFiles(
     _ session: Session, repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?,
-    branchName: String?, folderGone: Bool, remoteBranch remoteTarget: RemoteTarget?,
+    branchName: String?, tracked: RemoteTarget?, folderGone: Bool, remoteBranch remoteTarget: RemoteTarget?,
     at site: any SessionSite
   ) throws -> ReleasedFiles {
     if let repo {
       try releaseWorktree(
-        session, repo: repo, branchName: branchName, remoteBranch: remoteTarget, folderGone: folderGone, at: site)
+        session, repo: repo, branchName: branchName, tracked: tracked, folderGone: folderGone, at: site)
     }
     return releaseBranches(
       session, repo: repo, branch: branch, supacode: supacode, pr: pr, remoteBranch: remoteTarget, at: site)
@@ -2878,20 +2898,19 @@ public final class Service {
 
   /// Removes the worktree's folder and record. With `folderGone`, it removes
   /// only the record, and nothing when git no longer lists the worktree.
-  /// After it removed the record, it stores `branchName` and the remote of `remoteBranch`, which `removedBranch` reads.
+  /// Then, in every case, it stores the `removalRecord` of `branchName`, the branch that the worktree had
+  /// checked out, and `tracked`. `removedBranch` reads it.
   func releaseWorktree(
-    _ session: Session, repo: String, branchName: String?, remoteBranch: RemoteTarget?, folderGone: Bool,
+    _ session: Session, repo: String, branchName: String?, tracked: RemoteTarget?, folderGone: Bool,
     at site: any SessionSite
   ) throws {
     // Prune would also drop the records of other worktrees whose folders are missing. Git can't resolve a missing
     // folder's path through a symlink, so it gets the path that it lists for the worktree.
     let listed = folderGone ? try worktreeEntry(repo, holding: session.cwd, at: site)?.path : session.cwd
-    guard let listed else { return }
-    try removeWorktree(repo, listed, at: site)
-    guard let branchName else { return }
-    var removed: [String: JSON] = ["worktree": .string(session.cwd), "branch": .string(branchName)]
-    if let remoteBranch { removed["remote"] = Self.remoteRecord(remoteBranch.remote) }
-    queue.sync { _ = record(session.id, Self.worktreeRemovedEvent, .object(removed)) }
+    if let listed { try removeWorktree(repo, listed, at: site) }
+    // The branch's config goes with the branch, so a later delete can read the remote only here.
+    let removed = Self.removalRecord(worktree: session.cwd, branch: branchName, tracked: tracked)
+    queue.sync { _ = record(session.id, Self.worktreeRemovedEvent, removed) }
   }
 
   /// The branch and remote-branch half of `releaseFiles`, after the worktree is gone.
@@ -2993,7 +3012,9 @@ public final class Service {
   /// when `worktree` is set, and with `branch` the branch to delete and its
   /// tip. The branch is nil when the folder and the branch are both gone, and
   /// when Supacode locked the worktree and origin/main doesn't contain the tip.
-  /// `supacode` is true when Supacode locked the worktree. `branchName` names the branch even when it is already gone.
+  /// `supacode` is true when Supacode locked the worktree. `branchName` names the branch that the worktree has checked
+  /// out, even when it is already gone. Without `branch`, it is nil when git can't name that branch, and the checks
+  /// go on.
   /// The checks run git and read the folder at `site`. They count the PR only as
   /// `provenPR` finds it, and return that PR for the steps after them.
   func checkRemoval(
@@ -3011,7 +3032,7 @@ public final class Service {
     }
     let (repo, supacode) = try checkWorktreeIsLossless(
       session, mergedPR: merged, sharedWith: sharedWith, onlyBuildOutputIgnored: false, at: site)
-    guard branch else { return (repo, nil, supacode, pr, session.branch) }
+    guard branch else { return (repo, nil, supacode, pr, (try? currentBranch(session.cwd, at: site))?.name) }
     let checked =
       supacode
       ? try supacodeBranch(session, pr: pr, at: site) : try checkBranchIsMerged(session, pr: pr, at: site)
@@ -3250,7 +3271,7 @@ public final class Service {
   private func requireRemoteIsPRRepo(
     _ repo: String, _ remote: String, pr: PullRequest, at site: any SessionSite
   ) throws {
-    let urls = try configuredURLs(repo, remote, at: site)
+    let urls = try remoteConfig(repo, at: site).urls(of: remote)
     guard !urls.isEmpty else {
       throw APIError("the remote that the branch tracks has no configured URL. Keep the remote branch.")
     }
@@ -3264,26 +3285,30 @@ public final class Service {
     throw APIError("\(remote) is \(named), not \(pr.repo), the repo of #\(pr.number). Keep the remote branch.")
   }
 
-  /// The URLs that the config holds for `remote`, before git rewrites them. It is empty when `remote` is itself a URL
-  /// or a path. The error quotes none of git's output, which can name `remote`.
-  private func configuredURLs(_ repo: String, _ remote: String, at site: any SessionSite) throws -> [String] {
-    try ["url", "pushurl"].flatMap { key in
-      // `config --get-all` exits 1 when the key is unset.
-      let r = try runGit(repo, ["config", "--get-all", "remote.\(remote).\(key)"], at: site)
-      guard r.status == 0 || r.status == 1 else {
-        throw APIError("git can't read the config of the remote that the branch tracks.")
-      }
-      return r.stdout.split(separator: "\n").map(String.init)
+  /// The remotes' URLs and the URL rewrites in the config that git reads in `repo`. The error quotes none of git's
+  /// output.
+  private func remoteConfig(_ repo: String, at site: any SessionSite) throws -> RemoteConfig {
+    // `config --get-regexp` exits 1 when no key matches.
+    let r = try runGit(repo, ["config", "-z", "--get-regexp", RemoteConfig.pattern], at: site)
+    guard r.status == 0 || r.status == 1 else {
+      throw APIError("git can't read the config of the remote that the branch tracks.")
     }
+    return RemoteConfig(listing: r.stdout)
   }
 
   /// The URLs that git contacts for `remote`, after `insteadOf` and `pushInsteadOf` rewrite the configured ones: the
-  /// URLs that it pushes to, or the URLs that it fetches from, of which `ls-remote` reads the first.
+  /// URLs that it pushes to, or the URLs that it fetches from, of which `ls-remote` reads the first. A branch can
+  /// track a URL or `.` in place of a remote that the config names, and git rewrites that value the same way.
   private func contactedURLs(
     _ repo: String, _ remote: String, push: Bool, at site: any SessionSite
   ) throws -> [String] {
-    // `remote get-url` takes only a configured remote's name. A branch can track a URL or `.` instead.
-    guard try !configuredURLs(repo, remote, at: site).isEmpty else { return [remote] }
+    let config = try remoteConfig(repo, at: site)
+    guard !config.urls(of: remote).isEmpty else { return [config.contacted(remote, push: push)] }
+    // The config can name a remote with a colon, which `git remote add` refuses. Such a name can be a URL that holds
+    // a token, and `runGit` quotes its arguments when git doesn't answer.
+    guard !remote.contains(":") else {
+      throw APIError("git can't read the URL of the remote that the branch tracks.")
+    }
     let r = try runGit(repo, ["remote", "get-url", "--all"] + (push ? ["--push"] : []) + [remote], at: site)
     guard r.status == 0 else { throw APIError("git can't read the URL of the remote that the branch tracks.") }
     return r.stdout.split(separator: "\n").map(String.init)

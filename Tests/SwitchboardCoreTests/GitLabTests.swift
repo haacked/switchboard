@@ -452,6 +452,79 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
     #expect(ForgeRepo.pushedElsewhere(pushed, read: read, gitlabHosts: []) == elsewhere)
   }
 
+  /// What `git config -z --get-regexp` prints for the entries, in order.
+  private static func listing(_ entries: [(String, String)]) -> String {
+    entries.map { "\($0.0)\n\($0.1)\0" }.joined()
+  }
+
+  /// The config names a remote by the text between `remote.` and the last dot of the key. A branch can track a value
+  /// that the config doesn't name.
+  @Test(
+    arguments: [
+      ("origin", [prHTTPS, forkHTTPS]),
+      ("upstream", [prSSH]),
+      ("origin2", [forkOnDisk]),
+      ("team.mirror", [prOnDisk]),
+      ("emptyPush", [prHTTPS]),
+      ("empty", []),
+      (tokenURL, [prHTTPS]),
+      ("Origin", []),
+      ("orig", []),
+      (prHTTPS, []),
+      (".", []),
+      ("../widgets", []),
+    ] as [(String, [String])])
+  func readsTheURLsOfARemoteThatTheConfigNames(name: String, urls: [String]) {
+    let config = RemoteConfig(
+      listing: Self.listing([
+        ("remote.origin.pushurl", forkHTTPS), ("remote.origin.url", prHTTPS), ("remote.upstream.url", prSSH),
+        ("remote.origin2.url", forkOnDisk), ("remote.team.mirror.url", prOnDisk), ("remote.\(tokenURL).url", prHTTPS),
+        ("remote.emptyPush.url", prHTTPS), ("remote.emptyPush.pushurl", ""), ("remote.empty.url", ""),
+        ("url.\(forkOnDisk).insteadof", "origin"), ("remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*"),
+      ]))
+    #expect(config.urls(of: name) == urls)
+  }
+
+  /// git rewrites a tracked value that the config doesn't name as it rewrites a remote's URL: the longest `insteadOf`
+  /// that starts it for a read, and the longest `pushInsteadOf` for a push, else the read's URL.
+  @Test(
+    arguments: [
+      ([], prHTTPS, prHTTPS, prHTTPS),
+      ([("url.\(prOnDisk).insteadof", prHTTPS)], prHTTPS, prOnDisk, prOnDisk),
+      ([("url.\(forkOnDisk).pushinsteadof", prHTTPS)], prHTTPS, prHTTPS, forkOnDisk),
+      (
+        [("url.\(prOnDisk).insteadof", prHTTPS), ("url.\(forkOnDisk).pushinsteadof", prHTTPS)], prHTTPS, prOnDisk,
+        forkOnDisk
+      ),
+      (
+        [("url.git@github.com:.pushinsteadof", "https://github.com/")], prHTTPS, prHTTPS,
+        "git@github.com:acme/widgets.git"
+      ),
+      (
+        [
+          ("url.git@github.com:.pushinsteadof", "https://github.com/"),
+          ("url.\(forkOnDisk).pushinsteadof", "https://github.com/acme/"),
+        ], prHTTPS, prHTTPS, "\(forkOnDisk)widgets.git"
+      ),
+      (
+        [("url./first/.insteadof", "https://github.com/"), ("url./second/.insteadof", "https://github.com/")],
+        prHTTPS, "/first/acme/widgets.git", "/first/acme/widgets.git"
+      ),
+      ([("url.\(forkOnDisk).pushinsteadof", forkHTTPS)], prHTTPS, prHTTPS, prHTTPS),
+      ([("url.\(forkOnDisk).pushinsteadof", "HTTPS://github.com/")], prHTTPS, prHTTPS, prHTTPS),
+      ([("url.\(forkOnDisk).pushinsteadof", prSSH)], prSSH, prSSH, forkOnDisk),
+      ([("url.\(forkOnDisk)/.pushinsteadof", "../")], "../widgets", "../widgets", "\(forkOnDisk)/widgets"),
+      ([("url.a.insteadof.pushinsteadof", prHTTPS)], prHTTPS, prHTTPS, "a.insteadof"),
+      ([("remote.\(prHTTPS).pushinsteadof", prHTTPS), ("url.x.insteadof", "")], prHTTPS, "x\(prHTTPS)", "x\(prHTTPS)"),
+    ] as [([(String, String)], String, String, String)])
+  func rewritesATrackedValueThatTheConfigDoesNotName(
+    rules: [(String, String)], tracked: String, read: String, pushed: String
+  ) {
+    let config = RemoteConfig(listing: Self.listing(rules))
+    #expect(config.contacted(tracked, push: false) == read)
+    #expect(config.contacted(tracked, push: true) == pushed)
+  }
+
   /// A self-hosted GitLab on another port is another instance than the one on the same hostname.
   @Test(arguments: [
     ("https://gitlab.example.com/acme/widgets.git", "gitlab.example.com", true),
@@ -790,3 +863,4 @@ private let prSSH = "git@github.com:acme/widgets.git"
 private let forkHTTPS = "https://github.com/contributor/widgets.git"
 private let prOnDisk = "/srv/git/widgets.git"
 private let forkOnDisk = "/srv/git/fork.git"
+private let tokenURL = "https://oauth2:s3cr3t@github.com/acme/widgets.git"

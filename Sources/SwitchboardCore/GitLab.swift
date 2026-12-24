@@ -91,6 +91,60 @@ public struct ForgeRepo: Equatable, Sendable, CustomStringConvertible {
   }
 }
 
+/// The remotes' URLs and the URL rewrites in git's config, as `git config -z --get-regexp` lists them with `pattern`.
+public struct RemoteConfig: Equatable, Sendable {
+  /// It names no remote, because a branch can track a URL that holds a token in place of a remote's name.
+  public static let pattern = #"^(remote\..*\.(url|pushurl)|url\..*\.(insteadof|pushinsteadof))$"#
+
+  private var entries: [Entry] = []
+
+  private struct Entry: Equatable, Sendable {
+    var key: String
+    var value: String
+  }
+
+  /// git ends each entry with a NUL and puts a newline between the key and the value.
+  public init(listing: String) {
+    for entry in listing.split(separator: "\0") {
+      let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+      if parts.count == 2 { entries.append(Entry(key: String(parts[0]), value: String(parts[1]))) }
+    }
+  }
+
+  /// The `url` values and then the `pushurl` values of the remote `name`, before git rewrites them. It is empty when
+  /// the config holds no remote of that name, as when `name` is a URL or a path. It leaves out empty values, which
+  /// git contacts nothing for.
+  public func urls(of name: String) -> [String] {
+    ["url", "pushurl"].flatMap { key in
+      entries.filter { $0.key.utf8.elementsEqual("remote.\(name).\(key)".utf8) && !$0.value.isEmpty }
+        .map(\.value)
+    }
+  }
+
+  /// The URL that git contacts for `remote`, which the config doesn't name. git reads from `remote` after the longest
+  /// `insteadOf` that starts it replaced that start. It pushes to `remote` after the longest `pushInsteadOf` did, and
+  /// to the URL that it reads when no `pushInsteadOf` starts `remote`.
+  public func contacted(_ remote: String, push: Bool) -> String {
+    let read = rewritten(remote, by: "insteadof") ?? remote
+    return push ? rewritten(remote, by: "pushinsteadof") ?? read : read
+  }
+
+  /// git takes the first of two rules of the same length.
+  private func rewritten(_ url: String, by variable: String) -> String? {
+    let suffix = ".\(variable)".utf8
+    var longest: (base: Substring.UTF8View, length: Int)?
+    for entry in entries {
+      let key = entry.key.utf8
+      let length = entry.value.utf8.count
+      guard key.starts(with: "url.".utf8), key.suffix(suffix.count).elementsEqual(suffix),
+        url.utf8.starts(with: entry.value.utf8), longest.map({ $0.length < length }) ?? true
+      else { continue }
+      longest = (key.dropFirst(4).dropLast(suffix.count), length)
+    }
+    return longest.map { String(decoding: Array($0.base) + url.utf8.dropFirst($0.length), as: UTF8.self) }
+  }
+}
+
 /// A GitLab merge request, named by its page URL.
 public enum GitLab {
   public struct Ref: Equatable, Sendable {

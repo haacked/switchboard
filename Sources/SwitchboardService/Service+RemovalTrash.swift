@@ -174,7 +174,7 @@ extension Service {
       )
     }
     try releaseWorktree(
-      session, repo: repo, branchName: checked.branchName, remoteBranch: check.remoteTarget, folderGone: true, at: mac)
+      session, repo: repo, branchName: checked.branchName, tracked: check.tracked, folderGone: true, at: mac)
     try queue.sync { try update(session.id) { $0.removal?.released = true } }
     waitAtGate("hold-removal-released")
   }

@@ -41,8 +41,10 @@ func sampleVerdict(_ author: String, _ state: String, on commit: String? = nil, 
       ("main", "release", "main", true),
       ("feature", "main", nil, nil),
       ("main", "release", nil, nil),
-      ("release", "release", nil, nil),
+      ("release", "release", nil, true),
       ("feature", "", "main", nil),
+      ("main", "", "main", true),
+      ("", "", "", nil),
       ("feature", "main", "", nil),
     ] as [(String, String, String?, Bool?)])
   func tellsWhetherABranchIsABaseBranch(_ branch: String, base: String, defaultBranch: String?, isBase: Bool?) {
