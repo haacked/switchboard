@@ -92,4 +92,180 @@ import Testing
   @Test func aSectionWithoutInstalledExtensionsHasNone() throws {
     #expect(try config("{}").extensions.installed.isEmpty)
   }
+
+  // MARK: Marketplaces
+
+  private static let acme = "acme/switchboard-extensions:marketplace.json"
+
+  private func marketplaces(_ list: String) throws -> [String] {
+    try config(#"{"marketplaces": \#(list)}"#).extensions.marketplaces.map(\.text)
+  }
+
+  private static let builtIn = MarketplaceRef.builtIn.text
+
+  @Test(arguments: ["{}", #"{"marketplaces": []}"#])
+  func aSectionWithoutMarketplacesHasTheBuiltInOne(_ section: String) throws {
+    #expect(try config(section).extensions.marketplaces == [.builtIn])
+  }
+
+  @Test(arguments: [#"{"liveCap": 7}"#, #"{"extensions": 7}"#])
+  func aConfigWithoutAGoodSectionHasTheBuiltInMarketplace(_ text: String) throws {
+    #expect(try JSONCoding.decode(Config.self, from: text).extensions.marketplaces == [.builtIn])
+  }
+
+  @Test func theBuiltInMarketplaceComesFirst() throws {
+    #expect(
+      try marketplaces(#"["\#(Self.acme)", "example/lists:a.json"]"#)
+        == [Self.builtIn, Self.acme, "example/lists:a.json"])
+  }
+
+  @Test func theBuiltInMarketplaceStaysFirstWhenTheListNamesItToo() throws {
+    #expect(
+      try marketplaces(#"["\#(Self.acme)", "Haacked/Switchboard:extensions/marketplace.json"]"#)
+        == [Self.builtIn, Self.acme])
+  }
+
+  @Test func aMarketplaceThatTheListNamesTwiceIsReadOnce() throws {
+    let list = #"["\#(Self.acme)", "\#(Self.acme)", "ACME/switchboard-extensions:marketplace.json"]"#
+
+    #expect(try marketplaces(list) == [Self.builtIn, Self.acme])
+  }
+
+  @Test(arguments: [
+    "7", "null", "{}", #""acme""#, #""acme/lists""#, #""../lists:a.json""#, #""acme/lists:../a.json""#,
+    #""acme/lists:a.json?ref=main""#, #""acme/lists:a:b.json""#,
+  ])
+  func aBadMarketplaceIsSkippedAndTheOthersStay(_ entry: String) throws {
+    #expect(try marketplaces(#"[\#(entry), "\#(Self.acme)"]"#) == [Self.builtIn, Self.acme])
+  }
+
+  @Test func aLongListOfMarketplacesIsCutAt20() throws {
+    let refs = (0..<30).map { "acme/lists:\($0).json" }
+
+    let read = try marketplaces(JSON.array(refs.map(JSON.string)).text)
+
+    #expect(read.count == 20)
+    #expect(read == Array(([Self.builtIn] + refs).prefix(read.count)))
+  }
+
+  // MARK: Order
+
+  /// `issues` is no extension, and a later version can use it.
+  @Test func theOrderKeepsEachIdAlsoOneThatSbdDoesNotKnow() throws {
+    let order = try config(#"{"order": ["issues", "acme.tickets", "acme.gone"]}"#).extensions.order
+
+    #expect(order == ["issues", "acme.tickets", "acme.gone"])
+  }
+
+  @Test func anIdThatTheOrderHoldsTwiceKeepsItsFirstPlace() throws {
+    let order = try config(#"{"order": ["acme.tickets", "acme.bugs", "acme.tickets"]}"#).extensions.order
+
+    #expect(order == ["acme.tickets", "acme.bugs"])
+  }
+
+  @Test func aSectionWithoutAnOrderHasNone() throws {
+    #expect(try config("{}").extensions.order.isEmpty)
+  }
+
+  @Test func anEntryOfTheOrderThatIsNotTextIsSkipped() throws {
+    #expect(try config(#"{"order": [7, "acme.tickets", null, {}]}"#).extensions.order == ["acme.tickets"])
+  }
+
+  // MARK: A bad list
+
+  @Test(
+    arguments: ["marketplaces", "order"], ["7", "true", #""acme.tickets""#, #"{"acme.tickets": 1}"#, "null", "[1e999]"])
+  func aBadListIsSkippedAndTheOtherKeysStay(_ key: String, _ value: String) throws {
+    let config = try config(
+      #"{"\#(key)": \#(value), "installed": {"acme.tickets": \#(Self.good)}, "allowLoopback": true}"#)
+
+    #expect(config.extensions.marketplaces == [.builtIn])
+    #expect(config.extensions.order.isEmpty)
+    #expect(config.extensions.installed["acme.tickets"]?.approved == "abc123")
+    #expect(config.extensions.allowLoopback)
+    #expect(config.liveCap == 7)
+  }
+
+  // MARK: Where an extension came from
+
+  private static let source: [String: JSON] = [
+    "marketplace": .string(acme), "publisher": "Acme", "repo": "acme/switchboard-extensions",
+    "path": "tickets/switchboard-extension.json", "commit": .string(String(repeating: "a1", count: 20)),
+    "sha256": .string(String(repeating: "b2", count: 32)),
+  ]
+
+  /// The config of one extension from `source` beside one from a local file.
+  private func config(source: JSON) throws -> Config {
+    let bugs: JSON = ["approved": "abc123", "enabled": true, "settings": [:], "source": source]
+    return try config(#"{"installed": {"acme.bugs": \#(bugs.text), "acme.tickets": \#(Self.good)}}"#)
+  }
+
+  @Test func anInstalledExtensionNamesItsSource() throws {
+    let source = try #require(try config(source: .object(Self.source)).extensions.installed["acme.bugs"]?.source)
+
+    #expect(source.marketplace.text == Self.acme)
+    #expect(source.publisher == "Acme")
+    #expect(try JSONCoding.convert(source, to: JSON.self) == .object(Self.source))
+  }
+
+  @Test func anExtensionFromALocalFileHasNoSource() throws {
+    let tickets = try #require(try config(source: .object(Self.source)).extensions.installed["acme.tickets"])
+
+    #expect(tickets.source == nil)
+    #expect(try JSONCoding.convert(tickets, to: JSON.self)["source"] == nil)
+  }
+
+  static let badSources: [Named<JSON>] =
+    [
+      Named("null", .null), Named("text", .string(acme)), Named("empty", [:]),
+      Named("a bad marketplace", .object(source.merging(["marketplace": "acme"]) { $1 })),
+      Named("a bad repo", .object(source.merging(["repo": "acme"]) { $1 })),
+      Named("a bad path", .object(source.merging(["path": "../manifest.json"]) { $1 })),
+      Named("a branch as the commit", .object(source.merging(["commit": "main"]) { $1 })),
+      Named(
+        "an uppercase hash", .object(source.merging(["sha256": .string(String(repeating: "B2", count: 32))]) { $1 })),
+      Named("a publisher that isn't text", .object(source.merging(["publisher": 7]) { $1 })),
+    ] + source.keys.sorted().map { key in Named("no \(key)", .object(source.filter { $0.key != key })) }
+
+  /// Read as a local file, such an entry would run without the check of its hash.
+  @Test(arguments: badSources)
+  func anInstalledEntryWithABadSourceIsSkippedAndTheRestStays(_ source: Named<JSON>) throws {
+    let config = try config(source: source.value)
+
+    #expect(config.extensions.installed["acme.bugs"] == nil)
+    #expect(config.extensions.installed["acme.tickets"]?.approved == "abc123")
+    #expect(config.liveCap == 7)
+  }
+
+  @Test func theMarketplaceKeysRoundTrip() throws {
+    let installed = JSON.object(["acme.bugs": ["enabled": true, "source": .object(Self.source)]])
+    let extensions = try config(
+      #"{"marketplaces": ["\#(Self.acme)"], "order": ["acme.bugs"], "installed": \#(installed.text)}"#
+    ).extensions
+    try #require(extensions.installed["acme.bugs"]?.source != nil)
+
+    #expect(try JSONCoding.convert(extensions, to: ExtensionSettings.self) == extensions)
+  }
+
+  // MARK: The list of extensions
+
+  @Test func anExtensionInfoWithoutASourceDecodesFromAnAnswerThatLacksTheKeys() throws {
+    let info = ExtensionInfo(id: "acme.tickets", name: "Tickets", enabled: true, state: .ready)
+    var answer = try #require(try JSONCoding.convert(info, to: JSON.self).object)
+    answer["source"] = nil
+    answer["updateAvailable"] = nil
+
+    let decoded = try JSONCoding.convert(JSON.object(answer), to: ExtensionInfo.self)
+
+    #expect(decoded.source == nil)
+    #expect(decoded.updateAvailable != true)
+  }
+
+  @Test func anExtensionInfoKeepsItsSourceAndItsUpdateThroughJSON() throws {
+    var info = ExtensionInfo(id: "acme.tickets", name: "Tickets", enabled: true, state: .ready)
+    info.source = try JSONCoding.convert(JSON.object(Self.source), to: ExtensionOrigin.self)
+    info.updateAvailable = true
+
+    #expect(try JSONCoding.convert(info, to: ExtensionInfo.self) == info)
+  }
 }

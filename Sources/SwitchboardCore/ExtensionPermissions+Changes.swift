@@ -2,7 +2,7 @@
 extension ExtensionPermissions {
   /// One value of the set. Two rows are equal when their values are, although the text can leave a difference out, such
   /// as a blank line in the prompt.
-  enum Row: Equatable, Sendable {
+  enum Row: Encodable, Equatable, Sendable {
     case server(String)
     case signIn(keyHeader: String?, browser: ExtensionManifest.Server.SignIn?)
     /// `takesOver` is true for a call that sbd also makes when the user takes an item over from its holder.
@@ -12,6 +12,13 @@ extension ExtensionPermissions {
     /// An entry of `LinkSources`.
     case source(place: String, value: String)
     case prompt(String)
+
+    /// Compares what `hash` covers. The `==` of the values calls -0 and 0 equal, and two encodings of one letter with
+    /// an accent, although the hash tells them apart.
+    static func == (a: Self, b: Self) -> Bool {
+      guard let a = try? JSONCoding.encoder.encode(a), let b = try? JSONCoding.encoder.encode(b) else { return false }
+      return a == b
+    }
 
     var text: String {
       switch self {
@@ -85,4 +92,65 @@ extension ExtensionPermissions {
 
   /// The set as lines of text for a person.
   public var lines: [String] { sections.flatMap(\.lines) }
+
+  // MARK: Changes
+
+  /// One row of the set or of the one that it replaces.
+  public struct Change: Equatable, Sendable {
+    public enum Mark: Equatable, Sendable { case same, added, removed }
+
+    /// The title of the row's section.
+    public var section: String
+    public var text: String
+    public var mark: Mark
+  }
+
+  /// The rows of both sets, section by section and in the order of their calls. The rows that aren't `removed` are the
+  /// whole of this set. Two sets with different hashes always have a row that isn't `same`.
+  public func changes(from old: Self) -> [Change] {
+    let (sections, oldSections) = (sections, old.sections)
+    func rows(_ title: String, in sections: [Section]) -> [Row] { sections.first { $0.title == title }?.rows ?? [] }
+    let titles = Self.marked(sections.map(\.title), from: oldSections.map(\.title)).map(\.value)
+    let changes = titles.flatMap { title in
+      Self.marked(rows(title, in: sections), from: rows(title, in: oldSections)).map {
+        Change(section: title, text: $0.value.text, mark: $0.mark)
+      }
+    }
+    // Every field has a row now. This is for a field that a later change adds to the set and not to `sections`.
+    guard hash != old.hash, changes.allSatisfy({ $0.mark == .same }) else { return changes }
+    return changes + [
+      Change(section: "other", text: "something else changed, which this list doesn't show", mark: .added)
+    ]
+  }
+
+  /// The values of both lists with their marks. Without the removed ones they are `new`, and without the added ones
+  /// they are `old`.
+  private static func marked<Value: Equatable>(
+    _ new: [Value], from old: [Value]
+  ) -> [(value: Value, mark: Change.Mark)] {
+    var removed: Set<Int> = []
+    var added: Set<Int> = []
+    for change in new.difference(from: old) {
+      switch change {
+      case .remove(let offset, _, _): removed.insert(offset)
+      case .insert(let offset, _, _): added.insert(offset)
+      }
+    }
+    var marked: [(value: Value, mark: Change.Mark)] = []
+    var (o, n) = (0, 0)
+    while o < old.count || n < new.count {
+      if removed.contains(o) {
+        marked.append((old[o], .removed))
+        o += 1
+      } else if added.contains(n) {
+        marked.append((new[n], .added))
+        n += 1
+      } else {
+        marked.append((new[n], .same))
+        o += 1
+        n += 1
+      }
+    }
+    return marked
+  }
 }
