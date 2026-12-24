@@ -1,15 +1,25 @@
 import Foundation
 
-/// One object of a manifest, whose keys `finish()` requires to have been read. Every error names the place, such as
-/// `list.views[1].args`.
+/// One object of a manifest or a marketplace, whose keys `finish()` requires to have been read. Every error names the
+/// place, such as `list.views[1].args`.
 struct ManifestReader {
   let place: String
   private var object: [String: JSON]
 
   init(_ json: JSON, at place: String) throws {
-    guard let object = json.object else { throw APIError("\(place.isEmpty ? "the manifest" : place) isn't an object") }
+    guard let object = json.object else { throw APIError("\(place.isEmpty ? "it" : place) isn't an object") }
     self.place = place
     self.object = object
+  }
+
+  /// Reads the whole text of a file of schema 1. `what` names the file in an error.
+  init(file text: String, _ what: String, maxBytes: Int) throws {
+    guard text.utf8.count <= maxBytes else { throw APIError("\(what) is over \(maxBytes / 1024) KB") }
+    guard let json = JSON.parse(text) else { throw APIError("\(what) isn't JSON") }
+    guard json.object != nil else { throw APIError("\(what) isn't an object") }
+    try self.init(json, at: "")
+    // A later schema can have other keys, so this check comes before every other one.
+    guard try require("schema").int == 1 else { throw APIError("schema isn't 1. It needs a newer Switchboard") }
   }
 
   func name(_ key: String) -> String { place.isEmpty ? key : "\(place).\(key)" }
@@ -25,6 +35,12 @@ struct ManifestReader {
   /// Text of 1 to `max` characters, with none that is a control character or invisible.
   mutating func text(_ key: String, max: Int = 200) throws -> String {
     try Self.text(try require(key), at: name(key), max: max)
+  }
+
+  mutating func extensionId() throws -> String {
+    let id = try text("id")
+    if let problem = ExtensionManifest.idProblem(id) { throw APIError("\(name("id")): \(problem)") }
+    return id
   }
 
   mutating func optionalText(_ key: String, max: Int = 200) throws -> String? {

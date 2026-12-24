@@ -151,16 +151,8 @@ public struct ExtensionManifest: Equatable, Sendable {
   /// Reads a manifest of schema 1. Every error names the place in the file. `allowLoopback` is
   /// `extensions.allowLoopback` of config.json.
   public init(text: String, allowLoopback: Bool = false) throws {
-    guard text.utf8.count <= Self.maxBytes else {
-      throw APIError("the manifest is over \(Self.maxBytes / 1024) KB")
-    }
-    guard let json = JSON.parse(text) else { throw APIError("the manifest isn't JSON") }
-    var r = try ManifestReader(json, at: "")
-    // A later schema can have other keys, so this check comes before every other one.
-    guard try r.require("schema").int == 1 else { throw APIError("schema isn't 1. It needs a newer Switchboard") }
-    let id = try r.text("id")
-    if let problem = Self.idProblem(id) { throw APIError("id: \(problem)") }
-    self.id = id
+    var r = try ManifestReader(file: text, "the manifest", maxBytes: Self.maxBytes)
+    id = try r.extensionId()
     name = try r.text("name", max: 60)
     version = try r.text("version", max: 40)
     description = try r.optionalText("description", max: 500) ?? ""
