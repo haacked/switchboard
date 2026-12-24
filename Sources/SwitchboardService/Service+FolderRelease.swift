@@ -44,6 +44,16 @@ struct PaneStop {
   }
 }
 
+/// How a read of the processes in a session's folder sorts one that only its use of the folder ties to the session.
+enum UnrecordedProcesses {
+  /// As `SessionProcesses.classify` does without a rule for orphans.
+  case asClassified
+  /// The trees that `OrphanTrees` finds stoppable count as the session's own while `orphanRule` allows it.
+  case stopOrphans
+  /// A process whose environment the kernel hides is foreign, because nothing shows that the session started it.
+  case foreign
+}
+
 /// Who sent a request.
 public enum Caller: Sendable {
   /// sbd itself, or a test that calls `handle` directly.
@@ -132,7 +142,8 @@ extension Service {
   /// `beginPaneStop` has told a running claude to exit. It runs off the state queue.
   func stopPanes(
     of session: Session, in scope: SiteScope, ancestry: Set<Int>?, queuedBy: Set<Int> = [], command: String,
-    again: String, stoppingOrphans: Bool = true, cancelRunsFirst: Bool, beforeInstall: () throws -> Void,
+    again: String, unrecorded: UnrecordedProcesses = .stopOrphans, cancelRunsFirst: Bool,
+    beforeInstall: () throws -> Void,
     afterInstall: () throws -> Void = {}, onStop: () -> Void = {}
   ) throws {
     let stop = try beginStop(of: session, in: scope, beforeInstall: beforeInstall, afterInstall: afterInstall) {
@@ -143,7 +154,7 @@ extension Service {
       if !cancelRunsFirst { cancelRuns(of: session.id) }
       return stop
     }
-    try finishPaneStop(session, stop, again: again, stoppingOrphans: stoppingOrphans)
+    try finishPaneStop(session, stop, again: again, unrecorded: unrecorded)
   }
 
   /// Takes a fresh snapshot of the session's site, then runs these in one block of the state queue: `beforeInstall`,
@@ -198,15 +209,15 @@ extension Service {
   /// as `Processes.using` defines it. It runs off the state queue. A claude
   /// that has not exited `stopWaitSeconds` after SIGTERM throws, and its pane stays open, so
   /// that a later call finds it. For a session on this Mac, it sorts the processes that still run as
-  /// `SessionProcesses.classify` describes. With `stoppingOrphans`, it counts the orphan trees that `OrphanTrees` finds
-  /// stoppable as the session's own. Without it, a process that nothing attributes to the session is foreign, as
-  /// `attributedOnly` of `sessionProcesses` describes. Once none of them is foreign, sbd stops the session's own as
-  /// `stopLeftovers` describes. A foreign process that still runs `stopWaitSeconds` after the pane closes throws a
+  /// `SessionProcesses.classify` and `unrecorded` describe. Once none of them is foreign, sbd stops the session's own
+  /// as `stopLeftovers` describes. A foreign process that still runs `stopWaitSeconds` after the pane closes throws a
   /// refusal that names it and its reason.
   /// sbd then signals none of the processes, because the user may want to keep them. A process that still runs after
   /// the stop throws. A session on a host keeps every process, as `finishRemotePaneStop` describes.
   /// `again` is the clause, in lower case, that tells the user how to try again.
-  func finishPaneStop(_ session: Session, _ stop: PaneStop, again: String, stoppingOrphans: Bool = true) throws {
+  func finishPaneStop(
+    _ session: Session, _ stop: PaneStop, again: String, unrecorded: UnrecordedProcesses = .stopOrphans
+  ) throws {
     // A process can write to the folder until it exits. `worktree remove` deletes ignored files.
     let site = self.site(for: session)
     if let pid = stop.claudePid, try !waitForExit([pid], seconds: config.stopWaitSeconds, at: site).isEmpty {
@@ -218,8 +229,7 @@ extension Service {
     // `checkRemoval` refuses a folder that another session runs in only while the folder exists.
     let countsUsers = try !site.folderGone(session.cwd) || folderIsTheSessionsAlone(session, at: site)
     let found = try settledProcesses(
-      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans,
-      attributedOnly: !stoppingOrphans, at: site
+      session, stop, countingUsers: countsUsers, unrecorded: unrecorded, at: site
     ) { !$0.foreign.isEmpty }
     guard found.sorted.foreign.isEmpty else {
       throw APIError(
@@ -229,8 +239,7 @@ extension Service {
     guard !found.sorted.own.isEmpty else { return }
     try stopLeftovers(found.sorted.own, of: session, at: site)
     let after = try sessionProcesses(
-      session, stop, countingUsers: countsUsers, stoppingOrphans: stoppingOrphans,
-      attributedOnly: !stoppingOrphans, at: site)
+      session, stop, countingUsers: countsUsers, unrecorded: unrecorded, at: site)
     guard !after.sorted.isEmpty else { return }
     throw APIError(after.sorted.failedStop(in: after.table, mention: session.mention, again: again))
   }
@@ -239,14 +248,12 @@ extension Service {
   /// `SessionProcesses.classify` describes. sbd reads the processes before and after the folder's users, so the
   /// second table lists each user that still runs. Once the folder is gone, a process is foreign only when `stop`
   /// recorded it, because no file is left for another process to lose. Without `countingUsers`, only the processes
-  /// that `stop` recorded count. With `stoppingOrphans`, the trees that `OrphanTrees` finds stoppable count as the
-  /// session's own while `orphanRule` allows it. With `attributedOnly`, a process whose environment the kernel hides
-  /// is foreign unless `stop` recorded it, because nothing shows that the session started it.
-  private func sessionProcesses(
-    _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false,
-    attributedOnly: Bool = false, at site: any SessionSite
+  /// that `stop` recorded count.
+  func sessionProcesses(
+    _ session: Session, _ stop: PaneStop, countingUsers: Bool, unrecorded: UnrecordedProcesses = .asClassified,
+    at site: any SessionSite
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
-    let rule = stoppingOrphans ? try orphanRule(for: session, at: site) : nil
+    let rule = unrecorded == .stopOrphans ? try orphanRule(for: session, at: site) : nil
     let before = countingUsers ? try site.processes() : nil
     let users = countingUsers ? try site.folderUsers(session.cwd) : []
     let table = try site.processes()
@@ -255,7 +262,7 @@ extension Service {
       startedSince: session.created, sparing: stop.spared, caller: stop.caller, orphans: rule,
       environment: { pid in
         let environment = ProcessTable.environment(of: pid_t(pid))
-        if attributedOnly, case .hidden = environment { return .unreadable }
+        if unrecorded == .foreign, case .hidden = environment { return .unreadable }
         return environment
       })
     if try site.folderGone(session.cwd) {
@@ -265,19 +272,15 @@ extension Service {
   }
 
   /// `sessionProcesses`, read again every 0.25 s for up to `stopWaitSeconds` while `waits` holds for the result.
-  func settledProcesses(
-    _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false,
-    attributedOnly: Bool = false, at site: any SessionSite, while waits: (SessionProcesses) -> Bool
+  private func settledProcesses(
+    _ session: Session, _ stop: PaneStop, countingUsers: Bool, unrecorded: UnrecordedProcesses = .asClassified,
+    at site: any SessionSite, while waits: (SessionProcesses) -> Bool
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
     let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
-    var found = try sessionProcesses(
-      session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans,
-      attributedOnly: attributedOnly, at: site)
+    var found = try sessionProcesses(session, stop, countingUsers: countingUsers, unrecorded: unrecorded, at: site)
     while waits(found.sorted), Date() < deadline {
       Thread.sleep(forTimeInterval: 0.25)
-      found = try sessionProcesses(
-        session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans,
-        attributedOnly: attributedOnly, at: site)
+      found = try sessionProcesses(session, stop, countingUsers: countingUsers, unrecorded: unrecorded, at: site)
     }
     return found
   }

@@ -40,7 +40,7 @@ struct FolderSearch {
     guard lstat(root, &status) == 0 else {
       throw APIError("sbd can't search \(root): \(UnixSocket.errnoText(errno)).")
     }
-    guard status.st_mode & S_IFMT == S_IFDIR else {
+    guard isFolder(status) else {
       if status.st_mode & S_IFMT == S_IFREG, access(root, R_OK) != 0 { unreadable = ("", UnixSocket.errnoText(errno)) }
       return
     }
@@ -62,11 +62,7 @@ struct FolderSearch {
           unreadable = (relative(folder.path), UnixSocket.errnoText(errno))
           return
         }
-        let name: [CChar] = withUnsafePointer(to: &entry.pointee.d_name) {
-          $0.withMemoryRebound(to: CChar.self, capacity: 1) {
-            Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1))
-          }
-        }
+        let name = entryName(entry)
         let path = folder.path.dropLast() + [slash] + name
         if Self.isDots(name) || path == skipped { continue }
         var insideGit = folder.insideGit
@@ -114,4 +110,19 @@ struct FolderSearch {
     let dot = CChar(UInt8(ascii: "."))
     return name == [dot, 0] || name == [dot, dot, 0]
   }
+}
+
+/// The name of an entry that `readdir` returned, as a C string.
+func entryName(_ entry: UnsafeMutablePointer<dirent>) -> [CChar] {
+  withUnsafePointer(to: &entry.pointee.d_name) {
+    $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+      Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1))
+    }
+  }
+}
+
+/// Whether `path` is `root` or a path below it, as the kernel reads both. Swift joins a slash with a combining mark
+/// that follows it, so `hasPrefix` misses a name that starts with one. It resolves no symlink.
+func isPath(_ path: String, atOrBelow root: String) -> Bool {
+  path == root || path.utf8.starts(with: (root + "/").utf8)
 }

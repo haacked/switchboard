@@ -69,7 +69,7 @@ extension Service {
   /// it: the worktree's admin folder holds a `modules` folder, or a gitlink in its index names a populated folder.
   /// git skips that refusal for a worktree whose folder is gone and deletes the submodules' repos, so such a
   /// worktree goes in place. It runs off the state queue.
-  func holdsSubmodules(_ cwd: String) throws -> Bool {
+  private func holdsSubmodules(_ cwd: String) throws -> Bool {
     let admin = try gitOutput(cwd, ["rev-parse", "--absolute-git-dir"], at: mac)
     if let modules = linkStatus("\(admin)/modules"), isFolder(modules) { return true }
     let index = try gitOutput(cwd, ["ls-files", "--stage", "-z"], at: mac)
@@ -158,8 +158,9 @@ extension Service {
 
   /// Throws unless `folder`, where the session's worktree moved, is a folder
   /// whose git admin folder names `cwd/.git` as its worktree, so the check and
-  /// the record removal act on the same worktree.
-  func requireTrashHoldsWorktree(_ session: Session, _ folder: String) throws {
+  /// the record removal act on the same worktree. It returns the path of the admin folder.
+  @discardableResult
+  func requireTrashHoldsWorktree(_ session: Session, _ folder: String) throws -> String {
     guard let status = linkStatus(folder), isFolder(status) else { throw APIError("\(folder) is not a folder.") }
     let admin = try gitOutput(folder, ["rev-parse", "--absolute-git-dir"], at: mac)
     // `worktree.useRelativePaths` writes the path relative to the admin folder.
@@ -170,6 +171,7 @@ extension Service {
     else {
       throw APIError("\(folder) is not the worktree that git lists at \(session.cwd).")
     }
+    return admin
   }
 
   /// Drops git's record of the worktree whose folder is in the trash, then
@@ -271,7 +273,7 @@ func linkStatus(_ path: String) -> stat? {
   return lstat(path, &status) == 0 ? status : nil
 }
 
-private func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
+func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
 
 /// Renames `from` to `to`, and refuses when `to` exists. Each path is relative to the folder that is open as the
 /// descriptor before it. Returns 0, or the errno of the failure.

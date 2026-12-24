@@ -63,9 +63,6 @@ private func write(_ path: String, _ text: String = "x") throws {
   try text.write(toFile: path, atomically: true, encoding: .utf8)
 }
 
-/// Whether anything sits at the path, a dangling symlink included.
-private func present(_ path: String) -> Bool { (try? FileManager.default.attributesOfItem(atPath: path)) != nil }
-
 /// The restore stub. It records the folder it runs in, prints two lines, waits while the hold file exists, and exits
 /// with the status in the exit file.
 private func restoreStub(_ sbd: Instance) -> String {
@@ -432,7 +429,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
       r.stderr.contains("doesn't take \(flags.last { $0 != "x" && $0 != "--dry-run" } ?? "")"),
       Comment(rawValue: r.stderr))
     #expect(try sbd.reclaimField(s.id) == nil)
-    #expect(present("\(s.cwd)/node_modules/left-pad/index.js"))
+    #expect(itemExists(at: "\(s.cwd)/node_modules/left-pad/index.js"))
   }
 
   @Test(arguments: ["--skipcommand", "-skip-command", "\u{2014}skip-command", "skip-command"])
@@ -511,7 +508,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     let r = try sbd.reclaim(s.id)
 
     #expect(r.status == 0, Comment(rawValue: text(r)))
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     let field = try #require(try sbd.reclaimField(s.id))
     #expect(field["state"] == "reclaimed")
     #expect(try sbd.reclaimEvents(s.id, "reclaimed").count == 1)
@@ -568,7 +565,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     for (op, args, branch) in requests {
       #expect(failure(sbd, op, args).contains("sb restore \(s.id)"), "\(op)")
 
-      #expect(!present("\(root)/widgets/\(branch)"), "\(op)")
+      #expect(!itemExists(at: "\(root)/widgets/\(branch)"), "\(op)")
       let made = try runCommand("/usr/bin/git", ["-C", sbd.widgets, "branch", "--list", branch])
       #expect(made.stdout.isEmpty, "\(op)")
     }
@@ -581,7 +578,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     try sbd.reclaimed(s)
 
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(try String(contentsOfFile: "\(s.cwd)/.notes/plan.md", encoding: .utf8) == "the plan")
     #expect(try String(contentsOfFile: "\(s.cwd)/.env", encoding: .utf8) == "SECRET=1")
     #expect(try String(contentsOfFile: "\(s.cwd)/.env.local", encoding: .utf8) == "LOCAL=1")
@@ -598,7 +595,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     try sbd.reclaimed(s)
 
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(try String(contentsOfFile: "\(s.cwd)/tracked.txt", encoding: .utf8) == "changed")
     #expect(try String(contentsOfFile: "\(s.cwd)/staged.txt", encoding: .utf8) == "staged")
     #expect(try String(contentsOfFile: "\(s.cwd)/wip.txt", encoding: .utf8) == "work in progress")
@@ -616,7 +613,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     try sbd.reclaimed(s)
 
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(try String(contentsOfFile: "\(target)/left-pad/index.js", encoding: .utf8) == "module.exports = pad")
   }
 
@@ -631,7 +628,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     try sbd.reclaimed(s)
 
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(try String(contentsOfFile: "\(outside)/main.js", encoding: .utf8) == "tool")
   }
 
@@ -645,7 +642,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     #expect(dry.status == 0, Comment(rawValue: text(dry)))
     #expect(dry.stdout.contains("scratch.bin"), Comment(rawValue: dry.stdout))
     try sbd.reclaimed(s)
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(try String(contentsOfFile: "\(s.cwd)/scratch.bin", encoding: .utf8) == "mine")
   }
 
@@ -670,7 +667,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     try sbd.reclaimed(s)
 
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(FileManager.default.fileExists(atPath: "\(s.cwd)/web/node_modules/x/index.js"))
     #expect(FileManager.default.fileExists(atPath: "\(s.cwd)/.env"))
   }
@@ -682,7 +679,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
 
     try sbd.reclaimed(s)
 
-    #expect(!present("\(s.cwd)/scratch.bin"))
+    #expect(!itemExists(at: "\(s.cwd)/scratch.bin"))
   }
 
   @Test func pausingASessionDoesNotReclaimIt() throws {
@@ -1194,7 +1191,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.startSbd()
 
     try sbd.waitFor("the reclaim to finish", timeout: 30) { try sbd.reclaimState(s.id) == "reclaimed" }
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
     #expect(try sbd.reclaimEvents(s.id, "reclaimed").count == 1)
   }
 
@@ -1262,13 +1259,13 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.waitFor("the restore to start", timeout: 30) { sbd.restoreRuns().count == 1 }
     try sbd.advanceClock(ScheduleFireTests.every + 30_000)
     sleep(2)
-    #expect(!present(marks))
+    #expect(!itemExists(at: marks))
     #expect(try sbd.reclaimState(s.id) == "restoring")
 
     try FileManager.default.removeItem(atPath: sbd.restoreHold)
     try sbd.waitFor("the restore to end", timeout: 60) { try sbd.reclaimField(s.id) == nil }
     try sbd.advanceClock(ScheduleFireTests.every + 30_000)
-    try sbd.waitFor("the script to run", timeout: 30) { present(marks) }
+    try sbd.waitFor("the script to run", timeout: 30) { itemExists(at: marks) }
     #expect(sbd.restoreRuns().count == 1)
   }
 
@@ -1343,7 +1340,7 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.reclaimed(s)
 
     #expect(try String(contentsOfFile: "\(dependency)/local-notes.md", encoding: .utf8) == "a local edit")
-    #expect(!present("\(s.cwd)/node_modules"))
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
   }
 
   @Test func removingAReclaimedSessionDeletesItsReclaimedFolder() throws {
@@ -1354,6 +1351,6 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.sb("rm", s.id)
 
     // sbd deletes the folder on its trash queue after `rm` returns.
-    try sbd.waitFor("the reclaimed folder to go") { !present(sbd.home.reclaimedFolder(s.id)) }
+    try sbd.waitFor("the reclaimed folder to go") { !itemExists(at: sbd.home.reclaimedFolder(s.id)) }
   }
 }

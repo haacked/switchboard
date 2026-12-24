@@ -134,7 +134,7 @@ import Testing
     let held = try HeldDoneWorktree(at: DoneGate.aside)
     let (sbd, s) = (held.sbd, held.s)
     try sbd.postHook(s.id, "UserPromptSubmit", ["prompt": "wait for me"])
-    try sbd.waitFor("the cancel") { try sbd.doneWorktree(s.id)?["cancelled"]?.string != nil }
+    try sbd.waitFor("the cancel") { try sbd.doneWorktree(s.id)?["promptedWhileAside"] == true }
 
     try held.restart(from: DoneGate.aside)
 
@@ -199,12 +199,11 @@ import Testing
 
     try held.restart(from: DoneGate.dropped) {
       try sbd.git(held.repo, "update-ref", "refs/heads/haacked/feature", "main")
-      let store = try Store(path: sbd.home.database)
-      var session = try #require(try store.sessions().first { $0.id == s.id })
-      var record = try #require(session.doneWorktree?.value)
-      record.deleted = ["node_modules/"]
-      session.doneWorktree = Box(record)
-      try store.save(session)
+      try sbd.changeStoredSession(s.id) {
+        var record = try #require($0.doneWorktree?.value)
+        record.deleted = ["node_modules/"]
+        $0.doneWorktree = Box(record)
+      }
     }
 
     let reason = try sbd.waitForDoneWorktree(s.id, "kept")["reason"]?.string ?? ""

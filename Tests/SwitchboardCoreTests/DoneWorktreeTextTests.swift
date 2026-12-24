@@ -95,9 +95,15 @@ import Testing
     #expect(!all.contains { $0.contains("\n") }, "\(all)")
   }
 
-  @Test(arguments: [nil, "the branch moved", "the branch moved. sbd set it aside at /aside/worktree."])
-  func aWorktreeThatIsSetAsideNamesItsFolderOnceAndNoResume(_ reason: String?) {
-    var s = session(.kept) { $0.reason = reason }
+  @Test(
+    arguments: [
+      (nil, nil), ("the branch moved", nil), ("the branch moved. sbd set it aside at /aside/worktree.", .setAside),
+    ] as [(String?, DoneWorktree.Cause?)])
+  func aWorktreeThatIsSetAsideNamesItsFolderOnceAndNoResume(_ reason: String?, _ cause: DoneWorktree.Cause?) {
+    var s = session(.kept) {
+      $0.reason = reason
+      $0.cause = cause
+    }
     s.worktreeSetAside = "/aside/worktree"
 
     let text = s.doneWorktreeLines.joined(separator: "\n")
@@ -106,6 +112,17 @@ import Testing
     #expect(!text.contains("sb resume"), "\(text)")
     #expect(text.contains("to another place") && text.contains("then resume"), "\(text)")
     #expect(!text.contains(".."), "\(text)")
+  }
+
+  @Test(arguments: [
+    ("/w/fix has uncommitted files", true), ("sbd can't read /w/fix/a.txt", true),
+    ("a volume is in /private/w/fix.", true),
+    ("something is at /w/fix", true), ("s2 also runs in /w/fix-2.", false),
+    ("sbd moved it to /w/fix.rejected-1", false),
+    ("/w/fixed is locked, and /w/fix is not", true), ("a prompt came", false),
+  ])
+  func aTextNamesAPathAndNotOneBesideIt(_ text: String, _ names: Bool) {
+    #expect(DoneWorktree.names("/w/fix", in: text) == names)
   }
 
   @Test(arguments: ["a file is in the way", "a file is in the way."])

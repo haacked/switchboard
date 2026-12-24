@@ -33,9 +33,6 @@ enum DoneGate {
   static func putBack(_ n: Int) -> String { "hold-done-worktree-put-back-\(n)" }
 }
 
-/// The config.json key that makes sbd remove the worktree of a session that is marked Done.
-let doneWorktreesOn: [String: JSON] = ["doneWorktrees": ["remove": true]]
-
 /// The file that `pushedSession` commits.
 let workFile = "work.txt"
 
@@ -158,13 +155,18 @@ extension Instance {
   }
 
   /// Stops sbd, changes the stored session, and starts sbd again.
-  func editStoredSession(_ id: String, _ change: (inout Session) -> Void) throws {
+  func editStoredSession(_ id: String, _ change: (inout Session) throws -> Void) throws {
     stopSbd()
+    try changeStoredSession(id, change)
+    try startSbd()
+  }
+
+  /// Changes the stored session. sbd must be down.
+  func changeStoredSession(_ id: String, _ change: (inout Session) throws -> Void) throws {
     let store = try Store(path: home.database)
     var session = try #require(try store.sessions().first { $0.id == id })
-    change(&session)
+    try change(&session)
     try store.save(session)
-    try startSbd()
   }
 
   /// The commit of the session's last `worktree-head` event.
@@ -173,26 +175,6 @@ extension Instance {
   }
 
   // MARK: The record
-
-  /// The `doneWorktree` record of `sb get --json`, or nil when the session has none.
-  func doneWorktree(_ id: String) throws -> JSON? {
-    let record = try summaryJSON(id)["doneWorktree"]
-    return record == .null ? nil : record
-  }
-
-  func doneWorktreeState(_ id: String) throws -> String? { try doneWorktree(id)?["state"]?.string }
-
-  /// A wait for `removed` fails as soon as sbd keeps the worktree, and the error has the reason.
-  @discardableResult
-  func waitForDoneWorktree(_ id: String, _ state: String, timeout: Double = 60) throws -> JSON {
-    let record = try waitFor("\(id)'s worktree to be \(state)", timeout: timeout, fetch: { try doneWorktree(id) }) {
-      $0["state"]?.string == state || (state == "removed" && $0["state"] == "kept")
-    }
-    guard record["state"]?.string == state else {
-      throw TestError(description: "sbd kept the worktree of \(id): \(record["reason"]?.string ?? record.text)")
-    }
-    return record
-  }
 
   /// Waits until the record says why sbd holds or kept the worktree, and the reason has one of the words.
   @discardableResult
@@ -484,12 +466,7 @@ struct HeldDoneWorktree {
   /// Kills sbd at the gate that it waits at, changes the stored session, and starts sbd again. A power loss can keep
   /// a rename and lose the state that sbd stored before it.
   func restart(from gate: String, storing change: (inout Session) -> Void) throws {
-    try restart(from: gate) {
-      let store = try Store(path: sbd.home.database)
-      var session = try #require(try store.sessions().first { $0.id == s.id })
-      change(&session)
-      try store.save(session)
-    }
+    try restart(from: gate) { try sbd.changeStoredSession(s.id, change) }
   }
 
   /// Kills sbd at the gate that it waits at, runs `whileDown`, and starts sbd again. With `holding`, the new sbd waits

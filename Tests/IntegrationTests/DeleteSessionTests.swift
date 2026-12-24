@@ -22,13 +22,7 @@ extension Instance {
 
   /// Sets a session's stored repo to a folder that no longer exists, as older sbd versions stored a removed linked worktree.
   func storeGoneRepo(_ id: String) throws {
-    let gone = "\(home.path)/gone-worktree"
-    stopSbd()
-    let store = try Store(path: home.database)
-    var session = try #require(try store.sessions().first { $0.id == id })
-    session.repo = gone
-    try store.save(session)
-    try startSbd()
+    try editStoredSession(id) { $0.repo = "\(home.path)/gone-worktree" }
   }
 
   func deleteSession(_ id: String) throws -> CommandResult { try run(["rm", id, "--worktree"]) }

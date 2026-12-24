@@ -35,11 +35,10 @@ extension Service {
   ) throws -> DoneWorktreeCheck {
     let cwd = session.cwd
     try requirePlainFolder(folder, naming: cwd)
-    let repo = try mainRepo(of: session)
+    let (repo, worktrees) = try mainRepo(of: session)
     try queue.sync { try requireAlone(session) }
-    try requireUnlockedAndEmptyOfWorktrees(session, repo: repo)
-    try requireTrashHoldsWorktree(session, folder)
-    let admin = try gitOutput(folder, ["rev-parse", "--absolute-git-dir"], at: mac)
+    try requireUnlockedAndEmptyOfWorktrees(session, repo: repo, worktrees)
+    let admin = try requireTrashHoldsWorktree(session, folder)
     let gitFolder = try gitFolderEntries(admin)
     if let entry = DoneWorktree.unknownEntry(inGitFolder: gitFolder) {
       throw APIError(
@@ -48,7 +47,8 @@ extension Service {
     }
     let ignored = try requireNoChangedFiles(
       folder, naming: cwd, listingIgnored: true, strict: true, at: mac)
-    try requireNoSubmodules(folder, naming: cwd, at: mac)
+    let index = try stagedEntries(folder, at: mac)
+    try requireNoSubmodules(index, naming: cwd)
     try requireNoHidingAttributes(folder, naming: cwd, at: mac)
     let (head, branch) = try checkedOutHead(folder, naming: cwd, last: last)
     try requireSafeCommit(session, head.commit, on: branch, in: folder)
@@ -56,7 +56,7 @@ extension Service {
     try requireResumable(session, head, on: branch, repo: repo)
     let (deleted, saved) = try sortIgnored(ignored, in: folder, naming: cwd)
     let folderAccess = try folderAccess(above: saved, in: folder)
-    try requireAccessOfANewCheckout(folder, naming: cwd, besides: restored.union(folderAccess.keys))
+    try requireAccessOfANewCheckout(index, in: folder, naming: cwd, besides: restored.union(folderAccess.keys))
     if searching { try requireNothingHidden(deleting: deleted, saving: saved, in: folder, naming: cwd) }
     let toolFiles = DoneWorktree.toolFiles(inGitFolder: gitFolder)
     if !toolFiles.isEmpty, linkStatus(admin).map(trashShares(volumeOf:)) != true {
@@ -89,11 +89,10 @@ extension Service {
   /// Throws when a tracked file, or a folder above one, keeps out users whom git would let in on a new checkout,
   /// because a resume would let them in. `restored` are the folders whose access a resume brings back.
   private func requireAccessOfANewCheckout(
-    _ folder: String, naming cwd: String, besides restored: Set<String>
+    _ index: [Substring], in folder: String, naming cwd: String, besides restored: Set<String>
   ) throws {
-    let index = try strictGitOutput(folder, ["ls-files", "--stage", "-z"], at: mac)
     var made: [String: Int] = [:]
-    for entry in index.split(separator: "\0") {
+    for entry in index {
       let path = String(entry.drop { $0 != "\t" }.dropFirst())
       if entry.hasPrefix("100755 ") { made[path] = 0o777 } else if entry.hasPrefix("100") { made[path] = 0o666 }
       var above = OpenFolder.parts(path).dropLast()
@@ -133,7 +132,7 @@ extension Service {
   /// Throws unless the folder is a folder of its own that sbd can rename into its home and that git still finds there.
   private func requirePlainFolder(_ folder: String, naming cwd: String) throws {
     guard let status = linkStatus(folder) else { throw APIError("\(cwd) was gone.") }
-    guard status.st_mode & S_IFMT == S_IFDIR else { throw APIError("\(cwd) is a symlink or a file, not a folder.") }
+    guard isFolder(status) else { throw APIError("\(cwd) is a symlink or a file, not a folder.") }
     guard trashShares(volumeOf: status) else {
       throw APIError("\(cwd) is on another volume than \(home.path), so sbd can't move it in one step.")
     }
@@ -152,15 +151,16 @@ extension Service {
   }
 
   /// The session's repository, or throws unless it is there and is the main checkout. A resume adds the worktree back
-  /// from it.
-  private func mainRepo(of session: Session) throws -> String {
+  /// from it. It also returns the worktrees that git lists.
+  private func mainRepo(of session: Session) throws -> (path: String, worktrees: [WorktreeEntry]) {
     guard let repo = session.repo, mac.machine.isFolder(repo) else {
       throw APIError("the repository of the worktree, \(session.repo ?? "which sbd doesn't know"), is gone.")
     }
-    guard let main = try worktreeEntries(repo, at: mac).first?.path, try mac.samePath(main, repo) else {
+    let worktrees = try worktreeEntries(repo, at: mac)
+    guard let main = worktrees.first?.path, try mac.samePath(main, repo) else {
       throw APIError("the session's repository \(repo) is not the main checkout, so a resume can lose it.")
     }
-    return repo
+    return (repo, worktrees)
   }
 
   /// Throws unless a resume may recreate the worktree, and nothing else of sbd needs the folder: no other session in
@@ -172,11 +172,12 @@ extension Service {
     if let other = sessionInFolder(of: session) {
       throw APIError("\(mention(other.id)) also runs in \(other.cwd).")
     }
-    let made = entries.values.first {
-      $0.session.id != session.id && $0.session.host == nil
-        && $0.session.repo.map { Self.folder($0, isAtOrInside: session.cwd) } == true
+    let others = entries.values.map(\.session).filter { $0.id != session.id && $0.host == nil }
+    // Many sessions share a repository, and each answer resolves its path on the disk.
+    let inside = Set(others.compactMap(\.repo)).first { Self.folder($0, isAtOrInside: session.cwd) }
+    if let made = others.first(where: { $0.repo != nil && $0.repo == inside }) {
+      throw APIError("the worktree of \(mention(made.id)) was made from \(session.cwd).")
     }
-    if let made { throw APIError("the worktree of \(mention(made.session.id)) was made from \(session.cwd).") }
     if e.session.reclaim != nil {
       throw APIError("a reclaim of \(mention(session.id)) freed the disk space of its rebuildable files.")
     }
@@ -186,10 +187,12 @@ extension Service {
   }
 
   /// Throws when git locks the worktree, whoever locked it, and when another worktree of the repository is inside it.
-  private func requireUnlockedAndEmptyOfWorktrees(_ session: Session, repo: String) throws {
-    let entry = try linkedWorktreeEntry(repo, of: session, at: mac)
+  private func requireUnlockedAndEmptyOfWorktrees(
+    _ session: Session, repo: String, _ worktrees: [WorktreeEntry]
+  ) throws {
+    let entry = try linkedWorktreeEntry(repo, of: session, among: worktrees, at: mac)
     if entry.locked { throw APIError("git keeps the worktree \(entry.path) locked.") }
-    let inner = try worktreeEntries(repo, at: mac).first {
+    let inner = worktrees.first {
       $0.path != entry.path && Self.folder($0.path, isAtOrInside: session.cwd)
     }
     if let inner { throw APIError("another worktree of the repository is inside the folder, at \(inner.path).") }
@@ -214,10 +217,14 @@ extension Service {
     return try entries(admin, depth: depth)
   }
 
+  /// The entries of the index, each as `<mode> <id> <stage><tab><path>`.
+  private func stagedEntries(_ folder: String, at site: any SessionSite) throws -> [Substring] {
+    try strictGitOutput(folder, ["ls-files", "--stage", "-z"], at: site).split(separator: "\0")
+  }
+
   /// Throws when the index holds a submodule, whose own folder sbd doesn't check, whether or not it is populated.
-  private func requireNoSubmodules(_ folder: String, naming cwd: String, at site: any SessionSite) throws {
-    let index = try strictGitOutput(folder, ["ls-files", "--stage", "-z"], at: site)
-    let link = index.split(separator: "\0").first { $0.hasPrefix("160000 ") }
+  private func requireNoSubmodules(_ index: [Substring], naming cwd: String) throws {
+    let link = index.first { $0.hasPrefix("160000 ") }
     guard let link else { return }
     throw APIError("\(cwd) has the submodule \(link.drop { $0 != "\t" }.dropFirst()).")
   }
@@ -322,12 +329,10 @@ extension Service {
     guard let settings = doneWorktreeConfig()?.reclaim, settings.unread.isEmpty else {
       throw APIError("sbd can't read the reclaim section of \(home.config), which says which files to keep.")
     }
-    let repo = try doneRepository(folder).flatMap(settings.repo)
-    let keep = settings.keep + (repo?.keep ?? [])
-    let rebuildable = Set(repo?.rebuildable ?? [])
+    let rules = settings.rules(for: try doneRepository(folder))
     var (deleted, saved): ([String], [String]) = ([], [])
     for path in ignored {
-      if IgnoredPath.classify(path, keep: keep, rebuildable: rebuildable) == .rebuildable {
+      if IgnoredPath.classify(path, keep: rules.keep, rebuildable: rules.rebuildable) == .rebuildable {
         deleted.append(path)
         continue
       }
@@ -354,13 +359,11 @@ extension Service {
         "sbd can't read \(unreadable.path) in \(cwd), so it can't tell what the removal would lose: \(unreadable.problem)."
       )
     }
-    func isInside(_ entry: String, _ listed: [String]) -> Bool {
-      let path = "\(folder)/\(entry)"
-      return listed.contains { listed in
-        let root = ReclaimPlan.absolute(listed, in: folder)
-        // Swift joins a slash with a combining mark that follows it, so `hasPrefix` misses such a name.
-        return path == root || path.utf8.starts(with: (root + "/").utf8)
-      }
+    let (deleted, saved) = (
+      deleted.map { ReclaimPlan.absolute($0, in: folder) }, saved.map { ReclaimPlan.absolute($0, in: folder) }
+    )
+    func isInside(_ entry: String, _ roots: [String]) -> Bool {
+      roots.contains { isPath("\(folder)/\(entry)", atOrBelow: $0) }
     }
     if let special = found.specialFiles.first(where: { isInside($0, saved) }) {
       throw APIError("\(special) in \(cwd) is a socket, a pipe, or a device, which sbd can't save. Delete it.")
@@ -376,7 +379,8 @@ extension Service {
       do {
         try requireUntouchedMirror("\(folder)/\(bare)", movedFrom: cwd, to: folder)
       } catch {
-        throw APIError("\(bare) in \(cwd) is a git repository that may have work of its own. \("\(error)".sentence)")
+        throw APIError(
+          "\(bare) in \(cwd) is a git repository that may have work of its own. \(Wait.sentence("\(error)"))")
       }
     }
     for entry in found.gitEntries {
@@ -390,7 +394,7 @@ extension Service {
         try requireUntouchedCheckout("\(folder)/\(checkout)", movedFrom: cwd, to: folder)
       } catch {
         throw APIError(
-          "\(checkout) in \(cwd) holds a git checkout that may have work of its own. \("\(error)".sentence)")
+          "\(checkout) in \(cwd) holds a git checkout that may have work of its own. \(Wait.sentence("\(error)"))")
       }
     }
   }
@@ -450,7 +454,7 @@ extension Service {
     guard !checkoutHoldsWork(path, at: site) else {
       throw APIError("git shows a changed, an ignored, or a hidden file in it, or a commit that no remote has.")
     }
-    try requireNoSubmodules(path, naming: path, at: site)
+    try requireNoSubmodules(stagedEntries(path, at: site), naming: path)
     try requireNoHidingAttributes(path, naming: path, at: site)
     try requireFetchedGitFolder(gitFolder, movedFrom: cwd, to: folder)
   }

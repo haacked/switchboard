@@ -174,6 +174,11 @@ public struct ReclaimSettings: Codable, Equatable, Sendable {
     repos.first { Dependencies.sameRepo($0.key, repository) }?.value
   }
 
+  /// What `IgnoredPath.classify` takes for a worktree of `repository`: the section's own rules and that repository's.
+  public func rules(for repository: String?) -> (keep: [String], rebuildable: Set<String>) {
+    let repo = repository.flatMap(repo)
+    return (keep + (repo?.keep ?? []), Set(repo?.rebuildable ?? []))
+  }
 }
 
 extension Session {

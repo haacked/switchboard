@@ -1,5 +1,16 @@
 import Foundation
 
+/// The id of an object, as git writes it: in lower case.
+enum GitObjectId {
+  /// Whether the text is an id that isn't shortened, of either hash that git uses.
+  static func isWhole(_ text: some StringProtocol) -> Bool { isHex(text, [40, 64]) }
+
+  /// Whether the text is a part of an id with one of `lengths`.
+  static func isHex(_ text: some StringProtocol, _ lengths: Set<Int>) -> Bool {
+    lengths.contains(text.utf8.count) && text.allSatisfy { "0123456789abcdef".contains($0) }
+  }
+}
+
 /// A log that git keeps for a ref, such as a worktree's `logs/HEAD`.
 public enum HeadLog {
   private struct Entry {
@@ -54,13 +65,9 @@ public enum HeadLog {
     for line in text.split(separator: "\n") {
       let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
       let words = parts[0].split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
-      guard words.count == 3, isCommit(words[0]), isCommit(words[1]) else { return nil }
+      guard words.count == 3, GitObjectId.isWhole(words[0]), GitObjectId.isWhole(words[1]) else { return nil }
       entries.append(Entry(old: String(words[0]), new: String(words[1]), message: parts.count > 1 ? parts[1] : ""))
     }
     return entries
-  }
-
-  private static func isCommit(_ word: Substring) -> Bool {
-    [40, 64].contains(word.utf8.count) && word.allSatisfy(\.isHexDigit)
   }
 }

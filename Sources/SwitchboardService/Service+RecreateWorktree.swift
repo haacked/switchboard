@@ -321,11 +321,7 @@ extension Service {
     try requireCommit(
       last.commit, in: repo,
       orElse: "Its branch \(branch) is at \(tip.prefix(8)). To start there, \(accept)")
-    let r = try runGit(repo, ["merge-base", "--is-ancestor", last.commit, tip], at: mac)
-    if r.status == 0 { return }
-    guard r.status == 1 else {
-      throw APIError("git can't tell whether \(branch) contains its last commit \(last.commit): \(r.problem)")
-    }
+    if try isAncestor(last.commit, of: tip, in: repo) { return }
     throw APIError(
       "its branch \(branch) is at \(tip.prefix(8)) in \(repo), which doesn't contain \(last.commit), the last commit that sbd read in the folder. If the branch is right, as after an amend or a rebase, \(accept)"
     )

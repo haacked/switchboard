@@ -130,7 +130,7 @@ final class OpenFolder {
   private func folderIfThere(_ path: String) throws -> OpenFolder? {
     var folder = self
     for part in Self.parts(path) {
-      guard let status = try folder.status(part), status.st_mode & S_IFMT == S_IFDIR else { return nil }
+      guard let status = try folder.status(part), isFolder(status) else { return nil }
       folder = try folder.folder(part)
     }
     return folder
@@ -180,11 +180,7 @@ final class OpenFolder {
           a.lexicographicallyPrecedes(b) { UInt8(bitPattern: $0) < UInt8(bitPattern: $1) }
         }
       }
-      let name = withUnsafePointer(to: &entry.pointee.d_name) {
-        $0.withMemoryRebound(to: CChar.self, capacity: 1) {
-          Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1))
-        }
-      }
+      let name = entryName(entry)
       if ![".", ".."].contains(Self.text(name)) { names.append(name) }
     }
   }
@@ -271,7 +267,7 @@ struct MoveBack {
         throw APIError("\(level.source.path)/\(text) went away.")
       }
       if let target = try level.target.status(name) {
-        guard Self.isFolder(source), Self.isFolder(target), try !level.source.folder(name).hasAccessList(),
+        guard isFolder(source), isFolder(target), try !level.source.folder(name).hasAccessList(),
           try !level.target.folder(name).hasAccessList()
         else {
           stayed.append(path)
@@ -295,6 +291,4 @@ struct MoveBack {
       }
     }
   }
-
-  private static func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
 }

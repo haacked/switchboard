@@ -6,7 +6,7 @@ import Testing
 @Suite(.blocking(timeLimit: .seconds(180))) struct DoneWorktreeVolumeTests {
   /// A delete of the folder would delete the files of the volume.
   @Test func aVolumeMountedInARebuildableFolderKeepsTheWorktree() throws {
-    let sbd = try Instance(idleStopSeconds: 100_000, config: ["doneWorktrees": ["remove": true]])
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
     try sbd.git(repo, "update-ref", "refs/remotes/origin/main", "main")
     try "node_modules\n".write(toFile: "\(repo)/.git/info/exclude", atomically: true, encoding: .utf8)
@@ -22,16 +22,14 @@ import Testing
 
     try sbd.sb("done", s.id)
 
-    let record = try sbd.waitFor("the record", timeout: 60, fetch: { try sbd.summaryJSON(s.id)["doneWorktree"] }) {
-      $0["state"]?.string == "kept"
-    }
+    let record = try sbd.waitForDoneWorktree(s.id, "kept")
     #expect(record["reason"]?.string?.contains("node_modules/volume") == true, Comment(rawValue: record.text))
     #expect(try String(contentsOfFile: "\(volume)/mine.txt", encoding: .utf8) == "mine")
   }
 
   /// The worktree is on sbd's volume, and git's folder of it is on the repository's.
   @Test func aToolsFileOnAnotherVolumeKeepsTheWorktree() throws {
-    let sbd = try Instance(idleStopSeconds: 100_000, config: ["doneWorktrees": ["remove": true]])
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let volume = "\(sbd.home.path)/volume"
     let image = "\(sbd.home.path)/volume.dmg"
     try FileManager.default.createDirectory(atPath: volume, withIntermediateDirectories: true)
@@ -52,7 +50,7 @@ import Testing
   /// The mode of a folder doesn't show who a list lets in or keeps out, and sbd saves only the mode.
   @Test(arguments: ["", "/config"])
   func aFolderWithAnAccessControlListAboveASavedFileKeepsTheWorktree(_ folder: String) throws {
-    let sbd = try Instance(idleStopSeconds: 100_000, config: ["doneWorktrees": ["remove": true]])
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
     let s = try session(sbd, repo)
     try "*.local\n".write(toFile: "\(repo)/.git/info/exclude", atomically: true, encoding: .utf8)
@@ -69,12 +67,12 @@ import Testing
     let fixed = try runCommand("/bin/chmod", ["-N", s.cwd + folder])
     try #require(fixed.status == 0, Comment(rawValue: fixed.stderr))
     try sbd.sb("done", s.id)
-    try sbd.waitFor("the removal", timeout: 60) { try sbd.summaryJSON(s.id)["doneWorktree"]?["state"] == "removed" }
+    try sbd.waitForDoneWorktree(s.id, "removed")
   }
 
   /// A resume couldn't make the list of the worktree's folder again, whether or not sbd saves a file from it.
   @Test func aWorktreeWithAnAccessControlListAndNoSavedFileStays() throws {
-    let sbd = try Instance(idleStopSeconds: 100_000, config: ["doneWorktrees": ["remove": true]])
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
     let s = try session(sbd, repo)
     let r = try runCommand("/bin/chmod", ["+a", "nobody deny list,search", s.cwd])
@@ -89,7 +87,7 @@ import Testing
   /// A list can keep out users that the mode lets in, and git makes no list.
   @Test(arguments: ["tool", "tool/run.sh"])
   func aTrackedEntryWithAnAccessControlListKeepsTheWorktree(_ path: String) throws {
-    let sbd = try Instance(idleStopSeconds: 100_000, config: ["doneWorktrees": ["remove": true]])
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
     try FileManager.default.createDirectory(atPath: "\(repo)/tool", withIntermediateDirectories: false)
     try sbd.commit(repo, "tool/run.sh")
@@ -104,13 +102,13 @@ import Testing
 
   /// The user removes the cause, and the next resume finishes the work of the one that failed.
   @Test func aRootThatAResumeCannotMakePrivateWaitsForTheNextResume() throws {
-    let sbd = try Instance(idleStopSeconds: 100_000, config: ["doneWorktrees": ["remove": true]])
+    let sbd = try Instance(idleStopSeconds: 100_000, config: doneWorktreesOn)
     let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
     let s = try session(sbd, repo)
     let mode = { try FileManager.default.attributesOfItem(atPath: s.cwd)[.posixPermissions] as? Int }
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: s.cwd)
     try sbd.sb("done", s.id)
-    try sbd.waitFor("the removal", timeout: 60) { try sbd.summaryJSON(s.id)["doneWorktree"]?["state"] == "removed" }
+    try sbd.waitForDoneWorktree(s.id, "removed")
     let hook = "\(repo)/.git/hooks/post-checkout"
     try writeScript(hook, "/bin/chmod +a 'nobody deny list' .")
 
@@ -135,7 +133,7 @@ import Testing
   /// Marks the session Done, and returns why sbd kept its worktree.
   private func keptReason(_ sbd: Instance, _ s: SessionSummary) throws -> String {
     try sbd.sb("done", s.id)
-    let record = try sbd.waitFor("the record", timeout: 60, fetch: { try sbd.summaryJSON(s.id)["doneWorktree"] }) {
+    let record = try sbd.waitFor("the record", timeout: 60, fetch: { try sbd.doneWorktree(s.id) }) {
       ["kept", "removed"].contains($0["state"]?.string)
     }
     #expect(record["state"]?.string == "kept")

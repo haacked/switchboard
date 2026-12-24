@@ -1,6 +1,27 @@
 import Foundation
 import SwitchboardCore
 
+/// What a resume needs to know about the removal of a session's worktree. The record says it first. `done` and `undone`
+/// replace the record, and the session's last `worktree-removed` event says it then.
+private struct RemovalFacts {
+  var branch: String?
+  /// Without it, each folder that sbd made stays private, and so does each one that it joins.
+  var folderAccess: [String: FolderAccess]?
+  var gitFolderAccess: FolderAccess?
+  /// Empty for a removal that sbd broke off, because the event is then from an earlier removal, or missing.
+  var deleted: [String]
+
+  init(record: DoneWorktree?, event: JSON?) {
+    func convert<T: Decodable>(_ key: String) -> T? {
+      event?[key].flatMap { try? JSONCoding.convert($0, to: T.self) }
+    }
+    branch = record?.branch ?? event?["branch"]?.string
+    folderAccess = record?.folderAccess ?? convert("folderAccess")
+    gitFolderAccess = record?.gitFolderAccess ?? convert("gitFolderAccess")
+    deleted = record?.isFinished != false ? event?["deleted"]?.strings ?? [] : []
+  }
+}
+
 /// The files that no tool makes again, which sbd moves out of a Done session's worktree before it deletes the
 /// worktree, and back when a resume recreates it. Each file is at exactly one place at any time, because every move is
 /// one rename, and no move replaces anything. What is on the disk decides what is left to move, because an older sbd
@@ -11,7 +32,8 @@ extension Service {
 
   /// `savedFiles` and `savedGitFiles` of the session, without the ones that are missing or empty.
   private func savedFolders(_ id: String) -> [String] {
-    [home.savedFiles(id), home.savedGitFiles(id)].filter { folder in
+    guard linkStatus(home.savedWorktree(id)) != nil else { return [] }
+    return [home.savedFiles(id), home.savedGitFiles(id)].filter { folder in
       linkStatus(folder) != nil && (try? FileManager.default.contentsOfDirectory(atPath: folder))?.isEmpty != true
     }
   }
@@ -40,7 +62,7 @@ extension Service {
   func requireFinishedResume(_ session: Session) throws {
     try queue.sync {
       guard let current = entries[session.id]?.session, resumeIsUnfinished(current) else { return }
-      throw APIError(unfinishedResumeReason(current))
+      throw DoneWorktreeKept(cause: .unfinishedResume, description: unfinishedResumeReason(current))
     }
   }
 
@@ -50,11 +72,12 @@ extension Service {
   /// the removal. sbd makes a new worktree for a new session without waiting. It runs on the state queue.
   func unfinishedResumeRefusal(folder: String, except id: String? = nil, existing: Bool = false) -> APIError? {
     let owner = entries.values.first { e in
-      guard e.session.id != id, e.session.host == nil, Self.folder(folder, isAtOrInside: e.session.cwd) else {
-        return false
-      }
-      if e.session.worktreeResuming == true, canRecreateWorktree(e) { return true }
-      return existing && (savedFilesWait(e.session) || resumeIsUnfinished(e.session))
+      guard e.session.id != id, e.session.host == nil else { return false }
+      let waits =
+        e.session.worktreeResuming == true && canRecreateWorktree(e)
+        || existing && (savedFilesWait(e.session) || resumeIsUnfinished(e.session))
+      // The look at the paths resolves both on the disk, so it comes last.
+      return waits && Self.folder(folder, isAtOrInside: e.session.cwd)
     }?.session
     return owner.map {
       APIError(
@@ -77,21 +100,32 @@ extension Service {
     )
   }
 
+  /// Throws while a resume must finish with the session's folder before claude or a shell starts there, whether the
+  /// resume is the session's own or that of another session in the folder. It runs on the state queue.
+  func requireResumedFolder(_ session: Session) throws {
+    if let refusal = unfinishedResumeRefusal(session) { throw refusal }
+    guard session.host == nil else { return }
+    if let refusal = unfinishedResumeRefusal(folder: session.cwd, except: session.id) { throw refusal }
+  }
+
+  /// Whether `unfinishedResumeRefusal` refuses the session, which runs on this Mac. `hasFiles` is what `hasSavedFiles`
+  /// says. It runs on the state queue.
+  func waitsForResume(_ session: Session, hasFiles: Bool) -> Bool {
+    hasFiles && session.savedFilesSettled != true || resumeIsUnfinished(session)
+  }
+
   /// Whether `unfinishedResumeRefusal` refuses the session for more than an ordinary removal, after which the folder is
   /// gone and the state says so, or whether the folder of a worktree that sbd kept is gone, which a resume makes again.
   /// It is false while sbd removes the worktree and while the folder is set aside, because sbd refuses a resume too
-  /// then. It runs on the state queue.
-  func waitsToFinishResume(_ session: Session) -> Bool {
-    if session.doneWorktree?.holdsFolder == true || worktreeSetAside(session) != nil { return false }
-    if linkStatus(session.cwd) == nil {
-      if session.doneWorktree?.state == .removed { return false }
-      if session.doneWorktree?.state == .kept, session.removal == nil, let e = entries[session.id],
-        canRecreateWorktree(e)
-      {
-        return true
-      }
+  /// then. `hasFiles` is as in `waitsForResume`. It runs on the state queue.
+  func waitsToFinishResume(_ session: Session, hasFiles: Bool, isSetAside: Bool) -> Bool {
+    let state = session.doneWorktree?.state
+    guard session.host == nil, session.doneWorktree?.holdsFolder != true, !isSetAside else { return false }
+    if state == .removed || state == .kept, linkStatus(session.cwd) == nil {
+      if state == .removed { return false }
+      if session.removal == nil, let e = entries[session.id], canRecreateWorktree(e) { return true }
     }
-    return unfinishedResumeRefusal(session) != nil
+    return waitsForResume(session, hasFiles: hasFiles)
   }
 
   /// Throws while files of an earlier removal are still saved, because a new move would mix two versions of them.
@@ -101,12 +135,10 @@ extension Service {
       queue.sync { entries[session.id].map { savedFilesWait($0.session) } } == true
       ? "Stop the session and put them back with: sb resume \(session.id). Or move them to another place."
       : "Move or delete them."
-    throw APIError("\(stillSavedSentence(session)) \(fix)")
-  }
-
-  /// How the reason starts when sbd keeps a worktree because files of an earlier removal are still saved.
-  func stillSavedSentence(_ session: Session) -> String {
-    "sbd still has files of \(session.cwd) from an earlier removal in \(home.savedWorktree(session.id))."
+    throw DoneWorktreeKept(
+      cause: .savedFiles,
+      description:
+        "sbd still has files of \(session.cwd) from an earlier removal in \(home.savedWorktree(session.id)). \(fix)")
   }
 
   // MARK: Out of the worktree
@@ -211,8 +243,7 @@ extension Service {
       return
         "git dropped its record of the worktree, so sbd left the tools' files from git's folder in \(home.savedGitFiles(id)): \(preview(names))."
     }
-    try requireTrashHoldsWorktree(session, session.cwd)
-    let gitFolder = try gitOutput(session.cwd, ["rev-parse", "--absolute-git-dir"], at: mac)
+    let gitFolder = try requireTrashHoldsWorktree(session, session.cwd)
     let access = queue.sync { entries[id]?.session.doneWorktree?.value.gitFolderAccess }
     try moveAllBack(admin, to: OpenFolder(gitFolder), [:], root: access)
     return nil
@@ -245,7 +276,7 @@ extension Service {
   /// off the state queue.
   func putBackDoneFiles(_ session: Session, isNew: Bool) throws -> ReturnedFiles? {
     let id = session.id
-    let (record, isResuming, hasFiles, removal, last) = try queue.sync {
+    let (record, isResuming, hasFiles, removedEvent, last) = try queue.sync {
       (
         entries[id]?.session.doneWorktree?.value, entries[id]?.session.worktreeResuming == true,
         entries[id].map { savedFilesWait($0.session) } == true,
@@ -253,29 +284,24 @@ extension Service {
         entries[id]?.facts.worktreeHead?.branch
       )
     }
+    let removal = RemovalFacts(record: record, event: removedEvent)
     var report = ReturnedFiles()
-    // The files of a removal that sbd broke off can wait too. The event is then from an earlier removal, or missing.
-    if record?.isFinished != false { report.deleted = removal?["deleted"]?.strings ?? [] }
-    // Without any record of the folders, each one that sbd made stays private, and so does each one that it joins.
-    let access = Self.folderAccess(record, removal)
-    let gitAccess =
-      record?.gitFolderAccess
-      ?? removal?["gitFolderAccess"].flatMap { try? JSONCoding.convert($0, to: FolderAccess.self) }
+    report.deleted = removal.deleted
     if hasFiles {
       do {
         try moveFilesIntoWorktree(
-          session, removedFrom: record?.branch ?? removal?["branch"]?.string ?? last, listed: record, access ?? [:],
-          gitAccess, &report)
+          session, removedFrom: removal.branch ?? last, listed: record, removal.folderAccess ?? [:],
+          removal.gitFolderAccess, &report)
       } catch {
         throw APIError(
-          "sbd can't put the files of \(session.mention) back into \(session.cwd), so claude doesn't start. The files that are not back are in \(home.savedWorktree(id)). \("\(error)".sentence) To start claude without them, move \(home.savedWorktree(id)) to another place."
+          "sbd can't put the files of \(session.mention) back into \(session.cwd), so claude doesn't start. The files that are not back are in \(home.savedWorktree(id)). \(Wait.sentence("\(error)")) To start claude without them, move \(home.savedWorktree(id)) to another place."
         )
       }
     } else {
       // A resume records the branch before it makes the worktree, and the user can have switched it since the removal.
-      let branch = isResuming ? last : record?.branch ?? removal?["branch"]?.string ?? last
+      let branch = isResuming ? last : removal.branch ?? last
       if isNew || !isOtherFolder(session, on: branch, isResuming: isResuming) {
-        try narrowWorktree(session, to: access ?? [:])
+        try narrowWorktree(session, to: removal.folderAccess ?? [:])
       }
     }
     guard hasFiles || record?.state == .removed || isResuming || (isNew && record?.state == .kept) else { return nil }
@@ -292,6 +318,7 @@ extension Service {
           if record.state == .kept { record.deleted = nil }
           record.state = .returned
           record.reason = nil
+          record.cause = nil
           $0.doneWorktree = Box(record)
         }
       }
@@ -307,7 +334,7 @@ extension Service {
       try OpenFolder(session.cwd).narrowFolders(to: access)
     } catch {
       throw APIError(
-        "sbd can't make \(session.cwd) as private as it was before the removal, so claude doesn't start. \("\(error)".sentence) Fix that, or move the folder to another place, and then run: sb resume \(session.id)"
+        "sbd can't make \(session.cwd) as private as it was before the removal, so claude doesn't start. \(Wait.sentence("\(error)")) Fix that, or move the folder to another place, and then run: sb resume \(session.id)"
       )
     }
   }
@@ -317,17 +344,11 @@ extension Service {
     try store.events(session: id, kinds: ["worktree-removed"], limit: 1, newest: true).last?.data
   }
 
-  /// Who could open the worktree's folders before the removal: from the record, or from the `worktree-removed` event
-  /// once `done` or `undone` replaced the record.
-  private static func folderAccess(_ record: DoneWorktree?, _ removal: JSON?) -> [String: FolderAccess]? {
-    record?.folderAccess
-      ?? removal?["folderAccess"].flatMap { try? JSONCoding.convert($0, to: [String: FolderAccess].self) }
-  }
-
   /// Stores that a resume starts to recreate the worktree, when sbd knows who could open it before a removal. It runs
   /// on the state queue.
   func markWorktreeResuming(_ session: Session) throws {
-    guard Self.folderAccess(session.doneWorktree?.value, try lastRemoval(session.id)) != nil else { return }
+    let removal = RemovalFacts(record: session.doneWorktree?.value, event: try lastRemoval(session.id))
+    guard removal.folderAccess != nil else { return }
     try store.durably { try update(session.id) { $0.worktreeResuming = true } }
   }
 
@@ -348,8 +369,7 @@ extension Service {
   private func isOtherFolder(_ session: Session, on branch: String?, isResuming: Bool) -> Bool {
     let folder = session.cwd
     guard let repo = session.repo else { return false }
-    guard let status = linkStatus(folder), status.st_mode & S_IFMT == S_IFDIR, linkStatus("\(folder)/.git") != nil
-    else { return true }
+    guard folderExists(folder), linkStatus("\(folder)/.git") != nil else { return true }
     let common = { [self] in
       try gitOutput($0, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
     }
@@ -404,11 +424,9 @@ extension Service {
   /// saved the files count too, unless something of one stays saved. Without a list, only the moves count.
   private func returnedPaths(_ moves: MoveBack, listed: [String]?) -> [String] {
     guard let listed else { return moves.moved }
-    func isInside(_ path: String, _ folder: String) -> Bool {
-      path == folder || path.utf8.starts(with: (folder + "/").utf8)
-    }
-    let back = listed.filter { path in !moves.stayed.contains { isInside($0, path) || isInside(path, $0) } }
-    let parts = moves.moved.filter { path in !back.contains { isInside(path, $0) || isInside($0, path) } }
+    let overlap = { (a: String, b: String) in isPath(a, atOrBelow: b) || isPath(b, atOrBelow: a) }
+    let back = listed.filter { path in !moves.stayed.contains { overlap($0, path) } }
+    let parts = moves.moved.filter { path in !back.contains { overlap($0, path) } }
     return back + parts
   }
 
@@ -444,13 +462,11 @@ extension Service {
     guard withWorktree else { return tellAboutSavedFiles(id, session.name) }
     // The purge at the next start deletes a trash entry that no removal names.
     _ = trashShares(volumeOf: status)
-    let trash = "\(home.trash)/done-\(id)-\(UUID().uuidString)"
-    let failure = rename(home.savedWorktree(id), to: trash)
+    let failure = trashDoneFolder(home.savedWorktree(id), of: id)
     guard failure == 0 else {
       logLine("can't move \(home.savedWorktree(id)) to the trash: \(UnixSocket.errnoText(failure))")
       return tellAboutSavedFiles(id, session.name, "sbd couldn't delete them: \(UnixSocket.errnoText(failure)).")
     }
-    purge(trash)
   }
 
   /// Stores a removal notice for each removed session whose saved files no notice named yet. sbd can stop between the

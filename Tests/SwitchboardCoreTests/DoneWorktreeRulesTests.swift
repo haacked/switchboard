@@ -232,7 +232,7 @@ import Testing
   @Test(arguments: [
     ("", true), ("\(id)\trefs/heads/main\n\(id)\trefs/tags/v1^{}\n", true), ("\(id)\trefs/heads/main\nmine\n", false),
     ("\(id) refs/heads/main\n", false), ("\(id)\trefs/heads/main mine\n", false), ("\(id)\tmine\n", false),
-    ("4b82\trefs/heads/main\n", false),
+    ("4b82\trefs/heads/main\n", false), ("\(id.uppercased())\trefs/heads/main\n", false),
   ])
   func onlyAListOfRefsIsOne(_ text: String, _ isList: Bool) {
     #expect(ToolsGitText.isRefList(text) == isList)
@@ -260,10 +260,6 @@ import Testing
 
   @Test func aSessionThatNothingHoldsGoesOn() {
     #expect(DoneWorktree.next(ready) == .go)
-  }
-
-  @Test func aBackgroundJobHoldsNothing() {
-    #expect(DoneWorktree.next(facts { $0.backgroundJobs = 2 }) == .go)
   }
 
   static let holds: [Named<@Sendable (inout DoneWorktree.Facts) -> Void>] = [

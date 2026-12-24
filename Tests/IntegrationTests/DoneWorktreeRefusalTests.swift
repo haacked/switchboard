@@ -761,7 +761,7 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     #expect(!itemExists(at: sbd.asideFolder(s.id)))
     #expect(try !sbd.get(s.id).live)
     try sbd.sb("resume", s.id)
-    try sbd.waitForClaudePid(s.id)
+    _ = try sbd.waitForClaudePid(s.id)
     let text = try sbd.sb("get", s.id)
     #expect(text.contains("uncommitted"), Comment(rawValue: text))
     #expect(!text.contains("stays stopped"), Comment(rawValue: text))

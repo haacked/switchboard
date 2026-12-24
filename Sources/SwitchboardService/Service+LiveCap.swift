@@ -77,8 +77,7 @@ extension Service {
     try requireRead(id)
     try requireFolder(session)
     guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
-    if let refusal = unfinishedResumeRefusal(session) { throw refusal }
-    if session.host == nil, let refusal = unfinishedResumeRefusal(folder: session.cwd, except: id) { throw refusal }
+    try requireResumedFolder(session)
     let check = launchCheck(id)
     if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
     return (session, check.codexProject)
@@ -187,7 +186,7 @@ extension Service {
   /// The queued starts of the site that the live plan can run.
   private func plannedStarts(onHost host: String?) -> [LivePlan.Start] {
     entries.values.filter {
-      $0.session.host == host && claudeState($0.session.id) != .unknown && !removing.contains($0.session.id)
+      $0.session.host == host && claudeState($0.session.id) != .unknown && !isRemovingFiles($0.session.id)
         && $0.session.startHold == nil
         && $0.session.removal?.holdsSession != true
     }.compactMap(liveStart)

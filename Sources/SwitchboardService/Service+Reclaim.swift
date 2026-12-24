@@ -186,7 +186,8 @@ extension Service {
         }
       plan.checks.append(("restore command", restoreRefusal))
       if atTop {
-        addPaths(to: &plan, keep: settings.keep + (repo?.keep ?? []), rebuildable: Set(repo?.rebuildable ?? []))
+        let rules = settings.rules(for: plan.repository)
+        addPaths(to: &plan, keep: rules.keep, rebuildable: rules.rebuildable)
       }
     }
     do {

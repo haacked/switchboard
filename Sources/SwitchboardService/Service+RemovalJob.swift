@@ -16,6 +16,9 @@ extension Service {
     return APIError("\(id) is being deleted")
   }
 
+  /// Whether `rm`, `cleanup`, or `done` is removing the session's files. It runs on the state queue.
+  func isRemovingFiles(_ id: String) -> Bool { removing.contains(id) || doneWorktreeHeld.contains(id) }
+
   /// The refusal for a request that would change a session whose files `rm`, `cleanup`, or `done` is removing, or nil.
   /// It runs on the state queue.
   func removingRefusal(_ id: String) -> APIError? {
@@ -143,7 +146,7 @@ extension Service {
     guard comesBack, let session = entries[id]?.session, let removal = session.removal, removal.state == .failed
     else { return }
     let kept: String? =
-      if removing.contains(id) {
+      if isRemovingFiles(id) {
         "`rm` or `cleanup` is removing its files"
       } else if let host = session.host {
         "it runs on \(host), where sbd can't check its folder"

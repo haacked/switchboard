@@ -164,12 +164,27 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
     case returned
   }
 
+  /// What a kept record's `reason` describes that can end without sbd. It is nil for every other reason.
+  public enum Cause: String, Codable, Sendable {
+    /// The folder is set aside.
+    case setAside
+    /// Files that sbd moved out of the folder are still saved. The reason stays when they are gone.
+    case movedOut
+    /// Files of an earlier removal are still saved.
+    case savedFiles
+    /// No resume finished with the folder.
+    case unfinishedResume
+  }
+
   public var state = State.waiting
   /// When the session was marked Done, in ms since the epoch.
   public var marked: Int64
   /// When sbd next acts on the record, in ms since the epoch.
   public var notBefore: Int64
+  /// Why sbd waits, or why it kept the worktree. In a summary, a kept record's reason also names the folders that
+  /// `cause` stands for, and it says that sbd stopped claude when `claudeStopped` is true.
   public var reason: String?
+  public var cause: Cause?
   /// The commit and the branch that the worktree had checked out. They are set from `movingAside` on.
   public var commit: String?
   public var branch: String?
@@ -185,9 +200,9 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
   public var folderAccess: [String: FolderAccess]?
   /// The same for git's folder of the worktree. sbd stores it with `savedGitFiles`.
   public var gitFolderAccess: FolderAccess?
-  /// Why the user still wants the session, when a prompt or a message came while the folder was set aside.
-  public var cancelled: String?
-  /// True once the removal told the session's claude to exit. Every later reason to keep the worktree says so.
+  /// True once a prompt or a message came while the folder was set aside, so the user still wants the session.
+  public var promptedWhileAside: Bool?
+  /// True once the removal told the session's claude to exit.
   public var claudeStopped: Bool?
 
   public init(marked: Int64, notBefore: Int64) {
@@ -203,6 +218,13 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
 
   /// Whether sbd still has work to do for the record.
   public var isOpen: Bool { state == .waiting || holdsFolder }
+
+  /// Whether the text names `path` or something below it. A path beside it whose name only starts the same, such as
+  /// `<path>-2` or `<path>.old`, doesn't count.
+  public static func names(_ path: String, in text: String) -> Bool {
+    let pattern = NSRegularExpression.escapedPattern(for: path) + "(?![\\w-]|\\.[\\w-])"
+    return text.range(of: pattern, options: .regularExpression) != nil
+  }
 }
 
 extension DoneWorktree {
@@ -220,8 +242,6 @@ extension DoneWorktree {
     public var busy: String?
     public var scheduleRunning = false
     public var restoring = false
-    /// `next` ignores the jobs, because a dev server never ends and would hold the removal forever.
-    public var backgroundJobs = 0
 
     public init() {}
   }
@@ -237,7 +257,7 @@ extension DoneWorktree {
   }
 
   /// What a removal does next. A cancel comes before a hold, so a held removal can't start after the user changed
-  /// their mind.
+  /// their mind. A background job holds nothing, because a dev server never ends and would hold the removal forever.
   public static func next(_ facts: Facts) -> Next {
     guard facts.done, !facts.launchedSinceMark, !facts.removalQueued, !facts.paused else {
       return .clear
@@ -370,7 +390,7 @@ extension DoneWorktree {
       case ("info", .file): name == "exclude" || (isMirror && name == "refs")
       case ("logs", .file): name == "HEAD"
       case ("logs", .folder): name == "refs"
-      case ("objects", .folder): ["info", "pack"].contains(name) || isHex(name, [2])
+      case ("objects", .folder): ["info", "pack"].contains(name) || GitObjectId.isHex(name, [2])
       case ("refs", _), ("modules", _): true
       default: false
       }
@@ -388,14 +408,9 @@ extension DoneWorktree {
     return nil
   }
 
-  private static func isHex(_ text: some StringProtocol, _ lengths: Set<Int>) -> Bool {
-    lengths.contains(text.utf8.count) && text.allSatisfy { "0123456789abcdef".contains($0) }
-  }
-
   /// Whether git names a file so in the `objects` folder. `path` is relative to that folder. The temporary file of a
   /// write that failed gives false, and so does the `.keep` file of a pack, which can hold a user's text.
   public static func isObjectFile(_ path: String) -> Bool {
-    let ids: Set = [40, 64]
     let parts = path.split(separator: "/", omittingEmptySubsequences: false)
     guard let folder = parts.first, let name = parts.last else { return false }
     let words = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
@@ -404,12 +419,12 @@ extension DoneWorktree {
     case ("info", 2): return ["alternates", "packs", "commit-graph"].contains(name)
     case ("info", 3) where parts[1] == "commit-graphs":
       return name == "commit-graph-chain"
-        || (stem.hasPrefix("graph-") && isHex(stem.dropFirst(6), ids) && suffix == "graph")
+        || (stem.hasPrefix("graph-") && GitObjectId.isWhole(stem.dropFirst(6)) && suffix == "graph")
     case ("pack", 2):
       return name == "multi-pack-index"
-        || (stem.hasPrefix("pack-") && isHex(stem.dropFirst(5), ids)
+        || (stem.hasPrefix("pack-") && GitObjectId.isWhole(stem.dropFirst(5))
           && ["pack", "idx", "rev", "bitmap", "mtimes", "promisor"].contains(suffix))
-    default: return parts.count == 2 && isHex(folder, [2]) && isHex(name, [38, 62])
+    default: return parts.count == 2 && GitObjectId.isHex(folder, [2]) && GitObjectId.isHex(name, [38, 62])
     }
   }
 }
@@ -473,8 +488,8 @@ public enum ToolsGitText {
   public static func isRefList(_ text: String) -> Bool {
     text.split(separator: "\n").allSatisfy { line in
       let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-      return fields.count == 2 && [40, 64].contains(fields[0].utf8.count) && fields[0].allSatisfy(\.isHexDigit)
-        && fields[1].hasPrefix("refs/") && !fields[1].contains(" ")
+      return fields.count == 2 && GitObjectId.isWhole(fields[0]) && fields[1].hasPrefix("refs/")
+        && !fields[1].contains(" ")
     }
   }
 }
@@ -547,7 +562,7 @@ extension SessionSummary {
     }
     if let worktreeSetAside {
       let place = "The folder is at \(worktreeSetAside)."
-      let known = record?.reason?.contains(worktreeSetAside) == true
+      let known = record?.cause == .setAside
       return "\(outcome): "
         + [
           record?.reason.map(Wait.sentence), known ? nil : place,

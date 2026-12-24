@@ -316,7 +316,8 @@ public final class Service {
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
-  /// The sessions in `removing` whose worktree sbd removes because they were marked Done.
+  /// The sessions whose worktree sbd removes because they were marked Done. None of them is in `removing`, and
+  /// the same requests refuse or skip them.
   var doneWorktreeHeld: Set<String> = []
   /// Removes the worktrees of the sessions that were marked Done, one at a time, off the state queue.
   let doneWorktreeQueue = DispatchQueue(label: "sbd.done-worktree")
@@ -2037,11 +2038,7 @@ public final class Service {
     }
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     // `new` checks the folder before it waits for the MCP servers, and a recreate can start during that wait.
-    if session.host == nil,
-      let refusal = recreatingRefusal(folder: session.cwd) ?? doneWorktreeRefusal(folder: session.cwd)
-    {
-      throw refusal
-    }
+    if session.host == nil, let refusal = startRefusal(folder: session.cwd) { throw refusal }
     try addEntry(session)
     record(id, "created", ["cwd": .string(folder.cwd)])
     if let parent = session.parent, entries[parent]?.session.kind.recordsSpawnedChildren == true {
@@ -2137,6 +2134,7 @@ public final class Service {
     try requireFolder(session)
     let shell = paneName(id, .shell)
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
+    if claudeState(id) == .stopped { try requireResumedFolder(session) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
     if paneRow(id, .claude) == nil {
       if let message = Service.heldPaneMessage(session) ?? (launches ? nil : Service.stoppedPaneMessage) {
@@ -3511,11 +3509,13 @@ public final class Service {
   }
 
   /// git's entry for the session's folder among the linked worktrees of `repo`. Throws when git lists none there, and
-  /// when the folder is the main checkout.
-  func linkedWorktreeEntry(_ repo: String, of session: Session, at site: any SessionSite) throws -> WorktreeEntry {
+  /// when the folder is the main checkout. `worktrees` are the entries that the caller just read.
+  func linkedWorktreeEntry(
+    _ repo: String, of session: Session, among worktrees: [WorktreeEntry]? = nil, at site: any SessionSite
+  ) throws -> WorktreeEntry {
     // git lists the main checkout first.
     guard
-      let entry = try worktreeEntries(repo, at: site).dropFirst().first(where: {
+      let entry = try (worktrees ?? worktreeEntries(repo, at: site)).dropFirst().first(where: {
         try site.samePath($0.path, session.cwd)
       })
     else {
@@ -4052,10 +4052,7 @@ public final class Service {
     out.removal = s.removal
     out.reclaim = s.reclaim
     out.atTurnEnd = s.atTurnEnd
-    out.doneWorktree = currentDoneWorktree(s)
-    if !out.live, waitsToFinishResume(s) { out.resumeUnfinished = true }
-    if s.host == nil, hasSavedFiles(id) { out.savedFilesFolder = home.savedWorktree(id) }
-    out.worktreeSetAside = worktreeSetAside(s)
+    showDoneWorktree(s, in: &out)
     // A follow-up has been Not started since it was added, which for an
     // imported one is the date of its line.
     if verdict.state == .notStarted { out.since = s.created }

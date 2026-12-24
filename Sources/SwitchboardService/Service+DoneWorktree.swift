@@ -73,6 +73,12 @@ private enum DoneWorktreeStop: Error {
   case replaced
 }
 
+/// A check that keeps the worktree for a reason that the user or a resume can end.
+struct DoneWorktreeKept: Error, CustomStringConvertible {
+  var cause: DoneWorktree.Cause
+  var description: String
+}
+
 extension Service {
   static let doneWorktreeRetryMs: Int64 = 60_000
 
@@ -94,6 +100,9 @@ extension Service {
       // A finished state also says that a folder that is still set aside is safe to delete.
       if !record.isFinished { record.state = .kept }
       record.reason = unfinishedResumeReason(session)
+      record.cause = .unfinishedResume
+      // An earlier removal stopped claude, and this reason is not about that one.
+      record.claudeStopped = nil
       return Box(record)
     case nil where session.done: return nil
     default: break
@@ -112,46 +121,75 @@ extension Service {
   /// Where the only folder of the session's worktree is while sbd neither deleted it nor could put it back, or nil. A
   /// folder at `cwd` can be the worktree itself, and what is at the other path is then not sbd's.
   func worktreeSetAside(_ session: Session) -> String? {
-    guard session.host == nil, let record = session.doneWorktree?.value, !record.holdsFolder, !record.isFinished,
-      let aside = doneWorktreeAside(session.id), linkStatus(session.cwd) == nil
+    worktreeSetAside(session, aside: doneWorktreeAside(session.id))
+  }
+
+  /// `aside` is what `doneWorktreeAside` returned.
+  private func worktreeSetAside(_ session: Session, aside: String?) -> String? {
+    guard let aside, session.host == nil, let record = session.doneWorktree?.value, !record.holdsFolder,
+      !record.isFinished, linkStatus(session.cwd) == nil
     else { return nil }
     return aside
   }
 
-  /// The sentence of a kept record's reason that says where the folder is.
-  private func setAsideSentence(_ session: Session) -> String {
-    " The folder's place is \(session.cwd), and sbd set it aside at \(home.doneWorktreeFolder(session.id))."
+  /// Fills in what the summary says about the worktree of a session that was marked Done. sbd makes a summary of every
+  /// session often, so this looks for each folder once. It runs on the state queue.
+  func showDoneWorktree(_ session: Session, in summary: inout SessionSummary) {
+    let hasFiles = session.host == nil && hasSavedFiles(session.id)
+    if session.doneWorktree != nil {
+      let aside = doneWorktreeAside(session.id)
+      summary.doneWorktree = currentDoneWorktree(session, hasFiles: hasFiles, aside: aside)
+      summary.worktreeSetAside = worktreeSetAside(session, aside: aside)
+    }
+    if hasFiles { summary.savedFilesFolder = home.savedWorktree(session.id) }
+    if !summary.live,
+      waitsToFinishResume(session, hasFiles: hasFiles, isSetAside: summary.worktreeSetAside != nil)
+    {
+      summary.resumeUnfinished = true
+    }
   }
 
-  /// The sentence of a kept record's reason that says where the saved files are.
-  private func movedOutSentence(_ id: String) -> String {
-    " Files that sbd moved out of it are in \(home.savedWorktree(id))."
-  }
-
-  /// The session's record for its summary. The user, a resume, or an `open` can change what a kept record's reason
-  /// describes. So the reason goes once nothing is at the worktree's path that it names, once a folder that it calls
-  /// set aside or saved files that it asks the user to move are gone, and once the resume that it calls unfinished is
-  /// over. An error that only names a path where sbd had the folder for a moment stays. It runs on the state queue.
-  func currentDoneWorktree(_ session: Session) -> Box<DoneWorktree>? {
-    guard var record = session.doneWorktree?.value, record.state == .kept, var reason = record.reason else {
+  /// The session's record for its summary, whose reason also says what `cause` and `claudeStopped` stand for. The user,
+  /// a resume, or an `open` can end what a kept record's reason describes, and then the summary has no reason. That is
+  /// so once the state that `cause` names is over, and once nothing is at the worktree's path that the reason names.
+  /// `hasFiles` is what `hasSavedFiles` says, and `aside` is what `doneWorktreeAside` returned. It runs on the state
+  /// queue.
+  private func currentDoneWorktree(_ session: Session, hasFiles: Bool, aside: String?) -> Box<DoneWorktree>? {
+    guard var record = session.doneWorktree?.value, record.state == .kept, let reason = record.reason else {
       return session.doneWorktree
     }
-    let id = session.id
-    let (aside, hasFiles) = (doneWorktreeAside(id), hasSavedFiles(id))
-    if !hasFiles { reason = reason.replacingOccurrences(of: movedOutSentence(id), with: "") }
     let isOver =
-      aside == nil && reason.contains(setAsideSentence(session))
-      || aside == nil && linkStatus(session.cwd) == nil && reason.contains(session.cwd)
-      || !hasFiles && reason.hasPrefix(stillSavedSentence(session))
-      || reason.hasPrefix(unfinishedResumeReason(session)) && unfinishedResumeRefusal(session) == nil
-    record.reason = isOver ? nil : reason
+      switch record.cause {
+      case .setAside: aside == nil
+      case .savedFiles: !hasFiles
+      case .unfinishedResume: !waitsForResume(session, hasFiles: hasFiles)
+      case .movedOut, nil: false
+      }
+    if isOver || aside == nil && linkStatus(session.cwd) == nil && DoneWorktree.names(session.cwd, in: reason) {
+      record.reason = nil
+      record.cause = nil
+      return Box(record)
+    }
+    var more: [String] = []
+    if record.cause == .setAside {
+      more.append(
+        "The folder's place is \(session.cwd), and sbd set it aside at \(home.doneWorktreeFolder(session.id)).")
+    }
+    if hasFiles, record.cause == .setAside || record.cause == .movedOut {
+      more.append("Files that sbd moved out of it are in \(home.savedWorktree(session.id)).")
+    }
+    if record.claudeStopped == true { more.append("sbd stopped the session's claude for the removal.") }
+    if !more.isEmpty { record.reason = ([Wait.sentence(reason)] + more).joined(separator: " ") }
     return Box(record)
   }
 
   /// The refusal while sbd removes the worktree of a session that was marked Done, or nil. It runs on the state queue.
   func doneWorktreeRefusal(_ id: String) -> APIError? {
-    guard doneWorktreeHeld.contains(id) else { return nil }
-    return APIError(
+    doneWorktreeHeld.contains(id) ? doneWorktreeRunsError(id) : nil
+  }
+
+  private func doneWorktreeRunsError(_ id: String) -> APIError {
+    APIError(
       "sbd is removing the worktree of \(mention(id)), because the session was marked Done. Try again in a moment")
   }
 
@@ -169,8 +207,7 @@ extension Service {
           "sbd set the worktree of \(mention(id)) aside at \(aside), and its place is \(e.session.cwd). Move that folder to another place, because it can hold the only copy of your work, and then resume the session"
         )
       }
-      return APIError(
-        "sbd is removing the worktree of \(mention(id)), because the session was marked Done. Try again in a moment")
+      return doneWorktreeRunsError(id)
     }
     return nil
   }
@@ -187,13 +224,11 @@ extension Service {
 
   /// Keeps every start, `rm`, and `cleanup` of the session away from its folder. It runs on the state queue.
   private func holdDoneWorktree(_ id: String) {
-    removing.insert(id)
     doneWorktreeHeld.insert(id)
   }
 
   private func releaseDoneWorktree(_ id: String) {
     guard doneWorktreeHeld.remove(id) != nil else { return }
-    removing.remove(id)
     deliverPending(id, after: 0)
   }
 
@@ -208,8 +243,8 @@ extension Service {
   }
 
   /// Applies an event that shows that the user wants the session. Once the folder may be set aside, only the removal
-  /// changes the state, so this stores a prompt in `cancelled` for it. `fold` calls it for each new event, and a replay
-  /// at the start of sbd does not. It runs on the state queue.
+  /// changes the state, so this only stores that a prompt came. `fold` calls it for each new event, and a
+  /// replay at the start of sbd does not. It runs on the state queue.
   func followDoneWorktree(_ id: String, _ event: Event) {
     guard let record = entries[id]?.session.doneWorktree?.value else { return }
     let change: ((inout DoneWorktree?) -> Void)? =
@@ -221,7 +256,7 @@ extension Service {
       case ("UserPromptSubmit", .waiting) where !event.fromSubagent, ("sent", .waiting):
         { $0.keep(DoneWorktree.promptReason, now: nowMs()) }
       case ("UserPromptSubmit", .movingAside) where !event.fromSubagent, ("sent", .movingAside):
-        { $0?.cancelled = DoneWorktree.promptReason }
+        { $0?.promptedWhileAside = true }
       default: nil
       }
     guard let change else { return }
@@ -243,7 +278,7 @@ extension Service {
     facts.launchedSinceMark = (e.facts.lastLaunch ?? 0) > record.marked
     facts.removalQueued = e.session.removal != nil || e.session.atTurnEnd?.value.removal != nil
     facts.paused = e.session.pause != nil || e.session.pendingPause != nil
-    facts.promptedSinceMark = record.cancelled != nil
+    facts.promptedSinceMark = record.promptedWhileAside == true
     facts.turnRunning = e.facts.turnRunning
     facts.subagentRunning =
       e.facts.subagentsRunning(now: now) || e.facts.openCalls.values.contains { $0.agent != nil }
@@ -252,10 +287,9 @@ extension Service {
     facts.restoring =
       restoresInFlight.contains(id) || orphanedRestores.contains(id) || restoreQueue.contains(id)
       || [.restoring, .reclaiming].contains(e.session.reclaim?.state)
-    facts.backgroundJobs = e.facts.jobs
     facts.busy = busyRefusal(id)?.description
     if e.queuedSince != nil { facts.busy = "\(mention(id)) is queued to start" }
-    if removing.contains(id), !doneWorktreeHeld.contains(id) {
+    if removing.contains(id) {
       facts.busy = "another request removes the files of \(mention(id))"
     }
     if !stopped {
@@ -441,8 +475,8 @@ extension Service {
           return recordPanes(session.id, caller: [])
         }
         slowDoneLook()
-        let (sorted, table) = try settledProcesses(
-          session, panes, countingUsers: true, attributedOnly: true, at: mac, while: { _ in false })
+        let (sorted, table) = try sessionProcesses(
+          session, panes, countingUsers: true, unrecorded: .foreign, at: mac)
         let own = panes.ownPids(in: table)
         let foreign = sorted.foreign.filter { !own.contains($0.pid) }
         guard foreign.isEmpty else {
@@ -549,7 +583,7 @@ extension Service {
   private func stopDoneSession(_ session: Session, marked: Int64) throws {
     try stopPanes(
       of: session, in: SiteScope(site: mac, require: {}), ancestry: nil, command: "sb done",
-      again: "mark the session Done again", stoppingOrphans: false, cancelRunsFirst: false, beforeInstall: {},
+      again: "mark the session Done again", unrecorded: .foreign, cancelRunsFirst: false, beforeInstall: {},
       afterInstall: {
         try requireDoneWorktree(session.id, marked: marked, .waiting)
         try requireIdleShell(session)
@@ -592,7 +626,7 @@ extension Service {
     try queue.sync {
       try requireDoneWorktree(id, marked: marked, .waiting, stopped: true)
       try requireAlone(session)
-      try requireStillRemovable(session)
+      try requireStillRemovable(session, withFolder: false)
       guard entries[id]?.facts.worktreeHead?.value == checked.head else {
         throw APIError("the last commit that sbd stored for the worktree changed while sbd checked it.")
       }
@@ -666,7 +700,7 @@ extension Service {
       try updateDoneWorktree(id) {
         $0?.state = .removed
         $0?.reason = nil
-        $0?.cancelled = nil
+        $0?.promptedWhileAside = nil
       }
     }
     discardDoneWorktree(id)
@@ -683,13 +717,20 @@ extension Service {
     guard trashShares(volumeOf: folder) else {
       return logLine("can't delete \(aside): the trash at \(home.trash) is on another volume")
     }
-    let trash = "\(home.trash)/done-\(id)-\(UUID().uuidString)"
-    let failure = rename(aside, to: trash)
+    let failure = trashDoneFolder(aside, of: id)
     guard failure == 0 else {
       return logLine("can't move \(aside) to the trash: \(UnixSocket.errnoText(failure))")
     }
     removeEmptySavedFolders(id)
-    purge(trash)
+  }
+
+  /// Moves a folder of the session below `done-worktrees` into the trash and deletes it there. It returns 0, or the
+  /// errno of the move that failed. The caller runs `trashShares` first, which makes the trash.
+  func trashDoneFolder(_ folder: String, of id: String) -> Int32 {
+    let trash = "\(home.trash)/done-\(id)-\(UUID().uuidString)"
+    let failure = rename(folder, to: trash)
+    if failure == 0 { purge(trash) }
+    return failure
   }
 }
 
@@ -718,13 +759,11 @@ extension Service {
       return queue.sync { releaseDoneWorktree(id) }
     }
     let keep = { [self] (reason: String) in
-      let files = hasSavedFiles(id) ? movedOutSentence(id) : ""
-      let isAside = linkStatus(aside) != nil
-      let paths = (isAside ? setAsideSentence(session) : "") + files
-      queue.sync { settle(id) { $0.keep(reason.sentence + paths, now: nowMs()) } }
+      let cause: DoneWorktree.Cause? = linkStatus(aside) != nil ? .setAside : hasSavedFiles(id) ? .movedOut : nil
+      queue.sync { settle(id) { $0.keep(Wait.sentence(reason), cause, now: nowMs()) } }
     }
     let keepSaved = { (failure: any Error) in
-      let first = error.flatMap { $0 is DoneWorktreeStop ? nil : "\($0)".sentence + " " } ?? ""
+      let first = error.flatMap { $0 is DoneWorktreeStop ? nil : Wait.sentence("\($0)") + " " } ?? ""
       keep("\(first)sbd couldn't move every saved file back: \(failure)")
     }
     var left: String?
@@ -787,7 +826,9 @@ extension Service {
     queue.sync {
       if let left {
         let first = error.flatMap { $0 is DoneWorktreeStop ? nil : "\($0)" } ?? "sbd put the worktree's folder back"
-        return settle(id) { $0.keep("\(first.sentence) \(left)", now: nowMs()) }
+        return settle(id) {
+          $0.keep("\(Wait.sentence(first)) \(left)", (error as? DoneWorktreeKept)?.cause, now: nowMs())
+        }
       }
       guard let record, !record.isOpen else {
         return settleInPlace(id, marked: record?.marked, error)
@@ -830,6 +871,7 @@ extension Service {
       try updateDoneWorktree(id, keepUnsaved: true) {
         $0?.notBefore = nowMs() + Self.doneWorktreeRetryMs
         $0?.reason = reason
+        $0?.cause = nil
         if let state { $0?.state = state }
       }
     }
@@ -844,16 +886,15 @@ extension Service {
     settle(id) {
       if case DoneWorktreeStop.cleared? = error { $0 = nil }
       if !e.session.done { $0 = nil }
-      $0?.state = .waiting
-      $0?.commit = nil
-      $0?.branch = nil
-      $0?.deleted = nil
-      $0?.saved = nil
-      $0?.savedGitFiles = nil
-      $0?.folderAccess = nil
-      $0?.gitFolderAccess = nil
-      if let cancelled = record.cancelled {
-        $0.keep(cancelled, now: nowMs())
+      if $0 != nil {
+        var fresh = DoneWorktree(marked: record.marked, notBefore: record.notBefore)
+        fresh.reason = record.reason
+        fresh.promptedWhileAside = record.promptedWhileAside
+        fresh.claudeStopped = record.claudeStopped
+        $0 = fresh
+      }
+      if record.promptedWhileAside == true {
+        $0.keep(DoneWorktree.promptReason, now: nowMs())
         return
       }
       switch error {
@@ -863,7 +904,7 @@ extension Service {
         $0?.reason = "\(DoneWorktree.holdPrefix)\(unanswered)"
       case DoneWorktreeStop.held(let reason)?: $0?.reason = reason
       case DoneWorktreeStop.cleared?, DoneWorktreeStop.replaced?: break
-      case let error?: $0.keep("\(error)".sentence, now: nowMs())
+      case let error?: $0.keep(Wait.sentence("\(error)"), (error as? DoneWorktreeKept)?.cause, now: nowMs())
       }
     }
   }
@@ -878,17 +919,13 @@ extension Service {
 }
 
 extension DoneWorktree? {
-  /// Keeps the worktree for the reason given. A session whose folder is set aside can lack a record, and it gets one.
-  fileprivate mutating func keep(_ reason: String, now: Int64) {
+  /// Keeps the worktree for the reason and the cause given. A session whose folder is set aside can lack a record, and
+  /// it gets one.
+  fileprivate mutating func keep(_ reason: String, _ cause: DoneWorktree.Cause? = nil, now: Int64) {
     var record = self ?? DoneWorktree(marked: now, notBefore: now)
     record.state = .kept
-    record.reason =
-      record.claudeStopped == true
-      ? reason.sentence + " sbd stopped the session's claude for the removal." : reason
+    record.reason = reason
+    record.cause = cause
     self = record
   }
-}
-
-extension String {
-  var sentence: String { hasSuffix(".") ? self : self + "." }
 }

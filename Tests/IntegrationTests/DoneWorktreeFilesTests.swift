@@ -335,6 +335,47 @@ import Testing
     try expectOnlyAResumeStarts(b)
   }
 
+  /// A shell in the folder could add files before the resume limits who may open the folder. `sb open` of a paused
+  /// session passes the checks that a start of claude makes.
+  @Test(arguments: ["stopped", "paused"])
+  func noShellStartsBeforeTheResumeFinishes(_ kind: String) throws {
+    let b = try removedPrivate()
+    try stopDuringTheCheckout(b)
+    if kind == "paused" { try b.sbd.sb("pause", b.s.id) }
+    let shell = "\(b.s.id)-shell"
+
+    for command in [["shell", b.s.id, "--open"], ["open", b.s.id, "--terminals"]] {
+      let r = try b.sbd.run(command)
+      #expect(r.status != 0, Comment(rawValue: "\(command)"))
+      #expect(r.stderr.contains("sb resume \(b.s.id)"), Comment(rawValue: r.stderr))
+      #expect(try !b.sbd.hasTmuxSession(shell), Comment(rawValue: "\(command)"))
+    }
+    let refused = #expect(throws: (any Error).self) { try b.sbd.client.terminals(b.s.id) }
+    #expect(refused.map { "\($0)" }?.contains("sb resume \(b.s.id)") == true)
+    #expect(try !b.sbd.hasTmuxSession(shell))
+
+    try b.sbd.sb("shell", b.s.id, "--close")
+    try b.sbd.sb("resume", b.s.id, "--message", "go on")
+    #expect(mode(b.s.cwd) == 0o700)
+    try b.sbd.sb("shell", b.s.id, "--open")
+    #expect(try b.sbd.hasTmuxSession(shell))
+  }
+
+  @Test func aSessionWhoseClaudeRunsOpensItsShellWhileTheResumeIsUnfinished() throws {
+    let b = try removable()
+    try b.sbd.editStoredSession(b.s.id) { $0.worktreeResuming = true }
+    let claude = try b.sbd.waitForClaudePid(b.s.id)
+    let shell = "\(b.s.id)-shell"
+
+    try b.sbd.sb("shell", b.s.id, "--close")
+    #expect(try !b.sbd.hasTmuxSession(shell))
+    try b.sbd.sb("open", b.s.id, "--terminals")
+    try b.sbd.sb("shell", b.s.id, "--open")
+
+    #expect(try b.sbd.hasTmuxSession(shell))
+    #expect(try b.sbd.get(b.s.id).claudePid == claude)
+  }
+
   /// The record says `returned` after the first resume, and the user deletes the folder later.
   @Test func aStopWhileGitRecreatesAReturnedWorktreeLeavesNoOpenRoot() throws {
     let b = try removedPrivate()
@@ -412,6 +453,7 @@ import Testing
 
     let reason = try JSONCoding.decoder.decode(JSON.self, from: Data(r.stdout.utf8))["doneWorktree"]?["reason"]?.string
     #expect(reason?.contains("sb resume \(b.s.id)") == true, Comment(rawValue: r.stdout))
+    #expect(try b.sbd.doneWorktree(b.s.id)?["cause"] == "unfinishedResume")
     #expect(itemExists(at: b.s.cwd))
     // An earlier resume can have sent the message of `expectResumeWorks`, and its old reply would end the wait early.
     try b.sbd.sb("resume", b.s.id, "--message", "finish it")
@@ -437,6 +479,7 @@ import Testing
     let kept = try b.sbd.waitForDoneWorktree(b.s.id, "kept")
 
     #expect(kept["reason"]?.string?.contains("sb resume \(b.s.id)") == true, Comment(rawValue: kept.text))
+    #expect(kept["cause"] == "unfinishedResume", Comment(rawValue: kept.text))
     try b.sbd.expectResumeWorks(b.s, at: b.tip)
     #expect(mode(b.s.cwd) == 0o700)
   }
@@ -1176,8 +1219,9 @@ import Testing
 
     try b.sbd.sb("done", b.s.id)
 
-    let reason = try b.sbd.waitForDoneWorktree(b.s.id, "kept")["reason"]?.string ?? ""
-    #expect(reason.contains(b.sbd.savedFolder(b.s.id)), Comment(rawValue: reason))
+    let record = try b.sbd.waitForDoneWorktree(b.s.id, "kept")
+    #expect(record["reason"]?.string?.contains(b.sbd.savedFolder(b.s.id)) == true, Comment(rawValue: record.text))
+    #expect(record["cause"] == "savedFiles", Comment(rawValue: record.text))
     try b.sbd.sb("undone", b.s.id)
     #expect(try b.sbd.doneWorktree(b.s.id) == nil)
     try b.sbd.stop(b.s.id)
@@ -1383,7 +1427,9 @@ import Testing
 
     try sbd.release(DoneGate.save(1))
 
-    let reason = try sbd.waitForDoneWorktree(s.id, "kept")["reason"]?.string ?? ""
+    let kept = try sbd.waitForDoneWorktree(s.id, "kept")
+    #expect(kept["cause"] == "setAside", Comment(rawValue: kept.text))
+    let reason = kept["reason"]?.string ?? ""
     let worktree = aside
     #expect(!itemExists(at: s.cwd))
     #expect(reason.contains(s.cwd), Comment(rawValue: reason))
@@ -1597,7 +1643,9 @@ import Testing
 
     try held.restart(from: DoneGate.releasing) { try write("theirs", to: place) }
 
-    let reason = try sbd.waitForDoneWorktree(s.id, "kept")["reason"]?.string ?? ""
+    let record = try sbd.waitForDoneWorktree(s.id, "kept")
+    #expect(record["cause"] == "movedOut", Comment(rawValue: record.text))
+    let reason = record["reason"]?.string ?? ""
     #expect(reason.contains(place), Comment(rawValue: reason))
     #expect(reason.contains(sbd.savedFolder(s.id)), Comment(rawValue: reason))
     #expect(try sbd.folderNumber(s.cwd) == held.folder)
