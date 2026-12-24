@@ -88,9 +88,10 @@ case "units": package.targets.removeAll { $0.name == "IntegrationTests" }
 default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '\(testTargets)'")
 }
 
-// Linux builds only the sbd and sb products and the IntegrationTests target, by name. Every target of macOS stays in the
-// manifest there, because CI reads the package on Linux to pick the macOS jobs (bin/lib/ci-jobs). The modules below
-// stand in for Apple's modules of the same name. None may be named Darwin, because packages test canImport(Darwin).
+// Linux builds only the sbd and sb products and the IntegrationTests target. Every target of macOS stays in the manifest
+// there unless SB_TEST_TARGETS is integration, because CI reads the package on Linux to pick the macOS jobs
+// (bin/lib/ci-jobs). The modules below stand in for Apple's modules of the same name. None may be named Darwin, because
+// packages test canImport(Darwin).
 #if os(Linux)
   package.dependencies.append(.package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"))
   package.targets += [

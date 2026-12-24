@@ -20,8 +20,7 @@
       nc.standardInput = Pipe()
       try nc.run()
       defer { nc.terminate() }
-      let fd = accept(listener, nil, nil)
-      try #require(fd >= 0)
+      let fd = try acceptOne(listener)
       defer { close(fd) }
       try body(nc, try #require(UnixSocket.peerToken(fd)))
     }

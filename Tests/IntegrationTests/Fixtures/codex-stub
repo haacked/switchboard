@@ -367,15 +367,15 @@ start_thread() {
 
 # model_shell <command>: runs the command as the model's shell does, and prints its output.
 model_shell() {
-  local profile='(version 1)(allow default)' real wrapper=()
+  local profile='(version 1)(allow default)' real run=(sh -c "$1")
   if ! socket_allowed && [ -n "${SB_HOME-}" ]; then
     real=$(cd "$SB_HOME" && pwd -P)
     profile+="(deny network-outbound (remote unix-socket (path-literal \"$SB_HOME/sbd.sock\")) (remote unix-socket (path-literal \"$real/sbd.sock\")))"
   fi
   # Linux has no sandbox-exec, so the command there reaches sbd's socket whatever the flags say.
-  if [ "$(uname)" != Linux ]; then wrapper=(sandbox-exec -p "$profile"); fi
+  if [ "$(uname)" != Linux ]; then run=(sandbox-exec -p "$profile" "${run[@]}"); fi
   CODEX_THREAD_ID=$thread CODEX_SESSION_ID=$thread CODEX_SANDBOX=seatbelt CODEX_CI=1 \
-    ${wrapper[@]+"${wrapper[@]}"} sh -c "$1" 2>&1
+    "${run[@]}" 2>&1
 }
 
 # tool <command>: a shell command that needs no approval. It sets tool_out.

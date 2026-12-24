@@ -48,6 +48,30 @@
   /// Linux has no autorelease pools, so Foundation frees each object with its last reference.
   public func autoreleasepool<T>(invoking body: () throws -> T) rethrows -> T { try body() }
 
+  /// The path with its tilde expanded and its `.`, `..`, and empty parts removed. It keeps symlinks, as macOS's
+  /// `standardizingPath` does. Foundation on Linux resolves them. A `..` after a symlink drops the symlink, where macOS
+  /// goes to the parent of its target.
+  public func standardizedKeepingSymlinks(_ path: String) -> String {
+    let path = (path as NSString).expandingTildeInPath
+    let isAbsolute = path.hasPrefix("/")
+    var parts: [Substring] = []
+    for part in path.split(separator: "/") where part != "." {
+      if part != ".." {
+        parts.append(part)
+      } else if let last = parts.last, last != ".." {
+        parts.removeLast()
+      } else if !isAbsolute {
+        parts.append(part)
+      }
+    }
+    return (isAbsolute ? "/" : "") + parts.joined(separator: "/")
+  }
+
+  // SwitchboardService has its own, because a public one here would be ambiguous with Foundation's there.
+  extension NSString {
+    var standardizingPath: String { standardizedKeepingSymlinks(self as String) }
+  }
+
   extension NSString {
     public var abbreviatingWithTildeInPath: String {
       let path = self as String

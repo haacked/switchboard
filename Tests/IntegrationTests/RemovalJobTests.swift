@@ -2,6 +2,8 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+@testable import SwitchboardService
+
 extension Instance {
   /// How many times the stub ran with the session's conversation, which counts the launches of its claude.
   fileprivate func launches(_ s: SessionSummary) -> Int {
@@ -716,10 +718,10 @@ private final class FolderHold {
     let hold = try FolderHold(sbd, a.cwd)
     defer { hold.end() }
     let rm = try sbd.startRm(a.id)
-    // The pane was tmux's last, so the server exits. sbd refuses a request whose read of the panes that exit cuts off.
+    // The pane was tmux's last, so the server exits. sbd refuses a request that arrives during that exit (#946).
     try sbd.waitFor("tmux's server to exit after rm closes a's shell pane") {
-      let r = try runCommand(terminals.tmux, ["-S", terminals.socket, "list-sessions"])
-      return r.stderr.contains("no server running") || r.stderr.contains("No such file or directory")
+      TerminalHost.saysNoServer(
+        try runCommand(terminals.tmux, ["-S", terminals.socket, "list-sessions"]).stderr)
     }
 
     let second = try sbd.run("rm", a.id, "--worktree")
