@@ -193,7 +193,11 @@ extension Instance {
     }
   }
 
-  func lockForSupacode(_ repo: String, _ cwd: String) throws {
+  /// Locks the worktree as Supacode does. `origin/HEAD` names main, as in a clone, so sbd can tell the default branch.
+  func lockForSupacode(_ repo: String, _ cwd: String, defaultBranch: String? = "main") throws {
+    if let defaultBranch {
+      try git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/\(defaultBranch)")
+    }
     try git(repo, "worktree", "lock", "--reason", supacodeLock, cwd)
   }
 }

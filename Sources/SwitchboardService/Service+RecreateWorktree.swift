@@ -70,6 +70,9 @@ extension Service {
         .split(separator: "\n").count
       queue.sync {
         if let main { memoryCheckouts[session.cwd] = main }
+        // The folder can switch branches again, so a later delete must not use the branch that an earlier one recorded
+        // as it removed the old folder. `removedBranch` ignores a record that is older than this event.
+        record(session.id, "branch", ["branch": .string(made.branch)])
         record(
           session.id, "worktree",
           [
