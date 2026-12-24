@@ -10,10 +10,11 @@ protocol AppCodeLookup: Sendable {
   /// The app's executable. No environment variable or config key sets it.
   var appPath: String { get }
   /// The main executable of the process that `token` names, or nil when the token names no live process. A token
-  /// that the kernel recorded before its process exited or exec'd names no live process.
+  /// that the kernel recorded before its process exited names no live process. On macOS, neither does one from before
+  /// an exec.
   func codePath(of token: audit_token_t) -> String?
-  /// Whether `token` still names a live process. A token stops naming its process when the process exits or execs,
-  /// even when the OS gives its pid to another process.
+  /// Whether `token` still names a live process. A token stops naming its process when the process exits, even
+  /// when the OS gives its pid to another process. On macOS it also stops when the process execs.
   func isLive(_ token: audit_token_t) -> Bool
 }
 

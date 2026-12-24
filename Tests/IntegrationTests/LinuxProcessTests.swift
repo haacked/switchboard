@@ -6,7 +6,8 @@
 
   @testable import SwitchboardService
 
-  /// The Linux code behind sbd's caller check and `DetachedRun`. The unit tests of both run only on macOS.
+  /// The Linux code behind sbd's caller check, `DetachedRun`, and the read of tmux's panes. The unit tests of all three
+  /// run only on macOS.
   @Suite(.blocking(timeLimit: .seconds(60))) struct LinuxProcessTests {
     /// Accepts the connection of a new `nc` and returns the token that names it.
     private func client(_ body: (Process, audit_token_t) throws -> Void) throws {
@@ -72,6 +73,49 @@
       #expect(result.exit == 0)
       #expect(try String(contentsOfFile: made, encoding: .utf8) == "\(pid)\n")
       #expect(result.tail == "\(pid)", "the child leads its own session")
+    }
+
+    @Test func aDetachedProgramStartsWithNoSignalBlockedOrIgnored() throws {
+      let folder = try TestHome.make()
+      defer { _ = try? TestHome.reap(folder) }
+      let log = "\(folder)/log"
+      // An ignored signal stays ignored across exec, and sbd ignores this one.
+      _ = ignoreSIGPIPE
+
+      _ = try DetachedRun.run(
+        executable: "/usr/bin/grep", arguments: ["-E", "^Sig(Blk|Ign):", "/proc/self/status"], env: [:],
+        folder: folder, log: log, timeout: 20)
+
+      let none = String(repeating: "0", count: 16)
+      #expect(try String(contentsOfFile: log, encoding: .utf8) == "SigBlk:\t\(none)\nSigIgn:\t\(none)\n")
+    }
+
+    /// The fake tmux fails its first `list-panes` as a server that is exiting does. Its later answers list a pane, or
+    /// say that no server runs.
+    @Test(arguments: ["server exited unexpectedly", "no current target"], [true, false])
+    func thePanesAreReadAgainWhenTmuxFailsOnce(_ error: String, _ isRunning: Bool) throws {
+      let folder = try TestHome.make()
+      defer { _ = try? TestHome.reap(folder) }
+      let (tmux, flag) = ("\(folder)/tmux", "\(folder)/fail")
+      let answer = isRunning ? #"printf 'a\t12\t0\t0\t11\ttitle\n'"# : "echo 'no server running on s' >&2; exit 1"
+      try """
+      #!/bin/sh
+      case " $* " in *" list-panes "*)
+        if /bin/rm '\(flag)' 2>/dev/null; then echo '\(error)' >&2; exit 1; fi
+        \(answer) ;;
+      esac
+
+      """.write(toFile: tmux, atomically: true, encoding: .utf8)
+      chmod(tmux, 0o755)
+      FileManager.default.createFile(atPath: flag, contents: nil)
+      var config = Config()
+      config.tmux = tmux
+      let host = try TerminalHost(home: Home(path: folder), config: config, machine: LocalMachine())
+
+      let panes = try host.checkedPanes()
+
+      #expect(!FileManager.default.fileExists(atPath: flag), "tmux failed once")
+      #expect(panes.mapValues(\.pid) == (isRunning ? ["a": 12] : [:]))
     }
 
     @Test func aDetachedProgramGetsOnlyItsEnvironmentAndFiles() throws {
