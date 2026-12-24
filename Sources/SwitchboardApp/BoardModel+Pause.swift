@@ -2,12 +2,15 @@ import Foundation
 import SwitchboardCore
 
 extension BoardModel {
-  /// Pauses one session with no reason, condition, or message.
-  func pause(_ id: String) { perform("pause", ["session": .string(id)]) }
-
-  /// Pauses one session until `until`, when sbd resumes it.
-  func pause(_ id: String, until: Date) {
-    perform("pause", ["session": .string(id), "until": .string(Self.requestTime(until))])
+  /// Pauses one session with no reason or message. sbd resumes it at `until`, or the user resumes it when `until` is
+  /// nil. The Inbox moves its focus from the paused item to the next one.
+  func pause(_ id: String, until: Date? = nil) {
+    guard pausing.insert(id).inserted else { return }
+    var args: [String: JSON] = ["session": .string(id)]
+    if let until { args["until"] = .string(Self.requestTime(until)) }
+    perform("pause", args, finally: { self.pausing.remove(id) })
+    // The request names the place that the user paused from, so the Inbox moves on after `perform` reads it.
+    stepInboxPast(id)
   }
 
   /// Moves the reminder of a paused session to `at`.

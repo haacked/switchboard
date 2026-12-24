@@ -5,12 +5,13 @@ import Testing
 
 /// The keys that a brief may hold, and the keys of its `pr` object.
 private let briefKeys: Set<String> = [
-  "id", "name", "url", "state", "reason", "acknowledged", "snoozedUntil", "pr", "waitLine",
+  "id", "name", "url", "state", "reason", "acknowledged", "paused", "pr", "waitLine",
 ]
 private let briefPRKeys: Set<String> = ["number", "repo", "state", "status", "checks"]
 
-/// The keys that the brief and the full JSON share with the same meaning, outside `pr`.
-private let sharedKeys = ["id", "name", "url", "state", "acknowledged", "snoozedUntil"]
+/// The keys that the brief and the full JSON share with the same meaning, outside `pr`. The full JSON has no `paused`
+/// key, so `theBriefSaysPausedExactlyWhenTheFullJSONHasAPause` checks that one.
+private let sharedKeys = ["id", "name", "url", "state", "acknowledged"]
 
 private let until: Int64 = 1_795_000_000_000
 
@@ -117,25 +118,31 @@ private func longCIWait(_ number: Int, id: String? = nil) -> Wait {
     #expect(try brief(s)["acknowledged"] == .bool(true))
   }
 
-  @Test func aSnoozedSessionCarriesSnoozedUntil() throws {
+  @Test func aPausedSessionCarriesPaused() throws {
     var s = sessionSummary()
-    s.snoozedUntil = until
+    s.pause = pauseOf()
 
-    #expect(try brief(s)["snoozedUntil"] == .number(Double(until)))
+    #expect(try brief(s)["paused"] == .bool(true))
   }
 
-  /// The ended-snooze note shows only in the text line, through `reasonLine`.
-  @Test func theEndedSnoozeNoteStaysOutOfTheJSON() throws {
-    var s = sessionSummary()
-    s.snoozeNote = "snoozed until 2026-11-15 09:00"
+  /// The key is absent rather than false.
+  @Test func aSessionThatIsNotPausedHasNoPausedKey() throws {
+    #expect(try !keys(brief(sessionSummary())).contains("paused"))
+  }
 
-    #expect(try !keys(brief(s)).contains("snoozeNote"))
+  /// Why the pause woke shows only in the text line, through `reasonLine`.
+  @Test func theWakeOfAPauseStaysOutOfTheJSON() throws {
+    var s = sessionSummary()
+    s.pause = pauseOf()
+    s.pauseWake = "CI failed"
+
+    #expect(try !keys(brief(s)).contains("pauseWake"))
   }
 
   @Test func aBriefRoundTripsThroughJSON() throws {
     var s = sessionSummary(waits: [ciWait(422), manualWait("ask Alex")], pr: briefPR())
     s.acknowledged = true
-    s.snoozedUntil = until
+    s.pause = pauseOf()
     let original = SessionBrief(s)
 
     let decoded = try JSONCoding.decode(SessionBrief.self, from: try JSONCoding.encode(original))
@@ -303,7 +310,7 @@ private func longCIWait(_ number: Int, id: String? = nil) -> Wait {
     s.name = String(repeating: "n", count: 40)
     s.lastReply = String(repeating: "x", count: 5_000)
     s.acknowledged = true
-    s.snoozedUntil = until
+    s.pause = pauseOf(reason: String(repeating: "理", count: 280))
 
     let brief = SessionBrief(s)
     let bytes = try JSONCoding.encode(brief).utf8.count
@@ -317,7 +324,7 @@ private func longCIWait(_ number: Int, id: String? = nil) -> Wait {
 
   /// The session shapes that store or read a brief field differently.
   enum Shape: String, CaseIterable, Sendable {
-    case plain, noURL, acknowledged, notAcknowledged, snoozed, snoozeNote
+    case plain, noURL, acknowledged, notAcknowledged, paused, duePause, wokenPause, pausedAndDone
     case openPR, mergedPR, closedPR, prWithoutChecks
     case oneWait, duplicateWaits, sevenWaits, fitsOnlyWithoutTheCount, sessionWait, callerWait, manualLongNote, dateWait
     case multiLineReason, longReason, emptyReason
@@ -330,8 +337,16 @@ private func longCIWait(_ number: Int, id: String? = nil) -> Wait {
       case .noURL: s.url = nil
       case .acknowledged: s.acknowledged = true
       case .notAcknowledged: s.acknowledged = false
-      case .snoozed: s.snoozedUntil = until
-      case .snoozeNote: s.snoozeNote = "snoozed until 2026-11-15 09:00"
+      case .paused: s.pause = pauseOf()
+      case .duePause:
+        s.pause = pauseOf(remindAt: 1)
+        s.pauseDue = .reminder
+      case .wokenPause:
+        s.pause = pauseOf()
+        s.pauseWake = "CI failed"
+      case .pausedAndDone:
+        s.pause = pauseOf()
+        s.markedDone = true
       case .openPR: s.pr = briefPR(state: .open)
       case .mergedPR: s.pr = briefPR(state: .merged)
       case .closedPR: s.pr = briefPR(state: .closed)
@@ -382,6 +397,16 @@ private func longCIWait(_ number: Int, id: String? = nil) -> Wait {
     for key in sharedKeys {
       #expect(b[key] == full[key], "\(key): \(b.text)")
     }
+  }
+
+  @Test(arguments: Shape.allCases)
+  func theBriefSaysPausedExactlyWhenTheFullJSONHasAPause(_ shape: Shape) throws {
+    let s = shape.summary
+    let full = try JSON(encoding: s)
+
+    let b = try brief(s)
+
+    #expect(b["paused"] == (full["pause"] == nil ? nil : .bool(true)), "\(b.text)")
   }
 
   @Test(arguments: Shape.allCases)
@@ -448,18 +473,12 @@ private func longCIWait(_ number: Int, id: String? = nil) -> Wait {
     #expect(s.briefLine.contains("Needs a review (acknowledged)"))
   }
 
-  @Test func aSnoozedSessionsLineCarriesTheSnoozeLabel() {
+  @Test func aPausedSessionThatWokeSaysWhyInItsLine() {
     var s = sessionSummary()
-    s.snoozedUntil = until
+    s.pause = pauseOf()
+    s.pauseWake = "CI failed"
 
-    #expect(s.briefLine.contains(Snooze.label(until: until)))
-  }
-
-  @Test func aSessionWhoseSnoozeEndedShowsTheNoteInItsLine() {
-    var s = sessionSummary()
-    s.snoozeNote = "snoozed until 2026-11-15 09:00"
-
-    #expect(s.briefLine.contains("(snoozed until 2026-11-15 09:00)"))
+    #expect(s.briefLine.contains("Needs a review (paused, woke: CI failed)"))
   }
 
   @Test func aSessionWithAPRNamesTheRepoAndNumber() {

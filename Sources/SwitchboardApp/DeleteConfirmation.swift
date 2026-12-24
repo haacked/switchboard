@@ -20,7 +20,10 @@ enum DeleteConfirmation {
 
   var message: String {
     switch self {
-    case .work(let s, let todos): todos.message(before: BoardModel.deletePlan(s).message)
+    case .work(let s, let todos):
+      todos.message(
+        before: [DoneRemovalText.paused(s).map { "\($0)." }, BoardModel.deletePlan(s).message]
+          .compactMap { $0 }.joined(separator: "\n\n"))
     case .conversation(_, let text): text.message
     }
   }

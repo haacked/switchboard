@@ -42,6 +42,14 @@ private func usage(_ limits: [(String, Double)]) -> AccountUsage {
     #expect(!summary(state: .readyToMerge, hasPR: false).canMerge)
   }
 
+  @Test func aPausedSessionThatWokeCannotMerge() {
+    var s = summary(state: .readyToMerge, mergeMethod: .merge)
+    s.pause = Pause(by: .you, since: 0)
+    s.pauseWake = "CI failed"
+
+    #expect(!s.canMerge)
+  }
+
   @Test(arguments: AttentionState.allCases.filter { $0 != .readyToMerge })
   func otherStatesCannotMerge(_ state: AttentionState) {
     #expect(!summary(state: state, mergeMethod: .merge).canMerge)

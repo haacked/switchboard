@@ -124,7 +124,7 @@ struct SwitchboardApp: App {
             .disabled(model.selected?.live != true)
           Button("Resume Claude") { model.track(.resume) { _ = model.selection.map(model.resume) } }
             .shortcut(.resumeClaude)
-            .disabled(model.selected == nil || model.selected?.live == true || model.selected?.runsClaude == false)
+            .disabled(model.selected.map { !$0.runsClaude || ($0.live && $0.pause == nil) } ?? true)
           Button(model.selected?.shellClosed == true ? "Open Shell" : "Close Shell") {
             model.track(.toggleShell) { if let s = model.selected { model.setShellOpen(s.id, s.shellClosed == true) } }
           }

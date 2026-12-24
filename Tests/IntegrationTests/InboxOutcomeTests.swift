@@ -164,16 +164,6 @@ extension JSON {
     #expect(row["place"]?.string == "session")
   }
 
-  @Test func aSnoozeResolvesTheItem() throws {
-    let sbd = try Instance()
-    let (s, open) = try sbd.askingSession()
-    let tomorrow = ISO8601DateFormatter().string(from: Date().addingTimeInterval(24 * 3600))
-
-    _ = try sbd.client.call("snooze", ["session": .string(s.id), "until": .string(tomorrow)])
-
-    #expect(try sbd.waitForClose(open)["outcome"]?.string == "snooze")
-  }
-
   @Test func aPauseResolvesTheItem() throws {
     let sbd = try Instance()
     let (s, open) = try sbd.askingSession()

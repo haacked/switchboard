@@ -2,7 +2,9 @@ import Foundation
 
 /// How an Inbox item ended.
 public enum InboxOutcome: String, Codable, Sendable, CaseIterable {
-  case option, reply, card, decisions, merge, ack, snooze, pause, done
+  case option, reply, card, decisions, merge, ack, pause, done
+  /// The user snoozed the item in an older version. Saved rows can still hold it.
+  case snooze
   /// The user typed a prompt, or answered a prompt, in claude's terminal.
   case terminal
   case other
@@ -42,7 +44,6 @@ public enum InboxOutcome: String, Codable, Sendable, CaseIterable {
     case "ack":
       guard args["undo"]?.bool != true else { return nil }
       self = .ack
-    case "snooze": self = .snooze
     case "pause", "pause-keep-waiting", "pause-reminder": self = .pause
     case "done":
       guard args["done"]?.bool != false else { return nil }

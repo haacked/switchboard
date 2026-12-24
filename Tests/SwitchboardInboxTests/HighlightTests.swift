@@ -33,7 +33,7 @@ import Testing
     summary("tie-a", .needsYou, since: 5, .summary, .question),
     summary("report", .needsYou, since: 11, .report, .decision, sessionKind: .operator),
     summary("working", .working, since: 0, nil),
-    summary("snoozed", .waiting, since: 0, nil),
+    summary("waiting", .waiting, since: 0, nil),
   ]
 
   static func highlighting(_ ids: Set<String>, in list: [SessionSummary]) -> [SessionSummary] {
@@ -60,7 +60,7 @@ import Testing
     ["tie-a", "tie-b"],
     ["continue-old", "card", "review"],
     ["merge-old", "info", "continue-new", "action"],
-    ["working", "snoozed"],
+    ["working", "waiting"],
     ["working", "continue-new"],
   ]
 
@@ -132,10 +132,10 @@ import Testing
     #expect(ordered == base.filter { ids.contains($0) } + base.filter { !ids.contains($0) })
   }
 
-  @Test func orderLeavesOutASnoozedHighlightedSession() {
-    var snoozed = Self.summary("snoozed", .waiting, since: 1, nil, highlighted: true)
-    snoozed.snoozedUntil = 9_999_999
-    let list = [snoozed, Self.summary("other", .needsYou, since: 2)]
+  @Test func orderLeavesOutAPausedHighlightedSession() {
+    var paused = Self.summary("paused", .waiting, since: 1, nil, highlighted: true)
+    paused.pause = pauseOf()
+    let list = [paused, Self.summary("other", .needsYou, since: 2)]
 
     #expect(Triage.order(list).map(\.id) == ["other"])
   }

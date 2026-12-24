@@ -64,10 +64,12 @@ extension Service {
 
   /// The children of `id` that ask the user in their Inbox item, sorted by name. A child asks when it is in Needs
   /// you, or when its item is the card that it wrote. The list leaves out a Ready to merge child that shows only
-  /// sbd's merge item, because whether to merge is the parent's own decision.
+  /// sbd's merge item, because whether to merge is the parent's own decision. It also leaves out a paused child that
+  /// isn't marked done, because a parent hears nothing about one.
   private func childItems(of id: String, for origin: RequestOrigin) -> [JSON] {
     let watched = watchedSlackKeys(now: nowMs())
-    let children: [SessionSummary] = entries.values.filter { parentOf($0.session) == id }
+    let children: [SessionSummary] = entries.values
+      .filter { parentOf($0.session) == id && !$0.session.isPausedNotDone }
       .map { summary($0.session.id, watchedSlack: watched, for: origin) }
     var items: [JSON] = []
     for child in children.sorted(by: { $0.name < $1.name }) {
@@ -363,10 +365,15 @@ extension Service {
   /// result is a `triage` event keyed by the Stop event.
   /// sbd calls it after each event and tick, and once at startup. A turn gets
   /// one attempt per run of sbd.
+  /// The turn of a paused session gets its summary too, from the unpaused verdict, so the item has it when it shows.
   func summarizeTurn(_ id: String, _ verdict: Verdict) {
-    guard config.triage.enabled, !loading, let e = entries[id], Triage.needsSummary(e.facts, verdict) else { return }
+    guard config.triage.enabled, !loading, let e = entries[id], e.facts.lastStop != e.summaryAttempt,
+      Triage.mayNeedSummary(e.facts)
+    else { return }
+    let readsUnpaused = e.session.isPausedNotDone && verdict.pauseDue == nil
+    let verdict = readsUnpaused ? unpaused(e.session, e.facts, now: nowMs()) : verdict
+    guard Triage.needsSummary(e.facts, verdict) else { return }
     let stop = e.facts.lastStop
-    guard e.summaryAttempt != stop else { return }
     // A skip records an event, which calls this again. Setting `summaryAttempt` first makes that call return at the
     // guard above.
     entries[id]?.summaryAttempt = stop
@@ -389,8 +396,10 @@ extension Service {
       // A turn that ended after this one gets its own summary.
       guard entries[id]?.facts.lastStop == stop else { return }
       var session = summary(id)
-      // The summary describes the turn for when the item shows, so the model reads sbd's state, not a snooze's Waiting.
+      // The summary describes the turn for when the item shows, so the model reads sbd's state, not the Waiting of an
+      // acknowledged item.
       session.state = state
+      if readsUnpaused { session.reason = verdict.reason }
       let input = TriageSummarizer.input(session: session, reply: reply, also: also)
       let seen = TriageSeen(pr: session.pr?.line, state: state)
       let env = headlessEnv(session: id, account: triage.account)

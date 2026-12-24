@@ -123,8 +123,20 @@ public final class Service {
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
     var mcpRelaunch: MCPRelaunch?
-    /// When sbd last stopped the claude of the paused session.
-    var pauseStopAt: Int64?
+    /// Whether sbd stopped the claude of the paused session. A stop that failed leaves it false.
+    var pauseStopIssued = false
+    /// When sbd last tried to stop the claude of the paused session, whether or not the stop failed.
+    var pauseStopTriedAt: Int64?
+    /// Whether `facts` hold every call of the running claude, as `Service.showsEveryCall` decides. This run of sbd
+    /// launched it, or it reported a `startup` SessionStart since this run started, or a main Stop that listed no
+    /// running subagent while the facts held none. A claude that ran while sbd was down sent hooks that sbd
+    /// lost, so its facts can miss a call that runs.
+    var callsConfirmed = false
+    /// When the session's claude last sent a hook, by sbd's clock.
+    var lastHook: Int64?
+    /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
+    /// answers the hook that ended it.
+    var lastCallEnd: Int64?
     /// The trigger of a resume that came while the paused claude still ran. The tick launches claude for the
     /// queued resume message once that claude exits, even when it exited before its SessionStart. It stays set
     /// until a launch starts claude or the running claude reports SessionStart.
@@ -464,6 +476,8 @@ public final class Service {
   /// True from the start of `load` until its trailing state-queue block runs. Events that `load` records off the
   /// state queue start no turn summary, because that block starts the summaries itself.
   var loading = false
+  /// The sessions whose snooze from an older sbd still runs and that sbd couldn't pause yet. See `migrateSnoozes`.
+  var pendingSnoozes: Set<String> = []
   /// The most claude processes that may run at once on this Mac, or nil for no limit. `sb live --set` and
   /// `sb live --unlimited` change it.
   var liveCap: Int?
@@ -619,6 +633,8 @@ public final class Service {
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
       loading = false
+      // A migrated session holds its queued messages, so its pause comes before the deliveries.
+      migrateSnoozes(Set(entries.keys), now: nowMs())
       // A summary that was running when sbd stopped never finished. `summarizeTurn` builds the summary on the state
       // queue, so it starts after load's own changes.
       for (id, e) in entries {
@@ -1132,10 +1148,6 @@ public final class Service {
       return try JSON(encoding: summary(id, for: origin))
     case "ack":
       return try acknowledgeRequest(args)
-    case "snooze":
-      return try snoozeRequest(args)
-    case "unsnooze":
-      return try unsnoozeRequest(args)
     case "highlight":
       return try highlightRequest(args)
     case ChatActivity.readEvent:
@@ -1402,6 +1414,8 @@ public final class Service {
     } else {
       event = record(id, kind, payload)
     }
+    entries[id]?.lastHook = nowMs()
+    if let facts = entries[id]?.facts, Self.showsEveryCall(event, facts) { entries[id]?.callsConfirmed = true }
     var answer: JSON = [:]
     switch kind {
     case "SessionStart":
@@ -1454,7 +1468,7 @@ public final class Service {
       let context = ([digestText] + notices).compactMap { $0 }
       if !context.isEmpty { answer = ParentDigest.hookOutput(context.joined(separator: "\n\n"), event: kind) }
     case "PreToolUse":
-      answer = managerSkillToolGate(id, payload, stamp: stamp) ?? answer
+      answer = pauseToolGate(id, event) ?? managerSkillToolGate(id, payload, stamp: stamp) ?? answer
     case "Stop", "StopFailure", "Interrupt":
       deliverPending(id, after: 0.5)
       if session.kind.tracksContextSize { recordContext(id) }
@@ -1466,8 +1480,27 @@ public final class Service {
     default:
       break
     }
+    if entries[id]?.session.pause != nil, case .running = claudeState(id) { enforcePause(id, now: nowMs()) }
     trackTokens(after: event)
     return (event, answer)
+  }
+
+  /// Whether the hook shows that sbd's facts hold each call that this claude has open. A main SessionStart from
+  /// `startup` starts a claude with no call. A `compact`, `clear`, `fork`, or `resume` SessionStart can come from a
+  /// claude that keeps running, with its background subagents. The launch already confirms a resume that sbd
+  /// launches. The main session's Stop ends its turn's calls. A subagent can outlive the main turn with calls whose
+  /// PreToolUse sbd lost, so the Stop confirms only when its background tasks list no running task that makes tool
+  /// calls and the facts hold no subagent. The idle prompt carries no background tasks, so it confirms nothing.
+  static func showsEveryCall(_ event: Event, _ facts: SessionFacts) -> Bool {
+    guard !event.fromSubagent else { return false }
+    switch event.kind {
+    case "SessionStart":
+      return event.data["source"]?.string == "startup"
+    case "Stop":
+      return event.listsRunningCaller == false && facts.subagents.isEmpty
+    default:
+      return false
+    }
   }
 
   /// Appends an event to the log and folds it into the session's facts. It
@@ -1492,7 +1525,9 @@ public final class Service {
   private func fold(_ event: Event) -> Event {
     let id = event.session
     if var e = entries[id] {
+      let calls = e.facts.openCalls.count
       e.facts.apply(event)
+      if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
       let verdict = track(e.session, &e.facts, now: event.t)
@@ -1512,13 +1547,15 @@ public final class Service {
   }
 
   /// Runs after each verdict sbd computes for a session: after an event, on
-  /// each tick, and once at startup.
+  /// each tick, and once at startup. A plan's brief and a draft's target serve the Inbox item, so a paused session that woke
+  /// gets them from its unpaused verdict.
   func afterTrack(_ id: String, _ verdict: Verdict) {
     recordDoneSince(id, verdict)
     summarizeTurn(id, verdict)
     briefEndedTurn(id)
-    summarizePlan(id, verdict)
-    resolveDraftTargets(id, verdict)
+    let item = entries[id].flatMap { wokenVerdict($0.session, $0.facts, verdict, now: nowMs()) } ?? verdict
+    summarizePlan(id, item)
+    resolveDraftTargets(id, item)
     clearHighlightOnDone(id, verdict)
   }
 
@@ -2142,6 +2179,7 @@ public final class Service {
       launched["promptFrom"] = from.map(JSON.string) ?? .null
     }
     record(id, resume ? "resumed" : "started", .object(launched))
+    entries[id]?.callsConfirmed = true
     // The block carries only the number of notes. A resumed conversation therefore hears a change it missed as a
     // notice at its next prompt.
     if !resume { hearGroupContext(id) }
@@ -2787,9 +2825,9 @@ public final class Service {
   /// lists is forgotten only when its claude stopped on record.
   /// A removal of the worktree refuses a caller inside a session on this Mac before anything stops, as
   /// `beginPaneStop` describes. It refuses a session that the removal job holds, or that another `rm` or
-  /// `cleanup` is removing. With `whileIdle`, it throws `TurnRunsError` instead of stopping a turn that runs or a
-  /// message on its way when the stop would begin. A removal that keeps the worktree stops the session's own
-  /// processes, as `sweepLeftovers` describes, before it returns.
+  /// `cleanup` is removing. With `whileIdle`, it throws `NotIdleError` instead of stopping a turn that runs, a
+  /// message on its way, or a paused session when the stop would begin. A removal that keeps the worktree stops the
+  /// session's own processes, as `sweepLeftovers` describes, before it returns.
   /// With `handsOff`, a work session that asks to remove itself and its worktree goes through `handOffRemoval`.
   func remove(_ args: JSON, caller: Caller, whileIdle: Bool = false, handsOff: Bool = false) throws -> JSON {
     let resolving = try resolveArgument(args)
@@ -2824,7 +2862,7 @@ public final class Service {
       }
       let released = try removeAtSite(
         id, worktree: removesWorktree, branch: removesBranch, remoteBranch: removesRemoteBranch,
-        resolving: resolving, caller: ancestry, mayStop: whileIdle ? { !self.turnRuns($0) } : nil, by: .rm
+        resolving: resolving, caller: ancestry, stopRefusal: whileIdle ? notIdle : nil, by: .rm
       ) { check, stopped, site in
         try releaseFiles(
           check.session, repo: stopped.repo, branch: stopped.branch, supacode: stopped.supacode, pr: stopped.pr,
@@ -2858,12 +2896,12 @@ public final class Service {
   /// `release` in one scope of the site, so on a host every check and git command runs on one connection, and the
   /// scope's machine refuses each command once one got no answer. `release` gets the scope's site. Then
   /// `forgetRemoved` forgets the session. For the job, `forgetRemoved` also stores a removal notice for a branch or
-  /// remote branch that stayed. `mayStop` goes to `stopAndCheckAgain`. A removal that keeps the worktree then runs
+  /// remote branch that stayed. `stopRefusal` goes to `stopAndCheckAgain`. A removal that keeps the worktree then runs
   /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. It runs off
   /// the state queue.
   func removeAtSite(
     _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, caller: Set<Int>?,
-    mayStop: ((Entry) -> Bool)? = nil, by runner: RemovalRunner,
+    stopRefusal: ((Entry) -> NotIdleError?)? = nil, by runner: RemovalRunner,
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
     let entry = try removalEntry(id, resolving: resolving, for: runner)
@@ -2887,7 +2925,7 @@ public final class Service {
           entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, at: scope.site)
         let stopped = try stopAndCheckAgain(
           check, worktree: worktree, branch: branch, resolving: resolving, for: runner, caller: caller,
-          mayStop: mayStop, scope: scope)
+          stopRefusal: stopRefusal, scope: scope)
         kept = stopped.kept
         return try release(check, stopped.targets, scope.site)
       }
@@ -2981,13 +3019,13 @@ public final class Service {
   /// when `worktree` is set, and otherwise stops claude as
   /// `stopForRemoval(_:at:)` says. It first refuses a session that changed
   /// since the checks, whose record the store can't delete, or whose scope's
-  /// check fails. It throws `TurnRunsError` for a session that `mayStop`
-  /// refuses when the stop would begin. It returns what `checkRemoval`
+  /// check fails. It throws the error that `stopRefusal` returns for the
+  /// session when the stop would begin. It returns what `checkRemoval`
   /// returns when it runs again after the stop, and what `stopForRemoval`
   /// returns. It runs off the state queue.
   func stopAndCheckAgain(
     _ check: RemovalSubject, worktree: Bool, branch: Bool, resolving: Set<String>, for runner: RemovalRunner,
-    caller: Set<Int>?, mayStop: ((Entry) -> Bool)? = nil, scope: SiteScope
+    caller: Set<Int>?, stopRefusal: ((Entry) -> NotIdleError?)? = nil, scope: SiteScope
   ) throws -> (targets: ReleaseTargets, kept: PaneStop?) {
     let session = check.session
     let fresh = try freshSnapshot(of: session)
@@ -3001,7 +3039,7 @@ public final class Service {
       try store.checkDeletable(
         session: removal(session.id, resolving: removalResolving(session.id, resolving, for: runner)))
       install(fresh, of: session)
-      if let mayStop, let e = entries[session.id], !mayStop(e) { throw TurnRunsError(name: session.name) }
+      if let e = entries[session.id], let refusal = stopRefusal?(e) { throw refusal }
       try scope.require()
       if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
       // A run sbd started is below no pane, so no pane stop reaches it.
@@ -3672,6 +3710,7 @@ public final class Service {
       superviseCodexSessions(now: now)
       // Pauses, removals, and conversations' activity change the owners of the operator's items without an event.
       syncOperatorItems()
+      migrateSnoozes(pendingSnoozes, now: now)
       for id in entries.keys.sorted() { superviseSession(id, now: now) }
       noteViewed(now: now)
       runQueuedStarts(now: now)
@@ -3808,9 +3847,11 @@ public final class Service {
     let facts = shownFacts(id, for: origin)
     let verdict = shown(id, evaluate(e.session, facts, now: now), now: now, facts: facts)
     let s = e.session
+    // `track` sees a paused session as Waiting, so only the wake's own time says when the shown state began.
+    let since = verdict.pauseWake == nil ? facts.stateSince : facts.pauseWatch?.wokeAt ?? facts.stateSince
     var out = SessionSummary(
       id: id, name: s.name, cwd: s.cwd, repo: s.repo, branch: e.branch,
-      claudeSessionId: s.claudeSessionId, state: verdict.state, reason: verdict.reason, since: facts.stateSince,
+      claudeSessionId: s.claudeSessionId, state: verdict.state, reason: verdict.reason, since: since,
       lastActivity: facts.lastActivity,
       live: facts.live, claudePid: claudePid(id),
       attached: attached(id), lastReply: facts.shownReply,
@@ -3904,8 +3945,6 @@ public final class Service {
     if s.highlighted == true { out.highlighted = true }
     if verdict.requested { out.requested = true }
     if verdict.busyHold == .ended { out.busyHoldEnded = true }
-    out.snoozedUntil = facts.snooze.flatMap { $0.isActive(at: now) ? $0.until : nil }
-    out.snoozeNote = verdict.snoozeNote
     out.permissionMode = facts.permissionMode
     if facts.userPromptSinceReply == true { out.replyAnswered = true }
     if facts.jobs > 0 { out.backgroundJobs = facts.jobs }
@@ -3936,12 +3975,13 @@ public final class Service {
     if let pause = s.pause {
       if case .remote = origin { out.pause = pause.withoutJudgeNote } else { out.pause = pause }
       out.pauseDue = verdict.pauseDue
+      out.pauseWake = verdict.pauseWake
       // A replay tracks each event under the current session, so the tracked state can start before the pause.
-      if !s.done { out.since = pause.since }
+      if !s.done, verdict.pauseWake == nil { out.since = pause.since }
     }
     if s.kind == .work && s.docket == nil {
       out.board = BoardColumn.place(
-        state: verdict.state, setAside: verdict.setAside, stateSince: out.since, waits: s.waits ?? [],
+        state: verdict.state, acknowledged: verdict.acknowledged, stateSince: out.since, waits: s.waits ?? [],
         facts: facts, created: s.created, pause: s.pause, pauseDue: verdict.pauseDue)
       if s.runsClaude { out.issues = Issues.shown(set: s.issue, pr: facts.pr, branch: e.branch) }
     }
