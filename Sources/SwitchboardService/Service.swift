@@ -443,12 +443,15 @@ public final class Service {
   var github: GitHubPoller?
   var usageReader: UsageReader?
   var selfDriving: SelfDrivingPoller?
-  var selfDrivingClaims: SelfDrivingClaims?
+  var selfDrivingSource: SelfDrivingSource?
+  var selfDrivingLinks: ItemLinks?
   /// The sources of work items that aren't extensions, by id. sbd sets it once, before it takes requests.
   var itemSources: [String: any WorkItemSource] = [:]
   let extensions: ExtensionLibrary
   /// The items that a start is in flight on.
   let itemSlots = ActionSlots()
+  /// The links of the sources that aren't Self-driving, by the source's id. `links(of:)` fills it.
+  let itemLinks = OSAllocatedUnfairLock<[String: ItemLinks]>(initialState: [:])
   var argoCD: ArgoCDAuth?
   /// Why the Trunk poller couldn't read trunk, such as a missing login.
   var trunkProblem: String?
@@ -630,7 +633,9 @@ public final class Service {
     quota = reader
     let poller = SelfDrivingPoller(settings: config.selfDriving)
     selfDriving = poller
-    selfDrivingClaims = SelfDrivingClaims(service: self, poller: poller)
+    let reports = SelfDrivingSource(service: self, poller: poller)
+    selfDrivingSource = reports
+    selfDrivingLinks = reports.links()
     itemSources = workItemSources(config.extensions)
     extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
@@ -2948,7 +2953,7 @@ public final class Service {
       try forgetRemoved(entry.session, released, resolving: resolving, for: runner, notice: notice, at: site)
       if let kept { sweepLeftovers(of: entry.session, kept) }
       // The removal answers after PostHog answers the release of the session's claim.
-      if entry.session.selfDrivingReport != nil { selfDrivingClaims?.waitForQueue() }
+      if entry.session.selfDrivingReport != nil { selfDrivingLinks?.waitForQueue() }
       return released
     }
   }
@@ -4005,6 +4010,7 @@ public final class Service {
       pruneHostEvents(now: now)
       sweepDoneIfDue(now: now)
       auditIfDue(now: now)
+      settleItemLinks()
     }
     endIdleTurns()
     closeGoneDialogs()

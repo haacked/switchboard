@@ -38,11 +38,12 @@ func ext(_ a: Args) {
     takes(1)
     let signsIn = !a.json && decode(installed(words[0]), as: ExtensionInfo.self).signIn != nil
     let result = call("extension-rm", ["id": .string(words[0])], timeout: signOutTimeout)
-    if a.json {
-      printJSON(result)
-    } else {
-      print("Removed \(words[0]) and its \(signsIn ? "sign-in" : "API key").".printable)
-    }
+    if a.json { return printJSON(result) }
+    let links = result["links"]?.int ?? 0
+    let left = links == 1 ? " 1 item stays as it is" : " \(links) items stay as they are"
+    print(
+      "Removed \(words[0]) and its \(signsIn ? "sign-in" : "API key").\(links > 0 ? "\(left) in its tracker." : "")"
+        .printable)
   case "on", "off":
     takes(1)
     show(

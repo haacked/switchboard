@@ -691,6 +691,167 @@ enum StartLeftover: CaseIterable, Sendable {
     }
   }
 
+  private static let tickets = "acme.tickets"
+
+  /// The source of an extension whose manifest has the link steps.
+  private static func ticketSource(_ link: JSON) throws -> ManifestSource {
+    let manifest: JSON = [
+      "schema": 1, "id": .string(tickets), "name": "Tickets", "version": "1.0.0",
+      "server": ["transport": "http", "url": "https://mcp.example.com/mcp", "auth": "none"],
+      "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]],
+      "item": ["id": "$.key", "title": "$.name"],
+      "detail": ["tool": "read_ticket", "args": ["key": "{item.id}"], "holder": ["name": "$.owner"]],
+      "link": link,
+    ]
+    return ManifestSource(
+      try ExtensionManifest(text: manifest.text), InstalledExtension(), folder: "/nonexistent/acme.tickets",
+      credential: nil)
+  }
+
+  private static func save(_ item: String, _ state: ItemLink.State, _ service: Service) throws {
+    let link = ItemLink(
+      source: tickets, itemId: item, server: "https://mcp.example.com/mcp", state: state, createdMs: 1)
+    try service.queue.sync { try service.store.save(link: link) }
+  }
+
+  /// A link source whose end runs `end`.
+  private final class EndingSource: ItemLinkSource {
+    let end: @Sendable (ItemLink) throws -> LinkOutcome
+
+    init(_ end: @escaping @Sendable (ItemLink) throws -> LinkOutcome) { self.end = end }
+
+    func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome { try end(link) }
+  }
+
+  private static func engine(_ service: Service, _ end: @escaping @Sendable (ItemLink) throws -> LinkOutcome)
+    -> ItemLinks
+  {
+    let source = EndingSource(end)
+    return ItemLinks(
+      service: service,
+      ItemLinks.Setup(
+        source: tickets, current: { source }, holdsSlot: { _ in false }, session: { _ in nil }, gates: "items",
+        needsToken: false, waitsAfterFailedPR: true,
+        words: ItemLinks.LinkWords(log: tickets, item: "item", tracker: tickets)))
+  }
+
+  /// The extension was removed and added again during the end call, and a new start wrote its own record of the item.
+  @Test func anEndDoesNotDeleteTheRecordOfALaterStart() throws {
+    try withItems { service, _ in
+      try Self.save("T-1", .ending, service)
+      let later = ItemLink(
+        source: Self.tickets, itemId: "T-1", server: "https://mcp.example.com/mcp", state: .held, createdMs: 2)
+      let links = Self.engine(service) { [unowned service] _ in
+        try service.queue.sync { try service.store.save(link: later) }
+        return .done()
+      }
+
+      links.kick()
+      links.waitForQueue()
+
+      #expect(try service.queue.sync { try service.store.links(source: Self.tickets) } == [later])
+    }
+  }
+
+  /// A tick's settle ends the link after the release saved it and before the release settles it.
+  @Test func aReleaseSaysThatAnotherSettleEndedTheLinkFirst() throws {
+    let ends = OSAllocatedUnfairLock(initialState: 0)
+    let answer = OSAllocatedUnfairLock<JSON?>(initialState: nil)
+    let (go, done) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    try withItems(sessions: [worker("w1", item: "T-1", source: Self.tickets)]) { service, _ in
+      var link = ItemLink(
+        source: Self.tickets, itemId: "T-1", server: "https://mcp.example.com/mcp", state: .held, createdMs: 1)
+      link.session = "w1"
+      try service.queue.sync { try service.store.save(link: link) }
+      let links = Self.engine(service) { _ in
+        ends.withLock { $0 += 1 }
+        return .done()
+      }
+      links.queue.async { _ = go.wait(timeout: .now() + 20) }
+      links.kick()
+      DispatchQueue.global().async {
+        let said = try? links.release(["session": "w1"])
+        answer.withLock { $0 = said }
+        done.signal()
+      }
+
+      let isEnding = waitUntil(seconds: 10) {
+        let saved = try? service.queue.sync { try service.store.link(session: "w1") }
+        return saved?.state == .ending
+      }
+      go.signal()
+      try #require(done.wait(timeout: .now() + 20) == .success)
+
+      try #require(isEnding)
+      let note = answer.withLock { $0 }?["note"]?.string
+      #expect(note?.contains("already ended") == true, "\(note ?? "no note")")
+      #expect(ends.withLock { $0 } == 1)
+    }
+  }
+
+  @Test func aChangeDuringAStepLeavesNoWait() throws {
+    let tries = OSAllocatedUnfairLock(initialState: 0)
+    let engine = OSAllocatedUnfairLock<ItemLinks?>(initialState: nil)
+    try withItems { service, _ in
+      try Self.save("T-1", .ending, service)
+      let links = Self.engine(service) { _ in
+        let turn = tries.withLock { count in
+          count += 1
+          return count
+        }
+        guard turn == 1 else { return .done() }
+        engine.withLock { $0 }?.retryAll()
+        throw LinkBlocked(why: "changed")
+      }
+      engine.withLock { $0 = links }
+      defer { engine.withLock { $0 = nil } }
+
+      links.kick()
+      links.waitForQueue()
+      links.waitForQueue()
+
+      #expect(tries.withLock { $0 } == 2)
+      #expect(try service.queue.sync { try service.store.links(source: Self.tickets) }.isEmpty)
+    }
+  }
+
+  /// The count is about sessions on this Mac, so a host gets 0. A `held` link doesn't wait, and neither does the
+  /// `starting` one of a start in flight.
+  @Test(
+    arguments: [
+      (["start": [["tool": "take_ticket"]]], true), (["endMerged": [["tool": "close_ticket"]]], false),
+    ] as [(JSON, Bool)])
+  func theSourcesCountTheLinksThatWaitForThisMacOnly(_ link: JSON, _ takesOver: Bool) throws {
+    let source = try Self.ticketSource(link)
+    try withItems { service, _ in
+      service.queue.sync { service.itemSources = [Self.tickets: source] }
+      for (item, state) in [("T-1", .ending), ("T-2", .starting), ("T-3", .held), ("T-4", .starting)]
+        as [(String, ItemLink.State)]
+      {
+        try Self.save(item, state, service)
+      }
+
+      let (fromMac, fromHost) = try service.itemSlots.hold("\(Self.tickets)\nT-4", busy: "busy") {
+        (
+          ask(service, "items-sources", [:]),
+          ask(service, "items-sources", [:], from: mini, caller: .client(pid: nil))
+        )
+      }
+
+      #expect(fromMac.result?.array?.map { $0["links"] } == [["takesOver": .bool(takesOver), "waiting": 2]])
+      #expect(fromHost.result?.array?.map { $0["links"] } == [["takesOver": .bool(takesOver), "waiting": 0]])
+    }
+  }
+
+  @Test func aSourceWithoutLinkStepsHasNoLinks() throws {
+    try withItems { service, _ in
+      let answer = ask(service, "items-sources", [:])
+
+      let source = try #require(answer.result?.array?.first?.object)
+      #expect(source["links"] == nil)
+    }
+  }
+
   /// Anyone on this Mac may read. A terminal and a session's pane are not the app.
   @Test(arguments: ["items-sources", "items", "item", "items-refresh"])
   func aTerminalMayRead(_ op: String) throws {

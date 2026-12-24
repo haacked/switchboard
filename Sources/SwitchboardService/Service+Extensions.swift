@@ -14,13 +14,17 @@ extension Service {
       guard let path = args["path"]?.string, path.hasPrefix("/") else {
         throw APIError("extension-add needs the absolute path of a manifest file")
       }
-      return try JSON(encoding: extensions.add(path: path, save: saveExtension))
+      let added = try extensions.add(path: path, save: saveExtension)
+      retryLinks(of: added.id)
+      return try JSON(encoding: added)
     }
     let id = args["id"]?.string ?? ""
+    // A change that fails can load the extension again too.
+    defer { retryLinks(of: id) }
     switch op {
     case "extension-rm":
-      try extensions.remove(id, save: saveExtension)
-      return ["removed": .string(id)]
+      let links = try extensions.remove(id, save: saveExtension) { try dropLinks(of: id) }
+      return ["removed": .string(id), "links": .number(Double(links))]
     case "extension-enable":
       guard let enabled = args["enabled"]?.bool else { throw APIError("enabled is true or false") }
       return try JSON(encoding: extensions.enable(id, enabled, save: saveExtension))

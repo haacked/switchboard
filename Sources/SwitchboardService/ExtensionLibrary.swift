@@ -155,14 +155,21 @@ final class ExtensionLibrary: Sendable {
       var installed = old?.installed ?? InstalledExtension()
       let keys = Set(manifest.settings.filter { !$0.secret }.map(\.key))
       installed.settings = installed.settings.filter { keys.contains($0.key) }
-      if let auth = old?.auth, auth.server != manifest.server {
-        try auth.signOut()
+      let signsOut = old?.auth.map { $0.server != manifest.server } ?? false
+      if signsOut {
+        try old?.auth?.signOut()
         dropItems(id)
       }
-      try FileManager.default.createDirectory(atPath: folder(id), withIntermediateDirectories: true)
-      // The entry comes last, so a crash in between leaves a folder that config.json doesn't name and nothing loads.
-      try manifest.text.write(toFile: manifestFile(id), atomically: true, encoding: .utf8)
-      return try update(id, installed, save)
+      do {
+        try FileManager.default.createDirectory(atPath: folder(id), withIntermediateDirectories: true)
+        // The entry comes last, so a crash in between leaves a folder that config.json doesn't name and nothing loads.
+        try manifest.text.write(toFile: manifestFile(id), atomically: true, encoding: .utf8)
+        return try update(id, installed, save)
+      } catch {
+        // `dropItems` retired the source, and a retired one makes no more calls for a link.
+        if signsOut, let old { load(id, old.installed) }
+        throw error
+      }
     }
   }
 
@@ -212,15 +219,20 @@ final class ExtensionLibrary: Sendable {
           installed.settings[key] = value.string
         }
       }
-      if let secret {
-        if let key = secret.string {
-          try ExtensionKey.save(key, id: id, origin: manifest.server.origin, security: security)
-        } else {
-          try ExtensionKey.delete(id: id, security: security)
-        }
-        dropItems(id)
+      guard let secret else { return try update(id, installed, save) }
+      if let key = secret.string {
+        try ExtensionKey.save(key, id: id, origin: manifest.server.origin, security: security)
+      } else {
+        try ExtensionKey.delete(id: id, security: security)
       }
-      return try update(id, installed, save)
+      dropItems(id)
+      do {
+        return try update(id, installed, save)
+      } catch {
+        // The retired source makes no more calls for a link, and only a new one reads the key again.
+        load(id, entry.installed)
+        throw error
+      }
     }
   }
 
@@ -232,8 +244,9 @@ final class ExtensionLibrary: Sendable {
   }
 
   /// Removes the extension, its API key or its sign-in, and its folder. Sessions that started from it keep their
-  /// item's reference.
-  func remove(_ id: String, save: Save) throws {
+  /// item's reference. It returns the result of `dropLinks`, which runs once no start can find the source any more and
+  /// before another extension can get the id.
+  func remove(_ id: String, save: Save, dropLinks: () throws -> Int) throws -> Int {
     try changing.withLock {
       // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
       if let auth = try entry(id).auth {
@@ -246,6 +259,7 @@ final class ExtensionLibrary: Sendable {
       try? old?.source.get().retire()
       old?.auth?.close()
       try? FileManager.default.removeItem(atPath: folder(id))
+      return try dropLinks()
     }
   }
 
@@ -284,12 +298,16 @@ final class ExtensionLibrary: Sendable {
     return auth
   }
 
-  /// Opens the sign-in page. The sign-in goes on after this returns.
-  func beginSignIn(_ id: String) throws -> SignInStart {
+  /// Opens the sign-in page. The sign-in goes on after this returns. `signedIn` runs once sbd has saved the tokens and
+  /// loaded the source again.
+  func beginSignIn(_ id: String, signedIn: @escaping @Sendable () -> Void) throws -> SignInStart {
     let auth = try changing.withLock { try requireSignIn(id).auth }
     return try auth.begin(
       check: { _ = try changing.withLock { try requireSignIn(id, through: auth) } },
-      finish: { [self] in try finishSignIn(id, auth, $0, $1) })
+      finish: { [self] in
+        try finishSignIn(id, auth, $0, $1)
+        signedIn()
+      })
   }
 
   /// Saves the tokens of the attempt and loads the source again without the items of an earlier sign-in. An attempt
@@ -328,9 +346,13 @@ final class ExtensionLibrary: Sendable {
   /// Saves the entry and loads the extension with it.
   private func update(_ id: String, _ installed: InstalledExtension, _ save: Save) throws -> ExtensionInfo {
     try save(id, installed)
+    load(id, installed)
+    return try info(id)
+  }
+
+  private func load(_ id: String, _ installed: InstalledExtension) {
     put(id, installed)
     try? entry(id).source.get().loadKey()
-    return try info(id)
   }
 }
 

@@ -14,6 +14,7 @@ enum SessionMenuAction: Hashable {
   case moveToAccount
   case unlinkParent(String)
   case releaseReport
+  case releaseItem
   /// Runs a reclaimed session's restore, then starts claude.
   case restore
   /// Ends a reclaimed session's failed restore without its command, then starts claude.
@@ -35,9 +36,11 @@ enum SessionMenu {
   /// offers neither.
   /// `movesAccount` is true when the session can move to another account. `parentName` names the parent that the
   /// session can be unlinked from, and is nil when it has none. A session that `selfdriving-start` started offers to
-  /// release its report's PostHog claim. A permanent session, the Operator chat, offers only Copy Link.
+  /// release its report's PostHog claim. `releasesItem` is true when the tracker of the session's item hears about the
+  /// session. A permanent session, the Operator chat, offers only Copy Link.
   static func actions(
-    for s: SessionSummary, selectionCount: Int?, movesAccount: Bool = false, parentName: String? = nil
+    for s: SessionSummary, selectionCount: Int?, movesAccount: Bool = false, parentName: String? = nil,
+    releasesItem: Bool = false
   ) -> [SessionMenuAction] {
     if s.kind.isPermanent { return [.copyLink] }
     var safe: [SessionMenuAction] = []
@@ -55,6 +58,7 @@ enum SessionMenu {
     if movesAccount { safe.append(.moveToAccount) }
     if let parentName { safe.append(.unlinkParent("Unlink from \(parentName)")) }
     if s.selfDrivingReport != nil { safe.append(.releaseReport) }
+    if releasesItem { safe.append(.releaseItem) }
     // A paused session's Resume restores the files and then starts claude. sbd refuses a restore while it is paused.
     if s.pause == nil {
       if [.reclaimed, .failed].contains(s.reclaim?.state) { safe.append(.restore) }
@@ -99,7 +103,7 @@ struct SessionMenuItems<Extra: View>: View {
     let actions = SessionMenu.actions(
       for: session, selectionCount: selectionCount,
       movesAccount: SessionAccountMenu.shows(session, accounts: model.accounts),
-      parentName: model.linkedParentName(of: session))
+      parentName: model.linkedParentName(of: session), releasesItem: model.releasesItem(session))
     let split = actions.firstIndex(of: .divider) ?? actions.endIndex
     ForEach(actions[..<split], id: \.self, content: item)
     extra()
@@ -135,6 +139,11 @@ struct SessionMenuItems<Extra: View>: View {
     case .releaseReport:
       Button("Release the PostHog Claim") { model.releaseReport(session: id) }
         .help("Release the report's claim in PostHog and keep the session")
+    case .releaseItem:
+      Button("Release the Item") { model.releaseItem(session: id) }
+        .help(
+          "Tell the tracker that the session's work on the item ended, as removing the session does, and keep the session"
+        )
     case .restore:
       Button("Restore Files and Start") { model.restore(id, skipCommand: false) }
         .disabled(model.restoring.contains(id))

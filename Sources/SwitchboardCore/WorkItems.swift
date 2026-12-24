@@ -65,11 +65,14 @@ public struct WorkItemHolder: Codable, Equatable, Sendable {
   /// ISO 8601, as the tracker writes it.
   public var since: String?
   public var isYou: Bool
+  /// The PostHog claim of a Self-driving report's holder. It is nil for every other source.
+  public var claimId: String?
 
-  public init(name: String, since: String? = nil, isYou: Bool = false) {
+  public init(name: String, since: String? = nil, isYou: Bool = false, claimId: String? = nil) {
     self.name = name
     self.since = since
     self.isYou = isYou
+    self.claimId = claimId
   }
 }
 
@@ -180,6 +183,25 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
     }
   }
 
+  /// What sbd does for the source's items beside listing them.
+  public struct Links: Codable, Equatable, Sendable {
+    /// Whether the user can take an item over from its holder.
+    public var takesOver: Bool
+    /// How many items sbd still has to tell the tracker about. It is 0 for a host, because the sessions are on this Mac.
+    public var waiting: Int
+
+    public init(takesOver: Bool, waiting: Int = 0) {
+      self.takesOver = takesOver
+      self.waiting = waiting
+    }
+
+    /// How many items wait, or nil when none does.
+    public var waitingText: String? {
+      guard waiting > 0 else { return nil }
+      return waiting == 1 ? "1 item waits to be updated" : "\(waiting) items wait to be updated"
+    }
+  }
+
   /// It encodes as `{"kind": "ready"}`, with a `message` for `failed`.
   public enum State: Equatable, Sendable {
     case ready, needsSignIn, needsSettings, needsApproval
@@ -201,6 +223,8 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
   public var runsCode: Bool
   /// Whether the source has its own first message, which a start without a preset uses. nil is the same as false.
   public var ownPrompt: Bool?
+  /// nil for a source whose tracker hears nothing about sessions.
+  public var links: Links?
   /// nil unless the source signs in in the browser.
   public var signIn: SignInProgress?
   /// Whether a session that starts from the source gets its server too. nil is the same as false.
@@ -209,7 +233,7 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
   public init(
     id: String, title: String, symbol: String, kind: Kind, views: [View], actions: [Action] = [],
     state: State = .ready, count: Int? = nil, runsCode: Bool = false, ownPrompt: Bool? = nil,
-    signIn: SignInProgress? = nil, sessionMcp: Bool? = nil
+    links: Links? = nil, signIn: SignInProgress? = nil, sessionMcp: Bool? = nil
   ) {
     self.id = id
     self.title = title
@@ -221,6 +245,7 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
     self.count = count
     self.runsCode = runsCode
     self.ownPrompt = ownPrompt
+    self.links = links
     self.signIn = signIn
     self.sessionMcp = sessionMcp
   }

@@ -1,6 +1,7 @@
 import Foundation
 import SwitchboardCore
 import Testing
+import os
 
 /// A private sbd, a `FakeMCP` with a made-up tracker's tools, a manifest for them, and a checkout of acme/ledger. The
 /// tracker's ids, tools, and names are invented.
@@ -18,12 +19,18 @@ final class ExtensionBench {
   let sbd: Instance
   /// The manifest file that `add` installs.
   let file: String
+  let github: FakeGitHub?
+  /// What the tracker holds. The tools read and change it.
+  private let tracker = Tracker()
 
-  /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`. With `signIn`, the
-  /// tracker takes only the tokens of `oauth`.
+  /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`.
+  /// With `github`, the GitHub poller asks that fake, and only when a test polls. With `signIn`, the tracker takes only
+  /// the tokens of `oauth`.
   init(
-    rows: [JSON] = ExtensionBench.rows, besideApp: Bool = false, signIn: Bool = false, signInSeconds: Int = 60
+    rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
+    github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60
   ) throws {
+    self.github = github
     fake = try FakeMCP()
     oauth = try FakeOAuth()
     if signIn { fake.requireSignIn(at: oauth) }
@@ -33,22 +40,71 @@ final class ExtensionBench {
     keychain = try FakeKeychain(in: repos.root)
     browser = try BrowserStub(.loggingIn, in: repos.root)
     file = "\(repos.root)/tickets.json"
+    let config: [String: JSON] = [
+      "extensions": [
+        "allowLoopback": true, "security": .string(keychain.path), "open": .string(browser.path),
+        "signInSeconds": .number(Double(signInSeconds)),
+      ],
+      "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
+      "issues": ["presets": [["name": "plain", "prompt": "{title}\n\n{url}\n\n{body}"]]],
+    ]
     sbd = try Instance(
-      config: [
-        "extensions": [
-          "allowLoopback": true, "security": .string(keychain.path), "open": .string(browser.path),
-          "signInSeconds": .number(Double(signInSeconds)),
-        ],
-        "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
-        "issues": ["presets": [["name": "plain", "prompt": "{title}\n\n{url}\n\n{body}"]]],
-      ], besideApp: besideApp)
+      accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset,
+      config: config.merging(github.map(Instance.gitHubConfig) ?? [:]) { $1 }, besideApp: besideApp)
     serve(rows)
-    fake.add("read_ticket") { args in
-      let row = rows.first { $0["key"] == args["key"] }?.object ?? [:]
+    fake.add("read_ticket") { [tracker] args in
+      let row = tracker.row(args["key"])
       return .object(row.merging(["notes": "The key leaked.", "team": "Infra"]) { $1 })
     }
     fake.add("snooze_ticket", result: ["content": [["type": "text", "text": "Snoozed."]]])
-    fake.add("close_ticket") { ["closed": $0["key"] ?? .null] }
+    fake.add("close_ticket") { [tracker] args in
+      tracker.change(args["key"], ["phase": "CLOSED"])
+      return ["closed": args["key"] ?? .null]
+    }
+    for tool in ["take_ticket", "take_over_ticket"] {
+      fake.add(tool) { [tracker] in ["claim": ["id": .string(tracker.take($0["key"]))]] }
+    }
+    fake.add("add_ticket_link") { ["linked": $0["url"] ?? .null] }
+    fake.add("set_ticket_phase") { [tracker] args in
+      tracker.change(args["key"], ["phase": args["phase"] ?? .null])
+      return ["phase": args["phase"] ?? .null]
+    }
+    fake.add("drop_ticket") { [tracker] args in
+      tracker.change(args["key"], ["phase": "OPEN", "owner": .null, "takenAt": .null])
+      return ["dropped": args["key"] ?? .null]
+    }
+  }
+
+  /// The tracker's rows. It has its own lock, because a tool runs under the fake's.
+  private final class Tracker: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (rows: [JSON](), claims: 0))
+
+    var rows: [JSON] {
+      get { state.withLock { $0.rows } }
+      set { state.withLock { $0.rows = newValue } }
+    }
+
+    func row(_ key: JSON?) -> [String: JSON] { rows.first { $0["key"] == key }?.object ?? [:] }
+
+    func change(_ key: JSON?, _ fields: [String: JSON]) {
+      state.withLock { Self.change(&$0.rows, key, fields) }
+    }
+
+    /// Gives the item to Robin, and answers the id of the claim.
+    func take(_ key: JSON?) -> String {
+      state.withLock { state in
+        state.claims += 1
+        let since = JSON.string("2026-12-01T10:00:0\(state.claims)Z")
+        Self.change(&state.rows, key, ["phase": "TAKEN", "owner": "Robin", "takenAt": since])
+        return "C-\(state.claims)"
+      }
+    }
+
+    private static func change(_ rows: inout [JSON], _ key: JSON?, _ fields: [String: JSON]) {
+      for i in rows.indices where rows[i]["key"] == key {
+        rows[i] = .object((rows[i].object ?? [:]).merging(fields) { $1 })
+      }
+    }
   }
 
   static func row(_ key: String, _ title: String, _ extra: [String: JSON] = [:]) -> JSON {
@@ -63,7 +119,9 @@ final class ExtensionBench {
 
   /// Makes `list_tickets` answer the rows, or the page of them that `skip` and `take` name.
   func serve(_ rows: [JSON], total: Int? = nil) {
-    fake.add("list_tickets") { args in
+    tracker.rows = rows
+    fake.add("list_tickets") { [tracker] args in
+      let rows = tracker.rows
       let skip = args["skip"]?.int ?? 0
       let take = args["take"]?.int ?? rows.count
       var answer: [String: JSON] = ["tickets": .array(Array(rows.dropFirst(skip).prefix(take)))]
@@ -129,6 +187,29 @@ final class ExtensionBench {
     withSignIn().merging([
       "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]]
     ]) { $1 }
+  }
+
+  /// The keys of a manifest whose link tells the tracker about each event, with a tool for each.
+  var withLink: [String: JSON] { linked([:]) }
+
+  /// `withLink` with `changes` over the keys of its link. A null leaves the key out.
+  func linked(_ changes: [String: JSON]) -> [String: JSON] {
+    let link: [String: JSON] = [
+      "start": [["tool": "take_ticket", "args": ["key": "{item.id}", "note": "Switchboard: {session.name}"]]],
+      "startToken": "$.claim.id",
+      "takeover": [["tool": "take_over_ticket", "args": ["key": "{item.id}"]]],
+      "pullRequest": [["tool": "add_ticket_link", "args": ["key": "{item.id}", "url": "{pr.url}"]]],
+      "endWithPullRequest": [["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "REVIEW"]]],
+      "endMerged": [["tool": "close_ticket", "args": ["key": "{item.id}"]]],
+      "endWithoutPullRequest": [["tool": "drop_ticket", "args": ["key": "{item.id}", "claim": "{link.token}"]]],
+    ]
+    return [
+      "detail": [
+        "tool": "read_ticket", "args": ["key": "{item.id}"], "body": "$.notes",
+        "holder": ["name": "$.owner", "since": "$.takenAt", "when": ["path": "$.phase", "equals": "TAKEN"]],
+      ],
+      "link": .object(link.merging(changes) { $1 }.filter { $0.value != .null }),
+    ]
   }
 
   func write(_ manifest: JSON) throws { try manifest.prettyText.write(toFile: file, atomically: true, encoding: .utf8) }
@@ -211,4 +292,140 @@ final class ExtensionBench {
   }
 
   var folder: String { "\(sbd.home.extensions)/\(Self.id)" }
+
+  // MARK: Links
+
+  /// Changes T-1 in the tracker, as a person there does.
+  func change(_ fields: [String: JSON]) { tracker.change("T-1", fields) }
+
+  /// Makes every later call of the tool a tool error, which changes nothing in the tracker.
+  func refuse(_ tool: String, _ why: String) {
+    fake.add(tool, result: ["isError": true, "content": [["type": "text", "text": .string(why)]]])
+  }
+
+  func startArgs(_ id: String = "T-1", _ extra: [String: JSON] = [:]) -> [String: JSON] {
+    ["source": .string(Self.id), "id": .string(id)].merging(extra) { $1 }
+  }
+
+  func start(_ id: String = "T-1", _ extra: [String: JSON] = [:]) throws -> ItemStart {
+    try sbd.client.call("items-start", startArgs(id, extra), as: ItemStart.self, timeout: 90)
+  }
+
+  /// The session of a start that must make one.
+  func started(_ id: String = "T-1", _ extra: [String: JSON] = [:]) throws -> SessionSummary {
+    let answer = try start(id, extra)
+    return try #require(answer.started, "\(String(describing: answer.heldBy))")
+  }
+
+  /// The message of the error that a start fails with, or "no error".
+  func startFailure(_ id: String = "T-1", _ extra: [String: JSON] = [:]) -> String {
+    do {
+      _ = try sbd.client.call("items-start", startArgs(id, extra), timeout: 90)
+      return "no error"
+    } catch {
+      return "\(error)"
+    }
+  }
+
+  /// A start that a gate or the fake holds.
+  func backgroundStart(_ id: String = "T-1") throws -> BackgroundSb {
+    try BackgroundSb(sbd, ["items", "start", Self.id, id, "--json"])
+  }
+
+  /// sbd's records of the links with items of extensions.
+  func records() throws -> [JSON] {
+    let r = try sbd.sqlite("SELECT json FROM item_links ORDER BY source, item")
+    try #require(r.status == 0, "\(text(r))")
+    return r.stdout.split(separator: "\n").compactMap { JSON.parse(String($0)) }
+  }
+
+  func waitForNoRecord(timeout: Double = 30) throws {
+    try sbd.waitFor("the link's record to go", timeout: timeout) { try records().isEmpty }
+  }
+
+  /// How many failures the log shows with this wait after them.
+  func waits(of seconds: Int) -> Int {
+    let log = (try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? ""
+    return log.components(separatedBy: "waits \(seconds) s ").count - 1
+  }
+
+  /// Waits until sbd has recorded a failure that waits this long, so a later advance of the clock counts from it.
+  func waitForFailure(waiting seconds: Int = 30) throws {
+    try sbd.waitFor("a failure that waits \(seconds) s", timeout: 30) { waits(of: seconds) > 0 }
+  }
+
+  /// How many failures the log shows, whatever their wait.
+  var failures: Int {
+    let log = (try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? ""
+    return log.components(separatedBy: " s to be settled:").count - 1
+  }
+
+  /// Lets a link's call fail until its wait is 120 s. No wait of a test takes that long, so a call that comes without
+  /// an advance of the clock shows that something cleared the wait.
+  func failUntilTheWaitIsLong() throws {
+    try waitForFailure(waiting: 30)
+    try sbd.advanceClock(31_000)
+    try waitForFailure(waiting: 60)
+    try sbd.advanceClock(61_000)
+    try waitForFailure(waiting: 120)
+  }
+
+  /// Waits until a settle has found that the extension can't make the link's next call.
+  func waitForBlock() throws { try waitForFailure(waiting: 300) }
+
+  /// The tools that sbd called, oldest first, without the reads of the list. Those can come at any time.
+  var linkCalls: [String] { fake.calls.compactMap { $0["name"]?.string }.filter { $0 != "list_tickets" } }
+
+  /// `links` of the extension's source in `items-sources`.
+  func sourceLinks() throws -> JSON? {
+    try sbd.client.call("items-sources").array?.first { $0["id"] == .string(Self.id) }?["links"]
+  }
+
+  /// The answer of `sb ext rm`.
+  func remove() throws -> JSON? { JSON.parse(try sbd.sb("ext", "rm", Self.id, "--json")) }
+
+  /// Runs `body` while sbd can't save an extension's entry in config.json.
+  func withUnsavableConfig(_ body: () throws -> Void) throws {
+    let good = try String(contentsOfFile: sbd.home.config, encoding: .utf8)
+    var config = try sbd.config()
+    var section = try #require(config["extensions"]?.object)
+    section["installed"] = "broken"
+    config["extensions"] = .object(section)
+    try JSON.object(config).text.write(toFile: sbd.home.config, atomically: true, encoding: .utf8)
+    defer { try? good.write(toFile: sbd.home.config, atomically: true, encoding: .utf8) }
+    try body()
+  }
+
+  /// Moves sbd's clock past the longest wait after a failure, a few times, so every link has had several turns.
+  func passWaits() throws {
+    for _ in 0..<3 {
+      try sbd.advanceClock(31 * 60_000)
+      try tick(sbd)
+    }
+  }
+
+  /// Gives the session's branch a PR on the fake GitHub, with the branch's tip as its head, and polls until the session
+  /// shows it. `url` replaces the PR's github.com URL.
+  @discardableResult
+  func givePR(_ s: SessionSummary, number: Int = 41, url: String? = nil, state: String = "OPEN") throws -> String {
+    let github = try #require(github)
+    let url = url ?? "https://github.com/acme/ledger/pull/\(number)"
+    github.addPR(
+      copying: 122_953, number: number, branch: try #require(s.branch), head: try Repos.git(s.cwd, "rev-parse", "HEAD"))
+    github.change(number) {
+      var repository = $0["repository"]?.object ?? [:]
+      repository["nameWithOwner"] = "acme/ledger"
+      $0["repository"] = .object(repository)
+      // sbd takes a PR whose head has another owner for a fork's.
+      $0["headRepositoryOwner"] = ["login": "acme"]
+      $0["url"] = .string(url)
+      $0["state"] = .string(state)
+    }
+    try sbd.waitFor("the session's PR", timeout: 30) {
+      try sbd.poll(all: true)
+      let pr = try sbd.get(s.id).pr
+      return pr?.url == url && pr?.state.rawValue.uppercased() == state
+    }
+    return url
+  }
 }

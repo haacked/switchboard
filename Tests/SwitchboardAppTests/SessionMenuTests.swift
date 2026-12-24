@@ -40,7 +40,7 @@ private func isDestructive(_ a: SessionMenuAction) -> Bool {
   switch a {
   case .reclaim, .cleanUp, .delete, .deleteSelection: true
   case .highlight, .copyLink, .notes, .rename, .pause, .resume, .startNow, .stop, .moveToAccount,
-    .unlinkParent, .releaseReport, .restore, .startWithoutRestore, .divider:
+    .unlinkParent, .releaseReport, .releaseItem, .restore, .startWithoutRestore, .divider:
     false
   }
 }
@@ -720,6 +720,79 @@ private let startedStates = AttentionState.allCases.filter { $0 != .notStarted }
 
     let release = try #require(actions.firstIndex(of: .releaseReport))
     #expect(release < (actions.firstIndex(of: .divider) ?? actions.endIndex))
+  }
+}
+
+/// Release the Item ends the link of a session with its item in the tracker and keeps the session.
+@MainActor
+@Suite struct SessionMenuReleaseItem {
+  private func onItem(of source: String?) -> SessionSummary {
+    var s = liveWork()
+    s.item = source.map { Box(WorkItemRef(source: $0, id: "T-1")) }
+    return s
+  }
+
+  private func descriptor(_ id: String, links: SourceDescriptor.Links?) -> SourceDescriptor {
+    var source = SourceDescriptor(
+      id: id, title: id, symbol: "shippingbox", kind: .extension, views: [.init(id: "open", title: "Open")])
+    source.links = links
+    return source
+  }
+
+  /// A source can tell its tracker about sessions without a takeover.
+  @Test(
+    arguments: [
+      ("linked", true), ("noTakeover", true), ("plain", false), ("unlisted", false), (nil, false),
+    ] as [(String?, Bool)])
+  func offersReleaseOnlyForAnItemOfASourceWithLinks(_ source: String?, _ offers: Bool) {
+    let model = offlineModel()
+    model.apply(itemSources: [
+      descriptor("linked", links: .init(takesOver: true)), descriptor("noTakeover", links: .init(takesOver: false)),
+      descriptor("plain", links: nil),
+    ])
+    let s = onItem(of: source)
+
+    let actions = SessionMenu.actions(for: s, selectionCount: nil, releasesItem: model.releasesItem(s))
+
+    #expect(actions.contains(.releaseItem) == offers)
+  }
+
+  @Test func placesReleaseOnceBeforeTheDivider() throws {
+    let actions = SessionMenu.actions(for: onItem(of: "linked"), selectionCount: nil, releasesItem: true)
+
+    let release = try #require(actions.firstIndex(of: .releaseItem))
+    #expect(release < (actions.firstIndex(of: .divider) ?? actions.endIndex))
+    #expect(actions.filter { $0 == .releaseItem }.count == 1)
+  }
+
+  @Test func offersNoReleaseByDefault() {
+    #expect(!SessionMenu.actions(for: onItem(of: "linked"), selectionCount: nil).contains(.releaseItem))
+  }
+
+  @Test func releaseSendsTheSession() async {
+    let sent = await firstRequest { $0.releaseItem(session: "s1") }
+
+    #expect(sent.op == "items-release")
+    #expect(sent.args == ["session": "s1"])
+  }
+
+  @Test func aReleaseThatLeavesTheItemAsItIsSaysSoInTheBanner() async {
+    let model = offlineModel()
+    model.send = { op, _ in op == "items-release" ? ["released": "T-1", "note": "sbd left the item as it is."] : .null }
+
+    model.releaseItem(session: "s1")
+    await settle { model.actionError != nil }
+
+    #expect(model.actionError == "Released T-1. sbd left the item as it is.")
+  }
+
+  @Test func aRefusedReleaseShowsInTheBanner() async {
+    let (model, _) = recordingModel(refuse: { op, _ in op == "items-release" ? "holds no claim on an item" : nil })
+
+    model.releaseItem(session: "s1")
+    await settle { model.actionError != nil }
+
+    #expect(model.actionError?.contains("holds no claim on an item") == true)
   }
 }
 

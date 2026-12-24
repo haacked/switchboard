@@ -28,19 +28,42 @@ public struct JSONPath: Equatable, Sendable {
     self.steps = steps
   }
 
+  /// The path as a manifest writes it, without the leading zeros of an index.
+  public var text: String {
+    steps.reduce(into: "$") { text, step in
+      switch step {
+      case .name(let name): text += ".\(name)"
+      case .index(let index): text += "[\(index)]"
+      }
+    }
+  }
+
   /// The value at the path, or nil when a step finds nothing.
   public func value(in json: JSON) -> JSON? {
+    if case .value(let value) = find(in: json) { value } else { nil }
+  }
+
+  private enum Found {
+    case value(JSON)
+    case nothing
+    /// A step met a value that can't have it, such as a name in a text.
+    case wrongType
+  }
+
+  private func find(in json: JSON) -> Found {
     var value = json
     for step in steps {
-      let next: JSON? =
-        switch step {
-        case .name(let name): value[name]
-        case .index(let i): value.array.flatMap { $0.indices.contains(i) ? $0[i] : nil }
-        }
-      guard let next else { return nil }
+      let next: JSON?
+      switch (step, value) {
+      case (_, .null): return .nothing
+      case (.name(let name), .object(let object)): next = object[name]
+      case (.index(let i), .array(let array)): next = array.indices.contains(i) ? array[i] : nil
+      default: return .wrongType
+      }
+      guard let next else { return .nothing }
       value = next
     }
-    return value
+    return .value(value)
   }
 
   /// The scalar at the path as text, or nil for null, an array, an object, or nothing. A whole number has no decimal
@@ -53,6 +76,16 @@ public struct JSONPath: Equatable, Sendable {
     case .number(let n):
       if n.magnitude >= Double(JSON.idLimit) { nil } else { Int(exactly: n).map(String.init) ?? "\(n)" }
     case .null, .array, .object, nil: nil
+    }
+  }
+
+  /// Whether the answer holds something at the path or on the way to it that `text(in:)` can't give. A key that is
+  /// missing or null holds nothing.
+  func isUnreadable(in json: JSON) -> Bool {
+    switch find(in: json) {
+    case .value(let value): value != .null && text(in: json) == nil
+    case .nothing: false
+    case .wrongType: true
     }
   }
 }

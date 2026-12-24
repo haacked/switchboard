@@ -49,6 +49,8 @@ final class FakeMCP: @unchecked Sendable {
   private var signIn: FakeOAuth?
   private var refusing = false
   private var cookie: String?
+  private var toolAnswers: [String: Answer] = [:]
+  private var nextToolAnswers: [String: [Answer?]] = [:]
 
   init() throws {
     tools = try FakeMCP.tools()
@@ -127,6 +129,13 @@ final class FakeMCP: @unchecked Sendable {
     return .http(status: 401, headers: ["WWW-Authenticate": challenge], body: "no token")
   }
 
+  /// Answers every later call of the tool this way, before any answer for `tools/call`. nil puts the usual answer back.
+  /// The tool still runs, so its `respond` can change what the server holds.
+  func answer(tool: String, _ answer: Answer?) { lock.withLock { toolAnswers[tool] = answer } }
+
+  /// Answers the next calls of the tool this way, one for each. nil is the usual answer.
+  func answerNext(tool: String, _ answers: [Answer?]) { lock.withLock { nextToolAnswers[tool] = answers } }
+
   private func handle(_ client: Int32) {
     guard let request = HTTPMessage(from: client) else { return }
     let method = request.body?["method"]?.string ?? ""
@@ -139,7 +148,15 @@ final class FakeMCP: @unchecked Sendable {
         return (next[0], reply(request), nil)
       }
       if method == "initialize" { sessions += 1 }
-      return (answers[method], reply(request), method == "initialize" ? "fake-session-\(sessions)" : nil)
+      let tool = method == "tools/call" ? request.body?["params"]?["name"]?.string : nil
+      if let tool, let next = nextToolAnswers[tool], !next.isEmpty {
+        nextToolAnswers[tool] = Array(next.dropFirst())
+        return (next[0], reply(request), nil)
+      }
+      return (
+        tool.flatMap { toolAnswers[$0] } ?? answers[method], reply(request),
+        method == "initialize" ? "fake-session-\(sessions)" : nil
+      )
     }
     var headers = ["Content-Type": "application/json"]
     headers["Mcp-Session-Id"] = session

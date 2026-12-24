@@ -12,8 +12,8 @@ public struct SessionRemoval: Equatable, Sendable {
   public var host: String?
   /// The group to save in the same transaction, with the session's artifacts added to its kept rows.
   public var group: SessionGroup?
-  /// The record of the session's PostHog claim to save in the same transaction, marked for release.
-  public var claim: SelfDrivingClaim?
+  /// The link of the session's work item to save in the same transaction, marked as ending.
+  public var link: ItemLink?
   /// The closing record to save in the same transaction, or nil for a session that is not a work session.
   public var record: SessionRecord?
   /// What the session's token totals and interventions keep about it.
@@ -23,15 +23,14 @@ public struct SessionRemoval: Equatable, Sendable {
 
   public init(
     id: String, name: String, todos: [ResolvedTodo] = [], host: String? = nil, group: SessionGroup? = nil,
-    claim: SelfDrivingClaim? = nil, record: SessionRecord? = nil, tokens: TokenSession? = nil,
-    readsTranscripts: Bool = true
+    link: ItemLink? = nil, record: SessionRecord? = nil, tokens: TokenSession? = nil, readsTranscripts: Bool = true
   ) {
     self.id = id
     self.name = name
     self.todos = todos
     self.host = host
     self.group = group
-    self.claim = claim
+    self.link = link
     self.record = record
     self.tokens = tokens
     self.readsTranscripts = readsTranscripts
@@ -94,7 +93,9 @@ public final class Store {
     "CREATE TABLE IF NOT EXISTS removed_host_sessions (id TEXT NOT NULL, host TEXT NOT NULL, PRIMARY KEY (id, host))",
     "CREATE TABLE IF NOT EXISTS removal_notices (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS removed_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, removed INTEGER NOT NULL)",
+    // The links of Self-driving, under the names that an older sbd reads. `item_links` holds every other source's.
     "CREATE TABLE IF NOT EXISTS selfdriving_claims (report TEXT PRIMARY KEY, json TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS item_links (source TEXT NOT NULL, item TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (source, item))",
     // A row with a null json is a record that the user deleted. Its project_name is null too.
     "CREATE TABLE IF NOT EXISTS session_records (id TEXT PRIMARY KEY, project TEXT, project_name TEXT, removed INTEGER NOT NULL, json TEXT)",
     // `delete(session:)` leaves a session's start, so the You panel's counts outlive the session.
@@ -183,7 +184,7 @@ public final class Store {
   private func deleteRows(_ removal: SessionRemoval) throws {
     try refuseUnresolvedTodos(removal)
     if let group = removal.group { try save(group: group) }
-    if let claim = removal.claim { try save(claim: claim) }
+    if let link = removal.link { try save(link: link) }
     if let record = removal.record { try save(record: record) }
     for todo in removal.todos { try insert(todo) }
     if let tokens = removal.tokens {
@@ -356,31 +357,62 @@ public final class Store {
     try run("DELETE FROM removal_notices WHERE id = ?", [id])
   }
 
-  /// Saves the record under its report id. The record replaces the report's earlier record.
-  public func save(claim: SelfDrivingClaim) throws {
+  /// Saves the link under its source and its item's id. It replaces the item's earlier record.
+  public func save(link: ItemLink) throws {
+    guard link.source == SelfDriving.sourceId else {
+      return try run(
+        "INSERT OR REPLACE INTO item_links (source, item, json) VALUES (?, ?, ?)",
+        [link.source, link.itemId, try JSONCoding.encode(link)])
+    }
+    let claim = try SelfDrivingClaim(link)
     try run(
       "INSERT OR REPLACE INTO selfdriving_claims (report, json) VALUES (?, ?)",
       [claim.reportId, try JSONCoding.encode(claim)])
   }
 
-  /// The records of the claims that sbd made, by report id.
-  public func selfDrivingClaims() throws -> [SelfDrivingClaim] {
-    try jsonRows("SELECT json FROM selfdriving_claims ORDER BY report")
+  /// The source's links, by item id.
+  public func links(source: String) throws -> [ItemLink] {
+    guard source == SelfDriving.sourceId else { return try linkRows("WHERE source = ? ORDER BY item", [source]) }
+    return try claimRows("ORDER BY report")
   }
 
-  /// The record of the claim of the report, by its lowercased id.
-  public func selfDrivingClaim(report: String) throws -> SelfDrivingClaim? {
-    try jsonRows("SELECT json FROM selfdriving_claims WHERE report = ?", [report]).first
+  public func link(source: String, item: String) throws -> ItemLink? {
+    guard source == SelfDriving.sourceId else {
+      return try linkRows("WHERE source = ? AND item = ?", [source, item]).first
+    }
+    return try claimRows("WHERE report = ?", [item]).first
   }
 
-  /// The record of the claim that the session works under.
-  public func selfDrivingClaim(session: String) throws -> SelfDrivingClaim? {
-    try jsonRows("SELECT json FROM selfdriving_claims WHERE json_extract(json, '$.session') = ? LIMIT 1", [session])
-      .first
+  /// The link that the session works under, whatever its source.
+  public func link(session: String) throws -> ItemLink? {
+    let clause = "WHERE json_extract(json, '$.session') = ? LIMIT 1"
+    return try claimRows(clause, [session]).first ?? linkRows(clause, [session]).first
   }
 
-  public func deleteClaim(report: String) throws {
-    try run("DELETE FROM selfdriving_claims WHERE report = ?", [report])
+  public func deleteLink(source: String, item: String) throws {
+    guard source == SelfDriving.sourceId else {
+      return try run("DELETE FROM item_links WHERE source = ? AND item = ?", [source, item])
+    }
+    try run("DELETE FROM selfdriving_claims WHERE report = ?", [item])
+  }
+
+  /// Deletes every link of a source other than Self-driving, and returns how many there were.
+  public func deleteLinks(source: String) throws -> Int {
+    try query("DELETE FROM item_links WHERE source = ? RETURNING item", [source]) { $0.text(0) }.count
+  }
+
+  /// The sources other than Self-driving that have a link.
+  public func linkSources() throws -> [String] {
+    try query("SELECT DISTINCT source FROM item_links ORDER BY source", []) { $0.text(0) }
+  }
+
+  private func claimRows(_ clause: String, _ args: [String] = []) throws -> [ItemLink] {
+    let claims: [SelfDrivingClaim] = try jsonRows("SELECT json FROM selfdriving_claims \(clause)", args)
+    return claims.map { ItemLink($0) }
+  }
+
+  private func linkRows(_ clause: String, _ args: [String]) throws -> [ItemLink] {
+    try jsonRows("SELECT json FROM item_links \(clause)", args)
   }
 
   /// The snapshot that `Snapshots` saved for the session, as JSON text.

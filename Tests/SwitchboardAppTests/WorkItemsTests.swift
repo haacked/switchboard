@@ -18,12 +18,12 @@ private func list(_ items: [WorkItem], error: String? = nil, polledAt: Int64? = 
 private func source(
   _ id: String = "fixture", title: String = "Fixture", symbol: String = "shippingbox",
   views: [String] = ["open", "mine"],
-  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil, signIn: SignInProgress? = nil,
-  sessionMcp: Bool? = nil
+  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil, links: SourceDescriptor.Links? = nil,
+  signIn: SignInProgress? = nil, sessionMcp: Bool? = nil
 ) -> SourceDescriptor {
   SourceDescriptor(
     id: id, title: title, symbol: symbol, kind: .extension, views: views.map { .init(id: $0, title: $0.capitalized) },
-    state: state, ownPrompt: ownPrompt, signIn: signIn, sessionMcp: sessionMcp)
+    state: state, ownPrompt: ownPrompt, links: links, signIn: signIn, sessionMcp: sessionMcp)
 }
 
 private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
@@ -1366,6 +1366,329 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
   }
 }
 
+private let ana = WorkItemHolder(name: "Ana", since: "2026-12-01T09:00:00Z")
+private let bo = WorkItemHolder(name: "Bo", since: "2026-12-02T09:00:00Z")
+private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it or choose its folder"
+
+@MainActor
+@Suite struct WorkItemTakeoverTests {
+  /// What sbd answers to an `items-start`.
+  enum StartReply: Sendable {
+    case started
+    case held(WorkItemHolder)
+    case refused(String)
+    /// sbd starts the item only with a folder.
+    case needsFolder
+  }
+
+  /// A model on a tab whose detail of item A names `holder`. A later read of the detail names `reread`.
+  private func model(
+    holder: WorkItemHolder? = ana, reread: WorkItemHolder? = ana, start: StartReply = .started,
+    links: SourceDescriptor.Links? = .init(takesOver: true), item row: WorkItem = item("A"),
+    sessions: [SessionSummary] = []
+  ) throws -> (BoardModel, SentRequests) {
+    let model = itemsModel([row], on: appliedModel(sessions))
+    model.apply(itemSources: [source(links: links)])
+    model.work.items[row.key] = WorkItemState(detail: WorkItemDetail(item: row, holder: holder))
+    let sent = SentRequests()
+    let detail = try JSON(encoding: WorkItemDetail(item: row, holder: reread))
+    let started = try JSON(encoding: ItemStart(started: needsItem("s1")))
+    model.send = { op, args in
+      sent.append(op, args)
+      switch op {
+      case "item": return detail
+      case "issues-clone": return ["path": "/dev/acme/ledger"]
+      case "items-start":
+        switch start {
+        case .started: return started
+        case .held(let holder): return try JSON(encoding: ItemStart(heldBy: holder))
+        case .refused(let why): throw Refusal(description: why)
+        case .needsFolder:
+          guard args["path"] != nil else { throw Refusal(description: missingCheckout) }
+          return started
+        }
+      default: return .null
+      }
+    }
+    return (model, sent)
+  }
+
+  private func starts(_ sent: SentRequests) -> [[String: JSON]] {
+    sent.value.filter { $0.op == "items-start" }.map(\.args)
+  }
+
+  /// Waits until sbd has answered the start and the read of the detail that follows it.
+  private func answered(_ model: BoardModel, _ row: WorkItem = item("A")) async {
+    await settle { !model.itemState(row).starting && model.itemState(row).reading == nil }
+  }
+
+  // MARK: When Take Over shows
+
+  @Test(
+    arguments: [
+      (ana, .init(takesOver: true), true), (WorkItemHolder(name: "Ana"), .init(takesOver: true), true),
+      (WorkItemHolder(name: "Sam", isYou: true), .init(takesOver: true), false), (nil, .init(takesOver: true), false),
+      (ana, .init(takesOver: false), false), (ana, nil, false),
+    ] as [(WorkItemHolder?, SourceDescriptor.Links?, Bool)])
+  func takeOverShowsForAnotherPersonsItemOfASourceThatTakesOver(
+    _ holder: WorkItemHolder?, _ links: SourceDescriptor.Links?, _ shows: Bool
+  ) throws {
+    let (model, _) = try model(holder: holder, links: links)
+
+    #expect(model.showsTakeOver(for: item("A")) == shows)
+  }
+
+  @Test func takeOverShowsForTheHolderThatAStartAnswers() async throws {
+    let (model, _) = try model(holder: nil, start: .held(ana))
+    #expect(!model.showsTakeOver(for: item("A")))
+
+    model.startItem(item("A"))
+    await answered(model)
+
+    #expect(model.showsTakeOver(for: item("A")))
+  }
+
+  @Test func takeOverIsHiddenOnceASessionWorksOnTheItem() throws {
+    var worker = needsItem("s1")
+    worker.item = Box(WorkItemRef(source: "fixture", id: "A"))
+    let (model, sent) = try model(sessions: [worker])
+
+    #expect(!model.showsTakeOver(for: item("A")))
+    model.startItem(item("A"), takeover: ana)
+
+    #expect(!model.itemState(item("A")).starting)
+    #expect(starts(sent).isEmpty)
+  }
+
+  @Test func aSecondTakeoverWhileTheFirstIsOnItsWaySendsNothing() async throws {
+    let (model, sent) = try model()
+
+    model.startItem(item("A"), takeover: ana)
+    #expect(model.itemState(item("A")).starting)
+    #expect(!model.showsTakeOver(for: item("A")))
+    model.startItem(item("A"), takeover: ana)
+    await answered(model)
+
+    #expect(starts(sent).count == 1)
+  }
+
+  // MARK: What it sends
+
+  /// sbd compares the name and the time with the item's holder.
+  @Test(arguments: [ana, WorkItemHolder(name: "Ana")])
+  func aTakeoverSendsTheHolderThatThePaneShows(_ holder: WorkItemHolder) async throws {
+    let (model, sent) = try model(holder: holder)
+
+    model.startItem(item("A"), takeover: holder) {
+      Issue.record("an item with a repository asked for a folder")
+      return nil
+    }
+    await answered(model)
+
+    let args = try #require(starts(sent).first)
+    #expect(args["source"] == "fixture")
+    #expect(args["id"] == "A")
+    #expect(args["preset"] == "plain")
+    #expect(args["takeover"]?["name"] == "Ana")
+    #expect(args["takeover"]?["since"]?.string == holder.since)
+    #expect(model.itemSession(try #require(model.currentItem(of: "fixture"))) == "s1")
+  }
+
+  /// The pane can show another holder while its question is open.
+  @Test func aTakeoverFromAHolderThatThePaneDoesNotShowSendsNothing() async throws {
+    let (model, sent) = try model(holder: bo)
+
+    model.startItem(item("A"), takeover: ana)
+
+    #expect(!model.itemState(item("A")).starting)
+    #expect(starts(sent).isEmpty)
+  }
+
+  @Test func aStartOfAnItemThatNoOneHoldsNamesNoTakeover() async throws {
+    let (model, sent) = try model(holder: nil)
+
+    model.startItem(item("A"))
+    await answered(model)
+
+    #expect(starts(sent).map { $0["takeover"] } == [nil])
+  }
+
+  @Test(arguments: ["/work", nil] as [String?])
+  func aTakeoverOfAnItemWithNoRepositoryNeedsAFolder(_ chosen: String?) async throws {
+    var bare = item("A")
+    bare.repo = nil
+    let (model, sent) = try model(item: bare)
+
+    model.startItem(bare, takeover: ana) { chosen }
+    #expect(model.itemState(bare).starting == (chosen != nil))
+    await answered(model, bare)
+
+    #expect(starts(sent).map { $0["path"] } == (chosen.map { [.string($0)] } ?? []))
+    #expect(starts(sent).allSatisfy { $0["takeover"]?["name"] == "Ana" })
+  }
+
+  // MARK: What sbd answers
+
+  @Test func anAnswerWithAnotherHolderReplacesTheLine() async throws {
+    let (model, sent) = try model(reread: bo, start: .held(bo))
+
+    model.startItem(item("A"), takeover: ana)
+    await answered(model)
+
+    #expect(model.itemHolder(item("A")) == bo)
+    #expect(model.showsTakeOver(for: item("A")))
+    #expect(model.itemState(item("A")).startError == nil)
+    model.startItem(item("A"), takeover: bo)
+    await answered(model)
+    #expect(starts(sent).map { $0["takeover"]?["name"] } == ["Ana", "Bo"])
+  }
+
+  /// The start can have changed the item before sbd refused it.
+  @Test(arguments: [nil, ana] as [WorkItemHolder?])
+  func aRefusedStartReadsTheItemAgain(_ takeover: WorkItemHolder?) async throws {
+    let (model, sent) = try model(holder: takeover, reread: bo, start: .refused("the tool refuses"))
+
+    model.startItem(item("A"), takeover: takeover)
+    await sent.wait(for: "item")
+    await answered(model)
+
+    #expect(sent.ops.filter { $0 == "item" }.count == 1)
+    #expect(model.itemState(item("A")).startError == "the tool refuses")
+    #expect(model.itemHolder(item("A")) == bo)
+    #expect(!model.showsItemStart(item("A")))
+  }
+
+  // MARK: A takeover without a checkout
+
+  /// A takeover from Ana that sbd refused for a missing checkout. The read after it names `reread`.
+  private func withoutACheckout(reread: WorkItemHolder?) async throws -> (BoardModel, SentRequests) {
+    let (model, sent) = try model(reread: reread, start: .needsFolder)
+    model.startItem(item("A"), takeover: ana)
+    await sent.wait(for: "item")
+    await answered(model)
+    try #require(model.itemState(item("A")).startError == missingCheckout)
+    return (model, sent)
+  }
+
+  @Test func chooseFolderSendsTheRefusedTakeoverAgain() async throws {
+    let (model, sent) = try await withoutACheckout(reread: ana)
+
+    model.startItem(item("A"), path: "/work", takeover: model.failedTakeover(of: item("A")))
+    await answered(model)
+
+    let retry = try #require(starts(sent).dropFirst().first)
+    #expect(retry["path"] == "/work")
+    #expect(retry["takeover"]?["name"] == "Ana")
+    #expect(retry["takeover"]?["since"]?.string == ana.since)
+  }
+
+  @Test func cloneSendsTheRefusedTakeoverAgain() async throws {
+    let (model, sent) = try await withoutACheckout(reread: ana)
+
+    model.cloneAndStartItem(item("A"), takeover: model.failedTakeover(of: item("A")))
+    await answered(model)
+
+    #expect(sent.value.filter { $0.op == "issues-clone" }.map(\.args) == [["repo": "acme/ledger"]])
+    let retry = try #require(starts(sent).dropFirst().first)
+    #expect(retry["path"] == "/dev/acme/ledger")
+    #expect(retry["takeover"]?["name"] == "Ana")
+    #expect(retry["takeover"]?["since"]?.string == ana.since)
+  }
+
+  /// Ana still holds the item, so a start that names no takeover sends nothing.
+  @Test func aPlainRetryOfARefusedTakeoverSendsNothing() async throws {
+    let (model, sent) = try await withoutACheckout(reread: ana)
+
+    model.cloneAndStartItem(item("A"))
+    #expect(!model.itemState(item("A")).starting)
+    model.startItem(item("A"), path: "/work")
+    #expect(!model.itemState(item("A")).starting)
+
+    #expect(starts(sent).count == 1)
+    #expect(!sent.ops.contains("issues-clone"))
+  }
+
+  /// Ana let the item go, so Clone and Choose Folder start it without a takeover.
+  @Test func aRefusedTakeoverOfAnItemThatNoOneHoldsBecomesAStart() async throws {
+    let (model, sent) = try await withoutACheckout(reread: nil)
+
+    #expect(model.failedTakeover(of: item("A")) == nil)
+    #expect(model.showsItemStart(item("A")))
+    model.cloneAndStartItem(item("A"), takeover: model.failedTakeover(of: item("A")))
+    await answered(model)
+
+    let retry = try #require(starts(sent).dropFirst().first)
+    #expect(retry["path"] == "/dev/acme/ledger")
+    #expect(retry["takeover"] == nil)
+  }
+
+  /// The user agreed to take the item from Ana, and not from Bo.
+  @Test func aRetryNeverTakesTheItemFromANewHolder() async throws {
+    let (model, sent) = try await withoutACheckout(reread: bo)
+
+    model.cloneAndStartItem(item("A"), takeover: model.failedTakeover(of: item("A")))
+    await answered(model)
+
+    #expect(starts(sent).allSatisfy { $0["takeover"]?["name"] == "Ana" })
+  }
+
+  /// Clone and Choose Folder can't help with any other refusal.
+  @Test func onlyAMissingCheckoutKeepsTheTakeover() async throws {
+    let (model, sent) = try model(start: .refused("the tool refuses"))
+    #expect(model.failedTakeover(of: item("A")) == nil)
+
+    model.startItem(item("A"), takeover: ana)
+    await sent.wait(for: "item")
+    await answered(model)
+
+    #expect(model.failedTakeover(of: item("A")) == nil)
+    #expect(model.showsTakeOver(for: item("A")))
+  }
+}
+
+@MainActor
+@Suite struct WorkItemsWaitingTests {
+  private func waiting(_ count: Int, state: SourceDescriptor.State = .ready) -> SourceDescriptor {
+    source(title: "Tickets", state: state, links: .init(takesOver: true, waiting: count))
+  }
+
+  @Test(
+    arguments: [
+      (0, nil), (1, "1 item waits to be updated in Tickets"), (3, "3 items wait to be updated in Tickets"),
+    ] as [(Int, String?)])
+  func theBannerCountsTheItemsThatWait(_ count: Int, _ text: String?) {
+    #expect(WorkItemsView.waitingLine(waiting(count)) == text)
+  }
+
+  @Test func aSourceWithoutLinksHasNoBanner() {
+    #expect(WorkItemsView.waitingLine(source()) == nil)
+  }
+
+  /// What the tab draws for the source, without a window.
+  private func drawn(_ descriptor: SourceDescriptor) throws -> Data {
+    let model = offlineModel()
+    model.send = { _, _ in .null }
+    model.apply(itemSources: [descriptor])
+    model.show(.source("fixture"))
+    let host = NSHostingView(rootView: WorkItemsView(sourceID: "fixture").environmentObject(model))
+    host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+    host.layoutSubtreeIfNeeded()
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    return try #require(bitmap.tiffRepresentation)
+  }
+
+  /// These states are what the links wait for, so the notice must not hide the banner. Two pictures without a banner
+  /// are equal, so a difference is the banner.
+  @Test(arguments: [.needsApproval, .needsSettings, .failed("unreadable")] as [SourceDescriptor.State])
+  func theBannerShowsBesideANotice(_ state: SourceDescriptor.State) throws {
+    let without = try drawn(waiting(0, state: state))
+    try #require(try drawn(waiting(0, state: state)) == without)
+
+    #expect(try drawn(waiting(1, state: state)) != without)
+  }
+}
+
 @MainActor
 @Suite struct WorkItemDetailPaneTests {
   @Test func aHolderWithoutATimeHoldsTheItem() {
@@ -1376,6 +1699,15 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
     #expect(line(WorkItemHolder(name: "Ana")) == "Ana holds this item")
     #expect(line(WorkItemHolder(name: "Sam", isYou: true)) == "You (Sam) hold this item")
     #expect(line(WorkItemHolder(name: "Ana", since: since)) == "Ana has worked on this item since 1h ago")
+  }
+
+  @Test func theTakeOverQuestionNamesTheHolderAndTheSource() {
+    let question = WorkItemDetailPane.takeOverQuestion(WorkItemHolder(name: "Ana"), source: "Tickets", now: 0)
+
+    #expect(
+      question
+        == "Ana holds this item. Switchboard starts a session on it in manual mode and tells Tickets that you work on it now."
+    )
   }
 
   @Test(
