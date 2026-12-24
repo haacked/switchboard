@@ -23,8 +23,16 @@ private let argoCDUsage = "usage: sb argocd [status] [--json] | login [--json]"
 /// Says that sbd opens the page of a sign-in, with the URL for a browser that doesn't open.
 func sayPage(_ url: String, to purpose: String, openError: String?, _ a: Args) {
   // With --json, stdout holds only the answer, so the URL goes to stderr.
-  let say: (String) -> Void = a.json ? warn : { print($0) }
-  say("Opening your browser to \(purpose). If it doesn't open, visit:\n  \(url)")
+  // A broken URL can't be copied, so only the terminal wraps its line.
+  let intro = "Opening your browser to \(purpose). If it doesn't open, visit:"
+  let link = "  \(url.printable)"
+  if a.json {
+    warn(intro)
+    FileHandle.standardError.write(Data("\(link)\n".utf8))
+  } else {
+    printWrapped(intro)
+    print(link)
+  }
   // A pipe gets the URL now, and not once the sign-in ends.
   fflush(stdout)
   if let openError { warn("The browser didn't open: \(openError)") }

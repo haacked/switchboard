@@ -99,7 +99,9 @@ final class Marketplaces: Sendable {
     }
     guard found.count == 1 else {
       let names = found.map(\.marketplace.text).joined(separator: " and ")
-      throw APIError("more than one marketplace offers \(id): \(names). Name one of them")
+      throw APIError(
+        "more than one marketplace offers \(id): \(names). Name one with --from, such as sb ext add \(id) --from \(origin.marketplace.text)"
+      )
     }
     return origin
   }

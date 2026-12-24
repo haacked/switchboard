@@ -25,11 +25,14 @@ final class ExtensionBench {
 
   /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`.
   /// With `github`, the GitHub poller asks that fake, and only when a test polls. With `signIn`, the tracker takes only
-  /// the tokens of `oauth`.
+  /// the tokens of `oauth`. With `marketplaces`, config.json names them and sbd's gh is Fixtures/gh-api-stub, so a test
+  /// sets what the marketplaces hold. `github` has its own gh, so it doesn't go with `marketplaces`.
   init(
     rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
-    github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60
+    github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60,
+    marketplaces: [MarketplaceRef]? = nil
   ) throws {
+    try #require(github == nil || marketplaces == nil)
     self.github = github
     fake = try FakeMCP()
     oauth = try FakeOAuth()
@@ -40,17 +43,26 @@ final class ExtensionBench {
     keychain = try FakeKeychain(in: repos.root)
     browser = try BrowserStub(.loggingIn, in: repos.root)
     file = "\(repos.root)/tickets.json"
+    var extensions: [String: JSON] = [
+      "allowLoopback": true, "security": .string(keychain.path), "open": .string(browser.path),
+      "signInSeconds": .number(Double(signInSeconds)),
+    ]
+    var gitHub = github.map(Instance.gitHubConfig) ?? [:]
+    if let marketplaces {
+      extensions["marketplaces"] = .array(marketplaces.map { .string($0.text) })
+      // Nothing listens on port 9, so no request can reach the real API.
+      gitHub["github"] = [
+        "gh": .string("\(FakeGitHub.fixtures)/gh-api-stub"), "url": "http://127.0.0.1:9/graphql", "pollSeconds": 0,
+      ]
+    }
     let config: [String: JSON] = [
-      "extensions": [
-        "allowLoopback": true, "security": .string(keychain.path), "open": .string(browser.path),
-        "signInSeconds": .number(Double(signInSeconds)),
-      ],
+      "extensions": .object(extensions),
       "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
       "issues": ["presets": [["name": "plain", "prompt": "{title}\n\n{url}\n\n{body}"]]],
     ]
     sbd = try Instance(
       accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset,
-      config: config.merging(github.map(Instance.gitHubConfig) ?? [:]) { $1 }, besideApp: besideApp)
+      config: config.merging(gitHub) { $1 }, besideApp: besideApp)
     serve(rows)
     fake.add("read_ticket") { [tracker] args in
       let row = tracker.row(args["key"])

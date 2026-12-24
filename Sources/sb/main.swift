@@ -715,6 +715,17 @@ let usage = """
     ext add <file> [--yes]        install a manifest, or replace the one with
                                   its id. It prints what the extension can do
                                   and asks for your approval
+    ext browse                    list what the marketplaces of config.json's
+                                  extensions.marketplaces offer
+    ext add <id> [--from <owner/name:path>] [--yes]
+                                  install an extension from a marketplace, once
+                                  you approve what it can do. --from picks the
+                                  marketplace
+    ext update [<id>] [--yes]     update one extension from its marketplace, or
+                                  each that has an update. It asks when the
+                                  permissions, the repository, or the publisher
+                                  changed. With an id, it also repairs a damaged
+                                  one
     ext approve <id> [--yes]      ask for the approval again
     ext rm <id>                   remove it and its API key or its sign-in
     ext signin <id>               sign in to its server in the browser, for an
@@ -912,7 +923,7 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
-      "--search", "--show", "--forget",
+      "--search", "--show", "--forget", "--from",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -956,8 +967,10 @@ struct Args {
 
 /// Escapes each control character but newline and tab. A refusal
 /// from sbd can quote text that Claude wrote.
+/// It can quote a manifest or a marketplace too, so the lines are broken as `String.wrapped` says.
 func warn(_ message: String) {
-  FileHandle.standardError.write(Data("sb: \(controlsEscaped(message))\n".utf8))
+  let shown = "sb: \(controlsEscaped(message))".wrapped(columns: terminalColumns(STDERR_FILENO))
+  FileHandle.standardError.write(Data("\(shown)\n".utf8))
 }
 
 func refuseInsideAgent(_ message: String) {

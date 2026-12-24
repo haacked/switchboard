@@ -97,7 +97,18 @@ extension ExtensionPermissions {
 
   /// One row of the set or of the one that it replaces.
   public struct Change: Equatable, Sendable {
-    public enum Mark: Equatable, Sendable { case same, added, removed }
+    public enum Mark: Equatable, Sendable {
+      case same, added, removed
+
+      /// What stands before a row in a list of changes.
+      public var sign: String {
+        switch self {
+        case .same: " "
+        case .added: "+"
+        case .removed: "-"
+        }
+      }
+    }
 
     /// The title of the row's section.
     public var section: String
@@ -110,7 +121,7 @@ extension ExtensionPermissions {
   public func changes(from old: Self) -> [Change] {
     let (sections, oldSections) = (sections, old.sections)
     func rows(_ title: String, in sections: [Section]) -> [Row] { sections.first { $0.title == title }?.rows ?? [] }
-    let titles = Self.marked(sections.map(\.title), from: oldSections.map(\.title)).map(\.value)
+    let titles = titles(from: old)
     let changes = titles.flatMap { title in
       Self.marked(rows(title, in: sections), from: rows(title, in: oldSections)).map {
         Change(section: title, text: $0.value.text, mark: $0.mark)
@@ -121,6 +132,29 @@ extension ExtensionPermissions {
     return changes + [
       Change(section: "other", text: "something else changed, which this list doesn't show", mark: .added)
     ]
+  }
+
+  /// The titles of the sections of both sets, in the order of `changes`.
+  private func titles(from old: Self) -> [String] {
+    Self.marked(sections.map(\.title), from: old.sections.map(\.title)).map(\.value)
+  }
+
+  /// `changes` as lines of text for a person. Each line of a row starts with two spaces and its mark, so no line of
+  /// a prompt can look like a title or like another row's mark, unless a terminal wraps it. `String.wrapped` prevents
+  /// that.
+  public func lines(from old: Self) -> [String] {
+    let changes = changes(from: old)
+    var titles = titles(from: old)
+    // The fallback row has a section of its own.
+    for change in changes where !titles.contains(change.section) { titles.append(change.section) }
+    return titles.flatMap { title in
+      let rows = changes.filter { $0.section == title }
+      if rows.isEmpty { return sections.first { $0.title == title }?.lines ?? [] }
+      return ["\(title):"]
+        + rows.flatMap { row in
+          row.text.split(separator: "\n", omittingEmptySubsequences: false).map { "  \(row.mark.sign) \($0)" }
+        }
+    }
   }
 
   /// The values of both lists with their marks. Without the removed ones they are `new`, and without the added ones

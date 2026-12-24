@@ -43,14 +43,17 @@ import Testing
 
   /// Runs sb on a pseudo-terminal that `script` opens, and types `answer`
   /// and Return. The answer waits 0.5 s, because script sends an end of file
-  /// to the terminal at once when its own input is already closed.
-  func onTerminal(_ sbd: Instance, _ args: [String], answer: String, env extra: [String: String] = [:]) throws
-    -> CommandResult
-  {
+  /// to the terminal at once when its own input is already closed. The
+  /// terminal doesn't know its width. `shell` can set it with stty, and gets
+  /// sb with its arguments as "$@".
+  func onTerminal(
+    _ sbd: Instance, _ args: [String], answer: String, shell: String? = nil, env extra: [String: String] = [:]
+  ) throws -> CommandResult {
     let env = sbd.environment(["ANSWER": answer].merging(extra) { $1 })
     let pipeline = #"(sleep 0.5; printf '%s\n' "$ANSWER"; sleep 3) | /usr/bin/script "$@""#
+    let command = (shell.map { ["/bin/sh", "-c", $0, "sh"] } ?? []) + ["\(Instance.bin)/sb"] + args
     return try runCommand(
-      "/bin/sh", ["-c", pipeline, "sh"] + scriptArguments(["\(Instance.bin)/sb"] + args), env: env, timeout: 30)
+      "/bin/sh", ["-c", pipeline, "sh"] + scriptArguments(command), env: env, timeout: 30)
   }
 
   // MARK: add, ls, note

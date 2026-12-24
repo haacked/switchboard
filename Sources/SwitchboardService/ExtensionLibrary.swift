@@ -290,6 +290,10 @@ final class ExtensionLibrary: Sendable {
       if signsOut {
         try old?.auth?.signOut()
         dropItems(id)
+      } else if let old, old.auth == nil, case .failure = old.source,
+        old.installed.approved != manifest.permissions.hash
+      {
+        try dropOtherSignIns(than: manifest)
       }
       let file = URL(fileURLWithPath: manifestFile(id))
       let oldData = try? Self.read(file.path, "")
@@ -318,6 +322,26 @@ final class ExtensionLibrary: Sendable {
         throw error
       }
     }
+  }
+
+  /// Deletes the API key and the sign-in of the extension, unless the Keychain holds one for the manifest's server. It
+  /// is for an extension whose old manifest sbd can't read, so sbd doesn't know the server that the user signed in to.
+  /// What sbd can't read from the Keychain goes too.
+  ///
+  /// When it keeps one, it changes nothing in the Keychain. An item of another server beside it stays until `remove`,
+  /// and sbd never sends it, because each read names the server's origin.
+  private func dropOtherSignIns(than manifest: ExtensionManifest) throws {
+    let (id, server) = (manifest.id, manifest.server)
+    if server.oauth != nil,
+      (try? MCPAuth.saved(id, for: server, security: security, allowLoopback: allowLoopback)) != nil
+    {
+      return
+    }
+    if server.apiKey != nil, (try? ExtensionKey.read(id: id, origin: server.origin, security: security)) != nil {
+      return
+    }
+    try ExtensionKey.delete(id: id, security: security)
+    dropItems(id)
   }
 
   /// Approves the permission set whose hash is `permissions`. It refuses another hash than the manifest's own, because

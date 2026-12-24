@@ -21,8 +21,8 @@ private func hash(_ manifest: Data) throws -> String {
   try ExtensionManifest(text: String(decoding: manifest, as: UTF8.self), allowLoopback: false).permissions.hash
 }
 
-/// An sbd that never loads its sessions, with `FakeContents` as gh and a Keychain without items. No test makes a
-/// source read its server, so tickets.example.com gets no request.
+/// An sbd that never loads its sessions, with `FakeContents` as gh and a Keychain without items, unless a test gives
+/// another `security`. No test makes a source read its server, so tickets.example.com gets no request.
 private final class InstallBench {
   let home: Home
   let keychain: KeychainStub
@@ -32,7 +32,7 @@ private final class InstallBench {
 
   init(
     marketplaces: [MarketplaceRef] = [Sample.marketplace], installed: [String: InstalledExtension] = [:],
-    order: [String] = []
+    order: [String] = [], security: String? = nil
   ) throws {
     home = Home(path: try makeShortTempFolder())
     keychain = try KeychainStub()
@@ -43,7 +43,7 @@ private final class InstallBench {
       config: [
         "github": ["gh": "/usr/bin/false", "pollSeconds": 0],
         "extensions": [
-          "security": .string(keychain.path), "open": "/usr/bin/false",
+          "security": .string(security ?? keychain.path), "open": "/usr/bin/false",
           "marketplaces": .array(marketplaces.map { .string($0.text) }),
           "installed": try JSON(encoding: installed), "order": .array(order.map(JSON.string)),
         ],
@@ -289,6 +289,7 @@ private final class InstallBench {
     let offer = try b.preview(["id": .string(Sample.id), "marketplace": .string(Sample.otherMarketplace.text)])
 
     #expect(error.contains(Sample.marketplace.text) && error.contains(Sample.otherMarketplace.text), "\(error)")
+    #expect(error.contains("--from \(Sample.marketplace.text)"), "\(error)")
     #expect(offer.source?.marketplace == Sample.otherMarketplace)
   }
 
@@ -705,6 +706,51 @@ private final class InstallBench {
     #expect(b.saved() == InstalledExtension())
   }
 
+  @Test func aSettingChangedDuringTheDownloadStays() throws {
+    let b = try InstallBench()
+    let settings: [String: JSON] = [
+      "settings": [["key": "team", "label": "Team", "type": "string", "optional": true]]
+    ]
+    let old = try b.publish(Sample.bytes(settings))
+    try b.installOffer()
+    let source = try b.publish(Sample.bytes(settings.merging(["version": "2.0.0"]) { $1 }), commit: laterCommit)
+    let args = try InstallBench.approval(of: try b.preview())
+    b.github.beforeNext(source.pin.apiPath) {
+      try b.call("extension-settings", ["id": .string(Sample.id), "values": ["team": "infra"]])
+    }
+
+    let error = try b.refusal("extension-install", args)
+
+    #expect(error.contains("changed during the download"), "\(error)")
+    #expect(try b.info().version == "1.0.0")
+    #expect(try b.info().settings.map(\.value) == ["infra"])
+    #expect(b.cached() == Sample.bytes(settings))
+    #expect(
+      b.saved()
+        == InstalledExtension(
+          approved: try hash(Sample.bytes(settings)), settings: ["team": "infra"], source: old))
+  }
+
+  /// The second install begins and ends while gh still reads the manifest of the first.
+  @Test func anInstallThatAnotherOneOvertookIsRefused() throws {
+    let b = try InstallBench()
+    let first = try b.publish()
+    let args = try InstallBench.approval(of: try b.preview())
+    let newer = Sample.bytes(anotherTool.merging(["version": "2.0.0"]) { $1 })
+    var second: ExtensionOrigin?
+    b.github.beforeNext(first.pin.apiPath) {
+      second = try b.publish(newer, commit: laterCommit)
+      try b.installOffer()
+    }
+
+    let error = try b.refusal("extension-install", args)
+
+    #expect(error.contains("changed during the download"), "\(error)")
+    #expect(b.cached() == newer)
+    #expect(b.saved() == InstalledExtension(approved: try hash(newer), source: second))
+    #expect(try b.info().state == .ready)
+  }
+
   /// A request, and which of its reads of GitHub the change runs in.
   enum Download: String, CaseIterable, CustomTestStringConvertible {
     case browseList, previewList, previewManifest, installList, installManifest
@@ -816,6 +862,170 @@ private final class InstallBench {
     let error = try b.refusal("extension-signin", ["id": .string(Sample.id)])
 
     #expect(error.contains("sb ext update \(Sample.id)"), "\(error)")
+  }
+
+  /// The user could otherwise approve the permissions of bytes that no marketplace pins.
+  @Test func aChangedCachedManifestCanNotBeApproved() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    try b.installOffer()
+    let changed = Sample.bytes(anotherTool)
+    try b.overwriteCache(changed)
+    try b.restart()
+
+    for manifest in [changed, Sample.bytes()] {
+      let error = try b.refusal(
+        "extension-approve", ["id": .string(Sample.id), "permissions": .string(try hash(manifest))])
+      #expect(error.contains("sb ext update \(Sample.id)"), "\(error)")
+    }
+
+    #expect(b.saved() == InstalledExtension(approved: try hash(Sample.bytes()), source: source))
+    #expect(b.service.extensions.sources[Sample.id] == nil)
+  }
+
+  private static func withSignIn(
+    _ url: String = FakeSignInServer.mcp, clientId: String? = nil, changes: [String: JSON] = [:]
+  ) -> Data {
+    var server: [String: JSON] = ["transport": "http", "url": .string(url), "auth": "oauth"]
+    if let clientId { server["oauth"] = ["clientId": .string(clientId)] }
+    return Sample.bytes(changes.merging(["server": .object(server)]) { $1 })
+  }
+
+  private static let withKey: [String: JSON] = [
+    "server": [
+      "transport": "http", "url": .string(FakeSignInServer.mcp), "auth": "apiKey",
+      "apiKey": ["header": "X-Key", "setting": "token"],
+    ],
+    "settings": [["key": "token", "label": "API key", "type": "secret"]],
+  ]
+
+  /// An installed extension with a sign-in in the Keychain, after a restart with a damaged cached manifest.
+  private func damagedWithSignIn(_ keychain: SignInKeychain, _ manifest: Data = withSignIn()) throws -> InstallBench {
+    let b = try InstallBench(security: keychain.path)
+    try b.publish(manifest)
+    try b.installOffer()
+    try keychain.seed(
+      MCPOAuth.Record(
+        server: FakeSignInServer.mcp, manifestClientId: nil, resource: FakeSignInServer.mcp,
+        issuer: FakeSignInServer.issuer, clientId: "client-0000", clientSecret: nil, clientAuth: .none,
+        tokenEndpoint: FakeSignInServer.token, refreshToken: "sbtest-refresh", accessToken: "sbtest-access"))
+    try b.overwriteCache(Sample.bytes(anotherTitle))
+    try b.restart()
+    try #require(try b.failure() != nil)
+    try #require(keychain.items.contains(SignInKeychain.item()))
+    return b
+  }
+
+  private static let otherSignIns = [
+    Named("another server", withSignIn("https://bugs.example.com/mcp")),
+    Named("another path on the same server", withSignIn("https://tickets.example.com/v2/mcp")),
+    Named("another client", withSignIn(clientId: "switchboard-desktop")),
+    Named("no sign-in", Sample.bytes()),
+    Named("an API key", Sample.bytes(withKey)),
+  ]
+
+  /// After the restart sbd can't read which server the old manifest had, and the Keychain still holds its sign-in.
+  @Test(arguments: otherSignIns) func aRepairThatMovesToAnotherServerDeletesTheOldSignIn(_ moved: Named<Data>) throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try damagedWithSignIn(keychain)
+    try b.publish(moved.value, commit: laterCommit)
+
+    try b.installOffer()
+
+    #expect(b.cached() == moved.value)
+    #expect(keychain.items.isEmpty)
+  }
+
+  /// The same version, and an update that asks for one more tool of the same server.
+  @Test(arguments: [[:], anotherTool]) func aRepairOnTheSameServerKeepsTheSignIn(_ changes: [String: JSON]) throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try damagedWithSignIn(keychain)
+    let record = keychain.record()
+    let manifest = Self.withSignIn(changes: changes)
+    try b.publish(manifest, commit: laterCommit)
+
+    let info = try b.installOffer()
+
+    #expect(b.cached() == manifest)
+    #expect(record != nil && keychain.record() == record)
+    #expect(info.signIn?.signedIn == true)
+  }
+
+  /// A sign-in that sbd can't read could belong to any server.
+  @Test func aRepairWithAnUnreadableSignInDeletesIt() throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try damagedWithSignIn(keychain)
+    try keychain.fail(.find)
+    try b.publish(Self.withSignIn(changes: anotherTool), commit: laterCommit)
+
+    try b.installOffer()
+
+    #expect(keychain.items.isEmpty)
+  }
+
+  @Test func aRepairThatCanNotDeleteTheOldSignInInstallsNothing() throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try damagedWithSignIn(keychain)
+    let (cached, saved) = (b.cached(), b.saved())
+    try keychain.fail(.delete)
+    try b.publish(Self.withSignIn("https://bugs.example.com/mcp"), commit: laterCommit)
+
+    let offer = try b.preview()
+    _ = try b.refusal("extension-install", InstallBench.approval(of: offer))
+
+    #expect(b.cached() == cached)
+    #expect(b.saved() == saved)
+  }
+
+  /// What a repair on the same server keeps.
+  enum KeptItem: String, CaseIterable, CustomTestStringConvertible {
+    case key, signIn
+
+    var testDescription: String { rawValue }
+    var item: String {
+      self == .key ? "switchboard-ext-\(Sample.id),https:tickets.example.com:443" : SignInKeychain.item()
+    }
+    func manifest(_ changes: [String: JSON] = [:]) -> Data {
+      self == .key
+        ? Sample.bytes(ExtensionInstallTests.withKey.merging(changes) { $1 })
+        : ExtensionInstallTests.withSignIn(changes: changes)
+    }
+  }
+
+  /// The other item is one that an earlier version left there.
+  @Test(arguments: KeptItem.allCases) func aRepairThatKeepsAnItemWritesNothingToTheKeychain(_ kept: KeptItem) throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try damagedWithSignIn(keychain, kept.manifest())
+    func write(_ text: String, _ item: String) throws {
+      try text.write(toFile: "\(keychain.dir)/items/\(item)", atomically: true, encoding: .utf8)
+    }
+    let key = Data("sbtest-key-0000".utf8).base64EncodedString()
+    if kept == .key {
+      try write(key, kept.item)
+    } else {
+      try write(key, "switchboard-ext-\(Sample.id),https:bugs.example.com:443")
+    }
+    let items = keychain.items
+    try #require(items.count == 2)
+    let before = try items.map { try String(contentsOfFile: "\(keychain.dir)/items/\($0)", encoding: .utf8) }
+    try b.publish(kept.manifest(anotherTool), commit: laterCommit)
+
+    let info = try b.installOffer()
+
+    #expect(b.cached() == kept.manifest(anotherTool))
+    #expect(keychain.items == items)
+    #expect(try items.map { try String(contentsOfFile: "\(keychain.dir)/items/\($0)", encoding: .utf8) } == before)
+    #expect(keychain.calls.allSatisfy { $0.hasPrefix("find-generic-password") }, "\(keychain.calls)")
+    #expect(kept == .key ? info.settings.map(\.isSet) == [true] : info.signIn?.signedIn == true)
+
+    try b.call("extension-rm", ["id": .string(Sample.id)])
+
+    #expect(keychain.items.isEmpty)
   }
 
   /// The file changes while sbd runs, and the next change of the extension loads it again.

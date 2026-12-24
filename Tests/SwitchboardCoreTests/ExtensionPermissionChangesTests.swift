@@ -108,6 +108,57 @@ private func expectOnlyRows(
     expectOnlyRows(changes, of: new, from: old)
   }
 
+  // MARK: The lines for a person
+
+  @Test func theLinesMarkEachRow() {
+    var new = permissions
+    new.server = "https://bugs.example.com/mcp"
+    new.writes[1].tool = "raise_ticket"
+
+    #expect(
+      new.lines(from: permissions) == [
+        "server:",
+        "  - https://tickets.example.com/mcp",
+        "  + https://bugs.example.com/mcp",
+        "sign-in:",
+        "    none",
+        "tools that read:",
+        #"    list_tickets {"state":"open"}, when sbd lists open"#,
+        #"    list_tickets {"state":"closed"}, when sbd lists closed"#,
+        "tools that write:",
+        #"    close_ticket {"key":"{item.id}"}, when you choose Close and confirm it"#,
+        #"  - bump_ticket {"key":"{item.id}"}, when you choose Bump"#,
+        #"  + raise_ticket {"key":"{item.id}"}, when you choose Bump"#,
+        "first message of a session:",
+        "    Fix {title}.",
+        "    {body}",
+      ])
+  }
+
+  @Test func theLinesOfASetWithoutWritesSaySo() {
+    var old = permissions
+    old.writes = []
+    var new = old
+    new.reads.removeLast()
+
+    #expect(new.lines(from: old).contains("tools that write: none"))
+  }
+
+  /// A prompt whose lines look like marks, a section, and the question, and a blank line that the old one lacks.
+  @Test func eachLineOfAPromptHasTheMarkOfItsRow() throws {
+    var new = permissions
+    new.prompt = "Fix {title}.\n\n- server: gone\ntools that write: none\n{body}"
+
+    let lines = new.lines(from: permissions)
+
+    let title = try #require(lines.firstIndex(of: "first message of a session:"))
+    #expect(
+      lines[(title + 1)...] == [
+        "  - Fix {title}.", "  - {body}",
+        "  + Fix {title}.", "  + ", "  + - server: gone", "  + tools that write: none", "  + {body}",
+      ])
+  }
+
   @Test func aNewArgumentMarksOneRowRemovedAndOneAdded() {
     var new = permissions
     new.writes[1].args = ["key": "{item.id}", "by": 2]
