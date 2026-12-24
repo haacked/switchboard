@@ -140,7 +140,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
     try withSessions { service, home in
       service.queue.sync { service.mac.snapshot.panes[service.paneName(owner, pane)] = live(Int(getppid())) }
 
-      let response = service.handle(postRequest(), caller: app)
+      let response = service.handleOnLargeStack(postRequest(), caller: app)
 
       #expect(response.ok == false)
       #expect(response.error == refusal, "\(String(describing: response.error))")
@@ -153,7 +153,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
     try withSessions { service, home in
       service.queue.sync { service.mac.snapshot.panes[service.paneName(session, .shell)] = live(Int(getpid())) }
 
-      let response = service.handle(postRequest(), caller: app)
+      let response = service.handleOnLargeStack(postRequest(), caller: app)
 
       #expect(response.error == refusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
@@ -172,7 +172,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
           pid: outside, dead: false, clients: 0, server: Int(getppid()))
       }
 
-      let response = service.handle(postRequest(), caller: app)
+      let response = service.handleOnLargeStack(postRequest(), caller: app)
 
       #expect(response.ok == false)
       #expect(response.error == refusal, "\(String(describing: response.error))")
@@ -188,7 +188,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
         for name in service.mac.snapshot.panes.keys { service.mac.snapshot.panes[name]?.server = outside }
       }
 
-      let response = service.handle(postRequest(), caller: app)
+      let response = service.handleOnLargeStack(postRequest(), caller: app)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")
@@ -201,7 +201,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   @Test(arguments: ["Good\u{0}catch.", "\u{0}", "Good catch.\u{0}\u{301}"])
   func aTextWithANulIsRefused(_ text: String) throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(text: text), caller: .inProcess)
+      let response = service.handleOnLargeStack(postRequest(text: text), caller: .inProcess)
 
       #expect(response.ok == false)
       #expect(response.error?.contains("NUL") == true, "\(String(describing: response.error))")
@@ -215,7 +215,8 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   @Test(arguments: [nil, 0, Int(Int32.max)] as [Int?])
   func aCallerWhosePidCantBeReadIsRefused(_ pid: Int?) throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(), caller: .client(pid: pid, auditToken: try ownAuditToken()))
+      let response = service.handleOnLargeStack(
+        postRequest(), caller: .client(pid: pid, auditToken: try ownAuditToken()))
 
       #expect(response.error == Service.unreadPlaceRefusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
@@ -225,7 +226,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   /// Issue 661: a terminal outside every pane may be a session's process that left its pane.
   @Test func aTerminalOutsideEverySessionIsRefused() throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(), caller: .client(pid: Int(getpid())))
+      let response = service.handleOnLargeStack(postRequest(), caller: .client(pid: Int(getpid())))
 
       #expect(response.error == refusal, "\(String(describing: response.error))")
       try expectNothingDone(service, home)
@@ -240,7 +241,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
           pid: Int(getppid()), dead: true, clients: 0)
       }
 
-      let response = service.handle(postRequest(), caller: app)
+      let response = service.handleOnLargeStack(postRequest(), caller: app)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")
@@ -249,7 +250,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
 
   @Test func theAppOutsideEverySessionPosts() throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(), caller: app)
+      let response = service.handleOnLargeStack(postRequest(), caller: app)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")
@@ -268,7 +269,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
           without.state == .needsYou && without.reason.hasPrefix("post a drafted reply"), "\(without.reason)")
       }
 
-      let response = service.handle(postRequest(), caller: .inProcess)
+      let response = service.handleOnLargeStack(postRequest(), caller: .inProcess)
 
       #expect(response.ok, "\(String(describing: response.error))")
       let url = "https://github.com/acme/widgets/pull/42#discussion_r5001"
@@ -285,7 +286,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   /// sbd itself, or a test that calls `handle` directly, has no ancestry to check.
   @Test func anInProcessCallerPosts() throws {
     try withSessions { service, home in
-      let response = service.handle(postRequest(), caller: .inProcess)
+      let response = service.handleOnLargeStack(postRequest(), caller: .inProcess)
 
       #expect(response.ok, "\(String(describing: response.error))")
       #expect(ghCalls(home).filter { $0.hasPrefix("api -X POST") }.count == 1, "\(ghCalls(home))")
@@ -325,7 +326,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
         service.entries[session]!.facts = facts
       }
 
-      let response = service.handle(postRequest(), caller: .inProcess)
+      let response = service.handleOnLargeStack(postRequest(), caller: .inProcess)
 
       #expect(response.ok == false, "\(String(describing: response.result))")
       #expect(ghCalls(home).isEmpty, "\(ghCalls(home))")
@@ -337,7 +338,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
     try withSessions { service, _ in
       service.queue.sync { service.mac.snapshot.panes[service.paneName(session, .claude)] = live(Int(getppid())) }
 
-      let response = service.handle(
+      let response = service.handleOnLargeStack(
         Request(op: "draft-check", args: ["session": .string(session), "draft": 1]),
         caller: .client(pid: Int(getpid())))
 

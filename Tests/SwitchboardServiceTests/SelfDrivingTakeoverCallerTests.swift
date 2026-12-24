@@ -16,7 +16,7 @@ import Testing
   @Test(arguments: [Caller.inProcess, .client(pid: nil)])
   func aTakeoverFromSbdOrAnUnknownProcessIsRefused(_ caller: Caller) throws {
     try withService { service, _ in
-      let response = service.handle(Request(op: "selfdriving-start", args: takeover), caller: caller)
+      let response = service.handleOnLargeStack(Request(op: "selfdriving-start", args: takeover), caller: caller)
 
       #expect(!response.ok)
       #expect(
@@ -28,7 +28,7 @@ import Testing
   /// A start without a takeover needs no check of who sent it.
   @Test func aStartWithoutATakeoverIsNotCheckedForTheCaller() throws {
     try withService { service, _ in
-      let response = service.handle(
+      let response = service.handleOnLargeStack(
         Request(op: "selfdriving-start", args: ["id": "0a1b2c3d-0000-4000-8000-000000000001"]), caller: .inProcess)
 
       #expect(

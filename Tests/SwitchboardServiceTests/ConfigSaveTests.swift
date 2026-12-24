@@ -9,7 +9,7 @@ import Testing
 @Suite struct ConfigSaveTests {
   /// Saves a setting other than `doneWorktrees`, whose own request refuses a file that it can't read.
   private func saveLiveCap(_ service: Service) -> Response {
-    service.handle(Request(op: "live", args: ["cap": 9]))
+    service.handleOnLargeStack(Request(op: "live", args: ["cap": 9]))
   }
 
   private func write(_ text: String, _ home: Home) throws {

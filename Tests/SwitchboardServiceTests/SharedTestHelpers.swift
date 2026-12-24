@@ -183,7 +183,7 @@ func gitShell(_ script: String, in folder: String) -> Process {
 extension Service {
   /// Handles `request` on a new thread with `LargeStackThread.stackSize` of stack and waits for the answer. sbd's
   /// `Server` handles each request on its connection's thread the same way. A test's own thread has 512 KB of stack.
-  /// A debug build of a request that starts a session on a host needs more.
+  /// A debug build of some requests needs more, such as one that clears the Operator chat.
   func handleOnLargeStack(_ request: Request, origin: RequestOrigin = .mac, caller: Caller = .inProcess) -> Response {
     nonisolated(unsafe) let service = self
     return LargeStackThread.run { service.handle(request, origin: origin, caller: caller) }

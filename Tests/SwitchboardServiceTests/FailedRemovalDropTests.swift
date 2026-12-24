@@ -63,7 +63,7 @@ final class FailedRemovalHarness {
 
   /// The `rm-keep` request. It runs off the state queue, as a client's request does.
   func keep(_ id: String = sessionId) -> Response {
-    service.handle(Request(op: "rm-keep", args: ["session": .string(id)]))
+    service.handleOnLargeStack(Request(op: "rm-keep", args: ["session": .string(id)]))
   }
 }
 

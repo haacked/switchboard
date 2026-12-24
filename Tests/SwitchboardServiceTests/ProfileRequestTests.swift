@@ -8,7 +8,7 @@ import Testing
 /// tmux server and no claude.
 @Suite struct ProfileRequestTests {
   private func call(_ service: Service, _ op: String, _ args: JSON = [:]) -> Response {
-    service.handle(Request(op: op, args: args))
+    service.handleOnLargeStack(Request(op: op, args: args))
   }
 
   private func configText(_ home: Home) -> String? { try? String(contentsOfFile: home.config, encoding: .utf8) }
