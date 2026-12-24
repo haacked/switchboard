@@ -34,7 +34,7 @@ import Testing
 
   @Test func theBoxedReviewRequestAndMergeBriefEncodeAsThemselves() throws {
     let attempt = ReviewRequestAttempt(head: "abc", result: .requested, reviewers: ["alice"])
-    let brief = MergeBrief(pr: 42, head: "abc", text: "Ships the fix.")
+    let brief = PRBrief(pr: 42, head: "abc", text: "Ships the fix.")
     var facts = SessionFacts()
     facts.reviewRequest = Box(attempt)
     facts.mergeBrief = Box(brief)

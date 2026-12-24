@@ -41,6 +41,11 @@ private func rerequestedPR(_ logins: [String] = ["alex"], requests: [String]? = 
   pr(changesRequestedPR(logins)) { $0.reviewRequests = requests }
 }
 
+/// The PR that alice approved, which asks team-widgets for a review and whose approval check alone fails.
+private func approvalGapPR(others: String? = "SUCCESS", queue: TrunkQueueState? = nil) -> PullRequest {
+  pr(withApprovalGap(approvedPR(queue: queue), others: others)) { $0.reviewRequests = ["team-widgets"] }
+}
+
 /// Approvals by `count` reviewers whose logins differ from every other test login.
 private func approvals(_ count: Int) -> [Review] {
   (0..<count).map { sampleVerdict("approver\($0)", "APPROVED") }
@@ -529,6 +534,28 @@ extension BoardColumnTests {
     @Test func inReviewLineNamesTheRequestedReviewer() throws {
       #expect(try place(.waiting, pr: awaitingReviewPR()).line?.contains("alice") == true)
     }
+
+    @Test(
+      arguments: idleStates,
+      [
+        ("SUCCESS", "waits on team-widgets"), ("PENDING", "waits on team-widgets, CI running"),
+        (nil, "waits on team-widgets"),
+      ] as [(String?, String)])
+    func approvedPRWhoseApprovalCheckFailedIsInReview(_ state: AttentionState, _ c: (String?, String)) throws {
+      let p = try place(state, pr: approvalGapPR(others: c.0))
+
+      #expect(p.column == .inReview)
+      #expect(p.line == c.1)
+      #expect(p.reviewers == ["team-widgets"])
+    }
+
+    /// Trunk doesn't queue a submitted PR until its approval check passes.
+    @Test func trunkSubmittedPRWhoseApprovalCheckFailedIsInReview() throws {
+      let p = try place(.readyForReview, pr: approvalGapPR(queue: .submitted))
+
+      #expect(p.column == .inReview)
+      #expect(p.line == "waits on team-widgets")
+    }
   }
 }
 
@@ -936,6 +963,7 @@ extension BoardColumnTests {
     @Test(arguments: [
       ("from Approved", approvedPR(), approvedPR(checks: "FAILURE"), BoardColumn.approved),
       ("from In review", awaitingReviewPR(), awaitingReviewPR(checks: "FAILURE"), .inReview),
+      ("from In review, after the approval check", approvalGapPR(), approvedPR(checks: "FAILURE"), .inReview),
     ])
     func failedChecksOnTheSameHeadAreCIFailed(
       _ label: String, _ before: PullRequest, _ after: PullRequest, _ from: BoardColumn
@@ -1016,6 +1044,15 @@ extension BoardColumnTests {
           [(10, pr(approvedPR()) { $0.inMergeQueue = true }), (20, pr(approvedPR()) { $0.inMergeQueue = nil })]
         ),
         ("a PR in review closed", [(10, awaitingReviewPR()), (20, pr(awaitingReviewPR()) { $0.state = .closed })]),
+        (
+          "a PR that waits on its approval check closed",
+          [(10, approvalGapPR()), (20, pr(approvalGapPR()) { $0.state = .closed })]
+        ),
+        ("the approval check of an approved PR failed", [(10, approvedPR()), (20, approvalGapPR())]),
+        (
+          "the approval check of a submitted PR failed",
+          [(10, approvedPR(queue: .submitted)), (20, approvalGapPR(queue: .submitted))]
+        ),
       ] as [(String, [(Int64, PullRequest?)])])
     func moveBackWithoutAListedReasonMakesNoNote(_ label: String, _ prs: [(Int64, PullRequest?)]) throws {
       #expect(try back(after: prs) == nil)

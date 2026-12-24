@@ -181,22 +181,29 @@ final class ExtensionLibrary: Sendable {
           installed.settings[key] = value.string
         }
       }
-      if let secret {
-        if let key = secret.string {
-          try ExtensionKey.save(key, id: id, origin: manifest.server.origin, security: security)
-        } else {
-          try ExtensionKey.delete(id: id, security: security)
-        }
-        // Another key can belong to another person, whose items differ. A read in flight would write the file again.
-        try? entry.source.get().retire()
-        try? FileManager.default.removeItem(atPath: ManifestSource.cacheFile(folder(id)))
+      guard let secret else { return try update(id, installed, save) }
+      if let key = secret.string {
+        try ExtensionKey.save(key, id: id, origin: manifest.server.origin, security: security)
+      } else {
+        try ExtensionKey.delete(id: id, security: security)
       }
-      return try update(id, installed, save)
+      // Another key can belong to another person, whose items differ. A read in flight would write the file again.
+      try? entry.source.get().retire()
+      try? FileManager.default.removeItem(atPath: ManifestSource.cacheFile(folder(id)))
+      do {
+        return try update(id, installed, save)
+      } catch {
+        // The retired source makes no more calls for a link, and only a new one reads the key again.
+        load(id, entry.installed)
+        throw error
+      }
     }
   }
 
-  /// Removes the extension, its API key, and its folder. Sessions that started from it keep their item's reference.
-  func remove(_ id: String, save: Save) throws {
+  /// Removes the extension, its API key, and its folder. Sessions that started from it keep their item's reference. It
+  /// returns the result of `dropLinks`, which runs once no start can find the source any more and before another
+  /// extension can get the id.
+  func remove(_ id: String, save: Save, dropLinks: () throws -> Int) throws -> Int {
     try changing.withLock {
       _ = try entry(id)
       // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
@@ -205,15 +212,20 @@ final class ExtensionLibrary: Sendable {
       let old = entries.withLock { $0.removeValue(forKey: id) }
       try? old?.source.get().retire()
       try? FileManager.default.removeItem(atPath: folder(id))
+      return try dropLinks()
     }
   }
 
   /// Saves the entry and loads the extension with it.
   private func update(_ id: String, _ installed: InstalledExtension, _ save: Save) throws -> ExtensionInfo {
     try save(id, installed)
+    load(id, installed)
+    return try info(id)
+  }
+
+  private func load(_ id: String, _ installed: InstalledExtension) {
     put(id, installed)
     try? entry(id).source.get().loadKey()
-    return try info(id)
   }
 }
 

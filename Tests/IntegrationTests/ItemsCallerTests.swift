@@ -12,6 +12,7 @@ import Testing
       ("items-start", ["source": "fixture", "id": "SEC-12"]),
       ("items-do", ["source": "fixture", "id": "SEC-12", "action": "snooze"]),
       ("items-release", ["session": .string(session)]),
+      ("items-start", ["source": "fixture", "id": "SEC-14", "takeover": ["name": "Ana"]]),
     ]
     return requests.map { (op: $0.op, args: $0.args.merging(user) { $1 }) }
   }
@@ -108,14 +109,14 @@ import Testing
     return try sbd.scriptResult("items", timeout: 60)
   }
 
-  /// Sends the three requests as raw JSON on sbd's socket, so no `sb` can refuse them or add a session's fields.
+  /// Sends the requests as raw JSON on sbd's socket, so no `sb` can refuse them or add a session's fields.
   @Test(arguments: Place.allCases)
   func aProcessOfASessionIsRefused(_ place: Place) throws {
     let b = try ItemsBench(besideApp: true)
     let s = try worker(b)
     let requests = Self.writes(s.id)
     let sends = requests.map {
-      "printf '%s\\n' \(shellQuote(Instance.requestLine($0.op, $0.args))) | /usr/bin/nc -U \(shellQuote(b.sbd.home.socket))"
+      "printf '%s\\n' \(shellQuote(Instance.requestLine($0.op, $0.args))) | \(ncCommand(to: b.sbd.home.socket))"
     }.joined(separator: "; ")
     // The subshell exits at once, so launchd adopts the backgrounded commands before they connect. The script waits
     // for them, because a loaded Mac can take seconds to answer.

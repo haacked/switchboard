@@ -154,13 +154,6 @@ func paneExists(_ t: Terminals, _ target: String) throws -> Bool {
   try runCommand(t.tmux, ["-S", t.socket, "has-session", "-t", "=\(target)"]).status == 0
 }
 
-/// Whether the process has exec'd sleep. Each process that a test starts opens its files and changes its folder
-/// before that exec.
-func runsSleep(_ pid: pid_t) -> Bool {
-  guard let r = try? runCommand("/bin/ps", ["-o", "comm=", "-p", String(pid)]) else { return false }
-  return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("sleep")
-}
-
 /// A worktree session on haacked/a whose removal holds at the trash check, after its folder moved to the trash.
 func sessionInTheTrash(sourceLocation: SourceLocation = #_sourceLocation) throws -> (Instance, String, SessionSummary) {
   let sbd = try Instance()
@@ -205,4 +198,16 @@ func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSy
 func parse(_ r: CommandResult, sourceLocation: SourceLocation = #_sourceLocation) throws -> JSON {
   try #require(
     JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"), sourceLocation: sourceLocation)
+}
+
+/// Waits for a connection to the listener and returns it.
+func acceptOne(_ listener: Int32, seconds: Int32 = 5) throws -> Int32 {
+  var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+  guard poll(&waiting, 1, seconds * 1000) == 1 else {
+    throw TestError(description: "no connection reached the listener in \(seconds) s")
+  }
+  let fd = accept(listener, nil, nil)
+  guard fd >= 0 else { throw TestError(description: "accept: \(UnixSocket.errnoText())") }
+  UnixSocket.configure(fd, timeout: 5)
+  return fd
 }

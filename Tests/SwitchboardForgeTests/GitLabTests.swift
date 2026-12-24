@@ -340,6 +340,209 @@ private let gitlabMergeStatuses: [(String, Mergeable)] = [
     #expect(pr?.awaitsReview == true)
   }
 
+  /// Only a merge request whose source and target are the same project has its head in that project.
+  @Test func readsWhetherTheSourceIsAnotherProject() {
+    func crossRepo(target: JSON?) -> Bool? {
+      var object = mr(iid: 2, state: "merged", source: 1).object ?? [:]
+      object["target_project_id"] = target
+      return GitLab.pullRequest(mr: .object(object), approvals: nil, host: "gitlab.com", project: "acme/widgets")?
+        .crossRepo
+    }
+    #expect(crossRepo(target: 1) == false)
+    #expect(crossRepo(target: 7) == true)
+    #expect(crossRepo(target: nil) == nil)
+  }
+
+  @Test(arguments: [
+    ("git@gitlab.com:Acme/widgets.git", true, false),
+    ("https://gitlab.example.com/acme/widgets.git", false, false),
+    ("git@gitlab.com:acme/other.git", false, false),
+    ("git@github.com:acme/widgets.git", false, true),
+    ("https://token@git.example.com/acme/widgets.git", false, false),
+  ])
+  func matchesARemoteToTheRepoOfThePR(_ url: String, isMergeRequests: Bool, isPullRequests: Bool) throws {
+    let mergeRequest = try #require(
+      GitLab.pullRequest(
+        mr: mr(iid: 2, state: "merged", source: 1), approvals: nil, host: "gitlab.com", project: "acme/widgets"))
+    var pullRequest = mergeRequest
+    pullRequest.url = "https://github.com/acme/widgets/pull/2"
+    pullRequest.id = "PR_2"
+    let found = ForgeRepo(remoteURL: url, gitlabHosts: [])
+    #expect((found?.isRepo(of: mergeRequest) ?? false) == isMergeRequests)
+    #expect((found?.isRepo(of: pullRequest) ?? false) == isPullRequests)
+  }
+
+  /// The repo that each remote URL names, as `ForgeRepo.description` prints it, or nil for a URL that names none.
+  @Test(
+    arguments: [
+      ("https://github.com/acme/widgets.git", "acme/widgets"),
+      ("git@github.com:acme/widgets.git", "acme/widgets"),
+      ("ssh://git@github.com/acme/widgets", "acme/widgets"),
+      ("ssh://git@ssh.github.com:443/acme/widgets.git", "acme/widgets"),
+      ("https://github.com:443/acme/widgets", "acme/widgets"),
+      ("https://github.com:8443/acme/widgets", nil),
+      ("file://github.com/acme/widgets.git", nil),
+      ("git://github.com/acme/widgets.git", nil),
+      ("ext::https://github.com/acme/widgets", nil),
+      ("HTTPS://github.com/acme/widgets", nil),
+      ("https://github.com/contributor/widgets.git?access_token=SECRET", "contributor/widgets"),
+      ("https://github.com/acme/widgets#SECRET", "acme/widgets"),
+      ("git@github.com:acme/widgets.git?access_token=SECRET", nil),
+      ("ssh://git@github.com/acme/widgets?access_token=SECRET", nil),
+      ("https://github.com/acme/%77idgets", nil),
+      ("https://gitlab.example.com/acme/widgets.git", "gitlab.example.com/acme/widgets"),
+      ("https://gitlab.example.com:443/acme/widgets.git", "gitlab.example.com/acme/widgets"),
+      ("https://gitlab.example.com:8443/acme/widgets.git", "gitlab.example.com:8443/acme/widgets"),
+      ("http://gitlab.example.com:8080/acme/widgets", "gitlab.example.com:8080/acme/widgets"),
+      ("https://gitlab.example.com:/acme/widgets", nil),
+      ("ssh://git@gitlab.example.com:2222/acme/sub/widgets.git", "gitlab.example.com/acme/sub/widgets"),
+      ("https://oauth2:s3cr3t@gitlab.com/acme/widgets.git", "gitlab.com/acme/widgets"),
+      ("https://gitlab.com/acme/widgets.git?private_token=SECRET", "gitlab.com/acme/widgets"),
+      ("file://gitlab.com/acme/widgets.git", nil),
+      ("/srv/git/acme/widgets.git", nil),
+      ("https://token@git.example.com/acme/widgets.git", nil),
+    ] as [(String, String?)])
+  func namesTheRepoOfARemoteURL(_ url: String, names: String?) {
+    #expect(ForgeRepo(remoteURL: url, gitlabHosts: [])?.description == names)
+  }
+
+  /// The remote's URLs as the config holds them, the URL that git reads, the URLs that git pushes to, and the first
+  /// one that is not the PR's repo. The config's URL passes through `insteadOf` and `pushInsteadOf` to the last two.
+  @Test(
+    arguments: [
+      ([prHTTPS], prHTTPS, [prHTTPS], nil),
+      ([prSSH], prSSH, [prSSH], nil),
+      ([prHTTPS], prHTTPS, [prSSH], nil),
+      ([prHTTPS], prOnDisk, [prOnDisk], nil),
+      ([prHTTPS, prSSH], prOnDisk, [prSSH], nil),
+      ([prHTTPS], nil, [prHTTPS], nil),
+      ([prHTTPS], prHTTPS, [forkHTTPS], forkHTTPS),
+      ([prHTTPS], prHTTPS, [forkOnDisk], forkOnDisk),
+      ([prHTTPS], prOnDisk, [forkOnDisk], forkOnDisk),
+      ([prHTTPS], prOnDisk, [prOnDisk, forkOnDisk], forkOnDisk),
+      ([prHTTPS], nil, [prOnDisk], prOnDisk),
+      ([prHTTPS], forkHTTPS, [forkHTTPS], forkHTTPS),
+      ([prHTTPS], forkHTTPS, [prHTTPS], forkHTTPS),
+      ([prHTTPS, forkHTTPS], prHTTPS, [forkHTTPS], forkHTTPS),
+      ([forkHTTPS], forkHTTPS, [forkHTTPS], forkHTTPS),
+      ([prOnDisk], prOnDisk, [prOnDisk], prOnDisk),
+      ([prHTTPS], prHTTPS, ["file://github.com/acme/widgets.git"], "file://github.com/acme/widgets.git"),
+    ] as [([String], String?, [String], String?)])
+  func findsTheURLOfARemoteThatIsNotThePRsRepo(
+    configured: [String], read: String?, pushed: [String], other: String?
+  ) {
+    let pr = samplePR(state: .merged)
+    #expect(
+      ForgeRepo.firstURL(offRepoOf: pr, configured: configured, read: read, pushed: pushed, gitlabHosts: []) == other)
+  }
+
+  /// The push URLs that a read of `read` says nothing about.
+  @Test(
+    arguments: [
+      (prHTTPS, [prHTTPS], []),
+      (prHTTPS, [prSSH], []),
+      (prOnDisk, [prOnDisk], []),
+      (prHTTPS, [forkHTTPS], [forkHTTPS]),
+      (prOnDisk, [forkOnDisk], [forkOnDisk]),
+      (prOnDisk, [prHTTPS], [prHTTPS]),
+      (prHTTPS, [prHTTPS, forkHTTPS, forkOnDisk], [forkHTTPS, forkOnDisk]),
+      (nil, [prHTTPS], [prHTTPS]),
+    ] as [(String?, [String], [String])])
+  func namesThePushURLsThatMayBeAnotherRepoThanTheOneRead(read: String?, pushed: [String], elsewhere: [String]) {
+    #expect(ForgeRepo.pushedElsewhere(pushed, read: read, gitlabHosts: []) == elsewhere)
+  }
+
+  /// What `git config -z --get-regexp` prints for the entries, in order.
+  private static func listing(_ entries: [(String, String)]) -> String {
+    entries.map { "\($0.0)\n\($0.1)\0" }.joined()
+  }
+
+  /// The config names a remote by the text between `remote.` and the last dot of the key. A branch can track a value
+  /// that the config doesn't name.
+  @Test(
+    arguments: [
+      ("origin", [prHTTPS, forkHTTPS]),
+      ("upstream", [prSSH]),
+      ("origin2", [forkOnDisk]),
+      ("team.mirror", [prOnDisk]),
+      ("emptyPush", [prHTTPS]),
+      ("empty", []),
+      (tokenURL, [prHTTPS]),
+      ("Origin", []),
+      ("orig", []),
+      (prHTTPS, []),
+      (".", []),
+      ("../widgets", []),
+    ] as [(String, [String])])
+  func readsTheURLsOfARemoteThatTheConfigNames(name: String, urls: [String]) {
+    let config = RemoteConfig(
+      listing: Self.listing([
+        ("remote.origin.pushurl", forkHTTPS), ("remote.origin.url", prHTTPS), ("remote.upstream.url", prSSH),
+        ("remote.origin2.url", forkOnDisk), ("remote.team.mirror.url", prOnDisk), ("remote.\(tokenURL).url", prHTTPS),
+        ("remote.emptyPush.url", prHTTPS), ("remote.emptyPush.pushurl", ""), ("remote.empty.url", ""),
+        ("url.\(forkOnDisk).insteadof", "origin"), ("remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*"),
+      ]))
+    #expect(config.urls(of: name) == urls)
+  }
+
+  /// git rewrites a tracked value that the config doesn't name as it rewrites a remote's URL: the longest `insteadOf`
+  /// that starts it for a read, and the longest `pushInsteadOf` for a push, else the read's URL.
+  @Test(
+    arguments: [
+      ([], prHTTPS, prHTTPS, prHTTPS),
+      ([("url.\(prOnDisk).insteadof", prHTTPS)], prHTTPS, prOnDisk, prOnDisk),
+      ([("url.\(forkOnDisk).pushinsteadof", prHTTPS)], prHTTPS, prHTTPS, forkOnDisk),
+      (
+        [("url.\(prOnDisk).insteadof", prHTTPS), ("url.\(forkOnDisk).pushinsteadof", prHTTPS)], prHTTPS, prOnDisk,
+        forkOnDisk
+      ),
+      (
+        [("url.git@github.com:.pushinsteadof", "https://github.com/")], prHTTPS, prHTTPS,
+        "git@github.com:acme/widgets.git"
+      ),
+      (
+        [
+          ("url.git@github.com:.pushinsteadof", "https://github.com/"),
+          ("url.\(forkOnDisk).pushinsteadof", "https://github.com/acme/"),
+        ], prHTTPS, prHTTPS, "\(forkOnDisk)widgets.git"
+      ),
+      (
+        [("url./first/.insteadof", "https://github.com/"), ("url./second/.insteadof", "https://github.com/")],
+        prHTTPS, "/first/acme/widgets.git", "/first/acme/widgets.git"
+      ),
+      ([("url.\(forkOnDisk).pushinsteadof", forkHTTPS)], prHTTPS, prHTTPS, prHTTPS),
+      ([("url.\(forkOnDisk).pushinsteadof", "HTTPS://github.com/")], prHTTPS, prHTTPS, prHTTPS),
+      ([("url.\(forkOnDisk).pushinsteadof", prSSH)], prSSH, prSSH, forkOnDisk),
+      ([("url.\(forkOnDisk)/.pushinsteadof", "../")], "../widgets", "../widgets", "\(forkOnDisk)/widgets"),
+      ([("url.a.insteadof.pushinsteadof", prHTTPS)], prHTTPS, prHTTPS, "a.insteadof"),
+      ([("remote.\(prHTTPS).pushinsteadof", prHTTPS), ("url.x.insteadof", "")], prHTTPS, "x\(prHTTPS)", "x\(prHTTPS)"),
+    ] as [([(String, String)], String, String, String)])
+  func rewritesATrackedValueThatTheConfigDoesNotName(
+    rules: [(String, String)], tracked: String, read: String, pushed: String
+  ) {
+    let config = RemoteConfig(listing: Self.listing(rules))
+    #expect(config.contacted(tracked, push: false) == read)
+    #expect(config.contacted(tracked, push: true) == pushed)
+  }
+
+  /// A self-hosted GitLab on another port is another instance than the one on the same hostname.
+  @Test(arguments: [
+    ("https://gitlab.example.com/acme/widgets.git", "gitlab.example.com", true),
+    ("git@gitlab.example.com:acme/widgets.git", "gitlab.example.com", true),
+    ("https://gitlab.example.com:8443/acme/widgets.git", "gitlab.example.com", false),
+    ("https://gitlab.example.com:8443/acme/widgets.git", "gitlab.example.com:8443", true),
+    ("https://gitlab.example.com/acme/widgets.git", "gitlab.example.com:8443", false),
+    ("git@gitlab.example.com:acme/widgets.git", "gitlab.example.com:8443", false),
+  ])
+  func matchesARemoteToTheHostAndPortOfTheMergeRequest(_ url: String, host: String, matches: Bool) throws {
+    var mergeRequest = try #require(
+      GitLab.pullRequest(
+        mr: mr(iid: 2, state: "merged", source: 1), approvals: nil, host: host, project: "acme/widgets"))
+    mergeRequest.url = GitLab.page(host: host, project: "acme/widgets", number: 2)
+    #expect(mergeRequest.gitlabHost == host)
+    #expect((ForgeRepo(remoteURL: url, gitlabHosts: [])?.isRepo(of: mergeRequest) ?? false) == matches)
+  }
+
   private func mr(
     iid: Int, state: String, source: Int, pipeline: String? = nil, detailed: String? = nil, draft: Bool = false,
     target: String = "main"
@@ -654,3 +857,10 @@ extension GitLabMergeRequest {
     return wait
   }
 }
+
+private let prHTTPS = "https://github.com/acme/widgets.git"
+private let prSSH = "git@github.com:acme/widgets.git"
+private let forkHTTPS = "https://github.com/contributor/widgets.git"
+private let prOnDisk = "/srv/git/widgets.git"
+private let forkOnDisk = "/srv/git/fork.git"
+private let tokenURL = "https://oauth2:s3cr3t@github.com/acme/widgets.git"

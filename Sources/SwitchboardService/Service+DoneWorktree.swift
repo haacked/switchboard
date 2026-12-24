@@ -503,8 +503,11 @@ extension Service {
 
   /// Throws while the session's shell pane runs a command. It runs on the state queue, after `install` of a fresh
   /// snapshot.
-  private func requireIdleShell(_ session: Session) throws {
+  func requireIdleShell(_ session: Session) throws {
     guard let row = paneRow(session.id, .shell), !row.dead, idleShell(session.id) == nil else { return }
+    guard Self.namesPaneProcess(row.pid) else {
+      throw GitUnanswered(description: "tmux doesn't say which process the shell pane of \(session.mention) runs")
+    }
     let table = processes(of: session.id)
     let running = table.descendants(of: [row.pid]).sorted().map { "\($0) (\(table.command(of: $0) ?? "?"))" }
     throw APIError(
@@ -639,6 +642,7 @@ extension Service {
           $0?.reason = nil
           $0?.commit = checked.head.commit
           $0?.branch = checked.branch
+          $0?.remote = checked.remote
         }
       }
       let failure = rename(session.cwd, to: aside)
@@ -687,16 +691,10 @@ extension Service {
   /// so a stop of sbd in between makes the recovery finish again and log them twice, and it never loses them.
   private func finishDoneWorktree(_ id: String) throws {
     try queue.sync {
-      guard let record = entries[id]?.session.doneWorktree?.value else { return }
+      guard let session = entries[id]?.session, let record = session.doneWorktree?.value else { return }
       try recordStored(id, "worktree", ["dirty": .null, "gone": true])
       try recordStored(
-        id, "worktree-removed",
-        [
-          "commit": record.commit.map(JSON.string) ?? .null, "branch": record.branch.map(JSON.string) ?? .null,
-          "deleted": .array((record.deleted ?? []).map(JSON.string)),
-          "folderAccess": try JSON(encoding: record.folderAccess),
-          "gitFolderAccess": try JSON(encoding: record.gitFolderAccess),
-        ])
+        id, Self.doneWorktreeRemovedEvent, try Self.doneRemovalRecord(worktree: session.cwd, record))
       try updateDoneWorktree(id) {
         $0?.state = .removed
         $0?.reason = nil
@@ -704,6 +702,20 @@ extension Service {
       }
     }
     discardDoneWorktree(id)
+  }
+
+  /// The data of a `done-worktree-removed` event. `removedBranch` reads `worktree`, `branch`, and `remote`, and a resume
+  /// reads the rest. Without a stored remote the event has no `remote` key, so a later delete reads the config of the
+  /// branch, which stays.
+  static func doneRemovalRecord(worktree: String, _ record: DoneWorktree) throws -> JSON {
+    var data: [String: JSON] = [
+      "worktree": .string(worktree), "commit": record.commit.map(JSON.string) ?? .null,
+      "branch": record.branch.map(JSON.string) ?? .null, "deleted": .array((record.deleted ?? []).map(JSON.string)),
+      "folderAccess": try JSON(encoding: record.folderAccess),
+      "gitFolderAccess": try JSON(encoding: record.gitFolderAccess),
+    ]
+    data["remote"] = record.remote.map(JSON.string)
+    return .object(data)
   }
 
   /// Moves the folder that sbd set aside into the trash, deletes it there, and ends the hold on the session. Only a

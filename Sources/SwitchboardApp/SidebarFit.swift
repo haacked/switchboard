@@ -19,7 +19,7 @@ struct SidebarFit: Equatable {
   /// The defaults key under which `save(to:)` keeps `userHidden` across launches.
   static let userHiddenKey = "sidebarUserHidden"
 
-  /// A detail this wide shows the Inbox detail's header without truncating it.
+  /// The width from which the Inbox detail's header has room for the agent's status, when its texts are short.
   static var detailComfortWidth: CGFloat { 620 }
 
   /// The window width under which a list and detail view hides the sidebar: the width that fits the sidebar, the list,

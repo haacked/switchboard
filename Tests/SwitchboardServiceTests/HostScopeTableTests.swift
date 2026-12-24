@@ -31,6 +31,7 @@ enum PlannedScope {
     "ping": Row(keys: []),
     "ls": Row(keys: []),
     "get": sessionOnly, "reply": sessionOnly, "terminals": sessionOnly, "stop": sessionOnly,
+    "brief": sessionOnly,
     "screen": Row(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Row(keys: ["session", "open"], refs: ["session"]),
     "open": Row(keys: ["session", "terminals"], refs: ["session"]),

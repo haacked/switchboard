@@ -45,7 +45,7 @@ struct GoneWorktreeView: View {
         .textSelection(.enabled)
         .frame(maxWidth: 480)
       if session.needsWorktreeResume {
-        Button("Resume") { model.resume(session.id) }.help(Self.resumeHelp)
+        ResumeWorktreeButton(session: session)
       }
     }
     .padding()
@@ -62,6 +62,16 @@ struct GoneWorktreeView: View {
     guard s.needsWorktreeResume else { return "sbd is removing this session's worktree, because it was marked Done." }
     return
       "sbd removed this session's worktree when it was marked Done. The branch and the conversation are still here. Resume makes the worktree again and puts its saved files back."
+  }
+}
+
+/// Resumes a session whose worktree is gone or waits for a resume.
+struct ResumeWorktreeButton: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+
+  var body: some View {
+    Button("Resume") { model.resume(session.id) }.help(GoneWorktreeView.resumeHelp)
   }
 }
 

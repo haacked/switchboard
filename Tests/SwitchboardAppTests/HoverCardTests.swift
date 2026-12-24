@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import SwitchboardCore
 import Testing
 
@@ -854,6 +855,108 @@ extension CardFixture where ID == String {
 
       #expect(f.card.shown == nil)
       #expect(f.presenter.shows.isEmpty)
+    }
+  }
+
+  @MainActor
+  @Suite struct Placement {
+    static let screen = NSRect(x: 0, y: 0, width: 1440, height: 800)
+
+    /// A link near the top, in the middle, and near the bottom of the screen, with a card that fits and one that is
+    /// taller than the screen.
+    @Test(arguments: [700, 400, 60], [100, 445, 2000] as [CGFloat])
+    func aCardStaysOnTheScreenAndNeverCoversItsAnchor(_ y: Int, _ height: CGFloat) {
+      let anchor = NSRect(x: 100, y: CGFloat(y), width: 200, height: 16)
+
+      let fit = ChildPanel.fit(height: height, anchor: anchor, screen: Self.screen)
+      let card = NSRect(x: 100, y: fit.y, width: 440, height: fit.height)
+
+      #expect(!card.intersects(anchor))
+      #expect(Self.screen.contains(card))
+      #expect(fit.height == min(height, max(anchor.minY, Self.screen.maxY - anchor.maxY) - ChildPanel.gap))
+    }
+
+    /// The goal of a PR brief is at its start.
+    @Test func aCardThatIsCutKeepsItsStart() throws {
+      _ = NSApplication.shared
+      let window = NSWindow(
+        contentRect: NSRect(x: 100, y: 300, width: 200, height: 40), styleMask: [], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+      window.contentView = anchor
+      let presenter = HoverCardPanel<String>(clickable: false) { _ in
+        AnyView(
+          VStack(spacing: 0) {
+            Color.red.frame(width: 50, height: 50)
+            Color.blue.frame(width: 50, height: 9000)
+          })
+      }
+
+      presenter.show("A", below: HoverAnchor(view: anchor))
+      defer { presenter.hide() }
+      let content = try #require(presenter.panel?.contentView)
+      content.layoutSubtreeIfNeeded()
+      let rep = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+      content.cacheDisplay(in: content.bounds, to: rep)
+      let color = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: 10)?.usingColorSpace(.deviceRGB))
+
+      #expect(content.bounds.height < 9000)
+      #expect(color.redComponent > color.blueComponent)
+      withExtendedLifetime(window) {}
+    }
+
+    @Test func aCardThatFitsOnBothSidesIsBelow() {
+      let anchor = NSRect(x: 0, y: 400, width: 10, height: 10)
+
+      let fit = ChildPanel.fit(height: 100, anchor: anchor, screen: Self.screen)
+
+      #expect(fit.y == anchor.minY - ChildPanel.gap - 100)
+    }
+  }
+
+  /// The view under the pointer shows another session.
+  @MainActor
+  @Suite struct TargetGone {
+    @Test func closesTheCardAtOnceAlsoUnderThePointer() {
+      let f = Fixture()
+      f.openA()
+      f.card.enteredCard()
+
+      f.card.targetGone("A")
+
+      #expect(f.card.shown == nil)
+      #expect(f.presenter.hides == 1)
+    }
+
+    @Test func opensNoPendingCard() {
+      let f = Fixture()
+      f.card.entered("A", anchor: f.a)
+
+      f.card.targetGone("A")
+      f.scheduler.flush()
+
+      #expect(f.presenter.shows.isEmpty)
+    }
+
+    @Test func keepsTheCardThatIsPendingForAnotherTarget() {
+      let f = Fixture()
+      f.openA()
+      f.card.entered("B", anchor: f.b)
+
+      f.card.targetGone("A")
+      #expect(f.card.shown == nil)
+      f.scheduler.fire(delay)
+
+      #expect(f.card.shown == "B")
+    }
+
+    @Test func leavesAnotherTargetsCardOpen() {
+      let f = Fixture()
+      f.openA()
+
+      f.card.targetGone("B")
+
+      #expect(f.aStaysOpen())
     }
   }
 

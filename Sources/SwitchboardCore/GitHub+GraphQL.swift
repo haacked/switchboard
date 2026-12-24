@@ -14,7 +14,7 @@ extension GitHub {
         ... on PullRequest {
           id number url title state isDraft createdAt mergedAt closedAt mergeCommit { oid } body author { login }
           headRefName headRefOid baseRefName mergeable reviewDecision isMergeQueueEnabled isInMergeQueue
-          headRepositoryOwner { login }
+          headRepositoryOwner { login } isCrossRepository
           repository { nameWithOwner defaultBranchRef { name } trunkConfig: object(expression: "HEAD:.trunk") { id } }
           labels(first: 20) { nodes { name } }
           reviewRequests(first: 20) {
@@ -251,8 +251,10 @@ extension GitHub {
       mergeQueue: node["isMergeQueueEnabled"]?.bool, inMergeQueue: node["isInMergeQueue"]?.bool,
       author: node["author"].map(login), codeOwnerRequests: node["reviewRequests"].flatMap(codeOwnerRequests),
       closesIssues: node["body"]?.string.flatMap { Issues.closingRefs(inBody: $0, repo: repo) })
+    pr.bodyHash = node["body"].map { PullRequest.hash(body: $0.string) }
     pr.createdAt = node["createdAt"]?.string
     pr.headOwner = node["headRepositoryOwner"]?["login"]?.string
+    pr.crossRepo = node["isCrossRepository"]?.bool
     pr.commitCount = node["commits"]?["totalCount"]?.int
     var seen: Set<String> = []
     let comments = (nodes(node["firstComments"]) + nodes(node["lastComments"])).compactMap(parseComment)
@@ -513,8 +515,9 @@ public struct ActionsRead: Equatable, Sendable {
 
   /// Whether the read shows that `pr`'s rollup state is the result of a
   /// GitHub Actions run of its head commit that completed. A read of another
-  /// commit, or of another rollup state, shows nothing about `pr`.
+  /// commit, or of another rollup state, shows nothing about `pr`. A failed approval check fails the rollup while the
+  /// other checks still run, so equal states then show nothing either.
   public func showsFinishedRun(of pr: PullRequest) -> Bool {
-    completed && sha == pr.headSha && checks == pr.checks
+    completed && sha == pr.headSha && checks == pr.checks && pr.approvalGap == nil
   }
 }

@@ -36,7 +36,7 @@ import Testing
     #expect(record["branch"]?.string == s.branch)
     #expect(!Processes.exists(claude))
     let events = try sbd.events(s.id, after: mark)
-    #expect(events.contains { $0.kind == "worktree-removed" })
+    #expect(events.contains { $0.kind == "done-worktree-removed" })
     #expect(events.last { $0.kind == "worktree" }?.data["gone"] == true)
     #expect(!events.contains { $0.kind == "cleanup" }, "a session with a cleanup event can't recreate its worktree")
     try sbd.waitFor("sbd to delete the folder") { !itemExists(at: sbd.asideFolder(s.id)) }

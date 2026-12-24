@@ -236,3 +236,41 @@ private func widthWarning(developerDir: String?) throws -> CommandResult {
     }
   #endif
 }
+
+/// Runs build_tests_without_warnings with a build that prints `output` and exits with `status`.
+private func buildWithoutWarnings(_ output: String, status: Int = 0) throws -> CommandResult {
+  let repos = try Repos()
+  return try withExtendedLifetime(repos) {
+    try runHelper(
+      """
+      build_tests() { [ "$NO_COLOR" = 1 ] || return 64; echo \(shellQuote(output)); return \(status); }
+      build_tests_without_warnings \(shellQuote("\(repos.root)/build.log"))
+      """, developerDir: nil)
+  }
+}
+
+@Suite(.blocking(timeLimit: .seconds(60))) struct BuildWarningTests {
+  @Test(arguments: [
+    "Build complete!", "/r/.build/checkouts/x/Sources/X/A.swift:1:2: warning: old", "warning: a tool's own warning",
+  ])
+  func aBuildWithoutItsOwnWarningsPasses(_ output: String) throws {
+    let result = try buildWithoutWarnings(output)
+
+    #expect(result.status == 0, "\(result.stdout)\(result.stderr)")
+  }
+
+  @Test(arguments: [
+    "/r/Sources/X/A.swift:1:2: warning: unused", "/r/Tests/XTests/A.swift:10:20: warning: unused",
+    "macro expansion @Test:1:2: warning: unused",
+  ])
+  func aWarningInSourcesOrTestsFails(_ output: String) throws {
+    let result = try buildWithoutWarnings(output)
+
+    #expect(result.status == 1, "\(result.stdout)\(result.stderr)")
+    #expect(result.stdout.contains("::error::"), "\(result.stdout)")
+  }
+
+  @Test func aFailedBuildFails() throws {
+    #expect(try buildWithoutWarnings("error: no", status: 1).status == 1)
+  }
+}

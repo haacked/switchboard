@@ -12,9 +12,17 @@
   let MSG_PEEK = Int32(Glibc.MSG_PEEK)
   let MSG_DONTWAIT = Int32(Glibc.MSG_DONTWAIT)
 
-  /// Linux has no audit token. No code can make a value, so no check can pass with one.
+  /// Stands in for macOS's audit token, which Linux lacks. The start time tells the process from a later one with its
+  /// pid. Unlike macOS's token, it still names a process that ran another program after it connected.
   public struct audit_token_t: Sendable {
-    private init() {}
+    public let pid: Int32
+    /// As `Processes.startTime(of:)` reads it. Only the sbd that read it can compare it.
+    public let startTime: Int64
+
+    public init(pid: Int32, startTime: Int64) {
+      self.pid = pid
+      self.startTime = startTime
+    }
   }
 
   extension stat {
@@ -39,6 +47,30 @@
 
   /// Linux has no autorelease pools, so Foundation frees each object with its last reference.
   public func autoreleasepool<T>(invoking body: () throws -> T) rethrows -> T { try body() }
+
+  /// The path with its tilde expanded and its `.`, `..`, and empty parts removed. It keeps symlinks, as macOS's
+  /// `standardizingPath` does. Foundation on Linux resolves them. A `..` after a symlink drops the symlink, where macOS
+  /// goes to the parent of its target.
+  public func standardizedKeepingSymlinks(_ path: String) -> String {
+    let path = (path as NSString).expandingTildeInPath
+    let isAbsolute = path.hasPrefix("/")
+    var parts: [Substring] = []
+    for part in path.split(separator: "/") where part != "." {
+      if part != ".." {
+        parts.append(part)
+      } else if let last = parts.last, last != ".." {
+        parts.removeLast()
+      } else if !isAbsolute {
+        parts.append(part)
+      }
+    }
+    return (isAbsolute ? "/" : "") + parts.joined(separator: "/")
+  }
+
+  // SwitchboardService has its own, because a public one here would be ambiguous with Foundation's there.
+  extension NSString {
+    var standardizingPath: String { standardizedKeepingSymlinks(self as String) }
+  }
 
   extension NSString {
     public var abbreviatingWithTildeInPath: String {

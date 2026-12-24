@@ -7,6 +7,8 @@ struct DoneWorktreeCheck {
   var repo: String
   var head: WorktreeHead
   var branch: String
+  /// As the record of the session has it.
+  var remote: String?
   /// The ignored paths that a tool makes again, as git listed them.
   var deleted: [String]
   /// The other ignored paths, relative to the worktree and without the slash that git puts after a folder.
@@ -64,7 +66,9 @@ extension Service {
         "\(admin) is on another volume than \(home.path), so sbd can't save \(preview(toolFiles)) from it.")
     }
     return DoneWorktreeCheck(
-      repo: repo, head: head, branch: branch, deleted: deleted, saved: saved, gitFolder: admin,
+      repo: repo, head: head, branch: branch,
+      remote: Self.remoteRecord(try trackedRemote(folder, branch, at: mac)).string, deleted: deleted, saved: saved,
+      gitFolder: admin,
       savedGitFiles: toolFiles, folderAccess: folderAccess,
       gitFolderAccess: toolFiles.isEmpty ? nil : try OpenFolder(admin).access())
   }
@@ -265,7 +269,7 @@ extension Service {
   private func requireSafeCommit(_ session: Session, _ commit: String, on branch: String, in folder: String) throws {
     let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", commit, "--not", "--remotes"], at: mac)
     if unpushed.isEmpty { return }
-    let pr = mergedPR(queue.sync { entries[session.id]?.facts.pr }, of: branch)
+    let pr = Self.mergedPR(queue.sync { entries[session.id]?.facts.pr }, of: branch)
     if let merged = pr?.headSha, try runGit(folder, ["cat-file", "-e", "\(merged)^{commit}"], at: mac).status == 0,
       try isAncestor(commit, of: merged, in: folder)
     {

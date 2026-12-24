@@ -10,10 +10,11 @@ protocol AppCodeLookup: Sendable {
   /// The app's executable. No environment variable or config key sets it.
   var appPath: String { get }
   /// The main executable of the process that `token` names, or nil when the token names no live process. A token
-  /// that the kernel recorded before its process exited or exec'd names no live process.
+  /// that the kernel recorded before its process exited names no live process. On macOS, neither does one from before
+  /// an exec.
   func codePath(of token: audit_token_t) -> String?
-  /// Whether `token` still names a live process. A token stops naming its process when the process exits or execs,
-  /// even when the OS gives its pid to another process.
+  /// Whether `token` still names a live process. A token stops naming its process when the process exits, even
+  /// when the OS gives its pid to another process. On macOS it also stops when the process execs.
   func isLive(_ token: audit_token_t) -> Bool
 }
 
@@ -27,9 +28,18 @@ struct SecAppCodeLookup: AppCodeLookup {
   }
 
   #if os(Linux)
-    // Linux names no process by an audit token, so no client is the app or a session.
-    func isLive(_ token: audit_token_t) -> Bool { false }
-    func codePath(of token: audit_token_t) -> String? { nil }
+    // Weaker than macOS's check: a client that connects and then runs the app's program passes for the app. Only CI
+    // runs sbd on Linux, so no user's sessions depend on this check.
+    func isLive(_ token: audit_token_t) -> Bool {
+      guard let row = Processes.row(of: token.pid) else { return false }
+      return !row.isZombie && row.startTime == token.startTime
+    }
+
+    func codePath(of token: audit_token_t) -> String? {
+      let path = ProcessTable.programPath(of: token.pid)
+      // The check comes after the read, so the path can't be that of a later process with the pid.
+      return isLive(token) ? path : nil
+    }
   #else
     func isLive(_ token: audit_token_t) -> Bool {
       let audit = withUnsafeBytes(of: token) { Data($0) }

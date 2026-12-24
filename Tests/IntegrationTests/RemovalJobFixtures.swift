@@ -137,8 +137,13 @@ extension Instance {
 
   /// Waits until `ls` lists none of the sessions. The worker removes one session at a time.
   func waitUntilGone(_ ids: String..., timeout: Double = 60) throws {
-    try waitFor("the removal of \(ids.joined(separator: ", "))", timeout: timeout) {
-      try listedIds().isDisjoint(with: ids)
+    do {
+      try waitFor("the removal of \(ids.joined(separator: ", "))", timeout: timeout) {
+        try listedIds().isDisjoint(with: ids)
+      }
+    } catch let error as TestError {
+      let left = ids.map { id in "\(id): \((try? removal(id))??.text ?? "no removal, or not listed")" }
+      throw TestError(description: "\(error.description)\nremovals:\n\(left.joined(separator: "\n"))")
     }
   }
 
@@ -188,7 +193,11 @@ extension Instance {
     }
   }
 
-  func lockForSupacode(_ repo: String, _ cwd: String) throws {
+  /// Locks the worktree as Supacode does. `origin/HEAD` names main, as in a clone, so sbd can tell the default branch.
+  func lockForSupacode(_ repo: String, _ cwd: String, defaultBranch: String? = "main") throws {
+    if let defaultBranch {
+      try git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/\(defaultBranch)")
+    }
     try git(repo, "worktree", "lock", "--reason", supacodeLock, cwd)
   }
 }

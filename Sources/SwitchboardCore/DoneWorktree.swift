@@ -41,6 +41,9 @@ public struct DoneWorktree: Codable, Equatable, Sendable {
   /// The commit and the branch that the worktree had checked out. They are set from `movingAside` on.
   public var commit: String?
   public var branch: String?
+  /// The name of the remote that `branch` tracked, set with it. It is nil for a remote that is a URL, which can hold a
+  /// token.
+  public var remote: String?
   /// The ignored paths that sbd deleted with the worktree because a tool makes them again, as git listed them. They
   /// are set from `releasing` on.
   public var deleted: [String]?

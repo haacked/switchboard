@@ -88,7 +88,8 @@ protocol SessionSite: AnyObject {
   func realPath(_ path: String) throws -> String?
   /// True only when the site answered that the path does not exist.
   func folderGone(_ path: String) throws -> Bool
-  /// Sends SIGTERM to the session's claude, which runs below the pane's process.
+  /// Sends SIGTERM to the session's claude, which runs below the pane's process. It throws and signals nothing when
+  /// `Service.namesPaneProcess` refuses either pid.
   func stopClaude(_ pid: Int, below pane: Int, program: String) throws
 }
 
@@ -234,6 +235,9 @@ final class MacSite: SessionSite {
   func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
     log?.append(
       "stopClaude", ["pid": .number(Double(pid)), "pane": .number(Double(pane)), "program": .string(program)])
+    guard Service.namesPaneProcess(pid), Service.namesPaneProcess(pane) else {
+      throw APIError("\(pid) below \(pane) names no claude process on this Mac, so nothing was signalled")
+    }
     machine.signal(pid, SIGTERM)
   }
 }

@@ -100,15 +100,17 @@ public enum SkillListing {
   /// the file is shorter than `offset`. It folds only lines that end in a new
   /// line, because claude can be writing the last one.
   ///
-  /// It returns false when a read of the machine failed. A failed read of
-  /// the lines after `offset` leaves `state` as it was. A failed size, or a
-  /// failed read back from the end, leaves no listing at offset 0. The caller
-  /// must not keep the state of a failed read for a later read from its offset.
+  /// It returns false when a read of the machine failed. With `offset`, a
+  /// failed size or a failed read of the lines after `offset` leaves `state`
+  /// as it was. Every other failed read leaves no listing at offset 0. So a
+  /// failed read with `offset` that changes `state` found the file shorter
+  /// than `offset`. The caller must not keep the state of a failed read for
+  /// a later read from its offset.
   public static func read(
     _ path: String, from offset: UInt64? = nil, into state: inout State, on machine: any Machine
   ) -> Bool {
     guard let size = machine.size(path) else {
-      state = State()
+      if offset == nil { state = State() }
       return false
     }
     if let offset, offset <= size {

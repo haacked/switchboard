@@ -5,7 +5,7 @@ import SwitchboardCore
 extension Service {
   /// The requests that read the cache or save the settings. They run on the state queue.
   func selfDrivingRequest(_ op: String, _ args: JSON) throws -> JSON {
-    let poller = try requireSelfDriving()
+    let poller = try requireStarted(selfDriving)
     switch op {
     case "selfdriving":
       return try JSON(encoding: selfDrivingList(poller.list()))
@@ -44,7 +44,7 @@ extension Service {
         args, caller: caller,
         "only you can take over a report's claim, from the Switchboard app, so sbd took nothing over")
     }
-    let poller = try requireSelfDriving()
+    let poller = try requireStarted(selfDriving)
     switch op {
     case "selfdriving-refresh":
       let list = poller.refresh(olderThan: Self.maxAgeMs(args))
@@ -56,11 +56,11 @@ extension Service {
     case "selfdriving-setup":
       return try JSON(encoding: poller.setup())
     case "selfdriving-start":
-      return try JSON(encoding: requireClaims().start(args))
+      return try JSON(encoding: requireStarted(selfDrivingSource).start(args, requireStarted(selfDrivingLinks)))
     case "selfdriving-release":
-      return try requireClaims().release(args)
+      return try requireStarted(selfDrivingLinks).release(args)
     case "selfdriving-wait":
-      try requireClaims().waitForReleases(of: idList(args, key: "sessions", op: op))
+      try requireStarted(selfDrivingLinks).waitForReleases(of: idList(args, key: "sessions", op: op))
       return [:]
     case "selfdriving-key":
       guard let key = args["key"]?.string else { throw APIError("selfdriving-key needs the key") }
@@ -72,18 +72,16 @@ extension Service {
     }
   }
 
-  /// The claims, and with them the reader, which sbd starts together.
-  private func requireClaims() throws -> SelfDrivingClaims {
-    guard let selfDrivingClaims else { throw APIError("sbd's self-driving reader hasn't started") }
-    return selfDrivingClaims
+  /// The part of Self-driving, such as its reader, once sbd has started it.
+  private func requireStarted<T>(_ part: T?) throws -> T {
+    guard let part else { throw APIError("sbd's self-driving reader hasn't started") }
+    return part
   }
-
-  private func requireSelfDriving() throws -> SelfDrivingPoller { try requireClaims().poller }
 
   /// The list with the count of claims that wait to be released. It runs on the state queue.
   private func selfDrivingList(_ list: SelfDrivingList) -> SelfDrivingList {
     var list = list
-    list.claimsToRelease = selfDrivingClaims?.waiting()
+    list.claimsToRelease = selfDrivingLinks?.waiting()
     return list
   }
 

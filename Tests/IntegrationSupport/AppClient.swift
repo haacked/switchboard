@@ -71,7 +71,12 @@ enum AppBeside {
     let folder = try sbdFolder("/tmp/sb-app.XXXXXX")
     let source = "\(folder)/Switchboard.c"
     try Self.source.write(toFile: source, atomically: true, encoding: .utf8)
-    let built = try runCommand("/usr/bin/xcrun", ["clang", "-o", "\(folder)/Switchboard", source], timeout: 120)
+    #if os(Linux)
+      let compiler = "/usr/bin/env"
+    #else
+      let compiler = "/usr/bin/xcrun"
+    #endif
+    let built = try runCommand(compiler, ["clang", "-o", "\(folder)/Switchboard", source], timeout: 120)
     guard built.status == 0 else { throw TestError(description: "clang failed: \(built.stderr)") }
     try signAdHoc("\(folder)/Switchboard")
     return folder

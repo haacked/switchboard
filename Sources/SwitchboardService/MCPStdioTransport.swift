@@ -85,6 +85,14 @@ final class MCPStdioTransport: MCPTransport {
     return String(decoding: errors.bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  private var exited: MCPError {
+    #if os(Linux)
+      // A program that the deadline ended can be gone there before the waiting thread wakes at the deadline.
+      if DispatchTime.now() >= end { return .timedOut(timeout) }
+    #endif
+    return .exited
+  }
+
   private func write(_ data: Data) throws {
     let fd = input.fileHandleForWriting.fileDescriptor
     var rest = data[...]
@@ -94,7 +102,7 @@ final class MCPStdioTransport: MCPTransport {
       if n > 0 {
         rest = rest.dropFirst(n)
       } else if errno != EAGAIN && errno != EINTR {
-        throw MCPError.exited
+        throw exited
       }
     }
   }
@@ -110,9 +118,9 @@ final class MCPStdioTransport: MCPTransport {
       if process.isRunning { process.terminate() }
       throw MCPError.tooLarge(limit: MCPConnection.maxAnswerBytes)
     } catch {
-      throw MCPError.exited
+      throw exited
     }
-    guard let line else { throw MCPError.exited }
+    guard let line else { throw exited }
     return line
   }
 }

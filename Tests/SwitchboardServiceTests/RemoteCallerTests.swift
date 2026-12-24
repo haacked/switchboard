@@ -807,6 +807,11 @@ func withReadyService(
       let find = service.queue.sync { service.transcriptFinder("s1") }
 
       #expect(find()?.path == "\(facts.home)/.claude/projects/elsewhere/u-s1.jsonl")
+
+      let passed = HostReadLimit(seconds: -1)
+      let findLate = service.queue.sync { service.transcriptFinder("s1", within: passed) }
+
+      #expect(findLate() == nil, "the finder asks the host nothing after its limit")
     }
   }
 

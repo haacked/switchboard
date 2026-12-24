@@ -121,4 +121,20 @@ import Testing
 
     #expect(Self.recorded.foreign(holder, sorted: [400: Self.started + 1], in: table) == holder)
   }
+
+  /// tmux 3.8 prints no pid for a moment while a pane's program exits. Every process on the machine runs below pid 0, so
+  /// the pids below it are not what the shell runs. sbd looks again after a `GitUnanswered`.
+  @Test(arguments: [0, 1, -1])
+  func aShellPaneWithoutAUsablePidIsNoRunningCommand(pid: Int) throws {
+    try withService { service, _ in
+      let s = session("s1", .work)
+      service.queue.sync {
+        service.entries["s1"] = Service.Entry(session: s)
+        service.mac.snapshot.panes[service.paneName("s1", .shell)] = PaneRow(pid: pid, dead: false, clients: 0)
+
+        #expect(throws: GitUnanswered.self) { try service.requireIdleShell(s) }
+        #expect(service.livePanePids("s1").isEmpty)
+      }
+    }
+  }
 }

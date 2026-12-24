@@ -14,15 +14,20 @@ final class PollerHarness {
   init(
     pollSeconds: Double = 0, glabBody: String? = nil, env: [String: String] = [:], hosts: [String: JSON] = [:],
     mergeRepos: [String] = [], gitlabHosts: [String] = [], glabRoot: String = "",
-    tmux: String? = nil
+    tmux: String? = nil, approvalChecks: [String: [String]] = [:]
   ) throws {
     home = Home(path: try makeShortTempFolder())
     let gh = "\(home.path)/gh"
     try "#!/bin/sh\necho token\n".write(toFile: gh, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh)
+    var github: [String: JSON] = [
+      "gh": .string(gh), "url": "http://127.0.0.1:9", "pollSeconds": .number(pollSeconds),
+    ]
+    if !approvalChecks.isEmpty {
+      github["approvalChecks"] = .object(approvalChecks.mapValues { .array($0.map(JSON.string)) })
+    }
     var config: [String: JSON] = [
-      "claude": "/usr/bin/false",
-      "github": ["gh": .string(gh), "url": "http://127.0.0.1:9", "pollSeconds": .number(pollSeconds)],
+      "claude": "/usr/bin/false", "github": .object(github),
       "depot": ["enabled": false], "trunk": ["path": .string("\(home.path)/trunk")],
     ]
     if let glabBody {

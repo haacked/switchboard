@@ -2,7 +2,7 @@ import Foundation
 import SwitchboardCore
 
 /// What a resume needs to know about the removal of a session's worktree. The record says it first. `done` and `undone`
-/// replace the record, and the session's last `worktree-removed` event says it then.
+/// replace the record, and the session's last `done-worktree-removed` event says it then.
 private struct RemovalFacts {
   var branch: String?
   /// Without it, each folder that sbd made stays private, and so does each one that it joins.
@@ -339,9 +339,9 @@ extension Service {
     }
   }
 
-  /// The data of the session's last `worktree-removed` event, or nil.
+  /// The data of the session's last `done-worktree-removed` event, or nil.
   private func lastRemoval(_ id: String) throws -> JSON? {
-    try store.events(session: id, kinds: ["worktree-removed"], limit: 1, newest: true).last?.data
+    try store.events(session: id, kinds: [Self.doneWorktreeRemovedEvent], limit: 1, newest: true).last?.data
   }
 
   /// Stores that a resume starts to recreate the worktree, when sbd knows who could open it before a removal. It runs

@@ -28,6 +28,25 @@ func signAdHoc(_ path: String) throws {
   #endif
 }
 
+/// A shell command that sends its stdin to the Unix socket and prints what comes back until the other end closes. Linux's
+/// nc closes its own end after stdin ends only with -N.
+func ncCommand(to socket: String) -> String {
+  #if os(Linux)
+    "/usr/bin/nc -N -U \(shellQuote(socket))"
+  #else
+    "/usr/bin/nc -U \(shellQuote(socket))"
+  #endif
+}
+
+/// The arguments that make /usr/bin/script run `command` on a terminal that it opens, without a transcript.
+func scriptArguments(_ command: [String]) -> [String] {
+  #if os(Linux)
+    ["-q", "-e", "-c", command.map(shellQuote).joined(separator: " "), "/dev/null"]
+  #else
+    ["-q", "/dev/null"] + command
+  #endif
+}
+
 /// The environment of a command that Claude runs inside the session.
 func inside(_ id: String) -> [String: String] { ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
 
@@ -46,4 +65,12 @@ func write(_ text: String, to path: String) throws {
 func writeScript(_ path: String, _ body: String) throws {
   try write("#!/bin/bash\n\(body)\n", to: path)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+}
+
+extension Instance {
+  /// Runs tmux on this instance's tmux server.
+  @discardableResult
+  func tmux(_ args: String...) throws -> CommandResult {
+    try runCommand(try #require(findExecutable("tmux")), ["-S", home.tmuxSocket] + args)
+  }
 }

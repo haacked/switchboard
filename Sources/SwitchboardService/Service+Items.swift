@@ -18,7 +18,7 @@ extension Service {
     switch op {
     case "items-sources":
       let sources = allItemSources.values.filter { mayRead($0, from: origin) }
-      return try JSON(encoding: sources.map(cleanDescriptor).sorted { $0.id < $1.id })
+      return try JSON(encoding: sources.map { describe($0, for: origin) }.sorted { $0.id < $1.id })
     case "items-refresh":
       // The read can change the source's views, so it comes before the request's view is looked up.
       try itemSource(args, for: origin).refresh(olderThan: Self.maxAgeMs(args))
@@ -46,10 +46,7 @@ extension Service {
       return try source.perform(action: action, id: id)
     case "items-release":
       try requireApp(args, caller: caller, Self.itemsAppOnly)
-      // sbd claims no item in its tracker yet, so there is never a claim to release. The session's `item` stays,
-      // because clearing it would let a second session start on the item.
-      let session = try queue.sync { mention(try lookup(args)) }
-      throw APIError("\(session) holds no claim on an item, so sbd released nothing")
+      return try releaseItem(args)
     default:
       throw APIError("unknown request \(op)")
     }
@@ -65,6 +62,16 @@ extension Service {
   /// The source's descriptor as sbd shows and checks it. A source passes on its tracker's text as it is.
   private func cleanDescriptor(_ source: any WorkItemSource) -> SourceDescriptor {
     WorkItems.cleaned(source.descriptor)
+  }
+
+  /// The source's descriptor with the count of its waiting links. The count is about sessions on this Mac, so a host
+  /// gets 0.
+  private func describe(_ source: any WorkItemSource, for origin: RequestOrigin) -> SourceDescriptor {
+    var descriptor = cleanDescriptor(source)
+    if descriptor.links != nil, origin == .mac {
+      descriptor.links?.waiting = queue.sync { links(of: source.id)?.waiting() ?? 0 }
+    }
+    return descriptor
   }
 
   private func mayRead(_ source: any WorkItemSource, from origin: RequestOrigin) -> Bool {
@@ -157,7 +164,78 @@ extension Service {
     return detail
   }
 
+  // MARK: Links
+
+  /// The links of the source, or nil for Self-driving before sbd started it. A source without an engine gets one, also
+  /// when its extension is off or gone, because its links stay in the store.
+  func links(of source: String) -> ItemLinks? {
+    if source == SelfDriving.sourceId { return selfDrivingLinks }
+    return itemLinks.withLock { engines in
+      if let engine = engines[source] { return engine }
+      let engine = ItemLinks(
+        service: self,
+        ItemLinks.Setup(
+          source: source, current: { [unowned self] in extensions.sources[source] },
+          holdsSlot: { [itemSlots] in itemSlots.holds(Self.itemSlot(source, $0)) },
+          session: { [unowned self] in sessionWorking(onItem: $0, of: source) },
+          gates: "items", needsToken: false, waitsAfterFailedPR: true,
+          words: ItemLinks.LinkWords(log: source, item: "item", tracker: source)))
+      engines[source] = engine
+      return engine
+    }
+  }
+
+  /// Settles the links of every source except Self-driving, whose own timer does that. It runs on the state queue.
+  func settleItemLinks() {
+    logFailure("can't read the links of the work items") {
+      for source in try store.linkSources() { links(of: source)?.kick() }
+    }
+  }
+
+  /// Tries the links of a changed extension again at once, whatever waits they had. Any id can come from a request, so
+  /// it makes no engine and never reaches Self-driving's.
+  func retryLinks(of source: String) {
+    itemLinks.withLock { $0[source] }?.retryAll()
+  }
+
+  /// Drops the links of an extension that is gone, and returns how many there were. Their items stay as they are in the
+  /// tracker.
+  func dropLinks(of source: String) throws -> Int {
+    do {
+      return try queue.sync { try store.deleteLinks(source: source) }
+    } catch {
+      throw APIError(
+        "sbd removed \(source), but not its records of the items that its sessions took: \(error). Add it and remove it again"
+      )
+    }
+  }
+
+  /// `items-release`: ends the link of a session with its item. The session's `item` stays, because clearing it would
+  /// let a second session start on the item.
+  private func releaseItem(_ args: JSON) throws -> JSON {
+    let source = try queue.sync {
+      let session = try lookup(args)
+      guard let link = try store.link(session: session), link.source != SelfDriving.sourceId, link.state == .held else {
+        throw APIError("\(mention(session)) holds no claim on an item, so sbd released nothing")
+      }
+      return link.source
+    }
+    let answer = try links(of: source)?.release(args).object ?? [:]
+    return .object(answer.merging(["source": .string(source)]) { $1 })
+  }
+
   // MARK: Start
+
+  /// The slot that a start of the item holds.
+  private static func itemSlot(_ source: String, _ id: String) -> String { "\(source)\n\(id)" }
+
+  /// The holder that a request's `takeover` names.
+  private static func seenHolder(_ takeover: JSON) throws -> WorkItemHolder {
+    guard let name = takeover["name"]?.string, !name.isEmpty else {
+      throw APIError("takeover names the holder that you saw, as an object with a name")
+    }
+    return WorkItemHolder(name: name, since: takeover["since"]?.string)
+  }
 
   /// The session that works on the item. Any session that sbd still holds counts, also a paused, stopped, or done
   /// one, because its branch still exists. It runs on the state queue.
@@ -170,15 +248,20 @@ extension Service {
   /// in its tracker.
   private func startItem(_ args: JSON, for origin: RequestOrigin) throws -> ItemStart {
     if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
-    if args["takeover"] != nil { throw APIError("sbd can't take an item over from its holder yet") }
+    let takeover = try args["takeover"].map(Self.seenHolder)
     let (source, id) = try itemNamed(args, for: origin)
+    if takeover != nil, source.descriptor.links?.takesOver != true {
+      throw APIError("\(source.id) can't take an item over from its holder")
+    }
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.
-    return try itemSlots.hold("\(source.id)\n\(id)", busy: "a start of this item is already in flight") {
-      try startItem(id, of: source, args)
+    return try itemSlots.hold(Self.itemSlot(source.id, id), busy: "a start of this item is already in flight") {
+      try startItem(id, of: source, takeover: takeover, args)
     }
   }
 
-  private func startItem(_ id: String, of source: any WorkItemSource, _ args: JSON) throws -> ItemStart {
+  private func startItem(
+    _ id: String, of source: any WorkItemSource, takeover: WorkItemHolder?, _ args: JSON
+  ) throws -> ItemStart {
     let sourceId = source.id
     let (group, named, usual) = try queue.sync {
       if let session = sessionWorking(onItem: id, of: sourceId) {
@@ -193,7 +276,14 @@ extension Service {
       return answer
     }
     let detail = try itemDetail(id, of: source)
-    if let holder = detail.holder { return ItemStart(heldBy: holder) }
+    if let holder = detail.holder {
+      // The user agreed to take the item from the holder that they saw, and from no one else.
+      guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
+        return ItemStart(heldBy: holder)
+      }
+    } else if takeover != nil {
+      throw APIError("no one holds the item any more. Start it again")
+    }
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     let preset = named ?? plan.preset ?? usual
     let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
@@ -209,19 +299,32 @@ extension Service {
       "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
     ) {
       let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
-      waitAtGate("hold-items-session")
-      do {
-        let session = try newSession(
-          NewSession(
-            path: repo, branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
-            manualMode: true, item: detail.item.ref)
-        ) {
+      let request = NewSession(
+        path: repo, branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
+        manualMode: true, item: detail.item.ref)
+      func make() throws -> SessionSummary {
+        try newSession(request) {
           guard let url = detail.item.url else { return }
           _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
         }
-        return ItemStart(started: session)
-      } catch {
-        throw itemStartFailure(error, id: id, of: sourceId, repo: repo, branch: plan.branch)
+      }
+      func failure(_ error: any Error) -> any Error {
+        itemStartFailure(error, id: id, of: sourceId, repo: repo, branch: plan.branch)
+      }
+      guard let link = try source.newLink(for: detail.item, plan), let links = links(of: sourceId) else {
+        waitAtGate("hold-items-session")
+        do { return ItemStart(started: try make()) } catch { throw failure(error) }
+      }
+      // `newSession` makes the same check, but only after the tracker has the start.
+      _ = try queue.sync { try codexFolderForNew(request) }
+      try links.requireNoRecord(of: id)
+      let begun = try links.begin(
+        link, takeover: detail.holder, pass: LinkPass(), make: make,
+        failed: { error, released in failure(APIError("\(error). \(released)")) })
+      switch begun {
+      case .started(let session): return ItemStart(started: session)
+      case .heldBy(let holder): return ItemStart(heldBy: holder)
+      case .refused(let error): throw error
       }
     }
   }

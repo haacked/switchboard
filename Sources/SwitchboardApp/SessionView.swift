@@ -95,13 +95,17 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
+  /// False in the Inbox, whose detail draws the header above this view.
+  var showsHeader = true
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
   @AppStorage("sessionSidePanel") private var showsSidePanel = true
 
   var body: some View {
     VStack(spacing: 0) {
-      SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
+      if showsHeader {
+        SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
+      }
       SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =

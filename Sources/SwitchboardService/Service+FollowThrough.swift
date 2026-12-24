@@ -568,7 +568,7 @@ extension Service {
   // MARK: Live reads
 
   /// gh's output as JSON, or nil when gh failed or printed something else.
-  private func ghJSON(_ args: [String]) -> JSON? {
+  func ghJSON(_ args: [String]) -> JSON? {
     (try? runGh(args, timeout: 30)).flatMap(JSON.parse)
   }
 

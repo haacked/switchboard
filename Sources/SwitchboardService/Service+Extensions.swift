@@ -5,37 +5,30 @@ import SwitchboardCore
 extension Service {
   static let extensionsRefusal =
     "a session can't add, change, or approve an extension. Run sb ext in your own terminal"
-  #if os(Linux)
-    static let unplacedExtensionRefusal =
-      "sbd can't tell on Linux whether a session sent this, so it can't add, change, or approve an extension"
-  #endif
 
   /// Runs off the state queue, because it reads files and the Keychain. sbd can't tell the user's terminal from a
   /// process that left its session, so a change needs only that sbd doesn't find the sender in a session.
   func extensionRequest(_ op: String, _ args: JSON, sender: Sender) throws -> JSON {
     if op == "extensions" { return try JSON(encoding: extensions.infos()) }
     switch sender {
-    case .sbd, .app: break
-    case .unverified:
-      // Linux gives sbd no audit token, so every session's request is unverified there.
-      #if os(Linux)
-        throw APIError(Self.unplacedExtensionRefusal)
-      #else
-        break
-      #endif
+    case .sbd, .app, .unverified: break
     case .session, .web: throw APIError(Self.extensionsRefusal)
     }
     if op == "extension-add" {
       guard let path = args["path"]?.string, path.hasPrefix("/") else {
         throw APIError("extension-add needs the absolute path of a manifest file")
       }
-      return try JSON(encoding: extensions.add(path: path, save: saveExtension))
+      let added = try extensions.add(path: path, save: saveExtension)
+      retryLinks(of: added.id)
+      return try JSON(encoding: added)
     }
     let id = args["id"]?.string ?? ""
+    // A change that fails can load the extension again too.
+    defer { retryLinks(of: id) }
     switch op {
     case "extension-rm":
-      try extensions.remove(id, save: saveExtension)
-      return ["removed": .string(id)]
+      let links = try extensions.remove(id, save: saveExtension) { try dropLinks(of: id) }
+      return ["removed": .string(id), "links": .number(Double(links))]
     case "extension-enable":
       guard let enabled = args["enabled"]?.bool else { throw APIError("enabled is true or false") }
       return try JSON(encoding: extensions.enable(id, enabled, save: saveExtension))

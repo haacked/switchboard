@@ -1,5 +1,9 @@
 import Foundation
 
+#if os(Linux)
+  import CLinux
+#endif
+
 /// Runs a headless or script schedule's process. The child leads a new POSIX session, so a signal to its process
 /// group reaches every process that it starts, except one that starts a session of its own.
 public enum DetachedRun {
@@ -38,8 +42,6 @@ public enum DetachedRun {
   ///
   /// The child starts stopped, and it continues only after `onStart` returns with its pid. A caller that records the
   /// pid in `onStart` has it recorded before the child runs any code.
-  ///
-  /// On Linux it always throws, and starts nothing, because Linux can't start a child stopped.
   ///
   /// It throws only when the child never starts: a NUL in an argument or in the environment, a log that can't be
   /// opened, or a program or folder that can't be used.
@@ -80,8 +82,15 @@ public enum DetachedRun {
   private static func spawn(
     _ executable: String, _ arguments: [String], env: [String: String], folder: String, output: Int32
   ) throws -> pid_t {
+    let argv = ([executable] + arguments).map { strdup($0) } + [nil]
+    let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    defer { (argv + envp).forEach { free($0) } }
     #if os(Linux)
-      throw APIError("can't start \(executable): Linux can't start a process stopped")
+      let pid = linux_spawn_stopped(executable, argv, envp, folder, output)
+      guard pid > 0 else {
+        throw APIError("can't start \(executable) in \(folder): \(String(cString: strerror(errno)))")
+      }
+      return pid
     #else
       var actions: posix_spawn_file_actions_t?
       posix_spawn_file_actions_init(&actions)
@@ -103,9 +112,6 @@ public enum DetachedRun {
       var none = sigset_t(0)
       posix_spawnattr_setsigdefault(&attr, &all)
       posix_spawnattr_setsigmask(&attr, &none)
-      let argv = ([executable] + arguments).map { strdup($0) } + [nil]
-      let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
-      defer { (argv + envp).forEach { free($0) } }
       var pid: pid_t = 0
       let status = posix_spawn(&pid, executable, &actions, &attr, argv, envp)
       guard status == 0 else {

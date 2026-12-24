@@ -58,6 +58,37 @@ import Testing
     #expect(wait(.ci).resolution(of: cancelled) == "the checks were cancelled")
   }
 
+  @Test(arguments: ["PENDING", nil] as [String?])
+  func aCIWaitStaysOpenUntilAnotherCheckThanTheApprovalCheckPasses(_ others: String?) {
+    #expect(wait(.ci).resolution(of: withApprovalGap(pr(reviewDecision: .approved), others: others)) == nil)
+  }
+
+  @Test(
+    arguments: [(PRState.merged, "the PR merged first"), (.closed, "the PR closed first")], ["SUCCESS", "PENDING", nil])
+  func aCIWaitOnAPRThatEndedWithAFailedApprovalCheckSaysHowItEnded(
+    _ end: (state: PRState, outcome: String), _ others: String?
+  ) {
+    #expect(wait(.ci).resolution(of: withApprovalGap(pr(end.state), others: others)) == end.outcome)
+  }
+
+  @Test func aCIWaitFailsWhenAnotherCheckFailsBesideTheApprovalCheck() throws {
+    let failed = withoutApprovalGap(withApprovalGap(pr(reviewDecision: .approved), checks: [signOff, "Lint"]))
+
+    let settlement = try #require(wait(.ci).settlement(of: failed))
+
+    #expect(settlement.outcome == "the checks failed")
+    #expect(!settlement.met)
+  }
+
+  @Test(arguments: ["SUCCESS", "PENDING", nil] as [String?])
+  func anApprovalWaitStaysOpenWhileTheApprovalCheckFails(_ others: String?) {
+    let alex = [review("alex", "APPROVED", PRWaitTests.after)]
+    let approved = withApprovalGap(pr(reviewDecision: .approved, verdicts: alex), others: others)
+
+    #expect(wait(.approval).resolution(of: approved) == nil)
+    #expect(wait(.approval, who: "alex").resolution(of: approved) == "alex approved")
+  }
+
   @Test func aWaitOnAPRThatEndedResolvesInsteadOfWaitingForever() {
     #expect(wait(.ci).resolution(of: pr(.merged)) == "the PR merged first")
     #expect(wait(.ci).resolution(of: pr(.closed, checks: "PENDING")) == "the PR closed first")
@@ -281,6 +312,9 @@ extension PRWaitTests {
     return [
       MetCase(wait: t.wait(.ci), pr: t.pr(checks: "SUCCESS"), outcome: "the checks passed", met: true),
       MetCase(wait: t.wait(.ci), pr: t.pr(.merged, checks: "SUCCESS"), outcome: "the checks passed", met: true),
+      MetCase(
+        wait: t.wait(.ci), pr: withApprovalGap(t.pr()),
+        outcome: "every check passed except Team sign-off, which waits on a review", met: true),
       MetCase(wait: t.wait(.ci), pr: t.pr(checks: "FAILURE"), outcome: "the checks failed", met: false),
       MetCase(wait: t.wait(.ci), pr: t.pr(checks: "ERROR"), outcome: "the checks failed", met: false),
       MetCase(

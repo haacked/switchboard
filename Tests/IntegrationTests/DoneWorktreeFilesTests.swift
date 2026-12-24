@@ -226,7 +226,7 @@ import Testing
     #expect(mode(try b.sbd.gitFolder(b.s)) == 0o700)
   }
 
-  /// The `worktree-removed` event has the modes when an sbd without this feature dropped the record.
+  /// The `done-worktree-removed` event has the modes when an sbd without this feature dropped the record.
   @Test func aFolderThatTheBranchNoLongerHasGetsItsModeBackWithoutARecord() throws {
     let b = try removable()
     try setMode(0o750, "\(b.s.cwd)/config")
@@ -239,6 +239,31 @@ import Testing
 
     #expect(mode("\(b.s.cwd)/config") == 0o750)
     #expect(mode(b.s.cwd) == 0o755)
+  }
+
+  /// A delete that a late to-do stopped records its own removal of the worktree. It must not hide the access and the
+  /// deleted paths of the first removal.
+  @Test func aDeleteThatStoppedPartwayHidesNothingFromTheResume() throws {
+    let b = try removable()
+    try setMode(0o700, b.s.cwd)
+    try write("x", to: "\(b.s.cwd)/node_modules/dep/index.js")
+    try b.sbd.sb("done", b.s.id)
+    try b.sbd.expectDoneRemoved(b.repo, b.s, at: b.tip)
+    b.sbd.hold("hold-removal-forget")
+    let delete = try BackgroundSb(b.sbd, ["rm", b.s.id, "--worktree"])
+    try b.sbd.waitFor("the delete to record the removal", timeout: 60) {
+      try !b.sbd.events(b.s.id, kind: "worktree-removed").isEmpty
+    }
+    _ = try b.sbd.addTodo(b.s.id, "close the incident")
+    try b.sbd.release("hold-removal-forget")
+    #expect(try delete.finish(within: 60).status != 0)
+    try b.sbd.editStoredSession(b.s.id) { $0.doneWorktree = nil }
+
+    let printed = try resume(b)
+
+    #expect(printed.contains("node_modules"), Comment(rawValue: printed))
+    #expect(mode(b.s.cwd) == 0o700)
+    b.sbd.expectFilesInPlace(b.files, b.s)
   }
 
   /// The refusal of a put-back tells the user to move the saved files. The folder above them must stay private then.
@@ -335,6 +360,19 @@ import Testing
     try expectOnlyAResumeStarts(b)
   }
 
+  /// The folder can switch branches later. A delete then uses the branch that the removal recorded, unless a newer
+  /// `branch` event says that the folder came back.
+  @Test func aResumeThatFinishesABrokenOffOneCancelsTheRecordedBranch() throws {
+    let b = try removedPrivate()
+    try stopDuringTheCheckout(b)
+
+    _ = try resume(b)
+
+    let last = try b.sbd.events(b.s.id).last { ["branch", "done-worktree-removed"].contains($0.kind) }
+    #expect(last?.kind == "branch")
+    #expect(last?.data["branch"]?.string == Self.branch)
+  }
+
   /// A shell in the folder could add files before the resume limits who may open the folder. `sb open` of a paused
   /// session passes the checks that a start of claude makes.
   @Test(arguments: ["stopped", "paused"])
@@ -397,7 +435,7 @@ import Testing
     return b
   }
 
-  /// `done` drops the record of a worktree whose folder is gone, and only the `worktree-removed` event has the mode.
+  /// `done` drops the record of a worktree whose folder is gone, and only the `done-worktree-removed` event has the mode.
   @Test(arguments: ["no record", "kept"])
   func aStopWhileGitRecreatesAWorktreeWithANewerRecordLeavesNoOpenRoot(_ record: String) throws {
     let b = try returnedPrivateWithoutFolder()

@@ -51,7 +51,7 @@ extension Service {
         promptBy: Self.promptAuthor(args))
       guard let wait = spawn.wait, let parent = child.parent else { return child }
       try queue.sync { try armSessionWait(holder: parent, target: child.id, state: wait) }
-      return queue.sync { summary(child.id) }
+      return queue.sync { summary(child.id, for: origin) }
     }
     // A follow-up keeps only `owner/name`. `followup start` finds the checkout again from it.
     guard let repository = named ?? githubRepository(checkout, at: mac) else {

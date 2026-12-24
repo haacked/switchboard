@@ -57,8 +57,8 @@ let package = Package(
     .target(name: "TestHomes", dependencies: ["SwitchboardCore"], path: "Tests/TestHomes", swiftSettings: swift5),
     // The private sbd, the fakes, and the helpers that IntegrationTests and MacOnlyTests share.
     .target(
-      name: "IntegrationSupport", dependencies: ["SwitchboardCore", "TestHomes"], path: "Tests/IntegrationSupport",
-      swiftSettings: swift5),
+      name: "IntegrationSupport", dependencies: ["SwitchboardCore", "SwitchboardService", "TestHomes"],
+      path: "Tests/IntegrationSupport", swiftSettings: swift5),
     .testTarget(
       name: "SwitchboardCoreTests", dependencies: ["SwitchboardCore", "SwitchboardTestSupport"], exclude: ["Fixtures"],
       swiftSettings: swift5),
@@ -88,9 +88,10 @@ case "units": package.targets.removeAll { $0.name == "IntegrationTests" }
 default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '\(testTargets)'")
 }
 
-// Linux builds only the sbd and sb products and the IntegrationTests target, by name. Every target of macOS stays in the
-// manifest there, because CI reads the package on Linux to pick the macOS jobs (bin/lib/ci-jobs). The modules below
-// stand in for Apple's modules of the same name. None may be named Darwin, because packages test canImport(Darwin).
+// Linux builds only the sbd and sb products and the IntegrationTests target. Every target of macOS stays in the manifest
+// there unless SB_TEST_TARGETS is integration, because CI reads the package on Linux to pick the macOS jobs
+// (bin/lib/ci-jobs). The modules below stand in for Apple's modules of the same name. None may be named Darwin, because
+// packages test canImport(Darwin).
 #if os(Linux)
   package.dependencies.append(.package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"))
   package.targets += [
@@ -101,6 +102,11 @@ default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '
     .target(name: "CLinux", path: "Sources/Linux/CLinux"),
     .systemLibrary(name: "SQLite3", path: "Sources/Linux/SQLite3", providers: [.apt(["libsqlite3-dev"])]),
   ]
+  // --build-tests builds every target, and the app can't build on Linux.
+  if testTargets == "integration" {
+    package.products.removeAll { $0.name == "Switchboard" }
+    package.targets.removeAll { ["SwitchboardApp", "SwitchboardTestSupport"].contains($0.name) }
+  }
   let ported = ["SwitchboardCore", "SwitchboardService", "TestHomes", "IntegrationSupport", "IntegrationTests"]
   for target in package.targets where ported.contains(target.name) {
     target.dependencies += ["os", "CryptoKit", "CLinux", "SQLite3"]

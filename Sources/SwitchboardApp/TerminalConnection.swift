@@ -19,6 +19,7 @@ final class TerminalConnection: ObservableObject {
   /// longer than the default key repeat interval of about 90 ms. A held arrow
   /// key therefore opens no session that it passes.
   static let liveRest: Duration = .milliseconds(150)
+  static func rest(live: Bool) -> Duration { live ? liveRest : stoppedRest }
   static let retryWait: Duration = .seconds(1)
   /// sbd does not answer while it restarts, and its answer can take longer than the request's timeout while it
   /// reads a host. A request that got no answer is sent this many times, `retryWait` apart.
@@ -104,7 +105,7 @@ final class TerminalConnection: ObservableObject {
       runs -= 1
       if runs == 0 { asking = false }
     }
-    try? await sleep(live ? Self.liveRest : Self.stoppedRest)
+    try? await sleep(Self.rest(live: live))
     if Task.isCancelled { return }
     observer.opening()
     let read = session == id ? refresh : request

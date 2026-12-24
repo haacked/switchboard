@@ -82,6 +82,14 @@ struct ManifestReader {
     return values.enumerated().map { ($0.element, "\(name(key))[\($0.offset)]") }
   }
 
+  /// The key's list of 1 to `max` values, each with its place, or nil when the manifest leaves the key out.
+  mutating func optionalList(_ key: String, max: Int) throws -> [(value: JSON, place: String)]? {
+    guard object[key] != nil else { return nil }
+    let values = try list(key, max: max)
+    guard !values.isEmpty else { throw APIError("\(name(key)) needs at least one entry") }
+    return values
+  }
+
   /// The key's object read by `body`, which must read every key of it. nil when the manifest leaves the key out.
   mutating func object<T>(_ key: String, _ body: (inout ManifestReader) throws -> T) throws -> T? {
     try take(key).map { try Self.read($0, at: name(key), body) }

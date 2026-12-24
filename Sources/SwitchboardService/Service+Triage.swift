@@ -245,48 +245,88 @@ extension Service {
   }
 
   /// The session's last assistant reply from its transcript, which is read
-  /// off the state queue, else the one its Stop hook reported.
+  /// off the state queue, else the one its Stop hook reported. The Stop
+  /// hook's reply also answers when the read takes longer than
+  /// `Config.hostReadSeconds`.
   private func reply(_ request: Request, origin: RequestOrigin) throws -> JSON {
-    let (id, findTranscript, hooked, turnRunning) = try queue.sync {
-      () -> (String, () -> (any Conversation)?, String?, Bool) in
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
+    let (id, findTranscript, held) = try queue.sync { () -> (String, () -> (any Conversation)?, HookReply) in
       try requireOnHost(request, origin: origin)
       let id = try lookup(request.args)
-      let facts = entries[id]!.facts
-      return (id, transcriptFinder(id), facts.lastReply, facts.turnRunning)
+      return (id, transcriptFinder(id, within: limit), HookReply(entries[id]!.facts))
     }
-    let last = try Self.lastReply(of: id, findTranscript(), hooked: hooked)
-    return [
-      "session": .string(id), "reply": .string(last.text),
-      "source": .string(last.fromTranscript ? "transcript" : "hook"), "turnRunning": .bool(turnRunning),
-    ]
+    return try reply(of: id, held: held, within: limit, findTranscript: findTranscript)
+  }
+
+  /// With `Config.hostReadSeconds`, it stays below the 30 s that the MCP `read_reply` tool waits.
+  private static let heldReplyWaitSeconds: Double = 2
+
+  /// What sbd holds of a session's last turn.
+  struct HookReply: Sendable {
+    var text: String?
+    var turnRunning: Bool
+
+    init(_ facts: SessionFacts) {
+      text = facts.lastReply
+      turnRunning = facts.turnRunning
+    }
+  }
+
+  /// The answer of `reply` for the session, where `held` is what sbd held before the read. A reply from the transcript
+  /// goes with `held.turnRunning`, because the turn can write more after the read. Without one, the answer takes what
+  /// sbd holds after the read ended or was cut off, so a Stop hook that arrives during the read counts. The state
+  /// queue can be busy with another request's tmux command. After `heldReplyWaitSeconds` the answer is `held`.
+  func reply(
+    of id: String, held: HookReply, within limit: HostReadLimit, findTranscript: @escaping () -> (any Conversation)?
+  ) throws -> JSON {
+    func answer(_ reply: String, source: String, turnRunning: Bool) -> JSON {
+      [
+        "session": .string(id), "reply": .string(reply), "source": .string(source), "turnRunning": .bool(turnRunning),
+      ]
+    }
+    let read = Result { try limit.run("the read of \(id)'s transcript") { findTranscript()?.tail().lastReply } }
+    if let text = try? read.get() { return answer(text, source: "transcript", turnRunning: held.turnRunning) }
+    let current = LargeStackThread.run(until: .now() + Self.heldReplyWaitSeconds) { [self] in
+      queue.sync { entries[id].map { HookReply($0.facts) } }
+    }
+    guard let hook = current ?? held else { throw APIError("no session \(id)") }
+    guard let reply = hook.text else {
+      _ = try read.get()
+      throw APIError("\(id) has no reply yet")
+    }
+    return answer(reply, source: "hook", turnRunning: hook.turnRunning)
   }
 
   /// The last reply in the conversation of session `id`, else `hooked`, the one that its Stop hook reported. It reads
   /// the transcript, so it runs off the state queue.
   static func lastReply(
     of id: String, _ conversation: (any Conversation)?, hooked: String?
-  ) throws -> (text: String, fromTranscript: Bool) {
-    if let text = conversation?.tail().lastReply { return (text, true) }
+  ) throws -> String {
+    if let text = conversation?.tail().lastReply { return text }
     guard let hooked else { throw APIError("\(id) has no reply yet") }
-    return (hooked, false)
+    return hooked
   }
 
   /// The `item-context` request: the transcript steps that lead up to the
   /// session's current item, as `ItemContext`. `steps` counts the steps
   /// before the anchor, from 1 to `ItemContext.maxSteps`. Like `chatLog`'s
   /// assistant-only read, it returns only Claude's steps, so it serves any
-  /// session. It reads the transcript off the state queue.
+  /// session. It reads the transcript off the state queue, and fails when
+  /// the read takes longer than `Config.hostReadSeconds`.
   private func itemContext(_ args: JSON) throws -> JSON {
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let (id, ref, anchor, findTranscript) = try queue.sync {
       () -> (String, String?, TranscriptAnchor, () -> (any Conversation)?) in
       let id = try lookup(args)
       let item = summary(id).triage
       let facts = entries[id]!.facts
       let anchor = TranscriptAnchor.of(item: item, facts: facts)
-      return (id, item?.ref, anchor, transcriptFinder(id))
+      return (id, item?.ref, anchor, transcriptFinder(id, within: limit))
     }
     let steps = min(max(args["steps"]?.int ?? ItemContext.defaultSteps, 1), ItemContext.maxSteps)
-    let read = findTranscript()?.context(anchor: anchor, steps: steps)
+    let read = try limit.run("the read of \(id)'s transcript") {
+      findTranscript()?.context(anchor: anchor, steps: steps)
+    }
     return try JSON(
       encoding: ItemContext(
         session: id, ref: ref, anchor: anchor.kind, anchored: read?.anchored ?? false, more: read?.more ?? false,
@@ -295,12 +335,14 @@ extension Service {
 
   /// Runs on the state queue. It returns a function that finds the session's
   /// transcript, so that the file checks and the folder search run off the queue.
-  func transcriptFinder(_ id: String) -> () -> (any Conversation)? {
+  /// With a `limit`, it gives the transcript the machine that `limit.gate` returns.
+  func transcriptFinder(_ id: String, within limit: HostReadLimit? = nil) -> () -> (any Conversation)? {
     let e = entries[id]!
     let session = e.session
     // A host whose site is not ready has no known folder, so the finder searches nothing.
     let account = try? conversationAccount(of: session)
-    let machine = site(for: session).machine
+    let base = site(for: session).machine
+    let machine = limit?.gate(base) ?? base
     let conversation = adapter(for: session).conversation
     let known = e.facts.transcriptPath.map { conversation.init(path: $0, machine: machine) }
     return {
@@ -378,7 +420,9 @@ extension Service {
     // guard above.
     entries[id]?.summaryAttempt = stop
     let triage = triageAccount(for: id)
-    let skip = e.facts.sessionSummary != nil ? "the session wrote its card" : budgetSkip(e.facts, account: triage.key)
+    let skip =
+      e.facts.sessionSummary != nil
+      ? "the session wrote its card" : budgetSkip(e.facts.summaryCalls, account: triage.key)
     if let skip {
       record(id, "triage", ["stop": .number(Double(stop)), "skipped": .string(skip)])
       return
@@ -411,30 +455,6 @@ extension Service {
     }
   }
 
-  /// Starts the model's brief of the session's PR when `verdict` asks the
-  /// user to merge or enqueue it, the poller read the PR's details at its
-  /// head, and no brief exists for that head. The result is a `mergeBrief`
-  /// event. A head gets one call per run of sbd. A head whose call the budget
-  /// skipped gets its call on the first tick after the budget returns. A
-  /// session that wrote its own card gets none, because its card shows no
-  /// rule's summary.
-  func summarizeMerge(_ id: String, _ verdict: Verdict) {
-    guard config.triage.enabled, verdict.summarizesPR, let e = entries[id], e.facts.sessionSummary == nil,
-      let pr = e.facts.pr, let details = pr.mergeDetails, e.facts.currentMergeBrief == nil
-    else { return }
-    let key: [String: JSON] = ["pr": .number(Double(pr.number)), "head": .string(pr.headSha)]
-    guard
-      let triage = claimBrief(
-        id, \.mergeBrief, attempt: "#\(pr.number)@\(pr.headSha)", event: MergeBrief.event, key: key)
-    else { return }
-    let title = pr.title
-    runBrief(
-      id, .mergeBrief, event: MergeBrief.event, key: key, input: MergeBrief.input(pr, description: details.description),
-      arguments: MergeBrief.arguments(model: config.triage.model), account: triage.account,
-      what: "#\(pr.number) of \(id)"
-    ) { try MergeBrief.parse($0, title: title) }
-  }
-
   /// Starts the model's TL;DR of the plan that the session's first plan card asks the user to approve, when the
   /// session is in the Inbox and no brief exists for that card. The result is a `planBrief` event keyed by the
   /// card's id. The model reads only the plan. A card whose call the budget skipped gets its call on the first tick
@@ -445,67 +465,51 @@ extension Service {
       e.facts.planBrief(for: card) == nil
     else { return }
     let key: [String: JSON] = ["card": .number(Double(card.id))]
-    guard let triage = claimBrief(id, \.planBrief, attempt: String(card.id), event: PlanBrief.event, key: key)
-    else { return }
-    runBrief(
-      id, .planBrief, event: PlanBrief.event, key: key, input: PlanBrief.input(plan),
-      arguments: PlanBrief.arguments(model: config.triage.model), account: triage.account,
-      what: "the plan of \(id)", parse: PlanBrief.parse)
-  }
-
-  /// Returns the account for a brief's call when `attempt` has not had its call in this run of sbd. When the budget
-  /// skips the call, it records one `event` with `key`'s fields and a `skipped` reason, and returns nil until the
-  /// budget returns.
-  private func claimBrief(
-    _ id: String, _ field: WritableKeyPath<Entry, BriefAttempt>, attempt: String, event: String, key: [String: JSON]
-  ) -> (key: String, account: ClaudeAccount?)? {
-    guard let e = entries[id] else { return nil }
-    let last = e[keyPath: field]
-    guard last.key != attempt || last.skipped else { return nil }
+    let last = e.planBrief
+    guard last.card != card.id || last.skipped else { return }
     let triage = triageAccount(for: id)
-    let skip = budgetSkip(e.facts, account: triage.key)
-    if last.key == attempt, skip != nil { return nil }
-    // A skip records an event, which calls the brief's summarize function again.
-    entries[id]?[keyPath: field] = BriefAttempt(key: attempt, skipped: skip != nil)
+    let skip = budgetSkip(e.facts.summaryCalls, account: triage.key)
+    if last.card == card.id, skip != nil { return }
+    // A skip records an event, which calls this again.
+    entries[id]?.planBrief = PlanBriefAttempt(card: card.id, skipped: skip != nil)
     if let skip {
-      record(id, event, .object(key.merging(["skipped": .string(skip)]) { $1 }))
-      return nil
+      record(id, PlanBrief.event, .object(key.merging(["skipped": .string(skip)]) { $1 }))
+      return
     }
-    return triage
-  }
-
-  /// Runs a brief's model call on `triageJobs` and records its text or its error as an `event` with `key`'s fields.
-  /// `what` names the brief in sbd's log.
-  private func runBrief(
-    _ id: String, _ kind: HeadlessKind, event: String, key: [String: JSON], input: String, arguments: [String],
-    account: ClaudeAccount?, what: String, parse: @escaping (String) throws -> String
-  ) {
-    let env = headlessEnv(session: id, account: account)
+    let env = headlessEnv(session: id, account: triage.account)
     triageJobs.addOperation { [self] in
       let call = headlessCall(
-        kind, session: id, arguments: arguments, input: input, env: env, folder: home.path,
-        timeout: config.triage.timeoutSeconds, parse: parse)
+        .planBrief, session: id, arguments: PlanBrief.arguments(model: config.triage.model),
+        input: PlanBrief.input(plan), env: env, folder: home.path, timeout: config.triage.timeoutSeconds
+      ) { ["text": JSON.string(try PlanBrief.parse($0))] }
       queue.async {
         guard self.entries[id] != nil else { return }
-        var data = key.merging(call.reply?.eventFields ?? [:]) { $1 }
-        switch call.result {
-        case .success(let text): data["text"] = .string(text)
-        case .failure(let error):
-          logLine("can't summarize \(what): \(error)")
-          data["error"] = .string("\(error)")
-        }
-        self.record(id, event, .object(data))
+        self.record(
+          id, PlanBrief.event, .object(key.merging(self.briefFields(call, what: "the plan of \(id)")) { $1 }))
       }
     }
   }
 
-  /// Why a model call does not run: the account has no quota left, or the
-  /// session had its calls for the hour.
-  private func budgetSkip(_ facts: SessionFacts, account: String) -> String? {
+  /// The fields that a brief's event records of its call: the tokens and the model, with either the brief or the error.
+  /// `what` names the brief in sbd's log.
+  func briefFields(_ call: HeadlessOutcome<[String: JSON]>, what: String) -> [String: JSON] {
+    let fields = call.reply?.eventFields ?? [:]
+    switch call.result {
+    case .success(let brief): return fields.merging(brief) { $1 }
+    case .failure(let error):
+      logLine("can't summarize \(what): \(error)")
+      return fields.merging(["error": .string("\(error)")]) { $1 }
+    }
+  }
+
+  /// Why a model call does not run: the account has no quota left, or the session had its calls for the hour. `calls`
+  /// holds the times of the session's calls that count against the same `triage.perHour`, and `what` names them in the
+  /// reason.
+  func budgetSkip(_ calls: [Int64], of what: String = "summaries", account: String) -> String? {
     if !quota.hasBudget(account: account) { return "no quota left for \(account)" }
     let now = nowMs()
-    let calls = facts.summaryCalls.filter { now - $0 < AutoContinue.hourMs }.count
-    if calls >= config.triage.perHour { return "\(calls) summaries in the last hour" }
+    let count = calls.filter { now - $0 < AutoContinue.hourMs }.count
+    if count >= config.triage.perHour { return "\(count) \(what) in the last hour" }
     return nil
   }
 
@@ -530,9 +534,9 @@ extension Service {
   }
 }
 
-/// The brief whose call this sbd last started or skipped. A key gets one call per run of sbd. A key whose call the
-/// budget skipped gets its call once the budget returns.
-struct BriefAttempt {
-  var key: String?
+/// The plan card whose brief this sbd last started or skipped. A card gets one call per run of sbd. A card whose call
+/// the budget skipped gets its call once the budget returns.
+struct PlanBriefAttempt {
+  var card: Int64?
   var skipped = false
 }

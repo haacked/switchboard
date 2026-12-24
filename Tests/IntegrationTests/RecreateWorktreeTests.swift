@@ -3,37 +3,7 @@ import SwitchboardCore
 import Testing
 
 /// Resuming a session whose worktree folder is gone.
-@Suite(.blocking(timeLimit: .seconds(120))) struct RecreateWorktreeTests {
-  private static let branch = "haacked/feature"
-  private let branch = RecreateWorktreeTests.branch
-
-  /// A session whose claude has stopped and whose worktree folder is deleted. The folder's branch has one commit that
-  /// main lacks. `change` runs in the folder before the deletion. `tip` is the folder's last HEAD.
-  private func goneSession(
-    _ sbd: Instance, _ repo: String, paused: Bool = false, _ change: (SessionSummary) throws -> Void = { _ in }
-  ) throws -> (s: SessionSummary, tip: String) {
-    let s = try sbd.worktreeSession(repo, branch: branch)
-    try sbd.commit(s.cwd, "a.txt")
-    if paused {
-      try sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }
-      try sbd.pauseJSON(s.id)
-      try sbd.waitForPausedExit(s.id)
-    } else {
-      try sbd.stop(s.id)
-    }
-    try change(s)
-    let tip = try sbd.git(s.cwd, "rev-parse", "HEAD")
-    try FileManager.default.removeItem(atPath: s.cwd)
-    return (s, tip)
-  }
-
-  private func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: path) }
-
-  /// Every ref and every worktree record of the repo.
-  private func repoState(_ sbd: Instance, _ repo: String) throws -> String {
-    try sbd.git(repo, "for-each-ref") + "\n" + sbd.git(repo, "worktree", "list", "--porcelain")
-  }
-
+@Suite(.blocking(timeLimit: .seconds(120))) struct RecreateWorktreeTests: ResumesInGoneWorktrees {
   /// git refuses `branch -D` while a worktree record names the branch, even when the folder is gone.
   private func deleteLocalBranch(_ sbd: Instance, _ repo: String) throws {
     try sbd.git(repo, "update-ref", "-d", "refs/heads/\(branch)")
@@ -50,23 +20,6 @@ import Testing
     let object = "\(repo)/.git/objects/\(blob.prefix(2))/\(blob.dropFirst(2))"
     try FileManager.default.moveItem(atPath: object, toPath: object + ".away")
     return { try FileManager.default.moveItem(atPath: object + ".away", toPath: object) }
-  }
-
-  /// Checks that the folder is back on `branch` at `tip`, and that claude resumed the same conversation once and
-  /// answered "go on".
-  func expectResumed(
-    _ sbd: Instance, _ s: SessionSummary, after mark: Int64, on branch: String = branch, at tip: String,
-    sourceLocation: SourceLocation = #_sourceLocation
-  ) throws {
-    let now = try sbd.waitFor(s.id, "the reply after the resume", timeout: 30) {
-      $0.lastReply?.hasSuffix("go on") == true
-    }
-    #expect(now.cwd == s.cwd, sourceLocation: sourceLocation)
-    #expect(now.claudeSessionId == s.claudeSessionId, sourceLocation: sourceLocation)
-    #expect(try sbd.launchEvents(s.id, after: mark).map(\.kind) == ["resumed"], sourceLocation: sourceLocation)
-    #expect(try sbd.git(s.cwd, "symbolic-ref", "--short", "HEAD") == branch, sourceLocation: sourceLocation)
-    #expect(try sbd.git(s.cwd, "rev-parse", "HEAD") == tip, sourceLocation: sourceLocation)
-    #expect(try sbd.git(s.cwd, "status", "--porcelain") == "", sourceLocation: sourceLocation)
   }
 
   private func resume(_ sbd: Instance, _ s: SessionSummary) throws {
@@ -91,27 +44,6 @@ import Testing
   /// The data of the session's last `worktree` event after the mark.
   private func worktreeEvent(_ sbd: Instance, _ s: SessionSummary, after mark: Int64) throws -> JSON {
     try #require(try sbd.events(s.id, after: mark).last { $0.kind == "worktree" }).data
-  }
-
-  /// Resumes the session and checks that sbd refused, launched nothing, made no folder, and left the repo's refs and
-  /// worktree records as they were. It returns the error without the session's folder and mention, because both can
-  /// hold the branch's name.
-  private func refusal(
-    _ sbd: Instance, _ s: SessionSummary, repo: String? = nil, sourceLocation: SourceLocation = #_sourceLocation,
-    justBefore: () throws -> Void = {}
-  ) throws -> String {
-    let mark = try sbd.lastEventId(s.id)
-    let before = try repo.map { try repoState(sbd, $0) }
-    try justBefore()
-
-    let r = try sbd.run("resume", s.id, "--message", "go on")
-
-    #expect(r.status != 0, sourceLocation: sourceLocation)
-    #expect(!exists(s.cwd), sourceLocation: sourceLocation)
-    #expect(try sbd.launchEvents(s.id, after: mark).isEmpty, sourceLocation: sourceLocation)
-    #expect(try repo.map { try repoState(sbd, $0) } == before, sourceLocation: sourceLocation)
-    return r.stderr.replacingOccurrences(of: s.cwd, with: "<folder>")
-      .replacingOccurrences(of: "\(s.name) (\(s.id))", with: "<session>")
   }
 
   // MARK: Recreating
@@ -1267,77 +1199,12 @@ import Testing
     #expect(try sbd.launchEvents(other.id, after: otherMark).isEmpty)
   }
 
-  /// sbd can't keep a run that it already dispatched from starting its command in the folder. Each row is whose
-  /// schedule runs and how that session's path names the folder. The worktree root is a symlink's path. sbd can't
-  /// place the run of a removed session or of one whose own folder is gone, so it refuses for those too.
-  @Test(arguments: [
-    "the session's own schedule", "another session at the physical path", "another session at a symlink to the folder",
-    "another session at the physical path, with the folder's parent gone too",
-    "another session at the path in other letter case", "another session in another folder that is gone",
-    "another session that is removed while its run ends", "another session in a folder that sbd can't read",
-  ])
-  func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: String) throws {
-    let sbd = try Instance(startingSbd: false)
-    let home = sbd.home.path
-    try FileManager.default.createDirectory(atPath: "\(home)/root", withIntermediateDirectories: true)
-    try FileManager.default.createSymbolicLink(atPath: "\(home)/link", withDestinationPath: "\(home)/root")
-    try sbd.set("worktreeRoot", to: .string("\(home)/link/worktrees"))
-    try sbd.startSbd()
-    let repo = try sbd.makeRepo()
-    let started = "\(home)/run-started"
-    let hold = "\(home)/run-hold"
-    FileManager.default.createFile(atPath: hold, contents: nil)
-    defer { try? FileManager.default.removeItem(atPath: hold) }
-    var owner = ""
-    let (s, tip) = try goneSession(sbd, repo) { s in
-      try #require(s.cwd.hasPrefix("\(home)/link/"), Comment(rawValue: s.cwd))
-      owner = s.id
-      if row.hasPrefix("another session") {
-        var path = "\(home)/root/\(s.cwd.dropFirst("\(home)/link/".count))"
-        if row.contains("symlink") {
-          path = "\(home)/alias"
-          try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: s.cwd)
-        } else if row.contains("letter case") {
-          let name = (path as NSString).lastPathComponent
-          path = "\((path as NSString).deletingLastPathComponent)/\(name.uppercased())"
-          try #require(path.hasSuffix("/\(name)") == false && exists(path))
-        } else if row.contains("another folder") || row.contains("can't read") {
-          path = "\(home)/elsewhere"
-          try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        }
-        let created = try sbd.client.call("new", ["path": .string(path), "prompt": "hello"], as: SessionSummary.self)
-        let other = try sbd.waitFor(created.id, "the first reply") { $0.lastReply == "Done: hello" }
-        try #require(other.cwd == path)
-        try sbd.stop(other.id)
-        owner = other.id
-      }
-      try sbd.sb(
-        "schedule", owner, "--every", "1h", "--script",
-        "trap '' TERM; : > '\(started)'; while [ -e '\(hold)' ]; do sleep 0.1; done")
-      try sbd.advanceClock(2 * WaitFolderGoneTests.hourMs)
-      try sbd.tickThrice()
-      try sbd.waitFor("the script's run to start", timeout: 30) { exists(started) }
-    }
-    if row.contains("parent gone") { try FileManager.default.removeItem(atPath: "\(home)/root/worktrees") }
-    if row.contains("another folder") { try FileManager.default.removeItem(atPath: "\(home)/elsewhere") }
-    if row.contains("can't read") {
-      try FileManager.default.removeItem(atPath: "\(home)/elsewhere")
-      // `stat` of a symlink to a folder below a file fails with ENOTDIR.
-      try "x".write(toFile: "\(home)/file", atomically: true, encoding: .utf8)
-      try FileManager.default.createSymbolicLink(
-        atPath: "\(home)/elsewhere", withDestinationPath: "\(home)/file/folder")
-    }
-    // The run ignores SIGTERM, so it lives until sbd's SIGKILL 5 seconds later. The removal comes last before the
-    // resume, so that the resume arrives in that time.
-    let error = try refusal(sbd, s, repo: repo) { if row.contains("removed") { try sbd.sb("rm", owner) } }
-
-    #expect(error.contains("runs a command"), "\(error)")
-    try FileManager.default.removeItem(atPath: hold)
-    let mark = try sbd.lastEventId(s.id)
-    try sbd.waitFor("the resume after the run ended", timeout: 30) {
-      try sbd.run("resume", s.id, "--message", "go on").status == 0
-    }
-    try expectResumed(sbd, s, after: mark, at: tip)
+  /// sbd can't keep a run that it already dispatched from starting its command in the folder. The worktree root is a
+  /// symlink's path. sbd can't place the run of a removed session or of one whose own folder is gone, so it refuses for
+  /// those too. LetterCaseResumeTests runs the row that this leaves out.
+  @Test(arguments: ScriptRunOwner.allCases.filter { $0 != .otherLetterCase })
+  func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: ScriptRunOwner) throws {
+    try expectRefusalWhileAScriptRuns(row)
   }
 
   /// A script run starts in the session's folder without a launch of claude.

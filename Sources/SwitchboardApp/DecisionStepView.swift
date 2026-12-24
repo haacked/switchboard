@@ -549,14 +549,16 @@ struct OtherAnswer: View {
 }
 
 /// Places its children in rows from the leading edge, and starts a new row
-/// when the next child doesn't fit the width.
+/// when the next child doesn't fit the width. A child wider than a whole row gets the row's width.
 struct WrappingRow: Layout {
   var spacing: CGFloat = 8
+  /// The space between rows, or nil for `spacing`.
+  var lineSpacing: CGFloat?
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let rows = rows(subviews, width: proposal.width)
     let width = rows.map { $0.width }.max() ?? 0
-    let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+    let height = rows.map(\.height).reduce(0, +) + (lineSpacing ?? spacing) * CGFloat(max(rows.count - 1, 0))
     return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? width, height: height)
   }
 
@@ -565,13 +567,18 @@ struct WrappingRow: Layout {
     for row in rows(subviews, width: bounds.width) {
       var x = bounds.minX
       for i in row.indices {
-        let size = subviews[i].sizeThatFits(.unspecified)
+        let size = Self.size(subviews[i], limit: bounds.width)
         subviews[i].place(
           at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
         x += size.width + spacing
       }
-      y += row.height + spacing
+      y += row.height + (lineSpacing ?? spacing)
     }
+  }
+
+  private static func size(_ subview: LayoutSubview, limit: CGFloat) -> CGSize {
+    let ideal = subview.sizeThatFits(.unspecified)
+    return ideal.width <= limit ? ideal : subview.sizeThatFits(ProposedViewSize(width: limit, height: nil))
   }
 
   private struct Row {
@@ -585,7 +592,7 @@ struct WrappingRow: Layout {
     var rows: [Row] = []
     var row = Row()
     for i in subviews.indices {
-      let size = subviews[i].sizeThatFits(.unspecified)
+      let size = Self.size(subviews[i], limit: limit)
       var width = row.indices.isEmpty ? size.width : row.width + spacing + size.width
       if !row.indices.isEmpty, width > limit {
         rows.append(row)

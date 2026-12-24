@@ -28,6 +28,7 @@ extension Service {
         return gone
       }
       files = try putBackDoneFiles($0.session, isNew: $0.folderGone)
+      if !$0.folderGone { cancelRemovedBranch($0.session) }
       return nil
     }
     let answer = try prepared(request, origin: origin) {
@@ -54,6 +55,17 @@ extension Service {
     guard let files else { return answer }
     return .object(
       (answer.object ?? [:]).merging(["returned_files": try JSON(encoding: files), "note": .string(files.note)]) { $1 })
+  }
+
+  /// Records the branch of a folder that an earlier resume made before it broke off, so that a later delete ignores the
+  /// branch that the removal recorded. A detached HEAD keeps the branch that sbd last read. It runs off the state queue.
+  private func cancelRemovedBranch(_ session: Session) {
+    guard removedBranch(session) != nil else { return }
+    let current = try? currentBranch(session.cwd, at: mac).name
+    queue.sync {
+      guard let branch = current ?? entries[session.id]?.branch else { return }
+      record(session.id, "branch", ["branch": .string(branch)])
+    }
   }
 
   /// Ends the hold that `beginRecreate` took, and starts the queued restores that waited for it. It runs on the state
@@ -84,6 +96,9 @@ extension Service {
         .split(separator: "\n").count
       queue.sync {
         if let main { memoryCheckouts[session.cwd] = main }
+        // The folder can switch branches again, so a later delete must not use the branch that an earlier one recorded
+        // as it removed the old folder. `removedBranch` ignores a record that is older than this event.
+        record(session.id, "branch", ["branch": .string(made.branch)])
         record(
           session.id, "worktree",
           [

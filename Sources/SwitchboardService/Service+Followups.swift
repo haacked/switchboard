@@ -181,6 +181,7 @@ extension Service {
       try launch(
         session.id, prompt: session.followup?.prompt, by: session.followup?.by ?? .you, from: session.followup?.from,
         trigger: .followup)
+      queueSessionName(session.id, prompt: session.followup?.prompt, worktree: true, named: true)
       return summary(session.id)
     }
   }

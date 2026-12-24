@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Prints the paths on stdin, one per line, that IntegrationTests never reads,
+# neither when it builds nor when it runs.
+#
+#   bin/lib/integration-unread <package-json> < paths
+#
+# bin/lib/ci-jobs starts the Linux integration jobs unless this prints every
+# changed path. The jobs delete each file that this prints before they build,
+# so a test that starts to read one fails there. Add the file to `read` below
+# to keep it. These paths are unread:
+# - A Markdown file at the repository root.
+# - A file in docs/ that `read` does not name.
+# - A file of a target that IntegrationTests does not use, directly or through
+#   other targets. A folder that the target excludes, such as the Fixtures of
+#   SwitchboardCoreTests, does not count, because tests read fixtures from it.
+#
+# <package-json> is what swift package dump-package prints. Prints nothing when
+# jq cannot read IntegrationTests from it. Run it from the repository root.
+set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: bin/lib/integration-unread <package-json> < paths" >&2; exit 2; }
+# shellcheck source=bin/lib/test-selection.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-selection.sh"
+# A comma separates the paths. MCPProtocolTests reads docs/manager.md.
+read=docs/manager.md
+
+graph=$(target_graph "$(cat "$1" 2>/dev/null || true)" 2>/dev/null) || exit 0
+used=$(used_targets "$graph" IntegrationTests | paste -sd, -)
+# One awk pass matches a path to its target as path_target and excluded_path
+# do. Those start several processes for each path, and CI passes every file of
+# the repository.
+root_markdown=$root_markdown awk -F'\t' -v read="$read" -v used="$used" '
+  BEGIN {
+    n = split(used, names, ","); for (i = 1; i <= n; i++) uses[names[i]] = 1
+    n = split(read, names, ","); for (i = 1; i <= n; i++) reads[names[i]] = 1
+  }
+  NR == FNR { dir[$1] = $3 "/"; excludes[$1] = $4; next }
+  !("IntegrationTests" in dir) { exit }
+  $0 in reads { next }
+  $0 ~ ENVIRON["root_markdown"] || /^docs\// { print; next }
+  {
+    target = ""
+    for (t in dir) if (index($0, dir[t]) == 1 && (target == "" || length(dir[t]) > length(dir[target]))) target = t
+    if (target == "" || target in uses) next
+    m = split(excludes[target], excluded, ",")
+    for (i = 1; i <= m; i++) {
+      path = dir[target] excluded[i]
+      if ($0 == path || index($0, path "/") == 1) next
+    }
+    print
+  }' <(printf '%s\n' "$graph") -

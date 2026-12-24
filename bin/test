@@ -118,14 +118,16 @@ shards() {
   # A running swift test writes temporary files into its build folder. cp fails
   # when one of them disappears during the copy. So every clone exists before
   # the first shard starts.
-  local scratch=()
+  local scratch=() clone=(cp -c -R)
+  # ext4 can't clone, so the copies on Linux share the files as hard links.
+  if [ "$(uname)" = Linux ]; then clone=(cp -a -l); fi
   for i in "${!patterns[@]}"; do
     [ "$i" -le "$n" ] || continue
     if [ "${#scratch[@]}" -eq 0 ]; then
       scratch[i]=.build
     else
       scratch[i]=$clones/$i
-      cp -c -R .build "${scratch[i]}"
+      "${clone[@]}" .build "${scratch[i]}"
     fi
   done
   local pids=()
@@ -241,7 +243,7 @@ targeted() {
     echo "bin/test: runs the tests that match $filter" >&2
     run+=(--filter "$filter")
   done <<<"$filters"
-  echo "bin/test: CI runs every unit test and MacOnlyTests once the PR is ready for review, and every test of IntegrationTests on main twice a day, so a local run does not need the rest" >&2
+  echo "bin/test: CI runs every unit test, MacOnlyTests, and IntegrationTests on Linux once the PR is ready for review, so a local run does not need the rest" >&2
 }
 
 # filter_bundles <arg>…

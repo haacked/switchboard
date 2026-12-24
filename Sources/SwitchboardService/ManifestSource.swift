@@ -78,6 +78,9 @@ final class ManifestSource: WorkItemSource {
   /// Stops the source from writing its cache's file again. Its folder can then go away while a read runs.
   func retire() { retired.withLock { $0 = true } }
 
+  /// Whether the extension was turned off, removed, or loaded again since this source was made.
+  var isRetired: Bool { retired.withLock { $0 } }
+
   // MARK: What the source needs
 
   /// Whether the last read of the Keychain found the API key.
@@ -110,7 +113,7 @@ final class ManifestSource: WorkItemSource {
   }
 
   /// Why the source can't call its server, or nil when it can.
-  private var refusal: APIError? {
+  var refusal: APIError? {
     switch blocked {
     case .needsApproval: APIError("\(manifest.name) needs your approval. Run sb ext approve \(manifest.id)")
     case .needsSettings:
@@ -127,7 +130,7 @@ final class ManifestSource: WorkItemSource {
 
   /// Opens a session with the server and passes it to `body`. Every call that the source makes goes through here, so
   /// no call happens without the approval, the settings, and the key.
-  private func connected<T>(_ body: (MCPConnection) throws -> T) throws -> T {
+  func connected<T>(_ body: (MCPConnection) throws -> T) throws -> T {
     try requireUsable()
     var headers: [String: String] = [:]
     var secret = ""
@@ -158,7 +161,8 @@ final class ManifestSource: WorkItemSource {
       views: views.map { .init(id: $0.id, title: $0.title) },
       actions: manifest.actions.map { .init(id: $0.id, title: $0.title, confirm: $0.confirm) },
       state: blocked ?? shown, count: first.flatMap { $0.polledAt == nil ? nil : $0.total ?? $0.items.count },
-      ownPrompt: manifest.preset != nil)
+      ownPrompt: manifest.preset != nil,
+      links: manifest.link.map { _ in .init(takesOver: manifest.takesOver) })
   }
 
   /// The view's items from the cache. It starts a read of the server when the cache is older than the manifest's

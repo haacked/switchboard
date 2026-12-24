@@ -320,6 +320,7 @@ final class FakeGitHub {
         let repo = prs[id]!["repository"]?["nameWithOwner"]?.string ?? ""
         prs[id]!["headRepositoryOwner"] = ["login": .string(GitHub.ownerAndName(repo).owner)]
       }
+      if prs[id]!["isCrossRepository"] == nil { prs[id]!["isCrossRepository"] = false }
       // Nor do they hold the fields that the merge details query reads.
       for (key, value) in [
         "additions": 12, "deletions": 3, "changedFiles": 2, "reviewThreads": ["totalCount": 0, "nodes": []],
@@ -531,33 +532,52 @@ final class FakeGitHub {
     }
   }
 
-  /// Sets the check runs of the PR's head commit that a failed checks query reads: the runs in `failed`, by name,
-  /// conclusion, and whether the base branch requires them, and `cancelled` more runs that were cancelled. The
-  /// rollup state stays as the status query reads it.
-  func checkRuns(_ number: Int, failed: [(name: String, conclusion: String, required: Bool)], cancelled: Int = 0) {
+  /// Sets the checks of the PR's head commit that a failed checks query reads: the runs in `failed`, by name,
+  /// conclusion, and whether the base branch requires them, `cancelled` more runs that were cancelled, `passed` and
+  /// `running` more runs, and the commit `statuses`. Each run in `replaced` was cancelled in an earlier suite of the
+  /// same workflow and passed in the later one. The rollup state stays as the status query reads it.
+  func checkRuns(
+    _ number: Int, failed: [(name: String, conclusion: String, required: Bool)], cancelled: Int = 0, passed: Int = 0,
+    running: Int = 0, replaced: [String] = [], statuses: [(context: String, state: String)] = []
+  ) {
+    func counts(_ states: [String: Int]) -> JSON {
+      .array(states.sorted { $0.key < $1.key }.map { ["state": .string($0.key), "count": .number(Double($0.value))] })
+    }
+    func runs(_ prefix: String, _ count: Int, _ conclusion: JSON) -> [JSON] {
+      (0..<count).map { ["name": .string("\(prefix) \($0)"), "conclusion": conclusion] }
+    }
+    func suite(_ id: Int, _ all: [JSON], failed: [JSON] = []) -> JSON {
+      [
+        "databaseId": .number(Double(id)), "app": ["databaseId": 1], "workflowRun": ["workflow": ["databaseId": 1]],
+        "all": ["nodes": .array(all)], "checkRuns": ["nodes": .array(failed)],
+      ]
+    }
+    let failedRuns = failed.map { run -> JSON in
+      ["name": .string(run.name), "conclusion": .string(run.conclusion), "isRequired": .bool(run.required)]
+    }
+    let earlier = replaced.map { name -> JSON in ["name": .string(name), "conclusion": "CANCELLED"] }
+    let later = replaced.map { name -> JSON in ["name": .string(name), "conclusion": "SUCCESS"] }
+    let others =
+      runs("Cancelled", cancelled, "CANCELLED") + runs("Passed", passed, "SUCCESS") + runs("Running", running, .null)
+    var states = [
+      "CANCELLED": cancelled + replaced.count, "SUCCESS": passed + replaced.count, "IN_PROGRESS": running,
+    ]
+    for run in failed { states[run.conclusion, default: 0] += 1 }
+    let statusStates = Dictionary(statuses.map { ($0.state, 1) }, uniquingKeysWith: +)
+    let contexts = statuses.map { status -> JSON in
+      ["context": .string(status.context), "state": .string(status.state)]
+    }
     change(number) { pr in
       var commit = pr["commits"]?["nodes"]?.array?.first?["commit"]?.object ?? [:]
-      var counts: [String: Int] = ["CANCELLED": cancelled]
-      for run in failed { counts[run.conclusion, default: 0] += 1 }
       var rollup = commit["statusCheckRollup"]?.object ?? [:]
       rollup["contexts"] = [
-        "checkRunCountsByState": .array(
-          counts.sorted { $0.key < $1.key }.map { ["state": .string($0.key), "count": .number(Double($0.value))] }),
-        "statusContextCountsByState": [],
+        "checkRunCountsByState": counts(states), "statusContextCountsByState": counts(statusStates),
       ]
       commit["statusCheckRollup"] = .object(rollup)
+      commit["status"] = statuses.isEmpty ? .null : ["contexts": .array(contexts)]
       commit["oid"] = commit["oid"] ?? pr["headRefOid"] ?? .null
       commit["checkSuites"] = [
-        "nodes": [
-          [
-            "checkRuns": [
-              "nodes": .array(
-                failed.map {
-                  ["name": .string($0.name), "conclusion": .string($0.conclusion), "isRequired": .bool($0.required)]
-                })
-            ]
-          ]
-        ]
+        "nodes": [suite(1, earlier), suite(2, failedRuns + others + later, failed: failedRuns)]
       ]
       pr["commits"] = ["nodes": [["commit": .object(commit)]]]
     }
@@ -1108,7 +1128,10 @@ final class FakeGitHub {
             let found = mine.filter { $0["headRefName"]?.string == branch }
               .sorted { ($0["number"]?.int ?? 0) > ($1["number"]?.int ?? 0) }
               .map { pr -> JSON in
-                ["id": pr["id"]!, "state": pr["state"]!, "headRepositoryOwner": ["login": .string(owner)]]
+                [
+                  "id": pr["id"]!, "state": pr["state"]!,
+                  "headRepositoryOwner": pr["headRepositoryOwner"] ?? ["login": .string(owner)],
+                ]
               }
             data["q\(i)"] = ["pullRequests": ["nodes": .array(found)]]
           } else if let number = variables["k\(i)"]?.int {
@@ -1537,5 +1560,26 @@ final class FakeGitHub {
       pruneStreams()
       writeStreams(FakeGitHub.chunk(": keep-alive\n\n")) { _ in true }
     }
+  }
+}
+
+extension Instance {
+  /// A private sbd whose poller asks `github`, with the stub gh. Polls run
+  /// only when a test asks, unless `pollSeconds` starts the poller's timer.
+  /// `events` is the Event Streams mode. In the default shadow mode, sbd
+  /// asks `github` for event subscriptions, which it refuses with 403 unless
+  /// the test sets `eventsEnabled`. `extra` adds other config keys.
+  static func withGitHub(
+    _ github: FakeGitHub, pollSeconds: Double = 0, events: String = "shadow",
+    approvalChecks: [String: [String]] = [:], config extra: [String: JSON] = [:], besideApp: Bool = false
+  ) throws -> Instance {
+    let config: [String: JSON] = [
+      "github": [
+        "gh": .string("\(FakeGitHub.fixtures)/gh-stub"), "url": .string(github.url),
+        "pollSeconds": .number(pollSeconds), "events": ["mode": .string(events)],
+        "approvalChecks": .object(approvalChecks.mapValues { .array($0.map(JSON.string)) }),
+      ]
+    ]
+    return try Instance(config: config.merging(extra) { $1 }, besideApp: besideApp)
   }
 }

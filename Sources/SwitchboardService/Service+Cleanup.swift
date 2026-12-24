@@ -33,6 +33,7 @@ extension Service {
     return try withSiteUse(site) {
       try awaitSite(site)
       var branchName = session.branch ?? ""
+      var remote: String?
       // On a host, every check and every git command runs on one connection, and the scope's machine refuses
       // each command once one got no answer. After the worktree is gone, the cleanup is recorded even when the
       // scope's final check fails.
@@ -40,6 +41,9 @@ extension Service {
         let at = scope.site
         let (repo, branch, supacode, pr) = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
         branchName = branch?.name ?? session.branch ?? ""
+        // The branch's git config goes with the branch, and the worktree's own config goes with the worktree.
+        // A branch that stays has its remote read too, because a later delete can remove both.
+        remote = branchName.isEmpty ? nil : try trackedRemote(session.cwd, branchName, at: at)
         try stopPanes(
           of: session, in: scope, ancestry: ancestry, command: command, again: "run `\(command)` again",
           cancelRunsFirst: false,
@@ -51,16 +55,15 @@ extension Service {
           })
         _ = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
         return try releaseFiles(
-          session, repo: repo, branch: branch, supacode: supacode, pr: pr, folderGone: false, remoteBranch: nil, at: at)
+          session, repo: repo, branch: branch, supacode: supacode, pr: pr, branchName: branchName,
+          tracked: remote.map { (repo, $0, branchName) }, folderGone: false, remoteBranch: nil, at: at)
       }
-      queue.sync {
-        _ = record(
-          session.id, "cleanup",
-          [
-            "worktree": .string(session.cwd), "branch": .string(branchName),
-            "branch_removed": .bool(released.branch),
-          ])
-      }
+      let cleaned: [String: JSON] = [
+        "worktree": .string(session.cwd), "branch": .string(branchName), "branch_removed": .bool(released.branch),
+        // A later `sb rm --delete-remote-branch` deletes the branch from this remote.
+        "remote": Self.remoteRecord(remote),
+      ]
+      queue.sync { _ = record(session.id, "cleanup", .object(cleaned)) }
       if let kept = released.keptBranch {
         throw APIError("Removed the worktree of \(session.mention), and kept \(branchName): \(kept.error)")
       }

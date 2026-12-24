@@ -65,10 +65,10 @@ struct SessionToolbarItems: ToolbarContent {
       Toggle(isOn: $showsSidePanel) {
         Label("Side Panel", systemImage: "sidebar.right")
       }
-      .accessibilityLabel(showsSidePanel ? "Hide Waits and Notes" : "Show Waits and Notes")
+      .accessibilityLabel(showsSidePanel ? "Hide Brief, Waits, and Notes" : "Show Brief, Waits, and Notes")
       .disabled(!sidePanelFits)
       .help(
-        "Show or hide the session's waits, schedules, and notes beside the terminals. The panel hides itself, and this button is off, while the view is too narrow for it."
+        "Show or hide the session's brief, waits, schedules, and notes beside the terminals. The panel hides itself, and this button is off, while the view is too narrow for it."
       )
     case .cleanUp:
       Button("Clean Up…", systemImage: "sparkles") { model.confirmingCleanup = session.id }

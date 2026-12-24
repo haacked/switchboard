@@ -15,7 +15,7 @@
 # search does not follow the files that use those test files. The tests of
 # these targets start sbd and tmux or run whole bin/ scripts, so they take most
 # of the suite's run time. CI runs MacOnlyTests on each ready PR, and
-# IntegrationTests on main twice a day and never on a PR.
+# IntegrationTests on Linux when the PR can affect it.
 ci_only_targets=" IntegrationTests MacOnlyTests "
 
 # A changed file that more test files of a ci-only target use than this runs
@@ -120,6 +120,23 @@ dependent_tests() {
       } while (more)
       for (t in hit) if (type[t] == "test") print t
     }' <<<"$graph"
+}
+
+# used_targets <graph> <target>…
+# Prints the targets and every target that they use, directly or through other
+# targets.
+used_targets() {
+  local graph=$1
+  shift
+  awk -F'\t' -v queued="$*" '
+    { uses[$1] = $5 }
+    END { n = split(queued, queue, " ")
+      for (i = 1; i <= n; i++) {
+        if (seen[queue[i]]++) continue
+        print queue[i]
+        m = split(uses[queue[i]], used, ",")
+        for (j = 1; j <= m; j++) queue[++n] = used[j]
+      } }' <<<"$graph"
 }
 
 # select_tests <package-json> [unknown]

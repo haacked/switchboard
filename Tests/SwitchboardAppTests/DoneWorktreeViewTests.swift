@@ -190,6 +190,25 @@ extension HostedView {
     #expect(sent.value.first { $0.op == "resume" }?.args["session"] == .string(session.id))
   }
 
+  /// sbd refuses a message until a resume brings the worktree back, so the Inbox offers Resume in its place.
+  @Test(arguments: [doneSession(.removed), unfinishedResume()], [false, true])
+  func theInboxShowsTheNoteAndOffersResume(_ session: SessionSummary, terminal: Bool) async throws {
+    let (model, sent) = recordingModel([session])
+    model.showingTerminal = terminal
+    let hosted = HostedView(TriageDetail(session: session).environmentObject(model).frame(width: 600, height: 500))
+
+    #expect(hosted.shows("Worktree"))
+    // The side panel beside the terminals has a field for notes.
+    if !terminal {
+      #expect(!hosted.elements.contains { $0.role == "AXTextArea" || $0.role == "AXTextField" })
+    }
+    let button = try #require(hosted.elements.first { $0.role == "AXButton" && $0.label == "Resume" })
+    button.press()
+    await sent.wait(for: "resume")
+
+    #expect(sent.value.first { $0.op == "resume" }?.args["session"] == .string(session.id))
+  }
+
   /// The folder of an unfinished resume is there, so the text must not say that it is gone.
   @Test func theTerminalAreaTellsAGoneWorktreeFromAnUnfinishedResume() {
     let gone = GoneWorktreeView.message(doneSession(.removed))
