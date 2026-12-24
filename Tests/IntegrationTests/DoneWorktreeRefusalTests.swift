@@ -494,22 +494,18 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     }
   }
 
-  @Test(arguments: ["an edit", "a commit that was never pushed", "a bare repository", "a folder git can't read"])
-  func aCheckoutWithWorkInARebuildableFolderKeepsTheWorktree(_ work: String) throws {
+  @Test(arguments: ["a bare repository", "a folder git can't read"])
+  func aRepositoryThatSbdCannotCheckInARebuildableFolderKeepsTheWorktree(_ kind: String) throws {
     let (sbd, repo, s) = try removable()
     try sbd.ignore("node_modules", in: repo)
     let dependency = "\(s.cwd)/node_modules/dep"
-    try sbd.git(sbd.home.path, "clone", "-q", "\(sbd.home.path)/origin.git", "-b", "main", dependency)
-    switch work {
-    case "an edit": try write("mine", to: "\(dependency)/patch.txt")
-    case "a bare repository":
-      try FileManager.default.removeItem(atPath: dependency)
+    if kind == "a bare repository" {
       try sbd.git(sbd.home.path, "init", "-q", "--bare", dependency)
-    case "a folder git can't read": try write("gitdir: /nowhere", to: "\(dependency)/vendor/.git")
-    default: try Repos.commit(dependency, "local")
+    } else {
+      try write("gitdir: /nowhere", to: "\(dependency)/.git")
     }
 
-    try sbd.expectDoneKeeps(repo, s, because: ["node_modules"]) {
+    try sbd.expectDoneKeeps(repo, s, because: ["node_modules/dep"]) {
       try FileManager.default.removeItem(atPath: dependency)
     }
   }
@@ -834,8 +830,7 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
   @Test func aTranscriptThatChangesAsClaudeStopsKeepsTheWorktree() throws {
     let (sbd, _, s) = try removable()
     _ = try turn(sbd, s.id, "first")
-    let files = try FileManager.default.subpathsOfDirectory(atPath: sbd.home.path)
-    let transcript = "\(sbd.home.path)/\(try #require(files.first { $0.hasSuffix("\(s.claudeSessionId).jsonl") }))"
+    let transcript = try #require(sbd.transcriptPaths(s).first)
     try sbd.sb("send", s.id, "onterm \(transcript)")
     try sbd.waitFor(s.id, "the reply") { $0.lastReply == "I'll write \(transcript) when I stop." }
 

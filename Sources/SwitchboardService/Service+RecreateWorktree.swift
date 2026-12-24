@@ -18,18 +18,19 @@ extension Service {
     var held = begun?.session.id
     defer { if let held { queue.sync { endRecreate(held) } } }
     var files: ReturnedFiles?
-    let gone = try begun.flatMap {
-      if $0.folderGone,
-        let gone = try recreateWorktree(
-          $0.session, last: $0.last, lastBranch: $0.lastBranch, refusal: $0.refusal)
-      {
-        let id = $0.session.id
-        try queue.sync { try unmarkWorktreeResuming(id) }
-        return gone
+    var gone: FolderGone?
+    if let begun {
+      let session = begun.session
+      if begun.folderGone {
+        gone = try recreateWorktree(
+          session, last: begun.last, lastBranch: begun.lastBranch, refusal: begun.refusal)
       }
-      files = try putBackDoneFiles($0.session, isNew: $0.folderGone)
-      if !$0.folderGone { cancelRemovedBranch($0.session) }
-      return nil
+      if gone != nil {
+        try queue.sync { try unmarkWorktreeResuming(session.id) }
+      } else {
+        files = try putBackDoneFiles(session, isNew: begun.folderGone)
+        if !begun.folderGone { cancelRemovedBranch(session) }
+      }
     }
     let answer = try prepared(request, origin: origin) {
       // The hold ends in the block that starts claude. Otherwise a tick could start claude first for a due wait or a
@@ -225,7 +226,7 @@ extension Service {
       throw APIError("git keeps its worktree locked. Unlock it with \(gitCommand(repo, "worktree", "unlock", cwd)).")
     }
     let branch = try branchOfGoneWorktree(old, last: last, lastBranch: lastBranch, in: repo, cwd)
-    let common = try gitOutput(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
+    let common = try commonGitFolder(repo, at: mac)
     if let other = try otherUser(of: branch, in: repo, common, entries, besides: cwd) {
       throw branchInUse(branch, in: other)
     }

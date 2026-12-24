@@ -51,8 +51,10 @@ struct GitTrap: Sendable, CustomTestStringConvertible {
     }
   }
 
+  static let cleanFilter = setting("filter.dep.clean")
+
   static let all = [
-    setting("filter.dep.clean"), setting("filter.dep.process"),
+    cleanFilter, setting("filter.dep.process"),
     setting("diff.external", ["diff"], after: edited), setting("diff.dep.command", ["diff"], after: edited),
     setting("diff.dep.textconv", ["diff"], after: edited),
     GitTrap(testDescription: "alias", command: ["mine"]) { try git($0, "config", "alias.mine", "!\($1)") },
@@ -123,6 +125,18 @@ private struct UserConfigMachine: WrappingMachine {
   }
 }
 
+/// This Mac with a git before 2.31, which reads none of the variables that hold sbd's settings.
+private struct OldGitMachine: WrappingMachine {
+  let base: any Machine
+
+  func run(
+    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
+  ) throws -> CommandResult {
+    let env = env?.filter { !$0.key.hasPrefix("GIT_CONFIG_") }
+    return try base.run(executable, args, env: env, input: input, timeout: timeout)
+  }
+}
+
 @Suite struct UntrustedGitTests {
   private final class Bench {
     let home: Home
@@ -131,7 +145,7 @@ private struct UserConfigMachine: WrappingMachine {
     let marker: String
     let site: any SessionSite
 
-    init(_ trap: GitTrap) throws {
+    init(_ trap: GitTrap? = nil) throws {
       home = Home(path: try makeShortTempFolder())
       service = try makeService(home: home, config: ["github": ["pollSeconds": 0], "depot": ["enabled": false]])
       checkout = "\(home.path)/checkout"
@@ -139,16 +153,23 @@ private struct UserConfigMachine: WrappingMachine {
       let mark = "\(home.path)/mark"
       try writeStub(mark, ": >'\(marker)'")
       let userConfig = "\(home.path)/user-config"
-      try trap.userConfig(mark).write(toFile: userConfig, atomically: true, encoding: .utf8)
+      try (trap?.userConfig(mark) ?? "").write(toFile: userConfig, atomically: true, encoding: .utf8)
       site = CheckedSite(service.mac, machine: UserConfigMachine(base: service.mac.machine, config: userConfig))
       try FileManager.default.createDirectory(atPath: checkout, withIntermediateDirectories: false)
       try git(checkout, "init", "-q", "-b", "main")
       try "readme".write(toFile: "\(checkout)/README", atomically: true, encoding: .utf8)
       try git(checkout, "add", ".")
-      try git(checkout, "commit", "-qm", "first")
+      // With the user's `rerere.enabled`, a commit leaves files that no clone has.
+      try git(checkout, "-c", "rerere.enabled=false", "commit", "-qm", "first")
       try git(checkout, "remote", "add", "origin", "https://github.com/acme/dep.git")
       try git(checkout, "update-ref", "refs/remotes/origin/main", "main")
-      try trap.set(checkout, mark)
+      // A tool's clone has no commit message, and its fetch names the commit. Without both, the check of a removal
+      // refuses the checkout before it runs most of its git commands.
+      try FileManager.default.removeItem(atPath: "\(checkout)/.git/COMMIT_EDITMSG")
+      let commit = try git(checkout, "rev-parse", "HEAD")
+      try "\(commit)\t\tbranch 'main' of https://github.com/acme/dep\n".write(
+        toFile: "\(checkout)/.git/FETCH_HEAD", atomically: true, encoding: .utf8)
+      try trap?.set(checkout, mark)
     }
 
     deinit { try? FileManager.default.removeItem(atPath: home.path) }
@@ -194,15 +215,32 @@ private struct UserConfigMachine: WrappingMachine {
     #expect(try b.gitFolder() == before)
   }
 
-  /// The whole check that a reclaim and a removal make of a checkout.
+  /// Every other test here runs this Mac's own git, which takes the settings.
+  @Test func aGitThatTakesNoSettingsIsRefused() throws {
+    let b = try Bench()
+    let old = CheckedSite(b.service.mac, machine: OldGitMachine(base: b.service.mac.machine))
+
+    _ = try b.service.untrustedGit(b.checkout, at: b.service.mac)
+
+    #expect(throws: APIError.self) { try b.service.untrustedGit(b.checkout, at: old) }
+  }
+
+  /// The control for the next test: the check of a removal reaches its end in this checkout.
+  @Test func aCheckoutWithoutATrapPassesTheWholeCheck() throws {
+    let b = try Bench()
+
+    try b.service.requireUntouchedCheckout(b.checkout, movedFrom: b.checkout, to: b.checkout)
+  }
+
+  /// The whole check that a reclaim and a removal make of a checkout. The check of a removal reads this Mac's own user
+  /// config, so only the check of a reclaim meets a trap in the user's config here.
   @Test(arguments: GitTrap.all)
   func theCheckOfACheckoutRunsNothingAndWritesNothing(_ trap: GitTrap) throws {
     let b = try Bench(trap)
     let before = try b.gitFolder()
 
-    _ = b.service.checkoutHoldsWork(b.checkout)
+    _ = try? b.service.checkoutHoldsWork(b.checkout, b.service.untrustedGit(b.checkout, at: b.site))
     _ = try? b.service.requireUntouchedCheckout(b.checkout, movedFrom: b.checkout, to: b.checkout)
-    _ = try? b.service.requireUntouchedMirror("\(b.checkout)/.git", movedFrom: b.checkout, to: b.checkout)
 
     #expect(!b.isSprung)
     #expect(try b.gitFolder() == before)
@@ -210,8 +248,7 @@ private struct UserConfigMachine: WrappingMachine {
 
   /// git doesn't enter a submodule, whose own config names the command.
   @Test func aFilterOfASubmoduleDoesNotRun() throws {
-    let trap = try #require(GitTrap.all.first)
-    let b = try Bench(trap)
+    let b = try Bench(.cleanFilter)
     let parent = "\(b.home.path)/parent"
     try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: false)
     try git(parent, "init", "-q", "-b", "main")
@@ -236,7 +273,7 @@ private struct UserConfigMachine: WrappingMachine {
     "extensions.worktreeConfig", "user.email",
   ])
   func aCheckoutWithASettingThatNoCloneWritesHoldsWork(_ name: String) throws {
-    let b = try Bench(GitTrap(testDescription: "", command: []) { _, _ in })
+    let b = try Bench()
     try #require(!b.service.checkoutHoldsWork(b.checkout))
     try git(b.checkout, "config", name, "x")
 
@@ -245,7 +282,7 @@ private struct UserConfigMachine: WrappingMachine {
 
   /// The setting makes git compare another folder than the one that sbd deletes.
   @Test func aCheckoutWhoseConfigNamesAnotherFolderHoldsWork() throws {
-    let b = try Bench(GitTrap(testDescription: "", command: []) { _, _ in })
+    let b = try Bench()
     let other = "\(b.home.path)/other"
     try FileManager.default.copyItem(atPath: b.checkout, toPath: other)
     try git(b.checkout, "config", "core.worktree", b.checkout)

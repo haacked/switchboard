@@ -227,10 +227,8 @@ import Testing
       try write("theirs", "\(worktree)/\(path).new")
     }
     for folder in ["\(saved)/mine", "\(worktree)/theirs"] {
-      let chmod = try Process.run(
-        URL(fileURLWithPath: "/bin/chmod"), arguments: ["+a", "nobody deny list,search", folder])
-      chmod.waitUntilExit()
-      try #require(chmod.terminationStatus == 0)
+      let chmod = try runCommand("/bin/chmod", ["+a", "nobody deny list,search", folder])
+      try #require(chmod.status == 0, Comment(rawValue: chmod.stderr))
     }
 
     #expect(try putBack().stayed == ["mine", "theirs"])

@@ -91,7 +91,7 @@ extension Service {
   }
 
   /// What config.json holds, or nil when it is missing and this sbd never saw it.
-  private func settingsData() throws -> Data? {
+  func settingsData() throws -> Data? {
     guard configExists() else {
       guard !configSeen.withLock({ $0 }) else { throw APIError(configGone) }
       return nil
@@ -100,7 +100,7 @@ extension Service {
       try mac.realPath(home.config) == nil
     {
       throw APIError(
-        "\(home.config) links to \(target), which sbd can't find, so it can't save settings there. Put that file back, or replace the link with a file, then try again"
+        "\(home.config) links to \(target), which sbd can't find. Put that file back, or replace the link with a file, then try again"
       )
     }
     return try Data(contentsOf: URL(fileURLWithPath: home.config))

@@ -15,14 +15,12 @@ extension Service {
   func doneWorktreeConfig() -> Config? {
     let data: Data
     do {
-      data = try Data(contentsOf: URL(fileURLWithPath: home.config))
+      guard let found = try settingsData() else { return Config() }
+      data = found
     } catch {
-      let exists = configExists()
-      if !exists, !configSeen.withLock({ $0 }) { return Config() }
-      logLine("can't read the doneWorktrees setting: \(exists ? "\(error)" : configGone)")
+      logLine("can't read the doneWorktrees setting: \(error)")
       return nil
     }
-    configSeen.withLock { $0 = true }
     do {
       var config = try JSONCoding.decoder.decode(Config.self, from: data)
       let text = String(decoding: data, as: UTF8.self)
@@ -386,9 +384,9 @@ extension Service {
 extension Service {
   /// Removes the worktree of one due session. It checks everything while claude runs, stops the session, checks again,
   /// renames the folder to a private path, and checks a third time there, where no program that knows the old path
-  /// writes. It moves the files that no tool makes again to the saved folder. Then git drops its record of the
-  /// worktree. The branch stays. An error before that puts the files and the folder back. It runs on
-  /// `doneWorktreeQueue`.
+  /// writes. It moves the files that no tool makes again to the saved folder and, when it moved any, checks what is left
+  /// once more. Then git drops its record of the worktree. The branch stays. An error before that puts the files and
+  /// the folder back. It runs on `doneWorktreeQueue`.
   private func removeDoneWorktree(_ id: String) {
     waitAtGate("hold-done-worktree")
     guard let marked = queue.sync(execute: { entries[id]?.session.doneWorktree?.value.marked }) else { return }
@@ -653,14 +651,18 @@ extension Service {
   }
 
   /// Throws while a process uses the folder that sbd set aside. Every pane and every process of the session has ended,
-  /// so whatever still uses it can write there. It looks again for up to `stopWaitSeconds`.
+  /// so whatever still uses it can write there. It looks again for up to `stopWaitSeconds`, also after a failed look.
   private func requireNoFolderUsers(of session: Session, in aside: String) throws {
     let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
     while true {
-      let users = try mac.folderHolders(aside)
-      if users.isEmpty { return try requireProcessList(for: aside) }
-      guard Date() < deadline else { throw folderUseError(session, users) }
-      Thread.sleep(forTimeInterval: 0.25)
+      do {
+        let users = try mac.folderHolders(aside)
+        guard users.isEmpty else { throw folderUseError(session, users) }
+        return try requireProcessList(for: aside)
+      } catch let error as APIError {
+        guard Date() < deadline else { throw error }
+        Thread.sleep(forTimeInterval: 0.25)
+      }
     }
   }
 

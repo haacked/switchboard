@@ -126,6 +126,10 @@ import Testing
         try sbd.doneWorktreeState(s.id) == $0.rawValue
       }
     }
+    if ["removed before", "returned before", "kept before"].contains(lost.testDescription) {
+      let record = try sbd.waitForDoneWorktreeReason(s.id, "set aside and put it back")
+      #expect(record["state"] == "kept", Comment(rawValue: record.text))
+    }
     try sbd.release(DoneGate.check)
   }
 
@@ -188,7 +192,6 @@ import Testing
     try held.restart(from: DoneGate.dropped)
 
     try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
-    try sbd.waitFor("sbd to delete the folder", timeout: 60) { !itemExists(at: sbd.asideFolder(s.id)) }
     try sbd.expectResumeWorks(s, at: held.tip)
   }
 
@@ -302,7 +305,6 @@ import Testing
     let tip = try sbd.tip(s)
     try sbd.sb("done", s.id)
     let record = try sbd.expectDoneRemoved(repo, s, at: tip)
-    try sbd.waitFor("sbd to delete the folder", timeout: 60) { !itemExists(at: sbd.asideFolder(s.id)) }
 
     sbd.killSbd()
     try write("left over", to: "\(sbd.asideFolder(s.id))/left.txt")

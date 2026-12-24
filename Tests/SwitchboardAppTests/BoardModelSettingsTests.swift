@@ -135,6 +135,21 @@ private final class TabBox {
     #expect(model.doneWorktreesError == nil)
   }
 
+  /// The General tab reads the setting again while it shows, because the user can fix config.json meanwhile.
+  @Test func loadDoneWorktreesFollowsTheConfigFile() async {
+    let (model, _) = model(Sbd(doneWorktrees: nil))
+
+    model.loadDoneWorktrees()
+    await settle { model.doneWorktreesError != nil }
+
+    #expect(model.doneWorktreesError == Self.unusable)
+    model.send = self.model(Sbd(doneWorktrees: ["remove": false])).0.send
+    model.loadDoneWorktrees()
+    await settle { model.doneWorktrees != nil }
+    #expect(!model.removesDoneWorktrees)
+    #expect(model.doneWorktreesError == nil)
+  }
+
   /// The default is on, so the off value can only come from the read.
   @Test func loadSettingsReadsTheDoneWorktreeSettingWithoutArguments() async {
     let (model, sent) = model(

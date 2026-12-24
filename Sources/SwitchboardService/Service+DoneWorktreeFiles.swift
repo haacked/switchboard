@@ -245,7 +245,7 @@ extension Service {
       return
         "git dropped its record of the worktree, so sbd left the tools' files from git's folder in \(home.savedGitFiles(id)): \(preview(names))."
     }
-    let gitFolder = try requireTrashHoldsWorktree(session, session.cwd)
+    let gitFolder = try worktreeGitFolder(of: session, in: session.cwd)
     let access = queue.sync { entries[id]?.session.doneWorktree?.value.gitFolderAccess }
     try moveAllBack(admin, to: OpenFolder(gitFolder), [:], root: access)
     return nil
@@ -378,11 +378,8 @@ extension Service {
     let folder = session.cwd
     guard let repo = session.repo else { return false }
     guard folderExists(folder), linkStatus("\(folder)/.git") != nil else { return true }
-    let common = { [self] in
-      try gitOutput($0, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
-    }
-    guard let its = try? common(folder) else { return false }
-    if let own = try? common(repo) {
+    guard let its = try? commonGitFolder(folder, at: mac) else { return false }
+    if let own = try? commonGitFolder(repo, at: mac) {
       if (try? mac.samePath(own, its)) == false { return true }
     } else if !isResuming, linkStatus("\(repo)/.git") == nil {
       return true
@@ -440,7 +437,7 @@ extension Service {
   private func gitFolderOfOwnWorktree(_ session: Session, on branch: String) throws -> String {
     let cwd = session.cwd
     guard let repo = session.repo else { throw APIError("sbd doesn't know the repository of \(cwd).") }
-    let common = try gitOutput(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
+    let common = try commonGitFolder(repo, at: mac)
     guard try isWorktree(cwd, common: common) else { throw APIError("\(cwd) is not a worktree of \(repo).") }
     guard try headRef(cwd) == "refs/heads/\(branch)" else {
       throw APIError("\(cwd) doesn't have the branch \(branch) checked out, which the files belong to.")

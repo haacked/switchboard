@@ -36,13 +36,16 @@ extension Processes {
   /// `using`, and the processes that hold `folder` or a folder inside it open, because openat(2) makes files through
   /// such a folder. It throws when it can't resolve `folder`, and when it can't list the open files of a process of
   /// this user.
-  static func holding(_ folder: String) throws -> [FolderUser] {
+  static func holding(
+    _ folder: String, among pids: [pid_t] = Processes.allPids(),
+    isOwn: (pid_t) -> Bool = Processes.isRunningAsThisUser
+  ) throws -> [FolderUser] {
     guard let root = kernelPath(folder) else { throw APIError("sbd can't resolve \(folder)") }
     let me = getpid()
-    return try allPids().filter { $0 != me }.compactMap { pid in
+    return try pids.filter { $0 != me }.compactMap { pid in
       var listed = true
       if let user = use(of: pid, in: root, countingFolders: true, unlisted: { listed = false }) { return user }
-      guard !listed, isRunningAsThisUser(pid) else { return nil }
+      guard !listed, isOwn(pid) else { return nil }
       throw APIError("sbd can't list the open files of the process \(pid)")
     }
   }

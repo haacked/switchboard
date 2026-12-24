@@ -78,6 +78,18 @@ import Testing
     #expect(sent.args["group"] == nil)
   }
 
+  /// The second one would fail with "already running" once the first one started claude.
+  @Test func aSecondResumeWhileTheFirstIsInFlightSendsNoRequest() async {
+    let (model, sent) = recordingModel()
+
+    model.resume("s1")
+    model.resume("s1")
+    await sent.wait(for: "resume")
+    await SwitchboardAppTests.pause()
+
+    #expect(sent.ops == ["resume"])
+  }
+
   @Test func aResumeThatLeavesASavedFileBehindSaysSoInTheBanner() async throws {
     var files = ReturnedFiles()
     files.returned = [".notes"]

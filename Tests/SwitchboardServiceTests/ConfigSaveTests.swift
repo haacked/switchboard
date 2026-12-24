@@ -120,13 +120,6 @@ import Testing
 
   // MARK: A missing file
 
-  /// A `Service` in a home that has no config.json.
-  private func withNewInstall(_ body: (Service, Home) throws -> Void) throws {
-    let home = Home(path: try makeShortTempFolder())
-    defer { try? FileManager.default.removeItem(atPath: home.path) }
-    try body(try Service(home: home, sbPath: "/usr/bin/true"), home)
-  }
-
   @Test func aFileThatSbdNeverSawGivesTheDefaults() throws {
     try withNewInstall { service, _ in
       #expect(service.doneWorktreeSettings() == DoneWorktreeSettings())
@@ -178,4 +171,12 @@ import Testing
       #expect(service.doneWorktreeSettings()?.decision(repository: "acme/widgets") == .off)
     }
   }
+}
+
+/// A `Service` in a home that has no config.json. A test can't delete the file instead, because sbd refuses each save
+/// once a file that it saw is missing.
+func withNewInstall(_ body: (Service, Home) throws -> Void) throws {
+  let home = Home(path: try makeShortTempFolder())
+  defer { try? FileManager.default.removeItem(atPath: home.path) }
+  try body(try Service(home: home, sbPath: "/usr/bin/true"), home)
 }

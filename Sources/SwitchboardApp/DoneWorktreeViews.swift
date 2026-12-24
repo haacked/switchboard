@@ -1,6 +1,11 @@
 import SwiftUI
 import SwitchboardCore
 
+extension SessionSummary {
+  /// Whether sbd ended the session's panes to remove its worktree and then kept the worktree.
+  var keptAfterStop: Bool { doneWorktree?.value.state == .kept && doneWorktree?.value.claudeStopped == true }
+}
+
 /// Shows what sbd did with the worktree of a session that was marked Done, and why. It is empty when sbd has nothing to
 /// say about the worktree.
 struct DoneWorktreeNote: View {
@@ -44,7 +49,9 @@ struct GoneWorktreeView: View {
         .multilineTextAlignment(.center)
         .textSelection(.enabled)
         .frame(maxWidth: 480)
-      if session.needsWorktreeResume {
+      if model.resuming.contains(session.id) {
+        ProgressView("Resuming…").controlSize(.small)
+      } else if session.needsWorktreeResume {
         ResumeWorktreeButton(session: session)
       }
     }
@@ -76,7 +83,9 @@ struct ResumeWorktreeButton: View {
   let session: SessionSummary
 
   var body: some View {
-    Button("Resume") { model.resume(session.id) }.help(GoneWorktreeView.resumeHelp)
+    Button("Resume") { model.resume(session.id) }
+      .disabled(model.resuming.contains(session.id))
+      .help(GoneWorktreeView.resumeHelp)
   }
 }
 

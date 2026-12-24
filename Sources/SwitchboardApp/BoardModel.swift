@@ -311,6 +311,9 @@ final class BoardModel: ObservableObject {
   /// stay disabled until sbd replies, so a second click can't report that
   /// the first one already started claude.
   @Published var startingNow: Set<String> = []
+  /// Sessions whose Resume is on its way to sbd, which can first make the worktree again. A second `resume` would fail
+  /// with "already running", and that error would replace the note about files that stayed saved.
+  @Published var resuming: Set<String> = []
   /// Sessions whose wake is on its way to sbd, so a burst of keys sends one request at a time. No view reads it.
   private(set) var waking: Set<String> = []
   /// Group suggestions whose Accept or Decline is on its way to sbd. Their
@@ -1410,8 +1413,8 @@ final class BoardModel: ObservableObject {
   /// sbd couldn't put back shows as an error, because claude starts without it.
   func resume(_ id: String) {
     let due = sessions.first { $0.id == id }?.pauseDue != nil
-    perform(
-      "resume", ["session": .string(id)],
+    performOnce(
+      id, in: \.resuming, "resume", ["session": .string(id)],
       then: { reply in
         self.storeLastSeen(id, reply: reply)
         guard let files = try? JSONCoding.convert(reply["returned_files"] ?? .null, to: ReturnedFiles.self),

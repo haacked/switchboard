@@ -36,12 +36,7 @@ extension BoardModel {
         if self.pendingSettingWrites["auto-mode", default: 0] == 0 { autoMode.map(self.applyAutoMode) }
         if self.pendingSettingWrites["open-shell", default: 0] == 0 { openShell.map(self.applyOpenShell) }
         if self.pendingSettingWrites["auto-remove", default: 0] == 0 { autoRemove.map(self.applyAutoRemove) }
-        if self.pendingSettingWrites["done-worktree", default: 0] == 0 {
-          switch doneWorktree {
-          case .success(let reply): self.applyDoneWorktrees(reply)
-          case .failure(let error): (self.doneWorktrees, self.doneWorktreesError) = (nil, "\(error)")
-          }
-        }
+        self.showDoneWorktrees(doneWorktree)
       }
     }
   }
@@ -106,6 +101,23 @@ extension BoardModel {
       Task { @MainActor in
         if self.pendingSettingWrites["auto-remove", default: 0] == 0 { reply.map(self.applyAutoRemove) }
       }
+    }
+  }
+
+  /// Reads the Done worktree setting, which the user can fix in config.json while the Settings window is open.
+  func loadDoneWorktrees() {
+    let send = send
+    worker.async {
+      let read = Result { try send("done-worktree", [:]) }
+      Task { @MainActor in self.showDoneWorktrees(read) }
+    }
+  }
+
+  private func showDoneWorktrees(_ read: Result<JSON, any Error>) {
+    guard pendingSettingWrites["done-worktree", default: 0] == 0 else { return }
+    switch read {
+    case .success(let reply): applyDoneWorktrees(reply)
+    case .failure(let error): (doneWorktrees, doneWorktreesError) = (nil, "\(error)")
     }
   }
 

@@ -140,7 +140,7 @@ extension Service {
     let session = check.session
     waitAtGate("hold-removal-trash")
     do {
-      try requireTrashHoldsWorktree(session, trash)
+      try worktreeGitFolder(of: session, in: trash)
       let (_, supacode) = try checkWorktreeIsLossless(
         session, mergedPR: checked.pr?.state == .merged, sharedWith: check.sharedWith, onlyBuildOutputIgnored: false,
         in: trash, at: mac)
@@ -156,11 +156,11 @@ extension Service {
     }
   }
 
-  /// Throws unless `folder`, where the session's worktree moved, is a folder
-  /// whose git admin folder names `cwd/.git` as its worktree, so the check and
-  /// the record removal act on the same worktree. It returns the path of the admin folder.
+  /// The path of git's admin folder of the session's worktree, whose files are in `folder`: at `cwd`, in the trash, or
+  /// set aside. It throws unless that admin folder names `cwd/.git` as its worktree, so the check and the record
+  /// removal act on the same worktree.
   @discardableResult
-  func requireTrashHoldsWorktree(_ session: Session, _ folder: String) throws -> String {
+  func worktreeGitFolder(of session: Session, in folder: String) throws -> String {
     guard let status = linkStatus(folder), isFolder(status) else { throw APIError("\(folder) is not a folder.") }
     let admin = try gitOutput(folder, ["rev-parse", "--absolute-git-dir"], at: mac)
     // `worktree.useRelativePaths` writes the path relative to the admin folder.

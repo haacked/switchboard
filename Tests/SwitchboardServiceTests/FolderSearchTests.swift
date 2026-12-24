@@ -87,13 +87,13 @@ import Testing
   @Test func itFindsABareRepositoryButNotTheOneInAGitFolder() throws {
     let root = try folder([
       "bare/HEAD", "bare/objects/x", "bare/refs/x", "part/HEAD", "part/refs/x", "repo/.git/HEAD", "repo/.git/objects/x",
-      "repo/.git/refs/x",
+      "repo/.git/refs/x", "other/head", "other/OBJECTS/x", "other/Refs/x",
     ])
     defer { try? FileManager.default.removeItem(atPath: root) }
 
     let found = try FolderSearch(root)
 
-    #expect(found.bareRepositories == ["bare"])
+    #expect(found.bareRepositories.sorted() == ["bare", "other"])
     #expect(found.gitEntries == ["repo/.git"])
   }
 

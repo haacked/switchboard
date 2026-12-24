@@ -406,6 +406,9 @@ import Testing
 
     let reached = (["a", "c", "d", "e"] as [Character]).map(commit)
     #expect(HeadLog.lost(in: text) { reached.contains($0) } == [])
+    // The user made `e`, so the finished rebase doesn't excuse it.
+    let mine = next == "e" ? [commit("e")] : []
+    #expect(HeadLog.lost(in: text) { reached.contains($0) && $0 != commit("e") } == mine)
   }
 
   /// The commit's own message has the word, but the entry is not a rebase's.

@@ -2901,8 +2901,7 @@ public final class Service {
       let (id, prompts) = try queue.sync {
         let id = try lookup(args)
         if entries[id]?.session.kind.isUserConversation == true { try requireUser(args, Self.conversationEndRefusal) }
-        if let refusal = removalRefusal(id) ?? doneWorktreeRefusal(id) ?? trashRefusal(id) { throw refusal }
-        if let refusal = removingRefusal(id) { throw refusal }
+        if let refusal = beingDeletedRefusal(id) ?? trashRefusal(id) { throw refusal }
         if args["only_saved_files"]?.bool == true, let session = entries[id]?.session, linkStatus(session.cwd) != nil {
           throw APIError(
             "The worktree of \(session.mention) is back at \(session.cwd), so sbd deleted nothing. Remove the session again to see what goes with it"
@@ -3131,8 +3130,9 @@ public final class Service {
   /// The event that records the branch of a worktree that sbd removed, so a removal that stopped after it can finish.
   private static let worktreeRemovedEvent = "worktree-removed"
 
-  /// The event that records the removal of the worktree of a session that was marked Done. A delete that stops partway
-  /// records no folder access and no deleted paths, so it has an event of its own.
+  /// The event that records the removal of the worktree of a session that was marked Done. It isn't `worktree-removed`,
+  /// because a later delete that stops partway stores that event without the folder access and the deleted paths, and a
+  /// resume would then read that one.
   static let doneWorktreeRemovedEvent = "done-worktree-removed"
 
   /// The data of a `worktree-removed` event. `branch` is null when sbd couldn't read the branch. `remote` is null

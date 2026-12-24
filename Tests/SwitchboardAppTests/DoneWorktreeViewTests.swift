@@ -213,9 +213,26 @@ extension HostedView {
   @Test func theTerminalAreaTellsAGoneWorktreeFromAnUnfinishedResume() {
     let gone = GoneWorktreeView.message(doneSession(.removed))
     let unfinished = GoneWorktreeView.message(unfinishedResume())
+    let removing = GoneWorktreeView.message(doneSession(.movingAside))
 
     #expect(!gone.isEmpty && !unfinished.isEmpty)
     #expect(gone != unfinished)
+    #expect(removing.contains("is removing"), "\(removing)")
+  }
+
+  /// The session view then asks for its terminals again, because sbd ended the panes that it showed.
+  @Test func onlyAKeptWorktreeWhoseClaudeSbdStoppedLostItsPanes() throws {
+    func keptAfterStop(_ state: DoneWorktree.State, stopped: Bool?) throws -> Bool {
+      var s = doneSession(state)
+      var record = try #require(s.doneWorktree).value
+      record.claudeStopped = stopped
+      s.doneWorktree = Box(record)
+      return s.keptAfterStop
+    }
+
+    #expect(try keptAfterStop(.kept, stopped: true))
+    #expect(try !keptAfterStop(.kept, stopped: nil))
+    #expect(try !keptAfterStop(.waiting, stopped: true))
   }
 
   /// The user added the worktree again, so the record still says `removed`.
@@ -231,14 +248,12 @@ extension HostedView {
   }
 
   /// The user removed the worktree that sbd kept, so the reason why sbd kept it is no longer true.
-  @Test func theTerminalAreaAsksForAResumeWhenAKeptWorktreeIsGone() {
+  @Test func theTerminalAreaAsksForAResumeWhenAKeptWorktreeIsGone() throws {
     var s = doneSession(.kept, reason: Self.reason)
     s.resumeUnfinished = true
 
     #expect(GoneWorktreeView.message(s) == GoneWorktreeView.message(unfinishedResume()))
-    var record = DoneWorktree(marked: 1, notBefore: 1)
-    record.state = .kept
-    record.reason = Self.reason
+    var record = try #require(s.doneWorktree).value
     record.cause = .savedFiles
     s.doneWorktree = Box(record)
     #expect(GoneWorktreeView.message(s).contains(Self.reason))

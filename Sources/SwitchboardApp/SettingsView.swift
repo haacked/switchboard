@@ -164,6 +164,7 @@ struct GeneralSettings: View {
         if model.unreachable == nil {
           model.loadPRSources()
           model.loadAutoRemove()
+          model.loadDoneWorktrees()
         }
         try? await Task.sleep(for: BoardModel.prSourcesInterval)
       }

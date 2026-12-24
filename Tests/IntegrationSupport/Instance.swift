@@ -261,13 +261,16 @@ final class Instance {
   /// line that holds a paste's end marker only once Enter's new line arrives.
   func completePastes() -> Int { stubInputCount("\u{1B}[201~") }
 
+  /// The session's transcripts, which the stub writes in the projects folder of the account that claude ran in. A
+  /// session that never got a prompt has none.
+  func transcriptPaths(_ s: SessionSummary) -> [String] {
+    let files = FileManager.default.enumerator(atPath: home.path)?.compactMap { $0 as? String } ?? []
+    return files.filter { $0.hasSuffix("/\(s.claudeSessionId).jsonl") }.map { "\(home.path)/\($0)" }
+  }
+
   /// Whether the session's transcript holds a line with the text.
   func transcriptContains(_ s: SessionSummary, _ text: String) -> Bool {
-    let files = FileManager.default.enumerator(atPath: home.path)?.compactMap { $0 as? String } ?? []
-    return files.contains {
-      $0.hasSuffix("/\(s.claudeSessionId).jsonl")
-        && (try? String(contentsOfFile: "\(home.path)/\($0)", encoding: .utf8))?.contains(text) == true
-    }
+    transcriptPaths(s).contains { (try? String(contentsOfFile: $0, encoding: .utf8))?.contains(text) == true }
   }
 
   /// Runs sb and returns its output. It throws when sb fails.

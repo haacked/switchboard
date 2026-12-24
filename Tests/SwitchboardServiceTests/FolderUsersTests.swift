@@ -282,5 +282,7 @@ import Testing
     #expect(Processes.firstUse(of: 1, countingFolders: true, unlisted: { listed = false }) { _ in false } == nil)
     #expect(!listed)
     #expect(throws: APIError.self) { try Processes.holding("relative") }
+    #expect(try Processes.holding("/tmp", among: [1]).isEmpty)
+    #expect(throws: APIError.self) { try Processes.holding("/tmp", among: [1], isOwn: { _ in true }) }
   }
 }

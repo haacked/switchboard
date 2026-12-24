@@ -466,9 +466,10 @@ public enum Transcript {
   /// Whether Claude wrote the user line for `/exit`, for the output of a built-in command, or for an interrupt.
   private static func isNoPrompt(_ text: String) -> Bool {
     let starts = ["<local-command-", "[Request interrupted by user"]
-    return starts.contains(where: text.hasPrefix)
-      || text.hasPrefix("<command-")
-        && ["exit", "quit"].contains { text.contains("<command-name>/\($0)</command-name>") }
+    if starts.contains(where: text.hasPrefix) { return true }
+    // The arguments of another command can quote the tag of `/exit`, so this reads the command's own name.
+    let command = ChatMessage(role: .user, text: text).slashCommand?.split(separator: " ").first
+    return command == "/exit" || command == "/quit"
   }
 
   /// Folds one line into the tail, and returns true at the last reply. The

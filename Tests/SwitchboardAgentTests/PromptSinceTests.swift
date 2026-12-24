@@ -33,6 +33,7 @@ import Testing
   @Test(arguments: [
     #"[{"type":"image","source":{}}]"#, #"[{"type":"tool_result","content":"x"},{"type":"text","text":"and this"}]"#,
     #""<command-name>/simplify</command-name>""#, #""tell me what <command-name>/exit</command-name> does""#,
+    #""<command-name>/fix</command-name>\n<command-args>why does <command-name>/exit</command-name> hang</command-args>""#,
   ])
   func eachFormOfAPromptCounts(_ content: String) throws {
     #expect(try hasPrompt(ClaudeTranscript.self, [user(content)]))

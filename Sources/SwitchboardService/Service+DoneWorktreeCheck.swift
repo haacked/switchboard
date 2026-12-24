@@ -28,9 +28,10 @@ struct DoneWorktreeCheck {
 extension Service {
   /// Runs every check on the worktree whose files are in `folder`, which is `cwd` or the path where sbd set the folder
   /// aside. git's record names `cwd` in both cases. `last` is the HEAD of an earlier check, which must not have
-  /// changed. `searching` is false for a check that a later one repeats, because the search for what git status leaves
-  /// out takes 5 s in a folder of 270,000 files. `restored` are folders whose access the record already restores. It
-  /// reads only, except for a file in sbd's home that shows the umask, and it runs off the state queue.
+  /// changed. `searching` is false for a check that a later one repeats. It then skips the two slow parts: the look at
+  /// the access of each tracked file, and the search for what git status leaves out, which takes 5 s in a folder of
+  /// 270,000 files. `restored` are folders whose access the record already restores. It reads only, except for a file in
+  /// sbd's home that shows the umask, and it runs off the state queue.
   func checkDoneWorktree(
     _ session: Session, in folder: String, last: WorktreeHead? = nil, searching: Bool = true,
     besides restored: Set<String> = []
@@ -40,7 +41,7 @@ extension Service {
     let (repo, worktrees) = try mainRepo(of: session)
     try queue.sync { try requireAlone(session) }
     try requireUnlockedAndEmptyOfWorktrees(session, repo: repo, worktrees)
-    let admin = try requireTrashHoldsWorktree(session, folder)
+    let admin = try worktreeGitFolder(of: session, in: folder)
     let gitFolder = try gitFolderEntries(admin)
     if let entry = DoneWorktree.unknownEntry(inGitFolder: gitFolder) {
       throw APIError(
@@ -58,8 +59,10 @@ extension Service {
     try requireResumable(session, head, on: branch, repo: repo)
     let (deleted, saved) = try sortIgnored(ignored, in: folder, naming: cwd)
     let folderAccess = try folderAccess(above: saved, in: folder)
-    try requireAccessOfANewCheckout(index, in: folder, naming: cwd, besides: restored.union(folderAccess.keys))
-    if searching { try requireNothingHidden(deleting: deleted, saving: saved, in: folder, naming: cwd) }
+    if searching {
+      try requireAccessOfANewCheckout(index, in: folder, naming: cwd, besides: restored.union(folderAccess.keys))
+      try requireNothingHidden(deleting: deleted, saving: saved, in: folder, naming: cwd)
+    }
     let toolFiles = DoneWorktree.toolFiles(inGitFolder: gitFolder)
     if !toolFiles.isEmpty, linkStatus(admin).map(trashShares(volumeOf:)) != true {
       throw APIError(
@@ -285,7 +288,7 @@ extension Service {
     guard linkStatus(path) != nil else {
       throw APIError("git keeps no log of the worktree's HEAD, so sbd can't tell whether the removal loses a commit.")
     }
-    let common = try gitOutput(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
+    let common = try commonGitFolder(repo, at: mac)
     let branchLog = mac.machine.text("\(common)/logs/refs/heads/\(branch)").flatMap(HeadLog.commits(in:)) ?? []
     guard let log = mac.machine.text(path), let named = HeadLog.commits(in: log) else {
       throw APIError("sbd can't read git's log of the worktree at \(path).")

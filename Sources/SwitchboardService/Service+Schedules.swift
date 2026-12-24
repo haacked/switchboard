@@ -348,6 +348,13 @@ extension Service {
     // A script or headless run starts in the folder without `requireFolder`. The schedule stays due until `resume`
     // has recreated the folder.
     if recreatingRefusal(id) != nil { return }
+    // Such a run waits for the resume of a worktree that sbd removed too, because its saved files and the folder's mode
+    // aren't back yet. Without a folder, the run fails and says so.
+    if schedule.isDetached, let session = entries[id]?.session, folderExists(session.cwd),
+      (try? requireResumedFolder(session)) == nil
+    {
+      return
+    }
     // A run needs the files that a reclaim deleted. The run waits for the restore, and a later tick starts it.
     if schedule.isDetached, entries[id]?.session.reclaim != nil { return beginRestore(id) }
     var opened: (gate: Schedule.Gate, status: QueueStatus)?

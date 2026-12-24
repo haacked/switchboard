@@ -138,6 +138,11 @@ extension Service {
     throw GitUnanswered(description: message)
   }
 
+  /// The full path of the git folder that every worktree of the folder's repository shares.
+  func commonGitFolder(_ folder: String, at site: any SessionSite) throws -> String {
+    try gitOutput(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
+  }
+
   /// The full name of the branch that the folder on this Mac has checked out. It is empty when HEAD is detached.
   func headRef(_ folder: String) throws -> String {
     let r = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac)

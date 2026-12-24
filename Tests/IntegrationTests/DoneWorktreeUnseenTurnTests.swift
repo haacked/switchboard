@@ -59,11 +59,7 @@ import Testing
       }, until: { _ in true })
   }
 
-  private func transcriptPath(_ m: Marked) throws -> String {
-    let files = try FileManager.default.subpathsOfDirectory(atPath: m.sbd.home.path)
-    let name = "\(m.s.claudeSessionId).jsonl"
-    return "\(m.sbd.home.path)/\(try #require(files.first { $0.hasSuffix(name) }))"
-  }
+  private func transcriptPath(_ m: Marked) throws -> String { try #require(m.sbd.transcriptPaths(m.s).first) }
 
   private func transcript(_ m: Marked) throws -> String {
     try String(contentsOfFile: transcriptPath(m), encoding: .utf8)
@@ -121,11 +117,7 @@ import Testing
     let terminals = try sbd.client.terminals(s.id)
     sbd.killSbd()
     try sbd.typeLine(terminals, pane: terminals.claude, "one more thing")
-    try sbd.waitFor("claude to make the transcript") {
-      try FileManager.default.subpathsOfDirectory(atPath: sbd.home.path).contains {
-        $0.hasSuffix("\(s.claudeSessionId).jsonl")
-      }
-    }
+    try sbd.waitFor("claude to make the transcript") { !sbd.transcriptPaths(s).isEmpty }
     try sbd.waitFor("claude's reply") { try transcript(m).contains("Done: one more thing") }
     try sbd.startSbd()
 

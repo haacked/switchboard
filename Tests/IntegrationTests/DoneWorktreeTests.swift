@@ -39,7 +39,6 @@ import Testing
     #expect(events.contains { $0.kind == "done-worktree-removed" })
     #expect(events.last { $0.kind == "worktree" }?.data["gone"] == true)
     #expect(!events.contains { $0.kind == "cleanup" }, "a session with a cleanup event can't recreate its worktree")
-    try sbd.waitFor("sbd to delete the folder") { !itemExists(at: sbd.asideFolder(s.id)) }
 
     try sbd.expectResumeWorks(s, at: tip)
   }
@@ -68,6 +67,9 @@ import Testing
 
     let record = try sbd.expectDoneRemoved(repo, s, at: tip)
     #expect(record.text.contains("node_modules"), Comment(rawValue: record.text))
+    // The app reads `ls` each second, so `ls` leaves out the paths.
+    let listed = try sbd.sb("ls", "--json")
+    #expect(listed.contains("doneWorktree") && !listed.contains("node_modules"), Comment(rawValue: listed))
     try sbd.expectResumeWorks(s, at: tip)
     #expect(!itemExists(at: "\(s.cwd)/node_modules"))
   }
@@ -267,10 +269,12 @@ import Testing
   @Test func aResumeOfASessionWhoseClaudeRunsCancelsTheRemoval() throws {
     let (sbd, repo, s) = try waiting()
     let claude = try sbd.waitForClaudePid(s.id)
+    let mark = try sbd.lastEventId(s.id)
 
-    try sbd.sb("resume", s.id)
+    try sbd.sb("resume", s.id, "--message", "carry on now")
 
     #expect(try sbd.doneWorktree(s.id) == nil)
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == ["carry on now"])
     try sbd.passTheDoneQueue(repo, advancing: pastDelay)
     #expect(try sbd.doneWorktree(s.id) == nil)
     #expect(itemExists(at: "\(s.cwd)/\(workFile)"))
@@ -583,6 +587,22 @@ import Testing
     #expect(reason.contains("\(pid)"), Comment(rawValue: reason))
     #expect(reason.contains("stopped"), Comment(rawValue: reason))
     #expect(try sbd.folderNumber(s.cwd) == held.folder)
+  }
+
+  /// The process opens the folder while sbd moves the files, so only the look after the moves finds it.
+  @Test func aFolderHeldOpenDuringTheMovesBringsTheFolderAndTheFilesBack() throws {
+    let held = try HeldDoneWorktree(afterSaving: 1)
+    let (sbd, s) = (held.sbd, held.s)
+    let strays = Strays(sbd)
+    defer { strays.killAll() }
+    let pid = try holdFolder(strays, sbd.asideFolder(s.id))
+
+    try sbd.release(DoneGate.save(1))
+
+    let reason = try sbd.waitForDoneWorktree(s.id, "kept")["reason"]?.string ?? ""
+    #expect(reason.contains("\(pid)"), Comment(rawValue: reason))
+    #expect(try sbd.folderNumber(s.cwd) == held.folder)
+    sbd.expectFilesInPlace(try #require(held.files), s)
   }
 
   /// The new session would get a new folder at the path that the removed one had, or run in a folder that sbd is
@@ -1071,6 +1091,17 @@ import Testing
     #expect(try sbd.doneWorktree(s.id) == nil)
   }
 
+  @Test func aFolderThatTheUserDeletesDuringTheDelayLeavesNoRecord() throws {
+    let (sbd, repo, s) = try waiting()
+    try sbd.stop(s.id)
+    try sbd.git(repo, "worktree", "remove", "--force", s.cwd)
+    try #require(try sbd.doneWorktreeState(s.id) == "waiting")
+
+    try sbd.passTheDoneQueue(repo, advancing: pastDelay)
+
+    #expect(try sbd.doneWorktree(s.id) == nil)
+  }
+
   /// A session whose worktree is gone, and the commit of its branch.
   private func removed() throws -> (Instance, String, SessionSummary, String) {
     let sbd = try Instance.removingDoneWorktrees()
@@ -1092,7 +1123,6 @@ import Testing
     try sbd.waitUntilGone(s.id)
     #expect(try sbd.localBranch(repo, "haacked/feature"))
     #expect(try sbd.git(repo, "rev-parse", "haacked/feature") == tip)
-    try sbd.waitFor("sbd to delete the folder", timeout: 60) { !itemExists(at: sbd.asideFolder(s.id)) }
   }
 
   @Test func rmDeletesTheBranchOfAMergedPR() throws {

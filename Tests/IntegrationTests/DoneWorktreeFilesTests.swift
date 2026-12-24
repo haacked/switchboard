@@ -630,6 +630,24 @@ import Testing
     try b.sbd.sb("new", b.s.cwd)
   }
 
+  /// A script run starts in the folder without a start of claude.
+  @Test func aScriptRunWaitsForTheResumeOfAWorktreeThatTheUserAdded() throws {
+    let b = try removed()
+    let ran = "\(b.sbd.home.path)/script-ran"
+    try b.sbd.sb("undone", b.s.id)
+    try b.sbd.git(b.repo, "worktree", "add", "-q", b.s.cwd, Self.branch)
+    try b.sbd.sb("schedule", b.s.id, "--every", "1h", "--script", "cat .env > '\(ran)'")
+
+    try b.sbd.advanceClock(2 * 3_600_000)
+    try b.sbd.tickThrice()
+
+    #expect(!itemExists(at: ran))
+    _ = try resume(b)
+    try b.sbd.waitFor("the script's run", timeout: 30) {
+      (try? String(contentsOfFile: ran, encoding: .utf8)) == "mine: .env"
+    }
+  }
+
   /// Both sessions had the folder before it went away.
   @Test func anOldSessionInTheFolderWaitsForTheResumeOfTheOther() throws {
     let b = try removedPrivate()
@@ -734,8 +752,10 @@ import Testing
   private static let dependencyFile = "dep.txt"
 
   /// A session whose worktree holds a mirror clone where SwiftPM keeps one.
-  private func removableWithMirror() throws -> (sbd: Instance, repo: String, s: SessionSummary, mirror: String) {
-    let sbd = try Instance.removingDoneWorktrees()
+  private func removableWithMirror(
+    config: [String: JSON] = [:]
+  ) throws -> (sbd: Instance, repo: String, s: SessionSummary, mirror: String) {
+    let sbd = try Instance.removingDoneWorktrees(config: config)
     let repo = try sbd.repoWithOrigin()
     try sbd.commit(repo, Self.dependencyFile)
     try sbd.git(repo, "push", "-q", "origin", "main")
@@ -860,6 +880,28 @@ import Testing
 
     try sbd.expectDoneRemoved(repo, s, at: tip)
     #expect(!itemExists(at: marker))
+  }
+
+  /// git answers in the worktree itself, so only the check of the checkout meets the command that hangs.
+  @Test func aGitCommandThatDoesNotAnswerInACheckoutHoldsTheRemoval() throws {
+    let (sbd, repo, s, mirror) = try removableWithMirror(config: ["gitTimeoutSeconds": 1])
+    let tip = try sbd.tip(s)
+    _ = try addCheckout(sbd, s, of: mirror)
+    let holdGit = "hold-git"
+    sbd.stopSbd()
+    try sbd.putBeforeGit(
+      "case \"$*\" in *'/\(Self.checkout)'*' status '*) while [ -e '\(sbd.gate(holdGit))' ]; do sleep 0.05; done;; esac"
+    )
+    try sbd.startSbd()
+    sbd.hold(holdGit)
+
+    try sbd.sb("done", s.id)
+
+    let record = try sbd.waitForDoneWorktreeReason(s.id, "\(Self.checkout) didn't answer")
+    #expect(record["state"] == "waiting", Comment(rawValue: record.text))
+    try sbd.release(holdGit)
+    try sbd.passGitPauses(s.id)
+    try sbd.expectDoneRemoved(repo, s, at: tip)
   }
 
   /// One property that a mirror clone needs, with the git commands in the mirror that break it and restore it.
@@ -1381,6 +1423,22 @@ import Testing
     #expect(FileCopy(at: "\(b.sbd.savedFiles(b.s.id))/.env") == b.files.copies[".env"])
   }
 
+  /// The first resume settled the saved files, although one stayed saved. The files of the next removal are new.
+  @Test func aRemovalAfterAFileStayedSavedPutsItsOwnFilesBack() throws {
+    let b = try removed()
+    try afterCheckout(b, "echo theirs > .env")
+    _ = try resume(b)
+    try b.sbd.waitFor(b.s.id, "the turn to end") { $0.state == .done }
+    try FileManager.default.removeItem(atPath: b.sbd.savedFolder(b.s.id))
+    try b.sbd.sb("done", b.s.id)
+    try b.sbd.expectDoneRemoved(b.repo, b.s, at: b.tip)
+
+    _ = try resume(b)
+
+    // The hook writes `.env` again, so another saved file shows the put-back.
+    #expect(FileCopy(at: "\(b.s.cwd)/run.local") == b.files.copies["run.local"])
+  }
+
   @Test func aSavedPathThatTheBranchNowTracksStaysSaved() throws {
     let b = try removed()
     let tip = try commitElsewhere(b) {
@@ -1815,7 +1873,6 @@ import Testing
     try held.restart(from: DoneGate.dropped)
 
     try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
-    try sbd.waitFor("sbd to delete the folder", timeout: 60) { !itemExists(at: sbd.asideFolder(s.id)) }
     sbd.expectFilesSaved(files, s)
     try sbd.expectResumeWorks(s, at: held.tip)
     sbd.expectFilesInPlace(files, s)

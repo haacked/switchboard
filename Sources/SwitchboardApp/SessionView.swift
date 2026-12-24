@@ -183,6 +183,13 @@ struct SessionView: View {
         ui.shellTries.reset()
       }
     }
+    // sbd ended the panes for a removal and then kept the folder in place, so `hasTerminals` never changed.
+    .onChange(of: session.keptAfterStop) {
+      if session.keptAfterStop {
+        connection.dropTerminals()
+        ui.terminalRetry += 1
+      }
+    }
     // sbd starts claude in a pane that it creates then, and a Claude pane that gave up attaching had none.
     .onChange(of: session.live) {
       if session.live, ui.claudeTries.gaveUp {

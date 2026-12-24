@@ -27,11 +27,7 @@ import Testing
   }
 
   @Test func aSessionWithoutARecordHasNoLine() {
-    let s = SessionSummary(
-      id: "s1", name: "fix", cwd: "/tmp", repo: nil, branch: nil, claudeSessionId: "c", state: .done, reason: "",
-      since: 0, lastActivity: 0, live: false, claudePid: nil, attached: false, lastReply: nil, waits: [], notes: [])
-
-    #expect(s.doneWorktreeLines.isEmpty)
+    #expect(session(nil).doneWorktreeLines.isEmpty)
   }
 
   @Test func eachOutcomeHasItsOwnLine() {
