@@ -194,6 +194,9 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
   /// The login that owns the head branch's repo. nil when GitHub gives none, as for a deleted fork, and in events that
   /// an older sbd recorded.
   public var headOwner: String?
+  /// Whether the head branch is in another repo than the PR's. nil when the poll did not read it, as in events that an
+  /// older sbd recorded.
+  public var crossRepo: Bool?
   /// The number of commits on the PR. nil when the poll did not read it.
   public var commitCount: Int?
   /// The code owner groups that the changed files need. nil when the base
@@ -254,6 +257,13 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
     self.author = author
     self.codeOwnerRequests = codeOwnerRequests
     self.closesIssues = closesIssues
+  }
+
+  /// Whether `branch` is the branch that the PR merged into or the repo's default branch. nil when it is neither of
+  /// those that the poll read, and the poll did not read both.
+  public func isBase(_ branch: String) -> Bool? {
+    if !branch.isEmpty, branch == base || branch == defaultBranch { return true }
+    return base.isEmpty || defaultBranch?.isEmpty != false ? nil : false
   }
 
   /// The approval checks that alone fail the head commit's rollup, or nil. A failed Depot job is another failure.

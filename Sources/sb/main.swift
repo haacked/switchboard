@@ -407,7 +407,9 @@ let usage = """
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
                                   --delete-remote-branch also deletes the branch on its remote, and keeps
-                                  it, with an error, unless it is at the merged PR's head.
+                                  it, with an error, unless it is at the merged PR's head in the PR's own
+                                  repo. A branch on a fork stays, and so does one that git pushes to
+                                  another repo than its remote names.
                                   It refuses a session with an open to-do unless a
                                   --resolve names each one, which resolves them all.
                                   --resolve doesn't run inside Claude

@@ -94,7 +94,7 @@ public final class Service {
     /// What sbd read of a hookless Codex session's rollouts.
     var codexFollow: CodexFollow?
     /// The branch that sbd shows: the folder's checked-out branch once the poller reads one.
-    /// Cleanup and branch deletion read `session.branch` instead.
+    /// Cleanup and branch deletion read the folder's checked-out branch from git instead.
     var branch: String? { facts.branch ?? session.branch }
     /// How many events `facts` includes.
     var events = 0
@@ -2866,7 +2866,8 @@ public final class Service {
       ) { check, stopped, site in
         try releaseFiles(
           check.session, repo: stopped.repo, branch: stopped.branch, supacode: stopped.supacode, pr: stopped.pr,
-          folderGone: check.folderGone, remoteBranch: check.remoteTarget, at: site)
+          branchName: stopped.branchName, tracked: check.tracked, folderGone: check.folderGone,
+          remoteBranch: check.remoteTarget, at: site)
       }
       if let kept = released.keptMessage(queue.sync { mention(id) }, remoteBranch: removesRemoteBranch) {
         throw APIError(kept)
@@ -2884,8 +2885,10 @@ public final class Service {
   }
 
   /// What `checkRemoval` returns: the repo, the branch to delete with its tip, whether Supacode locked the
-  /// worktree, and the PR as `provenPR` finds it.
-  typealias ReleaseTargets = (repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?)
+  /// worktree, the PR as `provenPR` finds it, and the branch whose remote branch goes.
+  typealias ReleaseTargets = (
+    repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?, branchName: String?
+  )
 
   /// The command whose run inside a session `rm` refuses when the session's worktree would go.
   static let removalCommand = "sb rm --worktree"
@@ -2972,8 +2975,15 @@ public final class Service {
     var mayRunClaude: Bool
     var folderGone = false
     /// The remote branch that `releaseFiles` deletes, or nil when it stays.
-    var remoteTarget: (repo: String, remote: String, branch: String)?
+    var remoteTarget: RemoteTarget?
+    /// The branch that the worktree has checked out and the remote that it tracks, which `releaseWorktree` records.
+    /// It is nil when sbd couldn't read them.
+    var tracked: RemoteTarget?
   }
+
+  /// A branch whose remote branch `rm` deletes, the checkout that git runs in, and the remote that the branch tracks.
+  /// `remote` is nil when sbd can't read which remote that is.
+  typealias RemoteTarget = (repo: String, remote: String?, branch: String)
 
   /// `rm`'s first phase. It refuses a session that is starting or merging,
   /// or that has an open to-do that `resolving` doesn't name. It runs off the
@@ -2994,8 +3004,10 @@ public final class Service {
   }
 
   /// `rm`'s checks at the session's site: it runs `checkRemoval`. It reads the
-  /// remote of the branch that `remoteBranch` deletes before anything stops,
-  /// because the branch's git config goes with the branch. Only a removal of
+  /// remote that the worktree's branch tracks before anything stops,
+  /// because the branch's git config goes with the branch, and the worktree's
+  /// own config goes with the worktree. A removal that keeps the remote branch
+  /// goes on without `tracked` when that read fails. Only a removal of
   /// the worktree reads whether the folder is gone, so a plain rm asks a host
   /// nothing about the folder. It runs off the state queue.
   func checkBeforeRemoval(
@@ -3007,11 +3019,69 @@ public final class Service {
     let checked = try checkRemoval(
       session, pr: entry.pr, sharedWith: entry.sharedWith, folderGone: check.folderGone, worktree: worktree,
       branch: branch, at: site)
-    // A local branch that is already gone still has its remote branch checked.
-    if remoteBranch, let repo = checked.repo, let name = checked.branch?.name ?? session.branch {
-      check.remoteTarget = (repo, try trackedRemote(repo, name, at: site), name)
+    guard worktree else { return check }
+    if remoteBranch {
+      check.remoteTarget = try remoteTarget(checked, of: session, folderGone: check.folderGone, at: site)
+      check.tracked = check.remoteTarget
+    } else {
+      check.tracked = try? remoteTarget(checked, of: session, folderGone: check.folderGone, at: site)
     }
     return check
+  }
+
+  /// The remote branch that goes with the checked removal. A local branch that is already gone still has one. git in
+  /// the session's folder names the remote that the branch tracks, because a worktree can have its own git config.
+  /// With the folder gone, the remote is the one that sbd recorded for the branch as it removed the worktree. It is
+  /// nil when that record holds another branch or no remote that sbd could read. Only without a record, or with a
+  /// record that has no `remote` key, the repo's config names the remote. That config can't show what the worktree's
+  /// own config held, so the remote is then nil when the repo keeps config per worktree.
+  func remoteTarget(
+    _ checked: ReleaseTargets, of session: Session, folderGone: Bool, at site: any SessionSite
+  ) throws -> RemoteTarget? {
+    guard let repo = checked.repo, let name = checked.branchName else { return nil }
+    guard folderGone else { return (repo, try trackedRemote(session.cwd, name, at: site), name) }
+    if let removed = removedBranch(session) {
+      guard removed.name == name else { return (repo, nil, name) }
+      if let remote = removed.remote { return (repo, remote.string, name) }
+    }
+    let perWorktree = try runGit(repo, ["config", "--type=bool", "extensions.worktreeConfig"], at: site)
+    guard perWorktree.stdout.trimmingCharacters(in: .whitespacesAndNewlines) != "true" else { return (repo, nil, name) }
+    return (repo, try trackedRemote(repo, name, at: site), name)
+  }
+
+  /// The branch that the session's worktree had checked out when sbd removed the worktree, and what sbd recorded of
+  /// the remote that the branch tracked. `name` is nil when sbd couldn't read the branch. `remote` is nil when the
+  /// event has no `remote` key, and `.null` when sbd couldn't read the remote or `remoteRecord` refused to store it.
+  /// It returns nil when the event log holds no removal of the session's folder, or when the poller read another
+  /// branch from the folder after it. It runs off the state queue.
+  private func removedBranch(_ session: Session) -> (name: String?, remote: JSON?)? {
+    queue.sync {
+      guard
+        let last = try? store.events(
+          session: session.id, kinds: ["cleanup", Self.worktreeRemovedEvent, "branch"], limit: 1, newest: true
+        ).last,
+        last.kind != "branch", last.data["worktree"]?.string == session.cwd
+      else { return nil }
+      return (last.data["branch"]?.string.flatMap { $0.isEmpty ? nil : $0 }, last.data["remote"])
+    }
+  }
+
+  /// The event that records the branch of a worktree that sbd removed, so a removal that stopped after it can finish.
+  private static let worktreeRemovedEvent = "worktree-removed"
+
+  /// The data of a `worktree-removed` event. `branch` is null when sbd couldn't read the branch. `remote` is null
+  /// unless `tracked` holds a remote for that branch that `remoteRecord` stores.
+  static func removalRecord(worktree: String, branch: String?, tracked: RemoteTarget?) -> JSON {
+    let remote = tracked.flatMap { $0.branch == branch ? $0.remote : nil }
+    return [
+      "worktree": .string(worktree), "branch": branch.map(JSON.string) ?? .null, "remote": remoteRecord(remote),
+    ]
+  }
+
+  /// The `remote` of an event. A remote that is a URL can hold a token, so the event stores null for it. git allows
+  /// no colon in a remote's name.
+  static func remoteRecord(_ remote: String?) -> JSON {
+    remote.flatMap { $0.contains(":") ? nil : .string($0) } ?? .null
   }
 
   /// `rm`'s second phase, after `checkRemoval`. It closes the panes and waits
@@ -3091,27 +3161,38 @@ public final class Service {
   /// a merged PR for it. git runs at `site`. It runs off the state queue.
   func releaseFiles(
     _ session: Session, repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?,
-    folderGone: Bool, remoteBranch remoteTarget: (repo: String, remote: String, branch: String)?,
+    branchName: String?, tracked: RemoteTarget?, folderGone: Bool, remoteBranch remoteTarget: RemoteTarget?,
     at site: any SessionSite
   ) throws -> ReleasedFiles {
-    if let repo { try releaseWorktree(session, repo: repo, folderGone: folderGone, at: site) }
+    if let repo {
+      try releaseWorktree(
+        session, repo: repo, branchName: branchName, tracked: tracked, folderGone: folderGone, at: site)
+    }
     return releaseBranches(
       session, repo: repo, branch: branch, supacode: supacode, pr: pr, remoteBranch: remoteTarget, at: site)
   }
 
   /// Removes the worktree's folder and record. With `folderGone`, it removes
   /// only the record, and nothing when git no longer lists the worktree.
-  func releaseWorktree(_ session: Session, repo: String, folderGone: Bool, at site: any SessionSite) throws {
+  /// Then, in every case, it stores the `removalRecord` of `branchName`, the branch that the worktree had
+  /// checked out, and `tracked`. `removedBranch` reads it.
+  func releaseWorktree(
+    _ session: Session, repo: String, branchName: String?, tracked: RemoteTarget?, folderGone: Bool,
+    at site: any SessionSite
+  ) throws {
     // Prune would also drop the records of other worktrees whose folders are missing. Git can't resolve a missing
     // folder's path through a symlink, so it gets the path that it lists for the worktree.
     let listed = folderGone ? try worktreeEntry(repo, holding: session.cwd, at: site)?.path : session.cwd
     if let listed { try removeWorktree(repo, listed, at: site) }
+    // The branch's config goes with the branch, so a later delete can read the remote only here.
+    let removed = Self.removalRecord(worktree: session.cwd, branch: branchName, tracked: tracked)
+    queue.sync { _ = record(session.id, Self.worktreeRemovedEvent, removed) }
   }
 
   /// The branch and remote-branch half of `releaseFiles`, after the worktree is gone.
   func releaseBranches(
     _ session: Session, repo: String?, branch: (name: String, tip: String)?, supacode: Bool, pr: PullRequest?,
-    remoteBranch remoteTarget: (repo: String, remote: String, branch: String)?, at site: any SessionSite
+    remoteBranch remoteTarget: RemoteTarget?, at site: any SessionSite
   ) -> ReleasedFiles {
     var released = ReleasedFiles(worktree: repo != nil)
     if let repo, let branch {
@@ -3126,11 +3207,15 @@ public final class Service {
         released.keptBranch = (branch.name, error)
       }
     }
-    if let target = remoteTarget, released.keptBranch == nil, let merged = mergedPR(pr, of: target.branch) {
+    if let target = remoteTarget, released.keptBranch == nil, let merged = Self.mergedPR(pr, of: target.branch) {
       do {
         if try !branchExists(target.repo, target.branch, at: site) {
-          released.remoteBranch = try deleteRemoteBranch(
-            target.repo, target.remote, target.branch, pr: merged, at: site)
+          guard let remote = target.remote else {
+            throw APIError(
+              "\(session.cwd) is gone, and sbd can't tell which remote \(target.branch) tracked. Keep the remote branch."
+            )
+          }
+          released.remoteBranch = try deleteRemoteBranch(target.repo, remote, target.branch, pr: merged, at: site)
         }
       } catch {
         released.keptRemoteBranch = error
@@ -3203,27 +3288,31 @@ public final class Service {
   /// when `worktree` is set, and with `branch` the branch to delete and its
   /// tip. The branch is nil when the folder and the branch are both gone, and
   /// when Supacode locked the worktree and origin/main doesn't contain the tip.
-  /// `supacode` is true when Supacode locked the worktree.
+  /// `supacode` is true when Supacode locked the worktree. `branchName` names the branch that the worktree has checked
+  /// out, even when it is already gone. Without `branch`, it is nil when git can't name that branch, and the checks
+  /// go on.
   /// The checks run git and read the folder at `site`. They count the PR only as
   /// `provenPR` finds it, and return that PR for the steps after them.
   func checkRemoval(
     _ session: Session, pr: PullRequest?, sharedWith: String?, folderGone: Bool, worktree: Bool, branch: Bool,
     at site: any SessionSite
   ) throws -> ReleaseTargets {
-    guard worktree else { return (nil, nil, false, pr) }
+    guard worktree else { return (nil, nil, false, pr, nil) }
     let pr = try provenPR(pr, of: session, in: folderGone ? session.repo ?? session.cwd : session.cwd, at: site)
     let merged = pr?.state == .merged
     if folderGone {
-      let repo = try checkGoneWorktree(session, mergedPR: merged, at: site)
-      return (repo, branch ? try checkGoneBranchIsMerged(repo, session, pr: pr, at: site) : nil, false, pr)
+      let (repo, entry) = try checkGoneWorktree(session, mergedPR: merged, at: site)
+      let name = goneBranch(entry, session)
+      let checked = branch ? try checkGoneBranchIsMerged(repo, name, session, pr: pr, at: site) : nil
+      return (repo, checked, false, pr, name)
     }
     let (repo, supacode) = try checkWorktreeIsLossless(
       session, mergedPR: merged, sharedWith: sharedWith, onlyBuildOutputIgnored: false, at: site)
-    guard branch else { return (repo, nil, supacode, pr) }
+    guard branch else { return (repo, nil, supacode, pr, (try? currentBranch(session.cwd, at: site))?.name) }
     let checked =
       supacode
       ? try supacodeBranch(session, pr: pr, at: site) : try checkBranchIsMerged(session, pr: pr, at: site)
-    return (repo, checked, supacode, pr)
+    return (repo, checked, supacode, pr, checked?.name ?? session.branch)
   }
 
   /// The session's repo, or throws when sbd made no worktree for the session. When the repo folder is
@@ -3258,12 +3347,14 @@ public final class Service {
     )
   }
 
-  /// Returns the session's repo for a session whose folder is gone, or throws when sbd made no
-  /// worktree for it, git keeps the worktree locked, or the worktree's HEAD has commits that are on
-  /// no pushed branch. Removing the worktree's record drops the only ref to such commits.
-  private func checkGoneWorktree(_ session: Session, mergedPR: Bool, at site: any SessionSite) throws -> String {
+  /// Returns the session's repo and the record that git keeps of the worktree, for a session whose folder is gone,
+  /// or throws when sbd made no worktree for it, git keeps the worktree locked, or the worktree's HEAD has commits
+  /// that are on no pushed branch. Removing the worktree's record drops the only ref to such commits.
+  private func checkGoneWorktree(
+    _ session: Session, mergedPR: Bool, at site: any SessionSite
+  ) throws -> (repo: String, entry: WorktreeEntry?) {
     let repo = try worktreeRepo(session, at: site)
-    guard let entry = try worktreeEntry(repo, holding: session.cwd, at: site) else { return repo }
+    guard let entry = try worktreeEntry(repo, holding: session.cwd, at: site) else { return (repo, nil) }
     if entry.locked { throw lockedError(session.cwd) }
     // git lists the zero OID when the worktree's HEAD names a ref that no longer exists. Commits made there
     // survive only in the worktree's reflog, which goes with its record, so they can't be checked.
@@ -3273,7 +3364,7 @@ public final class Service {
     }
     try requireNoUnpushedCommits(
       in: repo, at: head, mergedPR: mergedPR, subject: "\(session.cwd) is gone, and its HEAD", at: site)
-    return repo
+    return (repo, entry)
   }
 
   /// Throws when `rev` has commits on no remote branch. With a merged PR, local branches count too, because a
@@ -3290,23 +3381,31 @@ public final class Service {
     }
   }
 
-  /// `checkBranchIsMerged` for a session whose folder is gone: the branch is read from the repo.
-  /// A branch that is already gone leaves nothing to delete, so it returns nil.
+  /// `checkBranchIsMerged` for a session whose folder is gone, on the branch that `goneBranch` names. A branch that is
+  /// already gone leaves nothing to delete, so it returns nil.
   private func checkGoneBranchIsMerged(
-    _ repo: String, _ session: Session, pr: PullRequest?, at site: any SessionSite
+    _ repo: String, _ name: String?, _ session: Session, pr: PullRequest?, at site: any SessionSite
   ) throws -> (name: String, tip: String)? {
-    guard let name = session.branch, try branchExists(repo, name, at: site) else { return nil }
+    guard let name, try branchExists(repo, name, at: site) else { return nil }
+    try requireOwnOrMerged(name, of: session, pr: pr)
     let branch = (name: name, tip: try gitOutput(repo, ["rev-parse", "refs/heads/\(name)"], at: site))
     try recheckBranch(repo, branch.name, pr: pr, ignoring: session.cwd, at: site)
     return branch
   }
 
-  /// The remote that the branch tracks, or origin.
-  /// The remote that the branch tracks, else origin. It throws when git didn't answer.
-  private func trackedRemote(_ repo: String, _ branch: String, at site: any SessionSite) throws -> String {
+  /// The branch of a session whose folder is gone: the one that the worktree's `entry` lists. With no `entry`, it is
+  /// the branch that sbd recorded as it removed the worktree, else the session's own. The branch that the poller last
+  /// read is no evidence, because the folder can switch branches after the poll. It runs off the state queue.
+  private func goneBranch(_ entry: WorktreeEntry?, _ session: Session) -> String? {
+    if let entry { return entry.branch ?? session.branch }
+    return removedBranch(session)?.name ?? session.branch
+  }
+
+  /// The remote that git in `dir` says the branch tracks, else origin. It throws when git didn't answer.
+  func trackedRemote(_ dir: String, _ branch: String, at site: any SessionSite) throws -> String {
     let tracked: String?
     do {
-      tracked = try gitOutput(repo, ["config", "branch.\(branch).remote"], at: site)
+      tracked = try gitOutput(dir, ["config", "branch.\(branch).remote"], at: site)
     } catch let unanswered as GitUnanswered {
       throw unanswered
     } catch {
@@ -3315,58 +3414,214 @@ public final class Service {
     return tracked.flatMap { $0.isEmpty ? nil : $0 } ?? "origin"
   }
 
-  /// Deletes the branch from `remote` when the remote's tip is the
-  /// head of the merged PR. Returns false when the remote has no such branch. The push names the
-  /// tip it expects, so git refuses when the branch moved after the check.
+  /// Deletes the branch from `remote` when the remote is the merged PR's repo, the PR's head branch is in that
+  /// repo, and the remote's tip is the head of the merged PR. Returns false when the remote has no such branch.
+  /// It throws when a URL that git pushes to, other than the one it read, still has the branch.
+  /// The push names the tip it expects, so git refuses when the branch moved after the check.
   private func deleteRemoteBranch(
     _ repo: String, _ remote: String, _ branch: String, pr: PullRequest, at site: any SessionSite
   ) throws -> Bool {
-    let listed = try gitOutput(
-      repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
-    guard let tip = listed.split(whereSeparator: \.isWhitespace).first.map(String.init) else { return false }
+    // `gitOutput` would quote `remote` in its error. `remote` can be a URL that holds a token.
+    let listed = try listRemoteBranch(repo, remote, branch, at: site)
+    guard listed.status == 0 else {
+      throw APIError("git ls-remote can't read \(branch): \(Self.withoutURLs(listed.problem))")
+    }
+    guard let tip = listed.stdout.split(whereSeparator: \.isWhitespace).first.map(String.init) else {
+      try requireGoneWherePushed(repo, remote, branch, pr: pr, at: site)
+      return false
+    }
+    try requireRemoteBranchIsPRHead(repo, remote, branch, pr: pr, at: site)
     guard tip == pr.headSha else {
       throw APIError(
         "\(remote)/\(branch) is at \(tip.prefix(8)), not the merged PR's head \(pr.headSha.prefix(8)). Keep the remote branch."
       )
     }
-    _ = try gitOutput(
+    let pushed = try runGit(
       repo, ["push", remote, "--delete", "--force-with-lease=refs/heads/\(branch):\(tip)", branch], at: site,
       limit: .unlimited)
+    guard pushed.status == 0 else {
+      throw APIError("git push can't delete \(remote)/\(branch): \(Self.withoutURLs(pushed.problem))")
+    }
     return true
   }
 
-  /// Returns the session's branch and its tip, or throws unless the worktree has the branch
-  /// checked out and the tip is the head of the session's merged PR. A branch with no merged PR may
-  /// hold the only copy of the work, and a commit made after the merge is in no PR.
+  /// git's message with each URL replaced, because a URL can hold a token.
+  static func withoutURLs(_ message: String) -> String {
+    message.replacing(#/[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"]+/#, with: "<url>")
+  }
+
+  /// What `git ls-remote` prints for the branch at `remote`, which is a remote's name or a URL.
+  private func listRemoteBranch(
+    _ repo: String, _ remote: String, _ branch: String, at site: any SessionSite
+  ) throws -> CommandResult {
+    try runGit(repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
+  }
+
+  /// Throws unless every URL that git pushes `remote` to is shown to have no such branch, after the URL that git
+  /// reads showed none. A push URL that is the URL that git read, or names the same forge repo, needs no second read.
+  /// The errors quote neither a URL nor git's output, because a URL can hold a token.
+  private func requireGoneWherePushed(
+    _ repo: String, _ remote: String, _ branch: String, pr: PullRequest, at site: any SessionSite
+  ) throws {
+    let elsewhere = ForgeRepo.pushedElsewhere(
+      try contactedURLs(repo, remote, push: true, at: site),
+      read: try contactedURLs(repo, remote, push: false, at: site).first, gitlabHosts: config.gitlab.hostSet)
+    for url in elsewhere {
+      let listed = try listRemoteBranch(repo, url, branch, at: site)
+      if listed.status == 0, listed.stdout.allSatisfy(\.isWhitespace) { continue }
+      try requireRemoteIsPRRepo(repo, remote, pr: pr, at: site)
+      throw APIError(
+        "the remote that \(branch) tracks pushes to a repo that may still have the branch. Keep the remote branch.")
+    }
+  }
+
+  /// The checks of `deleteRemoteBranch` that contact no remote.
+  private func requireRemoteBranchIsPRHead(
+    _ repo: String, _ remote: String, _ branch: String, pr: PullRequest, at site: any SessionSite
+  ) throws {
+    try requireNotBase(branch, of: pr)
+    try requireRemoteIsPRRepo(repo, remote, pr: pr, at: site)
+    try requireHeadInRepo(pr)
+  }
+
+  /// Whether `rm` would delete the remote branch of the checked removal, by the checks that contact no remote.
+  func mayDeleteRemoteBranch(
+    _ checked: ReleaseTargets, of session: Session, folderGone: Bool, at site: any SessionSite
+  ) throws -> Bool {
+    guard let target = try remoteTarget(checked, of: session, folderGone: folderGone, at: site),
+      let remote = target.remote, let pr = Self.mergedPR(checked.pr, of: target.branch)
+    else { return false }
+    do {
+      try requireRemoteBranchIsPRHead(target.repo, remote, target.branch, pr: pr, at: site)
+      return true
+    } catch let unanswered as GitUnanswered {
+      throw unanswered
+    } catch {
+      return false
+    }
+  }
+
+  /// Returns the branch that the session's worktree has checked out and its tip, or throws unless the tip is
+  /// the head of the session's merged PR. The branch is the session's own, or the merged PR's head when the
+  /// folder switched to it, as `gh pr checkout` does. A branch with no merged PR may hold the only copy of the
+  /// work. A commit made after the merge is in no PR.
   func checkBranchIsMerged(
     _ session: Session, pr: PullRequest?, at site: any SessionSite
   ) throws -> (name: String, tip: String) {
-    let (branch, tip) = try checkedOutBranch(session, at: site)
+    let (branch, tip) = try currentBranch(session.cwd, at: site)
+    try requireOwnOrMerged(branch, of: session, pr: pr)
     try requireTip(tip, of: branch, inMerged: try requireMergedPR(pr, of: branch))
     return (branch, tip)
   }
 
-  /// The PR, or throws unless it merged `branch`.
+  /// Throws unless `branch`, which the session's worktree has checked out, is the session's own branch or the head
+  /// of its merged PR. `requireMergedPR` refuses the same branches. This error also names the session's own branch.
+  private func requireOwnOrMerged(_ branch: String, of session: Session, pr: PullRequest?) throws {
+    guard branch != session.branch, Self.mergedPR(pr, of: branch) == nil else { return }
+    throw APIError(
+      "\(session.cwd) has \(branch) checked out, not \(session.branch ?? "the branch of \(session.id)"), and no merged PR has \(branch) as its head. Keep the branch."
+    )
+  }
+
+  /// Throws when `branch` is the branch that `pr` merged into or the repo's default branch, or when the poll did
+  /// not read both. A fork's PR from its `main` has a head of that name.
+  private func requireNotBase(_ branch: String, of pr: PullRequest) throws {
+    guard let isBase = pr.isBase(branch) else {
+      throw APIError("sbd has not read the base and default branches of \(pr.repo). Keep the branch.")
+    }
+    if isBase { throw APIError("\(branch) is a base branch of \(pr.repo). Keep the branch.") }
+  }
+
+  /// Throws unless the PR's head branch is known to be in the PR's own repo. The repo can have another branch with
+  /// the name of a fork's head.
+  private func requireHeadInRepo(_ pr: PullRequest) throws {
+    guard pr.crossRepo == false else {
+      throw APIError("the head of #\(pr.number) isn't known to be in \(pr.repo). Keep the remote branch.")
+    }
+  }
+
+  /// Throws unless every URL of `remote` in `repo` names the repo of `pr`, both as the config holds it and as git
+  /// contacts it after `insteadOf` and `pushInsteadOf` rewrite it. A rewritten URL that names no forge repo passes
+  /// only when it is the URL that git reads the remote from, so the delete goes to the repo whose tip was checked.
+  /// A branch on a contributor's fork is theirs to delete. The errors quote no URL, because a URL can hold a token.
+  private func requireRemoteIsPRRepo(
+    _ repo: String, _ remote: String, pr: PullRequest, at site: any SessionSite
+  ) throws {
+    let urls = try remoteConfig(repo, at: site).urls(of: remote)
+    guard !urls.isEmpty else {
+      throw APIError("the remote that the branch tracks has no configured URL. Keep the remote branch.")
+    }
+    let hosts = config.gitlab.hostSet
+    let other = ForgeRepo.firstURL(
+      offRepoOf: pr, configured: urls, read: try contactedURLs(repo, remote, push: false, at: site).first,
+      pushed: try contactedURLs(repo, remote, push: true, at: site), gitlabHosts: hosts)
+    guard let other else { return }
+    let named =
+      ForgeRepo(remoteURL: other, gitlabHosts: hosts)?.description ?? "a URL that names no GitHub or GitLab repo"
+    throw APIError("\(remote) is \(named), not \(pr.repo), the repo of #\(pr.number). Keep the remote branch.")
+  }
+
+  /// The remotes' URLs and the URL rewrites in the config that git reads in `repo`. The error quotes none of git's
+  /// output.
+  private func remoteConfig(_ repo: String, at site: any SessionSite) throws -> RemoteConfig {
+    // `config --get-regexp` exits 1 when no key matches.
+    let r = try runGit(repo, ["config", "-z", "--get-regexp", RemoteConfig.pattern], at: site)
+    guard r.status == 0 || r.status == 1 else {
+      throw APIError("git can't read the config of the remote that the branch tracks.")
+    }
+    return RemoteConfig(listing: r.stdout)
+  }
+
+  /// The URLs that git contacts for `remote`, after `insteadOf` and `pushInsteadOf` rewrite the configured ones: the
+  /// URLs that it pushes to, or the URLs that it fetches from, of which `ls-remote` reads the first. A branch can
+  /// track a URL or `.` in place of a remote that the config names, and git rewrites that value the same way.
+  private func contactedURLs(
+    _ repo: String, _ remote: String, push: Bool, at site: any SessionSite
+  ) throws -> [String] {
+    let config = try remoteConfig(repo, at: site)
+    guard !config.urls(of: remote).isEmpty else { return [config.contacted(remote, push: push)] }
+    // The config can name a remote with a colon, which `git remote add` refuses. Such a name can be a URL that holds
+    // a token, and `runGit` quotes its arguments when git doesn't answer.
+    guard !remote.contains(":") else {
+      throw APIError("git can't read the URL of the remote that the branch tracks.")
+    }
+    let r = try runGit(repo, ["remote", "get-url", "--all"] + (push ? ["--push"] : []) + [remote], at: site)
+    guard r.status == 0 else { throw APIError("git can't read the URL of the remote that the branch tracks.") }
+    return r.stdout.split(separator: "\n").map(String.init)
+  }
+
+  /// The PR, or throws unless it merged `branch` and `branch` is not a base branch.
   func requireMergedPR(_ pr: PullRequest?, of branch: String) throws -> PullRequest {
-    guard let pr = mergedPR(pr, of: branch) else {
+    guard let pr = Self.mergedPR(pr, of: branch) else {
       throw APIError("\(branch) has no merged PR, so it may hold the only copy of the work. Keep the branch.")
     }
+    try requireNotBase(branch, of: pr)
     return pr
   }
 
   /// The session's branch and its tip, or throws unless the session's worktree has that branch checked out.
   func checkedOutBranch(_ session: Session, at site: any SessionSite) throws -> (name: String, tip: String) {
-    guard let branch = session.branch,
-      try gitOutput(session.cwd, ["branch", "--show-current"], at: site) == branch
-    else {
+    let current = try currentBranch(session.cwd, at: site)
+    guard current.name == session.branch else {
       throw APIError("\(session.cwd) doesn't have the branch of \(session.id) checked out.")
     }
-    return (branch, try gitOutput(session.cwd, ["rev-parse", "HEAD"], at: site))
+    return current
   }
 
-  /// The PR when it merged `branch`, or nil.
-  func mergedPR(_ pr: PullRequest?, of branch: String) -> PullRequest? {
-    guard let pr, pr.state == .merged, pr.head == branch else { return nil }
+  /// The branch that `folder` has checked out and its tip, or throws when HEAD is detached.
+  private func currentBranch(_ folder: String, at site: any SessionSite) throws -> (name: String, tip: String) {
+    let shown = try runGit(folder, ["branch", "--show-current"], at: site)
+    guard shown.status == 0 else { throw APIError("git branch --show-current: \(shown.problem)") }
+    // A branch name can end in whitespace that is not ASCII, which `gitOutput` would trim into another branch's name.
+    let branch = shown.stdout.hasSuffix("\n") ? String(shown.stdout.dropLast()) : shown.stdout
+    guard !branch.isEmpty else { throw APIError("\(folder) has no branch checked out.") }
+    return (branch, try gitOutput(folder, ["rev-parse", "HEAD"], at: site))
+  }
+
+  /// The PR when it merged `branch`, or nil. It compares bytes, as git does, because `==` takes a composed and a
+  /// decomposed name for the same branch.
+  static func mergedPR(_ pr: PullRequest?, of branch: String) -> PullRequest? {
+    guard let pr, pr.state == .merged, pr.head.utf8.elementsEqual(branch.utf8) else { return nil }
     return pr
   }
 
@@ -3546,9 +3801,14 @@ public final class Service {
     return try? mac.readSnapshot(programs: [claudeProgram, codex])
   }
 
+  /// Whether the pid can name a pane's process or a process below one. Every process on the machine runs below pid 0
+  /// or pid 1. `PaneRow.parse` gives 0 for a pane that tmux prints no pid for.
+  static func namesPaneProcess(_ pid: Int) -> Bool { Processes.isValidPid(pid) && pid > 1 }
+
   /// The process nearest the pane's shell whose command names one of the programs. A forked child of claude keeps
-  /// its command line, so the nearest one is claude itself.
+  /// its command line, so the nearest one is claude itself. It is nil for a pane whose pid `namesPaneProcess` refuses.
   static func findClaude(below pane: Int, programs: Set<String>, in processes: ProcessTable) -> Int? {
+    guard namesPaneProcess(pane) else { return nil }
     var level = [pane]
     while !level.isEmpty {
       let kids = level.flatMap { processes.children(of: $0) }

@@ -14,7 +14,7 @@ extension GitHub {
         ... on PullRequest {
           id number url title state isDraft createdAt mergedAt closedAt mergeCommit { oid } body author { login }
           headRefName headRefOid baseRefName mergeable reviewDecision isMergeQueueEnabled isInMergeQueue
-          headRepositoryOwner { login }
+          headRepositoryOwner { login } isCrossRepository
           repository { nameWithOwner defaultBranchRef { name } trunkConfig: object(expression: "HEAD:.trunk") { id } }
           labels(first: 20) { nodes { name } }
           reviewRequests(first: 20) {
@@ -254,6 +254,7 @@ extension GitHub {
     pr.bodyHash = node["body"].map { PullRequest.hash(body: $0.string) }
     pr.createdAt = node["createdAt"]?.string
     pr.headOwner = node["headRepositoryOwner"]?["login"]?.string
+    pr.crossRepo = node["isCrossRepository"]?.bool
     pr.commitCount = node["commits"]?["totalCount"]?.int
     var seen: Set<String> = []
     let comments = (nodes(node["firstComments"]) + nodes(node["lastComments"])).compactMap(parseComment)

@@ -322,7 +322,9 @@ extension Service {
             deletingInPlace = id
           }
           if let repo = checked.repo {
-            try releaseWorktree(check.session, repo: repo, folderGone: check.folderGone, at: site)
+            try releaseWorktree(
+              check.session, repo: repo, branchName: checked.branchName, tracked: check.tracked,
+              folderGone: check.folderGone, at: site)
           }
         }
         return releaseBranches(

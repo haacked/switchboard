@@ -510,6 +510,20 @@ import Testing
     }
   }
 
+  /// tmux 3.8 prints an empty pid for a moment while a pane's program exits.
+  @Test func readSnapshotGivesNoClaudeToALivePaneWithNoPid() throws {
+    try withSite { site, home in
+      let (pane, child) = try paneWithChild()
+      defer { endPane(pane, child: child) }
+      try write(panes: "s9azgg-claude\t\t0\t1\n", in: home)
+
+      let snapshot = try site.readSnapshot(programs: ["sleep"])
+
+      #expect(snapshot.claudePids.isEmpty)
+      #expect(snapshot.panes["s9azgg-claude"]?.dead == false)
+    }
+  }
+
   /// tmux's own report that no server runs means no panes.
   @Test func readSnapshotHasNoPanesWhenNoTmuxServerRuns() throws {
     try withSite { site, home in
@@ -545,6 +559,31 @@ import Testing
       child.waitUntilExit()
       #expect(child.terminationReason == .uncaughtSignal)
       #expect(child.terminationStatus == SIGTERM)
+    }
+  }
+
+  @Test(arguments: [0, 1, -1])
+  func stopClaudeRefusesAPaneWithNoUsablePidAndSignalsNothing(pane: Int) throws {
+    try withSite { site, _ in
+      let child = try start("/bin/sleep", ["20"])
+      defer { end(child) }
+
+      #expect(throws: (any Error).self) {
+        try site.stopClaude(Int(child.processIdentifier), below: pane, program: "sleep")
+      }
+
+      // A signal arrives within this wait.
+      Thread.sleep(forTimeInterval: 0.3)
+      #expect(child.isRunning)
+    }
+  }
+
+  /// The pid is above every pid that a process can have, so a site that lacks the check signals nothing either.
+  @Test func stopClaudeRefusesAPidThatNamesNoProcess() throws {
+    try withSite { site, _ in
+      #expect(throws: (any Error).self) {
+        try site.stopClaude(Int(Int32.max) + 1, below: Int(getpid()), program: "sleep")
+      }
     }
   }
 
