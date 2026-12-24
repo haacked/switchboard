@@ -37,9 +37,11 @@ import Testing
   }
 
   /// Resumes the session, waits for claude's reply, and returns what `sb resume` printed.
-  private func resume(_ b: Bench) throws -> String {
-    let printed = try b.sbd.sb("resume", b.s.id, "--message", "go on")
-    try b.sbd.waitFor(b.s.id, "the reply after the resume", timeout: 30) { $0.lastReply?.hasSuffix("go on") == true }
+  private func resume(_ b: Bench) throws -> String { try resume(b.sbd, b.s) }
+
+  private func resume(_ sbd: Instance, _ s: SessionSummary) throws -> String {
+    let printed = try sbd.sb("resume", s.id, "--message", "go on")
+    try sbd.waitFor(s.id, "the reply after the resume", timeout: 30) { $0.lastReply?.hasSuffix("go on") == true }
     return printed
   }
 
@@ -96,6 +98,66 @@ import Testing
       #expect(event.contains(path), Comment(rawValue: event))
     }
     #expect(!itemExists(at: "\(b.s.cwd)/node_modules"))
+  }
+
+  /// What happens between the removal that deleted `node_modules` and the last resume.
+  enum BeforeResume: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case nothing, undone
+    case aResume = "a resume"
+    case aResumeAndUndone = "a resume and undone"
+    case aWorktreeAddedByHand = "a worktree added by hand"
+    case aResumeAndAnotherRemoval = "a resume and another removal"
+
+    var testDescription: String { rawValue }
+    var isFirstReport: Bool { [.nothing, .undone, .aResumeAndAnotherRemoval].contains(self) }
+  }
+
+  @Test(arguments: BeforeResume.allCases)
+  func onlyTheFirstResumeAfterARemovalListsWhatWasDeleted(_ before: BeforeResume) throws {
+    let sbd = try Instance.removingDoneWorktrees()
+    let repo = try sbd.repoWithOrigin()
+    let s = try sbd.pushedSession(repo)
+    let tip = try sbd.tip(s)
+    try sbd.ignore("node_modules", in: repo)
+    func remove() throws {
+      try write("x", to: "\(s.cwd)/node_modules/dep/index.js")
+      try sbd.sb("done", s.id)
+      try sbd.expectDoneRemoved(repo, s, at: tip)
+    }
+    try remove()
+    switch before {
+    case .nothing: break
+    case .undone: try sbd.sb("undone", s.id)
+    case .aResume, .aResumeAndUndone, .aResumeAndAnotherRemoval:
+      #expect(try resume(sbd, s).contains("node_modules"))
+    case .aWorktreeAddedByHand:
+      try sbd.sb("undone", s.id)
+      try sbd.git(repo, "worktree", "add", "-q", s.cwd, Self.branch)
+      #expect(try resume(sbd, s).contains("node_modules"))
+    }
+    if before == .aResumeAndAnotherRemoval {
+      try sbd.waitFor(s.id, "the turn to end") { $0.state == .done }
+      try remove()
+    }
+    if before == .aResumeAndUndone {
+      sbd.hold(DoneGate.check)
+      try sbd.sb("done", s.id)
+      try sbd.sb("undone", s.id)
+      try sbd.release(DoneGate.check)
+      #expect(try sbd.doneWorktreeState(s.id) == nil)
+    }
+    if !before.isFirstReport {
+      try sbd.closePanes(s.id)
+      try sbd.git(repo, "worktree", "remove", "--force", s.cwd)
+    }
+    let reports = try sbd.events(s.id, kind: "files-returned").count
+
+    let printed = try resume(sbd, s)
+
+    #expect(try sbd.tip(s) == tip)
+    #expect(printed.contains("node_modules") == before.isFirstReport, Comment(rawValue: printed))
+    #expect(try sbd.sb("get", s.id).contains("node_modules") == before.isFirstReport)
+    #expect(try sbd.events(s.id, kind: "files-returned").count == reports + (before.isFirstReport ? 1 : 0))
   }
 
   /// `.env` holds secrets, and `config` is a folder that sbd makes for `config/app.local`.

@@ -8,17 +8,19 @@ private struct RemovalFacts {
   /// Without it, each folder that sbd made stays private, and so does each one that it joins.
   var folderAccess: [String: FolderAccess]?
   var gitFolderAccess: FolderAccess?
-  /// Empty for a removal that sbd broke off, because the event is then from an earlier removal, or missing.
+  /// Empty for a removal that sbd broke off, because the event is then from an earlier removal, or missing. It is also
+  /// empty once a resume reported the paths.
   var deleted: [String]
 
-  init(record: DoneWorktree?, event: JSON?) {
+  /// `event` is the data of the last removal, and `isReported` says that a resume reported its paths.
+  init(record: DoneWorktree?, event: JSON?, isReported: Bool) {
     func convert<T: Decodable>(_ key: String) -> T? {
       event?[key].flatMap { try? JSONCoding.convert($0, to: T.self) }
     }
     branch = record?.branch ?? event?["branch"]?.string
     folderAccess = record?.folderAccess ?? convert("folderAccess")
     gitFolderAccess = record?.gitFolderAccess ?? convert("gitFolderAccess")
-    deleted = record?.isFinished != false ? event?["deleted"]?.strings ?? [] : []
+    deleted = record?.isFinished != false && !isReported ? event?["deleted"]?.strings ?? [] : []
   }
 }
 
@@ -276,7 +278,7 @@ extension Service {
   /// off the state queue.
   func putBackDoneFiles(_ session: Session, isNew: Bool) throws -> ReturnedFiles? {
     let id = session.id
-    let (record, isResuming, hasFiles, removedEvent, last) = try queue.sync {
+    let (record, isResuming, hasFiles, removal, last) = try queue.sync {
       (
         entries[id]?.session.doneWorktree?.value, entries[id]?.session.worktreeResuming == true,
         entries[id].map { savedFilesWait($0.session) } == true,
@@ -284,7 +286,6 @@ extension Service {
         entries[id]?.facts.worktreeHead?.branch
       )
     }
-    let removal = RemovalFacts(record: record, event: removedEvent)
     var report = ReturnedFiles()
     report.deleted = removal.deleted
     if hasFiles {
@@ -306,7 +307,6 @@ extension Service {
     }
     guard hasFiles || record?.state == .removed || isResuming || (isNew && record?.state == .kept) else { return nil }
     try queue.sync {
-      if !report.isEmpty { try recordStored(id, "files-returned", try JSON(encoding: report)) }
       try update(id) {
         if !report.kept.isEmpty { $0.savedFilesSettled = true }
         $0.worktreeResuming = nil
@@ -314,14 +314,16 @@ extension Service {
         if var record = $0.doneWorktree?.value,
           record.isFinished || (record.state == .kept && doneWorktreeAside(id) == nil)
         {
-          // `releasing` stored the paths, and sbd then kept the folder with everything in it.
-          if record.state == .kept { record.deleted = nil }
+          // sbd can have kept the folder after `releasing` stored the paths, or an earlier resume reported them.
+          if report.deleted.isEmpty { record.deleted = nil }
           record.state = .returned
           record.reason = nil
           record.cause = nil
           $0.doneWorktree = Box(record)
         }
       }
+      // It comes after the record, which still names the deleted paths when sbd stops before it stores the event.
+      if !report.isEmpty { try recordStored(id, "files-returned", try JSON(encoding: report)) }
     }
     return report.isEmpty ? nil : report
   }
@@ -339,16 +341,22 @@ extension Service {
     }
   }
 
-  /// The data of the session's last `done-worktree-removed` event, or nil.
-  private func lastRemoval(_ id: String) throws -> JSON? {
-    try store.events(session: id, kinds: [Self.doneWorktreeRemovedEvent], limit: 1, newest: true).last?.data
+  /// What the session's record and its last `done-worktree-removed` event say. It runs on the state queue.
+  private func lastRemoval(_ id: String) throws -> RemovalFacts {
+    func newest(_ kind: String) throws -> Event? {
+      try store.events(session: id, kinds: [kind], limit: 1, newest: true).last
+    }
+    let event = try newest(Self.doneWorktreeRemovedEvent)
+    let report = try newest("files-returned")
+    return RemovalFacts(
+      record: entries[id]?.session.doneWorktree?.value, event: event?.data,
+      isReported: (report?.id ?? 0) > (event?.id ?? 0))
   }
 
   /// Stores that a resume starts to recreate the worktree, when sbd knows who could open it before a removal. It runs
   /// on the state queue.
   func markWorktreeResuming(_ session: Session) throws {
-    let removal = RemovalFacts(record: session.doneWorktree?.value, event: try lastRemoval(session.id))
-    guard removal.folderAccess != nil else { return }
+    guard try lastRemoval(session.id).folderAccess != nil else { return }
     try store.durably { try update(session.id) { $0.worktreeResuming = true } }
   }
 
