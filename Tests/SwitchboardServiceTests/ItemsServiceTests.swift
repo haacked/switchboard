@@ -749,6 +749,42 @@ enum StartLeftover: CaseIterable, Sendable {
     }
   }
 
+  /// A tick's settle ends the link after the release saved it and before the release settles it.
+  @Test func aReleaseSaysThatAnotherSettleEndedTheLinkFirst() throws {
+    let ends = OSAllocatedUnfairLock(initialState: 0)
+    let answer = OSAllocatedUnfairLock<JSON?>(initialState: nil)
+    let (go, done) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    try withItems(sessions: [worker("w1", item: "T-1", source: Self.tickets)]) { service, _ in
+      var link = ItemLink(
+        source: Self.tickets, itemId: "T-1", server: "https://mcp.example.com/mcp", state: .held, createdMs: 1)
+      link.session = "w1"
+      try service.queue.sync { try service.store.save(link: link) }
+      let links = Self.engine(service) { _ in
+        ends.withLock { $0 += 1 }
+        return .done()
+      }
+      links.queue.async { _ = go.wait(timeout: .now() + 20) }
+      links.kick()
+      DispatchQueue.global().async {
+        let said = try? links.release(["session": "w1"])
+        answer.withLock { $0 = said }
+        done.signal()
+      }
+
+      let isEnding = waitUntil(seconds: 10) {
+        let saved = try? service.queue.sync { try service.store.link(session: "w1") }
+        return saved?.state == .ending
+      }
+      go.signal()
+      try #require(done.wait(timeout: .now() + 20) == .success)
+
+      try #require(isEnding)
+      let note = answer.withLock { $0 }?["note"]?.string
+      #expect(note?.contains("already ended") == true, "\(note ?? "no note")")
+      #expect(ends.withLock { $0 } == 1)
+    }
+  }
+
   @Test func aChangeDuringAStepLeavesNoWait() throws {
     let tries = OSAllocatedUnfairLock(initialState: 0)
     let engine = OSAllocatedUnfairLock<ItemLinks?>(initialState: nil)

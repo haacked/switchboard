@@ -1090,6 +1090,9 @@ enum TemplatePlace: String, CaseIterable, Sendable {
       with: ["pullRequest": [["tool": "note_ticket", "args": ["deep": [["x": .string("a {\(placeholder)}")]]]]]])
   }
 
+  /// `linkedManifest` without its give-back. sbd still reads the holder before a start.
+  private static let takingOnly = linkedManifest.replacing(["link", "endWithoutPullRequest"], with: nil)
+
   static let sourceChanges: [ManifestChange] = [
     .init("the id's path, without a placeholder", ["item", "id"], "$.parent.key", in: using("pr.url")),
     .init("the rows", ["list", "rows"], "$.parents", in: using("pr.url")),
@@ -1113,6 +1116,11 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the condition's value", ["detail", "holder", "when", "equals"], "open", in: linkedManifest),
     .init("no condition", ["detail", "holder", "when"], nil, in: linkedManifest),
     .init("the status", ["item", "status"], "$.phase", in: linkedManifest),
+    .init("the holder's name before a start", ["detail", "holder", "name"], "$.reporter", in: takingOnly),
+    .init("no holder before a start", ["detail", "holder"], nil, in: takingOnly),
+    .init(
+      "no holder before a takeover", ["detail", "holder"], nil,
+      in: takingOnly.replacing(["link", "start"], with: nil)),
   ]
 
   @Test(arguments: sourceChanges)
@@ -1126,8 +1134,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the repo", ["item", "repo"], "$.parent.repo", in: using("pr.url")),
     .init("the title", ["item", "title"], "$.headline", in: using("pr.url")),
     .init("the branch", ["start", "branch"], "x-{item.id}", in: using("pr.url")),
-    .init("the holder without a give-back", ["detail", "holder", "name"], "$.reporter", in: using("pr.url")),
-    .init("the status without a give-back", ["item", "status"], "$.phase", in: using("pr.url")),
+    .init("the holder without a start", ["detail", "holder", "name"], "$.reporter", in: using("pr.url")),
+    .init("the status without a give-back", ["item", "status"], "$.phase", in: takingOnly),
     .init("the id without a link", ["item", "id"], "$.parent.key"),
     .init("the rows without a link", ["list", "rows"], "$.parents"),
     .init("the holder without a link", ["detail", "holder", "name"], "$.reporter"),

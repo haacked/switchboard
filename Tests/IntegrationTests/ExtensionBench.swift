@@ -22,7 +22,10 @@ final class ExtensionBench {
 
   /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`.
   /// With `github`, the GitHub poller asks that fake, and only when a test polls.
-  init(rows: [JSON] = ExtensionBench.rows, besideApp: Bool = false, github: FakeGitHub? = nil) throws {
+  init(
+    rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
+    github: FakeGitHub? = nil
+  ) throws {
     self.github = github
     fake = try FakeMCP()
     repos = try Repos()
@@ -36,6 +39,7 @@ final class ExtensionBench {
       "issues": ["presets": [["name": "plain", "prompt": "{title}\n\n{url}\n\n{body}"]]],
     ]
     sbd = try Instance(
+      accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset,
       config: config.merging(github.map(Instance.gitHubConfig) ?? [:]) { $1 }, besideApp: besideApp)
     serve(rows)
     fake.add("read_ticket") { [tracker] args in

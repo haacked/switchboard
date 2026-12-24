@@ -31,7 +31,12 @@ private struct WorkItemsPane: View {
   var body: some View {
     VStack(spacing: 0) {
       // A notice can say what these items wait for, so the banner shows above it too.
-      if let waiting = WorkItemsView.waitingLine(source) { WarningBanner(waiting) }
+      if let waiting = WorkItemsView.waitingLine(source) {
+        WarningBanner(waiting)
+          .help(
+            "sbd updates these items as soon as it can. If the extension needs your approval, its key, or a setting, they wait for that."
+          )
+      }
       list
     }
   }
@@ -388,7 +393,7 @@ struct WorkItemDetailPane: View {
   }
 
   static func takeOverQuestion(_ holder: WorkItemHolder, source: String, now: Int64) -> String {
-    "\(holderLine(holder, now: now)). Switchboard tells \(source) that you work on it now."
+    "\(holderLine(holder, now: now)). Switchboard starts a session on it in manual mode and tells \(source) that you work on it now."
   }
 }
 

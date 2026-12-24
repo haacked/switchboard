@@ -44,8 +44,8 @@ public struct ItemLink: Codable, Equatable, Sendable {
   public var project: Int?
   public var session: String?
   public var state: State
-  /// The PR URLs that sbd has no more to send of: the ones that the tracker has, and one that it refused while the
-  /// link was ending.
+  /// The PR URLs that sbd doesn't send again: the ones that the tracker has, the ones that sbd skipped because the
+  /// manifest has no call or no value for them, and one that the tracker refused while the link was ending.
   public var sentPRs: [String] = []
   /// The PR of the removed session, which sbd sends before the end.
   public var finalPR: String?
@@ -76,7 +76,7 @@ public struct ItemLink: Codable, Equatable, Sendable {
     self.createdMs = createdMs
   }
 
-  /// The PR of the session as far as sbd knows: the last one it had, else the last one that sbd sent.
+  /// The PR of the session as far as sbd knows: the last one it had, else the last one in `sentPRs`.
   public var lastPR: String? { finalPR ?? sentPRs.last }
 
   /// Marks the link as ending. `pr` is the session's PR as sbd last saw it.

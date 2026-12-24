@@ -141,7 +141,9 @@ struct SessionMenuItems<Extra: View>: View {
         .help("Release the report's claim in PostHog and keep the session")
     case .releaseItem:
       Button("Release the Item") { model.releaseItem(session: id) }
-        .help("End the session's claim on its item in the tracker and keep the session")
+        .help(
+          "Tell the tracker that the session's work on the item ended, as removing the session does, and keep the session"
+        )
     case .restore:
       Button("Restore Files and Start") { model.restore(id, skipCommand: false) }
         .disabled(model.restoring.contains(id))

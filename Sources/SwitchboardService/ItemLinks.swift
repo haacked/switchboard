@@ -459,7 +459,8 @@ final class ItemLinks: @unchecked Sendable {
     return nil
   }
 
-  /// Sends the PR and records that the tracker has it. It returns false when the link is gone in the tracker.
+  /// Sends the PR, or skips it when the source has no call for it, and records that sbd doesn't send it again. It
+  /// returns false when the link is gone in the tracker.
   private func send(_ url: String, of link: inout ItemLink, _ pass: LinkPass) throws -> Bool {
     switch try run(.pullRequest(url: url), &link, pass) {
     case .done:
@@ -522,6 +523,7 @@ final class ItemLinks: @unchecked Sendable {
       let before = link.progress
       var sending = at
       sending.unsure = true
+      // Only the stored record changes. The source reads `unsure` in `link` as the result of the try before this one.
       guard try modify(link, { $0.progress = sending }) else {
         let why = "\(words.tracker) was removed meanwhile"
         if case .start = step { throw stopped(link, LinkBlocked(why: why)) }

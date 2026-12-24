@@ -79,6 +79,40 @@ import os
     #expect(try b.records().isEmpty)
   }
 
+  /// sbd refuses the project before it takes the item. The control is the same start outside the project, under the
+  /// Claude account.
+  @Test func aStartInAProjectOnACodexAccountIsRefusedBeforeAnyCall() throws {
+    let b = try ExtensionBench(accounts: ["A"], codexAccounts: [".codex-work"])
+    try b.add(b.withLink)
+    try b.sbd.sb("account", "use", "A")
+    let project = try b.sbd.codexProject()
+
+    let error = try b.sbd.expectNoTrace(in: b.repo) { b.startFailure("T-1", ["group": .string(project.id)]) }
+
+    #expect(error.contains("Codex") && error.contains("manual mode"), "\(error)")
+    #expect(b.calls("take_ticket").isEmpty)
+    #expect(try b.records().isEmpty)
+    _ = try linked(b)
+  }
+
+  /// The second call changes the item's status, so a mark from before it would make the removal leave the item taken.
+  @Test func aStartWithTwoCallsKeepsTheFirstTokenAndGivesTheItemBack() throws {
+    let b = try bench([
+      "start": [
+        ["tool": "take_ticket", "args": ["key": "{item.id}"]],
+        ["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "STARTED"]],
+      ]
+    ])
+
+    let s = try linked(b)
+
+    #expect(b.calls("set_ticket_phase") == [["key": "T-1", "phase": "STARTED"]])
+    #expect(try b.records().first?["token"] == "C-1")
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "claim": "C-1"]])
+  }
+
   /// The end call waits, so sbd still has a record of the item when the second start comes.
   @Test func anItemWhoseLastLinkStillWaitsDoesNotStart() throws {
     let b = try bench()
@@ -456,6 +490,26 @@ import os
 
     #expect(ends(b) == [end.tool: 1])
     #expect(b.calls(end.tool) == [end.args])
+  }
+
+  @Test func anEndCallNamesTheSessionItsBranchAndItsPullRequest() throws {
+    let args: JSON = [
+      "key": "{item.id}", "phase": "REVIEW", "session": "{session.id}", "branch": "{session.branch}", "pr": "{pr.url}",
+    ]
+    let b = try bench(["endWithPullRequest": [["tool": "set_ticket_phase", "args": args]]], github: true)
+    let s = try linked(b)
+    let url = try b.givePR(s)
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    let branch = try #require(s.branch)
+    #expect(
+      b.calls("set_ticket_phase") == [
+        [
+          "key": "T-1", "phase": "REVIEW", "session": .string(s.id), "branch": .string(branch), "pr": .string(url),
+        ]
+      ])
   }
 
   @Test func aMergedPullRequestWithoutItsOwnCallsEndsAsAnOpenOne() throws {
@@ -942,13 +996,22 @@ import os
 
   // MARK: A release
 
+  /// Checks the answer to a release of T-1 that gave the item back. A tick can end the link just before the release
+  /// does, and the answer then has a note that says so.
+  private func expectReleased(_ answer: JSON?, _ s: SessionSummary) {
+    var fields = answer?.object ?? [:]
+    let note = fields.removeValue(forKey: "note")?.string
+    #expect(fields == ["released": "T-1", "source": .string(ExtensionBench.id), "session": .string(s.id)])
+    #expect(note?.contains("already ended") ?? true, "\(note ?? "")")
+  }
+
   @Test func aReleaseEndsTheLinkAndKeepsTheSessionAndItsItem() throws {
     let b = try bench()
     let s = try linked(b)
 
     let answer = try b.sbd.client.call("items-release", ["session": .string(s.id)], timeout: 60)
 
-    #expect(answer == ["released": "T-1", "source": .string(ExtensionBench.id), "session": .string(s.id)])
+    expectReleased(answer, s)
     #expect(ends(b) == ["drop_ticket": 1])
     #expect(try b.records().isEmpty)
     #expect(try b.sbd.get(s.id).item?.value.id == "T-1")
@@ -988,12 +1051,11 @@ import os
 
     let said = try b.sbd.sb("items", "release", s.id, "--json")
 
-    #expect(
-      JSON.parse(said) == ["released": "T-1", "source": .string(ExtensionBench.id), "session": .string(s.id)],
-      "\(said)")
+    expectReleased(JSON.parse(said), s)
   }
 
-  /// sbd ends the link and changes nothing in the tracker, so neither answer may say that it did.
+  /// sbd ends the link and changes nothing in the tracker, so neither answer may say that it did. A tick can end the
+  /// link just before the release does, and the answer then says that instead.
   @Test func aReleaseOfAnItemThatSomeoneChangedSaysThatItStaysAsItIs() throws {
     let b = try bench()
     let (first, second) = (try linked(b), try b.started("T-2"))
@@ -1004,8 +1066,11 @@ import os
 
     #expect(answer?["released"] == "T-1")
     let note = try #require(answer?["note"]?.string)
-    #expect(note.contains("left the item as it is") && note.contains("someone changed it"), "\(note)")
-    #expect(said.hasPrefix("Released T-2") && said.contains("left the item as it is"), "\(said)")
+    #expect(
+      note.contains("left the item as it is") && note.contains("someone changed it") || note.contains("already ended"),
+      "\(note)")
+    #expect(said.hasPrefix("Released T-2"), "\(said)")
+    #expect(said.contains("left the item as it is") || said.contains("already ended"), "\(said)")
     #expect(ends(b).isEmpty)
     #expect(try b.records().isEmpty)
   }
@@ -1543,6 +1608,23 @@ import os
     try b.sbd.sb("rm", s.id)
     try b.waitForNoRecord()
     #expect(ends(b) == ["drop_ticket": 1])
+  }
+
+  /// The extension is gone when the delete fails, so the error says how to drop the links after all.
+  @Test func aRemovalThatCanNotDeleteTheLinksWorksOnceTheExtensionIsBack() throws {
+    let b = try bench()
+    _ = try linked(b)
+    try b.sbd.block("DELETE", on: "item_links")
+
+    let r = try b.sbd.run("ext", "rm", ExtensionBench.id)
+
+    #expect(r.status != 0 && r.stderr.contains("Add it and remove it again"), "\(text(r))")
+    #expect(try b.records().map { $0["state"] } == ["held"])
+    let unblocked = try b.sbd.sqlite("DROP TRIGGER block_delete_item_links;")
+    try #require(unblocked.status == 0, "\(text(unblocked))")
+    try b.add(b.withLink)
+    #expect(try b.remove()?["links"] == 1)
+    #expect(try b.records().isEmpty)
   }
 
   /// `begin` saves the record after each of these points.

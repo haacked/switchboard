@@ -578,8 +578,9 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public struct LinkSources: Codable, Equatable, Sendable {
     /// What the link's calls are filled in from.
     public var values: [String: String]
-    /// What decides whether sbd gives an item back. nil for a manifest that gives none back.
-    public var giveBack: [String: String]?
+    /// What decides whether sbd takes an item or gives it back. nil for a manifest without a holder, and for one whose
+    /// link has no start or takeover.
+    public var checks: [String: String]?
   }
 
   public var server: String
@@ -624,8 +625,8 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
         sources.sorted { $0.key < $1.key }.map { "  \($0): \($1)" }
       }
       lines += ["where the calls for a session get their values:"] + places(linkSources.values)
-      if let giveBack = linkSources.giveBack {
-        lines += ["what sbd compares before it gives an item back:"] + places(giveBack)
+      if let checks = linkSources.checks {
+        lines += ["what sbd checks before it takes an item or gives it back:"] + places(checks)
       }
     }
     if let prompt { lines += ["first message of a session:"] + prompt.split(separator: "\n").map { "  \($0)" } }

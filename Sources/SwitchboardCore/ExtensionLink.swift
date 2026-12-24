@@ -97,16 +97,17 @@ extension ExtensionManifest {
     if used.contains("item.url") { values["item.url"] = item.url?.text }
     if used.contains("item.repo") { values["item.repo"] = item.repo?.text }
 
-    var giveBack: [String: String]?
-    if link.calls[.endWithoutPullRequest] != nil, let holder = detail?.holder {
+    var checks: [String: String]?
+    // A give-back always comes with a start or a takeover, so this covers its holder too.
+    if link.calls[.start] != nil || link.calls[.takeover] != nil, let holder = detail?.holder {
       var read = ["detail.holder.name": holder.name.text]
       read["detail.holder.since"] = holder.since?.text
       read["detail.holder.when.path"] = holder.when?.path.text
       read["detail.holder.when.equals"] = holder.when?.equals
-      read["item.status"] = item.status?.text
-      giveBack = read
+      if link.calls[.endWithoutPullRequest] != nil { read["item.status"] = item.status?.text }
+      checks = read
     }
-    return .init(values: values, giveBack: giveBack)
+    return .init(values: values, checks: checks)
   }
 
   /// How the item reads in the detail tool's answer: its holder's name and `since`, and its status, as text. Two equal

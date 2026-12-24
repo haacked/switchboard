@@ -1317,7 +1317,10 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
   @Test func theTakeOverQuestionNamesTheHolderAndTheSource() {
     let question = WorkItemDetailPane.takeOverQuestion(WorkItemHolder(name: "Ana"), source: "Tickets", now: 0)
 
-    #expect(question == "Ana holds this item. Switchboard tells Tickets that you work on it now.")
+    #expect(
+      question
+        == "Ana holds this item. Switchboard starts a session on it in manual mode and tells Tickets that you work on it now."
+    )
   }
 
   @Test(
