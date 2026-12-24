@@ -340,8 +340,7 @@ final class FakeGitHub {
           if errno == EINTR { continue }
           return
         }
-        var one: Int32 = 1
-        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        SIGPIPEGuard.set(onSocket: client)
         if self?.handle(client) != true { close(client) }
       }
     }

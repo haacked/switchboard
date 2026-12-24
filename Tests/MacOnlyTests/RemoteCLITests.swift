@@ -3,11 +3,12 @@ import SwitchboardCore
 import Testing
 
 private let refusal = "ssh: connect to host mini.local port 22: Connection refused"
+private let boxSocketRefusal = "a session on a per-session box can't start sessions. Start them from the Mac"
 
 /// `sb` on a remote host, end to end over the ssh stub: the box's `~/.sb/bin/sb` runs the shim's `cli`, the
 /// forward carries the request to the host's socket, and sbd runs this Mac's `sb` in its sandbox as a client of
 /// that socket. `BoxShimTests`, `HostCLITests`, and `CLISandboxTests` cover each part's shapes.
-@Suite(.blocking(timeLimit: .seconds(180))) struct RemoteCLITests {
+@Suite(.blocking(timeLimit: .seconds(300))) struct RemoteCLITests {
   /// One instance walks every step, because each step needs the real forward and listener, and each new instance
   /// would start the box again.
   @Test func aSessionOnTheBoxRunsSbThroughTheShim() throws {
@@ -131,5 +132,87 @@ private let refusal = "ssh: connect to host mini.local port 22: Connection refus
     #expect(relativeCwd.map(real) == real("\(sbd.boxHome)/repo3"), "\(relativeCwd ?? "")")
     #expect(toMac.status == 1, "\(text(toMac))")
     #expect(toMac.stderr.contains("a session on mini can start sessions only on mini"), "\(toMac.stderr)")
+  }
+
+  /// ssh's mux answers a forward that the master already holds and binds nothing. Setup on a connection where it
+  /// already ran removes the socket file, so it cancels the forward first, and the box's `sb` still reaches sbd.
+  @Test func setupAgainOnTheSameConnectionKeepsTheSocketForward() throws {
+    let sbd = try Instance.healthyBox()
+    _ = try sbd.stoppedSession()
+    let masters = sbd.sshStubMasters().count
+
+    let setup = try sbd.run(["host", "setup", Instance.hogliHostName, "--json"], timeout: 120)
+    let listed = try sbd.boxSb(["ls"])
+
+    #expect(setup.status == 0, "\(text(setup))")
+    #expect(sbd.sshStubMasters().count == masters)
+    #expect(listed.status == 0, "\(text(listed))")
+  }
+
+  /// The box's `sb` runs `sb wait` with no session. sbd takes the session from `SB_SESSION_ID`. The poller resolves
+  /// the wait. Its message reaches the box's claude.
+  @Test func aCIWaitSetFromTheBoxResumesTheSessionOnceTheChecksPass() throws {
+    let github = try FakeGitHub()
+    let (sbd, s, _) = try finishedOnBox(github, state: "OPEN")
+    github.checks(122953, "PENDING")
+
+    let wait = try sbd.boxSb(["wait", "--kind", "ci", "--note", "then merge"], env: inside(s.id))
+    #expect(wait.status == 0, "\(text(wait))")
+    #expect(try sbd.get(s.id).waits.count == 1)
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    github.checks(122953, "SUCCESS")
+    #expect(try sbd.poll()["resolved"]?.int == 0)
+    #expect(try sbd.poll()["resolved"]?.int == 1)
+
+    let message = "CI on the session's PR: the checks passed. Your note: then merge."
+    try sbd.waitFor(s.id, "the resumed turn on the box", timeout: 30) {
+      $0.lastReply == "Done: Switchboard: \(message)"
+    }
+    #expect(try sbd.get(s.id).waits.isEmpty)
+    #expect(try sbd.macCalls(for: s).isEmpty)
+  }
+
+  @Test func aBoxsSbListsOnlyItsOwnSessionThroughTheCliRequest() throws {
+    let sbd = try Instance.remoteBoxes()
+    let a = try sbd.readyBoxSession("tester/feat-a")
+    _ = try sbd.readyBoxSession("tester/feat-b")
+
+    let ls = try sbd.perSessionSb("devbox-tester-feat-a", ["ls", "--json"], env: ["SB_SESSION_ID": a])
+
+    #expect(ls.status == 0, "\(text(ls))")
+    #expect((JSON.parse(ls.stdout)?.array ?? []).compactMap { $0["id"]?.string } == [a], "\(ls.stdout)")
+  }
+
+  /// A child of a session on a box would get a billed box of its own, which its parent's box can't see. Every way a
+  /// program on the box can ask for a session is refused.
+  @Test func aBoxSocketCantStartASession() throws {
+    let sbd = try Instance.remoteBoxes()
+    let a = try sbd.readyBoxSession()
+    let socket = sbd.boxSocket(session: a)
+    let claude = ["SB_SESSION_ID": a, "CLAUDECODE": "1"]
+    let runs = sbd.hogliLog().count
+
+    let cliNew = try sbd.perSessionSb(
+      Instance.boxWorkspace, ["new", "~/posthog", "--branch", "tester/kid", "--json"], env: claude)
+    let cliSpawn = try sbd.perSessionSb(
+      Instance.boxWorkspace,
+      ["spawn", "--repo", "PostHog/posthog", "--branch", "tester/kid", "--prompt", "p", "--json"],
+      env: claude)
+    let rawNew = try sbd.sendLine(
+      Instance.requestLine("new", ["path": "~/posthog", "branch": "tester/kid"]), to: socket)
+    let rawSpawn = try sbd.sendLine(
+      Instance.requestLine("spawn", ["repository": "PostHog/posthog", "branch": "tester/kid", "prompt": "p"]),
+      to: socket)
+
+    for r in [cliNew, cliSpawn] {
+      #expect(r.status == 1, "\(text(r))")
+      #expect(r.stderr.contains(boxSocketRefusal), "\(r.stderr)")
+    }
+    for answer in [rawNew, rawSpawn] {
+      #expect(answer?["ok"] == false, "\(answer?.text ?? "no answer")")
+      #expect(answer?["error"]?.string?.contains(boxSocketRefusal) == true, "\(answer?.text ?? "no answer")")
+    }
+    #expect(try sbd.client.sessions().map(\.id) == [a])
+    #expect(sbd.hogliLog().count == runs)
   }
 }

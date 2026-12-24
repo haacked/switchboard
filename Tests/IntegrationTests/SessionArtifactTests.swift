@@ -66,11 +66,6 @@ extension Instance {
   /// The `artifacts` of `sb get --json`, or nil when the key is missing.
   func sessionArtifacts(_ id: String) throws -> [JSON]? { try summaryJSON(id)["artifacts"]?.array }
 
-  /// The group's entry in `sb group ls --json`, or nil when the list does not have it.
-  func groupEntry(_ id: String) throws -> JSON? {
-    try #require(JSON.parse(try sb("group", "ls", "--json")))["groups"]?.array?.first { $0["id"]?.string == id }
-  }
-
   /// The `artifacts` of the group's entry in `sb group ls --json`, or nil when the key is missing.
   func groupArtifacts(_ id: String) throws -> [JSON]? { try groupEntry(id)?["artifacts"]?.array }
 
